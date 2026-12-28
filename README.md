@@ -4,6 +4,8 @@ Test your Stripe code in Pest or PHPUnit through the real `stripe/stripe-php` li
 
 Your application keeps using `StripeClient`. The fake replaces only stripe-php's HTTP client, so stripe-php still builds its own objects and throws its own exceptions.
 
+Read the [documentation](https://jonobuilds.github.io/stripe-fake/) for a guide, real-world examples and the full reference.
+
 > **This does not replace a check in Stripe test mode before you release.** The fake follows Stripe's documentation. It is not Stripe.
 >
 > PaymentIntents, refunds, customers, saved cards, SetupIntents and their webhook events were compared with Stripe test mode on 28 December 2026, and the fake was then corrected to match. Browser payments, the `processing` status, connected accounts, expired authorisations, failed connections and rate limits were not compared.

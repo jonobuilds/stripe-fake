@@ -20,6 +20,9 @@
             "name": "Jonathan MacGregor"
         }
     ],
+    "support": {
+        "docs": "https://jonobuilds.github.io/stripe-fake/"
+    },
     "require": {
         "php": "^8.3",
         "stripe/stripe-php": "~12.8.1 || ~24.0.0"
