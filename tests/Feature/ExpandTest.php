@@ -96,6 +96,47 @@ it('leaves null as it is, and shows a deleted customer as deleted', function () 
         ->and($payment->customer->deleted)->toBeTrue()->and($payment->payment_method)->toBeNull()->and($payment->latest_charge)->toBeNull();
 });
 
+it('expands a subscription as far as its payment', function () {
+    $customer = member();
+
+    $subscription = stripe()->subscriptions->create(['customer' => $customer, 'items' => [['price' => monthly()]], 'expand' => ['customer', 'items.data.price.product', 'latest_invoice']]);
+    // The payment of a new subscription is one level too deep on newer versions.
+    $path = onStripePhp12() ? 'payment_intent' : 'payments.data.payment.payment_intent';
+    $invoice = stripe()->invoices->retrieve($subscription->latest_invoice->id, ['expand' => [$path]]);
+    $payment = onStripePhp12() ? $invoice->payment_intent : $invoice->payments->data[0]->payment->payment_intent;
+
+    expect($subscription->customer->id)->toBe($customer)
+        ->and($subscription->items->data[0]->price->product->name)->toBe('Plan')
+        ->and([$payment->object, $payment->status])->toBe(['payment_intent', 'succeeded']);
+});
+
+it('gives the browser what it needs to pay the first invoice', function () {
+    $subscription = subscribe(null, ['payment_behavior' => 'default_incomplete', 'expand' => ['latest_invoice.confirmation_secret']]);
+
+    expect($subscription->latest_invoice->confirmation_secret->type)->toBe('payment_intent')
+        ->and($subscription->latest_invoice->confirmation_secret->client_secret)->toBe(paymentOf(stripe()->subscriptions->retrieve($subscription->id))->client_secret);
+});
+
+it('lists the subscriptions of a customer when it is asked for them', function () {
+    $customer = member();
+    $running = subscribe(extra: ['customer' => $customer]);
+    stripe()->subscriptions->cancel(subscribe(extra: ['customer' => $customer])->id);
+
+    expect(stripe()->customers->retrieve($customer)->toArray())->not->toHaveKey('subscriptions')
+        ->and(array_column(stripe()->customers->retrieve($customer, ['expand' => ['subscriptions']])->toArray()['subscriptions']['data'], 'id'))->toBe([$running->id]);
+});
+
+it('expands what a cancelled subscription returns, because nothing is deleted', function () {
+    expect(stripe()->subscriptions->cancel(subscribe()->id, ['expand' => ['latest_invoice']])->latest_invoice->object)->toBe('invoice');
+});
+
+// Checked in Stripe test mode on 2026-12-28.
+it('leaves out what a newer version no longer has', function () {
+    $invoice = stripe()->invoices->retrieve(subscribe()->latest_invoice, ['expand' => ['payment_intent', 'subscription', 'lines.data.price']])->toArray();
+
+    expect(array_intersect(['payment_intent', 'subscription'], array_keys($invoice)))->toBe([]);
+})->skip(fn () => onStripePhp12(), 'Only newer versions.');
+
 // Nothing happens at all then. Checked in Stripe test mode on 2026-12-28.
 it('refuses a name that cannot be expanded before it takes any money', function (string $name) {
     $error = thrownBy(fn () => stripe()->paymentIntents->create(confirmed(extra: ['expand' => [$name]])));
@@ -127,7 +168,7 @@ it('names what it cannot expand instead of leaving the ID', function (Closure $c
     'balance transaction' => [fn () => stripe()->refunds->create(['payment_intent' => paid(), 'expand' => ['balance_transaction']]), 'expanding balance_transaction'],
     'below an object without data' => [fn () => stripe()->refunds->create(['payment_intent' => paid(), 'expand' => ['balance_transaction.source']]), 'expanding balance_transaction.source'],
     'attempt of a setup' => [fn () => stripe()->setupIntents->create(['confirm' => true, 'payment_method' => 'pm_card_visa', 'return_url' => 'https://shop.test', 'expand' => ['latest_attempt']]), 'expanding latest_attempt'],
-    'lists of a customer' => [fn () => stripe()->customers->create(['expand' => ['subscriptions']]), 'expanding subscriptions'],
+    'lists of a customer' => [fn () => stripe()->customers->create(['expand' => ['sources']]), 'expanding sources'],
     'charge of a payment that is processing' => [function () {
         test()->fake->nextConfirmation()->staysProcessing();
 

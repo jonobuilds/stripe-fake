@@ -8,7 +8,7 @@ Read the [documentation](https://jonobuilds.github.io/stripe-fake/) for a guide,
 
 > **This does not replace a check in Stripe test mode before you release.** The fake follows Stripe's documentation. It is not Stripe.
 >
-> PaymentIntents, refunds, customers, saved cards, SetupIntents, products, prices, `expand` and the webhook events were compared with Stripe test mode on 28 December 2026, and the fake was then corrected to match. Browser payments, the `processing` status, connected accounts, expired authorisations, failed connections and rate limits were not compared.
+> PaymentIntents, refunds, customers, saved cards, SetupIntents, products, prices, subscriptions, their first invoice, `expand` and the webhook events were compared with Stripe test mode on 28 December 2026, and the fake was then corrected to match. Browser payments, the `processing` status, connected accounts, expired authorisations, failed connections and rate limits were not compared.
 >
 > **Status: early.** Names and behaviour may still change before version 1.0. A stripe-php version is listed as supported only once the full suite passes on it in GitHub Actions.
 
@@ -183,6 +183,40 @@ $client->prices->all(['lookup_keys' => ['mug'], 'expand' => ['data.product']]);
 
 Stripe's rules apply. The amount of a price cannot change, a lookup key belongs to one price, and a product that has a price cannot be deleted.
 
+### Subscriptions
+
+A subscription takes its first payment, or starts a trial, as it does in Stripe. `nextConfirmation()` and the test cards decide how that payment goes.
+
+```php
+$subscription = $client->subscriptions->create([
+    'customer' => $customer->id,
+    'items' => [['price' => $price->id]],
+    'payment_behavior' => 'default_incomplete',
+    'expand' => ['latest_invoice.confirmation_secret'],
+]);
+
+$subscription->status; // incomplete, until the customer pays
+```
+
+| First payment | Status | Invoice |
+| --- | --- | --- |
+| succeeds | `active` | `paid` |
+| is declined, or needs authentication | `incomplete` | `open` |
+| is left to the customer with `default_incomplete` | `incomplete` | `open` |
+| fails with `error_if_incomplete` | none, stripe-php throws `CardException` | none |
+| is not due yet, because of a trial | `trialing` | `paid`, with a total of 0 |
+
+When the customer pays with `$stripe->browser($id)->pays()`, the subscription becomes `active` and the invoice `paid`. The ID of the payment is the part of `client_secret` before `_secret_`.
+
+Time does not pass in a test. These do what would take weeks, and return the event:
+
+```php
+$stripe->subscription($subscription->id)->trialWillEnd(); // customer.subscription.trial_will_end
+$stripe->subscription($subscription->id)->ends();         // customer.subscription.deleted, after cancel_at_period_end
+```
+
+Renewals are not supported yet, so `ends()` refuses a subscription that is not set to end.
+
 ### Expanding objects
 
 `expand` puts the whole object in the place of its ID, up to four levels deep, on every supported endpoint that returns an object or a list.
@@ -254,11 +288,13 @@ These events are built:
 | Product | `created`, `updated`, `deleted` |
 | Price | `created`, `updated` |
 | Refund | `created`, `updated`, `failed`, and `charge.refund.updated` |
+| Subscription | `customer.subscription.created`, `updated`, `deleted`, `trial_will_end` |
+| Invoice | `created`, `finalized`, `updated`, `paid`, `payment_succeeded`, `payment_failed`, `payment_action_required`, `voided` |
 
 Asking for any other type fails with an explanation. Describe the event yourself if you need one:
 
 ```php
-$stripe->customEvent('invoice.paid', ['id' => 'in_123', 'object' => 'invoice', 'total' => 500]);
+$stripe->customEvent('charge.succeeded', ['id' => 'ch_123', 'object' => 'charge', 'amount' => 500]);
 ```
 
 <!-- #endregion webhooks -->
@@ -267,7 +303,7 @@ $stripe->customEvent('invoice.paid', ['id' => 'in_123', 'object' => 'invoice', '
 
 ### Connected accounts
 
-Each account that you name with `stripe_account` has its own payments, refunds, customers, cards and idempotency keys. Expectations check your own account unless you name another, so money taken on the wrong account fails the test.
+Each account that you name with `stripe_account` has its own payments, refunds, customers, cards, subscriptions and idempotency keys. Expectations check your own account unless you name another, so money taken on the wrong account fails the test.
 
 ```php
 expect($stripe)->toHaveCaptured(10000, 'gbp', account: 'acct_123');
@@ -343,7 +379,7 @@ Planned outcomes are used in order. One that is never used fails the test.
 | `POST /v1/customers` | `address`, `description`, `email`, `invoice_settings[default_payment_method]`, `metadata`, `name`, `payment_method`, `phone` |
 | `GET /v1/customers/{id}` | a deleted customer is returned with `deleted: true` |
 | `POST /v1/customers/{id}` | the same fields as create, except `payment_method` |
-| `DELETE /v1/customers/{id}` | the customer's cards can no longer be used |
+| `DELETE /v1/customers/{id}` | the customer's cards can no longer be used, and their subscriptions end |
 | `GET /v1/customers/{id}/payment_methods` | cards only. `limit`, `starting_after`, `ending_before` |
 | `GET /v1/customers/{id}/payment_methods/{id}` | |
 | `GET /v1/payment_methods` | cards of one `customer`. `limit`, `starting_after`, `ending_before` |
@@ -366,8 +402,15 @@ Planned outcomes are used in order. One that is never used fails the test.
 | `POST /v1/prices` | `currency`, `unit_amount` or `unit_amount_decimal`, `product` or `product_data`, `recurring`, `active`, `lookup_key`, `transfer_lookup_key`, `metadata`, `nickname`, `tax_behavior` |
 | `GET /v1/prices/{id}` | |
 | `POST /v1/prices/{id}` | `active`, `lookup_key`, `transfer_lookup_key`, `metadata`, `nickname`, `tax_behavior` |
+| `GET /v1/subscriptions` | `customer`, `price`, `status`, `limit`, `starting_after`, `ending_before` |
+| `POST /v1/subscriptions` | `customer`, `items` with `price`, `quantity` and `metadata`, `cancel_at_period_end`, `currency`, `default_payment_method`, `description`, `metadata`, `off_session`, `payment_behavior`, `payment_settings`, `trial_end`, `trial_period_days`, `trial_settings` |
+| `GET /v1/subscriptions/{id}` | |
+| `POST /v1/subscriptions/{id}` | `cancel_at_period_end`, `cancellation_details`, `default_payment_method`, `description`, `metadata`, `payment_settings`, `trial_settings` |
+| `DELETE /v1/subscriptions/{id}` | `cancellation_details`. Nothing is prorated |
+| `GET /v1/invoices` | `customer`, `status`, `subscription`, `limit`, `starting_after`, `ending_before` |
+| `GET /v1/invoices/{id}` | only the first invoice of a subscription exists |
 
-All of them take `expand`, except the two that delete. Searching is not supported.
+All of them take `expand`, except the two that delete a customer or a product. Searching is not supported.
 
 A parameter that Stripe does not know gets Stripe's error. One that Stripe knows but the fake does not support fails the test.
 
@@ -417,12 +460,21 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | Listing products by `ids` | in no particular order. The fake lists the newest first, as every other list does |
 | `limit` below 1 or above 100 | the nearest of the two is used |
 | Changing a SetupIntent that has succeeded or was canceled | allowed for `description` and `metadata` |
-| The card of a canceled SetupIntent without a customer | it cannot be used again: 400 without a code |
+| The card of a cancelled SetupIntent without a customer | it cannot be used again: 400 without a code |
 | Changing the expiry date to one in the past | 402, so stripe-php throws `CardException` |
 | `amount_refunded` of a charge on 2023-08-16 | includes money that was authorised but never captured |
 | `description` and `metadata` of a charge | copied from the payment when the charge is made. Later changes do not reach it |
+| The payment of an invoice | the application cannot cancel it, or change its amount: 400 without a code |
+| Confirming off session a payment that also saves its card | 400 without a code. This includes the first payment of a subscription |
+| Starting a subscription with `off_session` when the bank asks for authentication | the payment fails first and then waits with `requires_action`, instead of staying declined |
+| Taking the card away from a subscription | the customer's default card is set up for it again, or a new SetupIntent waits for one |
+| Changing the card while a SetupIntent waits | that SetupIntent is canceled, and `pending_setup_intent` goes on naming it |
+| Saving the card of a trial after the subscription was cancelled | the subscription still takes the card |
+| Canceling a subscription twice | 404 |
+| Deleting a customer whose subscription was never paid | the subscription ends as `canceled`, although its event says `incomplete_expired` |
+| Expanding a field of an invoice that newer versions no longer have, such as `payment_intent` | nothing is added, and there is no error |
 | Fields of a Customer | no `next_invoice_sequence` |
-| Fields of a PaymentIntent | a few more than its OpenAPI specification lists. The fake leaves them out |
+| Fields of a PaymentIntent, an Invoice and a Subscription | a few more than the OpenAPI specification lists. The fake leaves them out |
 
 <!-- #endregion differences -->
 
@@ -443,6 +495,8 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | Expanding an unknown name below an object that is null, such as `customer.nonsense` | 400 | Stripe reports it only when the object is there |
 | The `type` of a rate limit error | `invalid_request_error` | the code and the header are documented, the type is not |
 | Events of browser payments and setups | their `request` is empty | Stripe.js makes a request of its own, which the fake does not have |
+| Subscribing in another currency right after a cancelled subscription was changed | allowed | on 2026-12-16.endive Stripe sometimes refuses it |
+| A card that is declined while a trial starts | the test fails | never seen in test mode |
 | Paying on session with `pm_card_authenticationRequiredOnSetup` after setup | the test fails | Stripe's two tables of test cards disagree |
 
 Most error messages are the fake's own wording.
@@ -454,16 +508,20 @@ Most error messages are the fake's own wording.
 <!-- #region limits -->
 
 - **Retries.** stripe-php's own HTTP client makes them, and the fake replaces it. The fake makes one attempt and adds no automatic idempotency key. Each recorded request shows how many retries were configured.
-- Minimum and maximum amounts, multicapture and overcapture.
+- Minimum and maximum amounts, multicapture and overcapture. Stripe carries an invoice below the minimum over to the next one, and the fake charges it.
 - Listing payments, refunds, customers or SetupIntents, and searching anything.
 - Card numbers, and payment methods other than cards.
 - Tiered, metered and customer-chosen prices, prices in several currencies, tax codes and package sizes.
-- Expanding objects that the fake does not have, such as a `balance_transaction`, a `latest_attempt` or a customer's subscriptions.
-- Subscriptions, invoices, sources and a customer's balance, shipping and tax details.
+- Expanding objects that the fake does not have, such as a `balance_transaction` or a `latest_attempt`.
+- What a subscription does after its first invoice: renewals, failed renewals, changes of plan or quantity, and proration. A first payment that is never made expires after 23 hours in Stripe, and stays open in the fake.
+- Coupons, taxes, usage-based billing, subscription schedules, pausing, the customer portal, and prices with different intervals in one subscription.
+- The moment that Stripe takes to change a subscription after its card was saved or detached. The fake changes it at once.
+- One-off invoices, and paying, voiding or finalising an invoice through the API. Hosted invoice pages and PDFs have no address.
+- Sources, and a customer's balance, shipping and tax details.
 - Application fees, transfers, `on_behalf_of` and the `Stripe-Context` header.
 - Delivering webhooks, or sending them again when your application does not answer.
 - Events of a charge, such as `charge.succeeded` and `charge.refunded`, which Stripe sends as well. Use `customEvent()`.
-- The refund that Stripe creates when an authorised payment is canceled, and its events.
+- The refund that Stripe creates when an authorised payment is cancelled, and its events.
 - The `refund.updated` events that Stripe sends when it adds a reference number to a refund.
 - The `context` of an event. The `api_version` is that of stripe-php, while a real endpoint may be set to another.
 - Bank debit test payment methods, such as `pm_usBankAccount_success`. Use `staysProcessing()`.
@@ -488,7 +546,7 @@ This runs the formatter check, static analysis and the tests. Responses are chec
 
 These run the same scenarios against Stripe test mode and the fake, and fail where the two differ. They are not part of the normal suite.
 
-They read a test key from the `STRIPE_CONTRACT_TEST_KEY` environment variable. Without it they are skipped, and anything but an `sk_test_` or `rk_test_` key is refused. They create small test payments, test customers, SetupIntents, products and prices in that account, and do not remove them.
+They read a test key from the `STRIPE_CONTRACT_TEST_KEY` environment variable. Without it they are skipped, and anything but an `sk_test_` or `rk_test_` key is refused. They create small test payments, test customers, SetupIntents, products and prices in that account, and do not remove them. The customers of test subscriptions are deleted, so that nothing is renewed.
 
 To enter the key without leaving it in your shell history (zsh):
 

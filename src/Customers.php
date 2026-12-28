@@ -19,7 +19,7 @@ final readonly class Customers
 
     private const MODELLED = ['address', 'description', 'email', 'invoice_settings', 'metadata', 'name', 'phone'];
 
-    public function __construct(private Vault $vault, private Events $events) {}
+    public function __construct(private Vault $vault, private Events $events, private Billing $billing) {}
 
     /** @link https://docs.stripe.com/api/customers/create */
     public function create(RecordedRequest $request, ApiVersion $version): Response
@@ -65,6 +65,7 @@ final readonly class Customers
         $customer = $this->existing($id, $request, statusWhenDeleted: 404);
         $this->events->record('customer.deleted', $customer); // Stripe describes it as it was.
         $this->vault->delete($customer);
+        $this->billing->customerDeleted($customer);
 
         return new Response(200, $customer->toArray($version));
     }

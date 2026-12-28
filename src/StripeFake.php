@@ -22,6 +22,7 @@ final class StripeFake
         private readonly PaymentIntents $paymentIntents,
         private readonly Refunds $refunds,
         private readonly SetupIntents $setupIntents,
+        private readonly Billing $billing,
         private readonly Events $events,
         private readonly OutcomeQueue $requestFailures,
         private readonly ?ClientInterface $previousClient,
@@ -49,12 +50,26 @@ final class StripeFake
 
         $events = new Events;
         $vault = new Vault($events);
-        $paymentIntents = new PaymentIntents($vault, $events);
-        $setupIntents = new SetupIntents($vault, $events);
+        $billing = new Billing($vault, $events);
+        $paymentIntents = new PaymentIntents($vault, $events, $billing);
+        $setupIntents = new SetupIntents($vault, $events, $billing);
         $refunds = new Refunds($paymentIntents, $events);
         $catalogue = new Catalogue;
         $requestFailures = new OutcomeQueue;
-        $client = new FakeHttpClient($paymentIntents, $refunds, new Customers($vault, $events), new PaymentMethods($vault, $events), $setupIntents, new Products($catalogue, $events), new Prices($catalogue, $events), new Expansion($vault, $paymentIntents, $catalogue), $events, $requestFailures);
+        $client = new FakeHttpClient(
+            $paymentIntents,
+            $refunds,
+            new Customers($vault, $events, $billing),
+            new PaymentMethods($vault, $events, $billing),
+            $setupIntents,
+            new Products($catalogue, $events),
+            new Prices($catalogue, $events),
+            new Subscriptions($vault, $catalogue, $billing, $paymentIntents, $setupIntents, $events),
+            new Invoices($vault, $billing),
+            new Expansion($vault, $paymentIntents, $setupIntents, $catalogue, $billing),
+            $events,
+            $requestFailures,
+        );
         ApiRequestor::setHttpClient($client);
         ApiRequestor::setStreamingHttpClient($client);
 
@@ -63,6 +78,7 @@ final class StripeFake
             $paymentIntents,
             $refunds,
             $setupIntents,
+            $billing,
             $events,
             $requestFailures,
             $previous instanceof ClientInterface ? $previous : null,
@@ -115,7 +131,7 @@ final class StripeFake
     /** What the customer does with a payment in the browser, where your application makes no request. */
     public function browser(string $paymentIntent): Browser
     {
-        return new Browser($this->paymentIntents, $this->events, $paymentIntent);
+        return new Browser($this->paymentIntents, $paymentIntent);
     }
 
     public function nextSetup(): NextSetup
@@ -126,7 +142,7 @@ final class StripeFake
     /** What the customer does in the browser to save a card, where your application makes no request. */
     public function browserSetup(string $setupIntent): BrowserSetup
     {
-        return new BrowserSetup($this->setupIntents, $this->events, $setupIntent);
+        return new BrowserSetup($this->setupIntents, $setupIntent);
     }
 
     /** The payment that was attempted last, by your application or in the browser. */
@@ -149,6 +165,12 @@ final class StripeFake
     public function lastRefund(): LastRefund
     {
         return new LastRefund($this->refunds, $this->events);
+    }
+
+    /** What the end of a period or of a trial does to a subscription, which would take weeks. */
+    public function subscription(string $id): SubscriptionTimes
+    {
+        return new SubscriptionTimes($this->billing, $this->events, $id);
     }
 
     /**

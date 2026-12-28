@@ -58,6 +58,20 @@ final readonly class Parameters
         return new self($this->request, $this->map($name, $modelled), $this->name($name));
     }
 
+    /**
+     * The entries of a list of objects, such as items[0][price].
+     *
+     * @param  list<string>  $modelled
+     * @return list<self>
+     */
+    public function each(string $name, array $modelled): array
+    {
+        $entries = $this->map($name);
+        $list = new self($this->request, $entries, $this->name($name));
+
+        return array_map(fn (int|string $key): self => $list->nested((string) $key, $modelled), array_keys($entries));
+    }
+
     /** The full name of a parameter, as Stripe's errors give it. */
     public function name(string $name): string
     {

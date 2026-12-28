@@ -53,6 +53,9 @@ final class PaymentIntent
     /** Whether, and for what, the card is saved when the payment succeeds. */
     public ?string $setupFutureUsage = null;
 
+    /** The invoice that it pays. */
+    public ?Invoice $invoice = null;
+
     /** Why Stripe refuses every refund of this payment, when the test planned that. */
     public ?string $refundRefusal = null;
 
@@ -130,9 +133,12 @@ final class PaymentIntent
      */
     public function decline(array $error, PaymentMethod $card, bool $isAskedByBank = false): void
     {
-        // When Stripe itself asks for authentication there is no charge. Checked in Stripe test mode on 2026-12-28.
-        $this->latestCharge = $error['code'] === 'authentication_required' && ! $isAskedByBank ? null : new Charge($this, $card, $error);
-        $this->fail($this->latestCharge === null ? $error : [...$error, 'charge' => $this->latestCharge->id]);
+        // When Stripe itself asks for authentication there is no charge, and the one of an earlier attempt stays. Checked in Stripe test mode on 2026-12-28.
+        if ($error['code'] !== 'authentication_required' || $isAskedByBank) {
+            $this->latestCharge = new Charge($this, $card, $error);
+            $error['charge'] = $this->latestCharge->id;
+        }
+        $this->fail($error);
     }
 
     /** Stripe test mode does this when the amount changes during authentication. Checked on 2026-12-28. */
@@ -158,6 +164,19 @@ final class PaymentIntent
         $this->nextAction = NextAction::authenticate($this->id, $returnUrl);
     }
 
+    /** The customer can still pay with the card that needed them. */
+    public function tryAgainWithAuthentication(PaymentMethod $card): void
+    {
+        $this->paymentMethod = $card->id;
+        $this->lastPaymentError = null;
+        $this->requireAction(null);
+    }
+
+    public function clientSecret(): string
+    {
+        return $this->id.'_secret_'.substr(hash('sha256', $this->id), 0, 25);
+    }
+
     /**
      * @link https://docs.stripe.com/api/payment_intents/object
      *
@@ -178,7 +197,7 @@ final class PaymentIntent
             'canceled_at' => $this->canceledAt,
             'cancellation_reason' => $this->cancellationReason,
             'capture_method' => $this->captureMethod,
-            'client_secret' => $this->id.'_secret_'.substr(hash('sha256', $this->id), 0, 25),
+            'client_secret' => $this->clientSecret(),
             'confirmation_method' => $this->confirmationMethod,
             'created' => $this->created,
             'currency' => $this->currency,
@@ -205,6 +224,7 @@ final class PaymentIntent
             'transfer_data' => null,
             'transfer_group' => $this->transferGroup,
             ...array_fill_keys($version->ownPaymentIntentFields(), null),
+            ...($version === ApiVersion::August2023 ? ['invoice' => $this->invoice?->id] : []),
         ];
     }
 }

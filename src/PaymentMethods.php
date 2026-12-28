@@ -25,7 +25,7 @@ final readonly class PaymentMethods
 
     private const DETACH = 'POST /v1/payment_methods/{payment_method}/detach';
 
-    public function __construct(private Vault $vault, private Events $events) {}
+    public function __construct(private Vault $vault, private Events $events, private Billing $billing) {}
 
     /** @link https://docs.stripe.com/api/payment_methods/create */
     public function create(RecordedRequest $request, ApiVersion $version): Response
@@ -134,6 +134,7 @@ final readonly class PaymentMethods
             throw StripeError::notAttached($id);
         }
         $this->vault->detach($card);
+        $this->billing->cardDetached($card);
 
         return new Response(200, $card->toArray($version));
     }

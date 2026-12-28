@@ -36,6 +36,7 @@ final class PaymentIntents
     public function __construct(
         private readonly Vault $vault,
         private readonly Events $events,
+        private readonly Billing $billing,
         public readonly OutcomeQueue $confirmations = new OutcomeQueue,
         public readonly OutcomeQueue $captures = new OutcomeQueue,
     ) {}
@@ -115,6 +116,9 @@ final class PaymentIntents
 
         $this->ensureReturnUrl($payment, $params);
         $usage = $this->futureUsage($params) ?? $payment->setupFutureUsage;
+        if ($usage !== null && $params->boolean('off_session')) {
+            throw StripeError::futureUsageOffSession()->about($payment, $version); // Checked in Stripe test mode on 2026-12-28.
+        }
         if ($this->vault->isDeleted($payment->customer)) {
             throw StripeError::customerWasDeleted($payment, $version);
         }
@@ -137,6 +141,12 @@ final class PaymentIntents
             'receipt_email', 'statement_descriptor_suffix', 'transfer_group', 'customer', 'setup_future_usage',
         ]);
         $payment = $this->find($id, $request);
+
+        foreach ($payment->invoice === null ? [] : ['amount', 'capture_method', 'currency', 'customer', 'transfer_group'] as $name) {
+            if ($params->has($name)) {
+                throw StripeError::paymentOfInvoice("The {$name} of this PaymentIntent cannot change because it pays an invoice.")->about($payment, $version);
+            }
+        }
 
         // Stripe test mode allows metadata and description at any time, checked on 2026-12-28. What else can change is not documented.
         if (! in_array($payment->status, ['requires_payment_method', 'requires_confirmation'], true)) {
@@ -202,6 +212,9 @@ final class PaymentIntents
         $reason = $params->oneOf('cancellation_reason', ['abandoned', 'duplicate', 'fraudulent', 'requested_by_customer']);
         $payment = $this->find($id, $request);
 
+        if ($payment->invoice !== null) {
+            throw StripeError::paymentOfInvoice('This PaymentIntent cannot be canceled because it pays an invoice. Cancel the subscription instead.')->about($payment, $version);
+        }
         if ($payment->status === 'processing') {
             throw $params->unsupported('cancelling a processing payment, which depends on the payment method,');
         }
@@ -337,13 +350,60 @@ final class PaymentIntents
         $card = $this->cardFor($payment);
         if ($card->isDetached) {
             $payment->fail(StripeError::detachedCardError($card->id));
-            $this->events->payment($payment);
+            $this->announce($payment);
 
             throw StripeError::detachedBeforePayment($payment, $version);
         }
+        $isLost = $this->charge($payment, $params->boolean('off_session'), $params->string('return_url'), $params);
+        $this->announce($payment);
+
+        return $payment->status === 'requires_payment_method'
+            ? throw StripeError::cardDeclined($payment, $version)
+            : new Response(200, $payment->toArray($version), isLost: $isLost);
+    }
+
+    /** Sends the event about what happened to a payment, and lets the subscription that it is for go on. */
+    public function announce(PaymentIntent $payment): void
+    {
+        $this->events->payment($payment);
+        $this->billing->paymentChanged($payment);
+    }
+
+    /**
+     * The payment of the first invoice of a subscription. Checked in Stripe test mode on 2026-12-28.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/overview
+     */
+    public function forInvoice(Invoice $invoice, ?PaymentMethod $card, bool $isOffSession): PaymentIntent
+    {
+        $subscription = $invoice->subscription;
+        $payment = new PaymentIntent($invoice->amount, $subscription->currency, 'automatic', 'automatic', null, $invoice->account);
+        $payment->customer = $subscription->customer;
+        $payment->description = $subscription->description ?? 'Subscription creation';
+        $payment->setupFutureUsage = $isOffSession ? null : 'off_session'; // The customer is not there to agree to it.
+        $payment->invoice = $invoice;
+        $invoice->payment = $this->payments[$payment->id] = $payment;
+        $this->events->record('payment_intent.created', $payment);
+        if ($card !== null) {
+            $card->isUsed = true;
+            $payment->paymentMethod = $card->id;
+            $payment->status = 'requires_confirmation';
+        }
+
+        return $payment;
+    }
+
+    /**
+     * Tries the card of a payment. Its status says how that ended: requires_payment_method when it was declined.
+     *
+     * @return bool Whether the response is lost.
+     */
+    public function charge(PaymentIntent $payment, bool $isOffSession, ?string $returnUrl, Parameters $params): bool
+    {
+        $card = $this->cardFor($payment);
         $chosen = $this->confirmations->take();
         $planned = $chosen
-            ?? TestCards::payment($card, $params->boolean('off_session'))
+            ?? TestCards::payment($card, $isOffSession)
             ?? throw $params->unsupported("paying with {$card->testCard} in this way, which Stripe does not document clearly,");
         $this->lastAttempted = $payment;
 
@@ -351,31 +411,36 @@ final class PaymentIntents
         $needsAuthentication = $planned->outcome === Outcome::RequiresAction && ($chosen !== null || ! $payment->isAuthenticated);
 
         // Nobody is there to authenticate: https://docs.stripe.com/payments/save-and-reuse#charge-saved-payment-method
-        $declineCode = $needsAuthentication && $params->boolean('off_session')
-            ? 'authentication_required'
-            : $planned->code;
+        $isRefused = $needsAuthentication && $isOffSession;
+        $declineCode = $isRefused ? 'authentication_required' : $planned->code;
 
         if ($declineCode !== null) {
             $this->vault->wasDeclined($payment->paymentMethod);
             $payment->decline(CardDecline::error($declineCode), $card, $chosen === null && TestCards::isAskedByBank($card));
-            $this->events->payment($payment);
+            if ($isRefused && $payment->invoice !== null && $payment->invoice->subscription->latestInvoice === null) {
+                // The payment that starts a subscription fails, and then waits for the customer all the same. Checked in Stripe test mode on 2026-12-28.
+                $this->events->payment($payment);
+                $payment->tryAgainWithAuthentication($card);
+            }
 
-            throw StripeError::cardDeclined($payment, $version);
+            return false;
         }
 
         if ($needsAuthentication) {
-            $payment->requireAction($params->string('return_url'));
+            $payment->requireAction($returnUrl);
         } elseif ($planned->outcome === Outcome::StaysProcessing) {
             if ($payment->captureMethod === 'manual') {
                 throw $params->unsupported('staysProcessing() with manual capture');
+            }
+            if ($payment->invoice !== null) {
+                throw $params->unsupported('staysProcessing() with the payment of a subscription');
             }
             $this->process($payment);
         } else {
             $this->succeed($payment);
         }
-        $this->events->payment($payment);
 
-        return new Response(200, $payment->toArray($version), isLost: $planned->outcome === Outcome::SucceedsButLosesResponse);
+        return $planned->outcome === Outcome::SucceedsButLosesResponse;
     }
 
     private function cardFor(PaymentIntent $payment): PaymentMethod

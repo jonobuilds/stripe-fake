@@ -143,7 +143,7 @@ final class Charge
             'status' => $this->failure === null ? 'succeeded' : 'failed',
             'transfer_data' => null,
             'transfer_group' => $this->transferGroup,
-            ...($version === ApiVersion::August2023 ? ['invoice' => null] : []),
+            ...($version === ApiVersion::August2023 ? ['invoice' => $this->payment->invoice?->id] : []),
         ];
     }
 

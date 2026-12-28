@@ -206,4 +206,4 @@ php artisan boost:update
 
 ## Laravel Cashier
 
-Cashier relies on subscriptions, invoices and Checkout Sessions. The fake does not support those yet, so a test that reaches them fails and names the endpoint.
+Cashier also relies on Checkout Sessions, one-off invoices and changes of plan. The fake does not support those yet, so a test that reaches them fails and names the endpoint.

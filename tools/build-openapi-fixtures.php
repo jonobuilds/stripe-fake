@@ -39,10 +39,14 @@ $endpoints = [
     '/v1/products/{id}',
     '/v1/prices',
     '/v1/prices/{price}',
+    '/v1/subscriptions',
+    '/v1/subscriptions/{subscription_exposed_id}',
 ];
 // The lists that the fake answers. Looking up one object takes only expand, so those are left out.
-$lists = ['/v1/customers/{customer}/payment_methods', '/v1/payment_methods', '/v1/products', '/v1/prices'];
-$objects = ['payment_intent', 'charge', 'refund', 'customer', 'payment_method', 'setup_intent', 'product', 'price'];
+$lists = ['/v1/customers/{customer}/payment_methods', '/v1/payment_methods', '/v1/products', '/v1/prices', '/v1/subscriptions', '/v1/invoices'];
+// A cancellation takes parameters too. Other deletions take none.
+$cancellations = ['/v1/subscriptions/{subscription_exposed_id}'];
+$objects = ['payment_intent', 'charge', 'refund', 'customer', 'payment_method', 'setup_intent', 'product', 'price', 'subscription', 'subscription_item', 'invoice', 'line_item', 'invoice_payment'];
 
 // An expandable field is only a string ID unless the request expands it, so drop the expanded branches.
 function trim_schema(mixed $node): mixed
@@ -73,8 +77,9 @@ foreach ($sources as $version => $url) {
         exit(1);
     }
 
+    $known = array_values(array_filter($objects, fn (string $object): bool => isset($spec['components']['schemas'][$object])));
     $schemas = [];
-    $queue = [...$objects, 'deleted_customer', 'deleted_product', 'event', 'error'];
+    $queue = [...$known, 'deleted_customer', 'deleted_product', 'event', 'error'];
     while ($queue !== []) {
         $name = array_pop($queue);
         if (isset($schemas[$name])) {
@@ -104,14 +109,21 @@ foreach ($sources as $version => $url) {
         $parameters['GET '.$endpoint] = $names;
     }
 
+    foreach ($cancellations as $endpoint) {
+        $names = array_keys($spec['paths'][$endpoint]['delete']['requestBody']['content']['application/x-www-form-urlencoded']['schema']['properties']);
+        sort($names);
+        $parameters['DELETE '.$endpoint] = $names;
+    }
+
     // What "expand" accepts for each object. A value is the object that an ID stands for, or null when there is none to fetch.
     $expandable = [];
-    foreach ($objects as $object) {
+    foreach ($known as $object) {
         $schema = $spec['components']['schemas'][$object];
         foreach ($schema['x-expandableFields'] ?? [] as $field) {
             $links = array_map(fn (array $link): string => basename($link['$ref']), $schema['properties'][$field]['x-expansionResources']['oneOf'] ?? []);
             $expandable[$object][$field] = array_values(array_filter($links, fn (string $link): bool => ! str_starts_with($link, 'deleted_')))[0] ?? null;
         }
+        $expandable[$object] ??= [];
         ksort($expandable[$object]);
     }
 

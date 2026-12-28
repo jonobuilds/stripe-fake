@@ -7,7 +7,7 @@ description: Save a card once, charge it every month, and handle a bank that say
 A gym saves a card when someone joins, then charges it every month while the member is not there. A bank can still ask for approval, and then only the member can give it.
 
 ::: tip This is not Stripe Billing
-The gym runs its own monthly job. The fake does not support Stripe's subscriptions and invoices yet.
+The gym runs its own monthly job. To let Stripe do it, read [Sell a subscription](/examples/subscription).
 :::
 
 ## The code

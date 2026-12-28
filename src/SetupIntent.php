@@ -30,6 +30,9 @@ final class SetupIntent
     /** @var array<array-key, mixed> */
     public array $metadata = [];
 
+    /** The subscription that needs this card. */
+    public ?Subscription $subscription = null;
+
     /** @param  array{enabled: bool, allow_redirects: string}|null  $automaticPaymentMethods */
     public function __construct(
         public readonly string $usage,
