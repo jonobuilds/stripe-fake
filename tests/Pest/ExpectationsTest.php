@@ -53,6 +53,25 @@ it('explains what was captured instead', function () {
         ->toContain('10000 gbp')->toContain("{$id}: 5000 gbp");
 });
 
+it('checks that money was captured once', function () {
+    failureOf(fn () => expect($this->fake)->toHaveCapturedOnce());
+
+    stripe()->paymentIntents->create(confirmed());
+    expect($this->fake)->toHaveCapturedOnce()->toHaveCaptured(10000, 'gbp');
+    failureOf(fn () => expect($this->fake)->not->toHaveCapturedOnce());
+
+    stripe()->paymentIntents->create(confirmed());
+    expect(failureOf(fn () => expect($this->fake)->toHaveCapturedOnce()))->toContain('Expected 1 capture.')
+        ->and(fn () => expect(null)->not->toHaveCapturedOnce())->toThrow(StripeFakeException::class);
+});
+
+it('checks that money was captured once on a connected account', function () {
+    stripe()->paymentIntents->create(confirmed(), ['stripe_account' => 'acct_1']);
+
+    expect($this->fake)->toHaveCapturedOnce(account: 'acct_1');
+    failureOf(fn () => expect($this->fake)->toHaveCapturedOnce());
+});
+
 it('counts nothing when nothing was captured', function () {
     authorised();
 

@@ -80,3 +80,33 @@
     overflow-wrap: anywhere;
   }
 }
+
+/* The name of a file sits on top of its code, as one block. */
+.vp-doc .named-code {
+  margin: 16px 0;
+}
+
+.vp-doc .named-code figcaption {
+  margin: 0 -24px;
+  padding: 10px 24px;
+  border-bottom: 1px solid var(--vp-c-divider);
+  background: var(--vp-code-block-bg);
+  color: var(--vp-c-text-2);
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+.vp-doc .named-code div[class*='language-'] {
+  margin-top: 0;
+  margin-bottom: 0;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+@media (min-width: 640px) {
+  .vp-doc .named-code figcaption {
+    margin: 0;
+    border-radius: 8px 8px 0 0;
+  }
+}

@@ -22,7 +22,7 @@ it('charges exactly once, whatever goes wrong on the way', function (Closure $tr
     expect($this->job->handle($this->order, 'pm_card_visa'))->toBeFalse()
         ->and($this->job->handle($this->order, 'pm_card_visa'))->toBeTrue()
         ->and($this->stripe)->toHaveCaptured(4500, 'gbp')
-        ->toHaveCapturedTimes(1);
+        ->toHaveCapturedOnce();
 })->with([
     'paid, but the answer was lost' => [fn (StripeFake $stripe) => $stripe->nextConfirmation()->succeedsButLosesResponse()],
     'never reached Stripe' => [fn (StripeFake $stripe) => $stripe->nextRequest()->losesConnectionBeforeSending()],

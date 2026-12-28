@@ -240,7 +240,7 @@ it('takes the payment once', function () {
     app(OrderPayments::class)->take($order, 'pm_card_visa');
     app(OrderPayments::class)->take($order, 'pm_card_visa');
 
-    expect($stripe)->toHaveCaptured(4500, 'gbp')->toHaveCapturedTimes(1);
+    expect($stripe)->toHaveCaptured(4500, 'gbp')->toHaveCapturedOnce();
 });
 ```
 

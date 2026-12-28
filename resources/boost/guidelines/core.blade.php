@@ -4,7 +4,7 @@
 
 - In tests, call `StripeFake::install()` before the application talks to Stripe. Do not mock `StripeClient` or its services, and do not use `Http::fake()`, which stripe-php ignores.
 - Payments, cards, refunds, products, prices and subscriptions are remembered within a test. Plan an outcome only when it should differ from success.
-- Assert on money with `toHaveCaptured()` and `toHaveCapturedTimes()`, not on which methods were called.
+- Assert on money with `toHaveCaptured()`, `toHaveCapturedOnce()` and `toHaveCapturedTimes()`, not on which methods were called.
 - Use the `stripe-fake-testing` skill when writing or changing tests for payments, refunds, saved cards, subscriptions or Stripe webhooks.
 
 @verbatim

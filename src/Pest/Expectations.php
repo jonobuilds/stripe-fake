@@ -31,6 +31,13 @@ final class Expectations
             return $this;
         });
 
+        expect()->extend('toHaveCapturedOnce', function (?string $account = null): Expectation {
+            /** @var Expectation<mixed> $this */
+            Expectations::haveCapturedTimes($this->value, 1, $account);
+
+            return $this;
+        });
+
         expect()->extend('toHaveRefunded', function (int $amount, string $currency, ?string $account = null): Expectation {
             /** @var Expectation<mixed> $this */
             Expectations::haveRefunded($this->value, $amount, $currency, $account);
