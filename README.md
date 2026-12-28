@@ -8,7 +8,7 @@ Your application keeps using `StripeClient`. The fake replaces only stripe-php's
 >
 > PaymentIntents, refunds, customers, saved cards, SetupIntents and their webhook events were compared with Stripe test mode on 28 December 2026, and the fake was then corrected to match. Browser payments, the `processing` status, connected accounts, expired authorisations, failed connections and rate limits were not compared.
 >
-> **Status: in development, with no release yet.** A stripe-php version is listed as supported only once the full suite passes on it in GitHub Actions.
+> **Status: early.** Names and behaviour may still change before version 1.0. A stripe-php version is listed as supported only once the full suite passes on it in GitHub Actions.
 
 This is an unofficial package. It is not affiliated with or endorsed by Stripe or Pest.
 
@@ -20,11 +20,11 @@ You need PHP 8.3 or later and one of the [stripe-php versions below](#versions).
 composer require --dev jonobuilds/stripe-fake
 ```
 
-It is not on Packagist yet, so until the first release add the repository first:
+If Composer cannot find the package, it is not on Packagist yet. Add the repository first:
 
 ```bash
 composer config repositories.stripe-fake vcs https://github.com/jonobuilds/stripe-fake
-composer require --dev jonobuilds/stripe-fake:dev-main
+composer require --dev jonobuilds/stripe-fake
 ```
 
 Pest finds the plugin by itself, and Laravel needs no setup. PHPUnit needs one trait, which the next section describes.
