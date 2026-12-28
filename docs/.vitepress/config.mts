@@ -31,6 +31,15 @@ export default defineConfig({
   markdown: {
     theme: { light: 'github-light-high-contrast', dark: 'github-dark' },
     config(md) {
+      // VitePress only shows the [name] of a code block inside a group. This shows it above a block of its own.
+      // The parts of tests/Examples (which have src) stay without, because the same name would repeat down the page.
+      const fence = md.renderer.rules.fence!
+      md.renderer.rules.fence = (tokens, index, ...rest) => {
+        const name = 'src' in tokens[index] ? undefined : tokens[index].info.match(/\[(.+)\]/)?.[1] // Rendering removes it.
+        const block = fence(tokens, index, ...rest)
+        return name ? `<figure class="named-code"><figcaption>${md.utils.escapeHtml(name)}</figcaption>${block}</figure>` : block
+      }
+
       // The README's scenarios are third-level headings. On a page of their own they are second-level.
       md.core.ruler.push('raise-headings', (state) => {
         if (!state.env.frontmatter?.raiseHeadings) return

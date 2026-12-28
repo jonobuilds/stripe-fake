@@ -27,7 +27,7 @@ $stripe = StripeFake::install();
 
 // Run the application code, then check the money. Amounts are in the smallest currency unit.
 expect($stripe)->toHaveCaptured(10000, 'gbp');
-expect($stripe)->toHaveCapturedTimes(1);
+expect($stripe)->toHaveCapturedOnce(); // or toHaveCapturedTimes(2)
 expect($stripe)->toHaveRefunded(2500, 'gbp');
 expect($stripe)->toHaveRefundedTimes(1);
 expect($stripe)->toHaveSentNothing();
@@ -93,7 +93,7 @@ Send the same event twice as well, because Stripe can. For an event that the fak
 $stripe->nextConfirmation()->succeedsButLosesResponse();
 
 // Run the application code twice, as a queue would.
-expect($stripe)->toHaveCapturedTimes(1); // only true with a stable idempotency_key
+expect($stripe)->toHaveCapturedOnce(); // only true with a stable idempotency_key
 ```
 
 ## Subscriptions

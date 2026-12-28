@@ -37,7 +37,7 @@ it('takes the money when the order ships', function () {
 
     expect($stripe)
         ->toHaveCaptured(10000, 'gbp')
-        ->toHaveCapturedTimes(1);
+        ->toHaveCapturedOnce();
 });
 ```
 
@@ -319,7 +319,7 @@ $stripe->nextCapture()->succeedsButLosesResponse();
 $stripe->nextRefund()->succeedsButLosesResponse();
 ```
 
-stripe-php throws `ApiConnectionException`, although the money has moved. Repeating the call with the same idempotency key returns the saved answer. Repeating a payment without a key charges twice, and `toHaveCapturedTimes(1)` fails. A partial refund is repeated in the same way.
+stripe-php throws `ApiConnectionException`, although the money has moved. Repeating the call with the same idempotency key returns the saved answer. Repeating a payment without a key charges twice, and `toHaveCapturedOnce()` fails. A partial refund is repeated in the same way.
 
 ### Stripe never received the request, or refused it as one too many
 
@@ -349,7 +349,8 @@ $stripe->respondTo('POST', '/v1/coupons', ['id' => 'coupon_1', 'object' => 'coup
 | Expectation | Passes when |
 | --- | --- |
 | `toHaveCaptured(10000, 'gbp')` | exactly this total was captured in this currency |
-| `toHaveCapturedTimes(1)` | money was captured this many times, in any currency |
+| `toHaveCapturedOnce()` | money was captured one time, in any currency |
+| `toHaveCapturedTimes(2)` | money was captured this many times, in any currency |
 | `toHaveRefunded(2500, 'gbp')` | exactly this total was refunded in this currency |
 | `toHaveRefundedTimes(1)` | this many refunds succeeded, in any currency |
 | `toHaveSentNothing()` | your code made no request to Stripe |

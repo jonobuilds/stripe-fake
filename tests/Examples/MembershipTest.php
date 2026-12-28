@@ -32,7 +32,7 @@ it('charges once when the monthly job runs twice', function () {
     $this->membership->charge('2027-01');
     $this->membership->charge('2027-01');
 
-    expect($this->stripe)->toHaveCapturedTimes(1);
+    expect($this->stripe)->toHaveCapturedOnce();
 });
 // #endregion twice
 
