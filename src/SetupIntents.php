@@ -1,0 +1,179 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+use LogicException;
+
+/**
+ * The SetupIntent endpoints and the rules that Stripe documents for them.
+ *
+ * @internal
+ */
+final class SetupIntents
+{
+    private const CREATE = 'POST /v1/setup_intents';
+
+    private const CONFIRM = 'POST /v1/setup_intents/{intent}/confirm';
+
+    /** @var array<string, SetupIntent> */
+    private array $setups = [];
+
+    public function __construct(
+        private readonly Vault $vault,
+        private readonly Events $events,
+        public readonly OutcomeQueue $outcomes = new OutcomeQueue,
+    ) {}
+
+    /** @link https://docs.stripe.com/api/setup_intents/create */
+    public function create(RecordedRequest $request, ApiVersion $version): Response
+    {
+        $params = Parameters::read($request, $version, self::CREATE, [
+            'automatic_payment_methods', 'confirm', 'customer', 'description', 'metadata', 'payment_method',
+            'payment_method_types', 'return_url', 'usage',
+        ]);
+        $setup = new SetupIntent(
+            usage: $params->oneOf('usage', ['off_session', 'on_session']) ?? 'off_session',
+            customer: $this->vault->customerFrom($params, $request->account()),
+            automaticPaymentMethods: AutomaticPaymentMethods::from($params),
+            account: $request->account(),
+        );
+        $setup->description = $params->string('description');
+        $setup->metadata = $params->map('metadata');
+
+        $confirm = $params->boolean('confirm');
+        if (! $confirm && $params->has('return_url')) {
+            throw StripeError::setupReturnUrlWithoutConfirm();
+        }
+        if ($confirm && ! $params->has('payment_method')) {
+            throw $params->unsupported('confirm=true without a payment_method');
+        }
+        if ($confirm) {
+            AutomaticPaymentMethods::ensureReturnUrl($setup->automaticPaymentMethods, $params);
+        }
+        $this->usePaymentMethod($setup, $params);
+        $this->setups[$setup->id] = $setup;
+
+        if ($confirm) {
+            return $this->attempt($setup, $params, $version, isNew: true);
+        }
+        $this->events->record('setup_intent.created', $setup);
+
+        return new Response(200, $setup->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/setup_intents/retrieve */
+    public function retrieve(RecordedRequest $request, string $id, ApiVersion $version): Response
+    {
+        Parameters::refuseAll($request);
+
+        return new Response(200, $this->find($id, $request)->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/setup_intents/confirm */
+    public function confirm(RecordedRequest $request, string $id, ApiVersion $version): Response
+    {
+        $params = Parameters::read($request, $version, self::CONFIRM, ['payment_method', 'return_url']);
+        $setup = $this->find($id, $request);
+
+        if ($setup->status === 'requires_action') {
+            // Nothing changes. Checked in Stripe test mode on 2026-12-28.
+            if ($request->params === []) {
+                return new Response(200, $setup->toArray($version));
+            }
+
+            throw $params->unsupported('confirming again with changes while the setup waits for authentication');
+        }
+        if ($setup->status === 'succeeded') {
+            throw StripeError::unexpectedSetupState($setup, $version, 'This SetupIntent has already succeeded.');
+        }
+        if ($setup->paymentMethod === null && ! $params->has('payment_method')) {
+            throw StripeError::unexpectedSetupState($setup, $version, 'This SetupIntent cannot be confirmed because it has no payment method.');
+        }
+        AutomaticPaymentMethods::ensureReturnUrl($setup->automaticPaymentMethods, $params);
+        $this->usePaymentMethod($setup, $params);
+
+        return $this->attempt($setup, $params, $version);
+    }
+
+    /** The setup that a test means, whichever account it belongs to. */
+    public function onAnyAccount(string $id): ?SetupIntent
+    {
+        return $this->setups[$id] ?? null;
+    }
+
+    /** The customer chose a card in the browser. */
+    public function start(SetupIntent $setup): void
+    {
+        $setup->start();
+        if ($setup->paymentMethod === null) {
+            $card = $this->vault->makeCard('pm_card_visa', $setup->account);
+            $card->isUsed = true;
+            $setup->paymentMethod = $card->id;
+        }
+    }
+
+    /** "The SetupIntent's payment method will be attached to the Customer on successful setup." */
+    public function succeed(SetupIntent $setup): void
+    {
+        $this->vault->ensureUsable($setup->paymentMethod, $setup->customer);
+        $setup->succeed();
+        $this->vault->save($setup->paymentMethod, $setup->usage, $setup->customer);
+    }
+
+    /** @param  bool  $isNew  Its setup_intent.created event already shows the attempt. Checked in Stripe test mode on 2026-12-28. */
+    private function attempt(SetupIntent $setup, Parameters $params, ApiVersion $version, bool $isNew = false): Response
+    {
+        $card = $this->vault->card($setup->paymentMethod) ?? throw new LogicException('A setup was attempted without a card.');
+        if ($card->isDetached) {
+            throw StripeError::detachedCardInSetup($setup, $version);
+        }
+        $this->vault->ensureNotOrphaned($card, $params);
+        $this->vault->ensureCustomerExists($setup->customer, $params);
+        $planned = $this->outcomes->take() ?? TestCards::setup($card);
+
+        $setup->start();
+        if ($planned->code !== null) {
+            $error = CardDecline::error($planned->code);
+            if ($isNew) {
+                $setup->lastSetupError = $error;
+                $this->events->record('setup_intent.created', $setup);
+            }
+            $setup->fail($error);
+            $this->events->setup($setup);
+
+            throw StripeError::setupDeclined($setup, $version);
+        }
+        if ($planned->outcome === Outcome::RequiresAction) {
+            $setup->requireAction($params->string('return_url'));
+        } else {
+            $this->succeed($setup);
+        }
+        if ($isNew) {
+            $this->events->record('setup_intent.created', $setup);
+        }
+        $this->events->setup($setup);
+
+        return new Response(200, $setup->toArray($version), isLost: $planned->outcome === Outcome::SucceedsButLosesResponse);
+    }
+
+    private function usePaymentMethod(SetupIntent $setup, Parameters $params): void
+    {
+        $given = $params->string('payment_method');
+        if ($given === null) {
+            return;
+        }
+        if ($given !== $setup->paymentMethod) {
+            $setup->paymentMethod = $this->vault->useCard($given, $setup->customer, $setup->account, $params)->id;
+        }
+        $setup->status = 'requires_confirmation';
+    }
+
+    private function find(string $id, RecordedRequest $request): SetupIntent
+    {
+        $setup = $this->setups[$id] ?? null;
+
+        return $setup !== null && $setup->account === $request->account() ? $setup : throw StripeError::noSuchSetupIntent($id);
+    }
+}

@@ -1,0 +1,134 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+/**
+ * @internal
+ *
+ * @link https://docs.stripe.com/testing
+ */
+final class TestCards
+{
+    /** Stripe makes its refunds pending at first. */
+    public const PENDING_REFUND = 'pm_card_pendingRefund';
+
+    private const DECLINE_WHEN_ATTACHED = 'pm_card_chargeCustomerFail';
+
+    private const AUTHENTICATE_UNLESS_SET_UP = 'pm_card_authenticationRequiredOnSetup';
+
+    private const ALREADY_SET_UP = 'pm_card_authenticationRequiredSetupForOffSession';
+
+    private const ALWAYS_AUTHENTICATE = 'pm_card_authenticationRequired';
+
+    private const THREE_D_SECURE = 'pm_card_threeDSecure2Required';
+
+    /**
+     * Brand, last four digits, funding and country, as Stripe test mode returns them. Checked on 2026-12-28,
+     * except for the cards that always decline, whose digits come from the testing page.
+     */
+    private const CARDS = [
+        'pm_card_visa' => ['visa', '4242', 'credit', 'US'],
+        'pm_card_visa_debit' => ['visa', '5556', 'debit', 'US'],
+        'pm_card_mastercard' => ['mastercard', '4444', 'credit', 'US'],
+        'pm_card_mastercard_debit' => ['mastercard', '8210', 'debit', 'US'],
+        'pm_card_mastercard_prepaid' => ['mastercard', '5100', 'prepaid', 'US'],
+        'pm_card_amex' => ['amex', '8431', 'credit', 'US'],
+        'pm_card_discover' => ['discover', '9424', 'credit', 'US'],
+        'pm_card_diners' => ['diners', '0004', 'credit', 'US'],
+        'pm_card_jcb' => ['jcb', '0000', 'credit', 'JP'],
+        'pm_card_unionpay' => ['unionpay', '0005', 'credit', 'CN'],
+        // The refund of the second one fails some minutes later. In a test, lastRefund()->fails() is that moment.
+        self::PENDING_REFUND => ['visa', '7726', 'credit', 'US'],
+        'pm_card_refundFail' => ['visa', '5126', 'credit', 'US'],
+        self::DECLINE_WHEN_ATTACHED => ['visa', '0341', 'credit', 'US'],
+        self::AUTHENTICATE_UNLESS_SET_UP => ['visa', '3155', 'credit', 'FR'],
+        self::ALREADY_SET_UP => ['visa', '0446', 'credit', 'IT'],
+        self::ALWAYS_AUTHENTICATE => ['visa', '3184', 'credit', 'DE'],
+        self::THREE_D_SECURE => ['visa', '3220', 'credit', 'IE'],
+        'pm_card_visa_chargeDeclined' => ['visa', '0002', 'credit', 'US'],
+        'pm_card_visa_chargeDeclinedInsufficientFunds' => ['visa', '9995', 'credit', 'US'],
+        'pm_card_visa_chargeDeclinedLostCard' => ['visa', '9987', 'credit', 'US'],
+        'pm_card_visa_chargeDeclinedStolenCard' => ['visa', '9979', 'credit', 'US'],
+        'pm_card_visa_chargeDeclinedVelocityLimitExceeded' => ['visa', '6975', 'credit', 'US'],
+        'pm_card_chargeDeclinedExpiredCard' => ['visa', '0069', 'credit', 'US'],
+        'pm_card_chargeDeclinedIncorrectCvc' => ['visa', '0127', 'credit', 'US'],
+        'pm_card_chargeDeclinedProcessingError' => ['visa', '0119', 'credit', 'US'],
+    ];
+
+    private const DECLINE = [
+        'pm_card_visa_chargeDeclined' => 'generic_decline',
+        'pm_card_visa_chargeDeclinedInsufficientFunds' => 'insufficient_funds',
+        'pm_card_visa_chargeDeclinedLostCard' => 'lost_card',
+        'pm_card_visa_chargeDeclinedStolenCard' => 'stolen_card',
+        'pm_card_visa_chargeDeclinedVelocityLimitExceeded' => 'card_velocity_exceeded',
+        'pm_card_chargeDeclinedExpiredCard' => 'expired_card',
+        'pm_card_chargeDeclinedIncorrectCvc' => 'incorrect_cvc',
+        'pm_card_chargeDeclinedProcessingError' => 'processing_error',
+    ];
+
+    public static function isKnown(string $name): bool
+    {
+        return isset(self::CARDS[$name]);
+    }
+
+    /** @return array{string, string, string, string} Brand, last four digits, funding and country. */
+    public static function details(string $name): array
+    {
+        return self::CARDS[$name];
+    }
+
+    /** The code with which a card is always declined, or null. */
+    public static function decline(string $name): ?string
+    {
+        return self::DECLINE[$name] ?? null;
+    }
+
+    /**
+     * How a payment with this card ends. Null when the documentation does not settle it.
+     *
+     * @link https://docs.stripe.com/testing#authentication-and-setup
+     */
+    public static function payment(PaymentMethod $card, bool $isOffSession): ?PlannedOutcome
+    {
+        return match ($card->testCard) {
+            self::ALWAYS_AUTHENTICATE, self::THREE_D_SECURE => new PlannedOutcome(Outcome::RequiresAction),
+            self::ALREADY_SET_UP => new PlannedOutcome($isOffSession ? Outcome::Succeeds : Outcome::RequiresAction),
+            // Also without a customer. Checked in Stripe test mode on 2026-12-28.
+            self::DECLINE_WHEN_ATTACHED => new PlannedOutcome(Outcome::Declines, 'generic_decline'),
+            // After setup, one table says that on-session payments still authenticate and the other that they do not.
+            self::AUTHENTICATE_UNLESS_SET_UP => match (true) {
+                $card->setUpFor === null => new PlannedOutcome(Outcome::RequiresAction),
+                $card->setUpFor === 'off_session' && $isOffSession => new PlannedOutcome(Outcome::Succeeds),
+                default => null,
+            },
+            default => self::ordinary($card),
+        };
+    }
+
+    /** How setting this card up ends. Checked in Stripe test mode on 2026-12-28. */
+    public static function setup(PaymentMethod $card): PlannedOutcome
+    {
+        return match ($card->testCard) {
+            self::ALWAYS_AUTHENTICATE, self::AUTHENTICATE_UNLESS_SET_UP, self::ALREADY_SET_UP, self::THREE_D_SECURE => new PlannedOutcome(Outcome::RequiresAction),
+            default => self::ordinary($card),
+        };
+    }
+
+    /**
+     * Whether the bank turned the payment down, which leaves a charge. For the other cards Stripe asks for
+     * authentication itself, and no charge is made. Checked in Stripe test mode on 2026-12-28.
+     */
+    public static function isAskedByBank(PaymentMethod $card): bool
+    {
+        return $card->testCard === self::AUTHENTICATE_UNLESS_SET_UP;
+    }
+
+    private static function ordinary(PaymentMethod $card): PlannedOutcome
+    {
+        $code = self::decline($card->testCard);
+
+        return $code === null ? new PlannedOutcome(Outcome::Succeeds) : new PlannedOutcome(Outcome::Declines, $code);
+    }
+}

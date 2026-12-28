@@ -1,0 +1,179 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
+
+/**
+ * The refund endpoints and the rules that Stripe documents for them.
+ *
+ * @internal
+ */
+final class Refunds
+{
+    private const CREATE = 'POST /v1/refunds';
+
+    private const UPDATE = 'POST /v1/refunds/{refund}';
+
+    private const CANCEL = 'POST /v1/refunds/{refund}/cancel';
+
+    /** @var array<string, Refund> */
+    private array $refunds = [];
+
+    public function __construct(
+        private readonly PaymentIntents $payments,
+        private readonly Events $events,
+        public readonly OutcomeQueue $outcomes = new OutcomeQueue,
+    ) {}
+
+    /** @link https://docs.stripe.com/api/refunds/create */
+    public function create(RecordedRequest $request, ApiVersion $version): Response
+    {
+        if (array_key_exists('transfer_data', $request->params)) {
+            // On the API page, but not in the OpenAPI specification that the list of known parameters comes from.
+            throw UnsupportedRequest::detail($request->method, $request->path, 'the transfer_data parameter');
+        }
+
+        $params = Parameters::read($request, $version, self::CREATE, ['amount', 'charge', 'metadata', 'payment_intent', 'reason']);
+        $reason = $params->oneOf('reason', ['duplicate', 'fraudulent', 'requested_by_customer']);
+        $metadata = $params->map('metadata');
+        $given = $params->string('amount');
+        $amount = $given === null ? null : $params->amount('amount', $given);
+
+        $payment = $this->payment($params, $request);
+        $amount = $this->refundable($payment, $amount, $params);
+
+        $planned = $this->outcomes->take();
+        if ($planned?->outcome === Outcome::IsRejected) {
+            $payment->refundRefusal = $planned->code;
+
+            throw StripeError::refundRefused((string) $planned->code);
+        }
+
+        $refund = new Refund($payment, $amount, $reason, Metadata::merge([], $metadata));
+        if ($planned?->outcome === Outcome::StaysPending || ($planned === null && $this->payments->cardOf($payment) === TestCards::PENDING_REFUND)) {
+            $refund->status = 'pending';
+        }
+        $this->refunds[$refund->id] = $refund;
+        $this->events->refundCreated($refund);
+
+        return new Response(200, $refund->toArray($version), isLost: $planned?->outcome === Outcome::SucceedsButLosesResponse);
+    }
+
+    /** @link https://docs.stripe.com/api/refunds/retrieve */
+    public function retrieve(RecordedRequest $request, string $id, ApiVersion $version): Response
+    {
+        foreach (array_keys($request->params) as $name) {
+            throw UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter");
+        }
+
+        return new Response(200, $this->find($id, $request)->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/refunds/update */
+    public function update(RecordedRequest $request, string $id, ApiVersion $version): Response
+    {
+        $params = Parameters::read($request, $version, self::UPDATE, ['metadata']);
+        $metadata = ($request->params['metadata'] ?? null) === '' ? '' : $params->map('metadata');
+
+        $refund = $this->find($id, $request);
+        $before = clone $refund;
+        $refund->metadata = Metadata::merge($refund->metadata, $metadata);
+        $this->events->refundChanged($before, $refund);
+
+        return new Response(200, $refund->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/refunds/cancel */
+    public function cancel(RecordedRequest $request, string $id, ApiVersion $version): never
+    {
+        Parameters::read($request, $version, self::CANCEL, []);
+
+        throw StripeError::refundNotCancelable($this->find($id, $request));
+    }
+
+    public function last(): ?Refund
+    {
+        return $this->refunds === [] ? null : $this->refunds[array_key_last($this->refunds)];
+    }
+
+    /** @return list<RefundRecord> */
+    public function records(): array
+    {
+        return array_values(array_map(fn (Refund $refund): RefundRecord => new RefundRecord(
+            $refund->id,
+            $refund->payment->id,
+            $refund->amount,
+            $refund->payment->currency,
+            $refund->status,
+            $refund->payment->account,
+        ), $this->refunds));
+    }
+
+    /** @link https://docs.stripe.com/refunds A PaymentIntent and its charge name the same money. */
+    private function payment(Parameters $params, RecordedRequest $request): PaymentIntent
+    {
+        $id = $params->string('payment_intent');
+        $charge = $params->string('charge');
+
+        return match (true) {
+            $id !== null && $charge !== null => throw StripeError::twoRefundTargets(),
+            $id !== null => $this->payments->named($id, $request->account()) ?? throw StripeError::noSuchRefundTarget('payment_intent', $id),
+            $charge !== null => $this->payments->withCharge($charge, $request->account()) ?? throw StripeError::noSuchRefundTarget('charge', $charge),
+            default => throw StripeError::missingRefundTarget(),
+        };
+    }
+
+    /**
+     * The amount to refund, once every rule allows it.
+     *
+     * @link https://docs.stripe.com/api/refunds/create "until the entire charge has been refunded"
+     *
+     * @param  int|null  $amount  All that is left when null.
+     */
+    private function refundable(PaymentIntent $payment, ?int $amount, Parameters $params): int
+    {
+        if ($payment->status === 'processing') {
+            throw $params->unsupported('refunding a processing payment, which depends on the payment method,');
+        }
+        if ($payment->status !== 'succeeded') {
+            throw StripeError::nothingToRefund($payment);
+        }
+        if ($payment->refundRefusal !== null) {
+            throw StripeError::refundRefused($payment->refundRefusal);
+        }
+
+        $failed = $this->total($payment, isFailed: true);
+        $left = $payment->amountReceived - $this->total($payment, isFailed: false);
+
+        // Whether the money from a failed refund can be refunded again is not documented, so only what was never refunded is certain.
+        if ($left > 0 && $failed > 0 && ($amount === null || $amount > $left - $failed)) {
+            throw $params->unsupported('refunding money again after its refund failed, which Stripe does not document,');
+        }
+        if ($left === 0) {
+            throw StripeError::refundRefused('charge_already_refunded');
+        }
+        if ($amount > $left) {
+            throw StripeError::refundTooLarge($amount, $left);
+        }
+
+        return $amount ?? $left;
+    }
+
+    private function total(PaymentIntent $payment, bool $isFailed): int
+    {
+        return array_sum(array_map(
+            fn (Refund $refund): int => $refund->payment === $payment && ($refund->status === 'failed') === $isFailed ? $refund->amount : 0,
+            $this->refunds,
+        ));
+    }
+
+    private function find(string $id, RecordedRequest $request): Refund
+    {
+        $refund = $this->refunds[$id] ?? null;
+
+        return $refund?->payment->account === $request->account() && $refund !== null ? $refund : throw StripeError::noSuchRefund($id);
+    }
+}

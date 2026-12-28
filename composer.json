@@ -1,0 +1,70 @@
+{
+    "name": "jonobuilds/stripe-fake",
+    "description": "Fakes Stripe inside your Pest and PHPUnit tests, through the official stripe-php library, with no network access.",
+    "type": "library",
+    "license": "MIT",
+    "keywords": [
+        "testing",
+        "stripe",
+        "pest",
+        "phpunit",
+        "fake",
+        "mock",
+        "payments",
+        "webhooks",
+        "laravel"
+    ],
+    "homepage": "https://github.com/jonobuilds/stripe-fake",
+    "authors": [
+        {
+            "name": "Jonathan MacGregor"
+        }
+    ],
+    "require": {
+        "php": "^8.3",
+        "stripe/stripe-php": "~12.8.1 || ~24.0.0"
+    },
+    "require-dev": {
+        "laravel/pint": "^1.24",
+        "league/openapi-psr7-validator": "^0.24",
+        "pestphp/pest": "^3.8.7 || ^4.7 || ^5.5",
+        "phpstan/phpstan": "^2.1"
+    },
+    "suggest": {
+        "pestphp/pest": "Adds the toHaveCaptured() family of expectations and automatic clean-up."
+    },
+    "autoload": {
+        "psr-4": {
+            "JonoBuilds\\StripeFake\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "JonoBuilds\\StripeFake\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "pest": {
+            "plugins": [
+                "JonoBuilds\\StripeFake\\Pest\\Plugin"
+            ]
+        }
+    },
+    "scripts": {
+        "test": "pest",
+        "test:contract": "pest tests/Contract",
+        "analyse": "phpstan analyse --memory-limit=512M",
+        "format": "pint",
+        "check": [
+            "pint --test",
+            "@analyse",
+            "@test"
+        ]
+    },
+    "config": {
+        "allow-plugins": {
+            "pestphp/pest-plugin": true
+        },
+        "sort-packages": true
+    }
+}
