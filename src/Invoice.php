@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 /**
- * The first invoice of a subscription, which Stripe finalises at once.
+ * An invoice for one period of a subscription. The first one is finalised at once, and the others start as a draft.
  *
  * @internal
  *
@@ -21,12 +21,17 @@ final class Invoice
 
     public readonly ?string $account;
 
-    /** @var 'open'|'paid'|'void' */
-    public string $status = 'open';
+    private const HOUR = 60 * 60;
+
+    /** Stripe chooses the time of each retry. This is the fake's own: https://docs.stripe.com/billing/revenue-recovery/smart-retries */
+    private const UNTIL_NEXT_ATTEMPT = 48 * self::HOUR;
+
+    /** @var 'draft'|'open'|'paid'|'void' */
+    public string $status = 'draft';
 
     public ?PaymentIntent $payment = null;
 
-    /** Set when the invoice is kept. */
+    /** Set when the invoice is finalised. */
     public ?string $number = null;
 
     public bool $isAttempted = false;
@@ -35,6 +40,17 @@ final class Invoice
 
     /** Whether Stripe goes on trying to collect the money. */
     public bool $isCollecting = false;
+
+    /** When Stripe tries again by itself. */
+    public ?int $nextAttemptAt = null;
+
+    /** Whether it starts the subscription. */
+    public readonly bool $isFirst;
+
+    /** @var array{start: int, end: int} What came before it. For the first invoice that is nothing. */
+    private readonly array $period;
+
+    private ?int $finalizedAt = null;
 
     private readonly string $paymentId;
 
@@ -56,7 +72,9 @@ final class Invoice
     {
         $this->id = Id::make('in');
         $this->paymentId = Id::make('inpay');
-        $this->created = $subscription->created;
+        $this->created = $subscription->periodStart;
+        $this->isFirst = $subscription->latestInvoice === null;
+        $this->period = ['start' => $subscription->latestInvoice->lines[0]->period['start'] ?? $this->created, 'end' => $this->created];
         $this->account = $subscription->account;
         $this->amount = array_sum(array_map(fn (InvoiceLine $line): int => $line->amount, $lines));
         $this->customer = [
@@ -70,14 +88,41 @@ final class Invoice
         $this->paymentMethodTypes = $subscription->paymentMethodTypes;
     }
 
+    /** @link https://docs.stripe.com/billing/invoices/subscription "Stripe waits one hour" before it finalises the invoice of a renewal. */
+    public function collectLater(): void
+    {
+        $this->isCollecting = true;
+        $this->nextAttemptAt = $this->created + self::HOUR;
+    }
+
+    public function finalize(string $number): void
+    {
+        $this->status = 'open';
+        $this->number = $number;
+        $this->finalizedAt = $this->nextAttemptAt ?? $this->created;
+        $this->nextAttemptAt = null;
+        $this->subscription->moveTo($this->finalizedAt);
+    }
+
+    public function planNextAttempt(): void
+    {
+        $this->nextAttemptAt = $this->subscription->now() + self::UNTIL_NEXT_ATTEMPT;
+    }
+
+    public function stopCollecting(): void
+    {
+        $this->isCollecting = false;
+        $this->nextAttemptAt = null;
+    }
+
     /** How attempts are counted comes from Stripe test mode, checked on 2026-12-28. The first one counts, and what the customer does after it does not. */
     public function pay(): void
     {
         $this->status = 'paid';
         $this->isAttempted = true;
         $this->attemptCount = $this->amount === 0 ? 0 : max(1, $this->attemptCount);
-        $this->isCollecting = false;
-        $this->paidAt = time();
+        $this->stopCollecting();
+        $this->paidAt = $this->subscription->now();
     }
 
     public function fail(): void
@@ -90,8 +135,8 @@ final class Invoice
     public function void(): void
     {
         $this->status = 'void';
-        $this->isCollecting = false;
-        $this->voidedAt = time();
+        $this->stopCollecting();
+        $this->voidedAt = $this->subscription->now();
     }
 
     /**
@@ -110,13 +155,13 @@ final class Invoice
                 'object' => 'invoice_payment',
                 'amount_paid' => $this->status === 'paid' ? $this->amount : null,
                 'amount_requested' => $this->amount,
-                'created' => $this->created,
+                'created' => $this->finalizedAt,
                 'currency' => $this->subscription->currency,
                 'invoice' => $this->id,
                 'is_default' => true,
                 'livemode' => false,
                 'payment' => ['payment_intent' => $this->payment->id, 'type' => 'payment_intent'],
-                'status' => ['open' => 'open', 'paid' => 'paid', 'void' => 'canceled'][$this->status],
+                'status' => ['draft' => 'open', 'open' => 'open', 'paid' => 'paid', 'void' => 'canceled'][$this->status],
                 'status_transitions' => ['canceled_at' => $this->voidedAt, 'paid_at' => $this->paidAt],
             ]],
             'has_more' => false,
@@ -145,6 +190,7 @@ final class Invoice
     {
         $isOlder = $version === ApiVersion::August2023;
         $isPaid = $this->status === 'paid';
+        $isDraft = $this->status === 'draft';
 
         return [
             'id' => $this->id,
@@ -161,7 +207,7 @@ final class Invoice
             'attempted' => $this->isAttempted,
             'auto_advance' => $this->isCollecting,
             'automatic_tax' => ['enabled' => false, 'status' => null, ...($isOlder ? [] : ['disabled_reason' => null, 'liability' => null, 'provider' => null])],
-            'billing_reason' => 'subscription_create',
+            'billing_reason' => $this->isFirst ? 'subscription_create' : 'subscription_cycle',
             'collection_method' => 'charge_automatically',
             'created' => $this->created,
             'currency' => $this->subscription->currency,
@@ -176,12 +222,12 @@ final class Invoice
             'description' => null,
             'discounts' => [],
             'due_date' => null,
-            'effective_at' => $this->created,
-            'ending_balance' => 0,
+            'effective_at' => $this->finalizedAt,
+            'ending_balance' => $isDraft ? null : 0,
             'footer' => null,
             'from_invoice' => null,
-            'hosted_invoice_url' => "https://invoice.stripe.com/i/{$this->id}",
-            'invoice_pdf' => "https://pay.stripe.com/invoice/{$this->id}/pdf",
+            'hosted_invoice_url' => $isDraft ? null : "https://invoice.stripe.com/i/{$this->id}",
+            'invoice_pdf' => $isDraft ? null : "https://pay.stripe.com/invoice/{$this->id}/pdf",
             'last_finalization_error' => null,
             'latest_revision' => null,
             'lines' => [
@@ -192,12 +238,12 @@ final class Invoice
             ],
             'livemode' => false,
             'metadata' => (object) [],
-            'next_payment_attempt' => null,
+            'next_payment_attempt' => $this->nextAttemptAt,
             'number' => $this->number,
             'on_behalf_of' => null,
             'payment_settings' => ['default_mandate' => null, 'payment_method_options' => null, 'payment_method_types' => $this->paymentMethodTypes],
-            'period_end' => $this->created,
-            'period_start' => $this->created,
+            'period_end' => $this->period['end'],
+            'period_start' => $this->period['start'],
             'post_payment_credit_notes_amount' => 0,
             'pre_payment_credit_notes_amount' => 0,
             'receipt_number' => null,
@@ -207,7 +253,7 @@ final class Invoice
             'starting_balance' => 0,
             'statement_descriptor' => null,
             'status' => $this->status,
-            'status_transitions' => ['finalized_at' => $this->created, 'marked_uncollectible_at' => null, 'paid_at' => $this->paidAt, 'voided_at' => $this->voidedAt],
+            'status_transitions' => ['finalized_at' => $this->finalizedAt, 'marked_uncollectible_at' => null, 'paid_at' => $this->paidAt, 'voided_at' => $this->voidedAt],
             'subtotal' => $this->amount,
             'subtotal_excluding_tax' => $this->amount,
             'test_clock' => null,
@@ -231,7 +277,7 @@ final class Invoice
             ] : [
                 'amount_overpaid' => 0,
                 'amount_paid_off_stripe' => 0, // The specification requires it, but Stripe test mode leaves it out. Checked on 2026-12-28.
-                'automatically_finalizes_at' => null,
+                'automatically_finalizes_at' => $isDraft ? $this->nextAttemptAt : null,
                 'customer_account' => null,
                 'issuer' => ['type' => 'self'],
                 'parent' => [

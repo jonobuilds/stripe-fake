@@ -48,14 +48,16 @@ final class Price
     }
 
     /**
-     * When a period that starts now ends. A month without the same day ends on its last one. Checked in Stripe test
-     * mode with test clocks on 2026-12-28.
+     * When a number of periods since a start are over. A month without the same day ends on its last one, and the next
+     * month has the day again, which is why every period counts from the first. Checked in Stripe test mode with test
+     * clocks on 2026-12-28.
      *
      * @link https://docs.stripe.com/billing/subscriptions/billing-cycle
      */
-    public function periodEnd(int $start): int
+    public function periodEnd(int $start, int $periods = 1): int
     {
         ['interval' => $interval, 'interval_count' => $count] = $this->recurring ?? throw new LogicException('A one-time price has no period.');
+        $count *= $periods;
         if ($interval === 'day' || $interval === 'week') {
             return $start + $count * ($interval === 'day' ? 1 : 7) * 24 * 60 * 60;
         }

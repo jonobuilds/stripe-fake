@@ -9,12 +9,12 @@ final class Subscription
 {
     public readonly string $id;
 
-    /** @var 'active'|'canceled'|'incomplete'|'incomplete_expired'|'trialing' */
+    /** @var 'active'|'canceled'|'incomplete'|'incomplete_expired'|'past_due'|'paused'|'trialing'|'unpaid' */
     public string $status = 'incomplete';
 
-    public readonly int $periodStart;
+    public int $periodStart;
 
-    public readonly int $periodEnd;
+    public int $periodEnd;
 
     public ?string $defaultPaymentMethod = null;
 
@@ -48,6 +48,14 @@ final class Subscription
 
     public ?string $cancellationFeedback = null;
 
+    public ?int $pausedAt = null;
+
+    /** The periods since the billing cycle began, with the current one. */
+    private int $periods;
+
+    /** How many seconds this subscription is ahead of the clock of the test. */
+    private int $ahead = 0;
+
     /** @param  non-empty-list<SubscriptionItem>  $items  All with the same interval. */
     public function __construct(
         public readonly string $customer,
@@ -60,6 +68,30 @@ final class Subscription
         $this->id = Id::make('sub');
         $this->periodStart = $created;
         $this->periodEnd = $trialEnd ?? $items[0]->price->periodEnd($created);
+        $this->periods = $trialEnd === null ? 1 : 0;
+    }
+
+    /** The time for this subscription. After a renewal that is later than for the test. */
+    public function now(): int
+    {
+        return time() + $this->ahead;
+    }
+
+    /** Time never goes back. */
+    public function moveTo(int $time): void
+    {
+        $this->ahead = max($this->ahead, $time - time());
+    }
+
+    /** The next period starts when this one, or the trial, is over. */
+    public function startNextPeriod(): void
+    {
+        $this->periodStart = $this->periodEnd;
+        $this->periodEnd = $this->items[0]->price->periodEnd($this->billingCycleStart(), ++$this->periods);
+        $this->moveTo($this->periodStart);
+        if ($this->status === 'trialing') {
+            $this->status = 'active';
+        }
     }
 
     public function hasEnded(): bool
@@ -76,7 +108,7 @@ final class Subscription
     public function cancelAtPeriodEnd(): void
     {
         $this->cancelsAtPeriodEnd = true;
-        $this->canceledAt = time();
+        $this->canceledAt = $this->now();
         $this->cancellationReason = 'cancellation_requested';
     }
 
@@ -93,7 +125,7 @@ final class Subscription
     {
         $this->status = $this->status === 'incomplete' ? 'incomplete_expired' : 'canceled';
         $this->cancelsAtPeriodEnd = false;
-        $this->endedAt = time();
+        $this->endedAt = $this->now();
         $this->canceledAt ??= $this->endedAt;
         $this->cancellationReason = 'cancellation_requested';
     }
@@ -103,6 +135,40 @@ final class Subscription
     {
         $this->status = 'canceled';
         $this->endedAt = $this->periodEnd;
+        $this->canceledAt ??= $this->periodEnd;
+        $this->cancellationReason = 'cancellation_requested';
+        $this->moveTo($this->periodEnd);
+    }
+
+    /** The first payment was not made in time. */
+    public function expire(): void
+    {
+        $this->status = 'incomplete_expired';
+        $this->cancelsAtPeriodEnd = false;
+        $this->endedAt = $this->now();
+        $this->canceledAt ??= $this->endedAt;
+    }
+
+    /** Stripe has given up on an invoice. */
+    public function endUnpaid(): void
+    {
+        $this->status = 'canceled';
+        $this->endedAt = $this->now();
+        $this->canceledAt ??= $this->endedAt;
+        $this->cancellationReason = 'payment_failed';
+    }
+
+    /** The trial is over and there is no card. */
+    public function pause(): void
+    {
+        $this->moveTo($this->periodEnd);
+        $this->status = 'paused';
+        $this->pausedAt = $this->periodEnd;
+    }
+
+    private function billingCycleStart(): int
+    {
+        return $this->trialEnd ?? $this->created;
     }
 
     /**
@@ -120,7 +186,7 @@ final class Subscription
             'application' => null,
             'application_fee_percent' => null,
             'automatic_tax' => ['enabled' => false, ...($isOlder ? [] : ['disabled_reason' => null, 'liability' => null])],
-            'billing_cycle_anchor' => $this->trialEnd ?? $this->created,
+            'billing_cycle_anchor' => $this->billingCycleStart(),
             'billing_thresholds' => null,
             'cancel_at' => $this->cancelsAtPeriodEnd ? $this->periodEnd : null,
             'cancel_at_period_end' => $this->cancelsAtPeriodEnd,
@@ -185,6 +251,11 @@ final class Subscription
                 'discounts' => [],
                 'invoice_settings' => ['account_tax_ids' => null, 'custom_fields' => null, 'description' => null, 'footer' => null, 'issuer' => ['type' => 'self']],
                 'managed_payments' => ['enabled' => false],
+                ...($this->status === 'paused' ? ['status_details' => ['paused' => [
+                    'subscription' => ['type' => 'trial_end_without_payment_method'],
+                    'transitioned_at' => $this->pausedAt,
+                    'type' => 'subscription',
+                ]]] : []),
             ]),
         ];
     }

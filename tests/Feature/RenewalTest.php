@@ -1,0 +1,583 @@
+<?php
+
+declare(strict_types=1);
+
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\StripeFake;
+use Stripe\Event;
+use Stripe\Exception\CardException;
+use Stripe\Invoice;
+use Stripe\StripeObject;
+use Stripe\Subscription;
+
+/*
+ * What a subscription does after its first invoice. Every expected status, count and event comes from test clocks in
+ * Stripe test mode, checked on 2026-12-28.
+ *
+ * https://docs.stripe.com/billing/subscriptions/overview
+ */
+
+const HOUR = 3600;
+const DAY = 24 * HOUR;
+const BROKEN = 'pm_card_chargeCustomerFail';
+const RENEWED = ['invoice.created', 'customer.subscription.updated', 'payment_intent.created', 'invoice.finalized'];
+
+beforeEach(function () {
+    $this->fake = StripeFake::install();
+});
+
+function again(Subscription $subscription): Subscription
+{
+    return stripe()->subscriptions->retrieve($subscription->id);
+}
+
+/** The ID of a price that is due every week. */
+function weekly(int $amount = 1000): string
+{
+    return stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => $amount, 'recurring' => ['interval' => 'week'], 'product_data' => ['name' => 'Plan']])->id;
+}
+
+/** From now on the customer pays with this card. */
+function changeCard(Subscription $subscription, string $card): void
+{
+    stripe()->customers->update($subscription->customer, ['invoice_settings' => ['default_payment_method' => savedCard($subscription->customer, $card)]]);
+}
+
+/** A subscription whose renewal was declined. */
+function pastDue(array $extra = []): Subscription
+{
+    $subscription = subscribe(extra: $extra);
+    changeCard($subscription, BROKEN);
+    test()->fake->subscription($subscription->id)->renews();
+
+    return again($subscription);
+}
+
+/** What happens, and which events that sends. */
+function listenTo(callable $call): array
+{
+    $before = count(test()->fake->events());
+    $call();
+
+    return sentAfter($before);
+}
+
+/** The object in the last event of a type. */
+function contentOf(string $type): StripeObject
+{
+    return Event::constructFrom(json_decode(test()->fake->lastEvent($type)->payload, true))->data->object;
+}
+
+function isDelinquent(Subscription $subscription): bool
+{
+    return stripe()->customers->retrieve($subscription->customer)->delinquent;
+}
+
+/** What an application looks at to see how collecting an invoice goes. */
+function progress(Invoice $invoice): array
+{
+    return [$invoice->status, $invoice->attempted, $invoice->attempt_count, $invoice->auto_advance, $invoice->next_payment_attempt !== null];
+}
+
+it('renews a subscription and takes the payment', function () {
+    $subscription = subscribe();
+    [$start, $end] = periodOf($subscription);
+    $first = $subscription->latest_invoice;
+
+    $events = listenTo(fn () => $this->fake->subscription($subscription->id)->renews());
+    $renewed = again($subscription);
+    $invoice = invoiceOf($renewed);
+    $payment = paymentOf($renewed);
+
+    expect($renewed->status)->toBe('active')
+        ->and(periodOf($renewed)[0])->toBe($end)
+        ->and(periodOf($renewed)[1])->toBeGreaterThan($end + 27 * DAY)
+        ->and($renewed->billing_cycle_anchor)->toBe($start)
+        ->and($renewed->latest_invoice)->not->toBe($first)
+        ->and($invoice->billing_reason)->toBe('subscription_cycle')
+        ->and(progress($invoice))->toBe(['paid', true, 1, false, false])
+        ->and([$invoice->period_start, $invoice->period_end, $invoice->created])->toBe([$start, $end, $end])
+        ->and([$invoice->status_transitions->finalized_at, $invoice->effective_at, $invoice->status_transitions->paid_at])->toBe([$end + HOUR, $end + HOUR, $end + HOUR])
+        ->and([$invoice->lines->data[0]->period->start, $invoice->lines->data[0]->period->end])->toBe(periodOf($renewed))
+        ->and([$payment->status, $payment->amount, $payment->description, $payment->setup_future_usage])->toBe(['succeeded', 1000, 'Subscription update', null])
+        ->and($events)->toBe([...RENEWED, 'payment_intent.succeeded', 'invoice.updated', 'invoice.paid', 'invoice.payment_succeeded'])
+        ->and($this->fake)->toHaveCapturedTimes(2)->toHaveCaptured(2000, 'gbp');
+});
+
+it('leaves the invoices of earlier periods as they were', function () {
+    $subscription = subscribe(extra: ['trial_period_days' => 14]);
+    $before = invoiceOf($subscription)->toArray();
+
+    $this->fake->subscription($subscription->id)->trialEnds();
+    $this->fake->subscription($subscription->id)->renews();
+
+    expect(stripe()->invoices->retrieve($before['id'])->toArray())->toBe($before)
+        ->and(stripe()->invoices->all(['subscription' => $subscription->id])->data)->toHaveCount(3);
+});
+
+it('announces the invoice before it is finalised', function () {
+    $subscription = subscribe();
+    [, $end] = periodOf($subscription);
+
+    $this->fake->subscription($subscription->id)->renews();
+    $draft = contentOf('invoice.created');
+    $open = contentOf('invoice.finalized');
+
+    expect(progress($draft))->toBe(['draft', false, 0, true, true])
+        ->and([$draft->next_payment_attempt, $draft->number, $draft->hosted_invoice_url, $draft->effective_at, $draft->status_transitions->finalized_at])->toBe([$end + HOUR, null, null, null, null])
+        ->and([$open->status, $open->number === null, $open->next_payment_attempt])->toBe(['open', false, null]);
+});
+
+it('is past due when the renewal is declined', function () {
+    $subscription = subscribe();
+    changeCard($subscription, BROKEN);
+
+    $events = listenTo(fn () => $this->fake->subscription($subscription->id)->renews());
+    $invoice = invoiceOf($late = again($subscription));
+    $payment = paymentOf($late);
+
+    expect($late->status)->toBe('past_due')
+        ->and(progress($invoice))->toBe(['open', true, 1, true, true])
+        ->and($invoice->next_payment_attempt)->toBeGreaterThan($invoice->status_transitions->finalized_at)
+        ->and([$payment->status, $payment->last_payment_error->code])->toBe(['requires_payment_method', 'card_declined'])
+        ->and(isDelinquent($late))->toBeTrue()
+        ->and($events)->toBe([
+            ...RENEWED, 'payment_intent.payment_failed', 'invoice.updated', 'customer.updated', 'customer.subscription.updated',
+            'invoice.updated', 'invoice.payment_failed',
+        ])
+        ->and($this->fake)->toHaveCapturedOnce();
+});
+
+it('lets the test decline a renewal, whatever the card', function () {
+    $subscription = subscribe();
+
+    $this->fake->subscription($subscription->id)->failsToRenew('insufficient_funds');
+
+    expect(again($subscription)->status)->toBe('past_due')
+        ->and(paymentOf(again($subscription))->last_payment_error->decline_code)->toBe('insufficient_funds');
+});
+
+it('leaves the outcome that a test planned to the application', function () {
+    $subscription = subscribe();
+    $this->fake->nextConfirmation()->declines('lost_card');
+
+    $this->fake->subscription($subscription->id)->renews();
+
+    expect(again($subscription)->status)->toBe('active')
+        ->and(fn () => stripe()->paymentIntents->create(confirmed()))->toThrow(CardException::class);
+});
+
+it('waits for the customer when the renewal needs authentication', function (Closure $renew) {
+    $subscription = subscribe();
+
+    $events = listenTo(fn () => $renew($this->fake, $subscription));
+    $invoice = invoiceOf($late = again($subscription));
+
+    expect($late->status)->toBe('past_due')
+        ->and(progress($invoice))->toBe(['open', true, 0, true, false])
+        ->and(paymentOf($late)->status)->toBe('requires_action')
+        ->and(isDelinquent($late))->toBeTrue()
+        ->and(array_slice($events, -9))->toContain('payment_intent.payment_failed', 'payment_intent.requires_action', 'invoice.payment_failed', 'invoice.payment_action_required');
+
+    $this->fake->browser(paymentOf($late)->id)->completesAuthentication();
+
+    expect(again($subscription)->status)->toBe('active')
+        ->and(progress(invoiceOf($late)))->toBe(['paid', true, 1, false, false])
+        ->and(isDelinquent($late))->toBeFalse();
+})->with([
+    'chosen by the test' => fn (StripeFake $fake, Subscription $subscription) => $fake->subscription($subscription->id)->renewalRequiresAction(),
+    'asked by the card' => function (StripeFake $fake, Subscription $subscription) {
+        changeCard($subscription, 'pm_card_authenticationRequired');
+        $fake->subscription($subscription->id)->renews();
+    },
+]);
+
+it('fails to renew without a card', function () {
+    $subscription = subscribe();
+    stripe()->paymentMethods->detach(stripe()->customers->retrieve($subscription->customer)->invoice_settings->default_payment_method);
+
+    $events = listenTo(fn () => $this->fake->subscription($subscription->id)->renews());
+    $late = again($subscription);
+
+    expect($late->status)->toBe('past_due')
+        ->and(progress(invoiceOf($late)))->toBe(['open', true, 1, true, true])
+        ->and(paymentOf($late)->last_payment_error)->toBeNull()
+        ->and($events)->not->toContain('payment_intent.payment_failed')
+        ->and($events)->toContain('invoice.payment_failed');
+});
+
+it('is active again once the customer pays', function () {
+    $subscription = pastDue();
+
+    $events = listenTo(fn () => stripe()->paymentIntents->confirm(paymentOf($subscription)->id, ['payment_method' => 'pm_card_visa', 'return_url' => 'https://shop.test']));
+
+    expect(again($subscription)->status)->toBe('active')
+        ->and(progress(invoiceOf($subscription)))->toBe(['paid', true, 1, false, false])
+        ->and(isDelinquent($subscription))->toBeFalse()
+        ->and($events)->toBe(['payment_intent.succeeded', 'invoice.updated', 'invoice.paid', 'invoice.payment_succeeded', 'customer.subscription.updated', 'customer.updated']);
+});
+
+it('lets the customer use another card while the first one waits for authentication', function () {
+    $subscription = subscribe();
+    $this->fake->subscription($subscription->id)->renewalRequiresAction();
+
+    stripe()->paymentIntents->confirm(paymentOf(again($subscription))->id, ['payment_method' => 'pm_card_visa', 'return_url' => 'https://shop.test']);
+
+    expect(again($subscription)->status)->toBe('active');
+});
+
+it('tries again with the card that the customer has now', function () {
+    $subscription = pastDue();
+    $next = invoiceOf($subscription)->next_payment_attempt;
+    changeCard($subscription, 'pm_card_visa');
+
+    $events = listenTo(fn () => $this->fake->subscription($subscription->id)->retries());
+
+    expect(again($subscription)->status)->toBe('active')
+        ->and(progress($invoice = invoiceOf($subscription)))->toBe(['paid', true, 2, false, false])
+        ->and($invoice->status_transitions->paid_at)->toBe($next)
+        ->and($events)->toBe(['payment_intent.succeeded', 'invoice.updated', 'invoice.paid', 'invoice.payment_succeeded', 'customer.subscription.updated', 'customer.updated']);
+});
+
+it('waits for the customer when a retry needs authentication', function (string $card, int $attempts) {
+    $subscription = pastDue();
+    changeCard($subscription, $card);
+
+    $events = listenTo(fn () => $this->fake->subscription($subscription->id)->retries());
+
+    expect(again($subscription)->status)->toBe('past_due')
+        ->and(progress(invoiceOf($subscription)))->toBe(['open', true, $attempts, true, false])
+        ->and(paymentOf($subscription)->status)->toBe('requires_action')
+        ->and($events)->toBe(['payment_intent.payment_failed', 'payment_intent.requires_action', 'invoice.payment_failed', 'invoice.payment_action_required', 'invoice.updated']);
+})->with([
+    'asked by Stripe' => ['pm_card_authenticationRequired', 1],
+    'asked by the bank' => ['pm_card_authenticationRequiredOnSetup', 2],
+]);
+
+it('stays past due while the retries fail', function (Closure $retry, array $events) {
+    $subscription = pastDue();
+    $next = invoiceOf($subscription)->next_payment_attempt;
+
+    $sent = listenTo(fn () => $retry($this->fake->subscription($subscription->id), $subscription));
+
+    expect(again($subscription)->status)->toBe('past_due')
+        ->and(progress($invoice = invoiceOf($subscription)))->toBe(['open', true, 2, true, true])
+        ->and($invoice->next_payment_attempt)->toBeGreaterThan($next)
+        ->and($sent)->toBe($events);
+})->with([
+    'by the card' => [fn ($times) => $times->retries(), ['payment_intent.payment_failed', 'invoice.updated', 'invoice.updated', 'invoice.payment_failed']],
+    'by the test' => [fn ($times) => $times->retryFails('lost_card'), ['payment_intent.payment_failed', 'invoice.updated', 'invoice.updated', 'invoice.payment_failed']],
+]);
+
+it('ends as the settings of the account say when Stripe stops trying', function (string $status, array $events) {
+    $subscription = pastDue();
+
+    $sent = listenTo(fn () => $this->fake->subscription($subscription->id)->stopsRetrying($status));
+    $given = again($subscription);
+
+    expect($given->status)->toBe($status)
+        ->and(progress(invoiceOf($given)))->toBe(['open', true, 2, false, false])
+        ->and($given->cancellation_details->reason)->toBe($status === 'canceled' ? 'payment_failed' : null)
+        ->and($given->ended_at === null)->toBe($status !== 'canceled')
+        ->and(isDelinquent($given))->toBeTrue()
+        ->and($sent)->toBe(['payment_intent.payment_failed', 'invoice.updated', 'invoice.payment_failed', 'invoice.updated', ...$events]);
+})->with([
+    ['canceled', ['customer.subscription.deleted']],
+    ['unpaid', ['customer.subscription.updated']],
+    ['past_due', []],
+]);
+
+it('goes on making invoices for an unpaid subscription, without collecting them', function () {
+    $subscription = pastDue();
+    $this->fake->subscription($subscription->id)->stopsRetrying('unpaid');
+
+    $events = listenTo(fn () => $this->fake->subscription($subscription->id)->renews());
+    $renewed = again($subscription);
+
+    expect($renewed->status)->toBe('unpaid')
+        ->and($renewed->latest_invoice)->not->toBe($subscription->latest_invoice)
+        ->and(progress(invoiceOf($renewed)))->toBe(['draft', false, 0, false, false])
+        ->and($events)->toBe(['invoice.created', 'customer.subscription.updated']);
+});
+
+it('is active again when an unpaid subscription is paid', function () {
+    $subscription = pastDue();
+    $this->fake->subscription($subscription->id)->stopsRetrying('unpaid');
+
+    $this->fake->browser(paymentOf($subscription)->id)->pays();
+
+    expect(again($subscription)->status)->toBe('active');
+});
+
+it('goes by the latest invoice when several are open', function () {
+    $subscription = pastDue(['items' => [['price' => weekly()]]]);
+    $older = paymentOf($subscription)->id;
+    $events = listenTo(fn () => $this->fake->subscription($subscription->id)->renews());
+
+    expect(again($subscription)->status)->toBe('past_due')
+        ->and($events)->toBe([...RENEWED, 'payment_intent.payment_failed', 'invoice.updated', 'invoice.updated', 'invoice.payment_failed']);
+
+    $this->fake->browser($older)->pays();
+    expect(again($subscription)->status)->toBe('past_due')->and(isDelinquent($subscription))->toBeFalse();
+
+    $this->fake->browser(paymentOf(again($subscription))->id)->pays();
+    expect(again($subscription)->status)->toBe('active');
+});
+
+it('does not start again when the invoice of a cancelled subscription is paid', function () {
+    $subscription = pastDue();
+    $events = listenTo(fn () => stripe()->subscriptions->cancel($subscription->id));
+
+    expect($events)->toBe(['customer.subscription.deleted', 'invoice.updated'])
+        ->and(progress(invoiceOf($subscription)))->toBe(['open', true, 1, false, false]);
+
+    $events = listenTo(fn () => $this->fake->browser(paymentOf($subscription)->id)->pays());
+
+    expect(again($subscription)->status)->toBe('canceled')
+        ->and(isDelinquent($subscription))->toBeFalse()
+        ->and($events)->toBe(['payment_intent.succeeded', 'invoice.updated', 'invoice.paid', 'invoice.payment_succeeded', 'customer.updated']);
+});
+
+it('stops collecting when a past due subscription reaches its end', function () {
+    $subscription = pastDue();
+    stripe()->subscriptions->update($subscription->id, ['cancel_at_period_end' => true]);
+
+    $events = listenTo(fn () => $this->fake->subscription($subscription->id)->ends());
+
+    expect(again($subscription)->status)->toBe('canceled')
+        ->and(progress(invoiceOf($subscription)))->toBe(['open', true, 1, false, false])
+        ->and($events)->toBe(['customer.subscription.deleted', 'invoice.updated']);
+});
+
+it('keeps the card that paid only when the customer has it', function () {
+    $subscription = subscribe(extra: ['payment_settings' => ['save_default_payment_method' => 'on_subscription']]);
+    $first = $subscription->default_payment_method;
+    $this->fake->subscription($subscription->id)->failsToRenew();
+
+    stripe()->paymentIntents->confirm(paymentOf(again($subscription))->id, ['payment_method' => 'pm_card_visa', 'return_url' => 'https://shop.test']);
+
+    expect(again($subscription)->default_payment_method)->toBe($first);
+});
+
+it('charges for the first period when a trial ends', function () {
+    $subscription = subscribe(extra: ['trial_period_days' => 14]);
+    $end = $subscription->trial_end;
+
+    $events = listenTo(fn () => $this->fake->subscription($subscription->id)->trialEnds());
+    $started = again($subscription);
+
+    expect($started->status)->toBe('active')
+        ->and(periodOf($started)[0])->toBe($end)
+        ->and([$started->trial_end, $started->billing_cycle_anchor])->toBe([$end, $end])
+        ->and(progress($invoice = invoiceOf($started)))->toBe(['paid', true, 1, false, false])
+        ->and([$invoice->billing_reason, $invoice->amount_paid, $invoice->period_start, $invoice->period_end])->toBe(['subscription_cycle', 1000, $subscription->created, $end])
+        ->and($invoice->lines->data[0]->amount)->toBe(1000)
+        ->and($events)->toBe([...RENEWED, 'payment_intent.succeeded', 'invoice.updated', 'invoice.paid', 'invoice.payment_succeeded']);
+});
+
+it('is past due when the first payment after a trial fails', function (Closure $end) {
+    $subscription = subscribe(extra: ['trial_period_days' => 14]);
+
+    $end($this->fake->subscription($subscription->id));
+
+    expect(again($subscription)->status)->toBe('past_due');
+})->with([
+    'declined' => fn ($times) => $times->failsToRenew(),
+    'authentication' => fn ($times) => $times->renewalRequiresAction(),
+]);
+
+it('does what the subscription says when a trial ends without a card', function (string $setting, string $status, array $events) {
+    $subscription = subscribe(null, ['trial_period_days' => 14, 'trial_settings' => ['end_behavior' => ['missing_payment_method' => $setting]]]);
+
+    $sent = listenTo(fn () => $this->fake->subscription($subscription->id)->trialEnds());
+    $after = again($subscription);
+
+    expect($after->status)->toBe($status)
+        ->and($sent)->toBe($events)
+        ->and($after->ended_at)->toBe($status === 'canceled' ? $subscription->trial_end : null)
+        ->and($after->canceled_at)->toBe($after->ended_at)
+        ->and($after->latest_invoice === $subscription->latest_invoice)->toBe($status !== 'past_due');
+})->with([
+    ['cancel', 'canceled', ['customer.subscription.deleted']],
+    ['pause', 'paused', ['customer.subscription.updated', 'customer.subscription.paused']],
+    ['create_invoice', 'past_due', [
+        'invoice.created', 'customer.subscription.updated', ...(onStripePhp12() ? ['setup_intent.canceled'] : []), 'payment_intent.created', 'invoice.finalized', 'invoice.updated',
+        'customer.updated', 'customer.subscription.updated', 'invoice.updated', 'invoice.payment_failed',
+    ]],
+]);
+
+it('gives up a setup that was left open once a payment is due', function () {
+    $subscription = subscribe(extra: ['trial_period_days' => 14, 'payment_behavior' => 'default_incomplete']);
+
+    $this->fake->subscription($subscription->id)->trialEnds();
+
+    // Only the older version of the API does so.
+    expect(stripe()->setupIntents->retrieve($subscription->pending_setup_intent)->status)->toBe(onStripePhp12() ? 'canceled' : 'requires_confirmation')
+        ->and(again($subscription)->pending_setup_intent)->toBe(onStripePhp12() ? null : $subscription->pending_setup_intent)
+        ->and(again($subscription)->status)->toBe('active');
+});
+
+it('leaves such a setup alone while the renewals are free', function () {
+    $subscription = subscribe(extra: ['items' => [['price' => weekly(0)]], 'payment_behavior' => 'default_incomplete']);
+
+    $this->fake->subscription($subscription->id)->renews();
+
+    expect(stripe()->setupIntents->retrieve($subscription->pending_setup_intent)->status)->toBe('requires_confirmation')
+        ->and(again($subscription)->pending_setup_intent)->toBe($subscription->pending_setup_intent);
+});
+
+it('ends a trial that was set to end', function () {
+    $subscription = subscribe(extra: ['trial_period_days' => 14, 'cancel_at_period_end' => true]);
+
+    expect(listenTo(fn () => $this->fake->subscription($subscription->id)->trialEnds()))->toBe(['customer.subscription.deleted'])
+        ->and(again($subscription)->status)->toBe('canceled');
+});
+
+it('expires a first payment that is never made', function (Closure $start) {
+    $subscription = $start();
+
+    $events = listenTo(fn () => $this->fake->subscription($subscription->id)->expires());
+    $expired = again($subscription);
+    $over = $subscription->created + 23 * HOUR;
+
+    expect($expired->status)->toBe('incomplete_expired')
+        ->and([$expired->ended_at, $expired->canceled_at, $expired->cancellation_details->reason])->toBe([$over, $over, null])
+        ->and([invoiceOf($expired)->status, invoiceOf($expired)->status_transitions->voided_at])->toBe(['void', $over])
+        ->and([paymentOf($expired)->status, paymentOf($expired)->cancellation_reason])->toBe(['canceled', 'void_invoice'])
+        ->and($events)->toBe(['invoice.updated', 'invoice.voided', 'payment_intent.canceled', 'customer.subscription.updated']);
+})->with([
+    'left to the customer' => fn () => subscribe(null, ['payment_behavior' => 'default_incomplete']),
+    'declined' => fn () => subscribe(BROKEN),
+    'waiting for authentication' => fn () => subscribe('pm_card_authenticationRequired'),
+]);
+
+it('renews a free subscription without a payment', function () {
+    $subscription = subscribe(extra: ['items' => [['price' => monthly(0)]]]);
+
+    $events = listenTo(fn () => $this->fake->subscription($subscription->id)->renews());
+
+    expect(again($subscription)->status)->toBe('active')
+        ->and(progress(invoiceOf(again($subscription))))->toBe(['paid', true, 0, false, false])
+        ->and($events)->toBe(['invoice.created', 'customer.subscription.updated', 'invoice.finalized', 'invoice.updated', 'invoice.paid', 'invoice.payment_succeeded']);
+});
+
+it('puts later changes after the renewal', function () {
+    $subscription = pastDue();
+    [$start] = periodOf($subscription);
+
+    stripe()->subscriptions->cancel($subscription->id);
+
+    expect(again($subscription)->ended_at)->toBeGreaterThanOrEqual($start + HOUR);
+});
+
+it('keeps the renewals of connected accounts apart', function () {
+    $account = ['stripe_account' => 'acct_1'];
+    $customer = stripe()->customers->create([], $account)->id;
+    $card = stripe()->paymentMethods->attach('pm_card_visa', ['customer' => $customer], $account)->id;
+    $price = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 1000, 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => 'Plan']], $account)->id;
+    $id = stripe()->subscriptions->create(['customer' => $customer, 'items' => [['price' => $price]], 'default_payment_method' => $card], $account)->id;
+
+    $this->fake->subscription($id)->renews();
+
+    expect($this->fake)->toHaveCapturedTimes(2, 'acct_1')->toHaveCapturedTimes(0)
+        ->and($this->fake->lastEvent('invoice.paid')->account)->toBe('acct_1');
+});
+
+it('counts the months from the end of the trial', function () {
+    $end = gmmktime(12, 0, 0, 1, 31, (int) gmdate('Y') + 1);
+    $subscription = subscribe(extra: ['trial_end' => $end]);
+
+    $this->fake->subscription($subscription->id)->trialEnds();
+    $february = periodOf(again($subscription));
+    $this->fake->subscription($subscription->id)->renews();
+    $march = periodOf(again($subscription));
+
+    expect($february[0])->toBe($end)
+        ->and(gmdate('n-j', $february[1]))->toBe('2-'.gmdate('t', gmmktime(0, 0, 0, 2, 1, (int) gmdate('Y') + 1)))
+        ->and($march[0])->toBe($february[1])
+        ->and(gmdate('n-j', $march[1]))->toBe('3-31');
+});
+
+it('tries again after the customer failed to authenticate, unless the subscription has ended', function (bool $isCancelled) {
+    $subscription = subscribe();
+    $this->fake->subscription($subscription->id)->renewalRequiresAction();
+    if ($isCancelled) {
+        stripe()->subscriptions->cancel($subscription->id);
+    }
+
+    $this->fake->browser(paymentOf(again($subscription))->id)->failsAuthentication();
+
+    expect(invoiceOf(again($subscription))->next_payment_attempt === null)->toBe($isCancelled);
+})->with(['running' => false, 'cancelled' => true]);
+
+it('does not try the first payment again by itself', function () {
+    $subscription = subscribe('pm_card_authenticationRequired');
+
+    $this->fake->browser(paymentOf($subscription)->id)->failsAuthentication();
+
+    expect(progress(invoiceOf($subscription)))->toBe(['open', true, 1, true, false]);
+});
+
+it('goes on collecting for the other subscriptions of a customer', function () {
+    $cancelled = pastDue();
+    changeCard($cancelled, 'pm_card_visa');
+    $other = subscribe(extra: ['customer' => $cancelled->customer]);
+    changeCard($cancelled, BROKEN);
+    $this->fake->subscription($other->id)->renews();
+
+    stripe()->subscriptions->cancel($cancelled->id);
+
+    expect(invoiceOf(again($cancelled))->auto_advance)->toBeFalse()
+        ->and(progress(invoiceOf(again($other))))->toBe(['open', true, 1, true, true]);
+});
+
+it('never goes back in time when the retries last longer than the period', function () {
+    $subscription = pastDue(['items' => [['price' => weekly()]]]);
+    foreach (range(1, 5) as $retry) {
+        $lastAttempt = invoiceOf(again($subscription))->next_payment_attempt;
+        $this->fake->subscription($subscription->id)->retries();
+    }
+    changeCard($subscription, 'pm_card_visa');
+
+    $this->fake->subscription($subscription->id)->renews();
+
+    expect(invoiceOf(again($subscription))->status_transitions->paid_at)->toBeGreaterThanOrEqual($lastAttempt);
+});
+
+it('says why a subscription cannot do that', function (Closure $call, string $reason) {
+    expect(fn () => $call($this->fake))->toThrow(StripeFakeException::class, $reason);
+})->with([
+    'renew one that is set to end' => [fn (StripeFake $fake) => $fake->subscription(subscribe(extra: ['cancel_at_period_end' => true])->id)->renews(), 'Use ends()'],
+    'renew a trial' => [fn (StripeFake $fake) => $fake->subscription(subscribe(extra: ['trial_period_days' => 14])->id)->renews(), 'Use trialEnds()'],
+    'renew before the first payment' => [fn (StripeFake $fake) => $fake->subscription(subscribe(BROKEN)->id)->renews(), 'Use expires()'],
+    'renew one that has ended' => [fn (StripeFake $fake) => $fake->subscription(stripe()->subscriptions->cancel(subscribe()->id)->id)->renews(), 'has ended already'],
+    'renew one that is paused' => [function (StripeFake $fake) {
+        $id = subscribe(null, ['trial_period_days' => 14, 'trial_settings' => ['end_behavior' => ['missing_payment_method' => 'pause']]])->id;
+        $fake->subscription($id)->trialEnds();
+        $fake->subscription($id)->renews();
+    }, 'is paused'],
+    'end one that is not set to end' => [fn (StripeFake $fake) => $fake->subscription(subscribe()->id)->ends(), 'Use renews()'],
+    'end one before the first payment' => [fn (StripeFake $fake) => $fake->subscription(subscribe(BROKEN, ['cancel_at_period_end' => true])->id)->ends(), 'Use expires()'],
+    'end a trial that there is not' => [fn (StripeFake $fake) => $fake->subscription(subscribe()->id)->trialEnds(), 'not in a trial'],
+    'expire one that was paid' => [fn (StripeFake $fake) => $fake->subscription(subscribe()->id)->expires(), 'Its status is active'],
+    'retry when nothing is due' => [fn (StripeFake $fake) => $fake->subscription(subscribe()->id)->retries(), 'nothing to try again'],
+    'retry while the customer has to authenticate' => [function (StripeFake $fake) {
+        $id = subscribe()->id;
+        $fake->subscription($id)->renewalRequiresAction();
+        $fake->subscription($id)->retries();
+    }, 'waits for the customer'],
+    'retry after Stripe has stopped' => [function (StripeFake $fake) {
+        $id = pastDue()->id;
+        $fake->subscription($id)->stopsRetrying('past_due');
+        $fake->subscription($id)->retries();
+    }, 'nothing to try again'],
+    'stop with another status' => [fn (StripeFake $fake) => $fake->subscription(pastDue()->id)->stopsRetrying('paused'), "'canceled', 'unpaid' or 'past_due'"],
+    'decline what is free' => [fn (StripeFake $fake) => $fake->subscription(subscribe(extra: ['items' => [['price' => monthly(0)]]])->id)->failsToRenew(), 'costs nothing'],
+    'decline without a card' => [fn (StripeFake $fake) => $fake->subscription(subscribe(null, ['trial_period_days' => 14])->id)->failsToRenew(), 'no card'],
+    'decline an unpaid one' => [function (StripeFake $fake) {
+        $id = pastDue()->id;
+        $fake->subscription($id)->stopsRetrying('unpaid');
+        $fake->subscription($id)->failsToRenew();
+    }, 'is unpaid'],
+    'decline with an unknown code' => [fn (StripeFake $fake) => $fake->subscription(subscribe()->id)->failsToRenew('nope'), 'nope'],
+]);

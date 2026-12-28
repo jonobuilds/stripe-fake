@@ -13,7 +13,7 @@ Each page has a small but complete piece of an application, the ways it can go w
 | learn about payments from Stripe's webhooks | [Fulfil orders from a webhook](/examples/webhooks) |
 | refund orders, in full or by item | [Refund an order](/examples/refunds) |
 | charge a saved card every month | [Charge a member every month](/examples/membership) |
-| sell a subscription, with or without a trial | [Sell a subscription](/examples/subscription) |
+| sell a subscription, and handle a renewal that fails | [Sell a subscription](/examples/subscription) |
 | show customers their saved cards | [Let customers manage their cards](/examples/saved-cards) |
 | keep your prices in Stripe | [Sell at the price in Stripe](/examples/price-list) |
 | take payments in a queue that retries | [Retry without charging twice](/examples/safe-retries) |

@@ -103,6 +103,26 @@ function responses(): array
         'paid invoice' => ['invoice', fn () => invoiceOf(subscribe())],
         'open invoice' => ['invoice', fn () => invoiceOf(subscribe(null, ['payment_behavior' => 'default_incomplete']))],
         'void invoice' => ['invoice', fn () => invoiceOf(stripe()->subscriptions->cancel(subscribe(null, ['payment_behavior' => 'default_incomplete'])->id))],
+        'paused subscription' => ['subscription', function () {
+            $id = subscribe(null, ['trial_period_days' => 14, 'trial_settings' => ['end_behavior' => ['missing_payment_method' => 'pause']]])->id;
+            test()->fake->subscription($id)->trialEnds();
+
+            return stripe()->subscriptions->retrieve($id);
+        }],
+        'renewal that is due' => ['invoice', function () {
+            $subscription = subscribe();
+            test()->fake->subscription($subscription->id)->failsToRenew();
+
+            return invoiceOf(stripe()->subscriptions->retrieve($subscription->id));
+        }],
+        'draft invoice' => ['invoice', function () {
+            $subscription = subscribe();
+            test()->fake->subscription($subscription->id)->failsToRenew();
+            test()->fake->subscription($subscription->id)->stopsRetrying('unpaid');
+            test()->fake->subscription($subscription->id)->renews();
+
+            return invoiceOf(stripe()->subscriptions->retrieve($subscription->id));
+        }],
         'invoice of a trial' => ['invoice', fn () => invoiceOf(subscribe(extra: ['trial_period_days' => 14]))],
         'delinquent customer' => ['customer', function () {
             $subscription = subscribe(null, ['payment_behavior' => 'default_incomplete']);

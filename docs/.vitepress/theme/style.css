@@ -79,6 +79,10 @@
   .vp-doc td code {
     overflow-wrap: anywhere;
   }
+
+  .vp-doc td:first-child code {
+    overflow-wrap: break-word;
+  }
 }
 
 /* The name of a file sits on top of its code, as one block. */

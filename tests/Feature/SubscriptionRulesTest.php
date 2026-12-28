@@ -27,14 +27,6 @@ function plan(array $extra = []): string
     return stripe()->prices->create($extra + ['currency' => 'gbp', 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => 'Plan']] + (isset($extra['unit_amount_decimal']) ? [] : ['unit_amount' => 1000]))->id;
 }
 
-/** @return array{int, int} */
-function periodOf(Subscription $subscription): array
-{
-    $from = onStripePhp12() ? $subscription : $subscription->items->data[0];
-
-    return [$from->current_period_start, $from->current_period_end];
-}
-
 it('counts the first period in the interval of the price', function (array $recurring, string $length) {
     $subscription = subscribe(extra: ['items' => [['price' => plan(['recurring' => $recurring])]]]);
     [$start, $end] = periodOf($subscription);
@@ -107,8 +99,6 @@ it('says why time cannot do that to a subscription', function (Closure $call, st
     expect(thrownBy(fn () => $call($this->fake)))->toBeInstanceOf(StripeFakeException::class)
         ->and(thrownBy(fn () => $call($this->fake))->getMessage())->toContain($reason);
 })->with([
-    'renewal' => [fn (StripeFake $fake) => $fake->subscription(subscribe()->id)->ends(), 'does not support renewals yet'],
-    'unpaid' => [fn (StripeFake $fake) => $fake->subscription(subscribe(null, WAIT + ['cancel_at_period_end' => true])->id)->ends(), 'still open'],
     'no trial' => [fn (StripeFake $fake) => $fake->subscription(subscribe()->id)->trialWillEnd(), 'not in a trial'],
     'unknown' => [fn (StripeFake $fake) => $fake->subscription('sub_nope')->ends(), 'There is no subscription'],
     'ended' => [fn (StripeFake $fake) => $fake->subscription(stripe()->subscriptions->cancel(subscribe()->id)->id)->ends(), 'has ended already'],

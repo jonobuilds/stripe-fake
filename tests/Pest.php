@@ -111,6 +111,14 @@ function invoiceOf(Subscription $subscription): Invoice
     return stripe()->invoices->retrieve($subscription->latest_invoice);
 }
 
+/** @return array{int, int} When the current period starts and ends. */
+function periodOf(Subscription $subscription): array
+{
+    $holder = onStripePhp12() ? $subscription : $subscription->items->data[0];
+
+    return [$holder->current_period_start, $holder->current_period_end];
+}
+
 /** The payment of the latest invoice. Newer API versions name it in a list. */
 function paymentOf(Subscription $subscription): PaymentIntent
 {

@@ -41,6 +41,15 @@ final class Catalogue
         return $this->products[$this->slot($id, $account)] ?? null;
     }
 
+    /** @return list<InvoiceLine> What a subscription costs for its current period. */
+    public function invoiceLines(Subscription $subscription): array
+    {
+        return array_map(
+            fn (SubscriptionItem $item): InvoiceLine => new InvoiceLine($subscription, $item, $this->product($item->price->product, $item->price->account)->name ?? ''),
+            $subscription->items,
+        );
+    }
+
     public function price(string $id, ?string $account): ?Price
     {
         $price = $this->prices[$id] ?? null;
