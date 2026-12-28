@@ -35,7 +35,7 @@ final readonly class Periods
     public function firstLines(Subscription $subscription, bool $isProrated, ApiVersion $version): array
     {
         $isBackdated = $subscription->startDate < $subscription->created;
-        if ($version === ApiVersion::August2023 && $isBackdated && ! $subscription->isPartial()) {
+        if ($version->billsClassically() && $isBackdated && ! $subscription->isPartial()) {
             return [
                 ...($isProrated ? $this->parts($subscription, $subscription->startDate, $subscription->created, $version) : []),
                 ...$this->catalogue->invoiceLines($subscription),
@@ -45,7 +45,7 @@ final readonly class Periods
             return $this->catalogue->invoiceLines($subscription);
         }
 
-        if (! $isProrated && $version === ApiVersion::August2023 && $subscription->cancelAt === $subscription->periodEnd) {
+        if (! $isProrated && $version->billsClassically() && $subscription->cancelAt === $subscription->periodEnd) {
             return $this->catalogue->invoiceLines($subscription);
         }
 
@@ -63,8 +63,8 @@ final readonly class Periods
         $off = $this->discountsOf($subscription);
         $lines = [];
         foreach ($subscription->items as $item) {
-            $parts = $subscription->partsOf($start, $end, $version === ApiVersion::August2023);
-            if ($version === ApiVersion::August2023) {
+            $parts = $subscription->partsOf($start, $end, $version->billsClassically());
+            if ($version->billsClassically()) {
                 $amount = array_sum(array_map(fn (array $part): int => self::share($item->costs() - $off[$item->id], $part['end'] - $part['start'], $part['length']), $parts));
                 $lines[] = $this->part($subscription, $item, $amount, $start, $end, $subscription->length(), $off[$item->id], $isMore);
 

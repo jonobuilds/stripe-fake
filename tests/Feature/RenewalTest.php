@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Event;
 use Stripe\Exception\CardException;
 use Stripe\Invoice;
@@ -359,7 +360,7 @@ it('does what the subscription says when a trial ends without a card', function 
     ['cancel', 'canceled', ['customer.subscription.deleted']],
     ['pause', 'paused', ['customer.subscription.updated', 'customer.subscription.paused']],
     ['create_invoice', 'past_due', [
-        'invoice.created', 'customer.subscription.updated', ...(onStripePhp12() ? ['setup_intent.canceled'] : []), 'payment_intent.created', 'invoice.finalized', 'invoice.updated',
+        'invoice.created', 'customer.subscription.updated', ...(Version::isBefore('2025-09-30.clover') ? ['setup_intent.canceled'] : []), 'payment_intent.created', 'invoice.finalized', 'invoice.updated',
         'customer.updated', 'customer.subscription.updated', 'invoice.updated', 'invoice.payment_failed',
     ]],
 ]);
@@ -370,8 +371,8 @@ it('gives up a setup that was left open once a payment is due', function () {
     $this->fake->subscription($subscription->id)->trialEnds();
 
     // Only the older version of the API does so.
-    expect(stripe()->setupIntents->retrieve($subscription->pending_setup_intent)->status)->toBe(onStripePhp12() ? 'canceled' : 'requires_confirmation')
-        ->and(again($subscription)->pending_setup_intent)->toBe(onStripePhp12() ? null : $subscription->pending_setup_intent)
+    expect(stripe()->setupIntents->retrieve($subscription->pending_setup_intent)->status)->toBe(Version::isBefore('2025-09-30.clover') ? 'canceled' : 'requires_confirmation')
+        ->and(again($subscription)->pending_setup_intent)->toBe(Version::isBefore('2025-09-30.clover') ? null : $subscription->pending_setup_intent)
         ->and(again($subscription)->status)->toBe('active');
 });
 

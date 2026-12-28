@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\CardException;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\Invoice;
@@ -97,7 +98,7 @@ it('says which line a credit is for', function () {
     $subscription = weekPlan();
     changeItem($subscription, ['price' => weekly(1400)], NOW);
     [$credit, $debit] = invoiceOf(again($subscription))->lines->data;
-    $of = fn ($line) => onStripePhp12() ? $line->proration_details : $line->parent->subscription_item_details->proration_details;
+    $of = fn ($line) => Version::isBefore('2025-03-31.basil') ? $line->proration_details : $line->parent->subscription_item_details->proration_details;
 
     expect($of($credit)->credited_items->invoice)->toBe($subscription->latest_invoice)
         ->and($of($credit)->credited_items->invoice_line_items)->toBe([invoiceOf($subscription)->lines->data[0]->id])
@@ -154,7 +155,7 @@ it('credits what was billed on newer API versions, and the current plan on the o
     stripe()->subscriptions->update($subscription->id, ['items' => [['id' => $subscription->items->data[0]->id, 'price' => weekly(1400)]], 'proration_behavior' => 'none']);
     changeItem($subscription, ['price' => weekly(700)], NOW);
 
-    expect(array_column(linesOf(invoiceOf(again($subscription))), 0))->toBe(onStripePhp12() ? [-800, 400] : [-400, 400]);
+    expect(array_column(linesOf(invoiceOf(again($subscription))), 0))->toBe(Version::isBefore('2025-09-30.clover') ? [-800, 400] : [-400, 400]);
 });
 
 it('bills earlier changes too on newer API versions, and leaves them waiting on the older one', function () {
@@ -162,8 +163,8 @@ it('bills earlier changes too on newer API versions, and leaves them waiting on 
     changeItem($subscription, ['price' => weekly(1400)]);
     changeItem($subscription, ['price' => weekly(2100)], NOW);
 
-    expect(array_column(linesOf(invoiceOf(again($subscription))), 0))->toBe(onStripePhp12() ? [-800, 1200] : [-800, 1200, -400, 800])
-        ->and(waiting($subscription))->toBe(onStripePhp12() ? [-400, 800] : []);
+    expect(array_column(linesOf(invoiceOf(again($subscription))), 0))->toBe(Version::isBefore('2025-09-30.clover') ? [-800, 1200] : [-800, 1200, -400, 800])
+        ->and(waiting($subscription))->toBe(Version::isBefore('2025-09-30.clover') ? [-400, 800] : []);
 });
 
 it('starts a new period on the older API version when the interval changes', function () {
@@ -171,7 +172,7 @@ it('starts a new period on the older API version when the interval changes', fun
     $yearly = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 36500, 'recurring' => ['interval' => 'year'], 'product_data' => ['name' => 'Yearly']])->id;
     $changed = stripe()->subscriptions->update($subscription->id, ['items' => [['id' => $subscription->items->data[0]->id, 'price' => $yearly]]]);
 
-    if (onStripePhp12()) {
+    if (Version::isBefore('2025-09-30.clover')) {
         expect($changed->latest_invoice)->not->toBe($subscription->latest_invoice)
             ->and(array_column(linesOf(invoiceOf($changed)), 0))->toBe([-700, 36500])
             ->and(paymentOf($changed)->amount)->toBe(35800);
@@ -288,7 +289,7 @@ it('keeps the trial when the plan changes', function () {
     expect($changed->status)->toBe('trialing')
         ->and($changed->trial_end)->toBe($subscription->trial_end)
         ->and(waiting($changed))->toBe([])
-        ->and($changed->latest_invoice === $subscription->latest_invoice)->toBe(onStripePhp12())
+        ->and($changed->latest_invoice === $subscription->latest_invoice)->toBe(Version::isBefore('2025-09-30.clover'))
         ->and(invoiceOf($changed)->total)->toBe(0);
 });
 

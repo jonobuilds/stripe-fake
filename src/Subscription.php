@@ -548,7 +548,7 @@ final class Subscription
             'current_period_start' => $this->periodStart,
             'discount' => ($this->discounts[0] ?? null)?->toArray($version),
             'billing_cycle_anchor_config' => $this->anchorConfig,
-            'billing_mode' => ['flexible' => ['proration_discounts' => 'included'], 'type' => 'flexible', 'updated_at' => $this->created],
+            'billing_mode' => $version->billingMode($this->created),
             'billing_schedules' => [],
             'collection_details' => null,
             'customer_account' => null,

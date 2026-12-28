@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\CardException;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\Invoice;
@@ -37,8 +38,8 @@ function openFor(string $customer, array $extra = [], int $amount = 1000): Invoi
 /** The status of the payment of an invoice, and what it is for. */
 function paymentFor(Invoice $invoice): array
 {
-    $invoice = stripe()->invoices->retrieve($invoice->id, ['expand' => [onStripePhp12() ? 'payment_intent' : 'payments']]);
-    $payment = onStripePhp12() ? $invoice->payment_intent : stripe()->paymentIntents->retrieve($invoice->payments->data[0]->payment->payment_intent);
+    $invoice = stripe()->invoices->retrieve($invoice->id, ['expand' => [Version::isBefore('2025-03-31.basil') ? 'payment_intent' : 'payments']]);
+    $payment = Version::isBefore('2025-03-31.basil') ? $invoice->payment_intent : stripe()->paymentIntents->retrieve($invoice->payments->data[0]->payment->payment_intent);
 
     return [$payment->status, $payment->amount, $payment->description];
 }
@@ -126,7 +127,7 @@ it('records an invoice that was paid elsewhere', function () {
     $paid = stripe()->invoices->retrieve($open->id);
 
     expect($paid->status)->toBe('paid')
-        ->and($paid->amount_paid)->toBe(onStripePhp12() ? 0 : 1000)
+        ->and($paid->amount_paid)->toBe(Version::isBefore('2025-03-31.basil') ? 0 : 1000)
         ->and($events)->toBe(['invoice.updated', 'invoice.paid', 'payment_intent.canceled']);
     expect($this->fake)->toHaveCapturedTimes(0);
 });
@@ -177,7 +178,7 @@ it('refuses steps that do not fit the status', function (callable $before, calla
     'pay twice' => [fn ($id) => stripe()->invoices->pay($id), fn ($id) => stripe()->invoices->pay($id)],
     'void a paid one' => [fn ($id) => stripe()->invoices->pay($id), fn ($id) => stripe()->invoices->voidInvoice($id)],
     // Older API versions allow a new description. Checked in Stripe test mode on 2026-12-28.
-    'change a paid one' => [fn ($id) => stripe()->invoices->pay($id), fn ($id) => stripe()->invoices->update($id, [onStripePhp12() ? 'due_date' : 'description' => onStripePhp12() ? time() + DAY : 'x'])],
+    'change a paid one' => [fn ($id) => stripe()->invoices->pay($id), fn ($id) => stripe()->invoices->update($id, [Version::isBefore('2025-09-30.clover') ? 'due_date' : 'description' => Version::isBefore('2025-09-30.clover') ? time() + DAY : 'x'])],
     'pay a void one' => [function ($id) {
         stripe()->invoices->finalizeInvoice($id);
         stripe()->invoices->voidInvoice($id);
@@ -211,7 +212,7 @@ it('settles an invoice that costs nothing, or too little to charge', function (i
 it('keeps, changes and removes invoice items', function () {
     $customer = member();
     $mug = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 700, 'product_data' => ['name' => 'Mug']])->id;
-    $priced = stripe()->invoiceItems->create(['customer' => $customer, 'quantity' => 2] + (onStripePhp12() ? ['price' => $mug] : ['pricing' => ['price' => $mug]]));
+    $priced = stripe()->invoiceItems->create(['customer' => $customer, 'quantity' => 2] + (Version::isBefore('2025-03-31.basil') ? ['price' => $mug] : ['pricing' => ['price' => $mug]]));
     $work = stripe()->invoiceItems->create(['customer' => $customer, 'amount' => 1000, 'currency' => 'gbp']);
 
     expect([$priced->amount, $priced->description, $priced->quantity])->toBe([1400, 'Mug', 2])
@@ -247,7 +248,7 @@ it('names what is missing for an invoice or an item', function (callable $call, 
     'invoice to send without a date' => [fn ($customer) => stripe()->invoices->create(['customer' => $customer, 'collection_method' => 'send_invoice']), null, null],
     'item without customer' => [fn () => stripe()->invoiceItems->create(['amount' => 1, 'currency' => 'gbp']), 'parameter_missing', null],
     'item without currency' => [fn ($customer) => stripe()->invoiceItems->create(['customer' => $customer, 'amount' => 1]), null, null],
-    'item with a recurring price' => [fn ($customer) => stripe()->invoiceItems->create(['customer' => $customer] + (onStripePhp12() ? ['price' => monthly()] : ['pricing' => ['price' => monthly()]])), null, 'price'],
+    'item with a recurring price' => [fn ($customer) => stripe()->invoiceItems->create(['customer' => $customer] + (Version::isBefore('2025-03-31.basil') ? ['price' => monthly()] : ['pricing' => ['price' => monthly()]])), null, 'price'],
     'item for an unknown invoice' => [fn ($customer) => stripe()->invoiceItems->create(['customer' => $customer, 'amount' => 1, 'currency' => 'gbp', 'invoice' => 'in_unknown']), 'resource_missing', 'invoice'],
     'item with quantity and amount' => [fn ($customer) => stripe()->invoiceItems->create(['customer' => $customer, 'amount' => 1, 'quantity' => 2, 'currency' => 'gbp']), null, 'amount'],
 ]);
@@ -317,7 +318,7 @@ it('shows what the next invoice will be', function () {
     $subscription = subscribe(extra: ['items' => [['price' => weekly(700)]]]);
     $items = [['id' => $subscription->items->data[0]->id, 'price' => weekly(1400)]];
     $at = periodOf($subscription)[0] + 3 * DAY;
-    $preview = fn (array $change = []) => onStripePhp12()
+    $preview = fn (array $change = []) => Version::isBefore('2025-03-31.basil')
         ? stripe()->invoices->upcoming(['subscription' => $subscription->id] + array_combine(array_map(fn ($name) => "subscription_{$name}", array_keys($change)), $change))
         : stripe()->invoices->createPreview(['subscription' => $subscription->id] + ($change === [] ? [] : ['subscription_details' => $change]));
 
@@ -367,7 +368,7 @@ it('says why an invoice was given up, until it is paid', function () {
 
     expect(stripe()->invoices->markUncollectible($invoice->id)->status_details->uncollectible->reason)->toBe('user_forgiven')
         ->and(stripe()->invoices->pay($invoice->id, ['paid_out_of_band' => true])->toArray())->not->toHaveKey('status_details');
-})->skip(onStripePhp12(...));
+})->skip(Version::isBefore('2026-09-30.endive'));
 
 // Checked in Stripe test mode on 2026-12-28.
 it('lists money that did not go through Stripe', function () {
@@ -376,4 +377,4 @@ it('lists money that did not go through Stripe', function () {
 
     expect(array_map(fn ($payment): array => [$payment->payment->type, $payment->status], stripe()->invoicePayments->all(['invoice' => $invoice->id])->data))
         ->toBe([['payment_record', 'paid'], ['payment_intent', 'canceled']]);
-})->skip(onStripePhp12(...));
+})->skip(Version::isBefore('2025-10-29.clover'));

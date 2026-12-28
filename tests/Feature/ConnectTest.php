@@ -8,6 +8,7 @@ declare(strict_types=1);
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\PermissionException;
 use Stripe\PaymentIntent;
 use Stripe\StripeObject;
@@ -443,7 +444,7 @@ describe('an account', function () {
             ->and($updated->business_profile->name)->toBe('Mugs')
             ->and($updated->metadata->toArray())->toBe(['shop' => '7'])
             ->and(stripe()->accounts->all()->data)->toHaveCount(1)
-            ->and(stripe()->accounts->reject($id, ['reason' => onStripePhp12() ? 'fraud' : 'fraud_other'])->requirements->disabled_reason)->toBe('rejected.fraud')
+            ->and(stripe()->accounts->reject($id, ['reason' => Version::isBefore('2026-09-30.endive') ? 'fraud' : 'fraud_other'])->requirements->disabled_reason)->toBe(Version::isBefore('2026-09-30.endive') ? 'rejected.fraud' : 'rejected.platform_fraud')
             ->and(stripe()->accounts->retrieve($id)->payouts_enabled)->toBeFalse()
             ->and(stripe()->accounts->delete($id)->deleted)->toBeTrue()
             ->and(thrownBy(fn () => stripe()->accounts->retrieve($id)))->toBeInstanceOf(PermissionException::class);

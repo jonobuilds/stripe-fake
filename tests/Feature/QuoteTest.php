@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\Quote;
 
@@ -67,7 +68,7 @@ it('makes an invoice for what is paid once', function () {
 
     expect($quote->subscription)->toBeNull()
         ->and([$invoice->status, $invoice->amount_due, $invoice->billing_reason])->toBe(['draft', 1500, 'quote_accept'])
-        ->and(onStripePhp12() ? $invoice->quote : $invoice->parent->quote_details->quote)->toBe($quote->id);
+        ->and(Version::isBefore('2025-03-31.basil') ? $invoice->quote : $invoice->parent->quote_details->quote)->toBe($quote->id);
 });
 
 it('says what is paid now and what is paid every month', function () {

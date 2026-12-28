@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use JonoBuilds\StripeFake\Tests\Version;
 use JonoBuilds\StripeFake\WebhookEvent;
 use Stripe\ApiRequestor;
 use Stripe\Event;
@@ -49,11 +50,6 @@ function confirmed(string $paymentMethod = 'pm_card_visa', array $extra = []): a
         'confirm' => true,
         'payment_method' => $paymentMethod,
     ] + (isset($extra['return_url']) ? [] : ['automatic_payment_methods' => ['enabled' => true, 'allow_redirects' => 'never']]);
-}
-
-function onStripePhp12(): bool
-{
-    return version_compare(Stripe\Stripe::VERSION, '13.0.0', '<');
 }
 
 /** The ID of a payment that is authorised and waiting to be captured. */
@@ -118,7 +114,7 @@ function invoiceOf(Subscription $subscription): Invoice
 /** @return array{int, int} When the current period starts and ends. */
 function periodOf(Subscription $subscription): array
 {
-    $holder = onStripePhp12() ? $subscription : $subscription->items->data[0];
+    $holder = Version::isBefore('2025-03-31.basil') ? $subscription : $subscription->items->data[0];
 
     return [$holder->current_period_start, $holder->current_period_end];
 }
@@ -126,9 +122,9 @@ function periodOf(Subscription $subscription): array
 /** The payment of the latest invoice. Newer API versions name it in a list. */
 function paymentOf(Subscription $subscription): PaymentIntent
 {
-    $invoice = stripe()->invoices->retrieve($subscription->latest_invoice, ['expand' => [onStripePhp12() ? 'payment_intent' : 'payments']]);
+    $invoice = stripe()->invoices->retrieve($subscription->latest_invoice, ['expand' => [Version::isBefore('2025-03-31.basil') ? 'payment_intent' : 'payments']]);
 
-    return onStripePhp12() ? $invoice->payment_intent : stripe()->paymentIntents->retrieve($invoice->payments->data[0]->payment->payment_intent);
+    return Version::isBefore('2025-03-31.basil') ? $invoice->payment_intent : stripe()->paymentIntents->retrieve($invoice->payments->data[0]->payment->payment_intent);
 }
 
 /** @return list<string> The types of the events since a request, in order. */

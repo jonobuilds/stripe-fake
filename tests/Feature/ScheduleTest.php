@@ -5,6 +5,7 @@ declare(strict_types=1);
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Time;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\Subscription;
 use Stripe\SubscriptionSchedule;
@@ -32,7 +33,7 @@ function scheduled(array $phases, array $extra = [], ?string $card = 'pm_card_vi
 /** A phase of one period. */
 function phase(string $price, array $extra = []): array
 {
-    return $extra + ['items' => [['price' => $price]]] + (onStripePhp12() ? ['iterations' => 1] : ['duration' => ['interval' => 'month', 'interval_count' => 1]]);
+    return $extra + ['items' => [['price' => $price]]] + (Version::isBefore('2025-07-30.basil') ? ['iterations' => 1] : ['duration' => ['interval' => 'month', 'interval_count' => 1]]);
 }
 
 function seen(SubscriptionSchedule $schedule): SubscriptionSchedule

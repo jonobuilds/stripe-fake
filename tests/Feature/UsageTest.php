@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Billing\Meter;
 
 beforeEach(function () {
@@ -35,7 +36,8 @@ describe('meters', function () {
         [$id] = metered(['meter' => meter()->id]);
         $subscription = stripe()->subscriptions->retrieve($id);
 
-        expect($subscription->latest_invoice)->toBeNull();
+        // The classic billing mode begins with a line of 0. Checked in Stripe test mode on 2026-12-28.
+        expect($subscription->latest_invoice === null)->toBe(! Version::isBefore('2025-09-30.clover'));
 
         used($subscription->customer, 25);
         used($subscription->customer, 7);
@@ -53,7 +55,7 @@ describe('meters', function () {
         $this->fake->subscription($id)->renews();
 
         expect(stripe()->invoices->all(['subscription' => $id])->data[0]->total)->toBe($total);
-    })->with(['sum' => ['sum', 320], 'count' => ['count', 20], 'last' => ['last', 70]]);
+    })->with(['sum' => ['sum', 320], 'count' => ['count', 20]] + (Version::isBefore('2025-03-31.basil') ? [] : ['last' => ['last', 70]]));
 
     it('takes back what was sent by mistake', function () {
         $meter = meter();
@@ -99,8 +101,8 @@ describe('meters', function () {
 
     it('needs a meter for a price that is paid by use', function () {
         expect(thrownBy(fn () => metered())->getHttpStatus())->toBe(400);
-    });
-})->skip(onStripePhp12(...), 'Meters are newer than this version.');
+    })->skip(Version::isBefore('2025-03-31.basil'), 'It can have usage records instead.');
+})->skip(! Version::has('Billing\Meter'), 'Meters are newer than this version.');
 
 // https://docs.stripe.com/api/usage_records Checked in Stripe test mode on 2026-12-28.
 describe('usage records', function () {
@@ -131,7 +133,7 @@ describe('usage records', function () {
         expect(thrownBy(fn () => stripe()->subscriptionItems->createUsageRecord($item, ['quantity' => 1, 'timestamp' => time() + DAY]))->getStripeParam())->toBe('timestamp')
             ->and(thrownBy(fn () => stripe()->subscriptionItems->createUsageRecord(subscribe()->items->data[0]->id, ['quantity' => 1]))->getHttpStatus())->toBe(400);
     });
-})->skip(fn () => ! onStripePhp12(), 'Newer versions have meters instead.');
+})->skip(! Version::isBefore('2025-03-31.basil'), 'Newer versions have meters instead.');
 
 // https://docs.stripe.com/billing/subscriptions/usage-based/billing-credits Checked in Stripe test mode on 2026-12-28.
 describe('credits', function () {
@@ -174,4 +176,4 @@ describe('credits', function () {
         expect(fn () => $this->fake->subscription($id)->renews())->toThrow(StripeFakeException::class, 'credit');
         StripeFake::finish();
     });
-})->skip(onStripePhp12(...), 'Credits are newer than this version.');
+})->skip(! Version::has('Billing\CreditGrant'), 'Credits are newer than this version.');

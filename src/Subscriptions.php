@@ -39,7 +39,7 @@ final readonly class Subscriptions implements Endpoints
     private const LONGEST_DESCRIPTION = 500;
 
     private const FOR_NEW = [
-        'add_invoice_items', 'application_fee_percent', 'backdate_start_date', 'billing_cycle_anchor', 'billing_cycle_anchor_config', 'cancel_at', 'cancel_at_period_end', 'collection_method',
+        'add_invoice_items', 'application_fee_percent', 'backdate_start_date', 'billing_mode', 'billing_cycle_anchor', 'billing_cycle_anchor_config', 'cancel_at', 'cancel_at_period_end', 'collection_method',
         'coupon', 'currency', 'customer', 'days_until_due', 'default_payment_method', 'default_tax_rates', 'description', 'discounts',
         'items', 'metadata', 'off_session', 'on_behalf_of', 'payment_behavior', 'payment_settings', 'promotion_code', 'proration_behavior', 'transfer_data', 'trial_end', 'trial_period_days', 'trial_settings',
     ];
@@ -122,11 +122,12 @@ final readonly class Subscriptions implements Endpoints
         $subscription->metadata = Metadata::merge([], $params->map('metadata'));
         $subscription->defaultPaymentMethod = $this->card($params, $params->notEmpty('default_payment_method'), $customer)?->id;
         $this->readSettings($subscription, $params);
+        $this->terms->ensureUsualMode($params, $version);
         $this->terms->begin($subscription, $params, $version);
         $this->terms->collection($subscription, $params);
         $this->terms->share($subscription, $params);
         $this->terms->end($subscription, $params);
-        if ($version === ApiVersion::August2023 && $subscription->cancelAt === $subscription->periodEnd) {
+        if ($version->billsClassically() && $subscription->cancelAt === $subscription->periodEnd) {
             $subscription->endInFirstPeriod();
         }
 
@@ -170,7 +171,7 @@ final readonly class Subscriptions implements Endpoints
     public function startByQuote(Subscription $subscription, Customer $customer, array $fees, ApiVersion $version): void
     {
         $subscription->ownDiscounts();
-        if ($version === ApiVersion::August2023) { // They stay with the quote. Checked in Stripe test mode on 2026-12-28.
+        if ($version->billsClassically()) { // They stay with the quote. Checked in Stripe test mode on 2026-12-28.
             array_map(fn (Discount $discount): null => $discount->subscription = null, $subscription->discounts);
         }
         $subscription->saveDefaultPaymentMethod = null;
@@ -276,12 +277,12 @@ final readonly class Subscriptions implements Endpoints
         }
         $subscription->items = $plan->items;
         $subscription->ownDiscounts();
-        $this->discounts->replace($version === ApiVersion::August2023 ? $before->allDiscounts() : [], $subscription->allDiscounts(), $subscription->now(), isSwapped: true);
+        $this->discounts->replace($version->billsClassically() ? $before->allDiscounts() : [], $subscription->allDiscounts(), $subscription->now(), isSwapped: isset($given['coupon']));
         $new = Parameters::read(self::request('/v1/subscriptions', ['add_invoice_items' => $fees], $subscription->account), $version, self::CREATE, self::FOR_NEW);
         foreach ($this->reader->fees($new, $subscription) as $fee) {
             $fee->subscription = $subscription;
             // The older API version gives them the period that is over. Checked in Stripe test mode on 2026-12-28.
-            $fee->period = $version === ApiVersion::August2023
+            $fee->period = $version->billsClassically()
                 ? ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd]
                 : ['start' => $subscription->periodEnd, 'end' => $plan->items[0]->price->periodEnd($subscription->periodEnd)];
             $this->billing->addItem($fee);
@@ -305,12 +306,13 @@ final readonly class Subscriptions implements Endpoints
         $after = clone $subscription;
         $after->items = $plan->items;
         $after->ownDiscounts();
-        if ($version === ApiVersion::August2023 && $subscription->cancelsAtPeriodEnd) {
+        if ($version->billsClassically() && $subscription->cancelsAtPeriodEnd) {
             $subscription->cancelAtPeriodEnd(); // There every update renews the time of the cancellation. Checked in Stripe test mode on 2026-12-28.
         }
         $isLost = $params->has('default_payment_method') && $newCard !== $subscription->defaultPaymentMethod && $this->useCard($subscription, $newCard, $params);
-        // Newer API versions say nothing about a discount that a list leaves out. Checked in Stripe test mode on 2026-12-28.
-        $this->discounts->replace($version === ApiVersion::August2023 ? $before->allDiscounts() : [], $after->allDiscounts(), $subscription->now(), isSwapped: true);
+        // With the flexible billing mode, Stripe says nothing about a discount that a list leaves out. Only a single coupon or code takes the place of another one.
+        // Checked in Stripe test mode on 2026-12-28.
+        $this->discounts->replace($version->billsClassically() ? $before->allDiscounts() : [], $after->allDiscounts(), $subscription->now(), isSwapped: $params->has('coupon') || $params->has('promotion_code'));
         $isLost = $this->changes->apply($subscription, $before, $isLater ? $plan->later() : $plan, $params, $version) || $isLost;
 
         return new Response(200, $subscription->toArray($version), isLost: $isLost);

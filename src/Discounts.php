@@ -46,18 +46,21 @@ final class Discounts
     }
 
     /**
-     * What a subscription or customer gets. The older API version takes one coupon or promotion code by itself.
+     * What a subscription or customer gets. Before 2025-03-31.basil it can also be one coupon or promotion code by itself.
+     *
+     * @link https://docs.stripe.com/changelog/basil/2025-03-31/deprecate-singular-coupon-promotion-code
      *
      * @param  list<Discount>  $current
      * @return list<Discount>
      */
     public function readFor(Parameters $params, Purchase $purchase, ApiVersion $version, array $current = []): array
     {
-        if ($version !== ApiVersion::August2023) {
-            return $this->read($params, $purchase, $current);
+        $isSingle = $params->has('coupon') || $params->has('promotion_code');
+        if ($isSingle && ($params->has('discounts') || count($current) > 1)) {
+            throw $params->unsupported('coupon or promotion_code together with more discounts');
         }
-        if (! $params->has('coupon') && ! $params->has('promotion_code')) {
-            return $current;
+        if (! $isSingle) {
+            return $this->read($params, $purchase, $current);
         }
         $discount = $this->one($params, $purchase);
 

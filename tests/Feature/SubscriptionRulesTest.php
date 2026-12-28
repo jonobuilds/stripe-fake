@@ -5,6 +5,7 @@ declare(strict_types=1);
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\Subscription;
 use Stripe\Webhook;
@@ -126,8 +127,8 @@ it('renews the time of the cancellation as Stripe does', function (array $change
         ->and(stripe()->subscriptions->cancel($subscription->id)->canceled_at)->toBe($changed->canceled_at);
 })->with([
     'asked again' => [['cancel_at_period_end' => true], true],
-    'another change' => fn () => [['metadata' => ['a' => 'b']], onStripePhp12()],
-    'no change' => fn () => [[], onStripePhp12()],
+    'another change' => fn () => [['metadata' => ['a' => 'b']], Version::isBefore('2025-09-30.clover')],
+    'no change' => fn () => [[], Version::isBefore('2025-09-30.clover')],
 ]);
 
 it('changes nothing when part of a change is refused', function () {
@@ -142,7 +143,7 @@ it('keeps the reasons for leaving while the subscription is set to end', functio
     expect(thrownBy(fn () => stripe()->subscriptions->update($id, ['cancellation_details' => '']))->getStripeCode())->toBe('parameter_invalid_empty');
     $change = fn (array $params) => stripe()->subscriptions->update($id, $params)->cancellation_details->toArray();
     // Newer versions have one more field.
-    $rest = onStripePhp12() ? [] : ['feedback_option' => null];
+    $rest = Version::isBefore('2026-08-26.dahlia') ? [] : ['feedback_option' => null];
 
     expect(thrownBy(fn () => $change(['cancellation_details' => ['comment' => 'x']])))->toBeInstanceOf(InvalidRequestException::class)
         ->and($change(['cancel_at_period_end' => true, 'cancellation_details' => ['comment' => 'x', 'feedback' => 'unused']]))->toBe(['comment' => 'x', 'feedback' => 'unused', 'reason' => 'cancellation_requested'] + $rest)

@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\Invoice;
 use Stripe\Subscription;
@@ -91,7 +92,7 @@ it('goes on when the customer pays the invoice of a resumed subscription', funct
 it('keeps the billing days of a resumed subscription', function () {
     $subscription = pausedAfterTrial();
     changeCard($subscription, 'pm_card_visa');
-    $anchor = onStripePhp12() ? 'unchanged' : ['type' => 'unchanged'];
+    $anchor = Version::isBefore('2026-09-30.endive') ? 'unchanged' : ['type' => 'unchanged'];
 
     $resumed = stripe()->subscriptions->resume($subscription->id, ['billing_cycle_anchor' => $anchor, 'proration_behavior' => 'none']);
 

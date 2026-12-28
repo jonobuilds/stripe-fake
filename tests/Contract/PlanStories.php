@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\StripeClient;
 use Stripe\Subscription;
-use Stripe\Util\ApiVersion;
 
 /** Stories about changes of a plan, which Stripe prorates. */
 final class PlanStories
@@ -96,7 +96,7 @@ final class PlanStories
             'upgrade with a new period that waits' => self::story([], function (Story $story, Subscription $subscription, string $customer) {
                 $stripe = $story->stripe;
                 self::pays($story, $customer, 'pm_card_chargeCustomerFail');
-                self::change($story, 'declined', $subscription, ['price' => ['unit_amount' => 9000, 'recurring' => ['interval' => 'year']]], self::NOW + ['payment_behavior' => 'pending_if_incomplete', 'billing_cycle_anchor' => self::isOld() ? 'now' : ['type' => 'now']]);
+                self::change($story, 'declined', $subscription, ['price' => ['unit_amount' => 9000, 'recurring' => ['interval' => 'year']]], self::NOW + ['payment_behavior' => 'pending_if_incomplete', 'billing_cycle_anchor' => Version::isBefore('2026-09-30.endive') ? 'now' : ['type' => 'now']]);
                 self::pays($story, $customer, 'pm_card_visa');
                 $story->tell('paid', fn () => $stripe->invoices->pay((string) $stripe->subscriptions->retrieve($subscription->id)->latest_invoice));
                 self::look($story, 'after it was paid', $subscription->id);
@@ -106,7 +106,7 @@ final class PlanStories
                 self::change($story, 'dearer', $subscription, ['price' => ['unit_amount' => 2000]], ['proration_behavior' => 'none']);
             }),
             'start the period again' => self::story([], function (Story $story, Subscription $subscription) {
-                $anchor = ['billing_cycle_anchor' => self::isOld() ? 'now' : ['type' => 'now']];
+                $anchor = ['billing_cycle_anchor' => Version::isBefore('2026-09-30.endive') ? 'now' : ['type' => 'now']];
                 $story->tell('restarted', fn () => $story->stripe->subscriptions->update($subscription->id, $anchor));
                 self::look($story, 'after', $subscription->id);
                 self::change($story, 'with a dearer plan', $subscription, ['price' => ['unit_amount' => 2000]], $anchor);
@@ -226,7 +226,7 @@ final class PlanStories
      */
     private static function preview(StripeClient $stripe, array $params, array $change = []): mixed
     {
-        return self::isOld()
+        return Version::isBefore('2025-03-31.basil')
             ? $stripe->invoices->upcoming($params + array_combine(array_map(fn (string $name): string => "subscription_{$name}", array_keys($change)), $change))
             : $stripe->invoices->createPreview($params + ($change === [] ? [] : ['subscription_details' => $change]));
     }
@@ -286,10 +286,5 @@ final class PlanStories
     {
         $id = $story->stripe->paymentMethods->attach($card, ['customer' => $customer])->id;
         $story->stripe->customers->update($customer, ['invoice_settings' => ['default_payment_method' => $id]]);
-    }
-
-    private static function isOld(): bool
-    {
-        return ApiVersion::CURRENT === '2023-08-16';
     }
 }

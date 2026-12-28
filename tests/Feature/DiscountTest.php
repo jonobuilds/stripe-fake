@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Invoice;
 
 beforeEach(function () {
@@ -18,7 +19,7 @@ function coupon(array $params): string
 /** How each API version gives a subscription a coupon or a promotion code. */
 function reduced(string $id, string $kind = 'coupon'): array
 {
-    return onStripePhp12() ? [$kind => $id] : ['discounts' => [[$kind => $id]]];
+    return Version::isBefore('2025-03-31.basil') ? [$kind => $id] : ['discounts' => [[$kind => $id]]];
 }
 
 /** @return list<int> What the first discount takes off each line. */
@@ -46,13 +47,13 @@ it('takes a coupon off as many invoices as it lasts', function (array $coupon, a
 
 it('says who uses a coupon and how often it was used', function () {
     $coupon = coupon(['percent_off' => 25]);
-    $code = stripe()->promotionCodes->create((onStripePhp12() ? ['coupon' => $coupon] : ['promotion' => ['type' => 'coupon', 'coupon' => $coupon]]) + ['code' => 'SPRING']);
+    $code = stripe()->promotionCodes->create((Version::isBefore('2025-09-30.clover') ? ['coupon' => $coupon] : ['promotion' => ['type' => 'coupon', 'coupon' => $coupon]]) + ['code' => 'SPRING']);
     $subscription = subscribe(extra: reduced($code->id, 'promotion_code'));
 
     expect(stripe()->coupons->retrieve($coupon)->times_redeemed)->toBe(1)
         ->and(stripe()->promotionCodes->retrieve($code->id)->times_redeemed)->toBe(1);
-    $discount = stripe()->subscriptions->retrieve($subscription->id, ['expand' => [onStripePhp12() ? 'discount' : 'discounts']]);
-    $discount = onStripePhp12() ? $discount->discount : $discount->discounts[0];
+    $discount = stripe()->subscriptions->retrieve($subscription->id, ['expand' => [Version::isBefore('2025-03-31.basil') ? 'discount' : 'discounts']]);
+    $discount = Version::isBefore('2025-03-31.basil') ? $discount->discount : $discount->discounts[0];
     expect([$discount->customer, $discount->subscription, $discount->promotion_code])->toBe([$subscription->customer, $subscription->id, $code->id])
         ->and(contentOf('customer.discount.created')->id)->toBe($discount->id);
 
@@ -126,7 +127,7 @@ it('refuses a coupon that cannot be used, and changes nothing', function (Closur
     expect([$error->getHttpStatus(), $error->getError()->param])->toBe([400, $param])
         ->and(stripe()->subscriptions->retrieve($subscription->id)->description)->toBeNull();
 })->with([
-    'unknown' => [fn () => reduced('nope'), onStripePhp12() ? 'coupon' : 'discounts[0][coupon]'],
+    'unknown' => [fn () => reduced('nope'), Version::isBefore('2025-03-31.basil') ? 'coupon' : 'discounts[0][coupon]'],
     'used up' => [function () {
         subscribe(extra: reduced($coupon = coupon(['percent_off' => 10, 'max_redemptions' => 1])));
 

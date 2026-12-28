@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Time;
+use JonoBuilds\StripeFake\Tests\Version;
 
 // Everything here was checked in Stripe test mode, with test clocks that stood on these days.
 
@@ -30,9 +31,9 @@ it('bills on the 31st from the next month that has one', function (string $day, 
     today($day);
     $subscription = subscribe(extra: ['billing_cycle_anchor_config' => ['day_of_month' => 31, 'hour' => 12, 'minute' => 0, 'second' => 0]]);
 
-    expect(daysOf([$subscription->billing_cycle_anchor, $subscription->items->data[0]->current_period_end]))->toBe([$first, $first])
+    expect(daysOf([$subscription->billing_cycle_anchor, periodOf($subscription)[1]]))->toBe([$first, $first])
         ->and(invoiceOf($subscription)->total)->toBe($subscription->items->data[0]->price->unit_amount);
-})->with([['2027-02-28', '31 Mar'], ['2027-04-30', '31 May']])->skip(onStripePhp12(...));
+})->with([['2027-02-28', '31 Mar'], ['2027-04-30', '31 May']])->skip(Version::isBefore('2023-10-16'));
 
 it('never lets the first period last longer than a month', function () {
     today('2027-02-28');

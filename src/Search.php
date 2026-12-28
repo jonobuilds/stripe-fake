@@ -61,7 +61,7 @@ final readonly class Search implements Endpoints
         [$clauses, $isEither] = $this->clauses($query, $kind);
         $found = [];
         foreach (array_reverse($this->library->all($kind, $request->account())) as $object) {
-            $shown = json_decode(json_encode(Library::show($object, $version), JSON_THROW_ON_ERROR), true);
+            $shown = json_decode(json_encode(Library::show($object, $version), JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION), true);
             if (! is_array($shown) || isset($shown['deleted'])) {
                 continue;
             }

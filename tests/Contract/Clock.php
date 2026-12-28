@@ -7,11 +7,11 @@ namespace JonoBuilds\StripeFake\Tests\Contract;
 use Closure;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\SubscriptionTimes;
+use JonoBuilds\StripeFake\Tests\Version;
 use JonoBuilds\StripeFake\WebhookEvent;
 use RuntimeException;
 use Stripe\Event;
 use Stripe\StripeClient;
-use Stripe\Util\ApiVersion;
 
 /**
  * Lets time pass for one customer. In Stripe test mode that is a test clock, and in the fake it is subscription().
@@ -131,7 +131,7 @@ final class Clock
                 continue;
             }
             $seen = Scenarios::event($event);
-            if (ApiVersion::CURRENT === '2023-08-16') {
+            if (Version::isBefore('2026-12-16.endive')) {
                 // Stripe writes its events in the version of the account, which names these in another way.
                 $seen[2] = array_values(array_diff($seen[2], self::NAMED_OTHERWISE));
             }

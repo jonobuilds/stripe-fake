@@ -6,6 +6,7 @@ use JonoBuilds\StripeFake\ApiVersion;
 use JonoBuilds\StripeFake\Specification;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\OpenApi;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\ApiErrorException;
 
 /** @return array<string, array{string, callable(): mixed}> */
@@ -176,7 +177,7 @@ it('describes the parts of an invoice and a subscription in the shape that the O
 
     expect(OpenApi::differences(json_encode($subscription['items']['data'][0]), 'subscription_item'))->toBe([])
         ->and(OpenApi::differences(json_encode($subscription['latest_invoice']['lines']['data'][0]), 'line_item'))->toBe([]);
-    if (! onStripePhp12()) {
+    if (! Version::isBefore('2025-03-31.basil')) {
         $payments = json_decode(rawBody(fn () => stripe()->invoices->retrieve($subscription['latest_invoice']['id'], ['expand' => ['payments']])), true)['payments'];
         expect(OpenApi::differences(json_encode($payments['data'][0]), 'invoice_payment'))->toBe([]);
     }

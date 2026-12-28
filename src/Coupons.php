@@ -66,6 +66,9 @@ final readonly class Coupons implements Endpoints
         if ($percent !== null && $percent <= 0) {
             throw $refuse('percent_off must be more than 0.', 'percent_off');
         }
+        if (is_numeric($percent)) {
+            $given['percent_off'] = (float) $percent; // Stripe always sends a fraction, such as 25.0. Checked in test mode on 2026-12-28.
+        }
         if ($amount !== null && ! isset($given['currency'])) {
             throw $refuse('A coupon with amount_off needs a currency.', 'currency');
         }
@@ -104,7 +107,7 @@ final readonly class Coupons implements Endpoints
      */
     private function code(array $given, RecordedRequest $request, ApiVersion $version): array
     {
-        $isOlder = $version === ApiVersion::August2023;
+        $isOlder = $version->isBefore(ApiVersion::September2025);
         $promotion = is_array($given['promotion'] ?? null) ? $given['promotion'] : [];
         $named = $isOlder ? $given['coupon'] ?? null : $promotion['coupon'] ?? throw StripeError::missingParameter('promotion[coupon]');
         $coupon = is_string($named) ? $this->library->record('coupon', $named, $request->account()) : null;
@@ -189,6 +192,6 @@ final readonly class Coupons implements Endpoints
             throw StripeError::refusedValue('percentage must be from 0 to 100, with at most four decimal places.', 'percentage');
         }
 
-        return $given + ['active' => true, 'effective_percentage' => $percentage, 'metadata' => [], 'rate_type' => 'percentage'];
+        return ['percentage' => (float) $percentage] + $given + ['active' => true, 'effective_percentage' => (float) $percentage, 'metadata' => [], 'rate_type' => 'percentage'];
     }
 }

@@ -116,7 +116,7 @@ final class Checkout implements Endpoints
     /** @param  array<string, mixed>  $own  What a payment link says about its sessions. */
     public function create(RecordedRequest $request, ApiVersion $version, array $own = []): Record
     {
-        if ($version !== ApiVersion::August2023 && array_key_exists('payment_method_types', $request->params)) {
+        if (! $version->isBefore(ApiVersion::September2026) && array_key_exists('payment_method_types', $request->params)) {
             throw StripeError::refusedValue('This API version no longer accepts payment_method_types.', 'payment_method_types');
         }
         $given = Input::read($request, $version, 'POST '.self::PATH);
@@ -245,7 +245,7 @@ final class Checkout implements Endpoints
     private function values(Cart $cart, string $id, ?Customer $customer): array
     {
         $given = $cart->given;
-        $isOlder = $cart->version === ApiVersion::August2023;
+        $isOlder = $cart->version->isBefore(ApiVersion::March2026);
         $mode = $given['mode'] ?? '';
         $page = is_string($given['ui_mode'] ?? null) ? $given['ui_mode'] : ($isOlder ? 'hosted' : 'hosted_page');
         $isInside = ! str_starts_with($page, 'hosted');
@@ -583,7 +583,7 @@ final class Checkout implements Endpoints
     /** In the older API version the subscription is there before the customer has paid. Checked in Stripe test mode on 2026-12-28. */
     private static function startsUnpaid(Cart $cart): bool
     {
-        return $cart->version === ApiVersion::August2023 && $cart->basket->total() > 0;
+        return $cart->version->isBefore(ApiVersion::March2025) && $cart->basket->total() > 0;
     }
 
     private function unpaidStart(Record $session, Cart $cart, Customer $customer): PaymentIntent

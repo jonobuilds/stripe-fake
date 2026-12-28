@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Subscription;
-use Stripe\Util\ApiVersion;
 
 /** Stories about coupons and promotion codes, and about what they take off. */
 final class DiscountStories
@@ -134,7 +134,7 @@ final class DiscountStories
             };
         }
 
-        return $stories + (self::isOld() ? [] : [
+        return $stories + (Version::isBefore('2023-10-16') ? [] : [
             'subscribe with two discounts' => function (Story $story): void {
                 $discounts = [['coupon' => $story->coupon(['percent_off' => 10])], ['coupon' => $story->coupon(['amount_off' => 100, 'currency' => 'gbp'])]];
                 $subscription = self::subscribe($story, ['discounts' => $discounts]);
@@ -171,7 +171,7 @@ final class DiscountStories
                 $story->tell('removed again', fn () => $stripe->subscriptions->deleteDiscount($subscription->id));
                 $story->tell('after', fn () => $stripe->subscriptions->retrieve($subscription->id));
                 $stripe->subscriptions->update($subscription->id, self::with($coupon));
-                $story->tell('emptied', fn () => $stripe->subscriptions->update($subscription->id, [self::isOld() ? 'coupon' : 'discounts' => '']));
+                $story->tell('emptied', fn () => $stripe->subscriptions->update($subscription->id, [Version::isBefore('2025-03-31.basil') ? 'coupon' : 'discounts' => '']));
             },
             'change the plan with a discount' => self::change(['percent_off' => 25]),
             'change the plan with an amount off' => self::change(['amount_off' => 300, 'currency' => 'gbp']),
@@ -238,11 +238,11 @@ final class DiscountStories
             'preview with a discount' => function (Story $story): void {
                 $stripe = $story->stripe;
                 $subscription = self::subscribe($story, self::with($story->coupon(['percent_off' => 25])));
-                $preview = fn (array $params) => self::isOld() ? $stripe->invoices->upcoming($params) : $stripe->invoices->createPreview($params);
+                $preview = fn (array $params) => Version::isBefore('2025-03-31.basil') ? $stripe->invoices->upcoming($params) : $stripe->invoices->createPreview($params);
                 $story->tell('next', fn () => $preview(['subscription' => $subscription->id]));
                 $other = $story->coupon(['amount_off' => 200, 'currency' => 'gbp']);
                 $story->tell('with another', fn () => $preview(['subscription' => $subscription->id] + self::with($other)));
-                $story->tell('without', fn () => $preview(['subscription' => $subscription->id, self::isOld() ? 'coupon' : 'discounts' => '']));
+                $story->tell('without', fn () => $preview(['subscription' => $subscription->id, Version::isBefore('2025-03-31.basil') ? 'coupon' : 'discounts' => '']));
                 $story->tell('other coupon', fn () => $stripe->coupons->retrieve($other));
             },
         ];
@@ -270,13 +270,13 @@ final class DiscountStories
      */
     public static function with(string $coupon, string $kind = 'coupon'): array
     {
-        return self::isOld() ? [$kind => $coupon] : ['discounts' => [[$kind => $coupon]]];
+        return Version::isBefore('2025-03-31.basil') ? [$kind => $coupon] : ['discounts' => [[$kind => $coupon]]];
     }
 
     /** @return array<string, mixed> */
     private static function of(string $coupon): array
     {
-        return self::isOld() ? ['coupon' => $coupon] : ['promotion' => ['type' => 'coupon', 'coupon' => $coupon]];
+        return Version::isBefore('2025-09-30.clover') ? ['coupon' => $coupon] : ['promotion' => ['type' => 'coupon', 'coupon' => $coupon]];
     }
 
     /** @param  array<string, mixed>  $extra */
@@ -292,14 +292,9 @@ final class DiscountStories
     private static function discountsOf(Story $story, string $step, Subscription $subscription): void
     {
         $story->tell("{$step}: discount", function () use ($story, $subscription) {
-            $found = self::isOld() ? $story->stripe->subscriptions->retrieve($subscription->id)->discount : ($story->stripe->subscriptions->retrieve($subscription->id, ['expand' => ['discounts']])->discounts[0] ?? null);
+            $found = Version::isBefore('2025-03-31.basil') ? $story->stripe->subscriptions->retrieve($subscription->id)->discount : ($story->stripe->subscriptions->retrieve($subscription->id, ['expand' => ['discounts']])->discounts[0] ?? null);
 
             return $found ?? 'none';
         });
-    }
-
-    private static function isOld(): bool
-    {
-        return ApiVersion::CURRENT === '2023-08-16';
     }
 }

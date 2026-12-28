@@ -80,7 +80,7 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
             }
 
             return [
-                json_encode($response->body === [] ? new stdClass : $response->body, JSON_THROW_ON_ERROR),
+                json_encode($response->body === [] ? new stdClass : $response->body, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION),
                 $response->status,
                 new CaseInsensitiveArray([
                     'Content-Type' => 'application/json',

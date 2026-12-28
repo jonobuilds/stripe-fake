@@ -249,11 +249,12 @@ final readonly class Settings implements Endpoints
      */
     private function withMeter(array $given, RecordedRequest $request): array
     {
-        $threshold = is_array($given['usage_threshold'] ?? null) ? $given['usage_threshold'] : throw StripeError::missingParameter('usage_threshold');
+        $name = $this->events->version()->isBefore(ApiVersion::September2024) ? 'usage_threshold_config' : 'usage_threshold'; // https://docs.stripe.com/changelog/acacia/2024-09-30/billing-alerts-contextualizing-filters
+        $threshold = is_array($given[$name] ?? null) ? $given[$name] : throw StripeError::missingParameter($name);
         $meter = is_string($threshold['meter'] ?? null) ? $threshold['meter'] : '';
-        $this->find('billing.meter', $meter, $request, 'usage_threshold[meter]', 400);
+        $this->find('billing.meter', $meter, $request, "{$name}[meter]", 400);
 
-        return $given;
+        return ['usage_threshold' => $threshold, 'usage_threshold_config' => $threshold] + $given;
     }
 
     private function find(string $kind, string $id, RecordedRequest $request, string $param, int $status = 404): Record

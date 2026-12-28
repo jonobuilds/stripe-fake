@@ -50,7 +50,20 @@ final readonly class SubscriptionTerms
         if ($anchor !== null && $subscription->anchorConfig === null && ($anchor < $subscription->created || $anchor > $subscription->periodEnd)) {
             throw StripeError::refusedValue('billing_cycle_anchor has to be in the first period of the subscription.', 'billing_cycle_anchor');
         }
-        $subscription->beginOn($start, $anchor, $version === ApiVersion::August2023);
+        $subscription->beginOn($start, $anchor, $version->billsClassically());
+    }
+
+    /**
+     * The fake only has the billing mode that a subscription gets when a request does not name any.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/billing-mode
+     */
+    public function ensureUsualMode(Parameters $params, ApiVersion $version): void
+    {
+        $type = $params->has('billing_mode') ? $params->nested('billing_mode', ['type'])->required('type') : null;
+        if ($type !== null && $type !== $version->billingMode()['type']) {
+            throw $params->unsupported("billing_mode[type]={$type}");
+        }
     }
 
     /** @return array<string, int|null> */

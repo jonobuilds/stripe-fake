@@ -6,8 +6,8 @@ namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
 use JonoBuilds\StripeFake\ScheduleTimes;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\SubscriptionSchedule;
-use Stripe\Util\ApiVersion;
 
 /** Stories about subscription schedules, which change a subscription as time passes. */
 final class ScheduleStories
@@ -76,7 +76,7 @@ final class ScheduleStories
                 $schedule = $story->tell('created', fn () => $stripe->subscriptionSchedules->create(['from_subscription' => $subscription]));
                 $story->tell('created again', fn () => $stripe->subscriptionSchedules->create(['from_subscription' => $subscription]));
                 $first = $schedule->phases[0];
-                $discount = self::isOld() ? ['coupon' => $coupon] : ['discounts' => [['coupon' => $coupon]]];
+                $discount = Version::isBefore('2025-03-31.basil') ? ['coupon' => $coupon] : ['discounts' => [['coupon' => $coupon]]];
                 $story->tell('changed', fn () => $stripe->subscriptionSchedules->update($schedule->id, ['end_behavior' => 'release', 'phases' => [
                     ['items' => [['price' => $price, 'quantity' => 1]], 'start_date' => $first->start_date, 'end_date' => $first->end_date],
                     self::phase($dearer, ['proration_behavior' => 'none'] + $discount),
@@ -143,7 +143,7 @@ final class ScheduleStories
                 $yearly = SubscriptionScenarios::price($stripe, ['unit_amount' => 9000, 'recurring' => ['interval' => 'year']]);
                 $id = $story->tell('created', fn () => $stripe->subscriptionSchedules->create(['customer' => $customer, 'start_date' => 'now', 'phases' => [
                     self::phase(SubscriptionScenarios::price($stripe)),
-                    ['items' => [['price' => $yearly]]] + (self::isOld() ? ['iterations' => 1] : ['duration' => ['interval' => 'year', 'interval_count' => 1]]),
+                    ['items' => [['price' => $yearly]]] + (Version::isBefore('2025-07-30.basil') ? ['iterations' => 1] : ['duration' => ['interval' => 'year', 'interval_count' => 1]]),
                 ]]))->id;
                 $story->phaseEnds($id, fn (ScheduleTimes $times) => $times->phaseEnds());
                 self::look($story, 'second', $id);
@@ -152,7 +152,7 @@ final class ScheduleStories
                 $stripe = $story->stripe;
                 $customer = $story->customer(hasClock: true);
                 $id = $story->tell('created', fn () => $stripe->subscriptionSchedules->create(['customer' => $customer, 'start_date' => 'now', 'end_behavior' => 'cancel', 'phases' => [
-                    self::isOld() ? ['iterations' => 2] + self::phase(SubscriptionScenarios::price($stripe)) : ['duration' => ['interval' => 'month', 'interval_count' => 2]] + self::phase(SubscriptionScenarios::price($stripe)),
+                    Version::isBefore('2025-07-30.basil') ? ['iterations' => 2] + self::phase(SubscriptionScenarios::price($stripe)) : ['duration' => ['interval' => 'month', 'interval_count' => 2]] + self::phase(SubscriptionScenarios::price($stripe)),
                 ]]))->id;
                 self::look($story, 'first', $id);
                 $story->periodEnds((string) $stripe->subscriptionSchedules->retrieve($id)->subscription, fn ($times) => $times->renews());
@@ -256,7 +256,7 @@ final class ScheduleStories
         $item = ['price' => $price, 'quantity' => $extra['quantity'] ?? 1];
         unset($extra['quantity']);
 
-        return ['items' => [$item]] + $extra + (self::isOld() ? ['iterations' => 1] : ['duration' => ['interval' => 'month', 'interval_count' => 1]]);
+        return ['items' => [$item]] + $extra + (Version::isBefore('2025-07-30.basil') ? ['iterations' => 1] : ['duration' => ['interval' => 'month', 'interval_count' => 1]]);
     }
 
     /** The schedule and its subscription. */
@@ -273,10 +273,5 @@ final class ScheduleStories
     private static function waitUntilNothingIsCollected(Story $story, string $subscription): void
     {
         $story->soon(fn () => $story->stripe->invoices->all(['subscription' => $subscription])->data[0], fn ($invoice): bool => $invoice->auto_advance === false);
-    }
-
-    private static function isOld(): bool
-    {
-        return ApiVersion::CURRENT === '2023-08-16';
     }
 }

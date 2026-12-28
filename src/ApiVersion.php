@@ -78,6 +78,29 @@ enum ApiVersion: string
         return $found;
     }
 
+    /**
+     * Whether subscriptions have the classic billing mode, unless a request says otherwise. The mode decides how Stripe bills a change.
+     *
+     * @link https://docs.stripe.com/changelog/clover/2025-09-30/billing-mode-default-flexible
+     * @link https://docs.stripe.com/billing/subscriptions/billing-mode
+     */
+    public function billsClassically(): bool
+    {
+        return $this->isBefore(self::September2025);
+    }
+
+    /**
+     * How a subscription, schedule or quote shows that mode.
+     *
+     * @return array<string, mixed>
+     */
+    public function billingMode(?int $since = null): array
+    {
+        return $this->billsClassically()
+            ? ['flexible' => null, 'type' => 'classic']
+            : ['flexible' => ['proration_discounts' => 'included'], 'type' => 'flexible'] + ($since === null ? [] : ['updated_at' => $since]);
+    }
+
     /** @link https://docs.stripe.com/changelog/2024-04-10/automatic-sync-default-paymentintents */
     public function defaultCaptureMethod(): string
     {

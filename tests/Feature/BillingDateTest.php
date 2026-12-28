@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
 
 /*
@@ -48,7 +49,7 @@ it('bills on a day of the month', function () {
 
     expect(gmdate('j', $subscription->billing_cycle_anchor))->toBe('1')
         ->and($subscription->billing_cycle_anchor_config->day_of_month)->toBe(1);
-})->skip(fn () => onStripePhp12(), 'Not in this API version.');
+})->skip(Version::isBefore('2023-10-16'), 'Not in this API version.');
 
 it('bills the days since a start in the past', function () {
     $start = time() - 3 * DAY;
@@ -56,8 +57,8 @@ it('bills the days since a start in the past', function () {
 
     expect($subscription->start_date)->toBe($start)
         // The older API version bills the first days by themselves, and then a whole period from now.
-        ->and(invoiceOf($subscription)->amount_paid)->toBe(onStripePhp12() ? 1000 : 700)
-        ->and(periodOf($subscription)[0])->toBe(onStripePhp12() ? $subscription->created : $start);
+        ->and(invoiceOf($subscription)->amount_paid)->toBe(Version::isBefore('2025-09-30.clover') ? 1000 : 700)
+        ->and(periodOf($subscription)[0])->toBe(Version::isBefore('2025-09-30.clover') ? $subscription->created : $start);
 });
 
 it('refuses a billing date that does not fit', function (array $extra, ?string $param) {

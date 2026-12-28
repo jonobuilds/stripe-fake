@@ -7,6 +7,7 @@ namespace JonoBuilds\StripeFake\Tests\Contract;
 use Closure;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\OpenApi;
+use JonoBuilds\StripeFake\Tests\Version;
 use JonoBuilds\StripeFake\WebhookEvent;
 use RuntimeException;
 use Stripe\ApiResource;
@@ -17,7 +18,6 @@ use Stripe\Exception\CardException;
 use Stripe\SearchResult;
 use Stripe\StripeClient;
 use Stripe\StripeObject;
-use Stripe\Util\ApiVersion;
 
 /**
  * Steps that an application takes, with the whole of every answer. The fake and Stripe have to tell the same story.
@@ -370,12 +370,12 @@ final class Story
             $isMet = ($this->customer !== '' && ($object->customer ?? null) === $this->customer) || $object->id === $this->customer || isset($this->met[$object->id]);
             $isLeftOut = str_starts_with($event->type, 'charge.') && (! $this->followsCharges || ($event->request?->id === null && ! str_starts_with($event->type, 'charge.dispute.')));
             // The older version of the API has no events about refunds, and the newer one adds the reference later.
-            $isLeftOut = $isLeftOut || $event->type === 'refund.updated' || ($event->type === 'refund.created' && ApiVersion::CURRENT === '2023-08-16');
+            $isLeftOut = $isLeftOut || $event->type === 'refund.updated' || ($event->type === 'refund.created' && Version::isBefore('2024-10-28.acacia'));
             if (! $isMet || $isLeftOut || in_array($event->type, self::EARLY, true)) {
                 continue;
             }
             $seen = Scenarios::event($event);
-            $seen[2] = array_values(array_diff($seen[2], ['amount_paid_off_stripe', 'plan', 'quantity', 'receipt_url', 'rendering', 'starting_balance'], ApiVersion::CURRENT === '2023-08-16' ? self::NAMED_OTHERWISE : []));
+            $seen[2] = array_values(array_diff($seen[2], ['amount_paid_off_stripe', 'plan', 'quantity', 'receipt_url', 'rendering', 'starting_balance'], Version::isBefore('2026-12-16.endive') ? self::NAMED_OTHERWISE : []));
             // Stripe is sometimes so quick that the invoice is paid already when it says that it is finalised.
             $found[] = in_array($event->type, ['invoice.created', 'invoice.finalized'], true) ? [$event->type, null, $seen[2]] : $seen;
         }

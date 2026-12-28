@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Dispute;
 use Stripe\StripeClient;
-use Stripe\Util\ApiVersion;
 
 /** Stories about disputes, usage, credits and the smaller things that an application asks Stripe for. */
 final class OtherStories
@@ -339,7 +339,15 @@ final class OtherStories
             },
         ];
 
-        return $stories + (ApiVersion::CURRENT === '2023-08-16' ? $older : $newer);
+        $needs = [
+            'meter and what it counts' => Version::has('Billing\\Meter'),
+            'credits of a customer' => Version::has('Billing\\CreditGrant'),
+            'what a customer is entitled to' => Version::has('Entitlements\\Feature'),
+            'tokens for the browser' => Version::has('ConfirmationToken') && Version::has('CustomerSession'),
+            'lines of a draft' => Version::has('Invoice', 'attachPayment'),
+        ];
+
+        return $stories + (Version::isBefore('2025-03-31.basil') ? $older : []) + array_filter($newer, fn (string $name): bool => $needs[$name], ARRAY_FILTER_USE_KEY);
     }
 
     /** @return array<string, mixed> */

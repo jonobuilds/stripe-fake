@@ -103,7 +103,7 @@ final readonly class InvoiceItems implements Endpoints
         foreach (['amount', 'price', 'price_data', 'pricing', 'quantity', 'unit_amount', 'unit_amount_decimal'] as $name) {
             $changesPrice = $changesPrice || $params->has($name);
         }
-        if ($changesPrice && $item->isProration && $version !== ApiVersion::August2023) {
+        if ($changesPrice && $item->isProration && ! $version->billsClassically()) {
             throw StripeError::billingRule('What Stripe charges or credits for a change of a subscription cannot get another price or quantity.');
         }
         $costs = $changesPrice ? $this->newCosts($item, $params, $request->account(), $version) : null;
@@ -244,7 +244,7 @@ final readonly class InvoiceItems implements Endpoints
         if ($params->has('price_data')) {
             return $this->catalogue->priceFromData($params->nested('price_data', ['currency', 'product', 'tax_behavior', 'unit_amount', 'unit_amount_decimal']), $account);
         }
-        $id = $version === ApiVersion::August2023 ? $params->string('price') : $params->nested('pricing', ['price'])->string('price');
+        $id = $version->isBefore(ApiVersion::March2025) ? $params->string('price') : $params->nested('pricing', ['price'])->string('price');
         if ($id === null) {
             return null;
         }

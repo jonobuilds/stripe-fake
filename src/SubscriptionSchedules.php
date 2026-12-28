@@ -109,7 +109,7 @@ final class SubscriptionSchedules implements Endpoints
         $now = $owner?->now() ?? time();
 
         return new Record('subscription_schedule', Id::make('sub_sched'), $account, [
-            'billing_mode' => ['flexible' => ['proration_discounts' => 'included'], 'type' => 'flexible', 'updated_at' => $now],
+            'billing_mode' => $this->events->version()->billingMode($now),
             'customer' => $customer,
             'default_settings' => Input::merge([
                 'automatic_tax' => ['disabled_reason' => null, 'enabled' => false, 'liability' => null],
@@ -438,8 +438,20 @@ final class SubscriptionSchedules implements Endpoints
             'default_tax_rates' => array_map(fn (mixed $rate): string => $rate instanceof Record ? $rate->id : '', is_array($phase['default_tax_rates'] ?? null) ? $phase['default_tax_rates'] : []),
             'description' => $phase['description'] ?? $settings['description'] ?? '',
             'metadata' => $phase['metadata'] ?? [],
-            ...($version === ApiVersion::August2023 ? ['coupon' => $phase['coupon'] ?? null] : ['discounts' => self::sent($phase['discounts'] ?? [])]),
+            ...($this->hasOneCoupon($phase, $version) ? ['coupon' => $phase['coupon'] ?? null] : ['discounts' => self::sent($phase['discounts'] ?? [])]),
         ];
+    }
+
+    /**
+     * Whether the discount of a phase is one coupon by itself, which it can be before 2025-03-31.basil.
+     *
+     * @link https://docs.stripe.com/changelog/basil/2025-03-31/deprecate-singular-coupon-promotion-code
+     *
+     * @param  Phase  $phase
+     */
+    private function hasOneCoupon(array $phase, ApiVersion $version): bool
+    {
+        return $version->isBefore(ApiVersion::October2023) || ($version->isBefore(ApiVersion::March2025) && $phase['coupon'] !== null);
     }
 
     /**
@@ -465,7 +477,7 @@ final class SubscriptionSchedules implements Endpoints
         }
         $terms = $this->terms($schedule, $phase, $version);
         $terms['default_tax_rates'] = $terms['default_tax_rates'] === [] ? '' : $terms['default_tax_rates'];
-        $wanted = $version === ApiVersion::August2023 ? array_filter([$terms['coupon']]) : array_column(is_array($terms['discounts']) ? $terms['discounts'] : [], 'coupon');
+        $wanted = array_key_exists('coupon', $terms) ? array_filter([$terms['coupon']]) : array_column(is_array($terms['discounts']) ? $terms['discounts'] : [], 'coupon');
         if ($wanted === array_map(fn (Discount $discount): string => $discount->coupon->id, $subscription->discounts)) {
             unset($terms['discounts'], $terms['coupon']);
         } elseif (($terms['discounts'] ?? null) === []) {
@@ -722,8 +734,9 @@ final class SubscriptionSchedules implements Endpoints
                 throw $refuse("default_settings[{$name}]");
             }
         }
-        if ((self::named($given['billing_mode'] ?? null)['type'] ?? 'flexible') !== 'flexible') {
-            throw $refuse('billing_mode[type]=classic');
+        $mode = self::named($given['billing_mode'] ?? null)['type'] ?? null;
+        if (is_string($mode) && $mode !== $version->billingMode()['type']) {
+            throw $refuse("billing_mode[type]={$mode}");
         }
         if (in_array($given['end_behavior'] ?? null, ['none', 'renew'], true)) {
             throw $refuse("end_behavior={$given['end_behavior']}");

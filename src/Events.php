@@ -303,7 +303,7 @@ final class Events
             'pending_webhooks' => 1, // The delivery to your application, which has not answered yet.
             'request' => $this->request,
             'type' => $type,
-        ], JSON_THROW_ON_ERROR), $account);
+        ], JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION), $account);
     }
 
     /**
@@ -313,7 +313,7 @@ final class Events
      */
     private function sendsRefundEvents(): bool
     {
-        return $this->version() !== ApiVersion::August2023;
+        return ! $this->version()->isBefore(ApiVersion::October2024);
     }
 
     /** Whether there has been a request, which decides the API version of the events. */
@@ -336,7 +336,7 @@ final class Events
     /** @return array<array-key, mixed> */
     private function decoded(Customer|Refund|PaymentMethod|Product|Price|Subscription|Invoice|Charge|Discount|Record $object): array
     {
-        $decoded = json_decode(json_encode($object->toArray($this->version()), JSON_THROW_ON_ERROR), true, flags: JSON_THROW_ON_ERROR);
+        $decoded = json_decode(json_encode($object->toArray($this->version()), JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION), true, flags: JSON_THROW_ON_ERROR);
 
         return is_array($decoded) ? $decoded : [];
     }

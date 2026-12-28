@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Charge;
 use Stripe\Customer;
 use Stripe\Exception\InvalidRequestException;
@@ -101,9 +102,9 @@ it('expands a subscription as far as its payment', function () {
 
     $subscription = stripe()->subscriptions->create(['customer' => $customer, 'items' => [['price' => monthly()]], 'expand' => ['customer', 'items.data.price.product', 'latest_invoice']]);
     // The payment of a new subscription is one level too deep on newer versions.
-    $path = onStripePhp12() ? 'payment_intent' : 'payments.data.payment.payment_intent';
+    $path = Version::isBefore('2025-03-31.basil') ? 'payment_intent' : 'payments.data.payment.payment_intent';
     $invoice = stripe()->invoices->retrieve($subscription->latest_invoice->id, ['expand' => [$path]]);
-    $payment = onStripePhp12() ? $invoice->payment_intent : $invoice->payments->data[0]->payment->payment_intent;
+    $payment = Version::isBefore('2025-03-31.basil') ? $invoice->payment_intent : $invoice->payments->data[0]->payment->payment_intent;
 
     expect($subscription->customer->id)->toBe($customer)
         ->and($subscription->items->data[0]->price->product->name)->toBe('Plan')
@@ -135,7 +136,7 @@ it('leaves out what a newer version no longer has', function () {
     $invoice = stripe()->invoices->retrieve(subscribe()->latest_invoice, ['expand' => ['payment_intent', 'subscription', 'lines.data.price']])->toArray();
 
     expect(array_intersect(['payment_intent', 'subscription'], array_keys($invoice)))->toBe([]);
-})->skip(fn () => onStripePhp12(), 'Only newer versions.');
+})->skip(Version::isBefore('2025-03-31.basil'), 'Only newer versions.');
 
 // Nothing happens at all then. Checked in Stripe test mode on 2026-12-28.
 it('refuses a name that cannot be expanded before it takes any money', function (string $name) {
@@ -220,7 +221,7 @@ it('follows the money in the charge', function () {
     $id = authorised();
     expect(charge($id)->toArray())->toMatchArray(['status' => 'succeeded', 'paid' => true, 'captured' => false, 'amount_captured' => 0, 'refunded' => false, 'balance_transaction' => null]);
 
-    expect(charge($id)->payment_method_details->card->toArray()['capture_before'] ?? null)->toBe(onStripePhp12() ? null : charge($id)->created + 604800)
+    expect(charge($id)->payment_method_details->card->toArray()['capture_before'] ?? null)->toBe(Version::isBefore('2023-10-16') ? null : charge($id)->created + 604800)
         ->and(charge(paid())->payment_method_details->card->toArray())->not->toHaveKey('capture_before');
 
     stripe()->paymentIntents->capture($id);
@@ -239,8 +240,8 @@ it('shows money that was held but never taken as each API version does', functio
     stripe()->paymentIntents->capture($part = authorised(), ['amount_to_capture' => 4000]);
     stripe()->paymentIntents->cancel($none = authorised());
 
-    expect(charge($part)->toArray())->toMatchArray(['amount_captured' => 4000, 'amount_refunded' => onStripePhp12() ? 6000 : 0, 'refunded' => false])
-        ->and(charge($none)->toArray())->toMatchArray(['amount_captured' => 0, 'amount_refunded' => onStripePhp12() ? 10000 : 0, 'refunded' => onStripePhp12()]);
+    expect(charge($part)->toArray())->toMatchArray(['amount_captured' => 4000, 'amount_refunded' => Version::isBefore('2025-03-31.basil') ? 6000 : 0, 'refunded' => false])
+        ->and(charge($none)->toArray())->toMatchArray(['amount_captured' => 0, 'amount_refunded' => Version::isBefore('2025-03-31.basil') ? 10000 : 0, 'refunded' => Version::isBefore('2025-03-31.basil')]);
 });
 
 it('says why a charge failed', function (string $card, string $code, string $reason) {

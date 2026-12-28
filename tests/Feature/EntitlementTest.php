@@ -3,10 +3,11 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 
 beforeEach(function () {
     $this->fake = StripeFake::install();
-})->skip(onStripePhp12(...), 'Entitlements are newer than this version.');
+})->skip(! Version::has('Entitlements\Feature'), 'Entitlements are newer than this version.');
 
 /** @return list<string> The keys of the features that a customer may use. */
 function features(string $customer): array

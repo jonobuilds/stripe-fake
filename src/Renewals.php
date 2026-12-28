@@ -47,7 +47,7 @@ final readonly class Renewals
     /** @return list<InvoiceLine> The current period, and what waited for this invoice. */
     public function lines(Subscription $subscription): array
     {
-        return [...PlanChanges::newestFirst($this->billing->waitingFor($subscription), $this->events->version() === ApiVersion::August2023), ...$this->periods->lines($subscription, $this->events->version())];
+        return [...PlanChanges::newestFirst($this->billing->waitingFor($subscription), $this->events->version()->billsClassically()), ...$this->periods->lines($subscription, $this->events->version())];
     }
 
     /**
@@ -315,7 +315,7 @@ final readonly class Renewals
     private function giveUpSetup(Subscription $subscription): void
     {
         $setup = $subscription->pendingSetup;
-        if ($setup !== null && $this->events->version() === ApiVersion::August2023) {
+        if ($setup !== null && $this->events->version()->billsClassically()) {
             $subscription->pendingSetup = null; // Without an event about the subscription.
             $this->setups->giveUp($setup, 'abandoned');
         }

@@ -377,6 +377,10 @@ foreach ($isOnlyFixtures ? array_intersect_key($sources, array_flip($fixtures)) 
             $query = array_filter($operation['parameters'] ?? [], fn (array $parameter): bool => $parameter['in'] === 'query');
             $body['properties'] = array_diff_key(($body['properties'] ?? []) + array_column($query, 'schema', 'name'), ['expand' => 1]);
             $body['required'] = [...$body['required'] ?? [], ...array_column(array_filter($query, fn (array $parameter): bool => $parameter['required'] ?? false), 'name')];
+            if ($path === '/v1/billing/meter_events') {
+                // The specification of 2023-10-16 asks for the timestamp too, but Stripe does not. Checked in Stripe test mode on 2026-12-28.
+                $body['required'] = array_values(array_diff($body['required'], ['timestamp']));
+            }
             $allRecordParameters[strtoupper($method).' '.preg_replace('/\{[^}]+\}/', '{id}', $path)][$version] = parameters($body, $spec) + answered($operation, $spec);
         }
     }

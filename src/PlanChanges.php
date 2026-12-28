@@ -53,7 +53,7 @@ final readonly class PlanChanges
         [$prorations, $lines] = $this->prorate($subscription, $change, $version);
         $prorations = [...$moved, ...$prorations];
         if ($lines !== [] || ($change->proration === 'always_invoice' && $prorations !== [])) {
-            $older = $version === ApiVersion::August2023 ? [] : $this->billing->waitingFor($subscription);
+            $older = $version->billsClassically() ? [] : $this->billing->waitingFor($subscription);
             $lines = [...self::newestFirst($prorations), ...self::newestFirst($older), ...$lines];
 
             return $this->bill($subscription, $before, $change, $lines, $prorations, $params, $version);
@@ -79,7 +79,7 @@ final readonly class PlanChanges
         if ($end === $oldEnd || $subscription->isTrialPeriod()) {
             return [];
         }
-        $isOlder = $version === ApiVersion::August2023;
+        $isOlder = $version->billsClassically();
         if ($end > $oldEnd) {
             return $isProrated ? $this->itemsOf($this->periods->parts($subscription, $oldEnd, $end, $version, isMore: true)) : [];
         }
@@ -108,7 +108,7 @@ final readonly class PlanChanges
      */
     public function prorate(Subscription $subscription, PlanChange $change, ApiVersion $version): array
     {
-        $isOlder = $version === ApiVersion::August2023;
+        $isOlder = $version->billsClassically();
         $old = $subscription->items;
         $isChanged = $this->changesPrice($old, $change->items);
         $hasNewInterval = $old[0]->price->recurring !== $change->items[0]->price->recurring;
@@ -177,7 +177,7 @@ final readonly class PlanChanges
         if ($isProrated && ! $subscription->isTrialPeriod()) {
             foreach ($subscription->items as $item) {
                 $period = [$subscription->periodEnd, $subscription->length()];
-                foreach ($this->credits($subscription, $item, $subscription->now(), $period, isOlder: $version === ApiVersion::August2023) as $credit) {
+                foreach ($this->credits($subscription, $item, $subscription->now(), $period, isOlder: $version->billsClassically()) as $credit) {
                     $credit->isLast = true;
                     $this->billing->addItem($credit);
                 }
@@ -256,7 +256,7 @@ final readonly class PlanChanges
             $subscription->moveTrialEnd($change->trialEnd);
         }
         // Newer API versions make an invoice for the changed trial. Checked in Stripe test mode on 2026-12-28.
-        if ($version !== ApiVersion::August2023 && ($isChanged || $change->trialEnd !== null)) {
+        if (! $version->billsClassically() && ($isChanged || $change->trialEnd !== null)) {
             $start = $isChanged ? $subscription->now() : min($oldEnd, $subscription->periodEnd);
 
             return $this->bill($subscription, $before, $change, $this->catalogue->invoiceLines($subscription, ['start' => $start, 'end' => $subscription->periodEnd]), [], $params, $version);

@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 
 beforeEach(function () {
     $this->fake = StripeFake::install();
@@ -50,12 +51,12 @@ it('makes tokens and ephemeral keys', function () {
 
 // https://docs.stripe.com/api/customer_sessions Checked in Stripe test mode on 2026-12-28.
 it('opens a session for the browser of a customer', function () {
-    $session = stripe()->customerSessions->create(['customer' => customer(), 'components' => ['payment_element' => ['enabled' => true]]]);
+    $session = stripe()->customerSessions->create(['customer' => customer(), 'components' => ['buy_button' => ['enabled' => true]]]);
 
     expect($session->client_secret)->toStartWith('cuss_secret_')
-        ->and($session->components->payment_element->enabled)->toBeTrue()
+        ->and($session->components->buy_button->enabled)->toBeTrue()
         ->and($session->components->pricing_table->enabled)->toBeFalse();
-})->skip(onStripePhp12(...), 'Customer sessions are newer than this version.');
+})->skip(! Version::has('CustomerSession'), 'Customer sessions are newer than this version.');
 
 // https://docs.stripe.com/payments/finalize-payments-on-the-server Checked in Stripe test mode on 2026-12-28.
 it('pays with a confirmation token, once', function () {
@@ -68,7 +69,7 @@ it('pays with a confirmation token, once', function () {
         ->and(stripe()->confirmationTokens->retrieve($token)->payment_intent)->toBe($payment->id)
         ->and($error->getStripeCode())->toBe('payment_intent_confirmation_token_invalid')
         ->and(thrownBy(fn () => stripe()->confirmationTokens->retrieve('ctoken_nope'))->getHttpStatus())->toBe(404);
-})->skip(onStripePhp12(...), 'Confirmation tokens are newer than this version.');
+})->skip(! Version::has('ConfirmationToken'), 'Confirmation tokens are newer than this version.');
 
 it('saves a card with a confirmation token, once', function () {
     $token = stripe()->testHelpers->confirmationTokens->create(['payment_method' => 'pm_card_visa', 'return_url' => 'https://shop.test'])->id;
@@ -77,4 +78,4 @@ it('saves a card with a confirmation token, once', function () {
     expect(stripe()->setupIntents->confirm($setup, ['confirmation_token' => $token])->status)->toBe('succeeded')
         ->and(stripe()->confirmationTokens->retrieve($token)->setup_intent)->toBe($setup)
         ->and(thrownBy(fn () => stripe()->setupIntents->create(['confirm' => true, 'confirmation_token' => $token]))->getHttpStatus())->toBe(400);
-})->skip(onStripePhp12(...), 'Confirmation tokens are newer than this version.');
+})->skip(! Version::has('ConfirmationToken'), 'Confirmation tokens are newer than this version.');

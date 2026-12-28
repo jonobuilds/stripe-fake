@@ -17,8 +17,8 @@ use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
  */
 final class Usage
 {
-    /** The older API version leaves five minutes at the end of a period to the next one, and newer versions a second. */
-    private const OLDER_MARGIN = 300;
+    /** Usage records leave five minutes at the end of a period to the next one. Checked in Stripe test mode on 2026-12-28. */
+    private const MARGIN_OF_RECORDS = 300;
 
     /** @var array<string, list<array{at: int, value: float, id: string|null}>> By the ID of the subscription item. */
     private array $used = [];
@@ -58,8 +58,8 @@ final class Usage
     /** The line for what was used, before the current period of a subscription. Null when there was no period yet. */
     public function line(Subscription $subscription, SubscriptionItem $item, string $product): ?InvoiceLine
     {
-        if ($this->isOlder() && ! $subscription->hasBegun) {
-            return $this->describe($subscription, $item, $product, $subscription->periodStart, $subscription->periodEnd - self::OLDER_MARGIN, 0);
+        if ($this->events->version()->billsClassically() && ! $subscription->hasBegun) {
+            return $this->describe($subscription, $item, $product, $subscription->periodStart, self::edge($item, $subscription->periodEnd), 0);
         }
 
         return $subscription->hasBegun ? $this->until($subscription, $item, $product, $subscription->previousStart(), $subscription->periodStart) : null;
@@ -73,10 +73,9 @@ final class Usage
 
     private function until(Subscription $subscription, SubscriptionItem $item, string $product, int $from, int $to, bool $isEnd = false): InvoiceLine
     {
-        $margin = $this->isOlder() ? self::OLDER_MARGIN : 1;
-        // The first period of all has no margin before it in the older version.
-        $start = $this->isOlder() && $from <= $subscription->startDate ? $from : $from - $margin;
-        $end = $isEnd ? $to : $to - $margin;
+        // With the classic billing mode, the first period of all begins when the subscription does.
+        $start = $this->events->version()->billsClassically() && $from <= $subscription->startDate ? $from : self::edge($item, $from);
+        $end = $isEnd ? ($item->price->meter === null ? $to : self::edge($item, $to + 59)) : self::edge($item, $to);
         $isFree = $subscription->trialEnd !== null && $to <= $subscription->trialEnd;
         if (! $isFree && $this->total($item, $start, $end) > 0 && $this->credits->has($subscription->customer, $subscription->account)) {
             throw new StripeFakeException("Stripe would take the billing credits of {$subscription->customer} off this invoice, which the fake does not do yet. Test metered use and credits apart.");
@@ -107,8 +106,21 @@ final class Usage
         });
     }
 
-    public function isOlder(): bool
+    /** @link https://docs.stripe.com/changelog/basil/2025-03-31/deprecate-legacy-usage-based-billing */
+    public function hasRecords(): bool
     {
-        return $this->events->version() === ApiVersion::August2023;
+        return $this->events->version()->isBefore(ApiVersion::March2025);
+    }
+
+    /**
+     * Where the usage of one period stops and that of the next one starts. A meter counts whole minutes.
+     *
+     * Checked with test clocks on 2026-12-28, on 2023-10-16, 2025-08-27.basil and 2025-09-30.clover.
+     *
+     * @link https://docs.stripe.com/api/billing/meter-event-summary/list
+     */
+    private static function edge(SubscriptionItem $item, int $at): int
+    {
+        return $item->price->meter === null ? $at - self::MARGIN_OF_RECORDS : intdiv($at, 60) * 60;
     }
 }

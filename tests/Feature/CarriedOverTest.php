@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
 
 /*
@@ -65,17 +66,17 @@ it('gives an invoice or a subscription the taxes and metadata of its quote', fun
         return stripe()->quotes->accept($id);
     };
     $invoice = $accept($once)->invoice;
-    $subscription = $accept(monthly(), onStripePhp12() ? [] : ['subscription_data' => ['metadata' => ['deal' => '7']]])->subscription;
+    $subscription = $accept(monthly(), Version::isBefore('2023-10-16') ? [] : ['subscription_data' => ['metadata' => ['deal' => '7']]])->subscription;
 
     expect(stripe()->invoices->retrieve($invoice)->total)->toBe(1200)
-        ->and(stripe()->subscriptions->retrieve($subscription)->metadata->toArray())->toBe(onStripePhp12() ? [] : ['deal' => '7'])
+        ->and(stripe()->subscriptions->retrieve($subscription)->metadata->toArray())->toBe(Version::isBefore('2023-10-16') ? [] : ['deal' => '7'])
         ->and(invoiceOf(stripe()->subscriptions->retrieve($subscription))->total)->toBe(1200);
 });
 
 // https://docs.stripe.com/api/invoiceitems
 it('makes a hidden product for an amount, and can keep it out of a discount', function () {
     $item = stripe()->invoiceItems->create(['customer' => customer(), 'currency' => 'gbp', 'amount' => 700, 'description' => 'Repair']);
-    $product = stripe()->products->retrieve(onStripePhp12() ? $item->price->product : $item->pricing->price_details->product);
+    $product = stripe()->products->retrieve(Version::isBefore('2025-03-31.basil') ? $item->price->product : $item->pricing->price_details->product);
 
     expect([$product->name, $product->active, $item->discountable])->toBe(['Repair', false, true])
         ->and(stripe()->invoiceItems->update($item->id, ['discountable' => false])->discountable)->toBeFalse();
@@ -95,7 +96,7 @@ it('changes the card of a draft invoice, or nothing at all when that card is ref
 // https://docs.stripe.com/billing/subscriptions/coupons
 it('uses up a coupon for one invoice with an invoice of your own', function () {
     $customer = customer();
-    stripe()->customers->update($customer, onStripePhp12() ? ['coupon' => stripe()->coupons->create(['percent_off' => 50, 'duration' => 'once'])->id] : ['metadata' => ['a' => 'b']]);
+    stripe()->customers->update($customer, Version::isBefore('2025-03-31.basil') ? ['coupon' => stripe()->coupons->create(['percent_off' => 50, 'duration' => 'once'])->id] : ['metadata' => ['a' => 'b']]);
     $totals = [];
     foreach ([1, 2] as $number) {
         $invoice = stripe()->invoices->create(['customer' => $customer])->id;
@@ -105,7 +106,7 @@ it('uses up a coupon for one invoice with an invoice of your own', function () {
 
     expect($totals)->toBe([500, 1000])
         ->and(eventTypes())->toContain('customer.discount.created')->toContain('customer.discount.deleted');
-})->skip(fn () => ! onStripePhp12(), 'Newer API versions give a customer no coupon.');
+})->skip(! Version::isBefore('2025-03-31.basil'), 'Newer API versions give a customer no coupon.');
 
 it('ends a coupon of an item after its months', function () {
     $coupon = stripe()->coupons->create(['percent_off' => 50, 'duration' => 'repeating', 'duration_in_months' => 1])->id;
@@ -116,7 +117,7 @@ it('ends a coupon of an item after its months', function () {
 
     expect(again($subscription)->items->data[0]->discounts)->toBe([])
         ->and($events)->toContain('customer.discount.deleted');
-})->skip(onStripePhp12(...), 'Older API versions have no discounts of items.');
+})->skip(Version::isBefore('2023-10-16'), 'Older API versions have no discounts of items.');
 
 // https://docs.stripe.com/api/subscriptions/update#update_subscription-payment_settings
 it('lets every payment method pay for a subscription again', function () {
@@ -164,7 +165,7 @@ it('sums what was used in the whole time asked for', function () {
     $all = stripe()->billing->meters->allEventSummaries($meter->id, ['customer' => $customer, 'start_time' => $start, 'end_time' => $start + 1200])->data;
 
     expect(array_map(fn ($one) => [$one->start_time, $one->end_time, (int) $one->aggregated_value], $all))->toBe([[$start, $start + 1200, 5]]);
-})->skip(onStripePhp12(...), 'Older versions of stripe-php have no meters.');
+})->skip(! Version::has('Billing\Meter'), 'Older versions of stripe-php have no meters.');
 
 // https://docs.stripe.com/tax/custom
 it('takes the address of a customer for the tax', function () {

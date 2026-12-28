@@ -5,6 +5,7 @@ declare(strict_types=1);
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\CardException;
 use Stripe\Exception\InvalidRequestException;
 
@@ -46,7 +47,7 @@ it('only holds the money when it confirms with manual capture', function () {
 // https://docs.stripe.com/changelog/2024-04-10/automatic-sync-default-paymentintents
 it('uses the default capture method of the API version in use', function () {
     expect(stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp'])->capture_method)
-        ->toBe(onStripePhp12() ? 'automatic' : 'automatic_async');
+        ->toBe(Version::isBefore('2024-04-10') ? 'automatic' : 'automatic_async');
 });
 
 // https://docs.stripe.com/payments/3d-secure/authentication-flow A failed confirmation is a 402 and leaves requires_payment_method.
@@ -189,7 +190,7 @@ it('accepts return_url and off_session on create only with confirm', function (s
 it('accepts payment_method_types only on the API version that still has it', function () {
     $params = ['amount' => 10000, 'currency' => 'gbp', 'confirm' => true, 'payment_method' => 'pm_card_visa', 'payment_method_types' => ['card']];
 
-    if (onStripePhp12()) {
+    if (Version::isBefore('2026-09-30.endive')) {
         $payment = stripe()->paymentIntents->create($params);
         expect($payment->status)->toBe('succeeded')->and($payment->automatic_payment_methods)->toBeNull();
 

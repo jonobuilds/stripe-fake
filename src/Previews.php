@@ -38,7 +38,7 @@ final readonly class Previews implements Endpoints
     /** @link https://docs.stripe.com/api/invoices/upcoming?api-version=2023-08-16 */
     public function upcoming(RecordedRequest $request, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::UPCOMING, ['coupon', 'currency', 'customer', 'subscription', ...array_map(fn (string $name): string => "subscription_{$name}", self::DETAILS)]);
+        $params = Parameters::read($request, $version, self::UPCOMING, ['coupon', 'currency', 'customer', 'discounts', 'subscription', ...array_map(fn (string $name): string => "subscription_{$name}", self::DETAILS)]);
 
         return $this->answer($request, $params, $params, 'subscription_', $version);
     }
@@ -63,7 +63,7 @@ final readonly class Previews implements Endpoints
 
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::CREATE, ['currency', 'customer', 'discounts', 'subscription', 'subscription_details']);
+        $params = Parameters::read($request, $version, self::CREATE, ['coupon', 'currency', 'customer', 'discounts', 'subscription', 'subscription_details']);
         if (! $params->has('subscription') && ! $params->has('subscription_details')) {
             throw StripeError::billingRule('A preview needs a subscription, or the subscription_details[items] of a new one.');
         }
@@ -137,7 +137,7 @@ final readonly class Previews implements Endpoints
         }
         $new = PlanChanges::newestFirst($new);
         if ($full !== [] || ($new !== [] && $change->proration === 'always_invoice')) {
-            $older = $version === ApiVersion::August2023 ? [] : $waiting;
+            $older = $version->billsClassically() ? [] : $waiting;
 
             return Invoice::preview($subscription, $customer, 'upcoming', [...$new, ...$older, ...$full], ['start' => $subscription->periodStart, 'end' => $subscription->now()], isLater: false, from: $from);
         }

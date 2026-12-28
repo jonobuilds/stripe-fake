@@ -5,6 +5,7 @@ declare(strict_types=1);
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 
 beforeEach(function () {
     $this->fake = StripeFake::install();
@@ -31,7 +32,7 @@ it('says why a refund is pending, until it no longer is', function () {
     $id = stripe()->refunds->create(['payment_intent' => paid('pm_card_pendingRefund')])->id;
     $reason = fn () => stripe()->refunds->retrieve($id)->toArray()['pending_reason'] ?? null;
 
-    expect($reason())->toBe(onStripePhp12() ? null : 'insufficient_funds');
+    expect($reason())->toBe(Version::isBefore('2025-04-30.basil') ? null : 'insufficient_funds');
 
     $this->fake->lastRefund()->succeeds();
 

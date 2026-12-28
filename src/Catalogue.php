@@ -149,12 +149,12 @@ final class Catalogue
         return $price;
     }
 
-    /** Newer API versions bill usage by what a meter counts. Checked in Stripe test mode on 2026-12-28. */
+    /** From 2025-03-31.basil on, Stripe bills usage only by what a meter counts. Checked in Stripe test mode on 2026-12-28. */
     private function meter(Parameters $recurring, ?string $account): ?Record
     {
         $id = $recurring->string('meter');
         if ($id === null) {
-            return $this->usage->isOlder() ? null : throw StripeError::catalogueRule('A price with the usage_type metered needs a meter.');
+            return $this->usage->hasRecords() ? null : throw StripeError::catalogueRule('A price with the usage_type metered needs a meter.');
         }
 
         return $this->library->record('billing.meter', $id, $account) ?? throw StripeError::noSuch(400, 'meter', $id, $recurring->name('meter'));

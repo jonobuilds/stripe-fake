@@ -87,7 +87,7 @@ final class Quotes implements Endpoints
             'metadata' => [],
             'status' => 'draft',
             'status_transitions' => ['accepted_at' => null, 'canceled_at' => null, 'finalized_at' => null],
-            'subscription_data' => ['billing_mode' => ['flexible' => ['proration_discounts' => 'included'], 'type' => 'flexible']],
+            'subscription_data' => ['billing_mode' => $version->billingMode()],
             'test_clock' => $clock?->id,
         ], $now);
         $this->baskets[$id] ??= new Basket([], []);
@@ -374,7 +374,7 @@ final class Quotes implements Endpoints
             throw $error->isAbout('/^line_items\[\d+]$/') ? $error->withoutParam() : $error;
         }
         $intervals = array_unique(array_filter(array_map(fn (InvoiceItem $item): string => implode(' ', $item->price->recurring ?? []), $basket->items())));
-        if ($version === ApiVersion::August2023 && count($intervals) > 1) {
+        if ($version->billsClassically() && count($intervals) > 1) {
             throw StripeError::billingRule('This API version takes plans with the same interval only.');
         }
 

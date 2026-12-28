@@ -202,7 +202,7 @@ final readonly class PlanReader
         if (! $params->has($name)) {
             return false;
         }
-        if ($version === ApiVersion::August2023) {
+        if ($version->isBefore(ApiVersion::September2026)) {
             $value = $params->string($name);
         } else {
             $value = $params->isPlain($name)
@@ -281,7 +281,7 @@ final readonly class PlanReader
                     throw StripeError::refusedValue("The price {$item->price->id} is in this subscription twice. Use quantity instead.", 'plan');
                 }
                 if ($other->price->recurring !== $item->price->recurring) {
-                    throw $version === ApiVersion::August2023
+                    throw $version->billsClassically()
                         ? StripeError::refusedValue('All prices of a subscription need the same interval and interval_count.')
                         : $params->unsupported('prices with different intervals in one subscription');
                 }

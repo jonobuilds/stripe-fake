@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Invoice;
 use Stripe\StripeClient;
-use Stripe\Util\ApiVersion;
 
 /** Stories about invoices that an application makes itself, and about the balance of a customer. */
 final class InvoiceStories
@@ -202,8 +202,8 @@ final class InvoiceStories
                 $story->tell($name, fn () => $step($stripe, $invoice->id, $customer));
                 $story->tell("{$name}: left", fn () => $stripe->invoices->retrieve($invoice->id));
                 $story->tell("{$name}: payment", function () use ($stripe, $invoice) {
-                    $seen = $stripe->invoices->retrieve($invoice->id, ['expand' => ApiVersion::CURRENT === '2023-08-16' ? [] : ['payments']])->toArray();
-                    $payment = ApiVersion::CURRENT === '2023-08-16' ? $seen['payment_intent'] : $seen['payments']['data'][0]['payment']['payment_intent'] ?? null;
+                    $seen = $stripe->invoices->retrieve($invoice->id, ['expand' => Version::isBefore('2025-03-31.basil') ? [] : ['payments']])->toArray();
+                    $payment = Version::isBefore('2025-03-31.basil') ? $seen['payment_intent'] : $seen['payments']['data'][0]['payment']['payment_intent'] ?? null;
 
                     return $payment === null ? null : $stripe->paymentIntents->retrieve($payment);
                 });
@@ -215,6 +215,6 @@ final class InvoiceStories
     /** @return array<string, mixed> */
     private static function ofPrice(string $id): array
     {
-        return ApiVersion::CURRENT === '2023-08-16' ? ['price' => $id] : ['pricing' => ['price' => $id]];
+        return Version::isBefore('2025-03-31.basil') ? ['price' => $id] : ['pricing' => ['price' => $id]];
     }
 }

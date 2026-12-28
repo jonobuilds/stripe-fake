@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\CardException;
 use Stripe\Exception\InvalidRequestException;
 
@@ -99,7 +100,7 @@ it('starts the subscription when the customer pays in the browser', function () 
         ->and(sentAfter($before))->toBe(['payment_method.attached', 'charge.succeeded', 'payment_intent.succeeded', 'invoice.updated', 'invoice.paid', 'invoice.payment_succeeded', 'customer.subscription.updated'])
         ->and(json_decode($this->fake->lastEvent('customer.subscription.updated')->payload, true)['data']['previous_attributes'])->toBe(['default_payment_method' => null, 'status' => 'incomplete'])
         ->and(json_decode($this->fake->lastEvent('invoice.updated')->payload, true)['data']['previous_attributes'])
-        ->toBe(['amount_paid' => 0, 'amount_remaining' => 1000, 'attempt_count' => 0, 'attempted' => false, 'status' => 'open', 'status_transitions' => ['paid_at' => null]] + (onStripePhp12() ? ['paid' => false] : []));
+        ->toBe(['amount_paid' => 0, 'amount_remaining' => 1000, 'attempt_count' => 0, 'attempted' => false, 'status' => 'open', 'status_transitions' => ['paid_at' => null]] + (Version::isBefore('2025-03-31.basil') ? ['paid' => false] : []));
 });
 
 it('stays incomplete when the customer is declined in the browser, and can still be paid', function () {
@@ -148,7 +149,7 @@ it('creates nothing when the application asks for an error instead', function (s
         ->and([$error->getHttpStatus(), $error->getStripeCode()])->toBe([402, $code])
         ->and(stripe()->subscriptions->all(['customer' => $customer, 'status' => 'all'])->data)->toBe([])
         ->and(stripe()->invoices->all(['customer' => $customer])->data)->toBe([])
-        ->and(json_decode($this->fake->lastEvent('payment_intent.canceled')->payload, true)['data']['object'])->toMatchArray(['cancellation_reason' => 'failed_invoice'] + (onStripePhp12() ? ['invoice' => null] : []))
+        ->and(json_decode($this->fake->lastEvent('payment_intent.canceled')->payload, true)['data']['object'])->toMatchArray(['cancellation_reason' => 'failed_invoice'] + (Version::isBefore('2025-03-31.basil') ? ['invoice' => null] : []))
         ->and(sentAfter($before))->toBe($events);
 })->with([
     'declined' => ['pm_card_chargeCustomerFail', 'card_declined', ['payment_intent.created', 'charge.failed', 'payment_intent.payment_failed', 'payment_intent.canceled']],
@@ -162,7 +163,7 @@ it('starts a trial without taking money', function () {
     expect($subscription->status)->toBe('trialing')
         ->and($subscription->trial_end - $subscription->trial_start)->toBe(14 * 86400)
         ->and($subscription->billing_cycle_anchor)->toBe($subscription->trial_end)
-        ->and(onStripePhp12() ? $subscription->current_period_end : $subscription->items->data[0]->current_period_end)->toBe($subscription->trial_end)
+        ->and(Version::isBefore('2025-03-31.basil') ? $subscription->current_period_end : $subscription->items->data[0]->current_period_end)->toBe($subscription->trial_end)
         ->and($subscription->pending_setup_intent)->toBeNull()
         ->and([$invoice->status, $invoice->amount_due, $invoice->attempted, $invoice->attempt_count])->toBe(['paid', 0, true, 0])
         ->and($this->fake->timesCaptured())->toBe(0)

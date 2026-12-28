@@ -441,10 +441,11 @@ final class Accounts implements Endpoints
         $given = Input::read($request, $version, 'POST '.self::PATH.'/{id}/reject');
         $account = $this->find($id, $request);
         $reason = is_string($given['reason'] ?? null) ? $given['reason'] : 'other';
+        $isOlder = $version->isBefore(ApiVersion::September2026);
         $isStillPaid = ($given['payouts_action'] ?? 'pause') === 'none';
-        $this->follow($account, function () use ($account, $reason, $isStillPaid): void {
+        $this->follow($account, function () use ($account, $reason, $isStillPaid, $isOlder): void {
             $account->values['is_still_paid'] = $isStillPaid;
-            $account->values['is_rejected'] = 'rejected.'.match (true) {
+            $account->values['is_rejected'] = ($isOlder ? 'rejected.' : 'rejected.platform_').match (true) {
                 str_starts_with($reason, 'fraud') => 'fraud',
                 $reason === 'terms_of_service' => 'terms_of_service',
                 default => 'other',

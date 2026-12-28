@@ -113,7 +113,7 @@ final readonly class Customers implements Endpoints
     private function change(Customer $customer, Parameters $params, ApiVersion $version, array $attached = []): void
     {
         $current = $customer->discounts();
-        $discounts = $version === ApiVersion::August2023 ? $this->discounts->readFor($params, new Purchase($customer->id, $customer->account, $customer->currency, null, time()), $version, $current) : $current;
+        $discounts = $version->isBefore(ApiVersion::March2025) ? $this->discounts->readFor($params, new Purchase($customer->id, $customer->account, $customer->currency, null, time()), $version, $current) : $current;
         $address = $params->has('address') ? $this->address($params) : $customer->address;
         $shipping = $this->shipping($customer, $params);
         $default = $this->defaultPaymentMethod($customer, $params, $attached);
