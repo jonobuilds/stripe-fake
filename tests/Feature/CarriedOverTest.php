@@ -184,7 +184,7 @@ it('keeps the other reasons of a portal when one setting changes', function () {
 
     expect($changed->features->subscription_cancel->enabled)->toBeTrue()
         ->and($changed->features->subscription_cancel->cancellation_reason->enabled)->toBeFalse()
-        ->and($changed->features->subscription_cancel->cancellation_reason->options)->toBeArray();
+        ->and($changed->features->subscription_cancel->cancellation_reason->options)->toContain('too_expensive', 'unused');
 });
 
 describe('Connect', function () {

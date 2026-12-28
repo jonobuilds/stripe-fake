@@ -135,3 +135,55 @@ it('refuses a coupon that cannot be used, and changes nothing', function (Closur
     }, 'discounts'],
     'in another currency' => [fn () => reduced(coupon(['amount_off' => 10, 'currency' => 'usd'])), 'coupon'],
 ]);
+
+// https://docs.stripe.com/api/customers/create#create_customer-coupon in the API reference of 2025-02-24.acacia and before
+it('uses a coupon as soon as a new customer has it', function () {
+    $coupon = coupon(['percent_off' => 25]);
+    $customer = null;
+    $events = listenTo(function () use ($coupon, &$customer) {
+        $customer = stripe()->customers->create(['coupon' => $coupon]);
+    });
+
+    expect($events)->toContain('customer.created', 'customer.discount.created')
+        ->and(contentOf('customer.discount.created')->id)->toBe($customer->discount->id)
+        ->and(stripe()->coupons->retrieve($coupon)->times_redeemed)->toBe(1);
+})->skip(! Version::isBefore('2025-03-31.basil'), 'Newer API versions give a customer no coupon.');
+
+it('takes the coupon of a subscription away with an empty one', function () {
+    $subscription = subscribe(extra: ['coupon' => coupon(['percent_off' => 25])]);
+    expect($subscription->discount->coupon->percent_off)->toEqual(25);
+
+    $events = listenTo(fn () => stripe()->subscriptions->update($subscription->id, ['coupon' => '']));
+
+    expect(again($subscription)->discount)->toBeNull()
+        ->and($events)->toContain('customer.discount.deleted');
+})->skip(! Version::isBefore('2025-03-31.basil'), 'Newer API versions take a list of discounts.');
+
+// "When a subscription uses a coupon with duration=once, the coupon is considered used after the invoice finalizes and is removed from the subscription's discounts"
+// https://docs.stripe.com/billing/subscriptions/coupons#coupon-duration
+it('uses up a coupon for one invoice when an invoice of your own is final', function () {
+    $name = Version::isBefore('2025-03-31.basil') ? 'discount' : 'discounts';
+    $subscription = subscribe();
+    stripe()->subscriptions->update($subscription->id, reduced(coupon(['percent_off' => 50, 'duration' => 'once'])));
+    $invoice = stripe()->invoices->create(['customer' => $subscription->customer, 'subscription' => $subscription->id])->id;
+    stripe()->invoiceItems->create(['customer' => $subscription->customer, 'invoice' => $invoice, 'currency' => 'gbp', 'amount' => 1000]);
+    expect(again($subscription)->toArray()[$name])->not->toBeEmpty();
+
+    $events = listenTo(fn () => expect(stripe()->invoices->finalizeInvoice($invoice)->total)->toBe(500));
+
+    expect(again($subscription)->toArray()[$name])->toBeEmpty()
+        ->and($events)->toContain('customer.discount.deleted');
+});
+
+// The end of a discount says when it was taken away, or when its months are over. Checked in Stripe test mode on 2026-12-28.
+it('says when a discount has ended', function () {
+    $taken = subscribe(extra: reduced(coupon(['percent_off' => 25])));
+    $this->fake->subscription($taken->id)->daysPass(3);
+    stripe()->subscriptions->deleteDiscount($taken->id);
+    expect(contentOf('customer.discount.deleted')->end)->toBeGreaterThanOrEqual(periodOf($taken)[0] + 3 * DAY);
+
+    $over = subscribe(extra: reduced(coupon(['percent_off' => 25, 'duration' => 'repeating', 'duration_in_months' => 1])));
+    $end = contentOf('customer.discount.created')->end;
+    $this->fake->subscription($over->id)->renews();
+    expect(contentOf('customer.discount.deleted')->end)->toBe($end)->not->toBeNull();
+});
