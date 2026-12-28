@@ -65,6 +65,10 @@ final class VideoPlan
         if ($event->type === Event::CUSTOMER_SUBSCRIPTION_TRIAL_WILL_END) {
             $this->emails[] = 'Your free trial ends in three days.';
         }
+        // A first payment that fails sends this too, but then the customer is still on the page.
+        if ($event->type === Event::INVOICE_PAYMENT_FAILED && $event->data->object->billing_reason === 'subscription_cycle') {
+            $this->emails[] = 'We could not take your payment. Please check your card.';
+        }
     }
 }
 // #endregion code

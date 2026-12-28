@@ -1,5 +1,5 @@
 ---
-description: Take the first payment, open and close access from webhooks, and test a trial and a cancellation without waiting.
+description: Take the first payment, open and close access from webhooks, and test renewals, failed payments and a cancellation without waiting.
 ---
 
 # Sell a subscription
@@ -28,6 +28,26 @@ A trial takes no money. Stripe sends a reminder three days before it ends, and `
 
 <<< ../../tests/Examples/VideoPlanTest.php#trial
 
+## The next month
+
+`renews()` takes the subscription to the end of the month. Stripe makes a new invoice and charges the card.
+
+<<< ../../tests/Examples/VideoPlanTest.php#renew
+
+## The next payment fails
+
+The subscription is `past_due`, and Stripe tries again after some days. `retries()` is that day.
+
+<<< ../../tests/Examples/VideoPlanTest.php#past-due
+
+To let the bank ask for approval instead, use `renewalRequiresAction()`.
+
+## Stripe stops trying
+
+The settings of your Stripe account decide what happens after the last retry, so the test names it: `canceled`, `unpaid` or `past_due`.
+
+<<< ../../tests/Examples/VideoPlanTest.php#give-up
+
 ## The customer leaves
 
 They have paid for the month, so they can watch until it is over. `ends()` takes the subscription to that day.
@@ -38,6 +58,6 @@ They have paid for the month, so they can watch until it is over. `ends()` takes
 
 <<< ../../tests/Examples/VideoPlanTest.php#late
 
-::: warning Renewals are not supported yet
-The fake does not renew a subscription, so it cannot show what your code does when the second payment fails. Until then, sign an event of your own with [`customEvent()`](/reference/webhooks).
-:::
+## Everything else that time can do
+
+[Renewals and failed payments](/reference/outcomes#renewals-and-failed-payments) lists every step, such as a trial that ends without a card and a first payment that is never made.

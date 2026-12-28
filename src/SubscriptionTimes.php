@@ -7,7 +7,8 @@ namespace JonoBuilds\StripeFake;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 
 /**
- * What happens to a subscription as time passes. The clock of your test does not move.
+ * What happens to a subscription as time passes. The clock of your test does not move, but the times that Stripe
+ * writes on the subscription and its invoices do.
  *
  * Compared with a test clock in Stripe test mode on 2026-12-28.
  *
@@ -15,8 +16,107 @@ use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
  */
 final readonly class SubscriptionTimes
 {
+    private const AFTER_RETRIES = ['canceled', 'unpaid', 'past_due'];
+
     /** @internal */
-    public function __construct(private Billing $billing, private Events $events, private string $id) {}
+    public function __construct(private Billing $billing, private Renewals $renewals, private Events $events, private string $id) {}
+
+    /**
+     * The period is over and the next one starts. Stripe makes an invoice and charges the card, which decides how that
+     * ends: a card that is declined leaves the subscription past_due.
+     *
+     * @link https://docs.stripe.com/billing/invoices/subscription
+     */
+    public function renews(): void
+    {
+        $subscription = $this->renewable();
+        if ($subscription->status === 'trialing') {
+            throw new StripeFakeException("The subscription {$this->id} is in a trial. Use trialEnds().");
+        }
+        $this->renewals->renew($subscription);
+    }
+
+    /**
+     * The period or trial is over, and the card is declined. The subscription is past_due and Stripe will try again.
+     *
+     * @link https://docs.stripe.com/declines/codes
+     */
+    public function failsToRenew(string $declineCode = 'generic_decline'): void
+    {
+        CardDecline::ensureSupported($declineCode);
+
+        $this->renewals->renew($this->chargeable(), new PlannedOutcome(Outcome::Declines, $declineCode));
+    }
+
+    /**
+     * The period or trial is over, and the bank wants the customer to authenticate the payment. The subscription is
+     * past_due until they do.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/overview#requires-action
+     */
+    public function renewalRequiresAction(): void
+    {
+        $this->renewals->renew($this->chargeable(), new PlannedOutcome(Outcome::RequiresAction));
+    }
+
+    /**
+     * Stripe tries the latest invoice again, with the card that the customer has now.
+     *
+     * @link https://docs.stripe.com/billing/revenue-recovery/smart-retries
+     */
+    public function retries(): void
+    {
+        $this->renewals->retry($this->failed());
+    }
+
+    /** Stripe tries the latest invoice again, and the card is declined. */
+    public function retryFails(string $declineCode = 'generic_decline'): void
+    {
+        CardDecline::ensureSupported($declineCode);
+
+        $invoice = $this->failed();
+        $this->ensureCard($invoice->subscription);
+        $this->renewals->retry($invoice, new PlannedOutcome(Outcome::Declines, $declineCode));
+    }
+
+    /**
+     * The last retry fails too, and Stripe stops trying.
+     *
+     * @link https://docs.stripe.com/billing/revenue-recovery/smart-retries
+     *
+     * @param  string  $status  What the settings of your Stripe account do then: 'canceled', 'unpaid' or 'past_due'.
+     */
+    public function stopsRetrying(string $status): void
+    {
+        if (! in_array($status, self::AFTER_RETRIES, true)) {
+            throw new StripeFakeException("When Stripe stops trying, a subscription becomes 'canceled', 'unpaid' or 'past_due', not '{$status}'. The settings of your Stripe account say which.");
+        }
+        $this->renewals->giveUp($this->failed(), $status);
+    }
+
+    /**
+     * The trial is over. Stripe charges the card, or does what trial_settings says when there is none.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/trials
+     */
+    public function trialEnds(): void
+    {
+        $this->renewals->endTrial($this->inTrial());
+    }
+
+    /**
+     * The first payment was not made within 23 hours, so the subscription is incomplete_expired.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/overview
+     */
+    public function expires(): void
+    {
+        $subscription = $this->running();
+        if ($subscription->status !== 'incomplete') {
+            throw new StripeFakeException("Only a subscription whose first payment is still open expires. Its status is {$subscription->status}.");
+        }
+        $this->billing->expire($subscription);
+    }
 
     /**
      * The period or trial is over, and with it the subscription that was set to end then.
@@ -27,16 +127,12 @@ final readonly class SubscriptionTimes
      */
     public function ends(): WebhookEvent
     {
-        $subscription = $this->running();
+        $subscription = $this->started();
         if (! $subscription->cancelsAtPeriodEnd) {
-            throw new StripeFakeException("The subscription {$this->id} would be renewed at the end of its period, because cancel_at_period_end is false. stripe-fake does not support renewals yet.");
+            throw new StripeFakeException("The subscription {$this->id} goes on after its period, because cancel_at_period_end is false. Use ".($subscription->status === 'trialing' ? 'trialEnds()' : 'renews()').'.');
         }
-        if ($subscription->status === 'incomplete') {
-            throw new StripeFakeException("The first payment of the subscription {$this->id} is still open, so Stripe gives it up before its period ends. stripe-fake does not support that yet.");
-        }
-        $subscription->reachPeriodEnd();
 
-        return $this->events->record('customer.subscription.deleted', $subscription);
+        return $this->billing->endWithPeriod($subscription);
     }
 
     /**
@@ -48,11 +144,75 @@ final readonly class SubscriptionTimes
      */
     public function trialWillEnd(): WebhookEvent
     {
+        return $this->events->record('customer.subscription.trial_will_end', $this->inTrial());
+    }
+
+    private function inTrial(): Subscription
+    {
         $subscription = $this->running();
 
         return $subscription->status === 'trialing'
-            ? $this->events->record('customer.subscription.trial_will_end', $subscription)
+            ? $subscription
             : throw new StripeFakeException("The subscription {$this->id} is not in a trial. Its status is {$subscription->status}.");
+    }
+
+    /** One that goes on when its period is over. */
+    private function renewable(): Subscription
+    {
+        $subscription = $this->started();
+
+        return $subscription->cancelsAtPeriodEnd
+            ? throw new StripeFakeException("The subscription {$this->id} is set to end with its period. Use ends().")
+            : $subscription;
+    }
+
+    /** One whose next invoice makes Stripe charge a card. */
+    private function chargeable(): Subscription
+    {
+        $subscription = $this->renewable();
+        if ($subscription->status === 'unpaid') {
+            throw new StripeFakeException("The subscription {$this->id} is unpaid, so Stripe makes its invoices without charging the card. Use renews().");
+        }
+        if ($this->renewals->amount($subscription) === 0) {
+            throw new StripeFakeException("The next period of the subscription {$this->id} costs nothing, so there is no payment. Use renews() or trialEnds().");
+        }
+        $this->ensureCard($subscription);
+
+        return $subscription;
+    }
+
+    /** The latest invoice, which Stripe will try again. */
+    private function failed(): Invoice
+    {
+        $subscription = $this->started();
+        $invoice = $subscription->latestInvoice;
+        if ($invoice?->payment?->status === 'requires_action') {
+            throw new StripeFakeException("The latest invoice of the subscription {$this->id} waits for the customer to authenticate, and Stripe does not try again. Use browser() with its payment.");
+        }
+        if ($invoice === null || $invoice->status !== 'open' || $invoice->nextAttemptAt === null) {
+            throw new StripeFakeException("The subscription {$this->id} has nothing to try again: Stripe plans no other attempt for its latest invoice. Its status is {$subscription->status}.");
+        }
+
+        return $invoice;
+    }
+
+    private function ensureCard(Subscription $subscription): void
+    {
+        if ($this->renewals->card($subscription) === null) {
+            throw new StripeFakeException("The subscription {$this->id} has no card that could be declined. Without one it fails by itself.");
+        }
+    }
+
+    /** One that reaches the end of its period. */
+    private function started(): Subscription
+    {
+        $subscription = $this->running();
+
+        return match ($subscription->status) {
+            'incomplete' => throw new StripeFakeException("The first payment of the subscription {$this->id} is still open, so Stripe gives it up before its period ends. Use expires()."),
+            'paused' => throw new StripeFakeException("The subscription {$this->id} is paused, so its periods do not go on. stripe-fake does not support resuming it."),
+            default => $subscription,
+        };
     }
 
     private function running(): Subscription

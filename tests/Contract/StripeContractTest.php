@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Contract\RenewalScenarios;
 use JonoBuilds\StripeFake\Tests\Contract\Scenarios;
 use JonoBuilds\StripeFake\WebhookEvent;
 use Stripe\Event;
@@ -66,6 +67,16 @@ it('behaves like Stripe', function (string $name) {
 
     expect(inKeyOrder($fake))->toBe(inKeyOrder($real), "The fake (actual) differs from Stripe (expected) for '{$name}'.");
 })->with(fn () => array_keys(Scenarios::all()));
+
+it('passes time like Stripe', function (string $name) {
+    $scenario = RenewalScenarios::all()[$name];
+
+    $real = $scenario($this->stripe, null);
+    $stripe = StripeFake::install();
+    $fake = $scenario(new StripeClient('sk_test_fake'), $stripe);
+
+    expect(inKeyOrder($fake))->toBe(inKeyOrder($real), "The fake (actual) differs from Stripe (expected) for '{$name}'.");
+})->with(fn () => array_keys(RenewalScenarios::all()));
 
 it('sends the events that Stripe sends', function (string $name) {
     $scenario = Scenarios::events()[$name];

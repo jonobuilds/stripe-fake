@@ -19,7 +19,7 @@ const examples = [
   ['webhooks', 'Fulfil orders from a webhook', 'Signed events that repeat, arrive late or are forged.'],
   ['refunds', 'Refund an order', 'One item at a time, and refunds that fail days later.'],
   ['membership', 'Charge a member every month', 'A saved card, a monthly job and a bank that says no.'],
-  ['subscription', 'Sell a subscription', 'A first payment, a free trial and a customer who leaves.'],
+  ['subscription', 'Sell a subscription', 'A first payment, a renewal that fails and a customer who leaves.'],
   ['saved-cards', 'Let customers manage their cards', 'List, renew and remove, but never the card of a stranger.'],
   ['price-list', 'Sell at the price in Stripe', 'Prices that change, and the card named on the receipt.'],
   ['safe-retries', 'Retry without charging twice', 'A queue job that loses its connection at the worst moment.'],
@@ -97,7 +97,7 @@ expect($stripe)->toHaveCaptured(<b>{{ outcome.captured }}</b>, 'gbp');</code></p
       <h2 id="honest-title">What it cannot tell you</h2>
       <p>
         The fake was compared with Stripe test mode and corrected to match, but it is not Stripe. Some behaviour could not
-        be compared, and renewals of subscriptions are not supported yet. Read
+        be compared, and some of Stripe is not supported yet. Read
         <a :href="withBase('/reference/limits')">what it does not cover</a>, and still check in Stripe test mode before you
         release.
       </p>

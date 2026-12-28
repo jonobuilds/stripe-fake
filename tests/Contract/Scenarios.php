@@ -97,6 +97,21 @@ final class Scenarios
 
                 return self::observe(fn () => $stripe->paymentIntents->retrieve($id));
             },
+            'another card after a decline and during authentication' => function (StripeClient $stripe) {
+                $id = $stripe->paymentIntents->create(self::params(self::NO_REDIRECTS))->id;
+                $seen = [];
+                foreach (['pm_card_visa_chargeDeclined', 'pm_card_authenticationRequired', 'pm_card_threeDSecure2Required', 'pm_card_visa_chargeDeclined', 'pm_card_authenticationRequired', 'pm_card_visa'] as $try => $card) {
+                    $seen["try {$try}"] = self::observe(fn () => $stripe->paymentIntents->confirm($id, ['payment_method' => $card]));
+                }
+
+                return $seen;
+            },
+            'cancel after a decline' => function (StripeClient $stripe) {
+                $id = $stripe->paymentIntents->create(self::params(self::NO_REDIRECTS))->id;
+                self::observe(fn () => $stripe->paymentIntents->confirm($id, ['payment_method' => 'pm_card_visa_chargeDeclined']));
+
+                return self::observe(fn () => $stripe->paymentIntents->cancel($id));
+            },
             'confirm without a payment method' => function (StripeClient $stripe) {
                 $id = $stripe->paymentIntents->create(self::params(self::NO_REDIRECTS))->id;
 

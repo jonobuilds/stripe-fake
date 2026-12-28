@@ -65,12 +65,23 @@ $stripe->lastPayment()->failsToSettle();
 $stripe->lastRefund()->fails('lost_or_stolen_card');
 ```
 
-Time does not pass in a test either. These return the event, ready to sign:
+Time does not pass in a test either. `subscription()` moves one subscription on:
 
 ```php
-$stripe->subscription($subscriptionId)->trialWillEnd(); // customer.subscription.trial_will_end
-$stripe->subscription($subscriptionId)->ends();         // customer.subscription.deleted, after cancel_at_period_end
+$subscription = $stripe->subscription($subscriptionId);
+$subscription->renews();                           // new period and invoice, paid with the default card
+$subscription->failsToRenew('insufficient_funds'); // past_due
+$subscription->renewalRequiresAction();            // past_due, and the payment waits at requires_action
+$subscription->retries();                          // Stripe tries the open invoice again with the current card
+$subscription->retryFails();                       // still past_due
+$subscription->stopsRetrying('canceled');          // or 'unpaid' or 'past_due', as the Stripe account is set
+$subscription->trialEnds();                        // charges the card, or follows trial_settings without one
+$subscription->expires();                          // incomplete_expired: the first payment was never made
+$subscription->trialWillEnd();                     // returns customer.subscription.trial_will_end
+$subscription->ends();                             // returns customer.subscription.deleted, after cancel_at_period_end
 ```
+
+Read what they sent with `$stripe->lastEvent('invoice.payment_failed')` or `$stripe->events()`.
 
 ## Test a webhook
 
@@ -109,7 +120,7 @@ $stripe->browser(explode('_secret_', $subscription->latest_invoice->confirmation
 $client->subscriptions->retrieve($subscription->id)->status; // active
 ```
 
-Only the first invoice exists. Renewals, failed renewals, changes of plan and proration are not supported yet.
+Nothing renews by itself: call `renews()` or one of the others above. Changes of plan or quantity, and proration, are not supported yet.
 
 ## Products, prices, lists and expand
 
@@ -126,4 +137,4 @@ Create cards from test tokens such as `tok_visa`, or attach test cards such as `
 
 ## Not supported
 
-Renewals of subscriptions, one-off invoices, Checkout Sessions, coupons, searching, and lists of payments, refunds or customers are not supported. Laravel Cashier depends on several of these. Check the README's list of supported endpoints before planning a test.
+Changes of plan or quantity, one-off invoices, Checkout Sessions, coupons, searching, and lists of payments, refunds or customers are not supported. Laravel Cashier depends on several of these. Check the README's list of supported endpoints before planning a test.

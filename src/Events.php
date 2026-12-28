@@ -22,7 +22,7 @@ final class Events
 {
     private const TYPES = [
         'charge.refund.updated', 'customer.created', 'customer.deleted', 'customer.subscription.created', 'customer.subscription.deleted',
-        'customer.subscription.trial_will_end', 'customer.subscription.updated', 'customer.updated', 'invoice.created', 'invoice.finalized',
+        'customer.subscription.paused', 'customer.subscription.trial_will_end', 'customer.subscription.updated', 'customer.updated', 'invoice.created', 'invoice.finalized',
         'invoice.paid', 'invoice.payment_action_required', 'invoice.payment_failed', 'invoice.payment_succeeded', 'invoice.updated', 'invoice.voided',
         'payment_intent.amount_capturable_updated', 'payment_intent.canceled', 'payment_intent.created', 'payment_intent.payment_failed',
         'payment_intent.processing', 'payment_intent.requires_action', 'payment_intent.succeeded', 'payment_method.attached',
@@ -201,7 +201,7 @@ final class Events
         return $this->version() !== ApiVersion::August2023;
     }
 
-    private function version(): ApiVersion
+    public function version(): ApiVersion
     {
         return $this->version ?? throw new StripeFakeException('Nothing can happen in Stripe before the first request of a test.');
     }

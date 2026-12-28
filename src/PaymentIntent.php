@@ -105,6 +105,7 @@ final class PaymentIntent
     public function cancel(?string $reason): void
     {
         $this->status = 'canceled';
+        $this->lastPaymentError = null; // Checked in Stripe test mode on 2026-12-28.
         $this->amountCapturable = 0;
         $this->nextAction = null;
         $this->canceledAt = time();
@@ -161,6 +162,7 @@ final class PaymentIntent
     public function requireAction(?string $returnUrl): void
     {
         $this->status = 'requires_action';
+        $this->lastPaymentError = null; // Checked in Stripe test mode on 2026-12-28.
         $this->nextAction = NextAction::authenticate($this->id, $returnUrl);
     }
 
@@ -168,7 +170,6 @@ final class PaymentIntent
     public function tryAgainWithAuthentication(PaymentMethod $card): void
     {
         $this->paymentMethod = $card->id;
-        $this->lastPaymentError = null;
         $this->requireAction(null);
     }
 

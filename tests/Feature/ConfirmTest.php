@@ -267,6 +267,47 @@ it('changes nothing when a payment that waits for authentication is confirmed ag
 it('stops the test when that second confirmation also changes something', function () {
     $id = stripe()->paymentIntents->create(confirmed('pm_card_authenticationRequired'))->id;
 
-    expect(thrownBy(fn () => stripe()->paymentIntents->confirm($id, ['payment_method' => 'pm_card_visa'])))->toBeInstanceOf(UnsupportedRequest::class)
+    expect(thrownBy(fn () => stripe()->paymentIntents->confirm($id, ['return_url' => 'https://shop.test'])))->toBeInstanceOf(UnsupportedRequest::class)
+        ->and(StripeFake::finish())->toHaveCount(1);
+});
+
+it('starts again with another card while the first one waits for authentication', function (string $card, string $status) {
+    $payment = stripe()->paymentIntents->create(confirmed('pm_card_authenticationRequired'));
+
+    try {
+        stripe()->paymentIntents->confirm($payment->id, ['payment_method' => $card, 'return_url' => 'https://shop.test']);
+    } catch (CardException) {
+        // Only the one that is declined.
+    }
+    $after = stripe()->paymentIntents->retrieve($payment->id);
+
+    expect($after->status)->toBe($status)
+        ->and($after->payment_method)->not->toBe($payment->payment_method)
+        ->and($after->next_action === null)->toBe($status !== 'requires_action');
+})->with([
+    ['pm_card_visa', 'succeeded'],
+    ['pm_card_visa_chargeDeclined', 'requires_payment_method'],
+    ['pm_card_authenticationRequired', 'requires_action'],
+]);
+
+it('forgets the last error once the payment waits for the customer or is cancelled', function (Closure $next) {
+    $id = stripe()->paymentIntents->create(['amount' => 1000, 'currency' => 'gbp'])->id;
+    thrownBy(fn () => stripe()->paymentIntents->confirm($id, ['payment_method' => 'pm_card_visa_chargeDeclined', 'return_url' => 'https://shop.test']));
+    expect(stripe()->paymentIntents->retrieve($id)->last_payment_error->code)->toBe('card_declined');
+
+    $next($id);
+
+    expect(stripe()->paymentIntents->retrieve($id)->last_payment_error)->toBeNull();
+})->with([
+    'authentication' => fn (string $id) => stripe()->paymentIntents->confirm($id, ['payment_method' => 'pm_card_authenticationRequired', 'return_url' => 'https://shop.test']),
+    'cancelled' => fn (string $id) => stripe()->paymentIntents->cancel($id),
+]);
+
+it('does not guess what another card does while a payment with manual confirmation waits', function () {
+    $id = stripe()->paymentIntents->create(confirmed('pm_card_authenticationRequired') + ['confirmation_method' => 'manual'])->id;
+
+    $error = thrownBy(fn () => stripe()->paymentIntents->confirm($id, ['payment_method' => 'pm_card_visa', 'return_url' => 'https://shop.test']));
+
+    expect($error)->toBeInstanceOf(UnsupportedRequest::class)
         ->and(StripeFake::finish())->toHaveCount(1);
 });

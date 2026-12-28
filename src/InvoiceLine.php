@@ -15,13 +15,17 @@ final readonly class InvoiceLine
 
     private bool $isTrial;
 
+    /** @var array{start: int, end: int} The period that it pays for, which stays the same when the subscription goes on. */
+    public array $period;
+
     /** @var array<array-key, mixed> */
     private array $metadata;
 
     public function __construct(private Subscription $subscription, private SubscriptionItem $item, string $product)
     {
         $this->id = Id::make('il');
-        $this->isTrial = $subscription->trialEnd !== null;
+        $this->period = ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd];
+        $this->isTrial = $subscription->trialEnd === $subscription->periodEnd;
         $this->amount = $this->isTrial ? 0 : $item->price->total($item->quantity);
         $this->description = ($this->isTrial ? 'Trial of ' : '')."{$item->quantity} × {$product}"; // In the fake's own words.
         $this->metadata = $subscription->metadata;
@@ -47,7 +51,7 @@ final readonly class InvoiceLine
             'discounts' => [],
             'livemode' => false,
             'metadata' => (object) $this->metadata,
-            'period' => ['end' => $this->subscription->periodEnd, 'start' => $this->subscription->periodStart],
+            'period' => $this->period,
             'quantity' => $this->item->quantity,
             ...($version === ApiVersion::August2023 ? [
                 'amount_excluding_tax' => $this->amount,

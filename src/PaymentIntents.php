@@ -104,10 +104,11 @@ final class PaymentIntents
             if ($request->params === [] && $payment->confirmationMethod === 'automatic') {
                 return new Response(200, $payment->toArray($version));
             }
-
-            throw $params->unsupported('confirming again with changes while the payment waits for authentication');
-        }
-        if (! in_array($payment->status, ['requires_payment_method', 'requires_confirmation'], true)) {
+            // Another card starts the payment again. Checked in Stripe test mode on 2026-12-28.
+            if (! $params->has('payment_method') || $payment->confirmationMethod !== 'automatic') {
+                throw $params->unsupported('confirming again with changes while the payment waits for authentication');
+            }
+        } elseif (! in_array($payment->status, ['requires_payment_method', 'requires_confirmation'], true)) {
             throw StripeError::unexpectedState($payment, $version, "This PaymentIntent cannot be confirmed because its status is {$payment->status}.");
         }
         if ($payment->paymentMethod === null && ! $params->has('payment_method')) {
@@ -370,7 +371,7 @@ final class PaymentIntents
     }
 
     /**
-     * The payment of the first invoice of a subscription. Checked in Stripe test mode on 2026-12-28.
+     * The payment of an invoice of a subscription. Checked in Stripe test mode on 2026-12-28.
      *
      * @link https://docs.stripe.com/billing/subscriptions/overview
      */
@@ -379,7 +380,7 @@ final class PaymentIntents
         $subscription = $invoice->subscription;
         $payment = new PaymentIntent($invoice->amount, $subscription->currency, 'automatic', 'automatic', null, $invoice->account);
         $payment->customer = $subscription->customer;
-        $payment->description = $subscription->description ?? 'Subscription creation';
+        $payment->description = $subscription->description ?? ($subscription->latestInvoice === $invoice ? 'Subscription update' : 'Subscription creation');
         $payment->setupFutureUsage = $isOffSession ? null : 'off_session'; // The customer is not there to agree to it.
         $payment->invoice = $invoice;
         $invoice->payment = $this->payments[$payment->id] = $payment;
@@ -405,10 +406,50 @@ final class PaymentIntents
         $planned = $chosen
             ?? TestCards::payment($card, $isOffSession)
             ?? throw $params->unsupported("paying with {$card->testCard} in this way, which Stripe does not document clearly,");
+        if ($planned->outcome === Outcome::StaysProcessing && $payment->captureMethod === 'manual') {
+            throw $params->unsupported('staysProcessing() with manual capture');
+        }
+        if ($planned->outcome === Outcome::StaysProcessing && $payment->invoice !== null) {
+            throw $params->unsupported('staysProcessing() with the payment of a subscription');
+        }
+        $isStart = $payment->invoice !== null && $payment->invoice->subscription->latestInvoice === null;
+        $this->carryOut($payment, $planned, $chosen !== null, $isOffSession, isByStripe: $isStart, returnUrl: $returnUrl);
+
+        return $payment->status !== 'requires_payment_method' && $planned->outcome === Outcome::SucceedsButLosesResponse;
+    }
+
+    /**
+     * Stripe tries the payment of a renewal by itself, so outcomes that were planned for the application stay unused.
+     *
+     * @param  PlannedOutcome|null  $chosen  What the test wants. The card decides when null.
+     * @return bool Whether the bank was asked, which leaves a charge.
+     */
+    public function collect(PaymentIntent $payment, PaymentMethod $card, ?PlannedOutcome $chosen): bool
+    {
+        $previousCharge = $payment->latestCharge;
+        $card->isUsed = true;
+        $payment->paymentMethod = $card->id;
+        $payment->status = 'requires_confirmation';
+        $planned = $chosen
+            ?? TestCards::payment($card, isOffSession: true)
+            ?? throw new StripeFakeException("Stripe does not document clearly how a renewal with {$card->testCard} ends here. Choose it with failsToRenew(), renewalRequiresAction() or retryFails(), or use another card.");
+        $this->carryOut($payment, $planned, $chosen !== null, isOffSession: true, isByStripe: true, returnUrl: null);
+        $this->events->payment($payment);
+
+        return $payment->latestCharge !== $previousCharge;
+    }
+
+    /**
+     * @param  bool  $isByStripe  Without the customer, a payment that needs authentication fails. When Stripe itself collects an
+     *                            invoice, it then waits for them all the same. Checked in Stripe test mode on 2026-12-28.
+     */
+    private function carryOut(PaymentIntent $payment, PlannedOutcome $planned, bool $isChosen, bool $isOffSession, bool $isByStripe, ?string $returnUrl): void
+    {
+        $card = $this->cardFor($payment);
         $this->lastAttempted = $payment;
 
         // A card that has just been authenticated does not ask again, unless the test says so.
-        $needsAuthentication = $planned->outcome === Outcome::RequiresAction && ($chosen !== null || ! $payment->isAuthenticated);
+        $needsAuthentication = $planned->outcome === Outcome::RequiresAction && ($isChosen || ! $payment->isAuthenticated);
 
         // Nobody is there to authenticate: https://docs.stripe.com/payments/save-and-reuse#charge-saved-payment-method
         $isRefused = $needsAuthentication && $isOffSession;
@@ -416,31 +457,18 @@ final class PaymentIntents
 
         if ($declineCode !== null) {
             $this->vault->wasDeclined($payment->paymentMethod);
-            $payment->decline(CardDecline::error($declineCode), $card, $chosen === null && TestCards::isAskedByBank($card));
-            if ($isRefused && $payment->invoice !== null && $payment->invoice->subscription->latestInvoice === null) {
-                // The payment that starts a subscription fails, and then waits for the customer all the same. Checked in Stripe test mode on 2026-12-28.
+            $payment->decline(CardDecline::error($declineCode), $card, ! $isChosen && TestCards::isAskedByBank($card));
+            if ($isRefused && $isByStripe) {
                 $this->events->payment($payment);
                 $payment->tryAgainWithAuthentication($card);
             }
-
-            return false;
-        }
-
-        if ($needsAuthentication) {
+        } elseif ($needsAuthentication) {
             $payment->requireAction($returnUrl);
         } elseif ($planned->outcome === Outcome::StaysProcessing) {
-            if ($payment->captureMethod === 'manual') {
-                throw $params->unsupported('staysProcessing() with manual capture');
-            }
-            if ($payment->invoice !== null) {
-                throw $params->unsupported('staysProcessing() with the payment of a subscription');
-            }
             $this->process($payment);
         } else {
             $this->succeed($payment);
         }
-
-        return $planned->outcome === Outcome::SucceedsButLosesResponse;
     }
 
     private function cardFor(PaymentIntent $payment): PaymentMethod

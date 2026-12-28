@@ -24,7 +24,7 @@ final class SubscriptionScenarios
     private const RELATIVE = ['billing_cycle_anchor', 'cancel_at', 'current_period_end', 'current_period_start', 'end', 'period_end', 'period_start', 'start', 'start_date', 'trial_end', 'trial_start'];
 
     /** They depend on the account or are the fake's own wording. */
-    private const OWN = ['account_country', 'account_name', 'hosted_invoice_url', 'invoice_pdf', 'number'];
+    private const OWN = ['account_country', 'account_name', 'hosted_invoice_url', 'invoice_pdf', 'number', 'test_clock'];
 
     /** @return array<string, callable(StripeClient): array<string, mixed>> */
     public static function all(): array
@@ -445,7 +445,7 @@ final class SubscriptionScenarios
     }
 
     /** @param  array<string, mixed>  $extra */
-    private static function price(StripeClient $stripe, array $extra = []): string
+    public static function price(StripeClient $stripe, array $extra = []): string
     {
         $amount = isset($extra['unit_amount_decimal']) ? [] : ['unit_amount' => 1000];
 
@@ -477,10 +477,10 @@ final class SubscriptionScenarios
     }
 
     /** @return array<string, mixed> A subscription with its invoice, payment, setup and customer. */
-    private static function view(StripeClient $stripe, string $id, bool $isDeleted = false): array
+    public static function view(StripeClient $stripe, string $id, bool $isDeleted = false): array
     {
         $subscription = $stripe->subscriptions->retrieve($id);
-        $payment = self::isPaidFor($subscription) || $subscription->status === 'canceled' ? self::payment($stripe, $subscription) : null;
+        $payment = self::payment($stripe, $subscription);
         $customer = $isDeleted ? null : $stripe->customers->retrieve((string) $subscription->customer);
 
         return [
@@ -498,7 +498,7 @@ final class SubscriptionScenarios
      * @param  callable(Subscription): bool  $isReady
      * @return array<string, mixed>
      */
-    private static function viewOnce(StripeClient $stripe, string $id, callable $isReady): array
+    public static function viewOnce(StripeClient $stripe, string $id, callable $isReady): array
     {
         for ($try = 0; $try < 20 && ! $isReady($stripe->subscriptions->retrieve($id)); $try++) {
             usleep(500_000);
@@ -512,8 +512,8 @@ final class SubscriptionScenarios
         return $subscription->trial_end === null;
     }
 
-    /** The ID of the payment of the first invoice, or null when there was nothing to pay. */
-    private static function payment(StripeClient $stripe, Subscription $subscription): ?string
+    /** The ID of the payment of the latest invoice, or null when there was nothing to pay. */
+    public static function payment(StripeClient $stripe, Subscription $subscription): ?string
     {
         $invoice = $stripe->invoices->retrieve((string) $subscription->latest_invoice, ['expand' => self::isOlder() ? [] : ['payments']])->toArray();
 

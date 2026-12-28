@@ -23,6 +23,7 @@ final class StripeFake
         private readonly Refunds $refunds,
         private readonly SetupIntents $setupIntents,
         private readonly Billing $billing,
+        private readonly Renewals $renewals,
         private readonly Events $events,
         private readonly OutcomeQueue $requestFailures,
         private readonly ?ClientInterface $previousClient,
@@ -79,6 +80,7 @@ final class StripeFake
             $refunds,
             $setupIntents,
             $billing,
+            new Renewals($vault, $catalogue, $billing, $paymentIntents, $setupIntents, $events),
             $events,
             $requestFailures,
             $previous instanceof ClientInterface ? $previous : null,
@@ -167,10 +169,10 @@ final class StripeFake
         return new LastRefund($this->refunds, $this->events);
     }
 
-    /** What the end of a period or of a trial does to a subscription, which would take weeks. */
+    /** What happens to a subscription as time passes: renewals, retries, and the end of a period or trial. */
     public function subscription(string $id): SubscriptionTimes
     {
-        return new SubscriptionTimes($this->billing, $this->events, $id);
+        return new SubscriptionTimes($this->billing, $this->renewals, $this->events, $id);
     }
 
     /**

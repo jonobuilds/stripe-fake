@@ -8,7 +8,7 @@ Read the [documentation](https://jonobuilds.github.io/stripe-fake/) for a guide,
 
 > **This does not replace a check in Stripe test mode before you release.** The fake follows Stripe's documentation. It is not Stripe.
 >
-> PaymentIntents, refunds, customers, saved cards, SetupIntents, products, prices, subscriptions, their first invoice, `expand` and the webhook events were compared with Stripe test mode on 28 December 2026, and the fake was then corrected to match. Browser payments, the `processing` status, connected accounts, expired authorisations, failed connections and rate limits were not compared.
+> PaymentIntents, refunds, customers, saved cards, SetupIntents, products, prices, subscriptions, their invoices and renewals, `expand` and the webhook events were compared with Stripe test mode on 28 December 2026, and the fake was then corrected to match. Browser payments, the `processing` status, connected accounts, expired authorisations, failed connections and rate limits were not compared.
 >
 > **Status: early.** Names and behaviour may still change before version 1.0. A stripe-php version is listed as supported only once the full suite passes on it in GitHub Actions.
 
@@ -208,14 +208,36 @@ $subscription->status; // incomplete, until the customer pays
 
 When the customer pays with `$stripe->browser($id)->pays()`, the subscription becomes `active` and the invoice `paid`. The ID of the payment is the part of `client_secret` before `_secret_`.
 
-Time does not pass in a test. These do what would take weeks, and return the event:
+### Renewals and failed payments
+
+Time does not pass in a test. `subscription()` does what would take weeks, and sends the events that Stripe sends:
 
 ```php
-$stripe->subscription($subscription->id)->trialWillEnd(); // customer.subscription.trial_will_end
-$stripe->subscription($subscription->id)->ends();         // customer.subscription.deleted, after cancel_at_period_end
+$subscription = $stripe->subscription($subscriptionId);
+
+$subscription->renews();                           // a new invoice, paid with the default card
+$subscription->failsToRenew('insufficient_funds'); // past_due, and Stripe will try again
+$subscription->retries();                          // active again, if the card works now
 ```
 
-Renewals are not supported yet, so `ends()` refuses a subscription that is not set to end.
+`renews()`, `retries()` and `trialEnds()` charge the card that the customer has, so a test card that declines makes them fail. To choose the outcome yourself, use the others.
+
+| Call | What happens | Status after it |
+| --- | --- | --- |
+| `renews()` | the period is over, and Stripe charges the card | `active`, or `past_due` when that fails |
+| `failsToRenew('lost_card')` | the period or trial is over, and the card is declined | `past_due` |
+| `renewalRequiresAction()` | the period or trial is over, and the bank asks for authentication | `past_due`, until the customer completes it |
+| `retries()` | Stripe tries the latest invoice again | `active`, or still `past_due` |
+| `retryFails('lost_card')` | Stripe tries again, and the card is declined | `past_due` |
+| `stopsRetrying('canceled')` | the last retry fails. The settings of your Stripe account decide what follows, so the test names it | `canceled`, `unpaid` or `past_due` |
+| `trialEnds()` | Stripe charges the card, or does what `trial_settings` says without one | `active`, `past_due`, `paused` or `canceled` |
+| `trialWillEnd()` | the trial ends in three days. Returns the event | `trialing` |
+| `expires()` | the first payment was not made within 23 hours | `incomplete_expired` |
+| `ends()` | the period is over after `cancel_at_period_end`. Returns the event | `canceled` |
+
+The customer can also pay the open invoice, through your application or with `$stripe->browser($id)->pays()`. The subscription is `active` again once its latest invoice is paid.
+
+Stripe makes the invoice of a renewal as a draft, and charges the card an hour later. The fake does both at once, so your code never finds the draft, but `invoice.created` shows it. The times on the subscription and its invoices move on, while the clock of your test does not.
 
 ### Expanding objects
 
@@ -288,7 +310,7 @@ These events are built:
 | Product | `created`, `updated`, `deleted` |
 | Price | `created`, `updated` |
 | Refund | `created`, `updated`, `failed`, and `charge.refund.updated` |
-| Subscription | `customer.subscription.created`, `updated`, `deleted`, `trial_will_end` |
+| Subscription | `customer.subscription.created`, `updated`, `deleted`, `paused`, `trial_will_end` |
 | Invoice | `created`, `finalized`, `updated`, `paid`, `payment_succeeded`, `payment_failed`, `payment_action_required`, `voided` |
 
 Asking for any other type fails with an explanation. Describe the event yourself if you need one:
@@ -409,7 +431,7 @@ Planned outcomes are used in order. One that is never used fails the test.
 | `POST /v1/subscriptions/{id}` | `cancel_at_period_end`, `cancellation_details`, `default_payment_method`, `description`, `metadata`, `payment_settings`, `trial_settings` |
 | `DELETE /v1/subscriptions/{id}` | `cancellation_details`. Nothing is prorated |
 | `GET /v1/invoices` | `customer`, `status`, `subscription`, `limit`, `starting_after`, `ending_before` |
-| `GET /v1/invoices/{id}` | only the first invoice of a subscription exists |
+| `GET /v1/invoices/{id}` | only the invoices that Stripe makes for a subscription exist |
 
 All of them take `expand`, except the two that delete a customer or a product. Searching is not supported.
 
@@ -466,6 +488,11 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | `amount_refunded` of a charge on 2023-08-16 | includes money that was authorised but never captured |
 | `description` and `metadata` of a charge | copied from the payment when the charge is made. Later changes do not reach it |
 | The payment of an invoice | the application cannot cancel it, or change its amount: 400 without a code |
+| A renewal that needs authentication | the payment fails with `authentication_required`, and then waits at `requires_action`. Stripe does not try again until the customer has failed to authenticate, and `attempt_count` does not go up unless the bank itself refused |
+| `last_payment_error` | gone once the payment waits for authentication or is cancelled |
+| A trial that ends while its SetupIntent is still open | on 2023-08-16 Stripe cancels the SetupIntent once a payment is due, and later versions leave it open |
+| Paying the older of two open invoices | the subscription stays `past_due`, but the customer is no longer `delinquent` |
+| `save_default_payment_method` | a card that pays without being attached to the customer is not saved |
 | Confirming off session a payment that also saves its card | 400 without a code. This includes the first payment of a subscription |
 | Starting a subscription with `off_session` when the bank asks for authentication | the payment fails first and then waits with `requires_action`, instead of staying declined |
 | Taking the card away from a subscription | the customer's default card is set up for it again, or a new SetupIntent waits for one |
@@ -497,6 +524,8 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | The `type` of a rate limit error | `invalid_request_error` | the code and the header are documented, the type is not |
 | Events of browser payments and setups | their `request` is empty | Stripe.js makes a request of its own, which the fake does not have |
 | Subscribing in another currency right after a cancelled subscription was changed | allowed | on 2026-12-16.endive Stripe sometimes refuses it |
+| `next_payment_attempt` after a failed renewal | two days later | Stripe chooses the time of every retry |
+| `stopsRetrying('unpaid')` and `stopsRetrying('past_due')`, and the renewals of an unpaid subscription | they follow the documentation | the account used for the comparison cancels the subscription instead |
 | A card that is declined while a trial starts | the test fails | never seen in test mode |
 | Paying on session with `pm_card_authenticationRequiredOnSetup` after setup | the test fails | Stripe's two tables of test cards disagree |
 
@@ -514,8 +543,10 @@ Most error messages are the fake's own wording.
 - Card numbers, and payment methods other than cards.
 - Tiered, metered and customer-chosen prices, prices in several currencies, tax codes and package sizes.
 - Expanding objects that the fake does not have, such as a `balance_transaction` or a `latest_attempt`.
-- What a subscription does after its first invoice: renewals, failed renewals, changes of plan or quantity, and proration. A first payment that is never made expires after 23 hours in Stripe, and stays open in the fake.
-- Coupons, taxes, usage-based billing, subscription schedules, pausing, the customer portal, and prices with different intervals in one subscription.
+- Changing the plan or quantity of a subscription, and proration.
+- Time that passes by itself. Nothing is renewed, tried again or expired until your test says so with `subscription()`.
+- Resuming a paused subscription, `pause_collection`, collecting the draft invoices of an unpaid subscription, and the `invoice.upcoming` event.
+- Coupons, taxes, usage-based billing, subscription schedules, the customer portal, and prices with different intervals in one subscription.
 - The moment that Stripe takes to change a subscription after its card was saved or detached. The fake changes it at once.
 - One-off invoices, and paying, voiding or finalising an invoice through the API. Hosted invoice pages and PDFs have no address.
 - Sources, and a customer's balance, shipping and tax details.
@@ -547,7 +578,7 @@ This runs the formatter check, static analysis and the tests. Responses are chec
 
 These run the same scenarios against Stripe test mode and the fake, and fail where the two differ. They are not part of the normal suite.
 
-They read a test key from the `STRIPE_CONTRACT_TEST_KEY` environment variable. Without it they are skipped, and anything but an `sk_test_` or `rk_test_` key is refused. They create small test payments, test customers, SetupIntents, products and prices in that account, and do not remove them. The customers of test subscriptions are deleted, so that nothing is renewed.
+They read a test key from the `STRIPE_CONTRACT_TEST_KEY` environment variable. Without it they are skipped, and anything but an `sk_test_` or `rk_test_` key is refused. They create small test payments, test customers, SetupIntents, products and prices in that account, and do not remove them. The customers of test subscriptions are deleted, so that nothing is renewed. Renewals run on Stripe's test clocks, which are deleted as well.
 
 To enter the key without leaving it in your shell history (zsh):
 

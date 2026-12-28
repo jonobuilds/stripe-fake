@@ -8,7 +8,7 @@ Read this before you rely on a passing test.
 
 ## Never compared with Stripe
 
-PaymentIntents, refunds, customers, saved cards, SetupIntents, products, prices, subscriptions, their first invoice, `expand` and the events were compared with Stripe test mode. These follow the documentation only:
+PaymentIntents, refunds, customers, saved cards, SetupIntents, products, prices, subscriptions, their invoices and renewals, `expand` and the events were compared with Stripe test mode. These follow the documentation only:
 
 - payments and setups that the customer completes in the browser
 - payments that stay `processing`

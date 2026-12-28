@@ -75,7 +75,7 @@ final readonly class Subscriptions
             $subscription->cancelAtPeriodEnd();
         }
 
-        $lines = array_map(fn (SubscriptionItem $item): InvoiceLine => new InvoiceLine($subscription, $item, $this->productName($item->price)), $items);
+        $lines = $this->catalogue->invoiceLines($subscription);
         if (array_sum(array_map(fn (InvoiceLine $line): int => $line->amount, $lines)) > 0) {
             return $this->startWithPayment($subscription, $customer, $lines, $behaviour, $isOffSession, $params, $version);
         }
@@ -202,6 +202,7 @@ final readonly class Subscriptions
             throw StripeError::noCardToCharge();
         }
         $invoice = new Invoice($subscription, $customer, $lines);
+        $invoice->finalize($customer->nextInvoiceNumber());
         $payment = $this->payments->forInvoice($invoice, $card, $isOffSession);
         if ($behaviour === 'default_incomplete' || $card === null) {
             $this->announceStart($subscription, $invoice, $customer);
@@ -252,6 +253,7 @@ final readonly class Subscriptions
         $subscription->pendingSetup = $setup->status === 'succeeded' ? null : $setup;
         $subscription->status = $subscription->trialEnd === null ? 'active' : 'trialing';
         $invoice = new Invoice($subscription, $customer, $lines);
+        $invoice->finalize($customer->nextInvoiceNumber());
         $invoice->pay();
         $this->announceStart($subscription, $invoice, $customer);
 
@@ -261,7 +263,6 @@ final readonly class Subscriptions
     private function announceStart(Subscription $subscription, Invoice $invoice, Customer $customer): void
     {
         $subscription->latestInvoice = $invoice;
-        $invoice->number = $customer->nextInvoiceNumber();
         $this->billing->add($subscription, $invoice);
         if ($invoice->isCollecting) {
             $this->events->record('invoice.payment_failed', $invoice);
@@ -480,11 +481,6 @@ final readonly class Subscriptions
         }
         $subscription->cancellationComment = $comment === '' ? null : $comment ?? $subscription->cancellationComment;
         $subscription->cancellationFeedback = $feedback === '' ? null : $feedback ?? $subscription->cancellationFeedback;
-    }
-
-    private function productName(Price $price): string
-    {
-        return $this->catalogue->product($price->product, $price->account)->name ?? '';
     }
 
     private function find(string $id, RecordedRequest $request): Subscription

@@ -68,6 +68,52 @@ it('opens the films during a trial, and gives notice before it ends', function (
 });
 // #endregion trial
 
+// #region renew
+it('takes the next payment when the month is over', function () {
+    $clientSecret = $this->plan->join($this->customer, $this->price);
+    $this->stripe->browser(explode('_secret_', $clientSecret)[0])->pays();
+
+    $this->stripe->subscription($this->plan->subscriptionId)->renews();
+    ($this->deliver)($this->stripe->lastEvent('customer.subscription.updated'));
+
+    expect($this->plan->canWatch)->toBeTrue();
+    expect($this->stripe)->toHaveCapturedTimes(2)->toHaveCaptured(1798, 'gbp');
+});
+// #endregion renew
+
+// #region past-due
+it('closes the films when a renewal fails, and opens them once Stripe gets the money', function () {
+    $clientSecret = $this->plan->join($this->customer, $this->price);
+    $this->stripe->browser(explode('_secret_', $clientSecret)[0])->pays();
+    $subscription = $this->stripe->subscription($this->plan->subscriptionId);
+
+    $subscription->failsToRenew('insufficient_funds');
+    ($this->deliver)($this->stripe->lastEvent('customer.subscription.updated'));
+    ($this->deliver)($this->stripe->lastEvent('invoice.payment_failed'));
+    expect($this->plan->canWatch)->toBeFalse();
+    expect($this->plan->emails)->toBe(['We could not take your payment. Please check your card.']);
+
+    $subscription->retries();
+    ($this->deliver)($this->stripe->lastEvent('customer.subscription.updated'));
+    expect($this->plan->canWatch)->toBeTrue();
+});
+// #endregion past-due
+
+// #region give-up
+it('keeps the films closed when Stripe stops trying', function () {
+    $clientSecret = $this->plan->join($this->customer, $this->price);
+    $this->stripe->browser(explode('_secret_', $clientSecret)[0])->pays();
+    $subscription = $this->stripe->subscription($this->plan->subscriptionId);
+
+    $subscription->failsToRenew();
+    $subscription->stopsRetrying('canceled');
+    ($this->deliver)($this->stripe->lastEvent('customer.subscription.deleted'));
+
+    expect($this->plan->canWatch)->toBeFalse();
+    expect($this->stripe)->toHaveCapturedOnce();
+});
+// #endregion give-up
+
 // #region leave
 it('keeps the films open until the end of the month that was paid for', function () {
     $clientSecret = $this->plan->join($this->customer, $this->price);
