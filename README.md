@@ -292,11 +292,11 @@ A parameter that Stripe does not know gets Stripe's error. One that Stripe knows
 
 | stripe-php | Stripe API version | Status |
 | --- | --- | --- |
-| 12.8.1 | 2023-08-16 | tested locally, not yet in GitHub Actions |
-| 24.0.0 | 2026-12-16.endive | tested locally, not yet in GitHub Actions |
+| 12.8.1 | 2023-08-16 | supported |
+| 24.0.0 | 2026-12-16.endive | supported |
 | 17.4 to 23 | | planned |
 
-Tested locally with Pest 3, 4 and 5 on PHP 8.3, 8.4 and 8.5.
+GitHub Actions runs the full suite on both, with the network blocked: Pest 3 on PHP 8.3, Pest 4 on PHP 8.4 and Pest 5 on PHP 8.5.
 
 ## Where Stripe differs from its documentation
 
