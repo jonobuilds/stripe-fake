@@ -1,0 +1,84 @@
+name: Tests
+
+on:
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.claude/**'
+      - 'LICENSE'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Formatting and static analysis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          coverage: none
+          tools: composer:v2
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/composer/files
+          key: composer-lint-${{ hashFiles('composer.json') }}
+          restore-keys: composer-
+      - run: composer validate --strict
+      - run: composer update --no-interaction --no-progress --prefer-dist
+      - run: vendor/bin/pint --test
+      - run: composer analyse
+
+  tests:
+    name: stripe-php ${{ matrix.stripe }}, PHP ${{ matrix.php }}, Pest ${{ matrix.pest }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        stripe: ['12.8.1', '24.0.0']
+        php: ['8.3', '8.4', '8.5']
+        include:
+          - { php: '8.3', pest: '3' }
+          - { php: '8.4', pest: '4' }
+          - { php: '8.5', pest: '5' }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+          tools: composer:v2
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/composer/files
+          key: composer-${{ matrix.stripe }}-${{ matrix.php }}-${{ hashFiles('composer.json') }}
+          restore-keys: composer-
+      - name: Install
+        run: |
+          composer require --no-interaction --no-update "stripe/stripe-php:${{ matrix.stripe }}"
+          composer require --no-interaction --no-update --dev "pestphp/pest:^${{ matrix.pest }}.0"
+          composer update --no-interaction --no-progress --prefer-dist
+      # The rest runs in an empty network namespace, so any request to Stripe fails.
+      - name: Check that the network is blocked
+        run: |
+          if sudo unshare --net curl --silent --max-time 5 https://api.stripe.com; then
+            echo 'The network is not blocked.' && exit 1
+          fi
+      - name: Test without a network
+        run: sudo unshare --net sudo -u "$USER" env "PATH=$PATH" vendor/bin/pest
+      - name: Test in parallel without a network
+        run: sudo unshare --net sudo -u "$USER" env "PATH=$PATH" vendor/bin/pest --parallel
