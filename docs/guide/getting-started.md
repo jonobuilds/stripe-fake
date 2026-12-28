@@ -14,12 +14,6 @@ You need PHP 8.3 or later, and stripe-php 12.8.1 or 24.0.0.
 composer require --dev jonobuilds/stripe-fake
 ```
 
-If Composer cannot find the package, it is not on Packagist yet. Add the repository, then run the command above again:
-
-```bash
-composer config repositories.stripe-fake vcs https://github.com/jonobuilds/stripe-fake
-```
-
 ## Write a first test
 
 Call `StripeFake::install()`, run your code, then check the money.

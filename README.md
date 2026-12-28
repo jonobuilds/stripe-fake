@@ -20,13 +20,6 @@ You need PHP 8.3 or later and one of the [stripe-php versions below](#versions).
 composer require --dev jonobuilds/stripe-fake
 ```
 
-If Composer cannot find the package, it is not on Packagist yet. Add the repository first:
-
-```bash
-composer config repositories.stripe-fake vcs https://github.com/jonobuilds/stripe-fake
-composer require --dev jonobuilds/stripe-fake
-```
-
 Pest finds the plugin by itself, and Laravel needs no setup. PHPUnit needs one trait, which the next section describes.
 
 ## Quick start
