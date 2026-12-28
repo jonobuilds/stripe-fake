@@ -37,6 +37,7 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
         private readonly PaymentMethods $paymentMethods,
         private readonly SetupIntents $setupIntents,
         private readonly Events $events,
+        private readonly OutcomeQueue $failures,
         private readonly IdempotencyKeys $idempotencyKeys = new IdempotencyKeys,
     ) {}
 
@@ -77,6 +78,7 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
                 new CaseInsensitiveArray([
                     'Content-Type' => 'application/json',
                     'Request-Id' => $id,
+                    ...$response->headers,
                     ...($response->isReplay ? ['Idempotent-Replayed' => 'true'] : []), // https://docs.stripe.com/error-low-level#idempotency
                 ]),
             ];
@@ -143,7 +145,7 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
     {
         $custom = $this->customResponses["{$request->method} {$request->path}"] ?? null;
         if ($custom !== null) {
-            return $custom;
+            return $this->plannedFailure($request) ?? $custom;
         }
 
         $endpoint = $this->endpoint($request) ?? throw UnsupportedRequest::endpoint($request->method, $request->path);
@@ -160,12 +162,27 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
 
         $version = ApiVersion::tryFrom($sent) ?? throw UnsupportedRequest::apiVersion($sent, ApiVersion::supported());
 
+        // Before the idempotency keys, because such a failure is not saved: https://docs.stripe.com/error-low-level#content-errors
+        $failure = $this->plannedFailure($request);
+        if ($failure !== null) {
+            return $failure;
+        }
+
         $answer = fn (): Response => $this->events->during($id, $request->idempotencyKey, $version, fn (): Response => $endpoint($version));
 
         // Keys only matter for POST: https://docs.stripe.com/api/idempotent_requests
         return $request->method === 'POST' && $request->idempotencyKey !== null
             ? $this->idempotencyKeys->answer($request->idempotencyKey, $request, $answer)
             : $answer();
+    }
+
+    private function plannedFailure(RecordedRequest $request): ?Response
+    {
+        return match ($this->failures->take()?->outcome) {
+            null => null,
+            Outcome::LosesConnection => throw LostConnection::before($request),
+            default => StripeError::rateLimited()->toResponse(),
+        };
     }
 
     /** @return (callable(ApiVersion): Response)|null */

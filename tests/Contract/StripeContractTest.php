@@ -88,11 +88,3 @@ it('sends the events that Stripe sends', function (string $name) {
 
     expect($fake)->toBe($real, "The events of the fake (actual) differ from those of Stripe (expected) for '{$name}'.");
 })->with(fn () => array_keys(Scenarios::events()));
-
-it('asks Stripe', function (string $question) {
-    $answer = array_filter(Scenarios::questions()[$question]($this->stripe), fn (mixed $value): bool => $value !== null);
-
-    // Printed as well, because Pest shortens the reason of an incomplete test.
-    fwrite(STDERR, "\nQUESTION: {$question}\nSTRIPE: ".json_encode($answer, JSON_THROW_ON_ERROR)."\n");
-    $this->markTestIncomplete('The fake does not answer this. Stripe did.');
-})->with(fn () => array_keys(Scenarios::questions()));

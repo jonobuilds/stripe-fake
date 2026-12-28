@@ -15,18 +15,37 @@ use Exception;
  */
 final class StripeError extends Exception
 {
-    /** @param  array<string, mixed>  $error */
+    /**
+     * @param  array<string, mixed>  $error
+     * @param  array<string, string>  $headers
+     */
     private function __construct(
         public readonly int $status,
         public readonly array $error,
         public readonly ErrorStorage $storage = ErrorStorage::NotSaved,
+        private readonly array $headers = [],
     ) {
         parent::__construct(is_string($error['message'] ?? null) ? $error['message'] : '');
     }
 
     public function toResponse(): Response
     {
-        return new Response($this->status, ['error' => $this->error]);
+        return new Response($this->status, ['error' => $this->error], headers: $this->headers);
+    }
+
+    /**
+     * The code and the header are documented. The type is not, and it cannot be checked without flooding Stripe.
+     *
+     * @link https://docs.stripe.com/rate-limits#rate-limited-responses
+     * @link https://docs.stripe.com/error-codes#rate-limit
+     */
+    public static function rateLimited(): self
+    {
+        return new self(429, [
+            'type' => 'invalid_request_error',
+            'code' => 'rate_limit',
+            'message' => 'Too many requests hit the API too quickly.',
+        ], headers: ['Stripe-Rate-Limited-Reason' => 'global-rate']);
     }
 
     /** @link https://docs.stripe.com/error-codes#parameter-missing */
@@ -115,7 +134,7 @@ final class StripeError extends Exception
      */
     public static function cardUsedBefore(string $id): self
     {
-        return self::invalidRequest(400, null, "The payment method {$id} was used before without a customer, so it cannot be used again.")
+        return self::invalidRequest(400, null, "The payment method {$id} was used before without being attached to a customer, so it cannot be used again.")
             ->stored(ErrorStorage::Undocumented);
     }
 
@@ -130,16 +149,17 @@ final class StripeError extends Exception
         return self::invalidRequest(400, null, self::detachedCardError($id)['message'])->stored(ErrorStorage::Undocumented);
     }
 
-    /** The card was detached after the SetupIntent was created, which stays as it was. Checked in Stripe test mode on 2026-12-28. */
+    /** The card was detached, or its customer deleted, after the SetupIntent was created, which stays as it was. Checked in Stripe test mode on 2026-12-28. */
     public static function detachedCardInSetup(SetupIntent $setup, ApiVersion $version): self
     {
         return self::detachedCard((string) $setup->paymentMethod)->about($setup, $version);
     }
 
-    /** The payment stays as it was, unlike after detaching the card. Checked in Stripe test mode on 2026-12-28. */
-    public static function cardOfDeletedCustomer(PaymentIntent $payment, ApiVersion $version): self
+    /** The payment stays as it was, unlike after detaching the card, and a new card does not help. Checked in Stripe test mode on 2026-12-28. */
+    public static function customerWasDeleted(PaymentIntent $payment, ApiVersion $version): self
     {
-        return self::detachedCard((string) $payment->paymentMethod)->about($payment, $version);
+        return self::invalidRequest(400, null, "The customer {$payment->customer} was deleted, so this payment cannot be confirmed.")
+            ->about($payment, $version)->stored(ErrorStorage::Undocumented);
     }
 
     /**

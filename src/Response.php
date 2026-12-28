@@ -11,12 +11,14 @@ final readonly class Response
      * @param  array<array-key, mixed>  $body
      * @param  bool  $isLost  Stripe did the work, but the answer never reached the application.
      * @param  bool  $isReplay  The saved answer to an earlier request with the same idempotency key.
+     * @param  array<string, string>  $headers  On top of those that every response has.
      */
     public function __construct(
         public int $status,
         public array $body,
         public bool $isLost = false,
         public bool $isReplay = false,
+        public array $headers = [],
     ) {}
 
     public function replayed(): self

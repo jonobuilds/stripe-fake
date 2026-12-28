@@ -17,13 +17,11 @@ final class PaymentMethod
 
     public bool $isDetached = false;
 
-    /** A payment or a setup has used it, whether or not that succeeded. */
+    /** A payment or a setup has named it, whether or not anything came of that. */
     public bool $isUsed = false;
 
-    public bool $hasPaid = false;
-
-    /** The payment that it was last declined for. */
-    public ?string $declinedPayment = null;
+    /** It has paid or was declined, so it cannot be used again unless a customer has it. */
+    public bool $isSpent = false;
 
     /** Stripe test mode checks the security code when the card is attached, pays or is set up. Checked on 2026-12-28. */
     public bool $isChecked = false;
@@ -45,7 +43,6 @@ final class PaymentMethod
     {
         $this->customer = null;
         $this->isDetached = true;
-        $this->isOrphaned = false;
     }
 
     /**
