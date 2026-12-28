@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
+use LogicException;
+
 /**
  * The Subscription endpoints and the rules that Stripe has for them.
  *
@@ -11,13 +14,15 @@ namespace JonoBuilds\StripeFake;
  *
  * @internal
  */
-final readonly class Subscriptions
+final readonly class Subscriptions implements Endpoints
 {
     private const CREATE = 'POST /v1/subscriptions';
 
     private const UPDATE = 'POST /v1/subscriptions/{subscription_exposed_id}';
 
     private const CANCEL = 'DELETE /v1/subscriptions/{subscription_exposed_id}';
+
+    private const RESUME = 'POST /v1/subscriptions/{id}/resume';
 
     private const LIST = 'GET /v1/subscriptions';
 
@@ -33,7 +38,21 @@ final readonly class Subscriptions
 
     private const LONGEST_DESCRIPTION = 500;
 
-    private const MOST_OF_ONE_PRICE = 999_999;
+    private const FOR_NEW = [
+        'add_invoice_items', 'application_fee_percent', 'backdate_start_date', 'billing_cycle_anchor', 'billing_cycle_anchor_config', 'cancel_at', 'cancel_at_period_end', 'collection_method',
+        'coupon', 'currency', 'customer', 'days_until_due', 'default_payment_method', 'default_tax_rates', 'description', 'discounts',
+        'items', 'metadata', 'off_session', 'on_behalf_of', 'payment_behavior', 'payment_settings', 'promotion_code', 'proration_behavior', 'transfer_data', 'trial_end', 'trial_period_days', 'trial_settings',
+    ];
+
+    private const FOR_CHANGE = [
+        'application_fee_percent', 'billing_cycle_anchor', 'cancel_at', 'cancel_at_period_end', 'cancellation_details', 'collection_method', 'coupon', 'days_until_due', 'default_payment_method',
+        'default_tax_rates', 'description', 'discounts', 'items', 'metadata', 'off_session', 'on_behalf_of', 'pause_collection', 'payment_behavior', 'payment_settings', 'promotion_code', 'proration_behavior', 'proration_date', 'transfer_data', 'trial_end', 'trial_settings',
+    ];
+
+    /** @link https://docs.stripe.com/billing/subscriptions/pending-updates-reference */
+    private const CAN_WAIT = [
+        'add_invoice_items', 'billing_cycle_anchor', 'cancel_at_period_end', 'discounts', 'expand', 'items', 'metadata', 'off_session', 'payment_behavior', 'proration_behavior', 'proration_date', 'trial_end', 'trial_from_plan',
+    ];
 
     public function __construct(
         private Vault $vault,
@@ -42,23 +61,54 @@ final readonly class Subscriptions
         private PaymentIntents $payments,
         private SetupIntents $setups,
         private Events $events,
+        private PlanReader $reader,
+        private PlanChanges $changes,
+        private Periods $periods,
+        private SubscriptionTerms $terms,
+        private Pauses $pauses,
+        private Discounts $discounts,
+        private TaxRates $taxRates,
     ) {}
+
+    /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
+    public function routes(): array
+    {
+        return [
+            'GET /v1/subscriptions' => fn (RecordedRequest $request, ApiVersion $version): Response => $this->list($request, $version),
+            'POST /v1/subscriptions' => fn (RecordedRequest $request, ApiVersion $version): Response => $this->create($request, $version),
+            'GET /v1/subscriptions/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->retrieve($request, $id, $version),
+            'POST /v1/subscriptions/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->update($request, $id, $version),
+            'POST /v1/subscriptions/{id}/resume' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->resume($request, $id, $version),
+            'DELETE /v1/subscriptions/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->cancel($request, $id, $version),
+        ];
+    }
 
     /** @link https://docs.stripe.com/api/subscriptions/create */
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::CREATE, [
-            'cancel_at_period_end', 'collection_method', 'currency', 'customer', 'default_payment_method', 'description', 'items', 'metadata',
-            'off_session', 'payment_behavior', 'payment_settings', 'proration_behavior', 'trial_end', 'trial_period_days', 'trial_settings',
-        ]);
-        $customer = $this->customer($params, $request->account());
+        $params = Parameters::read($request, $version, self::CREATE, self::FOR_NEW);
+        [$subscription, $customer, $invoice] = $this->draw($params, $request->account(), $version, $this->vault->timeOf($params->string('customer'), $request->account()));
         $behaviour = $this->paymentBehaviour($params);
-        $params->oneOf('collection_method', ['charge_automatically']);
-        $params->oneOf('proration_behavior', ['always_invoice', 'create_prorations', 'none']); // Nothing is prorated at the start.
-        $isOffSession = $params->boolean('off_session');
-        $now = time();
+        if ($invoice !== null && $subscription->collectionMethod === 'send_invoice') {
+            $this->startWithDraft($subscription, $customer, $invoice);
+
+            return new Response(200, $subscription->toArray($version));
+        }
+        if ($invoice !== null && $invoice->total() > 0) {
+            return $this->startWithPayment($subscription, $customer, $invoice, $behaviour, $params->boolean('off_session'), $params, $version);
+        }
+
+        return $this->startWithoutPayment($subscription, $customer, $invoice, $behaviour, $params, $version);
+    }
+
+    /** @return array{Subscription, Customer, Invoice|null} What a request describes, before anything is charged. */
+    private function draw(Parameters $params, ?string $account, ApiVersion $version, int $now): array
+    {
+        $customer = $this->customer($params, $account);
+        $this->paymentBehaviour($params);
+        $isProrated = $params->oneOf('proration_behavior', ['always_invoice', 'create_prorations', 'none']) !== 'none';
         $trialEnd = $this->trialEnd($params, $now);
-        $items = $this->items($params, $request->account(), $version);
+        $items = $this->reader->newItems($params, $customer, $now, $version);
         $currency = $items[0]->price->currency;
         foreach ($this->billing->running($customer->id) as $other) {
             if ($other->currency !== $currency) {
@@ -66,21 +116,109 @@ final readonly class Subscriptions
             }
         }
 
-        $subscription = new Subscription($customer->id, $currency, $items, $now, $trialEnd, $request->account());
+        $subscription = new Subscription($customer->id, $currency, $items, $now, $trialEnd, $account);
+        $subscription->followClock($customer);
         $subscription->description = $this->description($params, $params->notEmpty('description'));
         $subscription->metadata = Metadata::merge([], $params->map('metadata'));
         $subscription->defaultPaymentMethod = $this->card($params, $params->notEmpty('default_payment_method'), $customer)?->id;
         $this->readSettings($subscription, $params);
-        if ($this->isSetToEnd($params) === true) {
-            $subscription->cancelAtPeriodEnd();
+        $this->terms->begin($subscription, $params, $version);
+        $this->terms->collection($subscription, $params);
+        $this->terms->share($subscription, $params);
+        $this->terms->end($subscription, $params);
+        if ($version === ApiVersion::August2023 && $subscription->cancelAt === $subscription->periodEnd) {
+            $subscription->endInFirstPeriod();
         }
 
-        $lines = $this->catalogue->invoiceLines($subscription);
-        if (array_sum(array_map(fn (InvoiceLine $line): int => $line->amount, $lines)) > 0) {
-            return $this->startWithPayment($subscription, $customer, $lines, $behaviour, $isOffSession, $params, $version);
+        $subscription->taxRates = $this->taxRates->read($params, 'default_tax_rates', $account);
+        $subscription->discounts = $this->discounts->readFor($params, Purchase::of($subscription), $version);
+        $subscription->ownDiscounts();
+
+        $invoice = $this->firstInvoice($subscription, $customer, $this->reader->fees($params, $subscription), $isProrated, $version);
+
+        return [$subscription, $customer, $invoice];
+    }
+
+    /**
+     * What a customer has bought in Checkout. They were there to authenticate.
+     *
+     * @param  list<InvoiceItem>  $fees  What is only on the first invoice.
+     * @param  bool  $isUnpaid  Whether the customer pays only after this.
+     * @param  PaymentIntent|null  $earlier  The payment of an attempt that failed.
+     */
+    public function startInCheckout(Subscription $subscription, Customer $customer, array $fees, bool $isUnpaid, ?PaymentIntent $earlier, ApiVersion $version): void
+    {
+        $subscription->ownDiscounts();
+        $invoice = $this->firstInvoice($subscription, $customer, $fees, true, $version) ?? throw new LogicException('Checkout bills what it sells.');
+        $invoice->isPaidInCheckout = ! $isUnpaid;
+        $invoice->payment = $earlier;
+        $params = Parameters::ofPage(RecordedRequest::fromStripePhp('POST', '/v1/checkout/sessions', [], [], 0));
+        $start = fn (): Response => $invoice->total() > 0
+            ? $this->startWithPayment($subscription, $customer, $invoice, $isUnpaid ? 'default_incomplete' : 'allow_incomplete', false, $params, $version)
+            : $this->startWithoutPayment($subscription, $customer, $invoice, 'allow_incomplete', $params, $version, isCardNeeded: false);
+        $succeeds = new PlannedOutcome(Outcome::Succeeds);
+        $this->payments->confirmations->instead($succeeds, fn (): Response => $this->setups->outcomes->instead($succeeds, $start));
+    }
+
+    /**
+     * What an accepted quote starts. Its first invoice waits for an hour before Stripe collects it.
+     *
+     * @link https://docs.stripe.com/quotes/accept
+     *
+     * @param  list<InvoiceItem>  $fees  What is only on the first invoice.
+     */
+    public function startByQuote(Subscription $subscription, Customer $customer, array $fees, ApiVersion $version): void
+    {
+        $subscription->ownDiscounts();
+        if ($version === ApiVersion::August2023) { // They stay with the quote. Checked in Stripe test mode on 2026-12-28.
+            array_map(fn (Discount $discount): null => $discount->subscription = null, $subscription->discounts);
+        }
+        $subscription->saveDefaultPaymentMethod = null;
+        $this->startWithDraft($subscription, $customer, $this->firstInvoice($subscription, $customer, $fees, true, $version));
+    }
+
+    /**
+     * What the first phase of a schedule starts, which also waits for an hour.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/subscription-schedules
+     *
+     * @param  array<string, mixed>  $given  What a request for a new subscription would have.
+     */
+    public function startInSchedule(array $given, string $schedule, int $now, ?string $account, ApiVersion $version): Subscription
+    {
+        $request = self::request('/v1/subscriptions', $given, $account);
+        [$subscription, $customer, $invoice] = $this->draw(Parameters::read($request, $version, self::CREATE, self::FOR_NEW), $account, $version, $now);
+        $subscription->schedule = $schedule;
+        $subscription->saveDefaultPaymentMethod = null;
+        $this->startWithDraft($subscription, $customer, $invoice);
+
+        return $subscription;
+    }
+
+    /** @param  array<string, mixed>  $given */
+    private static function request(string $path, array $given, ?string $account): RecordedRequest
+    {
+        return RecordedRequest::fromStripePhp('POST', $path, $account === null ? [] : ["Stripe-Account: {$account}"], $given, 0);
+    }
+
+    private function startWithDraft(Subscription $subscription, Customer $customer, ?Invoice $invoice): void
+    {
+        $invoice?->collectLater();
+        $subscription->status = $subscription->trialEnd === null ? 'active' : 'trialing';
+        $this->announceStart($subscription, $invoice, $customer);
+    }
+
+    /** @param  list<InvoiceItem>  $fees */
+    private function firstInvoice(Subscription $subscription, Customer $customer, array $fees, bool $isProrated, ApiVersion $version): ?Invoice
+    {
+        $lines = $this->periods->firstLines($subscription, $isProrated, $version);
+        foreach ($fees as $fee) {
+            $fee->subscription = $subscription;
+            $fee->period = ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd];
+            array_unshift($lines, InvoiceLine::ofItem($fee));
         }
 
-        return $this->startWithoutPayment($subscription, $customer, $lines, $behaviour, $params, $version);
+        return $lines === [] ? null : Invoice::ofPeriod($subscription, $customer, $lines);
     }
 
     /** @link https://docs.stripe.com/api/subscriptions/retrieve */
@@ -94,16 +232,67 @@ final readonly class Subscriptions
     /** @link https://docs.stripe.com/api/subscriptions/update */
     public function update(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::UPDATE, [
-            'cancel_at_period_end', 'cancellation_details', 'default_payment_method', 'description', 'metadata', 'payment_settings', 'trial_settings',
-        ]);
+        $params = Parameters::read($request, $version, self::UPDATE, self::FOR_CHANGE);
         $subscription = $this->find($id, $request);
         if ($subscription->hasEnded() && array_diff(array_keys($request->params), ['cancellation_details', 'metadata']) !== []) {
             throw StripeError::subscriptionHasEnded();
         }
+        if ($subscription->schedule !== null && ($params->has('cancel_at') || $params->has('cancel_at_period_end'))) {
+            throw StripeError::billingRule("The subscription {$id} belongs to the schedule {$subscription->schedule}, which says when it ends. Change or release the schedule.");
+        }
 
+        if ($params->string('payment_behavior') === 'pending_if_incomplete' && array_diff(array_keys($request->params), self::CAN_WAIT) !== []) {
+            throw StripeError::refusedValue('With payment_behavior=pending_if_incomplete, an update can only change '.implode(', ', self::CAN_WAIT).'.', 'payment_behavior');
+        }
+
+        return $this->makeChange($subscription, $params, $version);
+    }
+
+    /**
+     * What a phase of a schedule changes. An invoice for it waits for an hour.
+     *
+     * @param  array<string, mixed>  $given  What an update of the subscription would have.
+     */
+    public function changeInSchedule(Subscription $subscription, array $given, ApiVersion $version): void
+    {
+        $request = self::request("/v1/subscriptions/{$subscription->id}", $given, $subscription->account);
+        $this->makeChange($subscription, Parameters::read($request, $version, self::UPDATE, self::FOR_CHANGE), $version, isLater: true);
+    }
+
+    /**
+     * What a phase changes that begins together with a period, which bills it.
+     *
+     * @param  array<string, mixed>  $given  What an update of the subscription would have.
+     * @param  list<mixed>  $fees  Its add_invoice_items.
+     */
+    public function changeWithPeriod(Subscription $subscription, array $given, array $fees, ApiVersion $version): void
+    {
+        $params = Parameters::read(self::request("/v1/subscriptions/{$subscription->id}", $given, $subscription->account), $version, self::UPDATE, self::FOR_CHANGE);
+        $plan = $this->reader->change($subscription, $params, $version);
+        $before = clone $subscription;
+        $this->change($subscription, $params, $version);
+        if ($params->has('default_payment_method')) {
+            $subscription->defaultPaymentMethod = $params->string('default_payment_method');
+        }
+        $subscription->items = $plan->items;
+        $subscription->ownDiscounts();
+        $this->discounts->replace($version === ApiVersion::August2023 ? $before->allDiscounts() : [], $subscription->allDiscounts(), $subscription->now(), isSwapped: true);
+        $new = Parameters::read(self::request('/v1/subscriptions', ['add_invoice_items' => $fees], $subscription->account), $version, self::CREATE, self::FOR_NEW);
+        foreach ($this->reader->fees($new, $subscription) as $fee) {
+            $fee->subscription = $subscription;
+            // The older API version gives them the period that is over. Checked in Stripe test mode on 2026-12-28.
+            $fee->period = $version === ApiVersion::August2023
+                ? ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd]
+                : ['start' => $subscription->periodEnd, 'end' => $plan->items[0]->price->periodEnd($subscription->periodEnd)];
+            $this->billing->addItem($fee);
+        }
+    }
+
+    private function makeChange(Subscription $subscription, Parameters $params, ApiVersion $version, bool $isLater = false): Response
+    {
         // A copy goes first, so that a refused update leaves the subscription as it was.
-        $this->change(clone $subscription, $params);
+        $this->change(clone $subscription, $params, $version);
+        $plan = $this->reader->change($subscription, $params, $version);
         $newCard = null;
         if ($params->has('default_payment_method')) {
             $given = $params->string('default_payment_method');
@@ -112,12 +301,17 @@ final readonly class Subscriptions
         }
 
         $before = clone $subscription;
-        $this->change($subscription, $params);
+        $this->change($subscription, $params, $version);
+        $after = clone $subscription;
+        $after->items = $plan->items;
+        $after->ownDiscounts();
         if ($version === ApiVersion::August2023 && $subscription->cancelsAtPeriodEnd) {
             $subscription->cancelAtPeriodEnd(); // There every update renews the time of the cancellation. Checked in Stripe test mode on 2026-12-28.
         }
         $isLost = $params->has('default_payment_method') && $newCard !== $subscription->defaultPaymentMethod && $this->useCard($subscription, $newCard, $params);
-        $this->events->changed('customer.subscription.updated', $before, $subscription);
+        // Newer API versions say nothing about a discount that a list leaves out. Checked in Stripe test mode on 2026-12-28.
+        $this->discounts->replace($version === ApiVersion::August2023 ? $before->allDiscounts() : [], $after->allDiscounts(), $subscription->now(), isSwapped: true);
+        $isLost = $this->changes->apply($subscription, $before, $isLater ? $plan->later() : $plan, $params, $version) || $isLost;
 
         return new Response(200, $subscription->toArray($version), isLost: $isLost);
     }
@@ -126,17 +320,34 @@ final readonly class Subscriptions
     public function cancel(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
         $params = Parameters::read($request, $version, self::CANCEL, ['cancellation_details', 'invoice_now', 'prorate']);
-        foreach (['invoice_now', 'prorate'] as $name) {
-            if ($params->boolean($name)) {
-                throw $params->unsupported("{$name}=true");
-            }
-        }
         $subscription = $this->find($id, $request);
         if ($subscription->hasEnded()) {
             throw StripeError::noSuchSubscription($id);
         }
         $this->readCancellationDetails($subscription, $params, isEnding: true);
-        $this->billing->cancel($subscription);
+        $isProrated = $params->boolean('prorate');
+        $isBilled = $params->boolean('invoice_now');
+        $this->billing->cancel($subscription, fn () => $this->changes->end($subscription, $isProrated, $isBilled, $version));
+
+        return new Response(200, $subscription->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/subscription_schedules/cancel */
+    public function endInSchedule(Subscription $subscription, bool $isProrated, bool $isBilled, ApiVersion $version): void
+    {
+        $this->billing->cancel($subscription, fn () => $this->changes->end($subscription, $isProrated, $isBilled, $version));
+    }
+
+    /** @link https://docs.stripe.com/api/subscriptions/resume */
+    public function resume(RecordedRequest $request, string $id, ApiVersion $version): Response
+    {
+        $given = Input::read($request, $version, self::RESUME);
+        $params = Parameters::ofPage($request);
+        if (isset($given['proration_date'])) {
+            throw $params->unsupported('the proration_date parameter');
+        }
+        $subscription = $this->find($id, $request);
+        $this->pauses->resume($subscription, $this->reader->resumption($subscription, $params, $version), $params, $version);
 
         return new Response(200, $subscription->toArray($version));
     }
@@ -175,34 +386,35 @@ final readonly class Subscriptions
     }
 
     /** Everything but the card, which takes a setup of its own. */
-    private function change(Subscription $subscription, Parameters $params): void
+    private function change(Subscription $subscription, Parameters $params, ApiVersion $version): void
     {
+        $subscription->taxRates = $this->taxRates->read($params, 'default_tax_rates', $subscription->account, $subscription->taxRates);
+        $subscription->discounts = $this->discounts->readFor($params, Purchase::of($subscription), $version, $subscription->discounts);
         $subscription->metadata = Metadata::merge($subscription->metadata, $params->metadata());
         if ($params->has('description')) {
             $subscription->description = $params->isEmpty('description') ? null : $this->description($params, $params->string('description'));
         }
         $this->readSettings($subscription, $params);
-        match ($this->isSetToEnd($params)) {
-            true => $subscription->cancelAtPeriodEnd(),
-            false => $subscription->keep(),
-            null => null,
-        };
+        $this->terms->collection($subscription, $params);
+        $this->terms->share($subscription, $params);
+        $this->terms->pause($subscription, $params);
+        $this->terms->end($subscription, $params);
         $this->readCancellationDetails($subscription, $params);
     }
 
     /**
      * @link https://docs.stripe.com/api/subscriptions/create#create_subscription-payment_behavior
-     *
-     * @param  list<InvoiceLine>  $lines
      */
-    private function startWithPayment(Subscription $subscription, Customer $customer, array $lines, string $behaviour, bool $isOffSession, Parameters $params, ApiVersion $version): Response
+    private function startWithPayment(Subscription $subscription, Customer $customer, Invoice $invoice, string $behaviour, bool $isOffSession, Parameters $params, ApiVersion $version): Response
     {
         $card = $this->vault->card($subscription->defaultPaymentMethod ?? $customer->defaultPaymentMethod);
         if ($card === null && $behaviour !== 'default_incomplete') {
             throw StripeError::noCardToCharge();
         }
-        $invoice = new Invoice($subscription, $customer, $lines);
         $invoice->finalize($customer->nextInvoiceNumber());
+        if ($invoice->amountDue() === 0) {
+            return $this->startWithBalance($subscription, $customer, $invoice, $version);
+        }
         $payment = $this->payments->forInvoice($invoice, $card, $isOffSession);
         if ($behaviour === 'default_incomplete' || $card === null) {
             $this->announceStart($subscription, $invoice, $customer);
@@ -210,11 +422,11 @@ final readonly class Subscriptions
             return new Response(200, $subscription->toArray($version));
         }
 
-        $isLost = $this->payments->charge($payment, $isOffSession, null, $params);
+        $isLost = $this->payments->charge($payment, $isOffSession, null, $params, isByStripe: true);
         $this->events->payment($payment);
         if ($payment->status === 'succeeded') {
             $invoice->pay();
-            $subscription->status = 'active';
+            $subscription->status = $subscription->trialEnd === null ? 'active' : 'trialing';
             $this->billing->keepCard($subscription, $payment);
             $this->announceStart($subscription, $invoice, $customer);
 
@@ -239,47 +451,82 @@ final readonly class Subscriptions
         return new Response(200, $subscription->toArray($version));
     }
 
+    /** The credit of the customer pays all of it, or it is too little to charge. */
+    private function startWithBalance(Subscription $subscription, Customer $customer, Invoice $invoice, ApiVersion $version): Response
+    {
+        $invoice->pay();
+        $subscription->status = $subscription->trialEnd === null ? 'active' : 'trialing';
+        $this->announceStart($subscription, $invoice, $customer);
+
+        return new Response(200, $subscription->toArray($version));
+    }
+
     /**
      * A trial, or prices that add up to nothing. The card is set up for the payments to come.
      *
      * @link https://docs.stripe.com/billing/subscriptions/trials
      *
-     * @param  list<InvoiceLine>  $lines
+     * @param  bool  $isCardNeeded  Checkout can leave it out.
      */
-    private function startWithoutPayment(Subscription $subscription, Customer $customer, array $lines, string $behaviour, Parameters $params, ApiVersion $version): Response
+    private function startWithoutPayment(Subscription $subscription, Customer $customer, ?Invoice $invoice, string $behaviour, Parameters $params, ApiVersion $version, bool $isCardNeeded = true): Response
     {
         $card = $this->vault->card($subscription->defaultPaymentMethod ?? $customer->defaultPaymentMethod);
-        [$setup, $isLost] = $this->setups->forSubscription($subscription, $card, $behaviour !== 'default_incomplete', $params);
-        $subscription->pendingSetup = $setup->status === 'succeeded' ? null : $setup;
+        $isLost = false;
+        if ($isCardNeeded || $card !== null) {
+            [$setup, $isLost] = $this->setups->forSubscription($subscription, $card, $behaviour !== 'default_incomplete', $params);
+            $subscription->pendingSetup = $setup->status === 'succeeded' ? null : $setup;
+        }
         $subscription->status = $subscription->trialEnd === null ? 'active' : 'trialing';
-        $invoice = new Invoice($subscription, $customer, $lines);
-        $invoice->finalize($customer->nextInvoiceNumber());
-        $invoice->pay();
+        $invoice?->finalize($customer->nextInvoiceNumber());
+        $invoice?->pay();
         $this->announceStart($subscription, $invoice, $customer);
 
         return new Response(200, $subscription->toArray($version), isLost: $isLost);
     }
 
-    private function announceStart(Subscription $subscription, Invoice $invoice, Customer $customer): void
+    /** @param  Invoice|null  $invoice  None when it is billed on another day, and not for the time until then. */
+    private function announceStart(Subscription $subscription, ?Invoice $invoice, Customer $customer): void
     {
+        $subscription->hasBegun = true;
         $subscription->latestInvoice = $invoice;
+        $this->discounts->replace([], $subscription->allDiscounts(), $subscription->now());
         $this->billing->add($subscription, $invoice);
-        if ($invoice->isCollecting) {
+        if ($invoice === null) {
+            $this->useCurrency($customer, $subscription);
+            $this->events->record('customer.subscription.created', $subscription);
+
+            return;
+        }
+        $this->discounts->use($invoice);
+        if ($invoice->isCollecting && ! $invoice->isDraft()) {
             $this->events->record('invoice.payment_failed', $invoice);
         }
         if ($invoice->isCollecting && $invoice->payment?->status === 'requires_action') {
             $this->events->record('invoice.payment_action_required', $invoice);
         }
-        $before = clone $customer;
-        $customer->currency = $subscription->currency;
-        $this->events->changed('customer.updated', $before, $customer);
+        $this->useCurrency($customer, $subscription);
+        $this->billing->applyBalance($invoice);
+        foreach ($invoice->lines() as $line) {
+            if ($line->item instanceof InvoiceItem) {
+                $this->billing->addItem($line->item);
+            }
+        }
         $this->events->record('invoice.created', $invoice);
-        $this->events->record('invoice.finalized', $invoice);
+        if (! $invoice->isDraft()) {
+            $this->events->record('invoice.finalized', $invoice);
+        }
         if ($invoice->status === 'paid') {
             $this->events->record('invoice.paid', $invoice);
             $this->events->record('invoice.payment_succeeded', $invoice);
         }
         $this->events->record('customer.subscription.created', $subscription);
+    }
+
+    private function useCurrency(Customer $customer, Subscription $subscription): void
+    {
+        $before = clone $customer;
+        $customer->currency = $subscription->currency;
+        $this->events->changed('customer.updated', $before, $customer);
     }
 
     /**
@@ -321,75 +568,10 @@ final readonly class Subscriptions
             : throw StripeError::refusedValue('A new subscription takes allow_incomplete, default_incomplete or error_if_incomplete for payment_behavior.', 'payment_behavior');
     }
 
-    /** @return non-empty-list<SubscriptionItem> */
-    private function items(Parameters $params, ?string $account, ApiVersion $version): array
-    {
-        if ($params->isEmpty('items')) {
-            throw StripeError::emptyParameter('items');
-        }
-        $items = [];
-        $currency = $params->string('currency');
-        $currency = $currency === null ? null : strtolower($currency);
-        foreach ($params->each('items', ['metadata', 'price', 'quantity']) as $given) {
-            $id = $given->string('price') ?? throw StripeError::refusedValue('Every item of a subscription needs a price.');
-            $param = $given->name('price');
-            $price = $this->catalogue->price($id, $account) ?? throw StripeError::noSuchPrice($id, $param);
-            if ($price->recurring === null) {
-                throw StripeError::refusedValue("The price {$id} is for one payment. A subscription takes recurring prices.", $param);
-            }
-            if (! $price->isActive) {
-                throw StripeError::billingRule("The price {$id} is not active, so it cannot be used for a new subscription.", $param);
-            }
-            if ($this->catalogue->product($price->product, $account)?->isActive === false) {
-                throw StripeError::billingRule("The product {$price->product} is not active, so its prices cannot be used for a new subscription.");
-            }
-            $currency ??= $price->currency;
-            if ($price->currency !== $currency) {
-                throw StripeError::refusedValue("The price {$id} is in {$price->currency}, not in {$currency}.", $param);
-            }
-            foreach ($items as $other) {
-                if ($other->price === $price) {
-                    throw StripeError::refusedValue("The price {$id} is in this subscription twice. Use quantity instead.", 'plan');
-                }
-                if ($other->price->recurring !== $price->recurring) {
-                    throw $version === ApiVersion::August2023
-                        ? StripeError::refusedValue('All prices of a subscription need the same interval and interval_count.')
-                        : $params->unsupported('prices with different intervals in one subscription');
-                }
-            }
-            $items[] = new SubscriptionItem($price, $this->quantity($given, $price), Metadata::merge([], $given->map('metadata')));
-        }
-
-        return $items === [] ? throw StripeError::missingParameter('items') : $items;
-    }
-
-    private function quantity(Parameters $params, Price $price): int
-    {
-        $quantity = $this->count($params, 'quantity') ?? 1;
-        // Beyond this the sum could be wrong, and Stripe has no payments of such a size.
-        if ($quantity > self::MOST_OF_ONE_PRICE || (float) $price->amount * $quantity > 99_999_999) {
-            throw $params->unsupported('a subscription that costs so much');
-        }
-
-        return $quantity;
-    }
-
-    private function count(Parameters $params, string $name): ?int
-    {
-        $given = $params->string($name);
-
-        return match (true) {
-            $given === null => null,
-            preg_match('/^[0-9]{1,18}$/', $given) === 1 => (int) $given,
-            preg_match('/^-[0-9]+$/', $given) === 1 => throw StripeError::refusedValue("{$params->name($name)} cannot be negative.", $params->name($name)),
-            default => throw StripeError::notAnInteger($params->name($name)),
-        };
-    }
-
     /** When the trial ends, or null without one. */
     private function trialEnd(Parameters $params, int $now): ?int
     {
-        $days = $this->count($params, 'trial_period_days');
+        $days = $this->reader->count($params, 'trial_period_days');
         $end = $params->string('trial_end');
         if ($days !== null && $end !== null) {
             throw StripeError::refusedValue('A subscription takes trial_end or trial_period_days, not both.');
@@ -453,15 +635,6 @@ final readonly class Subscriptions
             throw StripeError::refusedValue('missing_payment_method takes cancel, create_invoice or pause.', $end->name('missing_payment_method'));
         }
         $subscription->whenTrialEndsWithoutCard = $missing ?? $subscription->whenTrialEndsWithoutCard;
-    }
-
-    private function isSetToEnd(Parameters $params): ?bool
-    {
-        if ($params->isEmpty('cancel_at_period_end')) {
-            throw StripeError::refusedValue('cancel_at_period_end takes true or false.', 'cancel_at_period_end');
-        }
-
-        return $params->has('cancel_at_period_end') ? $params->boolean('cancel_at_period_end') : null;
     }
 
     /** @link https://docs.stripe.com/api/subscriptions/update#update_subscription-cancellation_details */

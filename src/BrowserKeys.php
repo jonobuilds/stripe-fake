@@ -1,0 +1,167 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+use Closure;
+
+/**
+ * What an application passes to Stripe's code in the browser or in a mobile app, and what it gets back from there.
+ *
+ * Checked in Stripe test mode on 2026-12-28.
+ *
+ * @internal
+ *
+ * @link https://docs.stripe.com/api/customer_sessions
+ * @link https://docs.stripe.com/api/ephemeral_keys
+ * @link https://docs.stripe.com/api/tokens
+ */
+final readonly class BrowserKeys implements Endpoints
+{
+    private const SESSIONS = 'POST /v1/customer_sessions';
+
+    private const KEYS = '/v1/ephemeral_keys';
+
+    private const TOKENS = '/v1/tokens';
+
+    private const HOUR = 3600;
+
+    /** The parts of Stripe's pages that a session can switch on. */
+    private const COMPONENTS = ['active_entitlements', 'buy_button', 'customer_portal', 'customer_sheet', 'mobile_payment_element', 'payment_element', 'pricing_table'];
+
+    private const PAYMENT_ELEMENT = [
+        'payment_method_allow_redisplay_filters' => ['always'], 'payment_method_redisplay' => 'disabled', 'payment_method_redisplay_limit' => 3,
+        'payment_method_remove' => 'disabled', 'payment_method_save' => 'disabled', 'payment_method_save_usage' => null,
+    ];
+
+    private const BRANDS = ['amex' => 'American Express', 'diners' => 'Diners Club', 'discover' => 'Discover', 'jcb' => 'JCB', 'mastercard' => 'MasterCard', 'unionpay' => 'UnionPay', 'visa' => 'Visa'];
+
+    public function __construct(private Library $library, private Vault $vault) {}
+
+    /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
+    public function routes(): array
+    {
+        return [
+            self::SESSIONS => $this->startSession(...),
+            'POST '.self::KEYS => $this->createKey(...),
+            'DELETE '.self::KEYS.'/{id}' => $this->deleteKey(...),
+            'POST '.self::TOKENS => $this->createToken(...),
+            'GET '.self::TOKENS.'/{id}' => $this->retrieveToken(...),
+        ];
+    }
+
+    private function startSession(RecordedRequest $request, ApiVersion $version): Response
+    {
+        $given = Input::read($request, $version, self::SESSIONS);
+        $customer = $this->customer($given['customer'] ?? null, $request);
+        $wanted = is_array($given['components'] ?? null) && $given['components'] !== [] ? $given['components'] : throw StripeError::missingParameter('components');
+        $components = [];
+        foreach (self::COMPONENTS as $name) {
+            $component = is_array($wanted[$name] ?? null) ? $wanted[$name] : ['enabled' => false];
+            if ($name === 'payment_element' && $component['enabled'] === true) {
+                $component['features'] = array_replace(self::PAYMENT_ELEMENT, is_array($component['features'] ?? null) ? $component['features'] : []);
+            }
+            $components[$name] = $component;
+        }
+
+        return new Response(200, Specification::complete('customer_session', [
+            'object' => 'customer_session',
+            'client_secret' => 'cuss_secret_'.bin2hex(random_bytes(16)),
+            'components' => $components,
+            'created' => time(),
+            'customer' => $customer,
+            'expires_at' => time() + self::HOUR,
+        ], $version));
+    }
+
+    private function createKey(RecordedRequest $request, ApiVersion $version): Response
+    {
+        $given = Input::read($request, $version, 'POST '.self::KEYS);
+        foreach (['issuing_card', 'nonce', 'verification_session'] as $name) {
+            if (isset($given[$name])) {
+                throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter");
+            }
+        }
+        $customer = $this->customer($given['customer'] ?? null, $request);
+        $key = $this->library->add(new Record('ephemeral_key', Id::make('ephkey'), $request->account(), ['customer' => $customer, 'expires' => time() + self::HOUR]));
+
+        return new Response(200, ['secret' => 'ek_test_'.bin2hex(random_bytes(24))] + $this->shown($key, $version));
+    }
+
+    private function deleteKey(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        Input::read($request, $version, 'DELETE '.self::KEYS.'/{id}');
+        $key = $this->library->record('ephemeral_key', $id, $request->account()) ?? throw StripeError::noSuch(404, 'ephemeral_key', $id, 'key');
+        $this->library->forget($key);
+        $key->values['expires'] = time();
+
+        return new Response(200, $this->shown($key, $version));
+    }
+
+    /**
+     * Stripe also says whose key it is, which its specification leaves out.
+     *
+     * @return array<string, mixed>
+     */
+    private function shown(Record $key, ApiVersion $version): array
+    {
+        return $key->toArray($version) + ['associated_objects' => [['id' => $key->text('customer'), 'type' => 'customer']]];
+    }
+
+    /** Card numbers have no place in a test, so a card only comes from one of Stripe's test tokens. */
+    private function createToken(RecordedRequest $request, ApiVersion $version): Response
+    {
+        $given = Input::read($request, $version, 'POST '.self::TOKENS);
+        foreach (array_diff(array_keys($given), ['cvc_update', 'pii']) as $name) {
+            throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter (use one of Stripe's test tokens, such as tok_visa)");
+        }
+        [$prefix, $type] = match (true) {
+            isset($given['cvc_update']) => ['cvctok', 'cvc_update'],
+            isset($given['pii']) => ['pii', 'pii'],
+            default => throw StripeError::rule('A token needs something to stand for, such as cvc_update.', code: 'parameter_missing'),
+        };
+        $token = $this->library->add(new Record('token', Id::make($prefix), $request->account(), ['type' => $type, 'used' => false]));
+
+        return new Response(200, $token->toArray($version));
+    }
+
+    private function retrieveToken(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        Input::read($request, $version, 'GET '.self::TOKENS.'/{id}');
+        $token = $this->library->record('token', $id, $request->account());
+        $card = str_starts_with($id, 'tok_') ? 'pm_card_'.substr($id, 4) : '';
+        if ($token === null && TestCards::isKnown($card)) {
+            $method = new PaymentMethod($card, $request->account());
+            [$brand, $last4, $funding, $country] = TestCards::details($card);
+            $token = new Record('token', Id::make('tok'), $request->account(), [
+                'card' => new Record('card', Id::make('card'), $request->account(), [
+                    'brand' => self::BRANDS[$brand] ?? ucfirst($brand),
+                    'country' => $country,
+                    'currency' => 'usd',
+                    'cvc_check' => 'unchecked',
+                    'exp_month' => $method->expiryMonth,
+                    'exp_year' => $method->expiryYear,
+                    'fingerprint' => $method->fingerprint(),
+                    'funding' => $funding,
+                    'last4' => $last4,
+                    'metadata' => [],
+                    'networks' => ['preferred' => null],
+                    'regulated_status' => 'unregulated',
+                ]),
+                'type' => 'card',
+                'used' => false,
+            ]);
+        }
+
+        return new Response(200, ($token ?? throw StripeError::noSuch(400, 'token', $id, 'token'))->toArray($version));
+    }
+
+    private function customer(mixed $id, RecordedRequest $request): string
+    {
+        $id = is_string($id) ? $id : throw StripeError::missingParameter('customer');
+        $customer = $this->vault->customer($id, $request->account());
+
+        return $customer === null || $customer->isDeleted ? throw StripeError::noSuchCustomer($id, 400, 'customer') : $id;
+    }
+}

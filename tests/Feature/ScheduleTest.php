@@ -1,0 +1,235 @@
+<?php
+
+declare(strict_types=1);
+
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Time;
+use Stripe\Exception\InvalidRequestException;
+use Stripe\Subscription;
+use Stripe\SubscriptionSchedule;
+
+/*
+ * Subscription schedules, which take a subscription through phases. Checked with test clocks in Stripe test mode on 2026-12-28.
+ *
+ * https://docs.stripe.com/billing/subscriptions/subscription-schedules
+ */
+
+beforeEach(function () {
+    $this->fake = StripeFake::install();
+});
+
+afterEach(function () {
+    Time::$frozenAt = null;
+});
+
+/** @param  list<array<string, mixed>>  $phases */
+function scheduled(array $phases, array $extra = [], ?string $card = 'pm_card_visa'): SubscriptionSchedule
+{
+    return stripe()->subscriptionSchedules->create($extra + ['customer' => member($card), 'start_date' => 'now', 'phases' => $phases]);
+}
+
+/** A phase of one period. */
+function phase(string $price, array $extra = []): array
+{
+    return $extra + ['items' => [['price' => $price]]] + (onStripePhp12() ? ['iterations' => 1] : ['duration' => ['interval' => 'month', 'interval_count' => 1]]);
+}
+
+function seen(SubscriptionSchedule $schedule): SubscriptionSchedule
+{
+    return stripe()->subscriptionSchedules->retrieve($schedule->id);
+}
+
+function under(SubscriptionSchedule $schedule): Subscription
+{
+    return stripe()->subscriptions->retrieve($schedule->subscription);
+}
+
+it('goes from one price to the next, and then lets the subscription go', function () {
+    $schedule = scheduled([phase(monthly(1000)), phase(monthly(3000), ['metadata' => ['tier' => 'two']])]);
+    expect([$schedule->status, $schedule->end_behavior])->toBe(['active', 'release'])
+        ->and(under($schedule)->schedule)->toBe($schedule->id)
+        ->and(invoiceOf(under($schedule))->status)->toBe('draft');
+
+    $this->fake->subscriptionSchedule($schedule->id)->phaseEnds();
+
+    $subscription = under($schedule);
+    expect(invoiceOf($subscription)->amount_paid)->toBe(3000)
+        ->and($subscription->metadata->toArray())->toBe(['tier' => 'two'])
+        ->and(seen($schedule)->current_phase->start_date)->toBe($schedule->phases[1]->start_date);
+
+    $events = listenTo(fn () => $this->fake->subscriptionSchedule($schedule->id)->phaseEnds());
+
+    $after = seen($schedule);
+    expect([$after->status, $after->subscription, $after->released_subscription])->toBe(['released', null, $subscription->id])
+        ->and(again($subscription)->schedule)->toBeNull()
+        ->and(again($subscription)->status)->toBe('active')
+        ->and(invoiceOf(again($subscription))->amount_paid)->toBe(3000)
+        ->and($events)->toContain('subscription_schedule.expiring')->toContain('subscription_schedule.released');
+});
+
+it('cancels the subscription after the last phase', function () {
+    $schedule = scheduled([phase(monthly())], ['end_behavior' => 'cancel']);
+    $subscription = under($schedule);
+    expect($subscription->cancel_at)->toBe($schedule->phases[0]->end_date);
+
+    $events = listenTo(fn () => $this->fake->subscriptionSchedule($schedule->id)->phaseEnds());
+
+    expect(seen($schedule)->status)->toBe('completed')
+        ->and(again($subscription)->status)->toBe('canceled')
+        ->and($events)->toContain('customer.subscription.deleted')->toContain('subscription_schedule.completed');
+});
+
+it('starts on a later day', function () {
+    $start = time() + 5 * DAY;
+    $schedule = scheduled([phase(monthly())], ['start_date' => $start]);
+    expect([$schedule->status, $schedule->subscription])->toBe(['not_started', null]);
+
+    $this->fake->subscriptionSchedule($schedule->id)->starts();
+
+    $subscription = under(seen($schedule));
+    expect($subscription->start_date)->toBe($start)
+        ->and(invoiceOf($subscription)->status)->toBe('paid');
+});
+
+it('starts with a trial, and adds a fee to the second phase', function () {
+    $fee = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 500, 'product_data' => ['name' => 'Setup']])->id;
+    $price = monthly();
+    $schedule = scheduled([
+        ['items' => [['price' => $price]], 'end_date' => time() + 7 * DAY, 'trial' => true],
+        phase($price, ['add_invoice_items' => [['price' => $fee]]]),
+    ]);
+    expect(under($schedule)->status)->toBe('trialing');
+
+    $this->fake->subscriptionSchedule($schedule->id)->phaseEnds();
+
+    expect(under($schedule)->status)->toBe('active')
+        ->and(invoiceOf(under($schedule))->amount_paid)->toBe(1500);
+});
+
+it('prorates a phase that begins within a period', function (array $extra, bool $isProrated) {
+    $schedule = scheduled([['items' => [['price' => monthly(1000)]], 'end_date' => time() + 10 * DAY], phase(monthly(4000), $extra)]);
+
+    $this->fake->subscriptionSchedule($schedule->id)->phaseEnds();
+
+    expect(under($schedule)->items->data[0]->price->unit_amount)->toBe(4000)
+        ->and(stripe()->invoiceItems->all(['customer' => $schedule->customer, 'pending' => true])->data)->toHaveCount($isProrated ? 2 : 0);
+})->with(['by itself' => [[], true], 'not at all' => [['proration_behavior' => 'none'], false]]);
+
+it('takes over a subscription', function () {
+    $subscription = subscribe();
+    $schedule = stripe()->subscriptionSchedules->create(['from_subscription' => $subscription->id]);
+    [$start, $end] = periodOf($subscription);
+
+    expect([$schedule->phases[0]->start_date, $schedule->phases[0]->end_date])->toBe([$start, $end])
+        ->and(again($subscription)->schedule)->toBe($schedule->id)
+        ->and(thrownBy(fn () => stripe()->subscriptionSchedules->create(['from_subscription' => $subscription->id])))->toBeInstanceOf(InvalidRequestException::class);
+
+    $dearer = monthly(3000);
+    stripe()->subscriptionSchedules->update($schedule->id, ['phases' => [
+        ['items' => [['price' => $subscription->items->data[0]->price->id]], 'start_date' => $start, 'end_date' => $end],
+        phase($dearer),
+    ]]);
+    $this->fake->subscriptionSchedule($schedule->id)->phaseEnds();
+
+    expect(invoiceOf(again($subscription))->amount_paid)->toBe(3000);
+});
+
+it('changes the phase that runs', function () {
+    $schedule = scheduled([phase(monthly(1000))]);
+    $phase = $schedule->phases[0];
+
+    stripe()->subscriptionSchedules->update($schedule->id, ['proration_behavior' => 'none', 'phases' => [
+        ['items' => [['price' => monthly(1000), 'quantity' => 4]], 'start_date' => $phase->start_date, 'end_date' => $phase->end_date],
+    ]]);
+
+    expect(under($schedule)->items->data[0]->quantity)->toBe(4);
+});
+
+it('writes a change of the subscription into the schedule', function () {
+    $schedule = scheduled([phase(monthly(1000)), phase(monthly(3000))]);
+    $this->fake->subscription($schedule->subscription)->daysPass(5);
+
+    stripe()->subscriptions->update($schedule->subscription, ['items' => [['id' => under($schedule)->items->data[0]->id, 'quantity' => 2]]]);
+
+    $phases = seen($schedule)->phases;
+    expect($phases)->toHaveCount(3)
+        ->and([$phases[0]->items[0]->quantity, $phases[1]->items[0]->quantity])->toBe([1, 2])
+        ->and(seen($schedule)->current_phase->start_date)->toBe($phases[1]->start_date);
+});
+
+it('cancels and releases a schedule', function () {
+    $canceled = scheduled([phase(monthly())]);
+    $subscription = under($canceled);
+    stripe()->subscriptionSchedules->cancel($canceled->id, ['invoice_now' => false, 'prorate' => false]);
+    expect([seen($canceled)->status, again($subscription)->status])->toBe(['canceled', 'canceled']);
+
+    $released = scheduled([phase(monthly())], ['end_behavior' => 'cancel']);
+    $subscription = under($released);
+    stripe()->subscriptionSchedules->release($released->id, ['preserve_cancel_date' => false]);
+    expect([seen($released)->status, again($subscription)->status, again($subscription)->cancel_at])->toBe(['released', 'active', null])
+        ->and(thrownBy(fn () => stripe()->subscriptionSchedules->cancel($released->id)))->toBeInstanceOf(InvalidRequestException::class);
+});
+
+it('is cancelled together with its subscription', function () {
+    $schedule = scheduled([phase(monthly())]);
+
+    stripe()->subscriptions->cancel($schedule->subscription);
+
+    expect(seen($schedule)->status)->toBe('canceled');
+});
+
+it('lists schedules by their state', function () {
+    $later = scheduled([phase(monthly())], ['start_date' => time() + DAY]);
+    $released = scheduled([phase(monthly())]);
+    stripe()->subscriptionSchedules->release($released->id);
+
+    expect(array_column(stripe()->subscriptionSchedules->all(['scheduled' => true])->data, 'id'))->toBe([$later->id])
+        ->and(array_column(stripe()->subscriptionSchedules->all(['released_at' => ['gte' => time() - 60]])->data, 'id'))->toBe([$released->id]);
+});
+
+it('names what is wrong with a schedule', function (callable $params, ?string $param) {
+    $error = thrownBy(fn () => stripe()->subscriptionSchedules->create($params()));
+
+    expect($error)->toBeInstanceOf(InvalidRequestException::class)
+        ->and($error->getStripeParam())->toBe($param);
+})->with([
+    'no phases' => [fn () => ['customer' => customer(), 'start_date' => 'now'], null],
+    'no items' => [fn () => ['customer' => customer(), 'start_date' => 'now', 'phases' => [['proration_behavior' => 'none']]], 'phases[0][items]'],
+    'an unknown price' => [fn () => ['customer' => customer(), 'start_date' => 'now', 'phases' => [phase('price_unknown')]], 'phases[0][items][0][price]'],
+    'an unknown subscription' => [fn () => ['from_subscription' => 'sub_unknown'], 'from_subscription'],
+]);
+
+it('sends a test to the schedule when a phase ends first', function (callable $step) {
+    $schedule = scheduled([phase(monthly())]);
+
+    expect(thrownBy(fn () => $step($this->fake->subscription($schedule->subscription))))
+        ->toBeInstanceOf(StripeFakeException::class)
+        ->getMessage()->toContain("subscriptionSchedule('{$schedule->id}')->phaseEnds()");
+})->with([
+    'renewing' => [fn ($times) => $times->renews()],
+    'a renewal that fails' => [fn ($times) => $times->failsToRenew()],
+]);
+
+it('says why a schedule cannot do that', function () {
+    $schedule = scheduled([phase(monthly())]);
+    $later = scheduled([phase(monthly())], ['start_date' => time() + DAY]);
+
+    expect(thrownBy(fn () => $this->fake->subscriptionSchedule($schedule->id)->starts())->getMessage())->toContain('is active')
+        ->and(thrownBy(fn () => $this->fake->subscriptionSchedule($later->id)->phaseEnds())->getMessage())->toContain('Use starts() first')
+        ->and(thrownBy(fn () => $this->fake->subscriptionSchedule('sub_sched_unknown')->starts())->getMessage())->toContain('no subscription schedule');
+});
+
+// Checked with a test clock that stood on 2027-01-31.
+it('keeps the day of the month through a short month in a schedule', function () {
+    Time::$frozenAt = (int) strtotime('2027-01-31 12:00:00 UTC');
+    $schedule = scheduled([phase(monthly(1000)), phase(monthly(3000))]);
+
+    expect(array_map(fn ($phase): string => gmdate('j M', $phase->end_date), $schedule->phases))->toBe(['28 Feb', '31 Mar']);
+
+    $this->fake->subscriptionSchedule($schedule->id)->phaseEnds();
+    $events = listenTo(fn () => $this->fake->subscriptionSchedule($schedule->id)->phaseEnds());
+
+    expect($events)->toContain('subscription_schedule.expiring')->toContain('subscription_schedule.released')
+        ->and(seen($schedule)->status)->toBe('released');
+});

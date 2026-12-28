@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
+
 /**
  * The product endpoints and the rules that Stripe documents for them.
  *
  * @internal
  */
-final readonly class Products
+final readonly class Products implements Endpoints
 {
     private const CREATE = 'POST /v1/products';
 
@@ -17,12 +19,24 @@ final readonly class Products
 
     private const LIST = 'GET /v1/products';
 
-    private const MODELLED = ['active', 'description', 'images', 'metadata', 'name', 'shippable', 'statement_descriptor', 'unit_label', 'url'];
+    private const MODELLED = ['active', 'description', 'images', 'metadata', 'name', 'shippable', 'statement_descriptor', 'tax_code', 'unit_label', 'url'];
 
     /** @link https://docs.stripe.com/api/products/create "Up to 8 images" */
     private const MOST_IMAGES = 8;
 
     public function __construct(private Catalogue $catalogue, private Events $events) {}
+
+    /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
+    public function routes(): array
+    {
+        return [
+            'GET /v1/products' => fn (RecordedRequest $request, ApiVersion $version): Response => $this->list($request, $version),
+            'POST /v1/products' => fn (RecordedRequest $request, ApiVersion $version): Response => $this->create($request, $version),
+            'GET /v1/products/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->retrieve($request, $id, $version),
+            'POST /v1/products/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->update($request, $id, $version),
+            'DELETE /v1/products/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->delete($request, $id),
+        ];
+    }
 
     /** @link https://docs.stripe.com/api/products/create */
     public function create(RecordedRequest $request, ApiVersion $version): Response
@@ -144,7 +158,9 @@ final readonly class Products
         $active = $params->has('active') ? $params->boolean('active') : $product->isActive;
         $shippable = $params->has('shippable') ? $params->boolean('shippable') : $product->isShippable;
         $metadata = $params->metadata();
+        $taxCode = $params->has('tax_code') ? ($params->isEmpty('tax_code') ? null : TaxCodes::ensure((string) $params->string('tax_code'))) : $product->taxCode;
 
+        $product->taxCode = $taxCode;
         $product->name = $name;
         $product->description = $description === '' ? null : $description;
         $product->url = $url; // Stripe test mode keeps an empty one as it is, checked on 2026-12-28.

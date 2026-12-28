@@ -1,0 +1,550 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+use Closure;
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
+
+/**
+ * Connected accounts, what they can do, and the pages where their owners give Stripe information.
+ *
+ * Follows Stripe's documentation. It was not compared with Stripe test mode, which needs an account that is signed up for Connect.
+ *
+ * @internal
+ *
+ * @link https://docs.stripe.com/api/accounts
+ */
+final class Accounts implements Endpoints
+{
+    private const PATH = '/v1/accounts';
+
+    /** The application of your platform, which made what your platform does on a connected account. */
+    public const APPLICATION = 'ca_StripeFake';
+
+    /** @link https://docs.stripe.com/connect/migrate-to-controller-properties */
+    private const CONTROLLERS = [
+        'standard' => ['fees' => ['payer' => 'account'], 'losses' => ['payments' => 'stripe'], 'requirement_collection' => 'stripe', 'stripe_dashboard' => ['type' => 'full']],
+        'express' => ['fees' => ['payer' => 'application_express'], 'losses' => ['payments' => 'application'], 'requirement_collection' => 'stripe', 'stripe_dashboard' => ['type' => 'express']],
+        'custom' => ['fees' => ['payer' => 'application_custom'], 'losses' => ['payments' => 'application'], 'requirement_collection' => 'application', 'stripe_dashboard' => ['type' => 'none']],
+    ];
+
+    /** What Stripe asks a new account for in the example on its API page. The real list depends on the country and the capabilities. */
+    private const NEEDED = [
+        'business_profile.mcc', 'business_profile.url', 'business_type', 'external_account',
+        'representative.first_name', 'representative.last_name', 'tos_acceptance.date', 'tos_acceptance.ip',
+    ];
+
+    private const NOTHING_NEEDED = [
+        'alternatives' => [], 'current_deadline' => null, 'currently_due' => [], 'disabled_reason' => null,
+        'errors' => [], 'eventually_due' => [], 'past_due' => [], 'pending_verification' => [],
+    ];
+
+    /** The currency of each country that does not use the euro. */
+    private const CURRENCIES = [
+        'AE' => 'aed', 'AU' => 'aud', 'BG' => 'bgn', 'BR' => 'brl', 'CA' => 'cad', 'CH' => 'chf', 'CZ' => 'czk', 'DK' => 'dkk', 'GB' => 'gbp',
+        'GI' => 'gbp', 'HK' => 'hkd', 'HU' => 'huf', 'IN' => 'inr', 'JP' => 'jpy', 'LI' => 'chf', 'MX' => 'mxn', 'MY' => 'myr', 'NO' => 'nok',
+        'NZ' => 'nzd', 'PL' => 'pln', 'RO' => 'ron', 'SE' => 'sek', 'SG' => 'sgd', 'TH' => 'thb', 'US' => 'usd',
+    ];
+
+    private const EURO = ['AT', 'BE', 'CY', 'DE', 'EE', 'ES', 'FI', 'FR', 'GR', 'HR', 'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PT', 'SI', 'SK'];
+
+    private readonly ExternalAccounts $banks;
+
+    private readonly Persons $persons;
+
+    public function __construct(private readonly Library $library, private readonly Events $events)
+    {
+        $this->banks = new ExternalAccounts($library, $events, $this);
+        $this->persons = new Persons($library, $events, $this);
+    }
+
+    /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
+    public function routes(): array
+    {
+        return [
+            ...$this->banks->routes(),
+            ...$this->persons->routes(),
+            'POST '.self::PATH => $this->create(...),
+            'GET '.self::PATH => fn (RecordedRequest $request, ApiVersion $version): Response => (new Lists($this->library))->list($request, $version, 'GET '.self::PATH, 'account', []),
+            'GET /v1/account' => $this->own(...),
+            'GET '.self::PATH.'/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->show($this->find($id, $request), $request, $version, 'GET '.self::PATH.'/{id}'),
+            'POST '.self::PATH.'/{id}' => $this->update(...),
+            'DELETE '.self::PATH.'/{id}' => $this->delete(...),
+            'POST '.self::PATH.'/{id}/reject' => $this->reject(...),
+            'POST '.self::PATH.'/{id}/unreject' => $this->unreject(...),
+            'POST '.self::PATH.'/{id}/login_links' => $this->loginLink(...),
+            'GET '.self::PATH.'/{id}/capabilities' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => (new Lists($this->library))->list(
+                $request, $version, 'GET '.self::PATH.'/{id}/capabilities', 'capability', [], owner: $this->find($id, $request)->id,
+            ),
+            'GET '.self::PATH.'/{id}/capabilities/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id, string $name): Response => new Response(200, $this->capability($this->find($id, $request), $name, $version)->toArray($version)),
+            'POST '.self::PATH.'/{id}/capabilities/{id}' => $this->updateCapability(...),
+            'POST /v1/account_links' => $this->accountLink(...),
+            'POST /v1/account_sessions' => $this->session(...),
+        ];
+    }
+
+    /** An account that exists already and can take payments, as if your platform had made it before the test. */
+    public function connect(?string $id, string $country): Record
+    {
+        if ($id !== null && preg_match('/^acct_\w+$/', $id) !== 1) {
+            throw new StripeFakeException("'{$id}' is not the ID of a connected account. It has to begin with acct_.");
+        }
+        if ($id !== null && $this->library->onAnyAccount('account', $id) !== null) {
+            throw new StripeFakeException("The connected account {$id} exists already.");
+        }
+        $account = $this->make(['type' => 'express', 'country' => $country], $id);
+        foreach (['card_payments', 'transfers'] as $name) {
+            $this->library->add($this->unrequested($account, $name))->values = ['requested' => true, 'requested_at' => time()] + $this->unrequested($account, $name)->values;
+        }
+        $this->addTestBank($account);
+        $this->haveEverything($account);
+        $this->refresh($account);
+
+        return $account;
+    }
+
+    /** The connected account in a parameter, such as the destination of a transfer. The status and name come from Stripe test mode, checked on 2026-12-28. */
+    public function ensureExists(string $id, string $kind, string $param): void
+    {
+        if ($this->library->onAnyAccount('account', $id) === null) {
+            throw StripeError::noSuch(400, $kind, $id, $param);
+        }
+    }
+
+    /** An account that your platform can use, or the one that a request is made for. The error comes from Stripe test mode, checked on 2026-12-28. */
+    public function find(string $id, ?RecordedRequest $request = null): Record
+    {
+        $account = $this->library->onAnyAccount('account', $id);
+
+        return $account !== null && ($request?->account() ?? $id) === $id ? $account : throw StripeError::noAccessTo($id);
+    }
+
+    /** @link https://docs.stripe.com/api/accounts/create */
+    private function create(RecordedRequest $request, ApiVersion $version): Response
+    {
+        [$given, $bank] = $this->read($request, $version, 'POST '.self::PATH);
+        if (isset($given['type'], $given['controller'])) {
+            throw StripeError::rule('An account takes type or controller, not both.', 'type');
+        }
+        $account = $this->make($given);
+        $this->change($account, $given, $bank, $request, $version);
+
+        return new Response(200, $account->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/accounts/update */
+    private function update(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        [$given, $bank] = $this->read($request, $version, 'POST '.self::PATH.'/{id}');
+        $account = $this->find($id, $request);
+        $before = clone $account;
+        $this->change($account, $given, $bank, $request, $version);
+        $this->events->changed('account.updated', $before, $account);
+
+        return new Response(200, $account->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/accounts/delete */
+    private function delete(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        Input::read($request, $version, 'DELETE '.self::PATH.'/{id}');
+        $account = $this->find($id, $request);
+        $this->disconnect($account);
+        $gone = clone $account;
+        $gone->isDeleted = true;
+
+        return new Response(200, $gone->toArray($version));
+    }
+
+    /** Your platform cannot use the account any more. */
+    public function disconnect(Record $account): WebhookEvent
+    {
+        $this->library->forget($account);
+
+        return $this->events->record('account.application.deauthorized', new Record('application', self::APPLICATION, $account->id, ['name' => 'Stripe fake']));
+    }
+
+    /** @link https://docs.stripe.com/api/accounts/retrieve Your own account, or the one that the request is made for. */
+    private function own(RecordedRequest $request, ApiVersion $version): Response
+    {
+        $id = $request->account();
+        $account = $id === null ? $this->platform() : $this->find($id, $request);
+
+        return $this->show($account, $request, $version, 'GET '.self::PATH.'/{id}');
+    }
+
+    private function show(Record $account, RecordedRequest $request, ApiVersion $version, string $endpoint): Response
+    {
+        Input::read($request, $version, $endpoint);
+
+        return new Response(200, $account->toArray($version));
+    }
+
+    /** Your own account. It leaves out what only your platform sees of a connected one. Checked in Stripe test mode on 2026-12-28. */
+    private function platform(): Record
+    {
+        $account = $this->library->onAnyAccount('platform', 'platform') ?? $this->library->add(new Record('platform', 'platform', null, ['account' => 'acct_'.substr(Id::make(''), 1, 16)]));
+
+        return new Record('account', (string) $account->text('account'), null, array_diff_key([
+            ...$this->fields('US', 'standard'),
+            'charges_enabled' => true,
+            'details_submitted' => true,
+            'payouts_enabled' => true,
+        ], ['external_accounts' => 1, 'future_requirements' => 1, 'metadata' => 1, 'requirements' => 1, 'tos_acceptance' => 1]), $account->created);
+    }
+
+    /**
+     * @return array{array<string, mixed>, mixed} The parameters, and the external account, which can be a token or a whole bank account.
+     */
+    private function read(RecordedRequest $request, ApiVersion $version, string $endpoint): array
+    {
+        $given = Input::read($request->without('external_account'), $version, $endpoint);
+        foreach (['account_token', 'bank_account', 'documents'] as $name) {
+            if (isset($given[$name])) {
+                throw UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter");
+            }
+        }
+
+        return [$given, $request->params['external_account'] ?? null];
+    }
+
+    /** @param  array<string, mixed>  $given */
+    private function make(array $given, ?string $id = null): Record
+    {
+        $country = is_string($given['country'] ?? null) ? $given['country'] : 'US';
+        $type = is_string($given['type'] ?? null) ? $given['type'] : 'none';
+        $account = new Record('account', $id ?? 'acct_'.substr(Id::make(''), 1, 16), null);
+        $account->values = $this->fields($country, $type);
+        $account->values['metadata'] = [];
+        $account->values['external_accounts'] = new Contents(fn (): array => $this->library->records('bank_account', $account->id), self::PATH."/{$account->id}/external_accounts");
+        $controller = is_array($given['controller'] ?? null) ? $given['controller'] : [];
+        $account->values['controller'] = [
+            ...(self::CONTROLLERS[$type] ?? array_replace(self::CONTROLLERS['standard'], $controller)),
+            'is_controller' => true,
+            'type' => 'application',
+        ];
+        $this->library->add($account);
+        $this->refresh($account);
+
+        return $account;
+    }
+
+    /** @return array<string, mixed> */
+    private function fields(string $country, string $type): array
+    {
+        return [
+            'business_profile' => ['mcc' => null],
+            'business_type' => null,
+            'capabilities' => [],
+            'charges_enabled' => false,
+            'controller' => ['type' => 'account'],
+            'country' => $country,
+            'default_currency' => self::CURRENCIES[$country] ?? (in_array($country, self::EURO, true) ? 'eur' : throw StripeError::refusedValue("The fake does not know the currency of an account in {$country}. Send default_currency.", 'country')),
+            'details_submitted' => false,
+            'email' => null,
+            'future_requirements' => self::NOTHING_NEEDED,
+            'payouts_enabled' => false,
+            'requirements' => self::NOTHING_NEEDED,
+            'settings' => [
+                'bacs_debit_payments' => ['display_name' => null],
+                'branding' => ['icon' => null],
+                'card_issuing' => ['tos_acceptance' => ['date' => null]],
+                'card_payments' => ['decline_on' => ['avs_failure' => false, 'cvc_failure' => false]],
+                'dashboard' => ['display_name' => null, 'timezone' => 'Etc/UTC'],
+                'invoices' => ['default_account_tax_ids' => null],
+                'payments' => ['statement_descriptor' => null],
+                'payouts' => ['debit_negative_balances' => $type !== 'custom', 'schedule' => ['delay_days' => 2, 'interval' => 'daily'], 'statement_descriptor' => null],
+                'sepa_debit_payments' => (object) [],
+            ],
+            'tos_acceptance' => ['date' => null],
+            'type' => $type,
+        ];
+    }
+
+    /** @param  array<string, mixed>  $given */
+    private function change(Record $account, array $given, mixed $bank, RecordedRequest $request, ApiVersion $version): void
+    {
+        foreach (is_array($given['capabilities'] ?? null) ? $given['capabilities'] : [] as $name => $wanted) {
+            $this->ask($account, (string) $name, is_array($wanted) && ($wanted['requested'] ?? null) === true);
+        }
+        if (is_array($given['individual'] ?? null)) {
+            $account->values['individual'] = $this->persons->represent($account, $given['individual']);
+        }
+        if (is_array($given['company'] ?? null)) {
+            $account->values['company'] = $this->company($account->map('company'), $given['company']);
+        }
+        if (is_array($given['settings'] ?? null)) {
+            foreach ($given['settings'] as $name => $settings) {
+                $all = $account->map('settings');
+                $old = is_array($all[$name] ?? null) ? $all[$name] : [];
+                $all[$name] = is_array($settings) ? array_replace_recursive($old, $settings) : $settings;
+                $account->values['settings'] = $all;
+            }
+        }
+        $account->values = Input::merge($account->values, array_diff_key($given, ['capabilities' => 1, 'company' => 1, 'controller' => 1, 'country' => 1, 'individual' => 1, 'settings' => 1, 'type' => 1]));
+        if ($bank !== null && $bank !== '') {
+            $this->banks->replaceDefault($account, $bank, $request);
+        }
+        $this->refresh($account);
+    }
+
+    /**
+     * Stripe never gives a tax number back, and only says that it has one.
+     *
+     * @param  array<array-key, mixed>  $company
+     * @param  array<array-key, mixed>  $given
+     * @return array<array-key, mixed>
+     */
+    private function company(array $company, array $given): array
+    {
+        foreach (['tax_id', 'vat_id'] as $name) {
+            if (isset($given[$name])) {
+                $company["{$name}_provided"] = true;
+            }
+            unset($given[$name]);
+        }
+
+        return array_replace(['tax_id_provided' => false, 'verification' => ['document' => ['back' => null]]], $company, $given);
+    }
+
+    private function ask(Record $account, string $name, bool $isRequested): void
+    {
+        $capability = $this->library->record('capability', "{$account->id}/{$name}", $account->id);
+        if ($capability === null && ! $isRequested) {
+            return;
+        }
+        $capability ??= $this->library->add($this->unrequested($account, $name));
+        if ($isRequested !== $capability->is('requested')) {
+            $before = clone $capability;
+            $capability->values['requested'] = $isRequested;
+            $capability->values['requested_at'] = $isRequested ? time() : null;
+            $this->refresh($account);
+            $this->events->changed('capability.updated', $before, $capability);
+        }
+    }
+
+    /**
+     * What an account can do follows from what Stripe knows about it. Without everything that Stripe needs, it can do nothing.
+     */
+    public function refresh(Record $account): void
+    {
+        $isReady = $account->is('is_ready');
+        $needed = $isReady ? [] : array_values(array_filter(self::NEEDED, fn (string $name): bool => ! $this->has($account, $name)));
+        $missing = array_filter($account->map('is_missing'), is_string(...));
+        $needed = $missing === [] ? $needed : array_values($missing);
+        $isReady = $isReady && $needed === [];
+        $rejection = $account->text('is_rejected');
+        $requirements = [
+            ...self::NOTHING_NEEDED,
+            'currently_due' => $needed,
+            'disabled_reason' => $rejection ?? match (true) {
+                $isReady => null,
+                $needed !== [] => 'requirements.past_due',
+                default => 'requirements.pending_verification',
+            },
+            'eventually_due' => $needed,
+            'past_due' => $needed,
+        ];
+        $account->values['requirements'] = $requirements;
+        $account->values['charges_enabled'] = $isReady && $rejection === null;
+        $account->values['payouts_enabled'] = $isReady && ($rejection === null || $account->is('is_still_paid'));
+        $capabilities = [];
+        foreach ($this->library->records('capability', $account->id) as $capability) {
+            $isRequested = $capability->is('requested');
+            $capability->values['requirements'] = $isRequested ? $requirements : self::NOTHING_NEEDED;
+            $capability->values['status'] = $isRequested ? ($account->is('charges_enabled') ? 'active' : 'inactive') : 'unrequested';
+            if ($isRequested) {
+                $capabilities[(string) $capability->text('id')] = $capability->values['status'];
+            }
+        }
+        ksort($capabilities);
+        $account->values['capabilities'] = $capabilities === [] ? (object) [] : $capabilities;
+    }
+
+    private function has(Record $account, string $name): bool
+    {
+        if ($name === 'external_account') {
+            return $this->library->records('bank_account', $account->id) !== [];
+        }
+        [$first, $second] = explode('.', $name) + [1 => ''];
+        if ($first === 'representative') {
+            return $this->persons->representative($account)?->text($second) !== null;
+        }
+
+        return ($second === '' ? $account->values[$first] ?? null : $account->map($first)[$second] ?? null) !== null;
+    }
+
+    /** Stripe has everything that it needs, and has checked it. */
+    public function complete(Record $account): void
+    {
+        $this->follow($account, fn () => $this->haveEverything($account));
+    }
+
+    private function haveEverything(Record $account): void
+    {
+        $account->values = ['is_ready' => true, 'is_missing' => [], 'details_submitted' => true, 'business_type' => $account->text('business_type') ?? 'individual'] + $account->values;
+    }
+
+    private function addTestBank(Record $account): Record
+    {
+        return $this->library->add(new Record('bank_account', Id::make('ba'), $account->id, [
+            ...ExternalAccounts::testBank((string) $account->text('country'), (string) $account->text('default_currency')),
+            'account' => $account->id,
+            'available_payout_methods' => ['standard'],
+            'default_for_currency' => true,
+            'metadata' => [],
+        ]));
+    }
+
+    /** @param  list<string>  $missing  What Stripe asks for. */
+    public function restrict(Record $account, array $missing): void
+    {
+        $this->follow($account, function () use ($account, $missing): void {
+            $account->values['is_missing'] = $missing;
+        });
+    }
+
+    /** Changes an account, and tells about it and about its capabilities. */
+    private function follow(Record $account, Closure $change): void
+    {
+        $before = clone $account;
+        $capabilities = array_map(fn (Record $capability): Record => clone $capability, $this->library->records('capability', $account->id));
+        $change();
+        $this->refresh($account);
+        if (! $this->events->isListening()) {
+            return;
+        }
+        foreach ($this->library->records('capability', $account->id) as $id => $capability) {
+            $this->events->changed('capability.updated', $capabilities[$id] ?? $capability, $capability);
+        }
+        $this->events->changed('account.updated', $before, $account);
+    }
+
+    /** What the owner of an account does on the page of an account link. */
+    public function onboard(Record $account): void
+    {
+        if ($this->library->records('bank_account', $account->id) === []) {
+            $bank = $this->addTestBank($account);
+            if ($this->events->isListening()) {
+                $this->events->record('account.external_account.created', $bank);
+            }
+        }
+        $this->complete($account);
+    }
+
+    /** @link https://docs.stripe.com/api/account/reject */
+    private function reject(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        $given = Input::read($request, $version, 'POST '.self::PATH.'/{id}/reject');
+        $account = $this->find($id, $request);
+        $reason = is_string($given['reason'] ?? null) ? $given['reason'] : 'other';
+        $isStillPaid = ($given['payouts_action'] ?? 'pause') === 'none';
+        $this->follow($account, function () use ($account, $reason, $isStillPaid): void {
+            $account->values['is_still_paid'] = $isStillPaid;
+            $account->values['is_rejected'] = 'rejected.'.match (true) {
+                str_starts_with($reason, 'fraud') => 'fraud',
+                $reason === 'terms_of_service' => 'terms_of_service',
+                default => 'other',
+            };
+        });
+
+        return new Response(200, $account->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/accounts/unreject */
+    private function unreject(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        Input::read($request, $version, 'POST '.self::PATH.'/{id}/unreject');
+        $account = $this->find($id, $request);
+        if ($account->text('is_rejected') === null) {
+            throw StripeError::rule('This account was not rejected.');
+        }
+        $this->follow($account, function () use ($account): void {
+            unset($account->values['is_rejected']);
+        });
+
+        return new Response(200, $account->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/accounts/login_link/create "only [...] for accounts that use the Express Dashboard" */
+    private function loginLink(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        Input::read($request, $version, 'POST '.self::PATH.'/{id}/login_links');
+        $account = $this->find($id, $request);
+        $dashboard = $account->map('controller')['stripe_dashboard'] ?? null;
+        if (! is_array($dashboard) || ($dashboard['type'] ?? null) !== 'express') {
+            throw StripeError::rule('Only an account with the Express Dashboard has a login link.');
+        }
+
+        return new Response(200, Specification::complete('login_link', ['object' => 'login_link', 'created' => time(), 'url' => "https://connect.stripe.com/express/{$account->id}/".Id::make('link')], $version));
+    }
+
+    /** The capability that a path names. Each one can be asked for, so it exists before that. */
+    private function capability(Record $account, string $name, ApiVersion $version): Record
+    {
+        if (! array_key_exists($name, Specification::inside('account', 'capabilities', $version))) {
+            throw StripeError::noSuch(404, 'capability', $name, 'capability');
+        }
+
+        return $this->library->record('capability', "{$account->id}/{$name}", $account->id) ?? $this->unrequested($account, $name);
+    }
+
+    private function unrequested(Record $account, string $name): Record
+    {
+        return new Record('capability', "{$account->id}/{$name}", $account->id, [
+            'id' => $name, 'account' => $account->id, 'future_requirements' => self::NOTHING_NEEDED, 'requested' => false,
+            'requested_at' => null, 'requirements' => self::NOTHING_NEEDED, 'status' => 'unrequested',
+        ]);
+    }
+
+    /** @link https://docs.stripe.com/api/capabilities/update */
+    private function updateCapability(RecordedRequest $request, ApiVersion $version, string $id, string $name): Response
+    {
+        $given = Input::read($request, $version, 'POST '.self::PATH.'/{id}/capabilities/{id}');
+        $account = $this->find($id, $request);
+        $this->capability($account, $name, $version);
+        if (array_key_exists('requested', $given)) {
+            $before = clone $account;
+            $this->ask($account, $name, $given['requested'] === true);
+            $this->events->changed('account.updated', $before, $account);
+        }
+
+        return new Response(200, $this->capability($account, $name, $version)->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/account_links/create */
+    private function accountLink(RecordedRequest $request, ApiVersion $version): Response
+    {
+        $given = Input::read($request, $version, 'POST /v1/account_links');
+        $id = is_string($given['account'] ?? null) ? $given['account'] : '';
+        $this->ensureExists($id, 'account', 'account');
+        foreach (['refresh_url', 'return_url'] as $name) {
+            $given[$name] ?? throw StripeError::missingParameter($name);
+        }
+
+        return new Response(200, Specification::complete('account_link', [
+            'object' => 'account_link', 'created' => time(), 'expires_at' => time() + 300, 'url' => "https://connect.stripe.com/setup/c/{$id}/".substr(Id::make(''), 1, 12),
+        ], $version));
+    }
+
+    /** @link https://docs.stripe.com/api/account_sessions/create */
+    private function session(RecordedRequest $request, ApiVersion $version): Response
+    {
+        $given = Input::read($request, $version, 'POST /v1/account_sessions');
+        $id = is_string($given['account'] ?? null) ? $given['account'] : '';
+        $this->ensureExists($id, 'account', 'account');
+        $off = Specification::switches('account_session', 'components', $version);
+        $components = is_array($given['components'] ?? null) ? array_intersect_key($given['components'], $off) : [];
+
+        return new Response(200, Specification::complete('account_session', [
+            'object' => 'account_session',
+            'account' => $id,
+            'client_secret' => Id::make('accs_secret_'),
+            'components' => array_replace_recursive($off, $components),
+            'expires_at' => time() + 60 * 60,
+        ], $version));
+    }
+}

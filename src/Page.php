@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 /**
- * One page of a list, newest first.
+ * One page of a list.
  *
  * @internal
  *
@@ -21,13 +21,35 @@ final class Page
     public const PARAMETERS = ['ending_before', 'limit', 'starting_after'];
 
     /**
-     * @template T of Product|Price|PaymentMethod|Subscription|Invoice
+     * The newest first, as most lists are.
+     *
+     * @template T of Product|Price|PaymentMethod|Subscription|Invoice|InvoiceItem|CustomerBalanceTransaction
      *
      * @param  array<string, T>  $all  Everything that the account has, by ID, oldest first.
      * @param  callable(T): bool  $isWanted
      * @param  callable(string, string): StripeError  $missing  The error for an unknown ID, given that ID and the parameter.
      */
     public static function of(array $all, callable $isWanted, Parameters $params, string $url, callable $missing, ApiVersion $version): Response
+    {
+        return self::inOrder(
+            array_reverse($all),
+            $isWanted,
+            fn (Product|Price|PaymentMethod|Subscription|Invoice|InvoiceItem|CustomerBalanceTransaction $object): array => $object->toArray($version),
+            $params,
+            $url,
+            $missing,
+        );
+    }
+
+    /**
+     * @template T of object
+     *
+     * @param  array<string, T>  $all  By ID, in the order of the list.
+     * @param  callable(T): bool  $isWanted
+     * @param  callable(T): array<string, mixed>  $show
+     * @param  callable(string, string): StripeError  $missing
+     */
+    public static function inOrder(array $all, callable $isWanted, callable $show, Parameters $params, string $url, callable $missing): Response
     {
         $limit = self::limit($params);
         $after = $params->string('starting_after');
@@ -41,12 +63,11 @@ final class Page
             }
         }
 
-        $newestFirst = array_reverse($all);
-        $position = array_search($after ?? $before, array_keys($newestFirst), true);
+        $position = array_search($after ?? $before, array_keys($all), true);
         $range = match (true) {
-            $after !== null => array_slice($newestFirst, (int) $position + 1),
-            $before !== null => array_slice($newestFirst, 0, (int) $position),
-            default => $newestFirst,
+            $after !== null => array_slice($all, (int) $position + 1),
+            $before !== null => array_slice($all, 0, (int) $position),
+            default => $all,
         };
         $found = array_values(array_filter($range, $isWanted));
 
@@ -55,7 +76,7 @@ final class Page
 
         return new Response(200, [
             'object' => 'list',
-            'data' => array_map(fn (Product|Price|PaymentMethod|Subscription|Invoice $object): array => $object->toArray($version), $page),
+            'data' => array_map($show, $page),
             'has_more' => count($found) > $limit,
             'url' => $url,
         ]);

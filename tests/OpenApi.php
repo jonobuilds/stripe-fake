@@ -38,6 +38,66 @@ final class OpenApi
         return $differences;
     }
 
+    /**
+     * Everything that is wrong with an answer, and with each object that it was asked to expand.
+     *
+     * @param  array<array-key, mixed>  $object
+     * @return list<string>
+     */
+    public static function faults(array $object): array
+    {
+        $faults = [];
+        if (in_array($object['object'] ?? null, ['list', 'search_result'], true)) {
+            return array_merge(...array_map(self::faults(...), $object['data']));
+        }
+        $kind = (string) ($object['object'] ?? '');
+        $links = self::expandable(ApiVersion::CURRENT)[$kind] ?? [];
+        foreach ($object as $field => $value) {
+            // The specification in this repository has only the ID of a linked object, so each one is checked on its own.
+            if (is_array($value) && isset($value['object'], $value['id']) && is_string($links[$field] ?? null)) {
+                $faults = [...$faults, ...self::faults($value)];
+                $object[$field] = $value['id'];
+            }
+            if ($field === 'discounts' && is_array($value) && isset($value[0]['object'])) {
+                $faults = [...$faults, ...self::faults(['object' => 'list', 'data' => $value])];
+                $object[$field] = array_column($value, 'id');
+            }
+        }
+        $object = self::withoutLinked($object, $kind, $faults);
+        $schema = ($object['deleted'] ?? false) === true ? "deleted_{$kind}" : $kind;
+
+        return isset(self::spec()->components->schemas[$schema])
+            ? [...$faults, ...self::differences((string) json_encode($object), $schema)]
+            : [...$faults, "{$schema} is not in the specification of this repository"];
+    }
+
+    /**
+     * The same for a linked object that is deeper in the answer, such as the rate of the shipping cost.
+     *
+     * @param  array<array-key, mixed>  $values
+     * @param  list<string>  $faults
+     * @return array<array-key, mixed>
+     */
+    private static function withoutLinked(array $values, string $path, array &$faults): array
+    {
+        static $all = null;
+        $all ??= require __DIR__.'/../src/object-links.php';
+        $links = $all[$path]['both'] ?? $all[$path][ApiVersion::CURRENT] ?? [];
+        foreach ($values as $name => $value) {
+            if (! is_array($value) || (isset($value['object'], $value['id']) && ! is_string($links[$name] ?? null))) {
+                continue;
+            }
+            if (isset($value['object'], $value['id'])) {
+                $faults = [...$faults, ...self::faults($value)];
+                $values[$name] = $value['id'];
+            } else {
+                $values[$name] = self::withoutLinked($value, is_int($name) ? $path : "{$path}.{$name}", $faults);
+            }
+        }
+
+        return $values;
+    }
+
     /** @return list<string> */
     public static function fields(string $schemaName): array
     {

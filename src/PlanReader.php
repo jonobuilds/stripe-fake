@@ -1,0 +1,318 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+/**
+ * Reads the items of a subscription from a request, and checks the rules that Stripe has for them.
+ *
+ * The errors come from Stripe test mode, checked on 2026-12-28. Most of them have no code.
+ *
+ * @internal
+ */
+final readonly class PlanReader
+{
+    private const MOST_OF_ONE_PRICE = 999_999;
+
+    private const PRORATIONS = ['always_invoice', 'create_prorations', 'none'];
+
+    private const PAYMENTS = ['allow_incomplete', 'default_incomplete', 'error_if_incomplete', 'pending_if_incomplete'];
+
+    public function __construct(private Catalogue $catalogue, private Discounts $discounts, private TaxRates $taxRates) {}
+
+    /**
+     * The items of a new subscription.
+     *
+     * @return non-empty-list<SubscriptionItem>
+     */
+    public function newItems(Parameters $params, Customer $customer, int $now, ApiVersion $version, string $name = 'items'): array
+    {
+        if ($params->isEmpty($name)) {
+            throw StripeError::emptyParameter($name);
+        }
+        $account = $customer->account;
+        $currency = $params->string('currency');
+        $currency = $currency === null ? null : strtolower($currency);
+        $items = [];
+        foreach ($params->each($name, ['discounts', 'metadata', 'plan', 'price', 'price_data', 'quantity', 'tax_rates']) as $given) {
+            $price = $this->price($given, $account, $currency);
+            $currency = $price->currency;
+            $quantity = $this->quantity($given, $price, 1);
+            $discounts = $this->discounts->read($given, new Purchase($customer->id, $account, $currency, $price->total($quantity), $now));
+            $items[] = new SubscriptionItem($price, $quantity, Metadata::merge([], $given->metadata()), $now, discounts: $discounts, taxRates: $this->taxRates->read($given, 'tax_rates', $account));
+            $this->ensureFit($items, $params, $version);
+        }
+
+        return $items === [] ? throw StripeError::missingParameter($name) : $items;
+    }
+
+    /**
+     * What a new subscription costs only once.
+     *
+     * @link https://docs.stripe.com/api/subscriptions/create#create_subscription-add_invoice_items
+     *
+     * @return list<InvoiceItem>
+     */
+    public function fees(Parameters $params, Subscription $subscription): array
+    {
+        $fees = [];
+        foreach ($params->each('add_invoice_items', ['metadata', 'price', 'price_data', 'quantity', 'tax_rates']) as $given) {
+            $id = $given->string('price');
+            $price = $given->has('price_data')
+                ? $this->catalogue->priceFromData($given->nested('price_data', ['currency', 'product', 'tax_behavior', 'unit_amount', 'unit_amount_decimal']), $subscription->account)
+                : $this->catalogue->price((string) $id, $subscription->account) ?? throw StripeError::noSuchPrice((string) $id, $given->name('price'));
+            if ($price->recurring !== null) {
+                throw StripeError::refusedValue("The price {$price->id} is recurring. add_invoice_items takes prices for one payment.", $given->name('price'));
+            }
+            $quantity = $this->count($given, 'quantity') ?? 1;
+            $fees[] = $fee = new InvoiceItem($subscription->customer, $price, $quantity, $price->total($quantity), $subscription->account, $subscription->now());
+            $fee->description = $this->catalogue->nameOf($price);
+            $fee->metadata = Metadata::merge([], $given->metadata());
+            $fee->taxRates = $this->taxRates->read($given, 'tax_rates', $subscription->account);
+        }
+
+        return $fees;
+    }
+
+    /**
+     * What an update of a subscription changes about its items.
+     *
+     * @link https://docs.stripe.com/api/subscriptions/update#update_subscription-items
+     *
+     * @param  string  $prefix  What the names of the parameters begin with.
+     */
+    public function change(Subscription $subscription, Parameters $params, ApiVersion $version, string $prefix = ''): PlanChange
+    {
+        if ($params->isEmpty("{$prefix}items")) {
+            throw StripeError::emptyParameter($params->name("{$prefix}items"));
+        }
+        $items = $subscription->items;
+        foreach ($params->each("{$prefix}items", ['deleted', 'discounts', 'id', 'metadata', 'plan', 'price', 'price_data', 'quantity', 'tax_rates']) as $given) {
+            $id = $given->string('id');
+            $isRemoved = $given->boolean('deleted');
+            if ($id === null) {
+                $items[] = $this->added($subscription, $given);
+
+                continue;
+            }
+            $position = array_search($id, array_column($items, 'id'), true);
+            if ($position === false) {
+                throw StripeError::billingRule("The subscription has no item '{$id}'.");
+            }
+            if ($isRemoved) {
+                array_splice($items, $position, 1);
+            } else {
+                $items[$position] = $this->changed($items[$position], $subscription, $given);
+            }
+        }
+
+        return $this->withOptions($subscription, array_values($items), $params, $version, $prefix);
+    }
+
+    /** The item that a request of its own describes. */
+    public function added(Subscription $subscription, Parameters $given): SubscriptionItem
+    {
+        $price = $this->price($given, $subscription->account, $subscription->currency);
+
+        $quantity = $this->quantity($given, $price, 1);
+
+        return new SubscriptionItem(
+            $price, $quantity, Metadata::merge([], $given->metadata()), $subscription->now(),
+            discounts: $this->discounts->read($given, $this->purchase($subscription, $price, $quantity)),
+            taxRates: $this->taxRates->read($given, 'tax_rates', $subscription->account),
+        );
+    }
+
+    /** A new price starts with a quantity of one. Checked in Stripe test mode on 2026-12-28. */
+    public function changed(SubscriptionItem $item, Subscription $subscription, Parameters $given): SubscriptionItem
+    {
+        $price = $given->has('price') || $given->has('plan') || $given->has('price_data') ? $this->price($given, $subscription->account, $subscription->currency, $item->price) : $item->price;
+
+        $quantity = $this->quantity($given, $price, $price === $item->price ? $item->quantity : 1);
+
+        return $item->changedTo(
+            $price, $quantity, Metadata::merge($item->metadata, $given->metadata()),
+            $this->discounts->read($given, $this->purchase($subscription, $price, $quantity), $item->discounts),
+            $this->taxRates->read($given, 'tax_rates', $subscription->account, $item->taxRates),
+        );
+    }
+
+    private function purchase(Subscription $subscription, Price $price, int $quantity): Purchase
+    {
+        return new Purchase($subscription->customer, $subscription->account, $subscription->currency, $price->total($quantity), $subscription->now());
+    }
+
+    /** @param  list<SubscriptionItem>  $items */
+    public function withOptions(Subscription $subscription, array $items, Parameters $params, ApiVersion $version, string $prefix = ''): PlanChange
+    {
+        if ($items === []) {
+            throw StripeError::billingRule('A subscription needs at least one item. Cancel the subscription to end it.');
+        }
+        $this->ensureFit($items, $params, $version);
+
+        $proration = $params->string("{$prefix}proration_behavior") ?? 'create_prorations';
+        if (! in_array($proration, self::PRORATIONS, true)) {
+            throw StripeError::refusedValue('proration_behavior takes '.implode(', ', self::PRORATIONS).'.', $params->name("{$prefix}proration_behavior"));
+        }
+        $payment = $params->string('payment_behavior') ?? 'allow_incomplete';
+        if (! in_array($payment, self::PAYMENTS, true)) {
+            throw StripeError::refusedValue('payment_behavior takes '.implode(', ', self::PAYMENTS).'.', 'payment_behavior');
+        }
+        $from = $this->count($params, "{$prefix}proration_date");
+        if ($from !== null && ($from < $subscription->periodStart || $from > $subscription->periodEnd)) {
+            throw StripeError::billingRule('The proration date is outside the current period of the subscription.', $params->name("{$prefix}proration_date"));
+        }
+        [$trialEnd, $endsTrial] = $this->trialEnd($subscription, $params, "{$prefix}trial_end");
+
+        return new PlanChange(
+            items: $items,
+            proration: $proration,
+            from: $from,
+            restarts: $this->restarts($params, $version, "{$prefix}billing_cycle_anchor"),
+            trialEnd: $trialEnd,
+            endsTrial: $endsTrial,
+            payment: $payment,
+            isOffSession: $params->boolean('off_session'),
+        );
+    }
+
+    /** How a paused subscription goes on: from now, unless the request says otherwise. */
+    public function resumption(Subscription $subscription, Parameters $params, ApiVersion $version): PlanChange
+    {
+        $proration = $params->string('proration_behavior') ?? 'create_prorations';
+
+        return new PlanChange(
+            items: $subscription->items,
+            proration: match ($proration) {
+                'always_invoice', 'create_prorations', 'none' => $proration,
+                default => throw StripeError::refusedValue('proration_behavior takes '.implode(', ', self::PRORATIONS).'.', 'proration_behavior'),
+            },
+            restarts: ! $params->has('billing_cycle_anchor') || $this->restarts($params, $version, 'billing_cycle_anchor'),
+        );
+    }
+
+    /**
+     * Newer API versions take an object. Checked in Stripe test mode on 2026-12-28.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/billing-cycle#changing
+     */
+    private function restarts(Parameters $params, ApiVersion $version, string $name): bool
+    {
+        if (! $params->has($name)) {
+            return false;
+        }
+        if ($version === ApiVersion::August2023) {
+            $value = $params->string($name);
+        } else {
+            $value = $params->isPlain($name)
+                ? throw StripeError::refusedValue("{$name} takes an object with a type.", $params->name($name))
+                : $params->nested($name, ['type'])->string('type');
+        }
+
+        return in_array($value, ['now', 'unchanged'], true)
+            ? $value === 'now'
+            : throw StripeError::refusedValue("{$name} takes now or unchanged.", $params->name($name));
+    }
+
+    /**
+     * @link https://docs.stripe.com/billing/subscriptions/trials
+     *
+     * @return array{int|null, bool}
+     */
+    private function trialEnd(Subscription $subscription, Parameters $params, string $name): array
+    {
+        if (! $params->has($name)) {
+            return [null, false];
+        }
+        $isInTrial = $subscription->status === 'trialing';
+        if ($params->string($name) === 'now') {
+            return [null, $isInTrial];
+        }
+        $end = $this->count($params, $name) ?? 0;
+        if ($end <= $subscription->now()) {
+            throw StripeError::refusedValue('trial_end has to be in the future.', $params->name($name));
+        }
+        if (! $isInTrial) {
+            throw $params->unsupported('starting a trial in a subscription that has none');
+        }
+
+        return [$end === $subscription->trialEnd ? null : $end, false];
+    }
+
+    /** @param  Price|null  $current  One that the item has already, which may have been archived since. */
+    private function price(Parameters $given, ?string $account, ?string $currency, ?Price $current = null): Price
+    {
+        $isNew = $given->has('price_data');
+        $named = $given->has('plan') ? 'plan' : 'price'; // The older name of the same thing.
+        $param = $given->name($isNew ? 'price_data' : $named);
+        if ($isNew) {
+            $price = $this->catalogue->priceFromData($given->nested('price_data', ['currency', 'product', 'recurring', 'tax_behavior', 'unit_amount', 'unit_amount_decimal']), $account);
+            $id = $price->id;
+        } else {
+            $id = $given->string($named) ?? throw StripeError::refusedValue('Every item of a subscription needs a price.');
+            $price = $this->catalogue->price($id, $account) ?? throw StripeError::noSuchPrice($id, $param);
+        }
+        if ($price === $current) {
+            return $price;
+        }
+        if ($price->recurring === null) {
+            throw StripeError::refusedValue("The price {$id} is for one payment. A subscription takes recurring prices.", $param);
+        }
+        if (! $price->isActive && ! $isNew) {
+            throw StripeError::billingRule("The price {$id} is not active, so it cannot be used for a new subscription.", $param);
+        }
+        if ($this->catalogue->product($price->product, $account)?->isActive === false) {
+            throw StripeError::billingRule("The product {$price->product} is not active, so its prices cannot be used for a new subscription.");
+        }
+        if ($currency !== null && $price->currency !== $currency) {
+            throw StripeError::refusedValue("The price {$id} is in {$price->currency}, not in {$currency}.", $param);
+        }
+
+        return $price;
+    }
+
+    /** @param  list<SubscriptionItem>  $items */
+    private function ensureFit(array $items, Parameters $params, ApiVersion $version): void
+    {
+        foreach ($items as $position => $item) {
+            foreach (array_slice($items, 0, $position) as $other) {
+                if ($other->price === $item->price) {
+                    throw StripeError::refusedValue("The price {$item->price->id} is in this subscription twice. Use quantity instead.", 'plan');
+                }
+                if ($other->price->recurring !== $item->price->recurring) {
+                    throw $version === ApiVersion::August2023
+                        ? StripeError::refusedValue('All prices of a subscription need the same interval and interval_count.')
+                        : $params->unsupported('prices with different intervals in one subscription');
+                }
+            }
+        }
+    }
+
+    private function quantity(Parameters $given, Price $price, int $default): int
+    {
+        if ($price->isMetered()) {
+            // Checked in Stripe test mode on 2026-12-28.
+            return $given->has('quantity') ? throw StripeError::refusedValue('A price that is billed by usage takes no quantity.', $given->name('quantity')) : 0;
+        }
+        $quantity = $this->count($given, 'quantity') ?? $default;
+        // Beyond this the sum could be wrong, and Stripe has no payments of such a size.
+        if ($quantity > self::MOST_OF_ONE_PRICE || (float) $price->amount * $quantity > 99_999_999) {
+            throw $given->unsupported('a subscription that costs so much');
+        }
+
+        return $quantity;
+    }
+
+    public function count(Parameters $params, string $name): ?int
+    {
+        $given = $params->string($name);
+
+        return match (true) {
+            $given === null => null,
+            preg_match('/^[0-9]{1,18}$/', $given) === 1 => (int) $given,
+            preg_match('/^-[0-9]+$/', $given) === 1 => throw StripeError::refusedValue("{$params->name($name)} cannot be negative.", $params->name($name)),
+            default => throw StripeError::notAnInteger($params->name($name)),
+        };
+    }
+}

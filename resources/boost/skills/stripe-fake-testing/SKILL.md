@@ -1,6 +1,6 @@
 ---
 name: stripe-fake-testing
-description: Test Stripe payments, refunds, saved cards, SetupIntents, products, prices, subscriptions and webhooks in Pest or PHPUnit with jonobuilds/stripe-fake. Use when writing or changing tests for code that calls stripe-php.
+description: Test Stripe payments, refunds, saved cards, Checkout, subscriptions, invoices, disputes, connected accounts and webhooks in Pest or PHPUnit with jonobuilds/stripe-fake. Use when writing or changing tests for code that calls stripe-php.
 ---
 
 # Testing Stripe with stripe-fake
@@ -76,9 +76,26 @@ $subscription->retries();                          // Stripe tries the open invo
 $subscription->retryFails();                       // still past_due
 $subscription->stopsRetrying('canceled');          // or 'unpaid' or 'past_due', as the Stripe account is set
 $subscription->trialEnds();                        // charges the card, or follows trial_settings without one
-$subscription->expires();                          // incomplete_expired: the first payment was never made
+$subscription->daysPass(10);                       // time goes by within the period, for proration
+$subscription->expires();                          // the first payment, or the one for a change of plan, was never made
 $subscription->trialWillEnd();                     // returns customer.subscription.trial_will_end
 $subscription->ends();                             // returns customer.subscription.deleted, after cancel_at_period_end
+```
+
+Test clocks work as well: create one with `testHelpers->testClocks`, create the customer on it, and `advance()` it.
+
+These act for the customer on Stripe's pages, for the bank and for Stripe:
+
+```php
+$stripe->checkout($sessionId)->completes();                  // or declines('insufficient_funds') or expires()
+$stripe->openPaymentLink($linkId)->completes();
+$stripe->disputePayment($paymentId, 'product_not_received')->isLost(); // or isWon()
+$stripe->warnOfFraud($paymentId);
+$stripe->subscriptionSchedule($scheduleId)->phaseEnds();
+$stripe->connectedAccount($accountId)->finishesOnboarding(); // or needsInformation() or disconnects()
+$stripe->fundsBecomeAvailable();
+$stripe->payout($payoutId)->arrives();                       // or fails()
+$stripe->chargesTax(20);                                     // for the Stripe Tax API
 ```
 
 Read what they sent with `$stripe->lastEvent('invoice.payment_failed')` or `$stripe->events()`.
@@ -96,7 +113,7 @@ $this->call('POST', '/stripe/webhook', server: [
 ], content: $webhook->payload)->assertOk();
 ```
 
-Send the same event twice as well, because Stripe can. For an event that the fake does not build, use `$stripe->customEvent('charge.succeeded', ['id' => 'ch_123', 'object' => 'charge'])`.
+Send the same event twice as well, because Stripe can. For an event that the fake does not build, use `$stripe->customEvent('issuing_card.created', ['id' => 'ic_123', 'object' => 'issuing.card'])`.
 
 ## Test that a retry is safe
 
@@ -120,7 +137,7 @@ $stripe->browser(explode('_secret_', $subscription->latest_invoice->confirmation
 $client->subscriptions->retrieve($subscription->id)->status; // active
 ```
 
-Nothing renews by itself: call `renews()` or one of the others above. Changes of plan or quantity, and proration, are not supported yet.
+Nothing renews by itself: call `renews()` or one of the others above. Changes of plan are prorated to the second, so call `daysPass()` before one. With `payment_behavior` set to `pending_if_incomplete`, a change whose payment fails is not an exception: the old plan stays, and `pending_update` is set until the invoice is paid.
 
 ## Products, prices, lists and expand
 
@@ -133,8 +150,10 @@ $client->customers->allPaymentMethods($customerId); // newest first, ten at a ti
 $client->paymentIntents->retrieve($id, ['expand' => ['latest_charge']])->latest_charge->payment_method_details->card->last4;
 ```
 
+Coupons, tax rates, one-off invoices, credit notes, quotes, usage and searching work in the same way. Search finds new objects at once.
+
 Create cards from test tokens such as `tok_visa`, or attach test cards such as `pm_card_visa`. Never use card numbers.
 
 ## Not supported
 
-Changes of plan or quantity, one-off invoices, Checkout Sessions, coupons, searching, and lists of payments, refunds or customers are not supported. Laravel Cashier depends on several of these. Check the README's list of supported endpoints before planning a test.
+Issuing, Treasury, Terminal, Identity, sources, `POST /v1/charges`, tiered prices, payment methods other than cards, and automatic tax on invoices. Laravel Cashier 16 needs a version of stripe-php that the fake does not support. Check the README's list of supported endpoints before planning a test.

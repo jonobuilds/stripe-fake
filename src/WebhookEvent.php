@@ -6,6 +6,7 @@ namespace JonoBuilds\StripeFake;
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use SensitiveParameter;
+use stdClass;
 
 /**
  * An event as Stripe would send it to a webhook endpoint. It never changes, whatever happens to its object later.
@@ -22,6 +23,14 @@ final readonly class WebhookEvent
         /** The connected account that it belongs to, or null for your own. */
         public ?string $account,
     ) {}
+
+    /** @internal */
+    public function decoded(): stdClass
+    {
+        $decoded = json_decode($this->payload, flags: JSON_THROW_ON_ERROR);
+
+        return $decoded instanceof stdClass ? $decoded : new stdClass;
+    }
 
     /**
      * @link https://docs.stripe.com/webhooks#verify-manually

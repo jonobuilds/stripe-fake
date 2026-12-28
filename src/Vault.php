@@ -34,6 +34,18 @@ final class Vault
         return $customer?->account === $account ? $customer : null;
     }
 
+    /** @return array<string, Customer> By ID, oldest first. */
+    public function customers(?string $account): array
+    {
+        return array_filter($this->customers, fn (Customer $customer): bool => $customer->account === $account);
+    }
+
+    /** Which time it is for a customer. */
+    public function timeOf(?string $customer, ?string $account): int
+    {
+        return ($customer === null ? null : $this->customer($customer, $account))?->now() ?? time();
+    }
+
     /** The customer named by a parameter. Deleting one "prevents any further operations". */
     public function customerFrom(Parameters $params, ?string $account): ?string
     {

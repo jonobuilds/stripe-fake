@@ -24,6 +24,9 @@ final class PaymentIntent
     /** The charge of the last attempt that reached the bank. */
     public ?Charge $latestCharge = null;
 
+    /** @var array<string, Charge> Every attempt to take the money, by ID. */
+    public array $charges = [];
+
     /** @var array<string, mixed>|null */
     public ?array $lastPaymentError = null;
 
@@ -44,11 +47,22 @@ final class PaymentIntent
 
     public ?string $receiptEmail = null;
 
+    public ?string $statementDescriptor = null;
+
     public ?string $statementDescriptorSuffix = null;
 
     public ?string $transferGroup = null;
 
+    /** The review that it waits for, or had. */
+    public ?string $review = null;
+
+    /** How your platform and a connected account share the money. */
+    public ConnectTerms $terms;
+
     public ?string $customer = null;
+
+    /** @var array<string, mixed> What Checkout knows about the shipping and the tax in it. */
+    public array $amountDetails = [];
 
     /** Whether, and for what, the card is saved when the payment succeeds. */
     public ?string $setupFutureUsage = null;
@@ -65,11 +79,23 @@ final class PaymentIntent
         public string $currency,
         public string $captureMethod,
         public readonly string $confirmationMethod,
-        public readonly ?array $automaticPaymentMethods,
+        public ?array $automaticPaymentMethods,
         public readonly ?string $account = null,
     ) {
         $this->id = Id::make('pi');
         $this->created = time();
+        $this->terms = new ConnectTerms;
+    }
+
+    /** The application that made it: your platform, when that acts for a connected account. */
+    public function application(): ?string
+    {
+        return $this->account === null ? null : Accounts::APPLICATION;
+    }
+
+    private function addCharge(Charge $charge): void
+    {
+        $this->latestCharge = $this->charges[$charge->id] = $charge;
     }
 
     /** @link https://docs.stripe.com/payments/place-a-hold-on-a-payment-method */
@@ -77,7 +103,7 @@ final class PaymentIntent
     {
         $this->status = 'requires_capture';
         $this->amountCapturable = $this->amount;
-        $this->latestCharge = new Charge($this, $card);
+        $this->addCharge(new Charge($this, $card));
         $this->lastPaymentError = null;
         $this->nextAction = null;
     }
@@ -116,7 +142,7 @@ final class PaymentIntent
     public function process(PaymentMethod $card): void
     {
         $this->status = 'processing';
-        $this->latestCharge = new Charge($this, $card, isDelayed: true);
+        $this->addCharge(new Charge($this, $card, isDelayed: true));
         $this->lastPaymentError = null;
         $this->nextAction = null;
     }
@@ -136,7 +162,7 @@ final class PaymentIntent
     {
         // When Stripe itself asks for authentication there is no charge, and the one of an earlier attempt stays. Checked in Stripe test mode on 2026-12-28.
         if ($error['code'] !== 'authentication_required' || $isAskedByBank) {
-            $this->latestCharge = new Charge($this, $card, $error);
+            $this->addCharge(new Charge($this, $card, $error));
             $error['charge'] = $this->latestCharge->id;
         }
         $this->fail($error);
@@ -190,10 +216,10 @@ final class PaymentIntent
             'object' => 'payment_intent',
             'amount' => $this->amount,
             'amount_capturable' => $this->amountCapturable,
-            'amount_details' => ['tip' => new stdClass],
+            'amount_details' => [...$this->amountDetails, 'tip' => new stdClass],
             'amount_received' => $this->amountReceived,
-            'application' => null,
-            'application_fee_amount' => null,
+            'application' => $this->application(),
+            'application_fee_amount' => $this->terms->fee,
             'automatic_payment_methods' => $this->automaticPaymentMethods,
             'canceled_at' => $this->canceledAt,
             'cancellation_reason' => $this->cancellationReason,
@@ -209,20 +235,20 @@ final class PaymentIntent
             'livemode' => false,
             'metadata' => (object) $this->metadata,
             'next_action' => $this->nextAction,
-            'on_behalf_of' => null,
+            'on_behalf_of' => $this->terms->onBehalfOf,
             'payment_method' => $this->paymentMethod,
             'payment_method_configuration_details' => null,
             'payment_method_options' => new stdClass,
             'payment_method_types' => ['card'],
             'processing' => null,
             'receipt_email' => $this->receiptEmail,
-            'review' => null,
+            'review' => $this->review,
             'setup_future_usage' => $this->setupFutureUsage,
             'shipping' => null,
-            'statement_descriptor' => null,
+            'statement_descriptor' => $this->statementDescriptor,
             'statement_descriptor_suffix' => $this->statementDescriptorSuffix,
             'status' => $this->status,
-            'transfer_data' => null,
+            'transfer_data' => $this->terms->transferData(),
             'transfer_group' => $this->transferGroup,
             ...array_fill_keys($version->ownPaymentIntentFields(), null),
             ...($version === ApiVersion::August2023 ? ['invoice' => $this->invoice?->id] : []),

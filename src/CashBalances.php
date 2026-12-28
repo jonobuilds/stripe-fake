@@ -1,0 +1,164 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+use Closure;
+
+/**
+ * Money that customers sent by bank transfer and that no payment has used yet. The fake has no payments by bank transfer,
+ * so the money stays there.
+ *
+ * Checked in Stripe test mode on 2026-12-28 with British pounds.
+ *
+ * @internal
+ *
+ * @link https://docs.stripe.com/payments/customer-balance
+ */
+final readonly class CashBalances implements Endpoints
+{
+    private const PATH = '/v1/customers/{id}/cash_balance';
+
+    private const MOVEMENTS = '/v1/customers/{id}/cash_balance_transactions';
+
+    private const FUND = 'POST /v1/test_helpers/customers/{id}/fund_cash_balance';
+
+    private const INSTRUCTIONS = 'POST /v1/customers/{id}/funding_instructions';
+
+    /** The kind of bank transfer for each currency, the country of the account, and its addresses with their networks. */
+    private const TRANSFERS = [
+        'eur' => ['eu_bank_transfer', 'DE', ['iban' => ['sepa', 'swift']]],
+        'gbp' => ['gb_bank_transfer', 'GB', ['sort_code' => ['bacs', 'fps', 'chaps']]],
+        'jpy' => ['jp_bank_transfer', 'JP', ['zengin' => ['zengin']]],
+        'mxn' => ['mx_bank_transfer', 'MX', ['spei' => ['spei']]],
+        'usd' => ['us_bank_transfer', 'US', ['aba' => ['ach', 'domestic_wire_us'], 'swift' => ['swift']]],
+    ];
+
+    /** Accounts that do not exist. */
+    private const ACCOUNTS = [
+        'aba' => ['account_number' => '11119987600453127', 'account_type' => 'checking', 'bank_name' => 'Test Bank', 'routing_number' => '999999999'],
+        'iban' => ['bic' => 'TESTDEFFXXX', 'country' => 'DE', 'iban' => 'DE00000000000000000000'],
+        'sort_code' => ['account_number' => '00012345', 'sort_code' => '108800'],
+        'spei' => ['bank_code' => '000', 'bank_name' => 'Test Bank', 'clabe' => '000000000000000000'],
+        'swift' => ['account_number' => '11119987600453127', 'account_type' => 'checking', 'bank_name' => 'Test Bank', 'swift_code' => 'TESTUS99XXX'],
+        'zengin' => ['account_number' => '0000000', 'account_type' => 'futsu', 'bank_code' => '0000', 'bank_name' => 'Test Bank', 'branch_code' => '000', 'branch_name' => 'Test'],
+    ];
+
+    public function __construct(private Library $library, private Vault $vault, private Events $events) {}
+
+    /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
+    public function routes(): array
+    {
+        return [
+            'GET '.self::PATH => function (RecordedRequest $request, ApiVersion $version, string $customer): Response {
+                Input::read($request, $version, 'GET '.self::PATH);
+
+                return new Response(200, $this->find($customer, $request)->toArray($version));
+            },
+            'POST '.self::PATH => $this->update(...),
+            self::FUND => $this->fund(...),
+            self::INSTRUCTIONS => $this->instruct(...),
+            'GET '.self::MOVEMENTS => function (RecordedRequest $request, ApiVersion $version, string $customer): Response {
+                $this->find($customer, $request);
+
+                return (new Lists($this->library))->list($request, $version, 'GET '.self::MOVEMENTS, 'customer_cash_balance_transaction', [], fn (array $one): bool => $one['customer'] === $customer);
+            },
+            'GET '.self::MOVEMENTS.'/{id}' => function (RecordedRequest $request, ApiVersion $version, string $customer, string $id): Response {
+                Input::read($request, $version, 'GET '.self::MOVEMENTS.'/{id}');
+                $found = $this->library->record('customer_cash_balance_transaction', $id, $request->account());
+
+                return $found?->text('customer') === $customer ? new Response(200, $found->toArray($version)) : throw StripeError::noSuch(404, 'customer cash balance transaction', $id, 'transaction');
+            },
+        ];
+    }
+
+    /** @link https://docs.stripe.com/api/cash_balance/update */
+    private function update(RecordedRequest $request, ApiVersion $version, string $customer): Response
+    {
+        $given = Input::read($request, $version, 'POST '.self::PATH);
+        $balance = $this->find($customer, $request);
+        $mode = is_array($given['settings'] ?? null) ? $given['settings']['reconciliation_mode'] ?? null : null;
+        if ($mode !== null) {
+            $isDefault = $mode === 'merchant_default';
+            $balance->values['settings'] = ['reconciliation_mode' => $isDefault ? 'automatic' : $mode, 'using_merchant_default' => $isDefault];
+        }
+
+        return new Response(200, $balance->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/cash_balance/fund_cash_balance */
+    private function fund(RecordedRequest $request, ApiVersion $version, string $customer): Response
+    {
+        $given = Input::read($request, $version, self::FUND);
+        $balance = $this->find($customer, $request);
+        $currency = is_string($given['currency'] ?? null) ? $given['currency'] : '';
+        $amount = is_int($given['amount'] ?? null) && $given['amount'] > 0 ? $given['amount'] : throw StripeError::rule('The amount has to be at least 1.', 'amount', 'parameter_invalid_integer');
+        [$type] = self::TRANSFERS[$currency] ?? throw StripeError::rule("There are no bank transfers in {$currency}.");
+        $available = array_filter($balance->map('available'), is_int(...));
+        $available[$currency] = ($available[$currency] ?? 0) + $amount;
+        $balance->values['available'] = $available;
+        $from = match ($type) {
+            'eu_bank_transfer' => ['bic' => 'TESTDEFFXXX', 'iban_last4' => '0000', 'sender_name' => 'Test Sender'],
+            'gb_bank_transfer' => ['account_number_last4' => '2345', 'sender_name' => 'Test Sender', 'sort_code' => '108800'],
+            'jp_bank_transfer' => ['sender_bank' => 'Test Bank', 'sender_branch' => 'Test', 'sender_name' => 'Test Sender'],
+            'us_bank_transfer' => ['network' => 'ach', 'sender_name' => 'Test Sender'],
+            default => null, // The specification has no details for Mexico.
+        };
+        $movement = $this->library->add(new Record('customer_cash_balance_transaction', Id::make('ccsbtxn'), $request->account(), [
+            'currency' => $currency,
+            'customer' => $customer,
+            'ending_balance' => $available[$currency],
+            'funded' => ['bank_transfer' => [...($from === null ? [] : [$type => $from]), 'reference' => $given['reference'] ?? null, 'type' => $type]],
+            'net_amount' => $amount,
+            'type' => 'funded',
+        ]));
+        $this->events->record('customer_cash_balance_transaction.created', $movement);
+        $this->events->record('cash_balance.funds_available', $balance);
+
+        return new Response(200, $movement->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/funding_instructions/create */
+    private function instruct(RecordedRequest $request, ApiVersion $version, string $customer): Response
+    {
+        $given = Input::read($request, $version, self::INSTRUCTIONS);
+        $this->find($customer, $request);
+        $currency = is_string($given['currency'] ?? null) ? $given['currency'] : '';
+        $wanted = is_array($given['bank_transfer'] ?? null) ? $given['bank_transfer'] : [];
+        [$type, $country, $addresses] = self::TRANSFERS[$currency] ?? [null, '', []];
+        if ($type !== ($wanted['type'] ?? null)) {
+            throw StripeError::rule('This kind of bank transfer does not take the currency '.$currency.'.');
+        }
+        $address = ['city' => 'Test', 'country' => $country, 'line1' => '1 Test Street', 'line2' => null, 'postal_code' => '00000', 'state' => 'Test'];
+        $shown = [];
+        foreach ($addresses as $kind => $networks) {
+            $shown[] = [
+                $kind => ['account_holder_address' => $address, 'account_holder_name' => 'Test Holder', 'bank_address' => $address, ...self::ACCOUNTS[$kind]],
+                'supported_networks' => $networks,
+                'type' => $kind,
+            ];
+        }
+
+        return new Response(200, Specification::complete('funding_instructions', [
+            'object' => 'funding_instructions',
+            'bank_transfer' => ['country' => $country, 'financial_addresses' => $shown, 'type' => $type],
+            'currency' => $currency,
+            'funding_type' => 'bank_transfer',
+        ], $version));
+    }
+
+    private function find(string $id, RecordedRequest $request): Record
+    {
+        $customer = $this->vault->customer($id, $request->account());
+        if ($customer === null || $customer->isDeleted) {
+            throw StripeError::noSuchCustomer($id, 404, 'customer');
+        }
+
+        return $this->library->record('cash_balance', $id, $request->account()) ?? $this->library->add(new Record('cash_balance', $id, $request->account(), [
+            'available' => null,
+            'customer' => $id,
+            'settings' => ['reconciliation_mode' => 'automatic', 'using_merchant_default' => true],
+        ]));
+    }
+}

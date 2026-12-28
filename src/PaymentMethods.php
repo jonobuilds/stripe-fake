@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
+
 /**
  * The PaymentMethod endpoints and the rules that Stripe documents for them.
  *
  * @internal
  */
-final readonly class PaymentMethods
+final readonly class PaymentMethods implements Endpoints
 {
     private const RETRIEVE = 'GET /v1/payment_methods/{payment_method}';
 
@@ -26,6 +28,21 @@ final readonly class PaymentMethods
     private const DETACH = 'POST /v1/payment_methods/{payment_method}/detach';
 
     public function __construct(private Vault $vault, private Events $events, private Billing $billing) {}
+
+    /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
+    public function routes(): array
+    {
+        return [
+            'GET /v1/customers/{id}/payment_methods' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->listOfCustomer($request, $id, $version),
+            'GET /v1/customers/{id}/payment_methods/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id, string $innerId): Response => $this->retrieveOfCustomer($request, $id, $innerId, $version),
+            'GET /v1/payment_methods' => fn (RecordedRequest $request, ApiVersion $version): Response => $this->list($request, $version),
+            'POST /v1/payment_methods' => fn (RecordedRequest $request, ApiVersion $version): Response => $this->create($request, $version),
+            'POST /v1/payment_methods/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->update($request, $id, $version),
+            'GET /v1/payment_methods/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->retrieve($request, $id, $version),
+            'POST /v1/payment_methods/{id}/attach' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->attach($request, $id, $version),
+            'POST /v1/payment_methods/{id}/detach' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->detach($request, $id, $version),
+        ];
+    }
 
     /** @link https://docs.stripe.com/api/payment_methods/create */
     public function create(RecordedRequest $request, ApiVersion $version): Response

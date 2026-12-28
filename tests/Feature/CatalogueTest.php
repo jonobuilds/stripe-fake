@@ -202,12 +202,9 @@ it('stops the test instead of ignoring what it does not model', function (Closur
     StripeFake::finish();
 })->with([
     'tiers' => [fn () => price(['tiers' => [['up_to' => 'inf', 'unit_amount' => 1]]]), 'the tiers parameter'],
-    'tax code' => [fn () => product(['tax_code' => 'txcd_1']), 'the tax_code parameter'],
-    'metered use' => [fn () => price(['recurring' => ['interval' => 'month', 'usage_type' => 'metered']]), 'recurring[usage_type]=metered'],
-    'unknown part of recurring' => [fn () => price(['recurring' => ['interval' => 'month', 'meter' => 'mtr_1']]), 'recurring[meter]'],
+    'part of recurring' => [fn () => price(['recurring' => ['interval' => 'month', 'trial_period_days' => 7]]), 'recurring[trial_period_days]'],
     'part of a new product' => [fn () => price(['product_data' => ['name' => 'x', 'tax_code' => 'txcd_1']]), 'product_data[tax_code]'],
     'list by date' => [fn () => stripe()->prices->all(['created' => ['gte' => 1]]), 'the created parameter'],
-    'search' => [fn () => stripe()->products->search(['query' => 'x']), '/v1/products/search'],
 ]);
 
 // https://docs.stripe.com/api/prices/list "sorted by creation date, with the most recently created prices appearing first"

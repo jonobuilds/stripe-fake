@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
 use LogicException;
 
 /**
@@ -11,7 +12,7 @@ use LogicException;
  *
  * @internal
  */
-final class SetupIntents
+final class SetupIntents implements Endpoints
 {
     private const CREATE = 'POST /v1/setup_intents';
 
@@ -28,12 +29,28 @@ final class SetupIntents
         private readonly Vault $vault,
         private readonly Events $events,
         private readonly Billing $billing,
+        private readonly Library $library,
+        private readonly ConfirmationTokens $tokens,
         public readonly OutcomeQueue $outcomes = new OutcomeQueue,
     ) {}
+
+    /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
+    public function routes(): array
+    {
+        return [
+            'POST /v1/setup_intents' => fn (RecordedRequest $request, ApiVersion $version): Response => $this->create($request, $version),
+            'GET /v1/setup_intents/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->retrieve($request, $id, $version),
+            'POST /v1/setup_intents/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->update($request, $id, $version),
+            'POST /v1/setup_intents/{id}/cancel' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->cancel($request, $id, $version),
+            'POST /v1/setup_intents/{id}/confirm' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->confirm($request, $id, $version),
+        ];
+    }
 
     /** @link https://docs.stripe.com/api/setup_intents/create */
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
+        $sent = $request;
+        $request = $this->tokens->replace($request, 'setup_intent');
         $params = Parameters::read($request, $version, self::CREATE, [
             'automatic_payment_methods', 'confirm', 'customer', 'description', 'metadata', 'payment_method',
             'payment_method_types', 'return_url', 'usage',
@@ -59,6 +76,7 @@ final class SetupIntents
         }
         $this->usePaymentMethod($setup, $params);
         $this->setups[$setup->id] = $setup;
+        $this->tokens->wasUsed($sent, 'setup_intent', $setup->id);
 
         if ($confirm) {
             return $this->attempt($setup, $params, $version, isNew: true);
@@ -66,6 +84,11 @@ final class SetupIntents
         $this->events->record('setup_intent.created', $setup);
 
         return new Response(200, $setup->toArray($version));
+    }
+
+    public function showNoMethods(string $id): void
+    {
+        $this->setups[$id]->automaticPaymentMethods = null;
     }
 
     /** @link https://docs.stripe.com/api/setup_intents/retrieve */
@@ -79,6 +102,8 @@ final class SetupIntents
     /** @link https://docs.stripe.com/api/setup_intents/confirm */
     public function confirm(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
+        $sent = $request;
+        $request = $this->tokens->replace($request, 'setup_intent');
         $params = Parameters::read($request, $version, self::CONFIRM, ['payment_method', 'return_url']);
         $setup = $this->find($id, $request);
 
@@ -101,6 +126,7 @@ final class SetupIntents
         }
         AutomaticPaymentMethods::ensureReturnUrl($setup->automaticPaymentMethods, $params);
         $this->usePaymentMethod($setup, $params);
+        $this->tokens->wasUsed($sent, 'setup_intent', $setup->id);
 
         return $this->attempt($setup, $params, $version);
     }
@@ -162,6 +188,8 @@ final class SetupIntents
     /** Sends the event about what happened to a setup, and lets the subscription that it is for use the card. */
     public function announce(SetupIntent $setup): void
     {
+        $status = ['requires_action' => 'requires_action', 'succeeded' => 'succeeded'][$setup->status] ?? 'failed';
+        $this->note($setup, $status, $this->vault->card($setup->paymentMethod));
         $this->events->setup($setup);
         $this->billing->setupChanged($setup);
     }
@@ -203,9 +231,9 @@ final class SetupIntents
     }
 
     /** The subscription has another card now. */
-    public function giveUp(SetupIntent $setup): void
+    public function giveUp(SetupIntent $setup, ?string $reason = null): void
     {
-        $setup->cancel(null);
+        $setup->cancel($reason);
         $this->events->setup($setup);
     }
 
@@ -221,6 +249,37 @@ final class SetupIntents
     public function onAnyAccount(string $id): ?SetupIntent
     {
         return $this->setups[$id] ?? null;
+    }
+
+    /** @return array<string, SetupIntent> By ID, oldest first. */
+    public function all(?string $account): array
+    {
+        return array_filter($this->setups, fn (SetupIntent $setup): bool => $setup->account === $account);
+    }
+
+    /**
+     * How the last attempt goes, for the list of attempts.
+     *
+     * @link https://docs.stripe.com/api/setup_attempts/object
+     *
+     * @param  'failed'|'requires_action'|'succeeded'  $status
+     */
+    private function note(SetupIntent $setup, string $status, ?PaymentMethod $card): void
+    {
+        if ($setup->latestAttempt === null) {
+            return;
+        }
+        $isFailed = $status === 'failed'; // Stripe test mode then says nothing about the card. Checked on 2026-12-28.
+        $details = $card === null || $isFailed ? [] : $card->inSetupAttempt($setup->hadSavedCard ? 'unchecked' : 'pass');
+        $this->library->add(new Record('setup_attempt', $setup->latestAttempt, $setup->account, [
+            'customer' => $setup->customer,
+            'payment_method' => $card->id ?? $setup->paymentMethod,
+            'payment_method_details' => ['card' => $details + array_fill_keys(['brand', 'checks', 'country', 'exp_month', 'exp_year', 'fingerprint', 'funding', 'last4', 'network', 'three_d_secure', 'wallet'], null), 'type' => 'card'],
+            'setup_error' => $isFailed ? $setup->lastSetupError : null,
+            'setup_intent' => $setup->id,
+            'status' => $status,
+            'usage' => $setup->usage,
+        ]));
     }
 
     /** The customer chose a card in the browser. */
@@ -253,6 +312,7 @@ final class SetupIntents
         $planned = $this->outcomes->take() ?? TestCards::setup($card);
 
         $setup->start();
+        $setup->hadSavedCard = $card->customer !== null;
         if ($planned->code !== null) {
             $this->vault->wasDeclined($card->id);
             $error = CardDecline::error($planned->code);
@@ -261,6 +321,7 @@ final class SetupIntents
                 $this->events->record('setup_intent.created', $setup);
             }
             $setup->fail($error);
+            $this->note($setup, 'failed', $card);
             $this->events->setup($setup);
 
             throw StripeError::setupDeclined($setup, $version);

@@ -22,6 +22,8 @@ final class Product
 
     public ?string $unitLabel = null;
 
+    public ?string $taxCode = null;
+
     public ?string $statementDescriptor = null;
 
     public ?bool $isShippable = null;
@@ -57,7 +59,7 @@ final class Product
             'package_dimensions' => null,
             'shippable' => $this->isShippable,
             'statement_descriptor' => $this->statementDescriptor,
-            'tax_code' => null,
+            'tax_code' => $this->taxCode,
             'unit_label' => $this->unitLabel,
             'updated' => $this->updated,
             'url' => $this->url,

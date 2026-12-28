@@ -25,6 +25,25 @@ final class OutcomeQueue
         return array_shift($this->planned);
     }
 
+    /**
+     * Something that the application did not ask for ends in one way, and leaves alone what the test planned.
+     *
+     * @template T
+     *
+     * @param  callable(): T  $do
+     * @return T
+     */
+    public function instead(PlannedOutcome $outcome, callable $do): mixed
+    {
+        $planned = $this->planned;
+        $this->planned = [$outcome];
+        try {
+            return $do();
+        } finally {
+            $this->planned = $planned;
+        }
+    }
+
     /** @return list<string> */
     public function unused(): array
     {

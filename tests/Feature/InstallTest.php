@@ -112,11 +112,11 @@ it('refuses to install when stripe-php already holds a live key', function () {
 it('names an unexpected endpoint and explains how to register a response', function () {
     StripeFake::install();
 
-    $error = thrownBy(fn () => stripe()->coupons->create(['name' => 'Mug']));
+    $error = thrownBy(fn () => stripe()->issuing->cardholders->create(['name' => 'Sam']));
 
     expect($error)->toBeInstanceOf(UnsupportedRequest::class)
         ->and($error)->not->toBeInstanceOf(ApiErrorException::class)
-        ->and($error->getMessage())->toContain('POST /v1/coupons')->toContain("respondTo('POST', '/v1/coupons'");
+        ->and($error->getMessage())->toContain('POST /v1/issuing/cardholders')->toContain("respondTo('POST', '/v1/issuing/cardholders'");
 
     expect(StripeFake::finish())->toBe([$error->getMessage()]);
 });

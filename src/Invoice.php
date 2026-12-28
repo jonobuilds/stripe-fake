@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 /**
- * An invoice for one period of a subscription. The first one is finalised at once, and the others start as a draft.
+ * An invoice, for a subscription or on its own. It starts as a draft, which can still change.
+ *
+ * Its amounts and states come from Stripe test mode, checked on 2026-12-28.
  *
  * @internal
  *
- * @link https://docs.stripe.com/billing/subscriptions/overview
+ * @link https://docs.stripe.com/invoicing/overview
  */
 final class Invoice
 {
@@ -17,7 +19,10 @@ final class Invoice
 
     public readonly int $created;
 
-    public readonly int $amount;
+    public string $currency;
+
+    /** Without one, Stripe takes the currency of the account. The fake does not know it, so the first item decides. */
+    public bool $isCurrencyKnown = true;
 
     public readonly ?string $account;
 
@@ -26,7 +31,14 @@ final class Invoice
     /** Stripe chooses the time of each retry. This is the fake's own: https://docs.stripe.com/billing/revenue-recovery/smart-retries */
     private const UNTIL_NEXT_ATTEMPT = 48 * self::HOUR;
 
-    /** @var 'draft'|'open'|'paid'|'void' */
+    /** @link https://docs.stripe.com/currencies#minimum-and-maximum-charge-amounts */
+    private const SMALLEST_CHARGE = [
+        'aed' => 200, 'aud' => 50, 'brl' => 50, 'cad' => 50, 'chf' => 50, 'czk' => 1500, 'dkk' => 250, 'eur' => 50, 'gbp' => 30, 'hkd' => 400,
+        'huf' => 17500, 'inr' => 50, 'jpy' => 50, 'mxn' => 1000, 'myr' => 200, 'nok' => 300, 'nzd' => 50, 'pln' => 200, 'ron' => 200, 'sek' => 300,
+        'sgd' => 50, 'thb' => 1000, 'usd' => 50,
+    ];
+
+    /** @var 'draft'|'open'|'paid'|'uncollectible'|'void'|'deleted' */
     public string $status = 'draft';
 
     public ?PaymentIntent $payment = null;
@@ -44,11 +56,69 @@ final class Invoice
     /** When Stripe tries again by itself. */
     public ?int $nextAttemptAt = null;
 
-    /** Whether it starts the subscription. */
-    public readonly bool $isFirst;
+    public bool $isDeleted = false;
 
-    /** @var array{start: int, end: int} What came before it. For the first invoice that is nothing. */
-    private readonly array $period;
+    public ?string $description = null;
+
+    public ?string $footer = null;
+
+    public ?string $statementDescriptor = null;
+
+    /** @var array<array-key, mixed> */
+    public array $metadata = [];
+
+    public ?string $defaultPaymentMethod = null;
+
+    /** @var 'charge_automatically'|'send_invoice' */
+    public string $collectionMethod = 'charge_automatically';
+
+    public ?int $dueDate = null;
+
+    /** @var list<Discount> */
+    public array $discounts;
+
+    /** @var list<Record> For the lines without tax rates of their own. */
+    public array $taxRates;
+
+    /** Paid without Stripe, such as in cash. */
+    public bool $isPaidElsewhere = false;
+
+    /** Stripe does not count that as an attempt. */
+    public bool $isPaidInCheckout = false;
+
+    /** Whether its subscription had no invoice before, which its payment tells. */
+    public readonly bool $isEarliest;
+
+    /** Why Stripe gave it up by itself. */
+    public ?string $givenUpFor = null;
+
+    /** What credit notes took off it before it was paid. */
+    private int $creditedBefore = 0;
+
+    /** What credit notes gave back after it was paid. */
+    public int $creditedAfter = 0;
+
+    public int $creditNotes = 0;
+
+    /** How your platform and a connected account share its money, apart from what the subscription says. */
+    public ConnectTerms $terms;
+
+    /** The accepted quote that it is for. */
+    public ?string $quote = null;
+
+    /** Only a preview has none. */
+    public bool $isPreview = false;
+
+    /** Whether a preview is about the next period, and not about what a change costs now. */
+    private bool $isLater = true;
+
+    private ?int $prorationDate = null;
+
+    /** @var array{start: int, end: int} */
+    private array $period;
+
+    /** @var array{starting: int, ending: int, due: int}|null Fixed when it is finalised. Before that they follow the customer. */
+    private ?array $settled = null;
 
     private ?int $finalizedAt = null;
 
@@ -58,55 +128,313 @@ final class Invoice
 
     private ?int $voidedAt = null;
 
+    private ?int $givenUpAt = null;
+
     /** @var array<string, mixed> The customer as they were when the invoice was finalised. */
-    private readonly array $customer;
+    private array $customerThen = [];
 
     /** @var array<array-key, mixed> */
-    private readonly array $metadata;
+    private readonly array $subscriptionMetadata;
 
     /** @var list<string>|null */
     private readonly ?array $paymentMethodTypes;
 
-    /** @param  list<InvoiceLine>  $lines */
-    public function __construct(public readonly Subscription $subscription, Customer $customer, private readonly array $lines)
-    {
+    /** @param  list<InvoiceLine>  $lines  As Stripe shows them: the newest invoice item first, and the periods of a subscription last. */
+    private function __construct(
+        public readonly ?Subscription $subscription,
+        public readonly Customer $customer,
+        public string $reason,
+        string $currency,
+        private array $lines,
+        ?int $periodStart = null,
+        ?int $created = null,
+    ) {
+        $this->terms = $subscription === null ? new ConnectTerms : $subscription->shared->terms();
         $this->id = Id::make('in');
         $this->paymentId = Id::make('inpay');
-        $this->created = $subscription->periodStart;
-        $this->isFirst = $subscription->latestInvoice === null;
-        $this->period = ['start' => $subscription->latestInvoice->lines[0]->period['start'] ?? $this->created, 'end' => $this->created];
-        $this->account = $subscription->account;
-        $this->amount = array_sum(array_map(fn (InvoiceLine $line): int => $line->amount, $lines));
-        $this->customer = [
-            'customer' => $customer->id,
-            'customer_address' => $customer->address,
-            'customer_email' => $customer->email,
-            'customer_name' => $customer->name,
-            'customer_phone' => $customer->phone,
-        ];
-        $this->metadata = $subscription->metadata;
-        $this->paymentMethodTypes = $subscription->paymentMethodTypes;
+        $this->created = $created ?? $subscription?->now() ?? $customer->now();
+        $this->currency = $currency;
+        $this->period = ['start' => $periodStart ?? $this->created, 'end' => $this->created];
+        $this->account = $customer->account;
+        $this->subscriptionMetadata = $subscription->metadata ?? [];
+        $this->paymentMethodTypes = $subscription?->paymentMethodTypes;
+        $this->isEarliest = $subscription !== null && $subscription->latestInvoice === null;
+        $this->taxRates = $subscription->taxRates ?? [];
+        $discounts = $subscription === null || $subscription->discounts === [] ? $customer->discounts() : $subscription->discounts;
+        $this->discounts = array_values(array_filter($discounts, fn (Discount $discount): bool => $discount->appliesAt($this->created)));
+        foreach ($lines as $line) {
+            $this->take($line);
+        }
+    }
+
+    /** @var list<array<string, mixed>> The tax IDs of the customer when the invoice became final. */
+    private array $taxIdsThen = [];
+
+    /** @return list<array<string, mixed>> */
+    private function taxIdsNow(): array
+    {
+        return array_map(fn (Record $id): array => ['type' => $id->text('type'), 'value' => $id->text('value')], $this->customer->taxIds === null ? [] : ($this->customer->taxIds)());
+    }
+
+    /** A copy keeps the balance that its customer had. */
+    private bool $countsBalance = true;
+
+    public function __clone()
+    {
+        $this->customer = clone $this->customer;
+    }
+
+    /**
+     * The invoice for a period that has just begun.
+     *
+     * @param  list<InvoiceLine>  $lines
+     */
+    public static function ofPeriod(Subscription $subscription, Customer $customer, array $lines): self
+    {
+        $invoice = $subscription->hasBegun
+            ? new self($subscription, $customer, 'subscription_cycle', $subscription->currency, $lines, $subscription->previousStart(), $subscription->periodStart)
+            : new self($subscription, $customer, 'subscription_create', $subscription->currency, $lines, $subscription->periodStart, $subscription->created);
+        $invoice->collectAs($subscription);
+
+        return $invoice;
+    }
+
+    /**
+     * The invoice for a change, or for the end, of a subscription.
+     *
+     * @param  'subscription_cycle'|'subscription_update'  $reason
+     * @param  list<InvoiceLine>  $lines
+     * @param  int|null  $periodStart  That of the current period when null.
+     */
+    public static function ofChange(Subscription $subscription, Customer $customer, string $reason, array $lines, ?int $periodStart = null): self
+    {
+        $invoice = new self($subscription, $customer, $reason, $subscription->currency, $lines, $periodStart ?? $subscription->periodStart);
+        $invoice->collectAs($subscription);
+
+        return $invoice;
+    }
+
+    /** Stripe charges a card for it, or sends it to the customer. */
+    private function collectAs(Subscription $subscription): void
+    {
+        $this->collectionMethod = $subscription->collectionMethod;
+        $this->dueDate = $subscription->daysUntilDue === null ? null : $this->created + $subscription->daysUntilDue * 24 * self::HOUR;
+    }
+
+    /**
+     * What it says about the payment. The percentages of a subscription count for its periods only, and a fee of the invoice itself comes first.
+     *
+     * @link https://docs.stripe.com/connect/subscriptions#calculate-fee-percent
+     */
+    public function connectTerms(): ConnectTerms
+    {
+        $shared = in_array($this->reason, ['subscription_create', 'subscription_cycle', 'upcoming'], true) ? $this->subscription?->shared : null;
+        $due = max(0, $this->amountDue());
+        $fee = $this->terms->fee ?? SharedRevenue::part($due, $shared?->feePercent);
+
+        return new ConnectTerms(
+            $fee === null ? null : min($fee, $due),
+            $this->terms->onBehalfOf,
+            $this->terms->destination,
+            $this->terms->amount ?? SharedRevenue::part($due, $shared?->amountPercent),
+        );
+    }
+
+    public function isSent(): bool
+    {
+        return $this->collectionMethod === 'send_invoice';
+    }
+
+    /**
+     * An invoice that the application makes itself.
+     *
+     * @param  list<InvoiceLine>  $lines
+     */
+    public static function manual(Customer $customer, string $currency, array $lines, ?Subscription $subscription): self
+    {
+        $invoice = new self($subscription, $customer, 'manual', $currency, $lines, $subscription?->periodStart);
+        // Items of a subscription bring its period with them.
+        foreach ($lines as $line) {
+            $of = $line->item instanceof InvoiceItem ? $line->item->subscription : null;
+            if ($of !== null) {
+                $invoice->period = ['start' => $of->periodStart, 'end' => max($line->period()['end'], $invoice->period['end'])];
+            }
+        }
+
+        return $invoice;
+    }
+
+    /**
+     * What the next invoice would be.
+     *
+     * @param  list<InvoiceLine>  $lines
+     * @param  array{start: int, end: int}  $period
+     */
+    public static function preview(Subscription $subscription, Customer $customer, string $reason, array $lines, array $period, bool $isLater, ?int $from = null): self
+    {
+        $preview = new self($subscription, clone $customer, $reason, $subscription->currency, [], $period['start'], $period['end']);
+        $preview->lines = $lines; // Without telling the items, which stay free for the real one.
+        $preview->isPreview = $preview->isCollecting = true;
+        $preview->isLater = $isLater;
+        $preview->prorationDate = $from;
+        $preview->nextAttemptAt = $isLater ? $period['end'] + self::HOUR : null;
+
+        return $preview;
+    }
+
+    public function isFirst(): bool
+    {
+        return $this->reason === 'subscription_create';
+    }
+
+    /** @return list<InvoiceLine> */
+    public function lines(): array
+    {
+        return $this->lines;
+    }
+
+    public function add(InvoiceItem $item): void
+    {
+        $line = InvoiceLine::ofItem($item);
+        array_unshift($this->lines, $line);
+        $this->take($line);
+    }
+
+    public function remove(InvoiceItem $item): void
+    {
+        $this->lines = array_values(array_filter($this->lines, fn (InvoiceLine $line): bool => $line->item !== $item));
+        $item->invoice = null;
+    }
+
+    /** Frees its items, because it was never kept. */
+    public function letGo(): void
+    {
+        foreach ($this->lines as $line) {
+            if ($line->item instanceof InvoiceItem) {
+                $line->item->invoice = null;
+            }
+        }
+    }
+
+    private function take(InvoiceLine $line): void
+    {
+        if ($line->item instanceof InvoiceItem) {
+            $line->item->invoice = $this;
+        }
+    }
+
+    public function total(): int
+    {
+        return $this->sums()->total;
+    }
+
+    /** With the discounts and taxes of every line. */
+    public function sums(): Sums
+    {
+        return Sums::of($this->lines, $this->discounts, $this->taxRates);
+    }
+
+    /** What the customer has to pay, after the balance that they had. */
+    public function amountDue(): int
+    {
+        return $this->settled === null ? max(0, $this->total() + $this->startingBalance()) : $this->settled['due'] - $this->creditedBefore;
+    }
+
+    /** @link https://docs.stripe.com/invoicing/integration/programmatic-credit-notes */
+    public function credit(int $amount): void
+    {
+        if ($this->status === 'paid') {
+            $this->creditedAfter += $amount;
+
+            return;
+        }
+        $this->creditedBefore += $amount;
+        if ($this->payment !== null && $this->amountDue() > 0) {
+            $this->payment->amount = $this->amountDue();
+        }
+    }
+
+    /** Whether nothing was left to pay after its credit notes. */
+    public function isCredited(): bool
+    {
+        return $this->creditedBefore > 0 && $this->amountDue() === 0;
+    }
+
+    /** How finalising it changes the balance of the customer. */
+    public function balanceChange(): int
+    {
+        return $this->settled === null ? 0 : $this->settled['ending'] - $this->settled['starting'];
+    }
+
+    /** What the balance of the customer comes to is only stored when an invoice is finalised, and events compare what is stored. Checked in Stripe test mode on 2026-12-28. */
+    public function withoutBalance(): self
+    {
+        $stored = clone $this;
+        $stored->countsBalance = false;
+
+        return $stored;
+    }
+
+    /** A credit only counts against something that costs money. */
+    private function startingBalance(): int
+    {
+        return ! $this->countsBalance ? 0 : $this->settled['starting'] ?? ($this->isPreview && $this->total() <= 0 ? 0 : $this->customer->balanceIn($this->currency));
+    }
+
+    /**
+     * The address that the customer gave for this invoice only.
+     *
+     * @param  array<array-key, mixed>|null  $address
+     */
+    public function billTo(?array $address): void
+    {
+        $this->customerThen['customer_address'] = $address;
+    }
+
+    /** The time for this invoice, which is that of its subscription. */
+    public function now(): int
+    {
+        return $this->subscription?->now() ?? $this->customer->now();
     }
 
     /** @link https://docs.stripe.com/billing/invoices/subscription "Stripe waits one hour" before it finalises the invoice of a renewal. */
     public function collectLater(): void
     {
         $this->isCollecting = true;
-        $this->nextAttemptAt = $this->created + self::HOUR;
+        $this->nextAttemptAt = $this->now() + self::HOUR;
     }
 
+    /**
+     * The number and the amounts are now fixed. Too small an amount is not charged, but added to the balance.
+     *
+     * @link https://docs.stripe.com/invoicing/integration/workflow-transitions
+     * @link https://docs.stripe.com/billing/customer/balance
+     */
     public function finalize(string $number): void
     {
+        $this->taxIdsThen = $this->taxIdsNow();
+        $sum = $this->total() + $this->startingBalance();
+        $due = $sum < (self::SMALLEST_CHARGE[$this->currency] ?? 1) ? 0 : $sum;
+        $this->settled = ['starting' => $this->startingBalance(), 'ending' => $sum - $due, 'due' => $due];
+        $this->customerThen = $this->customerNow();
         $this->status = 'open';
         $this->number = $number;
-        $this->finalizedAt = $this->nextAttemptAt ?? $this->created;
-        $this->nextAttemptAt = null;
-        $this->subscription->moveTo($this->finalizedAt);
+        $this->finalizedAt = $this->reason === 'manual' ? $this->now() : $this->nextAttemptAt ?? $this->now();
+        if ($this->reason !== 'manual') {
+            $this->nextAttemptAt = null;
+        }
+        $this->subscription?->moveTo($this->finalizedAt);
+    }
+
+    /** Whether Stripe refuses to charge so little. */
+    public static function isTooSmall(int $amount, string $currency): bool
+    {
+        return $amount < (self::SMALLEST_CHARGE[$currency] ?? 1);
     }
 
     public function planNextAttempt(): void
     {
-        $this->nextAttemptAt = $this->subscription->now() + self::UNTIL_NEXT_ATTEMPT;
+        $this->nextAttemptAt = $this->now() + self::UNTIL_NEXT_ATTEMPT;
     }
 
     public function stopCollecting(): void
@@ -119,10 +447,12 @@ final class Invoice
     public function pay(): void
     {
         $this->status = 'paid';
-        $this->isAttempted = true;
-        $this->attemptCount = $this->amount === 0 ? 0 : max(1, $this->attemptCount);
+        if (! $this->isPaidElsewhere && $this->attached === null) {
+            $this->isAttempted = true;
+            $this->attemptCount = $this->amountDue() === 0 || $this->isPaidInCheckout ? 0 : max(1, $this->attemptCount);
+        }
         $this->stopCollecting();
-        $this->paidAt = $this->subscription->now();
+        $this->paidAt = $this->now();
     }
 
     public function fail(): void
@@ -136,7 +466,15 @@ final class Invoice
     {
         $this->status = 'void';
         $this->stopCollecting();
-        $this->voidedAt = $this->subscription->now();
+        $this->voidedAt = $this->now();
+    }
+
+    /** @link https://docs.stripe.com/api/invoices/mark_uncollectible */
+    public function giveUp(): void
+    {
+        $this->status = 'uncollectible';
+        $this->stopCollecting();
+        $this->givenUpAt = $this->now();
     }
 
     /**
@@ -148,25 +486,74 @@ final class Invoice
      */
     public function payments(): array
     {
-        return [
-            'object' => 'list',
-            'data' => $this->payment === null ? [] : [[
-                'id' => $this->paymentId,
-                'object' => 'invoice_payment',
-                'amount_paid' => $this->status === 'paid' ? $this->amount : null,
-                'amount_requested' => $this->amount,
-                'created' => $this->finalizedAt,
-                'currency' => $this->subscription->currency,
-                'invoice' => $this->id,
-                'is_default' => true,
-                'livemode' => false,
-                'payment' => ['payment_intent' => $this->payment->id, 'type' => 'payment_intent'],
-                'status' => ['draft' => 'open', 'open' => 'open', 'paid' => 'paid', 'void' => 'canceled'][$this->status],
-                'status_transitions' => ['canceled_at' => $this->voidedAt, 'paid_at' => $this->paidAt],
-            ]],
-            'has_more' => false,
-            'url' => '/v1/invoices/payments',
-        ];
+        return ['object' => 'list', 'data' => array_map(fn (Record $payment): array => $payment->toArray(ApiVersion::December2026), $this->paidWith()), 'has_more' => false, 'url' => '/v1/invoices/payments'];
+    }
+
+    /** @return list<Record> The newest first. */
+    public function paidWith(): array
+    {
+        $all = array_filter([$this->paymentElsewhere(), $this->attachedPayment(), $this->ownPayment()]);
+        usort($all, fn (Record $one, Record $other): int => $other->created <=> $one->created);
+
+        return $all;
+    }
+
+    /** Money that did not go through Stripe. Checked in Stripe test mode on 2026-12-28. */
+    private function paymentElsewhere(): ?Record
+    {
+        return ! $this->isPaidElsewhere ? null : new Record('invoice_payment', $this->elsewhereId ??= Id::make('inpay'), $this->account, [
+            'amount_paid' => $this->amountDue(),
+            'amount_requested' => $this->amountDue(),
+            'currency' => $this->currency,
+            'invoice' => $this->id,
+            'is_default' => false,
+            'payment' => ['payment_record' => $this->recordId ??= Id::make('pr_test'), 'type' => 'payment_record'],
+            'status' => 'paid',
+            'status_transitions' => ['canceled_at' => null, 'paid_at' => $this->paidAt],
+        ], $this->elsewhereSince ??= time()); // Also in the real time when a test clock is ahead. Checked in Stripe test mode on 2026-12-28.
+    }
+
+    private ?string $elsewhereId = null;
+
+    private ?int $elsewhereSince = null;
+
+    private ?string $recordId = null;
+
+    /** A payment that was made apart from it. Checked in Stripe test mode on 2026-12-28. */
+    public ?PaymentIntent $attached = null;
+
+    private function attachedPayment(): ?Record
+    {
+        return $this->attached === null ? null : new Record('invoice_payment', $this->attachedId ??= Id::make('inpay'), $this->account, [
+            'amount_paid' => $this->amountDue(),
+            'amount_requested' => $this->amountDue(),
+            'currency' => $this->currency,
+            'invoice' => $this->id,
+            'is_default' => false,
+            'payment' => ['payment_intent' => $this->attached->id, 'type' => 'payment_intent'],
+            'status' => 'paid',
+            'status_transitions' => ['canceled_at' => null, 'paid_at' => $this->paidAt],
+        ], $this->paidAt);
+    }
+
+    private ?string $attachedId = null;
+
+    /** How its payment pays for it. @link https://docs.stripe.com/api/invoice-payment/object */
+    private function ownPayment(): ?Record
+    {
+        $isReplaced = $this->attached !== null || $this->isPaidElsewhere;
+
+        return $this->payment === null ? null : new Record('invoice_payment', $this->paymentId, $this->account, [
+            'amount_paid' => $this->status === 'paid' && ! $isReplaced ? $this->amountDue() : null,
+            'amount_requested' => $this->amountDue(),
+            'currency' => $this->currency,
+            'invoice' => $this->id,
+            'is_default' => ! $isReplaced,
+            'livemode' => false,
+            'payment' => ['payment_intent' => $this->payment->id, 'type' => 'payment_intent'],
+            'status' => $isReplaced ? 'canceled' : (['paid' => 'paid', 'void' => 'canceled'][$this->status] ?? 'open'),
+            'status_transitions' => $isReplaced ? ['canceled_at' => $this->paidAt, 'paid_at' => null] : ['canceled_at' => $this->voidedAt, 'paid_at' => $this->paidAt],
+        ], $this->finalizedAt);
     }
 
     /**
@@ -181,6 +568,24 @@ final class Invoice
         return $this->payment === null ? null : ['client_secret' => $this->payment->clientSecret(), 'type' => 'payment_intent'];
     }
 
+    /** @return array<string, mixed> */
+    private function customerNow(): array
+    {
+        return [
+            'customer' => $this->customer->id,
+            'customer_address' => $this->customer->address,
+            'customer_email' => $this->customer->email,
+            'customer_name' => $this->customer->name,
+            'customer_phone' => $this->customer->phone,
+        ];
+    }
+
+    /** Only one that never had a number can be deleted. */
+    public function isDraft(): bool
+    {
+        return $this->status === 'draft';
+    }
+
     /**
      * @link https://docs.stripe.com/api/invoices/object
      *
@@ -188,105 +593,118 @@ final class Invoice
      */
     public function toArray(ApiVersion $version): array
     {
+        if ($this->isDeleted) {
+            return ['id' => $this->id, 'object' => 'invoice', 'deleted' => true];
+        }
         $isOlder = $version === ApiVersion::August2023;
-        $isPaid = $this->status === 'paid';
         $isDraft = $this->status === 'draft';
+        $terms = $this->connectTerms();
+        $due = $this->amountDue();
+        // The older API version does not count what was paid elsewhere. Checked in Stripe test mode on 2026-12-28.
+        $paid = $this->status === 'paid' && ! ($isOlder && $this->isPaidElsewhere) ? $due : 0;
+        $sums = $this->sums();
+        $total = $sums->total;
+        $discounts = array_map(fn (array $one): array => ['amount' => $one['amount'], 'discount' => $one['discount']->id], $sums->totalDiscounts());
+        $taxes = $sums->totalTaxes();
 
         return [
-            'id' => $this->id,
+            ...($this->isPreview ? ($isOlder ? [] : ['id' => "upcoming_{$this->id}"]) : ['id' => $this->id]),
             'object' => 'invoice',
             'account_country' => null, // The country and name of your business.
             'account_name' => null,
             'account_tax_ids' => null,
-            'amount_due' => $this->amount,
-            'amount_paid' => $isPaid ? $this->amount : 0,
-            'amount_remaining' => $isPaid ? 0 : $this->amount,
+            'amount_due' => $due,
+            'amount_paid' => $paid,
+            'amount_remaining' => $due - $paid,
             'amount_shipping' => 0,
-            'application' => null,
+            'application' => $this->account === null ? null : Accounts::APPLICATION,
             'attempt_count' => $this->attemptCount,
             'attempted' => $this->isAttempted,
-            'auto_advance' => $this->isCollecting,
+            ...($this->isPreview && $isOlder ? [] : ['auto_advance' => $this->isCollecting && ($isOlder || $this->isLater)]),
             'automatic_tax' => ['enabled' => false, 'status' => null, ...($isOlder ? [] : ['disabled_reason' => null, 'liability' => null, 'provider' => null])],
-            'billing_reason' => $this->isFirst ? 'subscription_create' : 'subscription_cycle',
-            'collection_method' => 'charge_automatically',
+            'billing_reason' => $this->reason,
+            'collection_method' => $this->collectionMethod,
             'created' => $this->created,
-            'currency' => $this->subscription->currency,
+            'currency' => $this->currency,
             'custom_fields' => null,
-            ...$this->customer,
+            ...($isDraft ? $this->customerNow() : $this->customerThen),
             'customer_shipping' => null,
             'customer_tax_exempt' => 'none',
-            'customer_tax_ids' => [],
-            'default_payment_method' => null,
+            'customer_tax_ids' => $isDraft ? $this->taxIdsNow() : $this->taxIdsThen,
+            'default_payment_method' => $this->defaultPaymentMethod,
             'default_source' => null,
-            'default_tax_rates' => [],
-            'description' => null,
-            'discounts' => [],
-            'due_date' => null,
+            'default_tax_rates' => TaxRates::show($this->taxRates, $version),
+            'description' => $this->description,
+            'discounts' => array_column($this->discounts, 'id'),
+            'due_date' => $this->dueDate,
             'effective_at' => $this->finalizedAt,
-            'ending_balance' => $isDraft ? null : 0,
-            'footer' => null,
+            'ending_balance' => $this->isPreview ? min(0, $total + $this->startingBalance()) : $this->settled['ending'] ?? null,
+            'footer' => $this->footer,
             'from_invoice' => null,
-            'hosted_invoice_url' => $isDraft ? null : "https://invoice.stripe.com/i/{$this->id}",
-            'invoice_pdf' => $isDraft ? null : "https://pay.stripe.com/invoice/{$this->id}/pdf",
+            ...($this->isPreview && $isOlder ? [] : [
+                'hosted_invoice_url' => $isDraft ? null : "https://invoice.stripe.com/i/{$this->id}",
+                'invoice_pdf' => $isDraft ? null : "https://pay.stripe.com/invoice/{$this->id}/pdf",
+            ]),
             'last_finalization_error' => null,
             'latest_revision' => null,
             'lines' => [
                 'object' => 'list',
-                'data' => array_map(fn (InvoiceLine $line): array => $line->toArray($this, $version), $this->lines),
+                'data' => array_map(fn (InvoiceLine $line): array => $line->toArray($this, $version, $sums), $this->lines),
                 'has_more' => false,
                 'url' => "/v1/invoices/{$this->id}/lines",
             ],
             'livemode' => false,
-            'metadata' => (object) [],
-            'next_payment_attempt' => $this->nextAttemptAt,
+            'metadata' => (object) $this->metadata,
+            'next_payment_attempt' => $this->isSent() ? null : $this->nextAttemptAt,
             'number' => $this->number,
-            'on_behalf_of' => null,
+            'on_behalf_of' => $this->terms->onBehalfOf,
             'payment_settings' => ['default_mandate' => null, 'payment_method_options' => null, 'payment_method_types' => $this->paymentMethodTypes],
             'period_end' => $this->period['end'],
             'period_start' => $this->period['start'],
-            'post_payment_credit_notes_amount' => 0,
-            'pre_payment_credit_notes_amount' => 0,
+            'post_payment_credit_notes_amount' => $this->creditedAfter,
+            'pre_payment_credit_notes_amount' => $this->creditedBefore,
             'receipt_number' => null,
             'rendering' => null,
             'shipping_cost' => null,
             'shipping_details' => null,
-            'starting_balance' => 0,
-            'statement_descriptor' => null,
+            'starting_balance' => $total < 0 && $isDraft ? 0 : $this->startingBalance(),
+            'statement_descriptor' => $this->statementDescriptor,
             'status' => $this->status,
-            'status_transitions' => ['finalized_at' => $this->finalizedAt, 'marked_uncollectible_at' => null, 'paid_at' => $this->paidAt, 'voided_at' => $this->voidedAt],
-            'subtotal' => $this->amount,
-            'subtotal_excluding_tax' => $this->amount,
-            'test_clock' => null,
-            'total' => $this->amount,
-            'total_discount_amounts' => [],
-            'total_excluding_tax' => $this->amount,
-            'webhooks_delivered_at' => $this->created,
+            'status_transitions' => ['finalized_at' => $this->finalizedAt, 'marked_uncollectible_at' => $this->givenUpAt, 'paid_at' => $this->paidAt, 'voided_at' => $this->voidedAt],
+            'subtotal' => $sums->subtotal,
+            'subtotal_excluding_tax' => $sums->subtotal - $sums->inside(),
+            'test_clock' => $this->customer->clock?->id,
+            'total' => $total,
+            'total_discount_amounts' => $discounts,
+            'total_excluding_tax' => $total - $sums->tax(),
+            'webhooks_delivered_at' => $this->isPreview ? null : $this->created,
             ...($isOlder ? [
-                'application_fee_amount' => null,
-                'charge' => $this->payment?->latestCharge?->id,
-                'discount' => null,
-                'paid' => $isPaid,
-                'paid_out_of_band' => false,
-                'payment_intent' => $this->payment?->id,
-                'quote' => null,
-                'subscription' => $this->subscription->id,
-                'subscription_details' => ['metadata' => (object) $this->metadata],
-                'tax' => null,
-                'total_tax_amounts' => [],
-                'transfer_data' => null,
+                'application_fee_amount' => $terms->fee,
+                'charge' => $this->isPaidElsewhere ? null : $this->payment?->latestCharge?->id,
+                'discount' => ($this->discounts[0] ?? null)?->toArray($version),
+                'paid' => $this->status === 'paid',
+                'paid_out_of_band' => $this->isPaidElsewhere,
+                'payment_intent' => $this->isPaidElsewhere || $this->isCredited() ? null : $this->payment?->id,
+                'quote' => $this->quote,
+                'subscription' => $this->subscription?->id,
+                'subscription_details' => ['metadata' => $this->subscription === null ? null : (object) $this->subscriptionMetadata],
+                'tax' => $taxes === [] ? null : $sums->tax(),
+                'total_tax_amounts' => InvoiceLine::taxes($taxes, $version),
+                'transfer_data' => $terms->destination === null ? null : ['amount' => $terms->amount, 'destination' => $terms->destination],
             ] : [
                 'amount_overpaid' => 0,
-                'amount_paid_off_stripe' => 0, // The specification requires it, but Stripe test mode leaves it out. Checked on 2026-12-28.
-                'automatically_finalizes_at' => $isDraft ? $this->nextAttemptAt : null,
+                'amount_paid_off_stripe' => $this->isPaidElsewhere ? $due : 0, // The specification requires it, but Stripe test mode leaves it out. Checked on 2026-12-28.
+                ...($this->givenUpFor === null || $this->status !== 'uncollectible' ? [] : ['status_details' => ['uncollectible' => ['reason' => $this->givenUpFor]]]),
+                'automatically_finalizes_at' => $isDraft && ! $this->isPreview ? $this->nextAttemptAt : null,
                 'customer_account' => null,
                 'issuer' => ['type' => 'self'],
-                'parent' => [
+                'parent' => $this->quote !== null ? ['quote_details' => ['quote' => $this->quote], 'subscription_details' => null, 'type' => 'quote_details'] : ($this->subscription === null ? null : [
                     'quote_details' => null,
-                    'subscription_details' => ['metadata' => (object) $this->metadata, 'subscription' => $this->subscription->id],
+                    'subscription_details' => ['metadata' => (object) $this->subscriptionMetadata, 'subscription' => $this->subscription->id, ...($this->prorationDate !== null ? ['subscription_proration_date' => $this->prorationDate] : [])],
                     'type' => 'subscription_details',
-                ],
-                'total_pretax_credit_amounts' => [],
-                'total_taxes' => [],
+                ]),
+                'total_pretax_credit_amounts' => array_map(fn (array $one): array => $one + ['type' => 'discount'], $discounts),
+                'total_taxes' => InvoiceLine::taxes($taxes, $version),
             ]),
         ];
     }

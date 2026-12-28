@@ -25,6 +25,7 @@ final readonly class LastPayment
     {
         $payment = $this->processing();
         $this->payments->take($payment);
+        $this->events->charge($payment);
 
         return $this->events->record('payment_intent.succeeded', $payment);
     }

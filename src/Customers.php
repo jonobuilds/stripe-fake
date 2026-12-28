@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
+
 /**
  * The Customer endpoints and the rules that Stripe documents for them.
  *
  * @internal
  */
-final readonly class Customers
+final readonly class Customers implements Endpoints
 {
     private const CREATE = 'POST /v1/customers';
 
@@ -17,22 +19,45 @@ final readonly class Customers
 
     private const ADDRESS = ['city', 'country', 'line1', 'line2', 'postal_code', 'state'];
 
-    private const MODELLED = ['address', 'description', 'email', 'invoice_settings', 'metadata', 'name', 'phone'];
+    private const MODELLED = ['balance', 'address', 'coupon', 'description', 'email', 'invoice_settings', 'metadata', 'name', 'phone', 'preferred_locales', 'promotion_code', 'shipping', 'tax_exempt'];
 
-    public function __construct(private Vault $vault, private Events $events, private Billing $billing) {}
+    public function __construct(private Vault $vault, private Events $events, private Billing $billing, private Discounts $discounts, private Library $library, private TaxIds $taxIds) {}
+
+    /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
+    public function routes(): array
+    {
+        return [
+            'POST /v1/customers' => fn (RecordedRequest $request, ApiVersion $version): Response => $this->create($request, $version),
+            'GET /v1/customers/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->retrieve($request, $id, $version),
+            'POST /v1/customers/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->update($request, $id, $version),
+            'DELETE /v1/customers/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->delete($request, $id, $version),
+        ];
+    }
 
     /** @link https://docs.stripe.com/api/customers/create */
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::CREATE, [...self::MODELLED, 'payment_method']);
-        $customer = new Customer($request->account());
+        $params = Parameters::read($request, $version, self::CREATE, [...self::MODELLED, 'payment_method', 'tax_id_data', 'test_clock']);
+        $customer = new Customer($request->account(), TestClocks::named($params->string('test_clock'), $this->library, $params, $request->account()));
+        $customer->taxIds = fn (): array => $this->taxIds->of($customer->id, $customer->account);
         $given = $params->string('payment_method');
+        $attached = [];
         if ($given !== null) {
-            $this->vault->attach($this->vault->find($given, $customer->account, $params), $customer->id, $params);
+            $card = $this->vault->find($given, $customer->account, $params);
+            $this->vault->attach($card, $customer->id, $params);
+            $attached = [$given => $card->id];
         }
-        $this->change($customer, $params);
+        $this->change($customer, $params, $version, $attached);
+        $taxIds = array_map(
+            fn (Parameters $given): Record => $this->taxIds->draw($given->required('type'), $given->required('value'), $customer->id, $customer->account, param: 'tax_id_data[0][value]'),
+            $params->has('tax_id_data') ? $params->each('tax_id_data', ['type', 'value']) : [],
+        );
         $this->vault->addCustomer($customer);
         $this->events->record('customer.created', $customer);
+        foreach ($taxIds as $taxId) {
+            $this->taxIds->announce('created', $this->library->add($taxId));
+        }
+        $this->discounts->replace([], $customer->discounts(), $customer->created);
 
         return new Response(200, $customer->toArray($version));
     }
@@ -52,7 +77,9 @@ final readonly class Customers
         $params = Parameters::read($request, $version, self::UPDATE, self::MODELLED);
         $customer = $this->existing($id, $request);
         $before = clone $customer;
-        $this->change($customer, $params);
+        $this->change($customer, $params, $version);
+        $this->discounts->replace($before->discounts(), $customer->discounts(), time(), isSwapped: true);
+        $before->discount = $customer->discount; // That has events of its own. Checked in Stripe test mode on 2026-12-28.
         $this->events->changed('customer.updated', $before, $customer);
 
         return new Response(200, $customer->toArray($version));
@@ -78,11 +105,18 @@ final readonly class Customers
         return $customer === null || $customer->isDeleted ? throw StripeError::noSuchCustomer($id, $customer === null ? 404 : $statusWhenDeleted) : $customer;
     }
 
-    /** Everything is read before anything changes, so that a refused update leaves the customer as it was. */
-    private function change(Customer $customer, Parameters $params): void
+    /**
+     * Everything is read before anything changes, so that a refused update leaves the customer as it was.
+     *
+     * @param  array<string, string>  $attached  The ID of the card that the name of a test card has just made.
+     */
+    private function change(Customer $customer, Parameters $params, ApiVersion $version, array $attached = []): void
     {
+        $current = $customer->discounts();
+        $discounts = $version === ApiVersion::August2023 ? $this->discounts->readFor($params, new Purchase($customer->id, $customer->account, $customer->currency, null, time()), $version, $current) : $current;
         $address = $params->has('address') ? $this->address($params) : $customer->address;
-        $default = $this->defaultPaymentMethod($customer, $params);
+        $shipping = $this->shipping($customer, $params);
+        $default = $this->defaultPaymentMethod($customer, $params, $attached);
         $metadata = $params->metadata();
         $text = [];
         foreach (['description', 'email', 'name', 'phone'] as $name) {
@@ -90,8 +124,20 @@ final readonly class Customers
             $text[$name] = $value === '' ? null : $value;
         }
 
+        $balance = $params->string('balance');
+        if ($balance !== null && preg_match('/^-?[0-9]{1,12}$/', $balance) !== 1) {
+            throw StripeError::notAnInteger('balance');
+        }
+        if ($balance !== null && (int) $balance !== $customer->balance) {
+            $customer->addToBalance((int) $balance - $customer->balance, $customer->currency ?? 'usd', 'adjustment');
+        }
+
         [$customer->description, $customer->email, $customer->name, $customer->phone] = array_values($text);
         $customer->address = $address;
+        $customer->shipping = $shipping;
+        $customer->locales = $params->has('preferred_locales') ? ($params->isEmpty('preferred_locales') ? [] : $params->strings('preferred_locales')) : $customer->locales;
+        $customer->taxExempt = $params->oneOf('tax_exempt', ['exempt', 'none', 'reverse']) ?? $customer->taxExempt;
+        $customer->discount = $discounts[0] ?? null;
         $customer->defaultPaymentMethod = $default;
         $customer->metadata = Metadata::merge($customer->metadata, $metadata);
     }
@@ -116,8 +162,31 @@ final readonly class Customers
         return $address;
     }
 
-    /** @link https://docs.stripe.com/api/customers/update#update_customer-invoice_settings-default_payment_method */
-    private function defaultPaymentMethod(Customer $customer, Parameters $params): ?string
+    /**
+     * @link https://docs.stripe.com/api/customers/create#create_customer-shipping
+     *
+     * @return array<array-key, mixed>|null
+     */
+    private function shipping(Customer $customer, Parameters $params): ?array
+    {
+        if (! $params->has('shipping')) {
+            return $customer->shipping;
+        }
+        if ($params->isEmpty('shipping')) {
+            return null;
+        }
+        $given = $params->nested('shipping', ['address', 'name', 'phone']);
+        $given->required('name');
+
+        return ['address' => $this->address($given) ?? throw StripeError::missingParameter('shipping[address]'), 'name' => $given->string('name'), 'phone' => $given->string('phone')];
+    }
+
+    /**
+     * @link https://docs.stripe.com/api/customers/update#update_customer-invoice_settings-default_payment_method
+     *
+     * @param  array<string, string>  $attached
+     */
+    private function defaultPaymentMethod(Customer $customer, Parameters $params, array $attached): ?string
     {
         $given = $params->map('invoice_settings', ['default_payment_method'])['default_payment_method'] ?? null;
         if ($given === null) {
@@ -126,7 +195,8 @@ final readonly class Customers
         if ($given === '') {
             return null;
         }
-        $card = is_string($given) ? $this->vault->card($given) : null;
+        // The same name twice in one request means the same card. Checked in Stripe test mode on 2026-12-28.
+        $card = is_string($given) ? $this->vault->card($attached[$given] ?? $given) : null;
         if ($card === null) {
             throw $params->unsupported('invoice_settings[default_payment_method] with anything but the ID of an existing card');
         }

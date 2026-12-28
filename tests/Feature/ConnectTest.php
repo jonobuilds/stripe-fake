@@ -1,0 +1,497 @@
+<?php
+
+declare(strict_types=1);
+
+// Follows Stripe's documentation of Connect. None of it was compared with Stripe test mode, which needs an account that is
+// signed up for Connect, except for the errors marked as checked there on 2026-12-28.
+
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
+use JonoBuilds\StripeFake\StripeFake;
+use Stripe\Exception\PermissionException;
+use Stripe\PaymentIntent;
+use Stripe\StripeObject;
+
+beforeEach(function () {
+    $this->fake = StripeFake::install();
+});
+
+/** What an account can use now and what it still waits for, in one currency. */
+function balanceOf(?string $account = null, string $currency = 'gbp'): array
+{
+    $balance = stripe()->balance->retrieve([], $account === null ? [] : ['stripe_account' => $account]);
+    $in = fn (array $amounts): int => array_sum(array_map(fn (StripeObject $one): int => $one->currency === $currency ? $one->amount : 0, $amounts));
+
+    return [$in($balance->available), $in($balance->pending)];
+}
+
+/** A payment whose money can be used at once. https://docs.stripe.com/testing#available-balance */
+function shared(array $extra, array $options = []): PaymentIntent
+{
+    return stripe()->paymentIntents->create(confirmed('pm_card_bypassPending', ['expand' => ['latest_charge'], ...$extra]), $options);
+}
+
+// https://docs.stripe.com/connect/destination-charges
+describe('a destination charge', function () {
+    it('passes the payment on and keeps the fee', function () {
+        $seller = $this->fake->connectAccount('acct_seller')->id;
+        $payment = shared(['application_fee_amount' => 1230, 'transfer_data' => ['destination' => $seller]]);
+        $charge = $payment->latest_charge;
+        $transfer = stripe()->transfers->retrieve($charge->transfer);
+        $fee = stripe()->applicationFees->retrieve($charge->application_fee);
+
+        expect($payment->application_fee_amount)->toBe(1230)
+            ->and($payment->transfer_data->destination)->toBe($seller)
+            ->and($payment->application)->toBeNull()
+            ->and($charge->application_fee_amount)->toBe(1230)
+            ->and($charge->transfer_group)->toBe("group_{$payment->id}")
+            ->and($transfer->amount)->toBe(10000)
+            ->and($transfer->destination)->toBe($seller)
+            ->and($transfer->source_transaction)->toBe($charge->id)
+            ->and($transfer->transfer_group)->toBe($charge->transfer_group)
+            ->and($fee->amount)->toBe(1230)
+            ->and($fee->account)->toBe($seller)
+            ->and($fee->charge)->toBe($transfer->destination_payment)
+            ->and($fee->originating_transaction)->toBe($charge->id)
+            ->and(balanceOf())->toBe([1230, 0])
+            ->and(balanceOf($seller))->toBe([8770, 0])
+            ->and($this->fake->lastEvent('transfer.created')->account)->toBeNull()
+            ->and($this->fake->lastEvent('application_fee.created')->account)->toBeNull();
+    });
+
+    it('can pass a part of it on instead', function () {
+        $seller = $this->fake->connectAccount()->id;
+        $payment = shared(['transfer_data' => ['destination' => $seller, 'amount' => 8000], 'on_behalf_of' => $seller]);
+
+        expect($payment->transfer_data->amount)->toBe(8000)
+            ->and($payment->on_behalf_of)->toBe($seller)
+            ->and($payment->latest_charge->on_behalf_of)->toBe($seller)
+            ->and($payment->latest_charge->application_fee)->toBeNull()
+            ->and(balanceOf())->toBe([2000, 0])
+            ->and(balanceOf($seller))->toBe([8000, 0]);
+    });
+
+    it('shares the money when it is captured', function () {
+        $seller = $this->fake->connectAccount()->id;
+        $payment = shared(['application_fee_amount' => 1000, 'capture_method' => 'manual', 'transfer_data' => ['destination' => $seller]]);
+
+        expect($payment->latest_charge->transfer)->toBeNull()
+            ->and(stripe()->transfers->all()->data)->toBe([]);
+
+        $captured = stripe()->paymentIntents->capture($payment->id, ['amount_to_capture' => 5000, 'application_fee_amount' => 400]);
+
+        expect($captured->application_fee_amount)->toBe(400)
+            ->and(balanceOf())->toBe([400, 0])
+            ->and(balanceOf($seller))->toBe([4600, 0]);
+    });
+
+    it('can still change before it is confirmed', function () {
+        $seller = $this->fake->connectAccount()->id;
+        $id = stripe()->paymentIntents->create(['amount' => 10000, 'currency' => 'gbp', 'application_fee_amount' => 100, 'transfer_data' => ['destination' => $seller]])->id;
+
+        expect(stripe()->paymentIntents->update($id, ['application_fee_amount' => 700])->application_fee_amount)->toBe(700)
+            ->and(stripe()->paymentIntents->retrieve($id)->transfer_data->destination)->toBe($seller);
+    });
+
+    // Checked in Stripe test mode on 2026-12-28.
+    it('needs an account that exists', function (array $given, string $code, string $param) {
+        $error = thrownBy(fn () => shared($given));
+
+        expect($error->getStripeCode())->toBe($code)
+            ->and($error->getStripeParam())->toBe($param)
+            ->and($error->getHttpStatus())->toBe(400);
+    })->with([
+        'destination' => [['transfer_data' => ['destination' => 'acct_nope']], 'resource_missing', 'transfer_data[destination]'],
+        'on behalf of' => [['on_behalf_of' => 'acct_nope'], 'resource_missing', 'on_behalf_of'],
+        'a fee alone' => [['application_fee_amount' => 100], 'parameter_missing', 'application_fee_amount'],
+    ]);
+});
+
+// https://docs.stripe.com/connect/direct-charges
+it('takes a fee from a direct charge', function () {
+    $seller = $this->fake->connectAccount()->id;
+    $payment = shared(['application_fee_amount' => 500], ['stripe_account' => $seller]);
+    $fee = stripe()->applicationFees->all()->data[0];
+
+    expect($payment->application)->toStartWith('ca_')
+        ->and($payment->latest_charge->application_fee)->toBe($fee->id)
+        ->and($payment->latest_charge->transfer ?? null)->toBeNull()
+        ->and($fee->charge)->toBe($payment->latest_charge->id)
+        ->and($fee->originating_transaction)->toBeNull()
+        ->and(balanceOf())->toBe([500, 0])
+        ->and(balanceOf($seller))->toBe([9500, 0])
+        ->and($this->fake->lastEvent('payment_intent.succeeded')->account)->toBe($seller);
+});
+
+// https://docs.stripe.com/connect/destination-charges#issue-refunds
+describe('a refund', function () {
+    it('leaves the transfer and the fee alone unless you ask', function () {
+        $seller = $this->fake->connectAccount()->id;
+        $payment = shared(['application_fee_amount' => 1000, 'transfer_data' => ['destination' => $seller]]);
+        $refund = stripe()->refunds->create(['payment_intent' => $payment->id]);
+
+        expect($refund->transfer_reversal)->toBeNull()
+            ->and(balanceOf())->toBe([-9000, 0])
+            ->and(balanceOf($seller))->toBe([9000, 0]);
+    });
+
+    it('takes a part of both back with a part of the payment, and the rest with the rest', function () {
+        $seller = $this->fake->connectAccount()->id;
+        $payment = shared(['application_fee_amount' => 1000, 'transfer_data' => ['destination' => $seller]]);
+        $ask = ['payment_intent' => $payment->id, 'reverse_transfer' => true, 'refund_application_fee' => true];
+
+        $refund = stripe()->refunds->create([...$ask, 'amount' => 3333]);
+        $transfer = stripe()->transfers->retrieve($payment->latest_charge->transfer);
+        $fee = stripe()->applicationFees->retrieve($payment->latest_charge->application_fee);
+
+        expect($transfer->amount_reversed)->toBe(3333)
+            ->and($transfer->reversed)->toBeFalse()
+            ->and($transfer->reversals->data[0]->id)->toBe($refund->transfer_reversal)
+            ->and($transfer->reversals->data[0]->source_refund)->toBe($refund->id)
+            ->and($fee->amount_refunded)->toBe(333)
+            ->and($fee->refunded)->toBeFalse()
+            ->and(balanceOf())->toBe([667, 0])
+            ->and(balanceOf($seller))->toBe([6000, 0]);
+
+        stripe()->refunds->create($ask);
+
+        expect(stripe()->transfers->retrieve($transfer->id)->reversed)->toBeTrue()
+            ->and(stripe()->applicationFees->retrieve($fee->id)->refunded)->toBeTrue()
+            ->and(balanceOf())->toBe([0, 0])
+            ->and(balanceOf($seller))->toBe([0, 0])
+            ->and(contentOf('transfer.reversed')->reversed)->toBeTrue()
+            ->and(contentOf('application_fee.refunded')->amount_refunded)->toBe(1000);
+    });
+
+    it('gives back the fee of a direct charge', function () {
+        $account = ['stripe_account' => $this->fake->connectAccount()->id];
+        $payment = shared(['application_fee_amount' => 1000], $account);
+        stripe()->refunds->create(['payment_intent' => $payment->id, 'amount' => 5000, 'refund_application_fee' => true], $account);
+
+        expect(stripe()->applicationFees->all()->data[0]->amount_refunded)->toBe(500)
+            ->and(balanceOf())->toBe([500, 0])
+            ->and(balanceOf($account['stripe_account']))->toBe([4500, 0]);
+    });
+
+    // Checked in Stripe test mode on 2026-12-28.
+    it('has nothing to take back from an ordinary payment', function (string $name) {
+        $error = thrownBy(fn () => stripe()->refunds->create(['payment_intent' => paid(), $name => true]));
+
+        expect($error->getHttpStatus())->toBe(400)
+            ->and($error->getStripeCode())->toBeNull()
+            ->and($this->fake->refunded('gbp'))->toBe(0);
+    })->with(['reverse_transfer', 'refund_application_fee']);
+});
+
+// https://docs.stripe.com/connect/separate-charges-and-transfers
+describe('a transfer', function () {
+    it('needs money that is available', function () {
+        $seller = $this->fake->connectAccount()->id;
+        paid();
+        $send = fn () => stripe()->transfers->create(['amount' => 7000, 'currency' => 'gbp', 'destination' => $seller, 'transfer_group' => 'ORDER10']);
+
+        expect(balanceOf())->toBe([0, 10000])
+            ->and(thrownBy($send)->getStripeCode())->toBe('balance_insufficient');
+
+        $this->fake->fundsBecomeAvailable();
+        $transfer = $send();
+
+        expect($transfer->transfer_group)->toBe('ORDER10')
+            ->and($transfer->source_transaction)->toBeNull()
+            ->and(balanceOf())->toBe([3000, 0])
+            ->and(balanceOf($seller))->toBe([7000, 0])
+            ->and(contentOf('balance.available')->available[0]->amount)->toBe(10000);
+    });
+
+    it('waits for the money of its charge', function () {
+        $sellers = [$this->fake->connectAccount()->id, $this->fake->connectAccount()->id];
+        $charge = stripe()->paymentIntents->retrieve(paid())->latest_charge;
+        $send = fn (int $amount, string $seller) => stripe()->transfers->create(['amount' => $amount, 'currency' => 'gbp', 'destination' => $seller, 'source_transaction' => $charge]);
+        $first = $send(6000, $sellers[0]);
+        $second = $send(3000, $sellers[1]);
+
+        expect($first->transfer_group)->toStartWith('group_pi_')
+            ->and($second->transfer_group)->toBe($first->transfer_group)
+            ->and(stripe()->charges->retrieve($charge)->transfer_group)->toBe($first->transfer_group)
+            ->and(balanceOf($sellers[0]))->toBe([0, 6000])
+            ->and(balanceOf())->toBe([0, 1000])
+            ->and(thrownBy(fn () => $send(1001, $sellers[0]))->getHttpStatus())->toBe(400)
+            ->and(stripe()->transfers->all(['transfer_group' => $first->transfer_group])->data)->toHaveCount(2)
+            ->and(stripe()->transfers->all(['destination' => $sellers[1]])->data)->toHaveCount(1);
+    });
+
+    it('can be described, reversed in parts and listed', function () {
+        $seller = $this->fake->connectAccount()->id;
+        shared([]);
+        $id = stripe()->transfers->create(['amount' => 1000, 'currency' => 'gbp', 'destination' => $seller, 'metadata' => ['a' => 'b']])->id;
+        $updated = stripe()->transfers->update($id, ['description' => 'March', 'metadata' => ['c' => 'd']]);
+        $reversal = stripe()->transfers->createReversal($id, ['amount' => 400, 'metadata' => ['why' => 'returned']]);
+        $changed = stripe()->transfers->updateReversal($id, $reversal->id, ['metadata' => ['why' => 'broken']]);
+
+        expect($updated->description)->toBe('March')
+            ->and($updated->metadata->toArray())->toBe(['a' => 'b', 'c' => 'd'])
+            ->and($changed->metadata->toArray())->toBe(['why' => 'broken'])
+            ->and(stripe()->transfers->retrieveReversal($id, $reversal->id)->amount)->toBe(400)
+            ->and(stripe()->transfers->allReversals($id)->data)->toHaveCount(1)
+            ->and(stripe()->transfers->retrieve($id)->amount_reversed)->toBe(400)
+            ->and(thrownBy(fn () => stripe()->transfers->createReversal($id, ['amount' => 601]))->getHttpStatus())->toBe(400)
+            ->and(stripe()->transfers->createReversal($id)->amount)->toBe(600)
+            ->and(thrownBy(fn () => stripe()->transfers->createReversal($id))->getHttpStatus())->toBe(400)
+            ->and(balanceOf($seller))->toBe([0, 0]);
+    });
+
+    it('is a payment on the connected account', function () {
+        $seller = ['stripe_account' => $this->fake->connectAccount()->id];
+        shared([]);
+        $transfer = stripe()->transfers->create(['amount' => 1000, 'currency' => 'gbp', 'destination' => $seller['stripe_account'], 'expand' => ['destination_payment']]);
+        $payment = stripe()->charges->retrieve($transfer->destination_payment->id, [], $seller);
+
+        expect($payment->id)->toStartWith('py_')
+            ->and($payment->amount)->toBe(1000)
+            ->and($payment->source_transfer)->toBe($transfer->id)
+            ->and(stripe()->charges->all([], $seller)->data[0]->id)->toBe($payment->id)
+            ->and(thrownBy(fn () => stripe()->charges->update($payment->id, ['description' => 'x'], $seller)))->toBeInstanceOf(UnsupportedRequest::class);
+        StripeFake::finish();
+    });
+
+    // Checked in Stripe test mode on 2026-12-28.
+    it('gives the errors of Stripe', function (array $given, string $code, string $param) {
+        $error = thrownBy(fn () => stripe()->transfers->create($given + ['amount' => 100, 'currency' => 'gbp']));
+
+        expect($error->getStripeCode())->toBe($code)->and($error->getStripeParam())->toBe($param);
+    })->with([
+        'no destination' => [[], 'parameter_missing', 'destination'],
+        'unknown destination' => [['destination' => 'acct_nope'], 'resource_missing', 'destination'],
+        'nothing' => [['amount' => 0, 'destination' => 'acct_nope'], 'parameter_invalid_integer', 'amount'],
+        'unknown charge' => [['destination' => 'acct_nope', 'source_transaction' => 'ch_nope'], 'resource_missing', 'source_transaction'],
+    ]);
+
+    it('is not there under another ID', function (Closure $call, string $param) {
+        $error = thrownBy($call);
+
+        expect($error->getHttpStatus())->toBe(404)->and($error->getStripeParam())->toBe($param);
+    })->with([
+        'transfer' => [fn () => stripe()->transfers->retrieve('tr_nope'), 'transfer'],
+        'reversal' => [fn () => stripe()->transfers->createReversal('tr_nope'), 'id'],
+        'fee' => [fn () => stripe()->applicationFees->retrieve('fee_nope'), 'id'],
+    ]);
+});
+
+// https://docs.stripe.com/connect/direct-charges#issue-refunds
+it('gives a fee back in parts', function () {
+    $seller = $this->fake->connectAccount()->id;
+    $id = shared(['application_fee_amount' => 1000, 'transfer_data' => ['destination' => $seller]])->latest_charge->application_fee;
+    $refund = stripe()->applicationFees->createRefund($id, ['amount' => 300, 'metadata' => ['a' => 'b']]);
+
+    expect($refund->fee)->toBe($id)
+        ->and(stripe()->applicationFees->retrieveRefund($id, $refund->id)->metadata->toArray())->toBe(['a' => 'b'])
+        ->and(stripe()->applicationFees->updateRefund($id, $refund->id, ['metadata' => ['a' => 'c']])->metadata->toArray())->toBe(['a' => 'c'])
+        ->and(stripe()->applicationFees->allRefunds($id)->data)->toHaveCount(1)
+        ->and(stripe()->applicationFees->retrieve($id)->amount_refunded)->toBe(300)
+        ->and(thrownBy(fn () => stripe()->applicationFees->createRefund($id, ['amount' => 701]))->getHttpStatus())->toBe(400)
+        ->and(stripe()->applicationFees->createRefund($id)->amount)->toBe(700)
+        ->and(balanceOf($seller))->toBe([10000, 0]);
+});
+
+// https://docs.stripe.com/connect/subscriptions
+describe('a subscription', function () {
+    it('shares every invoice by percentage', function () {
+        $seller = $this->fake->connectAccount()->id;
+        $subscription = subscribe(extra: ['application_fee_percent' => 12.5, 'on_behalf_of' => $seller, 'transfer_data' => ['destination' => $seller]]);
+
+        expect($subscription->application_fee_percent)->toBe(12.5)
+            ->and($subscription->on_behalf_of)->toBe($seller)
+            ->and($subscription->transfer_data->destination)->toBe($seller)
+            ->and(stripe()->applicationFees->all()->data[0]->amount)->toBe(125)
+            ->and(paymentOf($subscription)->application_fee_amount)->toBe(125)
+            ->and(invoiceOf($subscription)->on_behalf_of)->toBe($seller);
+
+        $this->fake->subscription($subscription->id)->renews();
+
+        expect(stripe()->applicationFees->all()->data)->toHaveCount(2)
+            ->and(stripe()->transfers->all(['destination' => $seller])->data)->toHaveCount(2);
+    });
+
+    it('can pass a percentage on instead', function () {
+        $seller = $this->fake->connectAccount()->id;
+        $subscription = subscribe(extra: ['transfer_data' => ['destination' => $seller, 'amount_percent' => 80]]);
+
+        expect($subscription->transfer_data->amount_percent)->toBe(80)
+            ->and(stripe()->transfers->all()->data[0]->amount)->toBe(800);
+    });
+
+    it('takes a fee from the account that it was made on', function () {
+        $account = ['stripe_account' => $this->fake->connectAccount()->id];
+        $customer = stripe()->customers->create([], $account)->id;
+        $card = stripe()->paymentMethods->attach('pm_card_visa', ['customer' => $customer], $account)->id;
+        $product = stripe()->products->create(['name' => 'Club'], $account)->id;
+        $price = stripe()->prices->create(['product' => $product, 'currency' => 'gbp', 'unit_amount' => 1000, 'recurring' => ['interval' => 'month']], $account)->id;
+        $subscription = stripe()->subscriptions->create(['customer' => $customer, 'items' => [['price' => $price]], 'application_fee_percent' => 10, 'default_payment_method' => $card], $account);
+
+        expect($subscription->application)->toStartWith('ca_')
+            ->and(stripe()->applicationFees->all()->data[0]->amount)->toBe(100)
+            ->and($this->fake->lastEvent('customer.subscription.created')->account)->toBe($account['stripe_account']);
+    });
+
+    it('changes and removes the shares', function () {
+        $seller = $this->fake->connectAccount()->id;
+        $id = subscribe(extra: ['application_fee_percent' => 10, 'transfer_data' => ['destination' => $seller]])->id;
+
+        expect(stripe()->subscriptions->update($id, ['application_fee_percent' => 20])->application_fee_percent)->toBe(20)
+            ->and(stripe()->subscriptions->update($id, ['application_fee_percent' => '', 'transfer_data' => ''])->transfer_data)->toBeNull();
+
+        $this->fake->subscription($id)->renews();
+
+        expect(stripe()->applicationFees->all()->data)->toHaveCount(1);
+    });
+
+    it('refuses shares that make no sense', function (Closure $given, ?string $param) {
+        $error = thrownBy(fn () => subscribe(extra: $given($this->fake->connectAccount()->id)));
+
+        expect($error->getHttpStatus())->toBe(400)->and($error->getStripeParam())->toBe($param);
+    })->with([
+        'a fee without an account' => [fn () => ['application_fee_percent' => 10], 'application_fee_percent'],
+        'more than everything' => [fn (string $id) => ['application_fee_percent' => 101, 'transfer_data' => ['destination' => $id]], 'application_fee_percent'],
+        'an unknown account' => [fn () => ['transfer_data' => ['destination' => 'acct_nope']], 'transfer_data[destination]'],
+        'both' => [fn (string $id) => ['application_fee_percent' => 10, 'transfer_data' => ['destination' => $id, 'amount_percent' => 90]], null],
+    ]);
+});
+
+it('shares an invoice', function () {
+    $seller = $this->fake->connectAccount()->id;
+    $invoice = invoiced([3000], ['application_fee_amount' => 200, 'on_behalf_of' => $seller, 'transfer_data' => ['destination' => $seller]]);
+    stripe()->invoices->update($invoice->id, ['application_fee_amount' => 300]);
+    stripe()->invoices->pay($invoice->id, ['payment_method' => savedCard($invoice->customer)]);
+
+    expect(stripe()->invoices->retrieve($invoice->id)->on_behalf_of)->toBe($seller)
+        ->and(stripe()->applicationFees->all()->data[0]->amount)->toBe(300)
+        ->and(stripe()->transfers->all()->data[0]->amount)->toBe(3000);
+});
+
+// https://docs.stripe.com/connect/collect-then-transfer-guide
+it('shares what is bought in Checkout and through a payment link', function () {
+    $seller = $this->fake->connectAccount()->id;
+    $once = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 2000, 'product_data' => ['name' => 'Mug']])->id;
+    $terms = ['application_fee_amount' => 150, 'transfer_data' => ['destination' => $seller]];
+    $session = stripe()->checkout->sessions->create([
+        'mode' => 'payment', 'success_url' => 'https://example.com', 'line_items' => [['price' => $once, 'quantity' => 1]], 'payment_intent_data' => $terms,
+    ]);
+    $this->fake->checkout($session->id)->completes();
+    $link = stripe()->paymentLinks->create(['line_items' => [['price' => monthly(4000), 'quantity' => 1]], 'application_fee_percent' => 5, 'transfer_data' => ['destination' => $seller]]);
+    $this->fake->openPaymentLink($link->id)->completes();
+
+    expect($link->application_fee_percent)->toBe(5)
+        ->and(array_map(fn ($fee) => $fee->amount, stripe()->applicationFees->all()->data))->toEqualCanonicalizing([150, 200]);
+});
+
+it('shares an accepted quote', function () {
+    $seller = $this->fake->connectAccount()->id;
+    $quote = stripe()->quotes->create(['customer' => customer(), 'line_items' => [['price' => monthly()]], 'application_fee_percent' => 10, 'transfer_data' => ['destination' => $seller]]);
+    stripe()->quotes->finalizeQuote($quote->id);
+    $id = stripe()->quotes->accept($quote->id)->subscription;
+
+    expect(stripe()->subscriptions->retrieve($id)->application_fee_percent)->toBe(10)
+        ->and(stripe()->subscriptions->retrieve($id)->transfer_data->destination)->toBe($seller);
+});
+
+// https://docs.stripe.com/connect/accounts
+describe('an account', function () {
+    it('has to finish onboarding before it can take payments', function () {
+        $id = stripe()->accounts->create(['type' => 'express', 'country' => 'GB', 'email' => 'seller@example.com', 'capabilities' => ['card_payments' => ['requested' => true], 'transfers' => ['requested' => true]]])->id;
+        $new = stripe()->accounts->retrieve($id);
+        $link = stripe()->accountLinks->create(['account' => $id, 'type' => 'account_onboarding', 'refresh_url' => 'https://example.com/again', 'return_url' => 'https://example.com/back']);
+
+        expect($new->charges_enabled)->toBeFalse()
+            ->and($new->details_submitted)->toBeFalse()
+            ->and($new->capabilities->toArray())->toBe(['card_payments' => 'inactive', 'transfers' => 'inactive'])
+            ->and($new->requirements->currently_due)->not->toBe([])
+            ->and($new->default_currency)->toBe('gbp')
+            ->and($link->url)->toStartWith('https://connect.stripe.com/')
+            ->and($link->expires_at)->toBeGreaterThan(time());
+
+        $this->fake->connectedAccount($id)->finishesOnboarding();
+        $ready = stripe()->accounts->retrieve($id);
+
+        expect($ready->charges_enabled)->toBeTrue()
+            ->and($ready->payouts_enabled)->toBeTrue()
+            ->and($ready->details_submitted)->toBeTrue()
+            ->and($ready->requirements->currently_due)->toBe([])
+            ->and($ready->external_accounts->data)->toHaveCount(1)
+            ->and($this->fake->lastEvent('account.updated')->account)->toBe($id)
+            ->and(contentOf('account.updated')->charges_enabled)->toBeTrue()
+            ->and(contentOf('capability.updated')->status)->toBe('active');
+    });
+
+    it('can lose what it could do and get it back', function () {
+        $account = $this->fake->connectAccount('acct_seller');
+        stripe()->accounts->all();
+        $account->needsInformation('individual.verification.document');
+
+        expect(contentOf('account.updated')->charges_enabled)->toBeFalse()
+            ->and(contentOf('account.updated')->requirements->currently_due)->toBe(['individual.verification.document']);
+
+        $account->finishesOnboarding();
+
+        expect(stripe()->accounts->retrieve('acct_seller')->charges_enabled)->toBeTrue();
+    });
+
+    it('can be changed, listed, rejected and deleted', function () {
+        $id = $this->fake->connectAccount()->id;
+        $updated = stripe()->accounts->update($id, ['email' => 'new@example.com', 'metadata' => ['shop' => '7'], 'business_profile' => ['name' => 'Mugs']]);
+
+        expect($updated->email)->toBe('new@example.com')
+            ->and($updated->business_profile->name)->toBe('Mugs')
+            ->and($updated->metadata->toArray())->toBe(['shop' => '7'])
+            ->and(stripe()->accounts->all()->data)->toHaveCount(1)
+            ->and(stripe()->accounts->reject($id, ['reason' => onStripePhp12() ? 'fraud' : 'fraud_other'])->requirements->disabled_reason)->toBe('rejected.fraud')
+            ->and(stripe()->accounts->retrieve($id)->payouts_enabled)->toBeFalse()
+            ->and(stripe()->accounts->delete($id)->deleted)->toBeTrue()
+            ->and(thrownBy(fn () => stripe()->accounts->retrieve($id)))->toBeInstanceOf(PermissionException::class);
+    });
+
+    it('has capabilities, bank accounts, persons, a login link and a session', function () {
+        $id = $this->fake->connectAccount()->id;
+        $bank = stripe()->accounts->allExternalAccounts($id)->data[0];
+        $added = stripe()->accounts->createExternalAccount($id, ['external_account' => 'btok_us_verified', 'default_for_currency' => true]);
+        $person = stripe()->accounts->createPerson($id, ['first_name' => 'Jane', 'last_name' => 'Diaz', 'relationship' => ['owner' => true], 'id_number' => '000000000']);
+
+        expect(stripe()->accounts->updateCapability($id, 'card_payments', ['requested' => false])->status)->toBe('unrequested')
+            ->and(stripe()->accounts->retrieveCapability($id, 'transfers')->status)->toBe('active')
+            ->and(stripe()->accounts->allCapabilities($id)->data)->toHaveCount(2)
+            ->and($added->default_for_currency)->toBeTrue()
+            ->and(stripe()->accounts->retrieveExternalAccount($id, $bank->id)->default_for_currency)->toBeFalse()
+            ->and(stripe()->accounts->updateExternalAccount($id, $bank->id, ['metadata' => ['a' => 'b']])->metadata->toArray())->toBe(['a' => 'b'])
+            ->and(stripe()->accounts->deleteExternalAccount($id, $bank->id)->deleted)->toBeTrue()
+            ->and($person->id_number_provided)->toBeTrue()
+            ->and(stripe()->accounts->updatePerson($id, $person->id, ['first_name' => 'Joan'])->first_name)->toBe('Joan')
+            ->and(stripe()->accounts->allPersons($id)->data)->toHaveCount(1)
+            ->and(stripe()->accounts->deletePerson($id, $person->id)->deleted)->toBeTrue()
+            ->and(stripe()->accounts->createLoginLink($id)->url)->toStartWith('https://connect.stripe.com/express/')
+            ->and(stripe()->accountSessions->create(['account' => $id, 'components' => ['account_onboarding' => ['enabled' => true]]])->components->account_onboarding->enabled)->toBeTrue();
+    });
+
+    it('stops working for you when its owner disconnects it', function () {
+        $account = $this->fake->connectAccount();
+        stripe()->accounts->retrieve($account->id);
+        $event = $account->disconnects();
+
+        expect($event->type)->toBe('account.application.deauthorized')
+            ->and($event->account)->toBe($account->id)
+            ->and(thrownBy(fn () => stripe()->accounts->retrieve($account->id)))->toBeInstanceOf(PermissionException::class);
+    });
+
+    // The status and code were checked in Stripe test mode on 2026-12-28.
+    it('is refused when it is not yours', function () {
+        $error = thrownBy(fn () => stripe()->accounts->retrieve('acct_nope'));
+
+        expect($error)->toBeInstanceOf(PermissionException::class)->and($error->getStripeCode())->toBe('account_invalid');
+    });
+
+    it('has to have an ID of its own in a test', function () {
+        $this->fake->connectAccount('acct_1');
+
+        expect(thrownBy(fn () => $this->fake->connectAccount('acct_1')))->toBeInstanceOf(StripeFakeException::class)
+            ->and(thrownBy(fn () => $this->fake->connectAccount('seller')))->toBeInstanceOf(StripeFakeException::class)
+            ->and(thrownBy(fn () => $this->fake->connectedAccount('acct_2')->finishesOnboarding()))->toBeInstanceOf(Throwable::class);
+    });
+});

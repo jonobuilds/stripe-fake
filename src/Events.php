@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use stdClass;
 use Stripe\Util\ApiVersion as StripePhpVersion;
@@ -21,18 +22,36 @@ use Stripe\Util\ApiVersion as StripePhpVersion;
 final class Events
 {
     private const TYPES = [
-        'charge.refund.updated', 'customer.created', 'customer.deleted', 'customer.subscription.created', 'customer.subscription.deleted',
-        'customer.subscription.paused', 'customer.subscription.trial_will_end', 'customer.subscription.updated', 'customer.updated', 'invoice.created', 'invoice.finalized',
-        'invoice.paid', 'invoice.payment_action_required', 'invoice.payment_failed', 'invoice.payment_succeeded', 'invoice.updated', 'invoice.voided',
+        'billing.credit_balance_transaction.created', 'billing.credit_grant.created', 'billing.credit_grant.updated', 'billing.meter.created', 'billing.meter.deactivated', 'billing.meter.reactivated', 'billing.meter.updated',
+        'cash_balance.funds_available', 'customer_cash_balance_transaction.created', 'customer.tax_id.created', 'customer.tax_id.deleted', 'entitlements.active_entitlement_summary.updated', 'plan.created', 'plan.deleted', 'plan.updated', 'price.deleted',
+        'tax.settings.updated', 'test_helpers.test_clock.advancing', 'test_helpers.test_clock.created', 'test_helpers.test_clock.deleted', 'test_helpers.test_clock.ready',
+        'coupon.created', 'coupon.deleted', 'coupon.updated', 'customer.discount.created', 'customer.discount.deleted', 'customer.discount.updated', 'promotion_code.created', 'promotion_code.updated', 'tax_rate.created', 'tax_rate.updated',
+        'charge.captured', 'charge.failed', 'charge.refund.updated', 'charge.refunded', 'charge.succeeded', 'charge.updated', 'customer.created', 'customer.deleted', 'customer.subscription.created', 'customer.subscription.deleted',
+        'customer.subscription.paused', 'customer.subscription.trial_will_end', 'customer.subscription.updated', 'customer.updated', 'invoice.created', 'invoice.deleted', 'invoice.finalized',
+        'invoice.marked_uncollectible', 'invoice.paid', 'invoice.payment_action_required', 'invoice.payment_failed', 'invoice.payment_succeeded', 'invoice.sent', 'invoice.updated', 'invoice.voided', 'invoiceitem.created', 'invoiceitem.deleted',
         'payment_intent.amount_capturable_updated', 'payment_intent.canceled', 'payment_intent.created', 'payment_intent.payment_failed',
         'payment_intent.processing', 'payment_intent.requires_action', 'payment_intent.succeeded', 'payment_method.attached',
         'payment_method.detached', 'payment_method.updated', 'price.created', 'price.updated', 'product.created', 'product.deleted', 'product.updated',
         'refund.created', 'refund.failed', 'refund.updated', 'setup_intent.canceled', 'setup_intent.created', 'setup_intent.requires_action',
         'setup_intent.setup_failed', 'setup_intent.succeeded',
+        'checkout.session.async_payment_failed', 'checkout.session.async_payment_succeeded', 'checkout.session.completed', 'checkout.session.expired', 'payment_link.created', 'payment_link.updated',
+        'billing_portal.configuration.created', 'billing_portal.configuration.updated', 'billing_portal.session.created', 'credit_note.created', 'credit_note.updated', 'credit_note.voided',
+        'quote.accepted', 'quote.canceled', 'quote.created', 'quote.finalized', 'customer.subscription.pending_update_applied', 'customer.subscription.pending_update_expired', 'customer.subscription.resumed',
+        'subscription_schedule.aborted', 'subscription_schedule.canceled', 'subscription_schedule.completed', 'subscription_schedule.created', 'subscription_schedule.expiring', 'subscription_schedule.released', 'subscription_schedule.updated',
+        'account.application.deauthorized', 'account.external_account.created', 'account.external_account.deleted', 'account.external_account.updated', 'account.updated', 'capability.updated',
+        'person.created', 'person.deleted', 'person.updated', 'application_fee.created', 'application_fee.refund.updated', 'application_fee.refunded', 'transfer.created', 'transfer.reversed', 'transfer.updated',
+        'charge.dispute.closed', 'charge.dispute.created', 'charge.dispute.funds_reinstated', 'charge.dispute.funds_withdrawn', 'charge.dispute.updated', 'radar.early_fraud_warning.created', 'radar.early_fraud_warning.updated', 'review.closed', 'review.opened',
+        'balance.available', 'payout.canceled', 'payout.created', 'payout.failed', 'payout.paid', 'payout.updated', 'topup.canceled', 'topup.created', 'topup.failed', 'topup.succeeded',
     ];
 
     /** @var list<WebhookEvent> */
     public array $sent = [];
+
+    /** @var (Closure(PaymentIntent): void)|null What follows from a payment, such as the dispute of a test card. */
+    public ?Closure $afterPayment = null;
+
+    /** @var (Closure(Subscription): void)|null What else happens when a subscription begins, changes or ends. */
+    public ?Closure $afterSubscription = null;
 
     private ?ApiVersion $version = null;
 
@@ -81,15 +100,46 @@ final class Events
     /** What the status of a payment says has just happened to it. */
     public function payment(PaymentIntent $payment): void
     {
+        $this->announcePayment($payment);
+        if ($this->afterPayment !== null) {
+            ($this->afterPayment)($payment);
+        }
+    }
+
+    private function announcePayment(PaymentIntent $payment): void
+    {
         $name = match ($payment->status) {
             'requires_capture' => 'amount_capturable_updated',
             'requires_payment_method' => 'payment_failed',
             'requires_confirmation' => null, // The server still has to confirm it, and nothing is sent.
             default => $payment->status,
         };
+        $this->charge($payment);
         if ($name !== null) {
             $this->record("payment_intent.{$name}", $payment);
         }
+    }
+
+    /** What has happened to the last charge of a payment since its last event. Nothing is known about one whose money is on its way. */
+    public function charge(PaymentIntent $payment, ?Charge $charge = null): void
+    {
+        $charge ??= $payment->latestCharge;
+        if ($charge === null || ! $charge->isKnown()) {
+            return;
+        }
+        $shown = $this->decoded($charge);
+        $previous = $charge->announced === null ? [] : $this->difference($charge->announced, $shown);
+        $type = match (true) {
+            $charge->announced === null => $charge->hasFailed() ? 'charge.failed' : 'charge.succeeded',
+            isset($previous['captured']) => 'charge.captured',
+            isset($previous['amount_refunded']) => 'charge.refunded',
+            $previous !== [] => 'charge.updated',
+            default => null,
+        };
+        if ($type !== null) {
+            $this->record($type, $charge, $charge->announced === null ? null : $previous);
+        }
+        $charge->announced = $shown;
     }
 
     public function setup(SetupIntent $setup): void
@@ -135,24 +185,89 @@ final class Events
         }
     }
 
-    /** Nothing is sent when nothing changed. */
-    public function changed(string $type, Customer|PaymentMethod|Product|Price|Subscription|Invoice $before, Customer|PaymentMethod|Product|Price|Subscription|Invoice $after): void
+    /** Without the events of one type, for a request that does several things at once. */
+    public function without(string $type, callable $change): mixed
     {
+        $before = count($this->sent);
+        try {
+            $result = $change();
+        } catch (StripeError $refused) {
+            $this->sent = array_slice($this->sent, 0, $before); // Then nothing happened.
+            throw $refused;
+        }
+        $this->sent = [...array_slice($this->sent, 0, $before), ...array_values(array_filter(array_slice($this->sent, $before), fn (WebhookEvent $event): bool => $event->type !== $type))];
+
+        return $result;
+    }
+
+    /** Nothing is sent when nothing changed. */
+    public function changed(string $type, Customer|PaymentMethod|Product|Price|Subscription|Invoice|Charge|Discount|Record $before, Customer|PaymentMethod|Product|Price|Subscription|Invoice|Charge|Discount|Record $after): void
+    {
+        if ($before instanceof Invoice && $after instanceof Invoice && $before->isDraft() && ! $after->isDraft() && $after->reason === 'manual') {
+            $before = $before->withoutBalance();
+        }
         $previous = $this->previous($before, $after);
         if ($previous !== []) {
             $this->record($type, $after, $previous);
         }
     }
 
-    /** @param  array<array-key, mixed>|stdClass|null  $previous */
-    public function record(string $type, PaymentIntent|SetupIntent|Refund|Customer|PaymentMethod|Product|Price|Subscription|Invoice $object, array|stdClass|null $previous = null): WebhookEvent
+    /**
+     * As an object is now, for changedFrom(). A copy is not enough for an invoice, whose items can change by themselves.
+     *
+     * @return array<array-key, mixed>
+     */
+    public function snapshot(Invoice $object): array
     {
-        return $this->sent[] = $this->build(
+        return $this->decoded($object);
+    }
+
+    /** @param  array<array-key, mixed>  $snapshot */
+    public function changedFrom(string $type, array $snapshot, Invoice $after): void
+    {
+        $previous = $this->difference($snapshot, $this->decoded($after));
+        if ($previous !== []) {
+            $this->record($type, $after, $previous);
+        }
+    }
+
+    /** @param  array<array-key, mixed>|stdClass|null  $previous */
+    public function record(string $type, PaymentIntent|SetupIntent|Refund|Customer|PaymentMethod|Product|Price|Subscription|Invoice|InvoiceItem|Charge|Discount|Record $object, array|stdClass|null $previous = null): WebhookEvent
+    {
+        // A recurring price is also a plan. Checked in Stripe test mode on 2026-12-28.
+        if ($object instanceof Price && $object->recurring !== null) {
+            $before = is_array($previous) ? array_intersect_key($previous, ['active' => 1, 'metadata' => 1, 'nickname' => 1]) : null;
+            if ($before !== []) {
+                $this->record(str_replace('price.', 'plan.', $type), Plans::of($object), $before);
+            }
+        }
+
+        $event = $this->sent[] = $this->build(
             $type,
             $object->toArray($this->version()),
             $previous,
-            $object instanceof Refund ? $object->payment->account : $object->account,
+            match (true) {
+                $object instanceof Refund, $object instanceof Charge => $object->payment->account,
+                $object instanceof Record && $object->kind === 'account' => $object->id, // What happens to a connected account is its own event.
+                default => $object->account,
+            },
         );
+        if ($object instanceof Subscription && $this->afterSubscription !== null) {
+            ($this->afterSubscription)($object);
+        }
+
+        return $event;
+    }
+
+    /**
+     * About something that is only seen in events.
+     *
+     * @param  array<string, mixed>  $object
+     * @param  array<string, mixed>  $previous
+     */
+    public function describe(string $type, array $object, array $previous, ?string $account): void
+    {
+        $this->sent[] = $this->build($type, $object, $previous, $account);
     }
 
     /**
@@ -201,19 +316,25 @@ final class Events
         return $this->version() !== ApiVersion::August2023;
     }
 
+    /** Whether there has been a request, which decides the API version of the events. */
+    public function isListening(): bool
+    {
+        return $this->version !== null;
+    }
+
     public function version(): ApiVersion
     {
         return $this->version ?? throw new StripeFakeException('Nothing can happen in Stripe before the first request of a test.');
     }
 
     /** @return array<array-key, mixed> The values that changed, as they were. */
-    private function previous(Customer|Refund|PaymentMethod|Product|Price|Subscription|Invoice $before, Customer|Refund|PaymentMethod|Product|Price|Subscription|Invoice $after): array
+    private function previous(Customer|Refund|PaymentMethod|Product|Price|Subscription|Invoice|Charge|Discount|Record $before, Customer|Refund|PaymentMethod|Product|Price|Subscription|Invoice|Charge|Discount|Record $after): array
     {
         return $this->difference($this->decoded($before), $this->decoded($after));
     }
 
     /** @return array<array-key, mixed> */
-    private function decoded(Customer|Refund|PaymentMethod|Product|Price|Subscription|Invoice $object): array
+    private function decoded(Customer|Refund|PaymentMethod|Product|Price|Subscription|Invoice|Charge|Discount|Record $object): array
     {
         $decoded = json_decode(json_encode($object->toArray($this->version()), JSON_THROW_ON_ERROR), true, flags: JSON_THROW_ON_ERROR);
 

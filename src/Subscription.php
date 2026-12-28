@@ -19,7 +19,7 @@ final class Subscription
     public ?string $defaultPaymentMethod = null;
 
     /** Whether the card that pays becomes the default of the subscription. */
-    public string $saveDefaultPaymentMethod = 'off';
+    public ?string $saveDefaultPaymentMethod = 'off';
 
     /** @var list<string>|null */
     public ?array $paymentMethodTypes = null;
@@ -31,6 +31,12 @@ final class Subscription
 
     /** @var array<array-key, mixed> */
     public array $metadata = [];
+
+    /** @var list<Discount> */
+    public array $discounts = [];
+
+    /** @var list<Record> For the items without tax rates of their own. */
+    public array $taxRates = [];
 
     public ?Invoice $latestInvoice = null;
 
@@ -50,8 +56,60 @@ final class Subscription
 
     public ?int $pausedAt = null;
 
-    /** The periods since the billing cycle began, with the current one. */
+    /** The day on which it ends, whatever its period. */
+    public ?int $cancelAt = null;
+
+    /** Since when the customer has it, which can be before it was made. */
+    public int $startDate;
+
+    /** @var 'charge_automatically'|'send_invoice' */
+    public string $collectionMethod = 'charge_automatically';
+
+    public ?int $daysUntilDue = null;
+
+    /** How your platform and a connected account share its money. */
+    public SharedRevenue $shared;
+
+    /** @var array{behavior: 'keep_as_draft'|'mark_uncollectible'|'void', resumes_at: int|null}|null What happens to its invoices while nothing is collected. */
+    public ?array $pausedCollection = null;
+
+    /** @var array<string, int|null>|null The day of the month on which it is billed, as the request gave it. */
+    public ?array $anchorConfig = null;
+
+    /** @var array{anchor: int|null, expires: int}|null How it goes on once its latest invoice is paid. */
+    public ?array $pendingUpdate = null;
+
+    /** As it will be once the invoice for a change of its plan is paid. */
+    public ?self $goal = null;
+
+    /** The schedule that it belongs to, and when the current phase of that is over. */
+    public ?string $schedule = null;
+
+    public ?int $phaseEnd = null;
+
+    /** Whether it has been billed for a period, or began without that. */
+    public bool $hasBegun = false;
+
+    /** Whether Stripe has said that the trial ends in three days. */
+    public bool $isTrialEndTold = false;
+
+    /** When the billing cycle began, which Stripe shows. */
+    private int $anchor;
+
+    /** Whether the card of its payment becomes its own, as with Checkout. */
+    public bool $keepsCard = false;
+
+    /** From when the periods are counted. A new interval starts counting again, but newer API versions keep showing the old anchor. */
+    private int $countsFrom;
+
+    /** The periods since then, with the current one. */
     private int $periods;
+
+    /** When the period before this one started. */
+    private int $previousStart;
+
+    /** The ID of the test clock of its customer. */
+    public ?string $clock = null;
 
     /** How many seconds this subscription is ahead of the clock of the test. */
     private int $ahead = 0;
@@ -60,21 +118,139 @@ final class Subscription
     public function __construct(
         public readonly string $customer,
         public readonly string $currency,
-        public readonly array $items,
+        public array $items,
         public readonly int $created,
-        public readonly ?int $trialEnd,
+        public ?int $trialEnd,
         public readonly ?string $account,
     ) {
+        $this->shared = new SharedRevenue;
+        $this->ahead = max(0, $created - time());
         $this->id = Id::make('sub');
-        $this->periodStart = $created;
+        $this->periodStart = $this->previousStart = $this->startDate = $created;
         $this->periodEnd = $trialEnd ?? $items[0]->price->periodEnd($created);
+        $this->anchor = $this->countsFrom = $trialEnd ?? $created;
         $this->periods = $trialEnd === null ? 1 : 0;
+    }
+
+    /**
+     * It began earlier, or is billed on another day than that. Newer API versions count from the earlier day, and the
+     * older one from now. Checked in Stripe test mode on 2026-12-28.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/backdating
+     * @link https://docs.stripe.com/billing/subscriptions/billing-cycle
+     */
+    public function beginOn(?int $start, ?int $anchor, bool $isOlder): void
+    {
+        $this->startDate = $start ?? $this->startDate;
+        if ($anchor !== null) {
+            [$this->anchor, $this->countsFrom, $this->periods] = [$anchor, $anchor, 0];
+        } elseif ($start !== null && ! $isOlder) {
+            $this->anchor = $this->countsFrom = $start;
+            while ($this->boundary($this->periods) <= $this->created) {
+                $this->periods++;
+            }
+        }
+        if (! $isOlder) {
+            $this->periodStart = $this->previousStart = max($this->startDate, $this->boundary($this->periods - 1));
+        }
+        $this->fitPeriod();
+    }
+
+    public function anchor(): int
+    {
+        return $this->anchor;
+    }
+
+    /** When the periods end, counted from the one that ends on the anchor. */
+    private function boundary(int $number): int
+    {
+        return $this->items[0]->price->periodEnd($this->countsFrom, $number);
+    }
+
+    /** How long the current period is when nothing cuts it short. */
+    public function length(): int
+    {
+        return $this->boundary($this->periods) - $this->boundary($this->periods - 1);
+    }
+
+    /** Whether the current period is shorter than that. */
+    public function isPartial(): bool
+    {
+        return ! $this->isTrialPeriod() && $this->periodEnd - $this->periodStart < $this->length();
+    }
+
+    /**
+     * The periods, or parts of them, in a time.
+     *
+     * @param  bool  $isOlder  Whether it is for the older API version.
+     * @return list<array{start: int, end: int, length: int}>
+     */
+    public function partsOf(int $start, int $end, bool $isOlder = false): array
+    {
+        if ($isOlder && $start < $this->created) {
+            $whole = clone $this; // The older API version counts from the first day.
+            $whole->countsFrom = $start;
+            $whole->periods = 1;
+
+            return $whole->partsOf($start, $end);
+        }
+        $number = $this->periods;
+        while ($this->boundary($number) > $start) {
+            $number--;
+        }
+        while ($this->boundary($number + 1) <= $start) {
+            $number++;
+        }
+        $parts = [];
+        for (; $start < $end; $number++) {
+            $next = min($end, $this->boundary($number + 1));
+            $parts[] = ['start' => $start, 'end' => $next, 'length' => $this->boundary($number + 1) - $this->boundary($number)];
+            $start = $next;
+        }
+
+        return $parts;
+    }
+
+    /** The current period is over when the subscription is. */
+    private function fitPeriod(): void
+    {
+        $this->periodEnd = min($this->cancelAt ?? PHP_INT_MAX, $this->boundary($this->periods));
+    }
+
+    public function endsWithPeriod(): bool
+    {
+        return $this->cancelsAtPeriodEnd || ($this->cancelAt !== null && $this->cancelAt <= $this->periodEnd);
+    }
+
+    /** The older API version bills a new subscription that ends in its first period on that day. Checked in Stripe test mode on 2026-12-28. */
+    public function endInFirstPeriod(): void
+    {
+        $this->anchor = $this->periodEnd;
+    }
+
+    /** @link https://docs.stripe.com/billing/subscriptions/cancel#cancel-at-specific-date */
+    public function cancelOn(int $time): void
+    {
+        $this->cancelsAtPeriodEnd = false;
+        $this->cancelAt = $time;
+        $this->canceledAt = $this->now();
+        $this->cancellationReason = 'cancellation_requested';
+        $this->fitPeriod();
     }
 
     /** The time for this subscription. After a renewal that is later than for the test. */
     public function now(): int
     {
         return time() + $this->ahead;
+    }
+
+    /** A test clock decides which time it is, which can be long ago. */
+    public function followClock(Customer $customer): void
+    {
+        if ($customer->clock !== null) {
+            $this->clock = $customer->clock->id;
+            $this->ahead = $customer->now() - time();
+        }
     }
 
     /** Time never goes back. */
@@ -86,8 +262,10 @@ final class Subscription
     /** The next period starts when this one, or the trial, is over. */
     public function startNextPeriod(): void
     {
+        $this->previousStart = $this->periodStart;
         $this->periodStart = $this->periodEnd;
-        $this->periodEnd = $this->items[0]->price->periodEnd($this->billingCycleStart(), ++$this->periods);
+        $this->periods++;
+        $this->fitPeriod();
         $this->moveTo($this->periodStart);
         if ($this->status === 'trialing') {
             $this->status = 'active';
@@ -108,16 +286,19 @@ final class Subscription
     public function cancelAtPeriodEnd(): void
     {
         $this->cancelsAtPeriodEnd = true;
+        $this->cancelAt = null;
         $this->canceledAt = $this->now();
         $this->cancellationReason = 'cancellation_requested';
+        $this->fitPeriod();
     }
 
     /** It forgets why it was going to end. Checked in Stripe test mode on 2026-12-28. */
     public function keep(): void
     {
         $this->cancelsAtPeriodEnd = false;
-        $this->canceledAt = null;
+        $this->canceledAt = $this->cancelAt = null;
         $this->cancellationReason = $this->cancellationComment = $this->cancellationFeedback = null;
+        $this->fitPeriod();
     }
 
     /** One that was already going to end keeps the time at which that was asked for. Checked in Stripe test mode on 2026-12-28. */
@@ -166,9 +347,126 @@ final class Subscription
         $this->pausedAt = $this->periodEnd;
     }
 
-    private function billingCycleStart(): int
+    public function previousStart(): int
     {
-        return $this->trialEnd ?? $this->created;
+        return $this->previousStart;
+    }
+
+    /** Whether the current period is the trial. */
+    public function isTrialPeriod(): bool
+    {
+        return $this->periods === 0 && $this->trialEnd !== null;
+    }
+
+    /** A full period starts now, and the ones after it count from here. */
+    public function restart(int $now): void
+    {
+        $this->anchor = $this->countsFrom = $this->periodStart = $this->previousStart = $now;
+        $this->periods = 1;
+        $this->fitPeriod();
+        if ($this->status === 'trialing') {
+            $this->status = 'active';
+            $this->trialEnd = $now;
+        }
+    }
+
+    /** The current period gets the length of the new interval. */
+    public function useNewInterval(): void
+    {
+        $this->countsFrom = $this->periodStart;
+        $this->periods = 1;
+        $this->fitPeriod();
+    }
+
+    /** The trial ends at another time. */
+    public function moveTrialEnd(int $end): void
+    {
+        $this->trialEnd = $this->anchor = $this->countsFrom = $end;
+        $this->fitPeriod();
+    }
+
+    /** It goes on after a pause: from now, or with the days that it had. */
+    public function resume(?int $anchor): void
+    {
+        if ($anchor !== null) {
+            $this->restart($anchor);
+        } else {
+            do {
+                $this->previousStart = $this->periodStart;
+                $this->periodStart = $this->periodEnd;
+                $this->periods++;
+                $this->fitPeriod();
+            } while ($this->periodEnd <= $this->now() && $this->periodEnd !== $this->cancelAt);
+        }
+        $this->status = 'active';
+        $this->pausedAt = $this->pendingUpdate = null;
+    }
+
+    /** What was billed after a time is given back already. */
+    public function cutDebits(int $end): void
+    {
+        $this->items = array_map(fn (SubscriptionItem $item): SubscriptionItem => $item->billedUntil($end), $this->items);
+    }
+
+    /** Notes what an invoice bills for each item, because a later change gives part of that back. */
+    public function wasBilledWith(Invoice $invoice): void
+    {
+        $sums = $invoice->sums();
+        foreach ($invoice->lines() as $line) {
+            if ($line->item instanceof SubscriptionItem) {
+                $period = $line->period();
+                $this->remember($line->item->id, new Debit($line->item->price, $line->item->quantity, $line->product, $period, $period['end'] - $period['start'], $line, $invoice->id, $sums->off($line->id)));
+            }
+        }
+    }
+
+    public function remember(string $item, Debit $debit, bool $isMore = false): void
+    {
+        $this->items = array_map(fn (SubscriptionItem $own): SubscriptionItem => $own->id === $item ? $own->billedWith($debit, $isMore) : $own, $this->items);
+    }
+
+    /** Says of what its discounts are. */
+    public function ownDiscounts(): void
+    {
+        foreach ($this->discounts as $discount) {
+            $discount->subscription = $this->id;
+        }
+        foreach ($this->items as $item) {
+            foreach ($item->discounts as $discount) {
+                [$discount->subscription, $discount->subscriptionItem] = [$this->id, $item->id];
+            }
+        }
+    }
+
+    /** @return list<Discount> With those of its items. */
+    public function allDiscounts(): array
+    {
+        return [...$this->discounts, ...array_merge(...array_column($this->items, 'discounts'))];
+    }
+
+    /**
+     * The change of its plan is paid. What else changed in the meantime stays.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/pending-updates
+     */
+    public function reachGoal(): void
+    {
+        if ($this->goal !== null) {
+            foreach (['items', 'anchor', 'countsFrom', 'periodStart', 'previousStart', 'periodEnd', 'periods', 'trialEnd', 'status'] as $name) {
+                $this->{$name} = $this->goal->{$name};
+            }
+        }
+        $this->goal = $this->pendingUpdate = null;
+    }
+
+    /** Puts everything back as it was before a change that failed. */
+    public function restore(self $before): void
+    {
+        foreach (get_object_vars($before) as $name => $value) {
+            if (! in_array($name, ['id', 'customer', 'currency', 'created', 'account'], true)) {
+                $this->{$name} = $value;
+            }
+        }
     }
 
     /**
@@ -183,12 +481,12 @@ final class Subscription
         return [
             'id' => $this->id,
             'object' => 'subscription',
-            'application' => null,
-            'application_fee_percent' => null,
+            'application' => $this->account === null ? null : Accounts::APPLICATION,
+            'application_fee_percent' => $this->shared->feePercent,
             'automatic_tax' => ['enabled' => false, ...($isOlder ? [] : ['disabled_reason' => null, 'liability' => null])],
-            'billing_cycle_anchor' => $this->billingCycleStart(),
+            'billing_cycle_anchor' => $this->anchor,
             'billing_thresholds' => null,
-            'cancel_at' => $this->cancelsAtPeriodEnd ? $this->periodEnd : null,
+            'cancel_at' => $this->cancelsAtPeriodEnd ? $this->periodEnd : $this->cancelAt,
             'cancel_at_period_end' => $this->cancelsAtPeriodEnd,
             'canceled_at' => $this->canceledAt,
             'cancellation_details' => [
@@ -197,14 +495,14 @@ final class Subscription
                 'reason' => $this->cancellationReason,
                 ...($isOlder ? [] : ['feedback_option' => null]),
             ],
-            'collection_method' => 'charge_automatically',
+            'collection_method' => $this->collectionMethod,
             'created' => $this->created,
             'currency' => $this->currency,
             'customer' => $this->customer,
-            'days_until_due' => null,
+            'days_until_due' => $this->daysUntilDue,
             'default_payment_method' => $this->defaultPaymentMethod,
             'default_source' => null,
-            'default_tax_rates' => [],
+            'default_tax_rates' => TaxRates::show($this->taxRates, $version),
             'description' => $this->description,
             'ended_at' => $this->endedAt,
             'items' => [
@@ -217,8 +515,8 @@ final class Subscription
             'livemode' => false,
             'metadata' => (object) $this->metadata,
             'next_pending_invoice_item_invoice' => null,
-            'on_behalf_of' => null,
-            'pause_collection' => null,
+            'on_behalf_of' => $this->shared->onBehalfOf,
+            'pause_collection' => $this->pausedCollection,
             'payment_settings' => [
                 'payment_method_options' => null,
                 'payment_method_types' => $this->paymentMethodTypes,
@@ -226,12 +524,19 @@ final class Subscription
             ],
             'pending_invoice_item_interval' => null,
             'pending_setup_intent' => $this->pendingSetup?->id,
-            'pending_update' => null,
-            'schedule' => null,
-            'start_date' => $this->created,
+            'pending_update' => $this->pendingUpdate === null ? null : [
+                'billing_cycle_anchor' => $this->pendingUpdate['anchor'] === $this->anchor ? null : $this->pendingUpdate['anchor'],
+                'expires_at' => $this->pendingUpdate['expires'],
+                'subscription_items' => $this->goal === null ? null : array_map(fn (SubscriptionItem $item): array => ['created' => $this->goal->now()] + $item->toArray($this->goal, $version), $this->goal->items),
+                'trial_end' => null,
+                'trial_from_plan' => null,
+                ...($isOlder ? [] : ['cancel_at_period_end' => null, 'discount' => null, 'discounts' => null, 'metadata' => null]),
+            ],
+            'schedule' => $this->schedule,
+            'start_date' => $this->startDate,
             'status' => $this->status,
-            'test_clock' => null,
-            'transfer_data' => null,
+            'test_clock' => $this->clock,
+            'transfer_data' => $this->shared->transferData(),
             'trial_end' => $this->trialEnd,
             'trial_settings' => ['end_behavior' => [
                 'missing_payment_method' => $this->whenTrialEndsWithoutCard,
@@ -241,14 +546,14 @@ final class Subscription
             ...($isOlder ? [
                 'current_period_end' => $this->periodEnd,
                 'current_period_start' => $this->periodStart,
-                'discount' => null,
+                'discount' => ($this->discounts[0] ?? null)?->toArray($version),
             ] : [
-                'billing_cycle_anchor_config' => null,
+                'billing_cycle_anchor_config' => $this->anchorConfig,
                 'billing_mode' => ['flexible' => ['proration_discounts' => 'included'], 'type' => 'flexible', 'updated_at' => $this->created],
                 'billing_schedules' => [],
                 'collection_details' => null,
                 'customer_account' => null,
-                'discounts' => [],
+                'discounts' => array_column($this->discounts, 'id'),
                 'invoice_settings' => ['account_tax_ids' => null, 'custom_fields' => null, 'description' => null, 'footer' => null, 'issuer' => ['type' => 'self']],
                 'managed_payments' => ['enabled' => false],
                 ...($this->status === 'paused' ? ['status_details' => ['paused' => [

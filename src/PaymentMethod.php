@@ -61,6 +61,38 @@ final class PaymentMethod
     }
 
     /**
+     * @link https://docs.stripe.com/api/setup_attempts/object#setup_attempt_object-payment_method_details-card
+     *
+     * @return array<string, mixed>
+     */
+    public function inSetupAttempt(string $check): array
+    {
+        [$brand, $last4, $funding, $country] = TestCards::details($this->testCard);
+
+        return [
+            'brand' => $brand,
+            'checks' => [...$this->billingDetails->checks('pass'), 'cvc_check' => $check],
+            'country' => $country,
+            'exp_month' => $this->expiryMonth,
+            'exp_year' => $this->expiryYear,
+            'fingerprint' => $this->fingerprint(),
+            'funding' => $funding,
+            'last4' => $last4,
+            'network' => $brand,
+        ];
+    }
+
+    /**
+     * As a confirmation token shows it, before there is a payment method.
+     *
+     * @return array<string, mixed>
+     */
+    public function preview(ApiVersion $version): array
+    {
+        return array_diff_key($this->toArray($version), array_flip(['id', 'object', 'created', 'customer_account', 'livemode', 'metadata']));
+    }
+
+    /**
      * @link https://docs.stripe.com/api/payment_methods/object
      *
      * @return array<string, mixed>

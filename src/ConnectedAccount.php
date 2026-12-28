@@ -1,0 +1,44 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+/**
+ * What the owner of a connected account does, and what Stripe finds out about them, where your application makes no request.
+ *
+ * @link https://docs.stripe.com/connect/hosted-onboarding
+ */
+final readonly class ConnectedAccount
+{
+    /** @internal */
+    public function __construct(private Accounts $accounts, public string $id) {}
+
+    /**
+     * The owner has given Stripe everything on the page of the account link, and Stripe has checked it. The capabilities
+     * that you asked for become active. Stripe sends account.updated and capability.updated.
+     */
+    public function finishesOnboarding(): void
+    {
+        $this->accounts->onboard($this->accounts->find($this->id));
+    }
+
+    /**
+     * Stripe needs more information, and stops payments and payouts until it has that. Call finishesOnboarding() for the
+     * moment when the owner has given it.
+     *
+     * @link https://docs.stripe.com/connect/handling-api-verification
+     *
+     * @param  string  ...$requirements  What Stripe asks for, such as 'individual.verification.document'.
+     */
+    public function needsInformation(string $requirement, string ...$requirements): void
+    {
+        $this->accounts->restrict($this->accounts->find($this->id), [$requirement, ...array_values($requirements)]);
+    }
+
+    /** The owner disconnects the account from your platform, which cannot use it any more. */
+    public function disconnects(): WebhookEvent
+    {
+        return $this->accounts->disconnect($this->accounts->find($this->id));
+    }
+}

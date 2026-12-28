@@ -4,10 +4,14 @@ declare(strict_types=1);
 
 use JonoBuilds\StripeFake\WebhookEvent;
 use Stripe\ApiRequestor;
+use Stripe\Event;
 use Stripe\Invoice;
 use Stripe\PaymentIntent;
 use Stripe\StripeClient;
+use Stripe\StripeObject;
 use Stripe\Subscription;
+
+require_once __DIR__.'/Time.php';
 
 /** A client like the one in the application under test. It knows nothing about the fake. */
 function stripe(string $key = 'sk_test_'.'4eC39HqLyjWDarjtT1zdp7dc'): StripeClient
@@ -131,4 +135,67 @@ function paymentOf(Subscription $subscription): PaymentIntent
 function sentAfter(int $events): array
 {
     return array_map(fn (WebhookEvent $event): string => $event->type, array_slice(test()->fake->events(), $events));
+}
+
+/** @return list<string> */
+function eventTypes(): array
+{
+    return array_map(fn (WebhookEvent $event): string => $event->type, test()->fake->events());
+}
+
+const HOUR = 3600;
+const DAY = 24 * HOUR;
+const BROKEN = 'pm_card_chargeCustomerFail';
+
+function again(Subscription $subscription): Subscription
+{
+    return stripe()->subscriptions->retrieve($subscription->id);
+}
+
+/** The ID of a price that is due every week. */
+function weekly(int $amount = 1000): string
+{
+    return stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => $amount, 'recurring' => ['interval' => 'week'], 'product_data' => ['name' => 'Plan']])->id;
+}
+
+/** From now on the customer pays with this card. */
+function changeCard(Subscription $subscription, string $card): void
+{
+    stripe()->customers->update($subscription->customer, ['invoice_settings' => ['default_payment_method' => savedCard($subscription->customer, $card)]]);
+}
+
+/** What happens, and which events that sends. */
+function listenTo(callable $call): array
+{
+    $before = count(test()->fake->events());
+    $call();
+
+    return sentAfter($before);
+}
+
+/** The object in the last event of a type. */
+function contentOf(string $type): StripeObject
+{
+    return Event::constructFrom(json_decode(test()->fake->lastEvent($type)->payload, true))->data->object;
+}
+
+/** What an application looks at to see how collecting an invoice goes. */
+function progress(Invoice $invoice): array
+{
+    return [$invoice->status, $invoice->attempted, $invoice->attempt_count, $invoice->auto_advance, $invoice->next_payment_attempt !== null];
+}
+
+/**
+ * A draft invoice with an item for each amount.
+ *
+ * @param  list<int>  $amounts
+ */
+function invoiced(array $amounts, array $extra = [], array $ofItems = []): Invoice
+{
+    $customer = customer();
+    foreach ($amounts as $amount) {
+        stripe()->invoiceItems->create(['customer' => $customer, 'amount' => $amount, 'currency' => 'gbp'] + $ofItems);
+    }
+
+    return stripe()->invoices->create(['customer' => $customer, 'pending_invoice_items_behavior' => 'include'] + $extra);
 }

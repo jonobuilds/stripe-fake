@@ -60,6 +60,50 @@ final class StripeError extends Exception
         return self::invalidRequest(400, 'parameter_unknown', "Received unknown parameter: {$name}.", $name);
     }
 
+    /** Stripe test mode sends no code for these three, checked on 2026-12-28. */
+    public static function notANumber(string $name): self
+    {
+        return self::invalidRequest(400, null, "Invalid decimal for {$name}.", $name);
+    }
+
+    public static function notABoolean(string $name): self
+    {
+        return self::invalidRequest(400, null, "Invalid boolean for {$name}: must be true or false.", $name);
+    }
+
+    /** @link https://docs.stripe.com/error-codes#charge-already-captured */
+    public static function chargeAlreadyCaptured(string $id): self
+    {
+        return self::invalidRequest(400, 'charge_already_captured', "Charge {$id} has already been captured.");
+    }
+
+    public static function notAnObject(string $name): self
+    {
+        return self::invalidRequest(400, null, "Invalid object: {$name} takes several values, not one.", $name);
+    }
+
+    /** Checked in Stripe test mode on 2026-12-28. */
+    public static function noDiscount(string $of): self
+    {
+        return self::invalidRequest(404, null, "{$of} has no discount.")->stored(ErrorStorage::Undocumented);
+    }
+
+    /**
+     * An ID that belongs to nothing. Which status and param Stripe gives depends on the endpoint.
+     *
+     * @link https://docs.stripe.com/error-codes#resource-missing
+     */
+    public static function noSuch(int $status, string $kind, string $id, ?string $param): self
+    {
+        return self::invalidRequest($status, 'resource_missing', "No such {$kind}: '{$id}'.", $param)->stored(ErrorStorage::Undocumented);
+    }
+
+    /** Checked in Stripe test mode on 2026-12-28. */
+    public static function quoteIsOver(string $id, string $status): self
+    {
+        return self::invalidRequest(400, "quote_cancellation_already_{$status}", "The quote {$id} is {$status} already.", null);
+    }
+
     /**
      * The changelog promises the code payment_method_types_no_longer_supported, but Stripe test mode sends
      * neither a code nor a param. Checked on 2026-12-28.
@@ -553,6 +597,22 @@ final class StripeError extends Exception
     }
 
     /** Stripe test mode uses this code for it, checked on 2026-12-28. */
+    /** What an API key sees of an account that is not connected to it. Checked in Stripe test mode on 2026-12-28. */
+    public static function noAccessTo(string $account): self
+    {
+        return self::invalidRequest(403, 'account_invalid', "Your API key has no access to the account '{$account}', or it does not exist.")->stored(ErrorStorage::Undocumented);
+    }
+
+    /**
+     * New money is only available some days later. Checked in Stripe test mode on 2026-12-28.
+     *
+     * @link https://docs.stripe.com/error-codes#balance-insufficient
+     */
+    public static function tooLittleBalance(): self
+    {
+        return self::rule('The available balance is too low for this. In a test, fundsBecomeAvailable() makes the money of earlier payments available.', code: 'balance_insufficient');
+    }
+
     public static function noCardToCharge(): self
     {
         return self::invalidRequest(400, 'resource_missing', 'This customer has no default payment method. Attach a card and send it as default_payment_method, or use payment_behavior=default_incomplete.')
@@ -566,10 +626,91 @@ final class StripeError extends Exception
     }
 
     /** The code comes from Stripe test mode, checked on 2026-12-28. */
+    public static function chargeDisputed(string $charge): self
+    {
+        return self::rule("The charge {$charge} is disputed, so it cannot be refunded.", code: 'charge_disputed');
+    }
+
+    /** What only Stripe can know when it carries a request out, so the idempotency key keeps the answer. */
+    /** Without a code or a param. Checked in Stripe test mode on 2026-12-28. */
+    public static function gone(string $message): self
+    {
+        return self::invalidRequest(404, null, $message, null)->stored(ErrorStorage::Undocumented);
+    }
+
+    public static function rule(string $message, ?string $param = null, ?string $code = null): self
+    {
+        return self::invalidRequest(400, $code, $message, $param)->stored(ErrorStorage::Undocumented);
+    }
+
+    /** The code comes from Stripe test mode, checked on 2026-12-28. */
     public static function subscriptionHasEnded(): self
     {
         return self::invalidRequest(400, 'invalid_canceled_subscription_fields', 'Only the cancellation_details and metadata of a subscription that has ended can change.')
             ->stored(ErrorStorage::Undocumented);
+    }
+
+    /** Stripe test mode names neither a code nor a param, checked on 2026-12-28. */
+    public static function noSuchSubscriptionItem(string $id): self
+    {
+        return self::invalidRequest(404, null, "No such subscription item: '{$id}'.")->stored(ErrorStorage::Undocumented);
+    }
+
+    /** @link https://docs.stripe.com/error-codes#resource-missing */
+    public static function noSuchInvoiceItem(string $id): self
+    {
+        return self::missing('invoice item', $id, null, 'id');
+    }
+
+    /** Stripe test mode uses its own name for these, and this param. Checked on 2026-12-28. */
+    public static function noSuchBalanceTransaction(string $id): self
+    {
+        return self::missing('customer balance transaction', $id, null, 'transaction');
+    }
+
+    /** Stripe test mode names no param here, checked on 2026-12-28. */
+    public static function missingInvoiceCustomer(): self
+    {
+        return self::invalidRequest(400, 'parameter_missing', 'An invoice, and an item of one, needs a customer.');
+    }
+
+    /** @link https://docs.stripe.com/error-codes#invoice-upcoming-none */
+    public static function nothingUpcoming(): self
+    {
+        return self::invalidRequest(404, 'invoice_upcoming_none', 'This customer has no subscription that goes on, so there is no upcoming invoice.');
+    }
+
+    /** @link https://docs.stripe.com/error-codes#invoice-not-editable */
+    public static function invoiceNotEditable(): self
+    {
+        return self::invalidRequest(400, 'invoice_not_editable', 'This invoice is final, so nothing can be added to it.', 'invoice')->stored(ErrorStorage::Undocumented);
+    }
+
+    /** What Stripe test mode answers when an invoice cannot be charged, checked on 2026-12-28. */
+    public static function noCardForInvoice(): self
+    {
+        return new self(402, [
+            'type' => 'invalid_request_error',
+            'code' => 'missing',
+            'message' => 'Neither the invoice nor its customer has a default payment method. Set one, or send one as payment_method.',
+            'param' => 'card',
+        ], ErrorStorage::Saved);
+    }
+
+    /** @link https://docs.stripe.com/billing/subscriptions/overview#requires-action */
+    public static function invoiceNeedsAuthentication(): self
+    {
+        return new self(402, [
+            'type' => 'card_error',
+            'code' => 'invoice_payment_intent_requires_action',
+            'message' => 'The customer has to authenticate the payment of this invoice. Use the client secret of its payment in the browser.',
+        ], ErrorStorage::Saved);
+    }
+
+    /** An invoice error carries the card too. Checked in Stripe test mode on 2026-12-28. */
+    public static function invoiceDeclined(PaymentIntent $payment, PaymentMethod $card, ApiVersion $version): self
+    {
+        return (new self(402, [...$payment->lastPaymentError ?? [], 'payment_method' => $card->toArray($version)]))->about($payment, $version)->stored(ErrorStorage::Saved);
     }
 
     /** Stripe test mode sends neither a code nor a param, checked on 2026-12-28. */
@@ -613,6 +754,18 @@ final class StripeError extends Exception
     private function stored(ErrorStorage $storage): self
     {
         return new self($this->status, $this->error, $storage);
+    }
+
+    /** Whether the parameter that it names fits a pattern. */
+    public function isAbout(string $pattern): bool
+    {
+        return is_string($this->error['param'] ?? null) && preg_match($pattern, $this->error['param']) === 1;
+    }
+
+    /** The same without the name of a parameter, which some endpoints leave out. */
+    public function withoutParam(): self
+    {
+        return new self($this->status, array_diff_key($this->error, ['param' => 1]), $this->storage, $this->headers);
     }
 
     private static function invalidRequest(int $status, ?string $code, string $message, ?string $param = null): self

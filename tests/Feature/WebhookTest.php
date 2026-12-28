@@ -32,12 +32,6 @@ function received(WebhookEvent $event, string $secret = 'whsec_test'): Event
     return Webhook::constructEvent($request->payload, $request->signature, $secret);
 }
 
-/** @return list<string> */
-function eventTypes(): array
-{
-    return array_map(fn (WebhookEvent $event): string => $event->type, test()->fake->events());
-}
-
 /** @return array{status: string, paymentMethod: bool, error: bool} */
 function eventState(string $type): array
 {
@@ -107,14 +101,14 @@ it('sends no second event for a repeated request', function () {
     stripe()->paymentIntents->create(confirmed(), ['idempotency_key' => 'order-7']);
     stripe()->paymentIntents->create(confirmed(), ['idempotency_key' => 'order-7']);
 
-    expect(eventTypes())->toBe(['payment_intent.created', 'payment_intent.succeeded']);
+    expect(eventTypes())->toBe(['payment_intent.created', 'charge.succeeded', 'payment_intent.succeeded']);
 });
 
 it('sends the event although the response was lost', function () {
     $this->fake->nextConfirmation()->succeedsButLosesResponse();
     thrownBy(fn () => paid());
 
-    expect(eventTypes())->toBe(['payment_intent.created', 'payment_intent.succeeded']);
+    expect(eventTypes())->toBe(['payment_intent.created', 'charge.succeeded', 'payment_intent.succeeded']);
 });
 
 it('sends nothing for a refused request or a lookup', function () {
@@ -142,10 +136,10 @@ it('sends the events of a payment', function (callable $act, array $types) {
     expect(eventTypes())->toBe($types);
 })->with([
     'created' => [fn () => stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp', 'payment_method' => 'pm_card_visa']), ['payment_intent.created']],
-    'paid' => [fn () => paid(), ['payment_intent.created', 'payment_intent.succeeded']],
-    'authorised' => [fn () => authorised(), ['payment_intent.created', 'payment_intent.amount_capturable_updated']],
-    'captured' => [fn () => stripe()->paymentIntents->capture(authorised()), ['payment_intent.created', 'payment_intent.amount_capturable_updated', 'payment_intent.succeeded']],
-    'declined' => [fn () => thrownBy(fn () => paid('pm_card_visa_chargeDeclined')), ['payment_intent.created', 'payment_intent.payment_failed']],
+    'paid' => [fn () => paid(), ['payment_intent.created', 'charge.succeeded', 'payment_intent.succeeded']],
+    'authorised' => [fn () => authorised(), ['payment_intent.created', 'charge.succeeded', 'payment_intent.amount_capturable_updated']],
+    'captured' => [fn () => stripe()->paymentIntents->capture(authorised()), ['payment_intent.created', 'charge.succeeded', 'payment_intent.amount_capturable_updated', 'charge.captured', 'payment_intent.succeeded']],
+    'declined' => [fn () => thrownBy(fn () => paid('pm_card_visa_chargeDeclined')), ['payment_intent.created', 'charge.failed', 'payment_intent.payment_failed']],
     'needs authentication' => [fn () => paid('pm_card_authenticationRequired'), ['payment_intent.created', 'payment_intent.requires_action']],
     'canceled' => [fn () => stripe()->paymentIntents->cancel(stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp'])->id), ['payment_intent.created', 'payment_intent.canceled']],
     'updated' => [fn () => stripe()->paymentIntents->update(stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp'])->id, ['amount' => 200]), ['payment_intent.created']],
@@ -155,7 +149,7 @@ it('sends the events of a payment', function (callable $act, array $types) {
         $id = authorised();
         $fake->nextCapture()->isRejected();
         thrownBy(fn () => stripe()->paymentIntents->capture($id));
-    }, ['payment_intent.created', 'payment_intent.amount_capturable_updated', 'payment_intent.canceled']],
+    }, ['payment_intent.created', 'charge.succeeded', 'payment_intent.amount_capturable_updated', ...(onStripePhp12() ? ['charge.refunded'] : []), 'payment_intent.canceled']],
     'card detached before it was confirmed' => [function () {
         $card = savedCard($customer = customer());
         $id = stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp', 'customer' => $customer, 'payment_method' => $card])->id;
@@ -165,30 +159,31 @@ it('sends the events of a payment', function (callable $act, array $types) {
 ]);
 
 // https://docs.stripe.com/testing "payment_intent.processing, then payment_intent.succeeded", or payment_intent.payment_failed
-it('sends the events of a payment that takes days', function (string $method, string $type) {
+it('sends the events of a payment that takes days', function (string $method, array $types) {
+    $type = $types[array_key_last($types)];
     $this->fake->nextConfirmation()->staysProcessing();
     paid();
     $event = $this->fake->lastPayment()->{$method}();
 
-    expect(eventTypes())->toBe(['payment_intent.created', 'payment_intent.processing', $type])
+    expect(eventTypes())->toBe(['payment_intent.created', 'payment_intent.processing', ...$types])
         ->and($event->type)->toBe($type)
         ->and(received($event)->request->id)->toBeNull();
-})->with([['settles', 'payment_intent.succeeded'], ['failsToSettle', 'payment_intent.payment_failed']]);
+})->with([['settles', ['charge.succeeded', 'payment_intent.succeeded']], ['failsToSettle', ['payment_intent.payment_failed']]]);
 
-it('sends the events of a payment in the browser', function (array $actions, ?string $type) {
+it('sends the events of a payment in the browser', function (array $actions, array $types) {
     $id = stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp'])->id;
     foreach ($actions as $action) {
         $this->fake->browser($id)->{$action}();
     }
 
-    expect(eventTypes())->toBe(['payment_intent.created', ...(count($actions) > 1 ? ['payment_intent.requires_action'] : []), $type]);
+    expect(eventTypes())->toBe(['payment_intent.created', ...(count($actions) > 1 ? ['payment_intent.requires_action'] : []), ...$types]);
 })->with([
-    [['pays'], 'payment_intent.succeeded'],
-    [['declines'], 'payment_intent.payment_failed'],
-    [['leaves'], 'payment_intent.requires_action'],
-    [['staysProcessing'], 'payment_intent.processing'],
-    [['leaves', 'completesAuthentication'], 'payment_intent.succeeded'],
-    [['leaves', 'failsAuthentication'], 'payment_intent.payment_failed'],
+    [['pays'], ['charge.succeeded', 'payment_intent.succeeded']],
+    [['declines'], ['charge.failed', 'payment_intent.payment_failed']],
+    [['leaves'], ['payment_intent.requires_action']],
+    [['staysProcessing'], ['payment_intent.processing']],
+    [['leaves', 'completesAuthentication'], ['charge.succeeded', 'payment_intent.succeeded']],
+    [['leaves', 'failsAuthentication'], ['payment_intent.payment_failed']],
 ]);
 
 it('sends no event when a manual confirmation still has to follow', function () {
@@ -284,7 +279,7 @@ it('sends no event when an update changes nothing', function () {
     stripe()->customers->update(customer(), ['email' => 'sam@shop.test']);
     stripe()->refunds->update(stripe()->refunds->create(['payment_intent' => paid(), 'metadata' => ['a' => 'b']])->id, ['metadata' => ['a' => 'b']]);
 
-    expect(eventTypes())->toBe(['customer.created', 'payment_intent.created', 'payment_intent.succeeded', ...(onStripePhp12() ? [] : ['refund.created'])]);
+    expect(eventTypes())->toBe(['customer.created', 'payment_intent.created', 'charge.succeeded', 'payment_intent.succeeded', 'charge.refunded', ...(onStripePhp12() ? [] : ['refund.created'])]);
 });
 
 it('describes a deleted customer as it was', function () {
@@ -302,17 +297,17 @@ it('sends the events of a refund', function (callable $act, array $types) {
 
     expect(array_slice(eventTypes(), $before))->toBe(onStripePhp12() ? array_values(array_filter($types, fn (string $type) => str_starts_with($type, 'charge.'))) : $types);
 })->with([
-    'refunded' => [fn (StripeFake $fake, string $id) => stripe()->refunds->create(['payment_intent' => $id]), ['refund.created']],
-    'metadata changed' => [fn (StripeFake $fake, string $id) => stripe()->refunds->update(stripe()->refunds->create(['payment_intent' => $id])->id, ['metadata' => ['a' => 'b']]), ['refund.created', 'refund.updated', 'charge.refund.updated']],
+    'refunded' => [fn (StripeFake $fake, string $id) => stripe()->refunds->create(['payment_intent' => $id]), ['charge.refunded', 'refund.created']],
+    'metadata changed' => [fn (StripeFake $fake, string $id) => stripe()->refunds->update(stripe()->refunds->create(['payment_intent' => $id])->id, ['metadata' => ['a' => 'b']]), ['charge.refunded', 'refund.created', 'refund.updated', 'charge.refund.updated']],
     'went through later' => [function (StripeFake $fake, string $id) {
         $fake->nextRefund()->staysPending();
         stripe()->refunds->create(['payment_intent' => $id]);
         $fake->lastRefund()->succeeds();
-    }, ['refund.created', 'refund.updated', 'charge.refund.updated']],
+    }, ['charge.refunded', 'refund.created', 'refund.updated', 'charge.refund.updated']],
     'failed later' => [function (StripeFake $fake, string $id) {
         stripe()->refunds->create(['payment_intent' => $id]);
         $fake->lastRefund()->fails();
-    }, ['refund.created', 'refund.failed', 'charge.refund.updated']],
+    }, ['charge.refunded', 'refund.created', 'refund.failed', 'charge.refund.updated']],
 ]);
 
 it('returns the event of a refund that fails later', function () {
@@ -353,8 +348,8 @@ it('explains why there is no such event', function (string $type, string $explan
 
     expect(fn () => $this->fake->lastEvent($type))->toThrow(StripeFakeException::class, $explanation);
 })->with([
-    'not sent yet' => ['payment_intent.payment_failed', 'payment_intent.created, payment_intent.succeeded'],
-    'not built by the fake' => ['charge.succeeded', "customEvent('charge.succeeded'"],
+    'not sent yet' => ['payment_intent.payment_failed', 'payment_intent.created, charge.succeeded, payment_intent.succeeded'],
+    'not built by the fake' => ['issuing_card.created', "customEvent('issuing_card.created'"],
 ]);
 
 it('signs an event that the test describes itself', function () {

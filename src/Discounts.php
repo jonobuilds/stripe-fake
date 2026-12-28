@@ -1,0 +1,279 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+/**
+ * Gives coupons and promotion codes to customers, subscriptions and invoices, and takes them away again.
+ *
+ * The rules and the events were checked in Stripe test mode on 2026-12-28.
+ *
+ * @internal
+ *
+ * @link https://docs.stripe.com/billing/subscriptions/coupons
+ */
+final class Discounts
+{
+    /** @var array<string, Discount> By ID, oldest first. */
+    private array $all = [];
+
+    public function __construct(private readonly Library $library, private readonly Events $events) {}
+
+    /** @return array<string, Discount> */
+    public function all(?string $account): array
+    {
+        return array_filter($this->all, fn (Discount $discount): bool => $discount->account === $account);
+    }
+
+    /**
+     * The entries of a "discounts" parameter.
+     *
+     * @param  list<Discount>  $current  What stays when the request does not name any.
+     * @return list<Discount>
+     */
+    public function read(Parameters $params, Purchase $purchase, array $current = []): array
+    {
+        if (! $params->has('discounts')) {
+            return $current;
+        }
+        $discounts = [];
+        foreach ($params->isEmpty('discounts') ? [] : $params->each('discounts', ['coupon', 'discount', 'promotion_code']) as $given) {
+            $discounts[] = $this->one($given, $purchase) ?? throw StripeError::refusedValue('Every discount needs a coupon, a promotion_code or a discount.', $params->name('discounts'));
+        }
+
+        return $discounts;
+    }
+
+    /**
+     * What a subscription or customer gets. The older API version takes one coupon or promotion code by itself.
+     *
+     * @param  list<Discount>  $current
+     * @return list<Discount>
+     */
+    public function readFor(Parameters $params, Purchase $purchase, ApiVersion $version, array $current = []): array
+    {
+        if ($version !== ApiVersion::August2023) {
+            return $this->read($params, $purchase, $current);
+        }
+        if (! $params->has('coupon') && ! $params->has('promotion_code')) {
+            return $current;
+        }
+        $discount = $this->one($params, $purchase);
+
+        return $discount === null ? [] : [$discount];
+    }
+
+    /**
+     * What a request changed: the new discounts begin, and the ones that it left out end.
+     *
+     * @param  list<Discount>  $before
+     * @param  list<Discount>  $after
+     * @param  bool  $isSwapped  Whether a new one takes the place of an old one, which has an event of its own.
+     */
+    public function replace(array $before, array $after, int $now, bool $isSwapped = false): void
+    {
+        $gone = array_values(array_filter($before, fn (Discount $discount): bool => ! in_array($discount, $after, true)));
+        foreach ($after as $discount) {
+            if (! $discount->hasBegun) {
+                $this->begin($discount, $isSwapped ? array_shift($gone) : null, $now);
+            }
+        }
+        foreach ($gone as $discount) {
+            $this->end($discount, $now);
+        }
+    }
+
+    /**
+     * Counts a discount that somebody now has.
+     *
+     * @param  Discount|null  $instead  The one that it replaces.
+     */
+    public function begin(Discount $discount, ?Discount $instead = null, ?int $now = null): void
+    {
+        if ($discount->hasBegun) {
+            return;
+        }
+        $discount->hasBegun = true;
+        $this->all[$discount->id] = $discount;
+        $this->redeem($discount);
+        if ($instead === null) {
+            $this->events->record('customer.discount.created', $discount);
+
+            return;
+        }
+        $this->events->changed('customer.discount.updated', $instead, $discount);
+        $this->end($instead, $now);
+    }
+
+    /** A quote uses its coupons as soon as it has them. Checked in Stripe test mode on 2026-12-28. */
+    public function redeem(Discount $discount): void
+    {
+        if ($discount->isCounted) {
+            return;
+        }
+        $discount->isCounted = true;
+        $this->count($discount->coupon, 'coupon.updated', 'valid');
+        if ($discount->code !== null) {
+            $this->count($discount->code, 'promotion_code.updated', 'active');
+        }
+    }
+
+    /** @param  int|null  $now  Null when it ends by itself. */
+    public function end(Discount $discount, ?int $now = null): Discount
+    {
+        $ended = clone $discount;
+        $ended->end = $now ?? $ended->end;
+        $this->events->record('customer.discount.deleted', $ended);
+
+        return $ended;
+    }
+
+    /** A coupon for one invoice is used up by the first one that it takes something off. */
+    public function use(Invoice $invoice): void
+    {
+        foreach ($invoice->sums()->totalDiscounts() as ['discount' => $discount, 'amount' => $amount]) {
+            if ($discount->isOnce() && $amount > 0 && ! $discount->isUsed) {
+                $discount->isUsed = true;
+                $this->takeAway($invoice, $discount);
+            }
+        }
+    }
+
+    /** The months of a coupon are over. */
+    public function expire(Subscription $subscription, Customer $customer, int $now): void
+    {
+        foreach ([...$subscription->discounts, ...$customer->discounts()] as $discount) {
+            if (! $discount->appliesAt($now)) {
+                $subscription->discounts = self::without($discount, $subscription->discounts);
+                $customer->discount = $customer->discount === $discount ? null : $customer->discount;
+                $this->end($discount);
+            }
+        }
+        foreach ($subscription->items as $item) {
+            foreach ($item->discounts as $discount) {
+                if (! $discount->appliesAt($now)) {
+                    $subscription->items = self::itemsWithout($discount, $subscription->items);
+                    $this->end($discount);
+                }
+            }
+        }
+    }
+
+    private function takeAway(Invoice $invoice, Discount $discount): void
+    {
+        $subscription = $invoice->subscription;
+        $isTheirs = $invoice->customer->discount === $discount;
+        if ($isTheirs) {
+            $invoice->customer->discount = null;
+        }
+        if ($subscription !== null) {
+            $isTheirs = $isTheirs || in_array($discount, $subscription->discounts, true) || in_array($discount, array_merge(...array_column($subscription->items, 'discounts')), true);
+            $subscription->discounts = self::without($discount, $subscription->discounts);
+            $subscription->items = self::itemsWithout($discount, $subscription->items);
+        }
+        if (($isTheirs || $subscription === null) && ! $invoice->isPaidInCheckout) { // No event then. Checked in Stripe test mode on 2026-12-28.
+            $this->end($discount);
+        }
+    }
+
+    /**
+     * @param  list<Discount>  $discounts
+     * @return list<Discount>
+     */
+    private static function without(Discount $discount, array $discounts): array
+    {
+        return array_values(array_filter($discounts, fn (Discount $other): bool => $other !== $discount));
+    }
+
+    /**
+     * @param  non-empty-list<SubscriptionItem>  $items
+     * @return non-empty-list<SubscriptionItem>
+     */
+    private static function itemsWithout(Discount $discount, array $items): array
+    {
+        return array_map(fn (SubscriptionItem $item): SubscriptionItem => $item->withDiscounts(self::without($discount, $item->discounts)), $items);
+    }
+
+    /** @param  'active'|'valid'  $field  What it no longer is after its last use. */
+    private function count(Record $record, string $event, string $field): void
+    {
+        $before = clone $record;
+        $record->values['times_redeemed'] = $record->number('times_redeemed') + 1;
+        $most = $record->number('max_redemptions');
+        if ($most > 0 && $record->number('times_redeemed') >= $most) {
+            $record->values[$field] = false;
+        }
+        // Stripe sends nothing about a coupon that can still be used.
+        if ($record->kind !== 'coupon' || $record->values[$field] !== $before->values[$field]) {
+            $this->events->changed($event, $before, $record);
+        }
+    }
+
+    /** Null when the request empties it. */
+    private function one(Parameters $given, Purchase $purchase): ?Discount
+    {
+        $current = $given->string('discount');
+        if ($current !== null) {
+            return $this->all($purchase->account)[$current] ?? throw StripeError::noSuch(400, 'discount', $current, $given->name('discount'));
+        }
+        $id = $given->string('promotion_code');
+        if ($id !== null && $id !== '') {
+            $code = $this->library->record('promotion_code', $id, $purchase->account) ?? throw StripeError::noSuch(400, 'promotion code', $id, $given->name('promotion_code'));
+            $this->ensureCanUse($code, $purchase);
+            $coupon = $code->values['coupon'];
+            assert($coupon instanceof Record);
+
+            return $this->made($coupon, $code, $purchase);
+        }
+        $id = $given->string('coupon');
+        if ($id === null || $id === '') {
+            return null;
+        }
+
+        return $this->made($this->library->record('coupon', $id, $purchase->account) ?? throw StripeError::noSuch(400, 'coupon', $id, $given->name('coupon')), null, $purchase);
+    }
+
+    private function made(Record $coupon, ?Record $code, Purchase $purchase): Discount
+    {
+        if (! $coupon->is('valid') || ($coupon->number('redeem_by') !== 0 && $coupon->number('redeem_by') <= $purchase->now)) {
+            throw StripeError::rule("The coupon {$coupon->id} can no longer be used.", 'discounts');
+        }
+        $currency = $coupon->text('currency');
+        if ($currency !== null && $purchase->currency !== null && $currency !== $purchase->currency) {
+            throw StripeError::rule("The coupon {$coupon->id} is in {$currency}, not in {$purchase->currency}.", 'coupon');
+        }
+
+        return new Discount($coupon, $code, $purchase->customer, $purchase->account, $purchase->now);
+    }
+
+    /** @link https://docs.stripe.com/billing/subscriptions/coupons#promotion-codes */
+    private function ensureCanUse(Record $code, Purchase $purchase): void
+    {
+        $refuse = fn (string $why): StripeError => StripeError::rule("The promotion code {$code->id} {$why}.", 'promotion_code');
+        $limits = $code->map('restrictions');
+        if (! $code->is('active') || ($code->number('expires_at') !== 0 && $code->number('expires_at') <= $purchase->now)) {
+            throw $refuse('is no longer active');
+        }
+        if ($code->text('customer') !== null && $code->text('customer') !== $purchase->customer) {
+            throw $refuse('is for another customer');
+        }
+        if (is_int($limits['minimum_amount'] ?? null) && $purchase->amount !== null && ($purchase->amount < $limits['minimum_amount'] || $purchase->currency !== $limits['minimum_amount_currency'])) {
+            throw $refuse('needs a larger amount');
+        }
+        if (($limits['first_time_transaction'] ?? false) === true && $this->hasPaid($purchase)) {
+            throw $refuse('is for the first payment of a customer');
+        }
+    }
+
+    private function hasPaid(Purchase $purchase): bool
+    {
+        foreach ($this->library->all('payment_intent', $purchase->account) as $payment) {
+            if ($payment instanceof PaymentIntent && $payment->customer === $purchase->customer && $payment->status === 'succeeded') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+}

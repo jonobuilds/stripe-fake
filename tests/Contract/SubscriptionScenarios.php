@@ -515,7 +515,12 @@ final class SubscriptionScenarios
     /** The ID of the payment of the latest invoice, or null when there was nothing to pay. */
     public static function payment(StripeClient $stripe, Subscription $subscription): ?string
     {
-        $invoice = $stripe->invoices->retrieve((string) $subscription->latest_invoice, ['expand' => self::isOlder() ? [] : ['payments']])->toArray();
+        return self::paymentOf($stripe, (string) $subscription->latest_invoice);
+    }
+
+    public static function paymentOf(StripeClient $stripe, string|Invoice $invoice): ?string
+    {
+        $invoice = $stripe->invoices->retrieve(is_string($invoice) ? $invoice : (string) $invoice->id, ['expand' => self::isOlder() ? [] : ['payments']])->toArray();
 
         return self::isOlder() ? $invoice['payment_intent'] : $invoice['payments']['data'][0]['payment']['payment_intent'] ?? null;
     }

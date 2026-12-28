@@ -77,7 +77,7 @@ it('lets the customer authenticate after all when the subscription started witho
     expect([$payment->status, $payment->last_payment_error, $payment->setup_future_usage])->toBe(['requires_action', null, null])
         ->and($payment->payment_method)->not->toBeNull()
         ->and(invoiceOf($subscription)->attempt_count)->toBe($attempts)
-        ->and(array_slice(sentAfter($before), 0, 5))->toBe(['payment_intent.created', 'payment_intent.payment_failed', 'payment_intent.requires_action', 'invoice.payment_failed', 'invoice.payment_action_required']);
+        ->and(array_slice(sentAfter($before), 0, 5 + $attempts))->toBe(['payment_intent.created', ...($attempts === 1 ? ['charge.failed'] : []), 'payment_intent.payment_failed', 'payment_intent.requires_action', 'invoice.payment_failed', 'invoice.payment_action_required']);
 
     $this->fake->browser($payment->id)->completesAuthentication();
     expect(stripe()->subscriptions->retrieve($subscription->id)->status)->toBe('active');

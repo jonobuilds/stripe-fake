@@ -54,6 +54,8 @@ final readonly class LastRefund
         $before = clone $refund;
         $change($refund);
 
+        $this->refunds->returned($refund);
+
         return $this->events->refundChanged($before, $refund) ?? throw new LogicException('The refund did not change.');
     }
 

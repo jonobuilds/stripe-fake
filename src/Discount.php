@@ -1,0 +1,110 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+/**
+ * A coupon in use: by a customer, a subscription, one of its items, an invoice or an invoice item.
+ *
+ * @internal
+ *
+ * @link https://docs.stripe.com/api/discounts/object
+ */
+final class Discount
+{
+    public readonly string $id;
+
+    public ?int $end;
+
+    public ?string $subscription = null;
+
+    public ?string $subscriptionItem = null;
+
+    public ?string $invoice = null;
+
+    public ?string $invoiceItem = null;
+
+    /** Whether Stripe has counted it. A preview uses discounts that nobody gets. */
+    public bool $hasBegun = false;
+
+    /** Whether an invoice has used it up, when it is for one invoice only. */
+    public bool $isUsed = false;
+
+    /** Whether a quote has already counted it as a use of its coupon. */
+    public bool $isCounted = false;
+
+    public bool $isDeleted = false;
+
+    public function __construct(
+        public readonly Record $coupon,
+        public readonly ?Record $code,
+        public readonly string $customer,
+        public readonly ?string $account,
+        public readonly int $start,
+        /** Checkout shows what somebody will get before they have it. */
+        private readonly bool $isEstimate = false,
+    ) {
+        $this->id = Id::make($isEstimate ? 'di_estimated' : 'di');
+        $this->end = $coupon->text('duration') === 'repeating' ? Price::monthsAfter($start, $coupon->number('duration_in_months')) : null;
+    }
+
+    public function estimated(): self
+    {
+        return new self($this->coupon, $this->code, $this->customer, $this->account, $this->start, isEstimate: true);
+    }
+
+    /** The same for the one who has bought something with it. */
+    public function for(string $customer): self
+    {
+        return new self($this->coupon, $this->code, $customer, $this->account, time());
+    }
+
+    public function isOnce(): bool
+    {
+        return $this->coupon->text('duration') === 'once';
+    }
+
+    public function appliesAt(int $time): bool
+    {
+        return $this->end === null || $this->end > $time;
+    }
+
+    /** @link https://docs.stripe.com/api/coupons/object#coupon_object-applies_to */
+    public function appliesTo(string $product): bool
+    {
+        $only = $this->coupon->map('applies_to')['products'] ?? [];
+
+        return ! is_array($only) || $only === [] || in_array($product, $only, true);
+    }
+
+    /** What it takes off a sum, which is never more than that. */
+    public function of(int $sum): int
+    {
+        $percent = $this->coupon->values['percent_off'] ?? null;
+
+        return is_numeric($percent) ? Rounding::nearest($sum * $percent / 100) : min($sum, $this->coupon->number('amount_off'));
+    }
+
+    /** @return array<string, mixed> */
+    public function toArray(ApiVersion $version): array
+    {
+        return [
+            'id' => $this->id,
+            'object' => 'discount',
+            'checkout_session' => null,
+            'customer' => $this->isEstimate ? null : $this->customer,
+            ...($this->isDeleted ? ['deleted' => true] : ['end' => $this->end]),
+            'invoice' => $this->invoice,
+            'invoice_item' => $this->invoiceItem,
+            'promotion_code' => $this->code?->id,
+            'start' => $this->start,
+            'subscription' => $this->subscription,
+            ...($version === ApiVersion::August2023 ? ['coupon' => $this->coupon->toArray($version)] : [
+                'customer_account' => null,
+                'source' => ['coupon' => $this->coupon->id, 'type' => 'coupon'],
+                'subscription_item' => $this->subscriptionItem,
+            ]),
+        ];
+    }
+}

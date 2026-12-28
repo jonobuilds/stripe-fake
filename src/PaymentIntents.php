@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use LogicException;
 
@@ -12,7 +13,7 @@ use LogicException;
  *
  * @internal
  */
-final class PaymentIntents
+final class PaymentIntents implements Endpoints
 {
     private const CREATE = 'POST /v1/payment_intents';
 
@@ -37,17 +38,35 @@ final class PaymentIntents
         private readonly Vault $vault,
         private readonly Events $events,
         private readonly Billing $billing,
+        private readonly Connect $connect,
+        private readonly ConfirmationTokens $tokens,
         public readonly OutcomeQueue $confirmations = new OutcomeQueue,
         public readonly OutcomeQueue $captures = new OutcomeQueue,
     ) {}
 
+    /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
+    public function routes(): array
+    {
+        return [
+            'POST /v1/payment_intents' => fn (RecordedRequest $request, ApiVersion $version): Response => $this->create($request, $version),
+            'GET /v1/payment_intents/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->retrieve($request, $id, $version),
+            'POST /v1/payment_intents/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->update($request, $id, $version),
+            'POST /v1/payment_intents/{id}/cancel' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->cancel($request, $id, $version),
+            'POST /v1/payment_intents/{id}/confirm' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->confirm($request, $id, $version),
+            'POST /v1/payment_intents/{id}/capture' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->capture($request, $id, $version),
+        ];
+    }
+
     /** @link https://docs.stripe.com/api/payment_intents/create */
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
+        $sent = $request;
+        $request = $this->tokens->replace($request, 'payment_intent');
         $params = Parameters::read($request, $version, self::CREATE, [
             'amount', 'currency', 'automatic_payment_methods', 'capture_method', 'confirmation_method', 'description',
             'metadata', 'payment_method_types', 'receipt_email', 'statement_descriptor_suffix', 'transfer_group',
             'confirm', 'off_session', 'payment_method', 'return_url', 'customer', 'setup_future_usage',
+            'application_fee_amount', 'on_behalf_of', 'transfer_data',
         ]);
 
         $amount = $params->amount('amount', $params->required('amount'));
@@ -66,6 +85,7 @@ final class PaymentIntents
         $payment->receiptEmail = $params->string('receipt_email');
         $payment->statementDescriptorSuffix = $params->string('statement_descriptor_suffix');
         $payment->transferGroup = $params->string('transfer_group');
+        $payment->terms = $this->terms($payment, $params);
 
         $payment->customer = $this->vault->customerFrom($params, $payment->account);
         $payment->setupFutureUsage = $this->futureUsage($params);
@@ -75,6 +95,9 @@ final class PaymentIntents
             if ($params->has($name)) {
                 throw StripeError::onlyWhenConfirming($name);
             }
+        }
+        if (! $confirm && isset($sent->params['confirmation_token'])) {
+            throw StripeError::onlyWhenConfirming('confirmation_token');
         }
         if ($confirm && ! $params->has('payment_method')) {
             throw $params->unsupported('confirm=true without a payment_method');
@@ -86,6 +109,7 @@ final class PaymentIntents
         $new = clone $payment;
         $this->usePaymentMethod($payment, $params);
         $this->payments[$payment->id] = $payment;
+        $this->tokens->wasUsed($sent, 'payment_intent', $payment->id);
         // It never shows the payment method or the attempt. Checked in Stripe test mode on 2026-12-28.
         $this->events->record('payment_intent.created', $new);
 
@@ -95,6 +119,8 @@ final class PaymentIntents
     /** @link https://docs.stripe.com/api/payment_intents/confirm */
     public function confirm(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
+        $sent = $request;
+        $request = $this->tokens->replace($request, 'payment_intent');
         $params = Parameters::read($request, $version, self::CONFIRM, ['off_session', 'payment_method', 'return_url', 'setup_future_usage']);
         $payment = $this->find($id, $request);
 
@@ -130,6 +156,7 @@ final class PaymentIntents
             throw $error->about($payment, $version);
         }
         $payment->setupFutureUsage = $usage;
+        $this->tokens->wasUsed($sent, 'payment_intent', $payment->id);
 
         return $this->attempt($payment, $params, $version);
     }
@@ -140,6 +167,7 @@ final class PaymentIntents
         $params = Parameters::read($request, $version, self::UPDATE, [
             'amount', 'currency', 'capture_method', 'description', 'metadata', 'payment_method',
             'receipt_email', 'statement_descriptor_suffix', 'transfer_group', 'customer', 'setup_future_usage',
+            'application_fee_amount', 'transfer_data',
         ]);
         $payment = $this->find($id, $request);
 
@@ -169,6 +197,7 @@ final class PaymentIntents
         $receiptEmail = $params->string('receipt_email') ?? $payment->receiptEmail;
         $descriptorSuffix = $params->string('statement_descriptor_suffix') ?? $payment->statementDescriptorSuffix;
         $transferGroup = $params->string('transfer_group') ?? $payment->transferGroup;
+        $terms = $this->terms($payment, $params);
         $metadata = $params->metadata();
         $usage = $this->futureUsage($params) ?? $payment->setupFutureUsage;
         $customer = $this->vault->customerFrom($params, $payment->account) ?? $payment->customer;
@@ -199,8 +228,12 @@ final class PaymentIntents
         $payment->captureMethod = $captureMethod;
         $payment->description = $description;
         $payment->receiptEmail = $receiptEmail === '' ? null : $receiptEmail;
+        if ($payment->latestCharge !== null && $params->has('receipt_email')) {
+            $payment->latestCharge->receiptEmail = $payment->receiptEmail; // The rest of it stays. Checked in Stripe test mode on 2026-12-28.
+        }
         $payment->statementDescriptorSuffix = $descriptorSuffix;
         $payment->transferGroup = $transferGroup;
+        $payment->terms = $terms;
         $payment->mergeMetadata($metadata);
 
         return new Response(200, $payment->toArray($version));
@@ -240,10 +273,36 @@ final class PaymentIntents
         return $payment?->account === $account ? $payment : null;
     }
 
+    /** @return array<string, PaymentIntent> By ID, oldest first. */
+    public function all(?string $account): array
+    {
+        return array_filter($this->payments, fn (PaymentIntent $payment): bool => $payment->account === $account);
+    }
+
+    /** @return array<string, Charge> Every attempt to take money, oldest first. */
+    public function charges(?string $account): array
+    {
+        $charges = array_merge(...array_values(array_map(fn (PaymentIntent $payment): array => $payment->charges, $this->all($account))));
+        usort($charges, fn (Charge $one, Charge $other): int => $one->created <=> $other->created);
+
+        return array_combine(array_map(fn (Charge $charge): string => $charge->id, $charges), $charges);
+    }
+
+    public function withChargeAnywhere(string $charge): ?PaymentIntent
+    {
+        foreach ($this->payments as $payment) {
+            if (isset($payment->charges[$charge])) {
+                return $payment;
+            }
+        }
+
+        return null;
+    }
+
     public function withCharge(string $charge, ?string $account): ?PaymentIntent
     {
         foreach ($this->payments as $payment) {
-            if ($payment->latestCharge?->id === $charge && $payment->account === $account) {
+            if (isset($payment->charges[$charge]) && $payment->account === $account) {
                 return $payment;
             }
         }
@@ -312,7 +371,7 @@ final class PaymentIntents
     /** @link https://docs.stripe.com/api/payment_intents/capture */
     public function capture(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::CAPTURE, ['amount_to_capture', 'metadata']);
+        $params = Parameters::read($request, $version, self::CAPTURE, ['amount_to_capture', 'application_fee_amount', 'metadata', 'transfer_data']);
         $given = $params->string('amount_to_capture');
         $metadata = $params->map('metadata');
         $payment = $this->find($id, $request);
@@ -330,6 +389,8 @@ final class PaymentIntents
             throw StripeError::captureTooLarge($amount, $payment, $version);
         }
 
+        $terms = $this->terms($payment, $params);
+
         $planned = $this->captures->take();
         if ($planned?->outcome === Outcome::IsRejected) {
             $payment->expireAuthorisation();
@@ -339,6 +400,7 @@ final class PaymentIntents
         }
 
         $payment->mergeMetadata($metadata);
+        $payment->terms = $terms;
         $this->take($payment, $amount);
         $this->events->payment($payment);
 
@@ -363,7 +425,7 @@ final class PaymentIntents
             : new Response(200, $payment->toArray($version), isLost: $isLost);
     }
 
-    /** Sends the event about what happened to a payment, and lets the subscription that it is for go on. */
+    /** Sends the event about what happened to a payment, and lets the invoice that it is for go on. */
     public function announce(PaymentIntent $payment): void
     {
         $this->events->payment($payment);
@@ -371,20 +433,28 @@ final class PaymentIntents
     }
 
     /**
-     * The payment of an invoice of a subscription. Checked in Stripe test mode on 2026-12-28.
+     * The payment of an invoice. Checked in Stripe test mode on 2026-12-28.
      *
      * @link https://docs.stripe.com/billing/subscriptions/overview
      */
     public function forInvoice(Invoice $invoice, ?PaymentMethod $card, bool $isOffSession): PaymentIntent
     {
-        $subscription = $invoice->subscription;
-        $payment = new PaymentIntent($invoice->amount, $subscription->currency, 'automatic', 'automatic', null, $invoice->account);
-        $payment->customer = $subscription->customer;
-        $payment->description = $subscription->description ?? ($subscription->latestInvoice === $invoice ? 'Subscription update' : 'Subscription creation');
-        $payment->setupFutureUsage = $isOffSession ? null : 'off_session'; // The customer is not there to agree to it.
+        $earlier = $invoice->payment; // Of an attempt in Checkout, which goes on.
+        $payment = $earlier ?? new PaymentIntent($invoice->amountDue(), $invoice->currency, 'automatic', 'automatic', null, $invoice->account);
+        $payment->customer = $invoice->customer->id;
+        $payment->description = match ($invoice->reason) {
+            'manual' => $invoice->subscription === null ? 'Payment for Invoice' : $invoice->subscription->description ?? 'Subscription update',
+            'subscription_create' => $invoice->subscription->description ?? 'Subscription creation',
+            default => $invoice->subscription->description ?? ($invoice->isEarliest ? 'Subscription creation' : 'Subscription update'),
+        };
+        $payment->setupFutureUsage = $isOffSession || $invoice->reason === 'manual' ? null : 'off_session'; // The customer is not there to agree to it.
+        $payment->statementDescriptor = $invoice->statementDescriptor;
         $payment->invoice = $invoice;
+        $payment->terms = $invoice->connectTerms();
         $invoice->payment = $this->payments[$payment->id] = $payment;
-        $this->events->record('payment_intent.created', $payment);
+        if ($earlier === null) {
+            $this->events->record('payment_intent.created', $payment);
+        }
         if ($card !== null) {
             $card->isUsed = true;
             $payment->paymentMethod = $card->id;
@@ -397,9 +467,10 @@ final class PaymentIntents
     /**
      * Tries the card of a payment. Its status says how that ended: requires_payment_method when it was declined.
      *
+     * @param  bool  $isByStripe  Whether Stripe pays an invoice with it, and the application does not confirm it itself.
      * @return bool Whether the response is lost.
      */
-    public function charge(PaymentIntent $payment, bool $isOffSession, ?string $returnUrl, Parameters $params): bool
+    public function charge(PaymentIntent $payment, bool $isOffSession, ?string $returnUrl, Parameters $params, bool $isByStripe = false): bool
     {
         $card = $this->cardFor($payment);
         $chosen = $this->confirmations->take();
@@ -410,10 +481,9 @@ final class PaymentIntents
             throw $params->unsupported('staysProcessing() with manual capture');
         }
         if ($planned->outcome === Outcome::StaysProcessing && $payment->invoice !== null) {
-            throw $params->unsupported('staysProcessing() with the payment of a subscription');
+            throw $params->unsupported('staysProcessing() with the payment of an invoice');
         }
-        $isStart = $payment->invoice !== null && $payment->invoice->subscription->latestInvoice === null;
-        $this->carryOut($payment, $planned, $chosen !== null, $isOffSession, isByStripe: $isStart, returnUrl: $returnUrl);
+        $this->carryOut($payment, $planned, $chosen !== null, $isOffSession, isByStripe: $isByStripe, returnUrl: $returnUrl);
 
         return $payment->status !== 'requires_payment_method' && $planned->outcome === Outcome::SucceedsButLosesResponse;
     }
@@ -482,6 +552,15 @@ final class PaymentIntents
         $amount ??= $payment->amount;
         $payment->capture($amount);
         $this->captured[] = new Capture($payment->id, $amount, $payment->currency, $payment->account);
+        $charge = $payment->latestCharge;
+        if ($charge !== null) {
+            $this->connect->pass($payment, $charge, $amount);
+        }
+    }
+
+    private function terms(PaymentIntent $payment, Parameters $params): ConnectTerms
+    {
+        return ConnectTerms::read($params, $this->connect->accounts, $payment->account, $payment->terms);
     }
 
     /**

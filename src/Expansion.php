@@ -33,30 +33,44 @@ final readonly class Expansion
         'invoice' => ['application' => 'application', 'charge' => 'charge', 'customer' => 'customer', 'default_payment_method' => 'payment_method', 'default_source' => 'bank_account', 'latest_revision' => 'invoice', 'on_behalf_of' => 'account', 'payment_intent' => 'payment_intent', 'quote' => 'quote', 'subscription' => 'subscription', 'test_clock' => 'test_helpers.test_clock'],
         'line_item' => ['invoice_item' => 'invoiceitem', 'subscription' => 'subscription', 'subscription_item' => 'subscription_item'],
         'invoice_payment' => ['invoice' => 'invoice'],
+        'invoiceitem' => ['customer' => 'customer', 'invoice' => 'invoice', 'subscription' => 'subscription', 'test_clock' => 'test_helpers.test_clock'],
+        'customer_balance_transaction' => ['checkout_session' => 'checkout.session', 'credit_note' => 'credit_note', 'customer' => 'customer', 'invoice' => 'invoice'],
         'customer.invoice_settings' => ['default_payment_method' => 'payment_method'],
         'invoice.parent' => [],
         'invoice.parent.subscription_details' => ['subscription' => 'subscription'],
         'invoice_payment.payment' => ['charge' => 'charge', 'payment_intent' => 'payment_intent', 'payment_record' => 'payment_record'],
     ];
 
+    /** Fields that hold a list of IDs. */
+    private const MANY = ['discounts' => 'discount'];
+
+    /** Fields that hold something of a connected account, and the field with that account. */
+    private const OF_ANOTHER_ACCOUNT = ['application_fee.charge' => 'account', 'transfer.destination_payment' => 'destination'];
+
     /** Objects that are always whole. */
     private const WHOLE = [
         'invoice.parent.subscription_details' => 'invoice.parent.subscription_details',
+        'invoiceitem.price' => 'price',
         'line_item.price' => 'price',
         'subscription_item.price' => 'price',
     ];
 
     /** Lists inside an object, and what they contain. The name of a field in one goes through data, as in items.data.price. */
     private const LISTS = [
+        'charge.refunds' => 'refund',
         'customer.subscriptions' => 'subscription',
         'invoice.lines' => 'line_item',
         'invoice.payments' => 'invoice_payment',
         'subscription.items' => 'subscription_item',
+        'checkout.session.line_items' => 'item',
+        'payment_link.line_items' => 'item',
+        'quote.line_items' => 'item',
     ];
 
     /** Newer API versions no longer have these, and leave them out without an error. Checked in Stripe test mode on 2026-12-28. */
     private const REMOVED = [
         'invoice' => ['charge', 'payment_intent', 'subscription'],
+        'invoiceitem' => ['price', 'subscription'],
         'line_item' => ['price'],
     ];
 
@@ -75,14 +89,14 @@ final readonly class Expansion
         'invoice' => ['account_tax_ids', 'automatic_tax', 'confirmation_secret', 'custom_fields', 'customer_address', 'customer_shipping', 'customer_tax_ids', 'default_tax_rates', 'discount', 'discounts', 'from_invoice', 'issuer', 'last_finalization_error', 'lines', 'parent', 'payment_settings', 'payments', 'rendering', 'shipping_cost', 'shipping_details', 'status_details', 'status_transitions', 'subscription_details', 'threshold_reason', 'total_discount_amounts', 'total_pretax_credit_amounts', 'total_tax_amounts', 'total_taxes', 'transfer_data'],
         'line_item' => ['discount_amounts', 'discounts', 'parent', 'period', 'pretax_credit_amounts', 'price', 'pricing', 'proration_details', 'tax_amounts', 'tax_rates', 'taxes'],
         'invoice_payment' => ['payment', 'status_transitions'],
+        'invoiceitem' => ['discounts', 'invoicing_rules', 'parent', 'period', 'price', 'pricing', 'proration_details', 'tax_rates'],
+        'customer_balance_transaction' => [],
     ];
 
     public function __construct(
-        private Vault $vault,
         private PaymentIntents $payments,
-        private SetupIntents $setups,
-        private Catalogue $catalogue,
         private Billing $billing,
+        private Library $library,
     ) {}
 
     /** Everything but the deletion of an object can expand what it returns. A subscription is cancelled, not deleted. */
@@ -97,7 +111,7 @@ final readonly class Expansion
      *
      * @return list<string>
      */
-    public function requested(RecordedRequest $request): array
+    public function requested(RecordedRequest $request, ApiVersion $version): array
     {
         if (! self::isOffered($request) || ! array_key_exists('expand', $request->params)) {
             return [];
@@ -111,11 +125,21 @@ final readonly class Expansion
             if (! is_string($name)) {
                 throw UnsupportedRequest::detail($request->method, $request->path, 'a nested value in expand');
             }
-            $this->ensureExpandable($name, $request);
+            $this->ensureExpandable($name, $request, $version);
             $checked[] = $name;
         }
 
         return $checked;
+    }
+
+    /**
+     * What each field of an object can become. Null for an object that the fake does not have.
+     *
+     * @return array<string, string|null>|null
+     */
+    private function links(string $kind, ApiVersion $version): ?array
+    {
+        return self::LINKS[$kind] ?? Specification::links($kind, $version);
     }
 
     /** @param  list<string>  $names */
@@ -125,14 +149,14 @@ final readonly class Expansion
         foreach ($names as $name) {
             $refuse = fn (): UnsupportedRequest => UnsupportedRequest::detail($request->method, $request->path, "expanding {$name}");
             $steps = explode('.', $name);
-            if (! $this->isList($request)) {
-                $body = $this->expand($body, $steps, $this->kind($request), $request->account(), $version, $refuse);
+            if (! $this->isList($request, $version)) {
+                $body = $this->expand($body, $steps, $this->kind($request, $version), $request->account(), $version, $refuse);
 
                 continue;
             }
             $objects = is_array($body['data'] ?? null) ? $body['data'] : [];
             $body['data'] = count($steps) === 1 ? $objects : array_map(
-                fn (mixed $object): array => $this->expand(is_array($object) ? $object : [], array_slice($steps, 1), $this->kind($request), $request->account(), $version, $refuse),
+                fn (mixed $object): array => $this->expand(is_array($object) ? $object : [], array_slice($steps, 1), $this->kind($request, $version), $request->account(), $version, $refuse),
                 $objects,
             );
         }
@@ -140,16 +164,16 @@ final readonly class Expansion
         return $response->withBody($body);
     }
 
-    private function ensureExpandable(string $name, RecordedRequest $request): void
+    private function ensureExpandable(string $name, RecordedRequest $request, ApiVersion $version): void
     {
         $steps = explode('.', $name);
         if (count($steps) > self::DEEPEST) {
             throw StripeError::expandsTooDeep($name);
         }
-        if ($this->isList($request) && array_shift($steps) !== 'data') {
+        if ($this->isList($request, $version) && array_shift($steps) !== 'data') {
             throw StripeError::notExpandable($name, isInList: true);
         }
-        $kind = $this->kind($request);
+        $kind = $this->kind($request, $version);
         foreach ($steps as $step) {
             if (isset(self::LISTS[$kind])) {
                 $kind = $step === 'data' ? self::LISTS[$kind] : throw StripeError::notExpandable($name);
@@ -157,11 +181,12 @@ final readonly class Expansion
                 continue;
             }
             // Stripe test mode still knows the plan of a subscription, which its documentation no longer has.
-            if (! isset(self::LINKS[$kind]) || $step === 'plan') {
+            $links = $this->links($kind, $version);
+            if ($links === null || $step === 'plan') {
                 throw UnsupportedRequest::detail($request->method, $request->path, "expanding {$name}");
             }
-            $isOther = in_array($step, self::OTHERS[$kind] ?? [], true);
-            $kind = self::LINKS[$kind][$step] ?? self::WHOLE["{$kind}.{$step}"] ?? ($isOther ? "{$kind}.{$step}" : throw StripeError::notExpandable($name));
+            $isOther = in_array($step, self::OTHERS[$kind] ?? [], true) || (! isset(self::LINKS[$kind]) && array_key_exists($step, $links));
+            $kind = self::MANY[$step] ?? $links[$step] ?? self::WHOLE["{$kind}.{$step}"] ?? ($isOther ? "{$kind}.{$step}" : throw StripeError::notExpandable($name));
         }
     }
 
@@ -169,23 +194,38 @@ final readonly class Expansion
      * @param  array<array-key, mixed>  $object
      * @param  list<string>  $steps
      * @param  callable(): UnsupportedRequest  $refuse
+     * @param  array{string, string}|null  $owner  The kind and the ID of what this is part of, when it has no ID of its own.
      * @return array<array-key, mixed>
      */
-    private function expand(array $object, array $steps, string $kind, ?string $account, ApiVersion $version, callable $refuse): array
+    private function expand(array $object, array $steps, string $kind, ?string $account, ApiVersion $version, callable $refuse, ?array $owner = null): array
     {
         $field = $steps[0];
+        $owner = is_string($object['id'] ?? null) ? [$kind, $object['id']] : $owner;
         if ($version !== ApiVersion::August2023 && in_array($field, self::REMOVED[$kind] ?? [], true)) {
             return $object;
         }
+        if (! array_key_exists($field, $object) && $this->isAbsent($kind, $field, $object['id'] ?? null, $account, $version)) {
+            return $object;
+        }
         if (! array_key_exists($field, $object)) {
-            $object[$field] = $this->hidden("{$kind}.{$field}", $object['id'] ?? null, $account, $version, $refuse);
+            $object[$field] = $this->inner("{$kind}.{$field}", $owner, $account, $version) ?? $this->hidden("{$kind}.{$field}", $object['id'] ?? null, $account, $version, $refuse);
         }
         $value = $object[$field];
-        $linked = self::LINKS[$kind][$field] ?? null;
+        $linked = self::MANY[$field] ?? $this->links($kind, $version)[$field] ?? null;
         if (is_string($value) && $linked !== null) {
-            $value = $this->find($linked, $value, $account, $version) ?? throw $refuse();
+            $owning = $object[self::OF_ANOTHER_ACCOUNT["{$kind}.{$field}"] ?? ''] ?? null;
+            $value = $this->find($linked, $value, is_string($owning) ? $owning : $account, $version) ?? throw $refuse();
         }
         $rest = array_slice($steps, 1);
+        if (is_array($value) && $value !== [] && array_is_list($value) && $linked !== null) {
+            $object[$field] = array_map(function (mixed $id) use ($linked, $account, $version, $refuse, $rest): mixed {
+                $found = is_string($id) ? $this->find($linked, $id, $account, $version) ?? throw $refuse() : $id;
+
+                return is_array($found) && $rest !== [] ? $this->expand($found, $rest, $linked, $account, $version, $refuse) : $found;
+            }, $value);
+
+            return $object;
+        }
         $contained = self::LISTS["{$kind}.{$field}"] ?? null;
         if ($contained !== null && is_array($value) && is_array($value['data'] ?? null)) {
             $inside = array_slice($rest, 1); // After "data".
@@ -198,19 +238,42 @@ final readonly class Expansion
             return $object;
         }
         $object[$field] = is_array($value) && $rest !== [] && ! isset($value['deleted'])
-            ? $this->expand($value, $rest, $linked ?? self::WHOLE["{$kind}.{$field}"] ?? "{$kind}.{$field}", $account, $version, $refuse)
+            ? $this->expand($value, $rest, $linked ?? self::WHOLE["{$kind}.{$field}"] ?? "{$kind}.{$field}", $account, $version, $refuse, $owner)
             : $value;
 
         return $object;
     }
 
     /**
+     * A hidden field inside another one, such as total_details.breakdown.
+     *
+     * @param  array{string, string}|null  $owner
+     * @return array<array-key, mixed>|null
+     */
+    private function inner(string $name, ?array $owner, ?string $account, ApiVersion $version): ?array
+    {
+        [$kind, $id] = $owner ?? ['', ''];
+        $path = substr($name, strlen($kind) + 1);
+        $value = str_contains($path, '.') ? $this->library->record($kind, $id, $account)?->values[$path] ?? null : null;
+
+        return is_array($value) ? Specification::plain($value, $version) : null;
+    }
+
+    /** Whether a record does not have a field that a request names, which is no mistake. */
+    private function isAbsent(string $kind, string $field, mixed $id, ?string $account, ApiVersion $version): bool
+    {
+        $record = is_string($id) ? $this->library->record($kind, $id, $account) : null;
+
+        return $record !== null && Specification::has($kind, $field, $version) && ! isset($record->values[$field]);
+    }
+
+    /**
      * What an object shows only when a request asks for it.
      *
      * @param  callable(): UnsupportedRequest  $refuse
-     * @return array<string, mixed>|null
+     * @return array<array-key, mixed>|string|null
      */
-    private function hidden(string $name, mixed $id, ?string $account, ApiVersion $version, callable $refuse): ?array
+    private function hidden(string $name, mixed $id, ?string $account, ApiVersion $version, callable $refuse): array|string|null
     {
         $id = is_string($id) ? $id : '';
         $invoice = $this->billing->invoice($id, $account);
@@ -222,41 +285,77 @@ final readonly class Expansion
                 'has_more' => false,
                 'url' => "/v1/customers/{$id}/subscriptions",
             ],
+            $name === 'customer.tax_ids' => [
+                'object' => 'list',
+                'data' => array_map(fn (Record $taxId): array => $taxId->toArray($version), array_reverse(array_values(array_filter($this->library->records('tax_id', $account), fn (Record $taxId): bool => $taxId->text('customer') === $id)))),
+                'has_more' => false,
+                'url' => "/v1/customers/{$id}/tax_ids",
+            ],
+            $name === 'charge.refunds' => $this->refunds($id, $account, $version),
             $name === 'invoice.payments' && $invoice !== null => $invoice->payments(),
             $name === 'invoice.confirmation_secret' && $invoice !== null => $invoice->confirmationSecret(),
-            default => throw $refuse(), // Stripe would add it.
+            default => $this->recorded($name, $id, $account, $version) ?? throw $refuse(), // Stripe would add it.
         };
+    }
+
+    /** @return array<array-key, mixed>|string|null */
+    private function recorded(string $name, string $id, ?string $account, ApiVersion $version): array|string|null
+    {
+        $dot = (int) strrpos($name, '.');
+        $record = $this->library->record(substr($name, 0, $dot), $id, $account);
+        $value = $record === null ? null : Specification::hidden($record->kind, substr($name, $dot + 1), $record->values, $version);
+
+        return is_array($value) || is_string($value) ? $value : null;
+    }
+
+    /** @return array<string, mixed> */
+    private function refunds(string $charge, ?string $account, ApiVersion $version): array
+    {
+        $refunds = ($this->payments->withCharge($charge, $account)->charges[$charge] ?? null)?->refunds() ?? [];
+
+        return [
+            'object' => 'list',
+            'data' => array_map(fn (Refund $refund): array => $refund->toArray($version), array_reverse($refunds)),
+            'has_more' => false,
+            'url' => "/v1/charges/{$charge}/refunds",
+        ];
     }
 
     /** @return array<string, mixed>|null Null when the fake cannot describe it. */
     private function find(string $kind, string $id, ?string $account, ApiVersion $version): ?array
     {
-        $object = match ($kind) {
-            'charge' => $this->payments->withCharge($id, $account)?->latestCharge,
-            'invoice' => $this->billing->invoice($id, $account),
-            'setup_intent' => $this->setups->named($id, $account),
-            'subscription' => $this->billing->subscription($id, $account),
-            'customer' => $this->vault->customer($id, $account),
-            'payment_intent' => $this->payments->named($id, $account),
-            'payment_method' => $this->vault->card($id),
-            'price' => $this->catalogue->price($id, $account),
-            'product' => $this->catalogue->product($id, $account),
-            default => null,
-        };
+        // Some fields can hold one of several objects.
+        foreach (str_contains($kind, '|') ? explode('|', $kind) : [] as $one) {
+            $found = $this->find($one, $id, $account, $version);
+            if ($found !== null) {
+                return $found;
+            }
+        }
+        $object = $this->library->find($kind, $id, $account);
 
-        return $object instanceof Charge && ! $object->isKnown() ? null : $object?->toArray($version);
+        return $object instanceof Charge && ! $object->isKnown() ? null : ($object === null ? null : Library::show($object, $version));
     }
 
     /** What an endpoint returns, or what the list it returns contains. */
-    private function kind(RecordedRequest $request): string
+    private function kind(RecordedRequest $request, ApiVersion $version): string
     {
+        $answer = Specification::answer($request, $version);
+        if ($answer !== null) {
+            return str_ends_with($answer, '[]') ? substr($answer, 0, -2) : $answer;
+        }
         $parts = explode('/', trim($request->path, '/'));
+        $inner = ['balance_transactions' => 'customer_balance_transaction', 'lines' => 'line_item', 'payment_methods' => 'payment_method'][$parts[3] ?? ''] ?? null;
 
-        return rtrim(($parts[1] ?? '') === 'customers' && isset($parts[3]) ? $parts[3] : $parts[1] ?? '', 's');
+        return $inner ?? rtrim($parts[1] ?? '', 's');
     }
 
-    private function isList(RecordedRequest $request): bool
+    private function isList(RecordedRequest $request, ApiVersion $version): bool
     {
-        return $request->method === 'GET' && count(explode('/', trim($request->path, '/'))) % 2 === 0;
+        $answer = Specification::answer($request, $version);
+        if ($answer !== null) {
+            return str_ends_with($answer, '[]');
+        }
+
+        return $request->method === 'GET' && $request->path !== '/v1/invoices/upcoming' && count(explode('/', trim($request->path, '/'))) % 2 === 0;
     }
 }

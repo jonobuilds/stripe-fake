@@ -40,6 +40,33 @@ final readonly class Parameters
         return new self($request, $request->params);
     }
 
+    /** For a list whose parameters are checked elsewhere. */
+    public static function ofPage(RecordedRequest $request): self
+    {
+        return new self($request, $request->params);
+    }
+
+    /**
+     * What a request means under other names.
+     *
+     * @param  array<array-key, mixed>  $values
+     */
+    public static function of(RecordedRequest $request, array $values): self
+    {
+        return new self($request, $values);
+    }
+
+    /** An object somewhere in the request, such as phases[0][items][1][price_data]. */
+    public static function inside(RecordedRequest $request, string $name): self
+    {
+        $values = $request->params;
+        foreach (explode('[', str_replace(']', '', $name)) as $step) {
+            $values = is_array($values[$step] ?? null) ? $values[$step] : [];
+        }
+
+        return new self($request, $values, $name);
+    }
+
     /** For lookups, which the fake answers without parameters only. */
     public static function refuseAll(RecordedRequest $request): void
     {
@@ -78,9 +105,25 @@ final readonly class Parameters
         return $this->parent === null ? $name : "{$this->parent}[{$name}]";
     }
 
+    /**
+     * Some of the parameters as they were sent, when the request has them.
+     *
+     * @return array<array-key, mixed>
+     */
+    public function given(string ...$names): array
+    {
+        return array_intersect_key($this->values, array_flip($names));
+    }
+
     public function has(string $name): bool
     {
         return array_key_exists($name, $this->values);
+    }
+
+    /** Whether it is one value, and not a list or an object. */
+    public function isPlain(string $name): bool
+    {
+        return ! is_array($this->values[$name] ?? '');
     }
 
     /** An empty string is how a request unsets a value. */

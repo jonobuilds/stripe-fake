@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 
 /**
@@ -11,7 +12,7 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
  *
  * @internal
  */
-final class Refunds
+final class Refunds implements Endpoints
 {
     private const CREATE = 'POST /v1/refunds';
 
@@ -25,8 +26,22 @@ final class Refunds
     public function __construct(
         private readonly PaymentIntents $payments,
         private readonly Events $events,
+        private readonly Balance $balance,
+        private readonly Connect $connect,
+        private readonly Disputes $disputes,
         public readonly OutcomeQueue $outcomes = new OutcomeQueue,
     ) {}
+
+    /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
+    public function routes(): array
+    {
+        return [
+            'POST /v1/refunds' => fn (RecordedRequest $request, ApiVersion $version): Response => $this->create($request, $version),
+            'GET /v1/refunds/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->retrieve($request, $id, $version),
+            'POST /v1/refunds/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->update($request, $id, $version),
+            'POST /v1/refunds/{id}/cancel' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->cancel($request, $id, $version),
+        ];
+    }
 
     /** @link https://docs.stripe.com/api/refunds/create */
     public function create(RecordedRequest $request, ApiVersion $version): Response
@@ -36,7 +51,7 @@ final class Refunds
             throw UnsupportedRequest::detail($request->method, $request->path, 'the transfer_data parameter');
         }
 
-        $params = Parameters::read($request, $version, self::CREATE, ['amount', 'charge', 'metadata', 'payment_intent', 'reason']);
+        $params = Parameters::read($request, $version, self::CREATE, ['amount', 'charge', 'metadata', 'payment_intent', 'reason', 'refund_application_fee', 'reverse_transfer']);
         $reason = $params->oneOf('reason', ['duplicate', 'fraudulent', 'requested_by_customer']);
         $metadata = $params->map('metadata');
         $given = $params->string('amount');
@@ -44,6 +59,13 @@ final class Refunds
 
         $payment = $this->payment($params, $request);
         $amount = $this->refundable($payment, $amount, $params);
+
+        $isReversing = $params->boolean('reverse_transfer');
+        $isRefundingFee = $params->boolean('refund_application_fee');
+        if ($payment->latestCharge !== null) {
+            $this->disputes->ensureRefundable($payment->latestCharge);
+            Connect::ensureRefundable($payment->latestCharge, $isReversing, $isRefundingFee);
+        }
 
         $planned = $this->outcomes->take();
         if ($planned?->outcome === Outcome::IsRejected) {
@@ -57,8 +79,19 @@ final class Refunds
             $refund->status = 'pending';
         }
         $this->refunds[$refund->id] = $refund;
-        $payment->latestCharge?->addRefund($refund);
+        $charge = $payment->latestCharge;
+        if ($charge !== null) {
+            $charge->addRefund($refund);
+            $isLast = $this->total($payment, isFailed: false) === $payment->amountReceived;
+            $this->connect->giveBack($refund, $charge, $payment->amountReceived, $isLast, $isReversing, $isRefundingFee);
+            $this->events->charge($payment);
+            $about = $charge->description === null ? '' : " ({$charge->description})";
+            $this->balance->add($refund->balanceTransaction, 'refund', $refund->id, -$amount, $payment->currency, "REFUND FOR CHARGE{$about}", $payment->account, $charge->isAvailable);
+        }
         $this->events->refundCreated($refund);
+        if ($charge !== null) {
+            $this->disputes->wasRefunded($charge);
+        }
 
         return new Response(200, $refund->toArray($version), isLost: $planned?->outcome === Outcome::SucceedsButLosesResponse);
     }
@@ -93,6 +126,20 @@ final class Refunds
         Parameters::read($request, $version, self::CANCEL, []);
 
         throw StripeError::refundNotCancelable($this->find($id, $request));
+    }
+
+    /** @return array<string, Refund> By ID, oldest first. */
+    public function all(?string $account): array
+    {
+        return array_filter($this->refunds, fn (Refund $refund): bool => $refund->payment->account === $account);
+    }
+
+    /** The bank sent the money of a refund back. */
+    public function returned(Refund $refund): void
+    {
+        if ($refund->failure !== null) {
+            $this->balance->add($refund->failure['failure_balance_transaction'], 'refund_failure', $refund->id, $refund->amount, $refund->payment->currency, null, $refund->payment->account);
+        }
     }
 
     public function last(): ?Refund

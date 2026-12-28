@@ -8,7 +8,7 @@ Read the [documentation](https://jonobuilds.github.io/stripe-fake/) for a guide,
 
 > **This does not replace a check in Stripe test mode before you release.** The fake follows Stripe's documentation. It is not Stripe.
 >
-> PaymentIntents, refunds, customers, saved cards, SetupIntents, products, prices, subscriptions, their invoices and renewals, `expand` and the webhook events were compared with Stripe test mode on 28 December 2026, and the fake was then corrected to match. Browser payments, the `processing` status, connected accounts, expired authorisations, failed connections and rate limits were not compared.
+> Most of it was compared with Stripe test mode on 28 December 2026, and the fake was then corrected to match: payments, refunds, cards, products, subscriptions, invoices, discounts, tax rates, Checkout, payment links, the customer portal, quotes, schedules, credit notes, disputes, usage and the webhook events. Connected accounts, Stripe Tax, browser payments, the `processing` status, expired authorisations, failed connections and rate limits were not compared. See [what is not confirmed](#not-confirmed-against-stripe).
 >
 > **Status: early.** Names and behaviour may still change before version 1.0. A stripe-php version is listed as supported only once the full suite passes on it in GitHub Actions.
 
@@ -208,6 +208,24 @@ $subscription->status; // incomplete, until the customer pays
 
 When the customer pays with `$stripe->browser($id)->pays()`, the subscription becomes `active` and the invoice `paid`. The ID of the payment is the part of `client_secret` before `_secret_`.
 
+### Changing a plan
+
+Changes of price, quantity, items, trial and billing date are prorated to the second, as Stripe does. `daysPass()` moves a subscription on within its period, so that there is something to prorate:
+
+```php
+$stripe->subscription($subscription->id)->daysPass(10);
+
+$client->subscriptions->update($subscription->id, [
+    'items' => [['id' => $subscription->items->data[0]->id, 'price' => $dearer->id]],
+    'proration_behavior' => 'always_invoice',
+    'payment_behavior' => 'pending_if_incomplete',
+]);
+```
+
+`invoices->createPreview()`, or `invoices->upcoming()` on stripe-php 12, says beforehand what it will cost. With `pending_if_incomplete` a payment that fails leaves the old plan in place. The customer pays the invoice within 23 hours, or `expires()` gives the change up.
+
+Subscriptions can also be paused and resumed, end on a date, take discounts and tax rates, send their invoices by email, and follow a schedule.
+
 ### Renewals and failed payments
 
 Time does not pass in a test. `subscription()` does what would take weeks, and sends the events that Stripe sends:
@@ -232,12 +250,95 @@ $subscription->retries();                          // active again, if the card 
 | `stopsRetrying('canceled')` | the last retry fails. The settings of your Stripe account decide what follows, so the test names it | `canceled`, `unpaid` or `past_due` |
 | `trialEnds()` | Stripe charges the card, or does what `trial_settings` says without one | `active`, `past_due`, `paused` or `canceled` |
 | `trialWillEnd()` | the trial ends in three days. Returns the event | `trialing` |
-| `expires()` | the first payment was not made within 23 hours | `incomplete_expired` |
+| `daysPass(10)` | some days of the current period go by | the same |
+| `expires()` | the first payment, or the one for a change of plan, was not made within 23 hours | `incomplete_expired`, or the same as before the change |
 | `ends()` | the period is over after `cancel_at_period_end`. Returns the event | `canceled` |
 
 The customer can also pay the open invoice, through your application or with `$stripe->browser($id)->pays()`. The subscription is `active` again once its latest invoice is paid.
 
+`subscriptionSchedule($id)` has `starts()` and `phaseEnds()` for the phases of a schedule.
+
 Stripe makes the invoice of a renewal as a draft, and charges the card an hour later. The fake does both at once, so your code never finds the draft, but `invoice.created` shows it. The times on the subscription and its invoices move on, while the clock of your test does not.
+
+### Test clocks
+
+If your tests already use Stripe's test clocks, they work too. Advancing one renews, retries, expires and ends everything that its customers have, in order of time:
+
+```php
+$clock = $client->testHelpers->testClocks->create(['frozen_time' => time()]);
+$customer = $client->customers->create(['test_clock' => $clock->id]);
+// ... subscribe the customer ...
+$client->testHelpers->testClocks->advance($clock->id, ['frozen_time' => strtotime('+32 days')]);
+```
+
+Unlike with `renews()`, the invoice of a renewal stays a draft for an hour, as at Stripe. The clock is `ready` when you next look at it. How often a declined card is tried again is a setting of your account, so the test stops at the last retry and asks you to decide with `stopsRetrying()`.
+
+### Paying by use
+
+On stripe-php 24, create a meter, a metered price and meter events. On stripe-php 12, report usage records. The next invoice bills what was used:
+
+```php
+$client->billing->meterEvents->create([
+    'event_name' => 'api_calls', 'payload' => ['stripe_customer_id' => $customer->id, 'value' => '25'],
+]);
+$stripe->subscription($subscription->id)->renews();
+```
+
+Stripe takes some minutes to count meter events. The fake counts them at once.
+
+### Checkout, payment links and the customer portal
+
+Your code creates the session, and the test acts for the customer on Stripe's page:
+
+```php
+$stripe->checkout($session->id)->completes();                     // pays, subscribes or saves the card
+$stripe->checkout($session->id)->completes('pm_card_mastercard');
+$stripe->checkout($session->id)->declines('insufficient_funds');  // the page stays open
+$stripe->checkout($session->id)->expires();                       // nobody paid in time
+
+$stripe->openPaymentLink($link->id)->completes();
+```
+
+Portal sessions and configurations are created, but there is no page behind them. Make the change that the customer would make through stripe-php.
+
+### Invoices, credit notes and quotes
+
+One-off invoices are drafted, finalised, sent, paid, voided and credited as at Stripe, with discounts, tax rates and the customer's balance. A quote becomes an invoice, a subscription or a schedule when it is accepted.
+
+```php
+$invoice = $client->invoices->create(['customer' => $customer->id, 'currency' => 'gbp']);
+$client->invoiceItems->create(['customer' => $customer->id, 'invoice' => $invoice->id, 'amount' => 5000, 'currency' => 'gbp']);
+
+$client->invoices->pay($invoice->id)->status; // paid
+```
+
+### Disputes, fraud warnings and reviews
+
+```php
+$dispute = $stripe->disputePayment($payment->id, 'product_not_received');
+
+$dispute->isWon();  // the money comes back
+$dispute->isLost(); // or it stays with the customer
+
+$stripe->warnOfFraud($payment->id); // radar.early_fraud_warning.created
+$stripe->openReview($payment->id);  // review.opened
+```
+
+The test cards for disputes work as well, such as `pm_card_createDispute`, and so does the evidence `winning_evidence` and `losing_evidence`. Fetch the dispute of such a payment with `disputes->all()`, and pass its ID to `$stripe->dispute()` to decide it yourself.
+
+### Balance, payouts and tax
+
+Money that a payment takes is `pending` at first. The fake charges no Stripe fees, so the whole amount arrives.
+
+```php
+$stripe->fundsBecomeAvailable();
+$stripe->payout($payout->id)->arrives(); // or fails('account_closed')
+$stripe->topUp($topUp->id)->succeeds();  // or fails()
+
+$stripe->chargesTax(20); // what tax->calculations will answer
+```
+
+Tax rates that you create yourself need no planning.
 
 ### Expanding objects
 
@@ -249,7 +350,17 @@ $payment = $client->paymentIntents->retrieve($id, ['expand' => ['latest_charge',
 $payment->latest_charge->payment_method_details->card->last4; // 4242
 ```
 
-A name that cannot be expanded gets Stripe's error, and then no money is taken. Asking for an object that the fake does not have, such as `balance_transaction`, fails the test.
+A name that cannot be expanded gets Stripe's error, and then no money is taken. Asking for an object that the fake does not have, such as `mandate`, fails the test.
+
+### Lists and search
+
+Lists take the same filters as at Stripe, and return the newest first, ten at a time. `autoPagingIterator()` works. Search understands Stripe's query language for charges, customers, invoices, payments, prices, products and subscriptions:
+
+```php
+$client->paymentIntents->search(['query' => "status:'succeeded' AND metadata['order']:'1001'"]);
+```
+
+They only contain what the test or your code created before. Search finds a new object at once, while Stripe can take a minute.
 
 ### Test cards for saved cards
 
@@ -303,20 +414,24 @@ These events are built:
 
 | Object | Events |
 | --- | --- |
-| PaymentIntent | `created`, `succeeded`, `payment_failed`, `requires_action`, `processing`, `amount_capturable_updated`, `canceled` |
-| SetupIntent | `created`, `succeeded`, `setup_failed`, `requires_action`, `canceled` |
-| Customer | `created`, `updated`, `deleted` |
-| PaymentMethod | `attached`, `updated`, `detached` |
-| Product | `created`, `updated`, `deleted` |
-| Price | `created`, `updated` |
-| Refund | `created`, `updated`, `failed`, and `charge.refund.updated` |
-| Subscription | `customer.subscription.created`, `updated`, `deleted`, `paused`, `trial_will_end` |
-| Invoice | `created`, `finalized`, `updated`, `paid`, `payment_succeeded`, `payment_failed`, `payment_action_required`, `voided` |
+| Payments | `payment_intent.*`: `created`, `succeeded`, `payment_failed`, `requires_action`, `processing`, `amount_capturable_updated`, `canceled` |
+| Charges | `charge.*`: `succeeded`, `failed`, `captured`, `updated`, `refunded` |
+| Refunds | `refund.*`: `created`, `updated`, `failed`, and `charge.refund.updated` |
+| Disputes and fraud | `charge.dispute.*`: `created`, `updated`, `closed`, `funds_withdrawn`, `funds_reinstated`. `radar.early_fraud_warning.*`, `review.opened`, `review.closed` |
+| Setups and cards | `setup_intent.*`: `created`, `succeeded`, `setup_failed`, `requires_action`, `canceled`. `payment_method.*`: `attached`, `updated`, `detached` |
+| Customers | `customer.*`: `created`, `updated`, `deleted`. `customer.tax_id.*`, `customer.discount.*`, `customer_cash_balance_transaction.created`, `cash_balance.funds_available` |
+| Products | `product.*`, `price.*` and `plan.*`: `created`, `updated`, `deleted`. `coupon.*`, `promotion_code.*`, `tax_rate.*` |
+| Subscriptions | `customer.subscription.*`: `created`, `updated`, `deleted`, `paused`, `resumed`, `trial_will_end`, `pending_update_applied`, `pending_update_expired`. `subscription_schedule.*` |
+| Invoices | `invoice.*`: `created`, `finalized`, `updated`, `deleted`, `sent`, `paid`, `payment_succeeded`, `payment_failed`, `payment_action_required`, `voided`, `marked_uncollectible`. `invoiceitem.*`, `credit_note.*`, `quote.*` |
+| Checkout | `checkout.session.*`: `completed`, `expired`, `async_payment_succeeded`, `async_payment_failed`. `payment_link.*`, `billing_portal.*` |
+| Use and rights | `billing.meter.*`, `billing.credit_grant.*`, `billing.credit_balance_transaction.created`, `entitlements.active_entitlement_summary.updated` |
+| Accounts and money | `account.*`, `capability.updated`, `person.*`, `application_fee.*`, `transfer.*`, `payout.*`, `topup.*`, `balance.available` |
+| Others | `test_helpers.test_clock.*`, `tax.settings.updated` |
 
 Asking for any other type fails with an explanation. Describe the event yourself if you need one:
 
 ```php
-$stripe->customEvent('charge.succeeded', ['id' => 'ch_123', 'object' => 'charge', 'amount' => 500]);
+$stripe->customEvent('issuing_card.created', ['id' => 'ic_123', 'object' => 'issuing.card', 'status' => 'active']);
 ```
 
 <!-- #endregion webhooks -->
@@ -331,7 +446,20 @@ Each account that you name with `stripe_account` has its own payments, refunds, 
 expect($stripe)->toHaveCaptured(10000, 'gbp', account: 'acct_123');
 ```
 
-The fake accepts any account ID. It does not check that the account exists or is connected to you.
+Application fees, transfers, `transfer_data`, `on_behalf_of`, reversals and payouts move the money between the balances. An account ID that you only name is an account that is ready to use. Create one through stripe-php to test what comes before that:
+
+```php
+$account = $client->accounts->create(['type' => 'express', 'country' => 'GB']);
+
+$account->charges_enabled;                                                // false
+$stripe->connectedAccount($account->id)->finishesOnboarding();            // true from now on
+$stripe->connectedAccount($account->id)->needsInformation('external_account');
+$stripe->connectedAccount($account->id)->disconnects();
+
+$stripe->connectAccount('acct_host', country: 'GB'); // ready at once, without a request
+```
+
+This follows Stripe's documentation. It could not be compared with Stripe test mode.
 
 ### Stripe did the work, but the response was lost
 
@@ -359,7 +487,7 @@ A connection that fails before sending and a lost response throw the same except
 The test fails, even if your code catches the exception. Register a response if you need one:
 
 ```php
-$stripe->respondTo('POST', '/v1/coupons', ['id' => 'coupon_1', 'object' => 'coupon'], status: 200);
+$stripe->respondTo('POST', '/v1/issuing/cards', ['id' => 'ic_1', 'object' => 'issuing.card'], status: 200);
 ```
 
 <!-- #endregion more-outcomes -->
@@ -387,53 +515,81 @@ Planned outcomes are used in order. One that is never used fails the test.
 
 <!-- #region supported-endpoints -->
 
-| Endpoint | Notes |
-| --- | --- |
-| `POST /v1/payment_intents` | with or without `confirm` |
-| `GET /v1/payment_intents/{id}` | |
-| `POST /v1/payment_intents/{id}` | amount, currency, capture method, payment method, customer, `setup_future_usage` and descriptive fields. After an attempt, only `metadata` and `description` |
-| `POST /v1/payment_intents/{id}/cancel` | not while `processing`, because that depends on the payment method |
-| `POST /v1/payment_intents/{id}/confirm` | `payment_method`, `off_session`, `return_url`, `setup_future_usage` |
-| `POST /v1/payment_intents/{id}/capture` | `amount_to_capture`, `metadata` |
-| `POST /v1/refunds` | `payment_intent` or `charge`, `amount`, `reason`, `metadata` |
-| `GET /v1/refunds/{id}` | |
-| `POST /v1/refunds/{id}` | `metadata` |
-| `POST /v1/refunds/{id}/cancel` | always an error, because Stripe cancels card refunds only in the Dashboard |
-| `POST /v1/customers` | `address`, `description`, `email`, `invoice_settings[default_payment_method]`, `metadata`, `name`, `payment_method`, `phone` |
-| `GET /v1/customers/{id}` | a deleted customer is returned with `deleted: true` |
-| `POST /v1/customers/{id}` | the same fields as create, except `payment_method` |
-| `DELETE /v1/customers/{id}` | the customer's cards can no longer be used, and their subscriptions end |
-| `GET /v1/customers/{id}/payment_methods` | cards only. `limit`, `starting_after`, `ending_before` |
-| `GET /v1/customers/{id}/payment_methods/{id}` | |
-| `GET /v1/payment_methods` | cards of one `customer`. `limit`, `starting_after`, `ending_before` |
-| `POST /v1/payment_methods` | a card from a test token, `billing_details`, `metadata` |
-| `GET /v1/payment_methods/{id}` | the name of a test card returns a new card |
-| `POST /v1/payment_methods/{id}` | `billing_details`, `card[exp_month]`, `card[exp_year]`, `metadata` |
-| `POST /v1/payment_methods/{id}/attach` | `customer` |
-| `POST /v1/payment_methods/{id}/detach` | permanent, as in Stripe |
-| `POST /v1/setup_intents` | with or without `confirm` |
-| `GET /v1/setup_intents/{id}` | |
-| `POST /v1/setup_intents/{id}` | `customer`, `description`, `metadata`, `payment_method` |
-| `POST /v1/setup_intents/{id}/cancel` | `cancellation_reason` |
-| `POST /v1/setup_intents/{id}/confirm` | `payment_method`, `return_url` |
-| `GET /v1/products` | `active`, `ids`, `limit`, `starting_after`, `ending_before` |
-| `POST /v1/products` | `id`, `name`, `active`, `default_price_data`, `description`, `images`, `metadata`, `shippable`, `statement_descriptor`, `unit_label`, `url` |
-| `GET /v1/products/{id}` | |
-| `POST /v1/products/{id}` | the same fields as create, with `default_price` in the place of `id` and `default_price_data` |
-| `DELETE /v1/products/{id}` | only a product without prices, as in Stripe |
-| `GET /v1/prices` | `active`, `currency`, `lookup_keys`, `product`, `recurring[interval]`, `type`, `limit`, `starting_after`, `ending_before` |
-| `POST /v1/prices` | `currency`, `unit_amount` or `unit_amount_decimal`, `product` or `product_data`, `recurring`, `active`, `lookup_key`, `transfer_lookup_key`, `metadata`, `nickname`, `tax_behavior` |
-| `GET /v1/prices/{id}` | |
-| `POST /v1/prices/{id}` | `active`, `lookup_key`, `transfer_lookup_key`, `metadata`, `nickname`, `tax_behavior` |
-| `GET /v1/subscriptions` | `customer`, `price`, `status`, `limit`, `starting_after`, `ending_before` |
-| `POST /v1/subscriptions` | `customer`, `items` with `price`, `quantity` and `metadata`, `cancel_at_period_end`, `currency`, `default_payment_method`, `description`, `metadata`, `off_session`, `payment_behavior`, `payment_settings`, `trial_end`, `trial_period_days`, `trial_settings` |
-| `GET /v1/subscriptions/{id}` | |
-| `POST /v1/subscriptions/{id}` | `cancel_at_period_end`, `cancellation_details`, `default_payment_method`, `description`, `metadata`, `payment_settings`, `trial_settings` |
-| `DELETE /v1/subscriptions/{id}` | `cancellation_details`. Nothing is prorated |
-| `GET /v1/invoices` | `customer`, `status`, `subscription`, `limit`, `starting_after`, `ending_before` |
-| `GET /v1/invoices/{id}` | only the invoices that Stripe makes for a subscription exist |
+| Area | Paths below `/v1` | What works | Notes |
+| --- | --- | --- | --- |
+| Payments | `payment_intents` | create, retrieve, update, list, search, `cancel`, `capture`, `confirm` | cards only. After an attempt, only `metadata` and `description` change |
+| | `charges` | retrieve, update, list, search, `refunds`, `capture` | payments make them |
+| | `refunds` | create, retrieve, update, list, `cancel` | `cancel` is always an error, because Stripe cancels card refunds only in the Dashboard |
+| | `disputes` | retrieve, update, list, `close` | |
+| | `reviews` | retrieve, list, `approve` | |
+| | `balance` | retrieve | fees are 0 |
+| | `balance_transactions` | retrieve, list | |
+| | `balance_settings` | retrieve, update | |
+| | `payouts` | create, retrieve, update, list, `cancel`, `reverse` | |
+| | `topups` | create, retrieve, update, list, `cancel` | |
+| Cards | `payment_methods` | create, retrieve, update, list, `attach`, `detach` | cards from test tokens |
+| | `setup_intents` | create, retrieve, update, list, `cancel`, `confirm` | |
+| | `setup_attempts` | list | |
+| | `payment_method_configurations` | create, retrieve, update, list | |
+| | `payment_method_domains` | create, retrieve, update, list, `validate` | always accepted |
+| | `apple_pay/domains` | create, retrieve, delete, list | always accepted |
+| | `tokens` | create, retrieve | not from card numbers |
+| | `confirmation_tokens` | retrieve | |
+| | `customer_sessions` | create | |
+| | `ephemeral_keys` | create, delete | |
+| Customers | `customers` | create, retrieve, update, delete, list, search, `discount`, `tax_ids`, `balance_transactions`, `cash_balance`, `cash_balance_transactions`, `payment_methods`, `funding_instructions` | |
+| | `tax_ids` | create, retrieve, delete, list | |
+| | `entitlements/features` | create, retrieve, update, list | |
+| | `entitlements/active_entitlements` | retrieve, list | |
+| Products | `products` | create, retrieve, update, delete, list, search, `features` | |
+| | `prices` | create, retrieve, update, list, search | not tiered, in several currencies or by the package |
+| | `plans`, `coupons` | create, retrieve, update, delete, list | |
+| | `promotion_codes`, `shipping_rates`, `tax_rates` | create, retrieve, update, list | |
+| | `tax_codes` | retrieve, list | only the codes that are used most |
+| Billing | `subscriptions` | create, retrieve, update, delete, list, search, `discount`, `resume` | `delete` cancels it |
+| | `subscription_items` | create, retrieve, update, delete, list, `usage_record_summaries`, `usage_records` | usage is reported on stripe-php 12 |
+| | `subscription_schedules` | create, retrieve, update, list, `cancel`, `release` | |
+| | `invoices` | create, retrieve, update, delete, list, search, `upcoming`, `lines`, `create_preview`, `add_lines`, `attach_payment`, `finalize`, `mark_uncollectible`, `pay`, `remove_lines`, `send`, `update_lines`, `void` | |
+| | `invoiceitems` | create, retrieve, update, delete, list | |
+| | `invoice_payments` | retrieve, list | |
+| | `invoice_rendering_templates` | retrieve, list, `archive`, `unarchive` | there are none, because only the Dashboard makes them |
+| | `credit_notes` | create, retrieve, update, list, `preview`, `lines`, `void` | no PDF |
+| | `quotes` | create, retrieve, update, list, `computed_upfront_line_items`, `line_items`, `accept`, `cancel`, `finalize` | no PDF |
+| | `billing_portal/configurations` | create, retrieve, update, list | |
+| | `billing_portal/sessions` | create | |
+| Use | `billing/meters` | create, retrieve, update, list, `event_summaries`, `deactivate`, `reactivate` | on stripe-php 24 |
+| | `billing/meter_events`, `billing/meter_event_adjustments` | create | |
+| | `billing/credit_grants` | create, retrieve, update, list, `expire`, `void` | credits are not taken off invoices |
+| | `billing/credit_balance_summary` | retrieve | |
+| | `billing/credit_balance_transactions` | retrieve, list | |
+| | `billing/alerts` | create, retrieve, list, `activate`, `archive`, `deactivate` | they send no event |
+| Checkout | `checkout/sessions` | create, retrieve, update, list, `line_items`, `expire` | |
+| | `payment_links` | create, retrieve, update, list, `line_items` | |
+| Tax | `tax/calculations` | create, retrieve, `line_items` | needs `chargesTax()` |
+| | `tax/transactions` | retrieve, `line_items`, `create_from_calculation`, `create_reversal` | |
+| | `tax/registrations` | create, retrieve, update, list | |
+| | `tax/settings` | retrieve, update | |
+| | `tax/locations` | create, retrieve, list | |
+| Connect | `accounts` | create, retrieve, update, delete, list, `external_accounts`, `persons`, `capabilities`, `login_links`, `reject`, `unreject` | follows the documentation |
+| | `account` | retrieve | |
+| | `account_links`, `account_sessions` | create | |
+| | `transfers` | create, retrieve, update, list, `reversals` | |
+| | `application_fees` | retrieve, list, `refunds`, `refund` | |
+| Fraud | `radar/early_fraud_warnings` | retrieve, list | |
+| | `radar/value_lists` | create, retrieve, update, delete, list | |
+| | `radar/value_list_items` | create, retrieve, delete, list | |
+| Others | `events` | retrieve, list | only what the fake sent in this test |
+| | `files` | create, retrieve, list | |
+| | `file_links` | create, retrieve, update, list | |
+| | `webhook_endpoints` | create, retrieve, update, delete, list | nothing is delivered to them |
+| | `apps/secrets` | create, list, `find`, `delete` | |
+| | `test_helpers/test_clocks` | create, retrieve, delete, list, `advance` | |
+| | `test_helpers/confirmation_tokens` | create | |
+| | `test_helpers/customers` | `fund_cash_balance` | |
 
-All of them take `expand`, except the two that delete a customer or a product. Searching is not supported.
+All of them take `expand` where Stripe does. An endpoint exists only in the versions of stripe-php that have it.
+
+Not supported: Issuing, Treasury, Terminal, Identity, Financial Connections, Climate, Sigma, reporting, forwarding, payment records, sources, mandates, country specifications, exchange rates and every path below `/v2`.
 
 A parameter that Stripe does not know gets Stripe's error. One that Stripe knows but the fake does not support fails the test.
 
@@ -501,6 +657,14 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | Canceling a subscription twice | 404 |
 | Deleting a customer whose subscription was never paid | the subscription ends as `canceled`, although its event says `incomplete_expired` |
 | Expanding a field of an invoice that newer versions no longer have, such as `payment_intent` | nothing is added, and there is no error |
+| An upgrade that waits for its payment with `pending_if_incomplete` | any other change of the items gives it up, and voids its invoice |
+| Paying for a change at once without a card | the change is refused, but the canceled payment stays |
+| Deleting the discount of a subscription | the event `customer.subscription.updated` does not say what changed |
+| Leaving a discount out of the list `discounts` | on 2026-12-16.endive no `customer.discount.deleted` is sent |
+| A paused subscription whose invoice is paid | `customer.subscription.resumed` still says `trialing` |
+| Creating a recurring price | also sends `plan.created` |
+| Creating an invoice item for an amount | makes a price that is not active, and a product with the same description |
+| A status that does not exist, as a filter of a list | ignored |
 | Fields of a Customer | no `next_invoice_sequence` |
 | Fields of a PaymentIntent, an Invoice and a Subscription | a few more than the OpenAPI specification lists. The fake leaves them out |
 
@@ -526,6 +690,12 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | Subscribing in another currency right after a cancelled subscription was changed | allowed | on 2026-12-16.endive Stripe sometimes refuses it |
 | `next_payment_attempt` after a failed renewal | two days later | Stripe chooses the time of every retry |
 | `stopsRetrying('unpaid')` and `stopsRetrying('past_due')`, and the renewals of an unpaid subscription | they follow the documentation | the account used for the comparison cancels the subscription instead |
+| Everything about connected accounts, application fees and transfers | it follows the documentation, and a new account needs what the example in the API reference needs | the account used for the comparison is not signed up for Connect |
+| Cancelling, reversing or failing a payout, and top-ups | they follow the documentation | not possible in the account used for the comparison |
+| Stripe Tax, reviews, webhook endpoints, domains, payment method configurations and balance settings | they follow the documentation | comparing them would have changed the settings of a real account |
+| Opening a payment link, and what a customer types into a Checkout page | the documented result | only a browser can do it |
+| A question of a bank that becomes a chargeback | a new status of the same dispute | not possible in test mode |
+| A SetupIntent with a confirmation token | the same as a payment | only payments were compared |
 | A card that is declined while a trial starts | the test fails | never seen in test mode |
 | Paying on session with `pm_card_authenticationRequiredOnSetup` after setup | the test fails | Stripe's two tables of test cards disagree |
 
@@ -538,29 +708,29 @@ Most error messages are the fake's own wording.
 <!-- #region limits -->
 
 - **Retries.** stripe-php's own HTTP client makes them, and the fake replaces it. The fake makes one attempt and adds no automatic idempotency key. Each recorded request shows how many retries were configured.
-- Minimum and maximum amounts, multicapture and overcapture. Stripe carries an invoice below the minimum over to the next one, and the fake charges it.
-- Listing payments, refunds, customers or SetupIntents, and searching anything.
-- Card numbers, and payment methods other than cards.
-- Tiered, metered and customer-chosen prices, prices in several currencies, tax codes and package sizes.
-- Expanding objects that the fake does not have, such as a `balance_transaction` or a `latest_attempt`.
-- Changing the plan or quantity of a subscription, and proration.
-- Time that passes by itself. Nothing is renewed, tried again or expired until your test says so with `subscription()`.
-- Resuming a paused subscription, `pause_collection`, collecting the draft invoices of an unpaid subscription, and the `invoice.upcoming` event.
-- Coupons, taxes, usage-based billing, subscription schedules, the customer portal, and prices with different intervals in one subscription.
-- The moment that Stripe takes to change a subscription after its card was saved or detached. The fake changes it at once.
-- One-off invoices, and paying, voiding or finalising an invoice through the API. Hosted invoice pages and PDFs have no address.
-- Sources, and a customer's balance, shipping and tax details.
-- Application fees, transfers, `on_behalf_of` and the `Stripe-Context` header.
+- Minimum and maximum amounts, multicapture, overcapture and raising an authorisation. Stripe carries an invoice below the minimum over to the next one, and the fake charges it.
+- Card numbers, and payment methods other than cards. For bank debits and transfers, use `staysProcessing()`.
+- Tiered and customer-chosen prices, prices in several currencies and package sizes.
+- Time that passes by itself. Nothing is renewed, tried again or expired until your test says so, with `subscription()`, `subscriptionSchedule()`, `checkout()` or a test clock.
+- Stripe's delays. Search, meters, entitlements, subscriptions and invoices are up to date at once.
+- Stripe's fees, which are 0, and currency conversion. Where Stripe uses the currency of your account, the fake uses `usd`.
+- Billing credits on an invoice. A test that would need them stops.
+- Automatic tax in Checkout, on invoices and on subscriptions. Tax rates work, and so does the Stripe Tax API.
+- Pages and files: hosted invoices, PDFs, the customer portal and the Checkout page have no address that opens. A customer cannot enter a promotion code in Checkout, and the shipping address does not reach the payment.
+- Resuming, changing the items of or collecting for a subscription that is `unpaid` or `incomplete`, and the `invoice.upcoming` event.
+- `end_behavior` other than `release` and `cancel` for schedules, trials in a later phase, and discounts on single lines of a quote.
+- Checking the balance of a connected account before a transfer to it is reversed.
+- The `Stripe-Context` header.
 - Delivering webhooks, or sending them again when your application does not answer.
-- Events of a charge, such as `charge.succeeded` and `charge.refunded`, which Stripe sends as well. Use `customEvent()`.
 - The refund that Stripe creates when an authorised payment is cancelled, and its events.
 - The `refund.updated` events that Stripe sends when it adds a reference number to a refund.
 - The `context` of an event. The `api_version` is that of stripe-php, while a real endpoint may be set to another.
-- Bank debit test payment methods, such as `pm_usBankAccount_success`. Use `staysProcessing()`.
-- Details inside objects, such as the card in `last_payment_error`, or a refund's `destination_details`.
+- Some details inside objects, such as the reference number in a refund's `destination_details`.
 - Streaming requests, which are refused.
 
 If a test fails for its own reason and also had a hidden Stripe problem, the problem is printed below the failure. Parallel runs do not show that note, so run the test on its own to see it.
+
+[Laravel Cashier](https://laravel.com/docs/billing) 16 needs stripe-php 17.4 to 21, which the fake does not support yet.
 
 Live keys are refused, and no full key is ever printed.
 
@@ -578,7 +748,9 @@ This runs the formatter check, static analysis and the tests. Responses are chec
 
 These run the same scenarios against Stripe test mode and the fake, and fail where the two differ. They are not part of the normal suite.
 
-They read a test key from the `STRIPE_CONTRACT_TEST_KEY` environment variable. Without it they are skipped, and anything but an `sk_test_` or `rk_test_` key is refused. They create small test payments, test customers, SetupIntents, products and prices in that account, and do not remove them. The customers of test subscriptions are deleted, so that nothing is renewed. Renewals run on Stripe's test clocks, which are deleted as well.
+The normal suite repeats most of them without the network, and compares the fake with a fingerprint of the answers that matched. When you change what the fake answers, compare it with Stripe first, and then run `UPDATE_STORIES=1 vendor/bin/pest tests/Feature/StoryTest.php` on every API version.
+
+They read a test key from the `STRIPE_CONTRACT_TEST_KEY` environment variable. Without it they are skipped, and anything but an `sk_test_` or `rk_test_` key is refused. They create small test payments, test customers, products, prices and other test objects in that account. What can be removed or deactivated is, and the rest stays, such as payments, disputes, files and two default configurations of the customer portal. Renewals run on Stripe's test clocks, which are deleted.
 
 To enter the key without leaving it in your shell history (zsh):
 
@@ -592,7 +764,7 @@ composer test:contract
 
 Events are read from Stripe's Events API, so no public webhook address is needed. A key with restricted access also needs to be able to read events.
 
-They do not check connected accounts, a refund that fails later, browser payments, the `processing` status, an expired authorisation, which takes days, a failed connection or a rate limit.
+They do not check connected accounts, Stripe Tax, webhook endpoints, a refund that fails later, browser payments, the `processing` status, an expired authorisation, which takes days, a failed connection or a rate limit.
 
 ## Licence
 

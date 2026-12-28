@@ -8,12 +8,14 @@ Read this before you rely on a passing test.
 
 ## Never compared with Stripe
 
-PaymentIntents, refunds, customers, saved cards, SetupIntents, products, prices, subscriptions, their invoices and renewals, `expand` and the events were compared with Stripe test mode. These follow the documentation only:
+Most of the fake was compared with Stripe test mode, on both API versions. These follow the documentation only:
 
 - payments and setups that the customer completes in the browser
 - payments that stay `processing`
 - refunds that fail later
-- connected accounts
+- connected accounts, application fees and transfers
+- Stripe Tax, reviews, webhook endpoints, payment method domains and configurations, and balance settings
+- payouts that fail or are reversed, and top-ups
 - authorisations that expired
 - failed connections and rate limits
 

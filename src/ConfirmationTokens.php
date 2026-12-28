@@ -1,0 +1,101 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+use Closure;
+
+/**
+ * What Stripe's form in the browser collected, so that a server can confirm a payment with it. In a test, the server makes one itself.
+ *
+ * Checked in Stripe test mode on 2026-12-28, except for its use with a setup.
+ *
+ * @internal
+ *
+ * @link https://docs.stripe.com/payments/finalize-payments-on-the-server
+ */
+final readonly class ConfirmationTokens implements Endpoints
+{
+    private const CREATE = 'POST /v1/test_helpers/confirmation_tokens';
+
+    private const RETRIEVE = 'GET /v1/confirmation_tokens/{id}';
+
+    private const HOURS = 12;
+
+    public function __construct(private Library $library, private Vault $vault) {}
+
+    /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
+    public function routes(): array
+    {
+        return [self::CREATE => $this->create(...), self::RETRIEVE => $this->retrieve(...)];
+    }
+
+    private function create(RecordedRequest $request, ApiVersion $version): Response
+    {
+        $given = Input::read($request, $version, self::CREATE);
+        foreach (array_diff(array_keys($given), ['payment_method', 'return_url', 'setup_future_usage', 'shipping']) as $name) {
+            throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter (use payment_method with a test card, such as pm_card_visa)");
+        }
+        $name = is_string($given['payment_method'] ?? null) ? $given['payment_method'] : throw StripeError::missingParameter('payment_method');
+        $card = $this->vault->find($name, $request->account(), Parameters::ofPage($request));
+        $token = $this->library->add(new Record('confirmation_token', Id::make('ctoken'), $request->account(), [
+            'expires_at' => time() + self::HOURS * 3600,
+            'payment_intent' => null,
+            'payment_method_preview' => $card->preview($version),
+            'return_url' => $given['return_url'] ?? null,
+            'setup_future_usage' => $given['setup_future_usage'] ?? null,
+            'setup_intent' => null,
+            'shipping' => $given['shipping'] ?? null,
+            'use_stripe_sdk' => true,
+            'card' => $card->id,
+        ]));
+
+        return new Response(200, $token->toArray($version));
+    }
+
+    private function retrieve(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        Input::read($request, $version, self::RETRIEVE);
+        $token = $this->library->record('confirmation_token', $id, $request->account()) ?? throw StripeError::noSuch(404, 'confirmation_token', $id, 'confirmation_token');
+        $card = $this->vault->card($token->text('card'));
+        if ($card !== null) {
+            $token->values['payment_method_preview'] = $card->preview($version); // A payment checks the card.
+        }
+
+        return new Response(200, $token->toArray($version));
+    }
+
+    /**
+     * The request to confirm a payment or a setup, as if it had named the card itself.
+     *
+     * @param  'payment_intent'|'setup_intent'  $kind
+     */
+    public function replace(RecordedRequest $request, string $kind): RecordedRequest
+    {
+        $id = $request->params['confirmation_token'] ?? null;
+        if (! is_string($id)) {
+            return $request;
+        }
+        $token = $this->library->record('confirmation_token', $id, $request->account()) ?? throw StripeError::noSuch(400, 'confirmation_token', $id, 'confirmation_token');
+        if ($token->text('payment_intent') !== null || $token->text('setup_intent') !== null) {
+            throw StripeError::rule("The confirmation token {$id} was used already.", code: "{$kind}_confirmation_token_invalid");
+        }
+
+        return $request->without('confirmation_token')->with(array_filter([
+            'payment_method' => $token->text('card'),
+            'return_url' => $token->text('return_url'),
+            'setup_future_usage' => $kind === 'payment_intent' ? $token->text('setup_future_usage') : null,
+        ], fn (?string $value): bool => $value !== null));
+    }
+
+    /** @param  'payment_intent'|'setup_intent'  $kind */
+    public function wasUsed(RecordedRequest $request, string $kind, string $id): void
+    {
+        $name = $request->params['confirmation_token'] ?? null;
+        $token = is_string($name) ? $this->library->record('confirmation_token', $name, $request->account()) : null;
+        if ($token !== null) {
+            $token->values[$kind] = $id;
+        }
+    }
+}

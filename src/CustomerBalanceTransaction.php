@@ -1,0 +1,65 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+/**
+ * A change of what a customer owes or has as credit.
+ *
+ * @internal
+ *
+ * @link https://docs.stripe.com/billing/customer/balance
+ */
+final class CustomerBalanceTransaction
+{
+    public readonly string $id;
+
+    public readonly int $created;
+
+    public ?string $description = null;
+
+    public ?string $creditNote = null;
+
+    /** @var array<array-key, mixed> */
+    public array $metadata = [];
+
+    /** @param  'adjustment'|'applied_to_invoice'|'credit_note'|'unapplied_from_invoice'  $type */
+    public function __construct(
+        public readonly string $customer,
+        public readonly string $type,
+        public readonly int $amount,
+        public readonly string $currency,
+        public readonly int $endingBalance,
+        public readonly ?string $invoice,
+        ?int $created = null,
+    ) {
+        $this->id = Id::make('cbtxn');
+        $this->created = $created ?? time();
+    }
+
+    /**
+     * @link https://docs.stripe.com/api/customer_balance_transactions/object
+     *
+     * @return array<string, mixed>
+     */
+    public function toArray(ApiVersion $version): array
+    {
+        return [
+            'id' => $this->id,
+            'object' => 'customer_balance_transaction',
+            'amount' => $this->amount,
+            'created' => $this->created,
+            'credit_note' => $this->creditNote,
+            'currency' => $this->currency,
+            'customer' => $this->customer,
+            'description' => $this->description,
+            'ending_balance' => $this->endingBalance,
+            'invoice' => $this->invoice,
+            'livemode' => false,
+            'metadata' => (object) $this->metadata,
+            'type' => $this->type,
+            ...($version === ApiVersion::August2023 ? [] : ['checkout_session' => null, 'customer_account' => null]),
+        ];
+    }
+}

@@ -20,10 +20,13 @@ const examples = [
   ['refunds', 'Refund an order', 'One item at a time, and refunds that fail days later.'],
   ['membership', 'Charge a member every month', 'A saved card, a monthly job and a bank that says no.'],
   ['subscription', 'Sell a subscription', 'A first payment, a renewal that fails and a customer who leaves.'],
+  ['plan-change', 'Upgrade a subscription', 'Charge the difference at once, or keep the old plan.'],
+  ['checkout', 'Sell with Stripe Checkout', 'Act for the customer on Stripe\'s own payment page.'],
   ['saved-cards', 'Let customers manage their cards', 'List, renew and remove, but never the card of a stranger.'],
   ['price-list', 'Sell at the price in Stripe', 'Prices that change, and the card named on the receipt.'],
   ['safe-retries', 'Retry without charging twice', 'A queue job that loses its connection at the worst moment.'],
   ['marketplace', 'Take a booking for a host', 'Money that must reach the right connected account.'],
+  ['disputes', 'Answer a chargeback', 'Send the evidence, and decide for the bank.'],
   ['laravel', 'A Laravel checkout and webhook', 'Real routes, a controller and the database.'],
 ]
 </script>

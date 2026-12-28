@@ -266,11 +266,6 @@ it('names what it does not support instead of guessing', function (Closure $call
     expect($error)->toBeInstanceOf(UnsupportedRequest::class)->and($error->getMessage())->toContain($named);
     StripeFake::finish();
 })->with([
-    'coupon' => [fn () => subscribe(extra: onStripePhp12() ? ['coupon' => 'x'] : ['discounts' => [['coupon' => 'x']]]), onStripePhp12() ? 'coupon' : 'discounts'],
-    'change of plan' => [fn () => stripe()->subscriptions->update(subscribe()->id, ['items' => [['price' => monthly()]]]), 'items'],
-    'prorated cancellation' => [fn () => stripe()->subscriptions->cancel(subscribe()->id, ['prorate' => true]), 'prorate'],
     'other ways to pay' => [fn () => subscribe(extra: ['payment_settings' => ['payment_method_types' => ['card', 'link']]]), 'payment_method_types'],
-    'one-off invoice' => [fn () => stripe()->invoices->create(['customer' => customer()]), '/v1/invoices'],
     'plan of a subscription' => [fn () => stripe()->subscriptions->retrieve(subscribe()->id, ['expand' => ['items.data.plan']]), 'items.data.plan'],
-    'paying an invoice' => [fn () => stripe()->invoices->pay(subscribe(null, WAIT)->latest_invoice), '/pay'],
 ]);

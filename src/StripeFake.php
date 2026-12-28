@@ -24,6 +24,15 @@ final class StripeFake
         private readonly SetupIntents $setupIntents,
         private readonly Billing $billing,
         private readonly Renewals $renewals,
+        private readonly SubscriptionSchedules $schedules,
+        private readonly Checkout $checkout,
+        private readonly PaymentLinks $paymentLinks,
+        private readonly Accounts $accounts,
+        private readonly Payouts $payouts,
+        private readonly TopUps $topUps,
+        private readonly Disputes $disputes,
+        private readonly Tax $tax,
+        private readonly Balance $balance,
         private readonly Events $events,
         private readonly OutcomeQueue $requestFailures,
         private readonly ?ClientInterface $previousClient,
@@ -52,22 +61,111 @@ final class StripeFake
         $events = new Events;
         $vault = new Vault($events);
         $billing = new Billing($vault, $events);
-        $paymentIntents = new PaymentIntents($vault, $events, $billing);
-        $setupIntents = new SetupIntents($vault, $events, $billing);
-        $refunds = new Refunds($paymentIntents, $events);
-        $catalogue = new Catalogue;
+        $library = new Library;
+        $balance = new Balance($library);
+        $accounts = new Accounts($library, $events);
+        $fees = new ApplicationFees($library, $events, $balance);
+        $transfers = new Transfers($library, $events, $balance, $accounts, $fees);
+        $connect = new Connect($library, $events, $balance, $accounts, $transfers, $fees);
+        $payouts = new Payouts($library, $events, $balance);
+        $topUps = new TopUps($library, $events, $balance);
+        $tokens = new ConfirmationTokens($library, $vault);
+        $paymentIntents = new PaymentIntents($vault, $events, $billing, $connect, $tokens);
+        $setupIntents = new SetupIntents($vault, $events, $billing, $library, $tokens);
+        $disputes = new Disputes($library, $events, $balance, $paymentIntents);
+        $events->afterPayment = $disputes->follow(...);
+        $refunds = new Refunds($paymentIntents, $events, $balance, $connect, $disputes);
+        $credits = new Credits($library, $events, $vault);
+        $usage = new Usage($events, $credits);
+        $catalogue = new Catalogue($library, $usage);
+        $entitlements = new Entitlements($library, $events, $catalogue, $billing);
+        $events->afterSubscription = $entitlements->follow(...);
+        $tax = new Tax($library, $events, $vault, $catalogue);
+        $taxIds = new TaxIds($library, $vault, $events);
+        $discounts = new Discounts($library, $events);
+        $taxRates = new TaxRates($library);
+        $planReader = new PlanReader($catalogue, $discounts, $taxRates);
+        $periods = new Periods($catalogue);
+        $planChanges = new PlanChanges($vault, $catalogue, $periods, $billing, $paymentIntents, $discounts, $events);
+        $library->shelve('charge', fn (?string $account): array => $paymentIntents->charges($account) + $transfers->received($account));
+        $library->shelve('customer', $vault->customers(...));
+        $library->shelve('discount', $discounts->all(...));
+        $library->shelve('invoice', $billing->invoices(...));
+        $library->shelve('invoice_payment', $billing->invoicePayments(...));
+        $library->shelve('invoiceitem', $billing->items(...));
+        $library->shelve('payment_method', $vault->cards(...));
+        $library->shelve('payment_intent', $paymentIntents->all(...));
+        $library->shelve('price', $catalogue->prices(...));
+        $library->shelve('product', $catalogue->products(...));
+        $library->shelve('refund', $refunds->all(...));
+        $library->shelve('setup_intent', $setupIntents->all(...));
+        $library->shelve('subscription', $billing->subscriptions(...));
         $requestFailures = new OutcomeQueue;
-        $client = new FakeHttpClient(
+        $subscriptions = new Subscriptions($vault, $catalogue, $billing, $paymentIntents, $setupIntents, $events, $planReader, $planChanges, $periods, new SubscriptionTerms($planReader, $accounts), new Pauses($vault, $catalogue, $periods, $billing, $paymentIntents, $setupIntents, $events), $discounts, $taxRates);
+        $inside = new Inside;
+        $basketReader = new BasketReader($library, $catalogue);
+        $shippingRates = new ShippingRates($library, $events);
+        $checkout = new Checkout($library, $vault, $billing, $paymentIntents, $setupIntents, $subscriptions, $basketReader, $discounts, $shippingRates, $events, $inside, $accounts);
+        $paymentLinks = new PaymentLinks($library, $events, $basketReader, $shippingRates, $checkout);
+        $renewals = new Renewals($vault, $periods, $billing, $paymentIntents, $setupIntents, $events, $discounts);
+        $schedules = new SubscriptionSchedules($library, $vault, $catalogue, $billing, $subscriptions, $renewals, $taxRates, $events);
+        $invoiceItems = new InvoiceItems($vault, $catalogue, $billing, $planReader, $events, $discounts, $taxRates);
+        $endpoints = [
             $paymentIntents,
             $refunds,
-            new Customers($vault, $events, $billing),
+            new Customers($vault, $events, $billing, $discounts, $library, $taxIds),
+            $taxIds,
+            new EventEndpoints($library, $events),
+            new Files($library, $events),
+            new ValueLists($library, $events),
+            new Plans($catalogue, $events),
+            new UsageRecords($billing, $usage),
+            new Meters($library, $events, $billing, $usage),
+            new TestClocks($library, $events, $vault, $billing, new TimePassing($library, $billing, $renewals, $schedules, $events)),
             new PaymentMethods($vault, $events, $billing),
             $setupIntents,
             new Products($catalogue, $events),
             new Prices($catalogue, $events),
-            new Subscriptions($vault, $catalogue, $billing, $paymentIntents, $setupIntents, $events),
-            new Invoices($vault, $billing),
-            new Expansion($vault, $paymentIntents, $setupIntents, $catalogue, $billing),
+            $subscriptions,
+            new SubscriptionItems($billing, $planReader, $planChanges, $discounts),
+            new Invoices($vault, $billing, $paymentIntents, $planReader, $events, $discounts, $taxRates, $accounts),
+            $invoiceItems,
+            new InvoiceLineChanges($billing, $invoiceItems, $paymentIntents, $events),
+            $credits,
+            $entitlements,
+            new CashBalances($library, $vault, $events),
+            new BrowserKeys($library, $vault),
+            $tokens,
+            $tax,
+            new TaxCodes,
+            new Settings($library, $events),
+            new Previews($vault, $catalogue, $billing, $planReader, $planChanges, $periods, $discounts, $taxRates),
+            new CustomerBalanceTransactions($vault, $events),
+            $balance,
+            $accounts,
+            $transfers,
+            $fees,
+            $payouts,
+            $topUps,
+            $disputes,
+            new Charges($library, $events),
+            new InvoicePayments($library),
+            new Coupons($library, $events),
+            new DiscountEndpoints($vault, $billing, $discounts, $events),
+            $checkout,
+            $paymentLinks,
+            $shippingRates,
+            new CustomerPortal($library, $events, $vault),
+            $schedules,
+            new Quotes($library, $vault, $billing, $subscriptions, $schedules, $basketReader, $discounts, $events, $accounts),
+            new CreditNotes($library, $billing, $taxRates, $events, $inside),
+            new Lists($library),
+            new Search($library),
+        ];
+        $inside->use($endpoints);
+        $client = new FakeHttpClient(
+            $endpoints,
+            new Expansion($paymentIntents, $billing, $library),
             $events,
             $requestFailures,
         );
@@ -80,7 +178,16 @@ final class StripeFake
             $refunds,
             $setupIntents,
             $billing,
-            new Renewals($vault, $catalogue, $billing, $paymentIntents, $setupIntents, $events),
+            $renewals,
+            $schedules,
+            $checkout,
+            $paymentLinks,
+            $accounts,
+            $payouts,
+            $topUps,
+            $disputes,
+            $tax,
+            $balance,
             $events,
             $requestFailures,
             $previous instanceof ClientInterface ? $previous : null,
@@ -173,6 +280,131 @@ final class StripeFake
     public function subscription(string $id): SubscriptionTimes
     {
         return new SubscriptionTimes($this->billing, $this->renewals, $this->events, $id);
+    }
+
+    /** What happens to a subscription schedule as time passes: it starts, and its phases end. */
+    public function subscriptionSchedule(string $id): ScheduleTimes
+    {
+        return new ScheduleTimes($this->schedules, $id);
+    }
+
+    /**
+     * A connected account that your platform made before the test. It has given Stripe everything, and can take payments.
+     *
+     * @link https://docs.stripe.com/connect/accounts
+     *
+     * @param  string|null  $id  Such as the one in your database. A new one when null.
+     * @param  string  $country  The two-letter code, which also decides the currency that the account is paid out in.
+     */
+    public function connectAccount(?string $id = null, string $country = 'US'): ConnectedAccount
+    {
+        return new ConnectedAccount($this->accounts, $this->accounts->connect($id, $country)->id);
+    }
+
+    /** What happens to a connected account where your application makes no request, such as its owner finishing onboarding. */
+    public function connectedAccount(string $id): ConnectedAccount
+    {
+        return new ConnectedAccount($this->accounts, $id);
+    }
+
+    /**
+     * A cardholder disputes a payment. Stripe takes the money back at once, and sends charge.dispute.created.
+     *
+     * @link https://docs.stripe.com/disputes/how-disputes-work
+     *
+     * @param  string  $payment  The ID of the payment or of its charge.
+     * @param  bool  $isInquiry  The bank only asks a question first, and takes no money.
+     */
+    public function disputePayment(string $payment, string $reason = 'fraudulent', bool $isInquiry = false): DisputeTimes
+    {
+        return new DisputeTimes($this->disputes, $this->disputes->open($this->disputes->chargeOf($payment), $reason, $isInquiry)->id);
+    }
+
+    /** What the bank decides about a dispute. */
+    public function dispute(string $id): DisputeTimes
+    {
+        return new DisputeTimes($this->disputes, $this->disputes->named($id)->id);
+    }
+
+    /**
+     * The bank warns that a payment is probably fraud, which often comes before a dispute.
+     *
+     * @link https://docs.stripe.com/disputes/prevention/fraud-indicators#early-fraud-warnings
+     */
+    public function warnOfFraud(string $payment): WebhookEvent
+    {
+        $this->disputes->warn($this->disputes->chargeOf($payment));
+
+        return $this->lastEvent('radar.early_fraud_warning.created');
+    }
+
+    /**
+     * A payment waits for somebody to look at it. Approve it through stripe-php, or refund it.
+     *
+     * @link https://docs.stripe.com/radar/reviews
+     */
+    public function openReview(string $payment): WebhookEvent
+    {
+        $this->disputes->review($this->disputes->chargeOf($payment));
+
+        return $this->lastEvent('review.opened');
+    }
+
+    /** What the bank does with a payout: it arrives, or fails. */
+    public function payout(string $id): PayoutTimes
+    {
+        return new PayoutTimes($this->payouts, $id);
+    }
+
+    /** What the bank does with a top-up: it succeeds, or fails. */
+    public function topUp(string $id): TopUpTimes
+    {
+        return new TopUpTimes($this->topUps, $id);
+    }
+
+    /**
+     * The days pass after which Stripe lets an account use the money of its payments. Until then a transfer or payout
+     * fails with balance_insufficient. Stripe sends balance.available.
+     *
+     * @link https://docs.stripe.com/payouts#standard-payout-timing
+     *
+     * @param  string|null  $account  A connected account. Your own account when null.
+     */
+    public function fundsBecomeAvailable(?string $account = null): void
+    {
+        $balance = $this->balance->settle($account);
+        if ($this->events->isListening()) {
+            $this->events->record('balance.available', $balance);
+        }
+    }
+
+    /**
+     * What Stripe Tax charges from now on, wherever the customer is. The fake knows no tax rates.
+     *
+     * @link https://docs.stripe.com/tax/custom
+     *
+     * @param  float  $percentage  Such as 20.
+     * @param  string  $type  What Stripe calls the tax, such as vat, gst or sales_tax.
+     */
+    public function chargesTax(float $percentage, string $type = 'vat'): void
+    {
+        $this->tax->charge($percentage, $type);
+    }
+
+    /** What a customer does on the page of a Checkout Session, such as paying. */
+    public function checkout(string $session): CheckoutPage
+    {
+        return new CheckoutPage($this->checkout, $session);
+    }
+
+    /**
+     * A customer opens a payment link, which gives them a Checkout Session of their own. Its ID is in the "id" of the page.
+     *
+     * @link https://docs.stripe.com/payment-links
+     */
+    public function openPaymentLink(string $link): CheckoutPage
+    {
+        return $this->checkout($this->paymentLinks->open($link, $this->events->version()));
     }
 
     /**
