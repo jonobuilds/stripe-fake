@@ -47,6 +47,29 @@ final class OpenApi
         return array_keys($schema->properties);
     }
 
+    /** The part of a value that the specification has, all the way down. Stripe sends more than it documents. */
+    public static function documented(mixed $value, string|Schema $schema): mixed
+    {
+        $schema = is_string($schema) ? self::spec()->components->schemas[$schema] : $schema;
+        if (! is_array($value) || ! $schema instanceof Schema) {
+            return $value;
+        }
+        if (array_is_list($value) && $schema->items instanceof Schema) {
+            return array_map(fn (mixed $item): mixed => self::documented($item, $schema->items), $value);
+        }
+        foreach ($schema->anyOf ?? [] as $option) {
+            if ($option instanceof Schema && $option->properties !== []) {
+                return self::documented($value, $option);
+            }
+        }
+        $known = $schema->properties === [] ? [] : array_intersect_key($value, $schema->properties);
+        foreach ($known as $name => $part) {
+            $known[$name] = self::documented($part, $schema->properties[$name]);
+        }
+
+        return $schema->properties === [] ? $value : $known;
+    }
+
     /** @return array<string, list<string>> */
     public static function parameters(string $version): array
     {

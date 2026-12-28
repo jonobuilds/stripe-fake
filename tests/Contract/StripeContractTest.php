@@ -27,7 +27,8 @@ function inKeyOrder(array $value): array
 
 /**
  * What a list of events says about some objects, whatever the order. Events of a charge are left out, because the
- * fake does not send them, and so are those without a request, which Stripe sends when it adds details later.
+ * fake does not send them, and so are those without a request, which Stripe sends when it adds details later. A subscription
+ * whose card was saved or detached also changes later, but that counts.
  *
  * @param  iterable<Event>  $events
  * @param  list<string>  $ids
@@ -36,7 +37,7 @@ function eventsOf(iterable $events, array $ids): array
 {
     $found = [];
     foreach ($events as $event) {
-        if (in_array($event->data->object->id, $ids, true) && $event->request->id !== null && ! str_starts_with($event->type, 'charge.')) {
+        if (in_array($event->data->object->id, $ids, true) && ($event->request->id !== null || str_starts_with($event->type, 'customer.subscription.')) && ! str_starts_with($event->type, 'charge.')) {
             $found[] = Scenarios::event($event);
         }
     }
@@ -73,12 +74,19 @@ it('sends the events that Stripe sends', function (string $name) {
     $ids = $scenario($this->stripe);
     // Events can take a moment, so read them until two readings agree.
     $real = [];
-    for ($reading = 0; $reading < 10; $reading++) {
-        sleep(2);
-        $before = $real;
-        $real = eventsOf($this->stripe->events->all(['created' => ['gte' => $start], 'limit' => 100])->data, $ids);
-        if ($real !== [] && $real === $before) {
-            break;
+    try {
+        for ($reading = 0; $reading < 10; $reading++) {
+            sleep(2);
+            $before = $real;
+            $real = eventsOf($this->stripe->events->all(['created' => ['gte' => $start], 'limit' => 100])->autoPagingIterator(), $ids);
+            if ($real !== [] && $real === $before) {
+                break;
+            }
+        }
+    } finally {
+        // A subscription would go on being billed. Deleting its customer ends it, and is not part of the comparison.
+        foreach (array_filter($ids, fn (string $id): bool => str_starts_with($id, 'cus_')) as $customer) {
+            Scenarios::observe(fn () => [$this->stripe->customers->delete($customer)]);
         }
     }
 

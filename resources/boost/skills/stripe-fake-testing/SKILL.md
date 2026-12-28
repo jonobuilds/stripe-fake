@@ -1,6 +1,6 @@
 ---
 name: stripe-fake-testing
-description: Test Stripe payments, refunds, saved cards, SetupIntents, products, prices and webhooks in Pest or PHPUnit with jonobuilds/stripe-fake. Use when writing or changing tests for code that calls stripe-php.
+description: Test Stripe payments, refunds, saved cards, SetupIntents, products, prices, subscriptions and webhooks in Pest or PHPUnit with jonobuilds/stripe-fake. Use when writing or changing tests for code that calls stripe-php.
 ---
 
 # Testing Stripe with stripe-fake
@@ -65,6 +65,13 @@ $stripe->lastPayment()->failsToSettle();
 $stripe->lastRefund()->fails('lost_or_stolen_card');
 ```
 
+Time does not pass in a test either. These return the event, ready to sign:
+
+```php
+$stripe->subscription($subscriptionId)->trialWillEnd(); // customer.subscription.trial_will_end
+$stripe->subscription($subscriptionId)->ends();         // customer.subscription.deleted, after cancel_at_period_end
+```
+
 ## Test a webhook
 
 Nothing is delivered. Sign the event with the secret that the application checks, and send it to the route.
@@ -78,7 +85,7 @@ $this->call('POST', '/stripe/webhook', server: [
 ], content: $webhook->payload)->assertOk();
 ```
 
-Send the same event twice as well, because Stripe can. For an event that the fake does not build, use `$stripe->customEvent('invoice.paid', ['id' => 'in_123', 'object' => 'invoice'])`.
+Send the same event twice as well, because Stripe can. For an event that the fake does not build, use `$stripe->customEvent('charge.succeeded', ['id' => 'ch_123', 'object' => 'charge'])`.
 
 ## Test that a retry is safe
 
@@ -88,6 +95,21 @@ $stripe->nextConfirmation()->succeedsButLosesResponse();
 // Run the application code twice, as a queue would.
 expect($stripe)->toHaveCapturedTimes(1); // only true with a stable idempotency_key
 ```
+
+## Subscriptions
+
+`nextConfirmation()` and the test cards decide how the first payment goes. A declined first payment is not an exception: the status is `incomplete`. It is only one with `payment_behavior` set to `error_if_incomplete`.
+
+```php
+$subscription = $client->subscriptions->create([
+    'customer' => $customerId, 'items' => [['price' => $priceId]],
+    'payment_behavior' => 'default_incomplete', 'expand' => ['latest_invoice.confirmation_secret'],
+]);
+$stripe->browser(explode('_secret_', $subscription->latest_invoice->confirmation_secret->client_secret)[0])->pays();
+$client->subscriptions->retrieve($subscription->id)->status; // active
+```
+
+Only the first invoice exists. Renewals, failed renewals, changes of plan and proration are not supported yet.
 
 ## Products, prices, lists and expand
 
@@ -104,4 +126,4 @@ Create cards from test tokens such as `tok_visa`, or attach test cards such as `
 
 ## Not supported
 
-Subscriptions, invoices, Checkout Sessions, coupons, searching, and lists of payments, refunds or customers are not supported. Laravel Cashier depends on several of these. Check the README's list of supported endpoints before planning a test.
+Renewals of subscriptions, one-off invoices, Checkout Sessions, coupons, searching, and lists of payments, refunds or customers are not supported. Laravel Cashier depends on several of these. Check the README's list of supported endpoints before planning a test.

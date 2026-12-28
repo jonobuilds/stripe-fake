@@ -29,10 +29,28 @@ final class Customer
 
     public ?string $defaultPaymentMethod = null;
 
+    /** The currency of their last subscription. */
+    public ?string $currency = null;
+
+    /** Whether they failed to pay an invoice that was left to them. */
+    public bool $isDelinquent = false;
+
+    public int $invoices = 0;
+
     public function __construct(public readonly ?string $account)
     {
         $this->id = Id::make('cus');
         $this->created = time();
+    }
+
+    public function nextInvoiceNumber(): string
+    {
+        return sprintf('%s-%04d', $this->invoicePrefix(), ++$this->invoices);
+    }
+
+    private function invoicePrefix(): string
+    {
+        return strtoupper(substr(hash('sha256', $this->id), 0, 8));
     }
 
     /**
@@ -53,13 +71,13 @@ final class Customer
             'address' => $this->address,
             'balance' => 0,
             'created' => $this->created,
-            'currency' => null,
+            'currency' => $this->currency,
             'default_source' => null,
-            'delinquent' => false,
+            'delinquent' => $this->isDelinquent,
             'description' => $this->description,
             'discount' => null,
             'email' => $this->email,
-            'invoice_prefix' => strtoupper(substr(hash('sha256', $this->id), 0, 8)),
+            'invoice_prefix' => $this->invoicePrefix(),
             'invoice_settings' => [
                 'custom_fields' => null,
                 'default_payment_method' => $this->defaultPaymentMethod,

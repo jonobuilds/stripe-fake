@@ -147,6 +147,31 @@ enum ApiVersion: string
             '2023-08-16' => [],
             '2026-12-16.endive' => [],
         ],
+        'POST /v1/subscriptions' => [
+            'both' => ['add_invoice_items', 'application_fee_percent', 'automatic_tax', 'backdate_start_date', 'billing_cycle_anchor', 'billing_thresholds', 'cancel_at', 'cancel_at_period_end', 'collection_method', 'currency', 'customer', 'days_until_due', 'default_payment_method', 'default_source', 'default_tax_rates', 'description', 'expand', 'items', 'metadata', 'off_session', 'on_behalf_of', 'payment_behavior', 'payment_settings', 'pending_invoice_item_interval', 'proration_behavior', 'transfer_data', 'trial_end', 'trial_from_plan', 'trial_period_days', 'trial_settings'],
+            '2023-08-16' => ['coupon', 'promotion_code'],
+            '2026-12-16.endive' => ['billing_cycle_anchor_config', 'billing_mode', 'billing_schedules', 'customer_account', 'discounts', 'invoice_settings'],
+        ],
+        'POST /v1/subscriptions/{subscription_exposed_id}' => [
+            'both' => ['add_invoice_items', 'application_fee_percent', 'automatic_tax', 'billing_cycle_anchor', 'billing_thresholds', 'cancel_at', 'cancel_at_period_end', 'cancellation_details', 'collection_method', 'days_until_due', 'default_payment_method', 'default_source', 'default_tax_rates', 'description', 'expand', 'items', 'metadata', 'off_session', 'on_behalf_of', 'pause_collection', 'payment_behavior', 'payment_settings', 'pending_invoice_item_interval', 'proration_behavior', 'proration_date', 'transfer_data', 'trial_end', 'trial_from_plan', 'trial_settings'],
+            '2023-08-16' => ['coupon', 'promotion_code'],
+            '2026-12-16.endive' => ['billing_schedules', 'discounts', 'invoice_settings'],
+        ],
+        'GET /v1/subscriptions' => [
+            'both' => ['automatic_tax', 'collection_method', 'created', 'current_period_end', 'current_period_start', 'customer', 'ending_before', 'expand', 'limit', 'price', 'starting_after', 'status', 'test_clock'],
+            '2023-08-16' => [],
+            '2026-12-16.endive' => ['customer_account'],
+        ],
+        'GET /v1/invoices' => [
+            'both' => ['collection_method', 'created', 'customer', 'due_date', 'ending_before', 'expand', 'limit', 'starting_after', 'status', 'subscription'],
+            '2023-08-16' => [],
+            '2026-12-16.endive' => ['customer_account'],
+        ],
+        'DELETE /v1/subscriptions/{subscription_exposed_id}' => [
+            'both' => ['cancellation_details', 'expand', 'invoice_now', 'prorate'],
+            '2023-08-16' => [],
+            '2026-12-16.endive' => [],
+        ],
     ];
 
     public static function supported(): string
@@ -176,7 +201,7 @@ enum ApiVersion: string
     public function ownPaymentIntentFields(): array
     {
         return $this === self::August2023
-            ? ['invoice']
+            ? []
             : ['allowed_payment_method_types', 'customer_account', 'excluded_payment_method_types', 'managed_payments', 'payment_record'];
     }
 

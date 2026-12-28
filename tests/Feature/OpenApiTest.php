@@ -95,6 +95,22 @@ function responses(): array
         'deleted product' => ['deleted_product', fn () => stripe()->products->delete(stripe()->products->create(['name' => 'Mug'])->id)],
         'price' => ['price', fn () => stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 1, 'product_data' => ['name' => 'Mug']])],
         'recurring price' => ['price', fn () => stripe()->prices->create(['currency' => 'gbp', 'unit_amount_decimal' => '0.5', 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => 'Mug'], 'lookup_key' => 'a', 'nickname' => 'b', 'metadata' => ['a' => 'b']])],
+        'subscription' => ['subscription', fn () => subscribe(extra: ['description' => 'Plan', 'metadata' => ['a' => 'b'], 'payment_settings' => ['save_default_payment_method' => 'on_subscription', 'payment_method_types' => ['card']]])],
+        'incomplete subscription' => ['subscription', fn () => subscribe('pm_card_chargeCustomerFail')],
+        'trial' => ['subscription', fn () => subscribe(null, ['trial_period_days' => 14, 'trial_settings' => ['end_behavior' => ['missing_payment_method' => 'pause']]])],
+        'ending subscription' => ['subscription', fn () => stripe()->subscriptions->update(subscribe()->id, ['cancel_at_period_end' => true, 'cancellation_details' => ['comment' => 'x', 'feedback' => 'other']])],
+        'canceled subscription' => ['subscription', fn () => stripe()->subscriptions->cancel(subscribe()->id)],
+        'paid invoice' => ['invoice', fn () => invoiceOf(subscribe())],
+        'open invoice' => ['invoice', fn () => invoiceOf(subscribe(null, ['payment_behavior' => 'default_incomplete']))],
+        'void invoice' => ['invoice', fn () => invoiceOf(stripe()->subscriptions->cancel(subscribe(null, ['payment_behavior' => 'default_incomplete'])->id))],
+        'invoice of a trial' => ['invoice', fn () => invoiceOf(subscribe(extra: ['trial_period_days' => 14]))],
+        'delinquent customer' => ['customer', function () {
+            $subscription = subscribe(null, ['payment_behavior' => 'default_incomplete']);
+            thrownBy(fn () => stripe()->paymentIntents->confirm(paymentOf($subscription)->id, ['payment_method' => 'pm_card_visa_chargeDeclined']));
+
+            return stripe()->customers->retrieve($subscription->customer);
+        }],
+        'subscription payment that failed' => ['error', fn () => subscribe('pm_card_authenticationRequired', ['payment_behavior' => 'error_if_incomplete'])],
         'unknown expansion' => ['error', fn () => $new(['expand' => ['nonsense']])],
         'missing parameter' => ['error', fn () => stripe()->paymentIntents->create(['amount' => 1])],
         'not found' => ['error', fn () => stripe()->paymentIntents->retrieve('pi_nope')],
@@ -132,6 +148,19 @@ it('describes a charge in the shape that the OpenAPI specification gives', funct
     'refunded' => [fn () => stripe()->refunds->create(['payment_intent' => paid()])->payment_intent],
     'declined' => [fn () => thrownBy(fn () => stripe()->paymentIntents->create(confirmed('pm_card_visa_chargeDeclined')))->getError()->payment_intent->id],
 ]);
+
+it('describes the parts of an invoice and a subscription in the shape that the OpenAPI specification gives', function () {
+    StripeFake::install();
+    $id = subscribe(extra: ['metadata' => ['a' => 'b']])->id;
+    $subscription = json_decode(rawBody(fn () => stripe()->subscriptions->retrieve($id, ['expand' => ['latest_invoice']])), true);
+
+    expect(OpenApi::differences(json_encode($subscription['items']['data'][0]), 'subscription_item'))->toBe([])
+        ->and(OpenApi::differences(json_encode($subscription['latest_invoice']['lines']['data'][0]), 'line_item'))->toBe([]);
+    if (! onStripePhp12()) {
+        $payments = json_decode(rawBody(fn () => stripe()->invoices->retrieve($subscription['latest_invoice']['id'], ['expand' => ['payments']])), true)['payments'];
+        expect(OpenApi::differences(json_encode($payments['data'][0]), 'invoice_payment'))->toBe([]);
+    }
+});
 
 it('expands objects in the shape that the OpenAPI specification gives', function (string $schema, int $expanded, callable $call) {
     StripeFake::install();
@@ -176,6 +205,16 @@ it('lists objects in the shape that the OpenAPI specification gives', function (
         stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 1, 'product_data' => ['name' => 'Mug']]);
 
         return stripe()->prices->all();
+    }],
+    'subscriptions' => ['subscription', function () {
+        subscribe();
+
+        return stripe()->subscriptions->all();
+    }],
+    'invoices' => ['invoice', function () {
+        subscribe();
+
+        return stripe()->invoices->all();
     }],
     'cards' => ['payment_method', function () {
         savedCard($customer = customer());

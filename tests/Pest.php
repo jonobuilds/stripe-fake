@@ -2,8 +2,12 @@
 
 declare(strict_types=1);
 
+use JonoBuilds\StripeFake\WebhookEvent;
 use Stripe\ApiRequestor;
+use Stripe\Invoice;
+use Stripe\PaymentIntent;
 use Stripe\StripeClient;
+use Stripe\Subscription;
 
 /** A client like the one in the application under test. It knows nothing about the fake. */
 function stripe(string $key = 'sk_test_'.'4eC39HqLyjWDarjtT1zdp7dc'): StripeClient
@@ -77,4 +81,46 @@ function cardOfDeletedCustomer(): string
 function savedCard(string $customer, string $card = 'pm_card_visa'): string
 {
     return stripe()->paymentMethods->attach($card, ['customer' => $customer])->id;
+}
+
+/** The ID of a price that is due every month. */
+function monthly(int $amount = 1000, string $currency = 'gbp'): string
+{
+    return stripe()->prices->create(['currency' => $currency, 'unit_amount' => $amount, 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => 'Plan']])->id;
+}
+
+/** The ID of a customer whose default card is the one given. Without one, they have no card. */
+function member(?string $card = 'pm_card_visa'): string
+{
+    $customer = customer();
+    if ($card !== null) {
+        stripe()->customers->update($customer, ['invoice_settings' => ['default_payment_method' => savedCard($customer, $card)]]);
+    }
+
+    return $customer;
+}
+
+/** @param  array<string, mixed>  $extra */
+function subscribe(?string $card = 'pm_card_visa', array $extra = []): Subscription
+{
+    return stripe()->subscriptions->create($extra + ['customer' => member($card), 'items' => [['price' => monthly()]]]);
+}
+
+function invoiceOf(Subscription $subscription): Invoice
+{
+    return stripe()->invoices->retrieve($subscription->latest_invoice);
+}
+
+/** The payment of the latest invoice. Newer API versions name it in a list. */
+function paymentOf(Subscription $subscription): PaymentIntent
+{
+    $invoice = stripe()->invoices->retrieve($subscription->latest_invoice, ['expand' => [onStripePhp12() ? 'payment_intent' : 'payments']]);
+
+    return onStripePhp12() ? $invoice->payment_intent : stripe()->paymentIntents->retrieve($invoice->payments->data[0]->payment->payment_intent);
+}
+
+/** @return list<string> The types of the events since a request, in order. */
+function sentAfter(int $events): array
+{
+    return array_map(fn (WebhookEvent $event): string => $event->type, array_slice(test()->fake->events(), $events));
 }

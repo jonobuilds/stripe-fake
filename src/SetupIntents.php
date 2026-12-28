@@ -27,6 +27,7 @@ final class SetupIntents
     public function __construct(
         private readonly Vault $vault,
         private readonly Events $events,
+        private readonly Billing $billing,
         public readonly OutcomeQueue $outcomes = new OutcomeQueue,
     ) {}
 
@@ -158,6 +159,64 @@ final class SetupIntents
         return new Response(200, $setup->toArray($version));
     }
 
+    /** Sends the event about what happened to a setup, and lets the subscription that it is for use the card. */
+    public function announce(SetupIntent $setup): void
+    {
+        $this->events->setup($setup);
+        $this->billing->setupChanged($setup);
+    }
+
+    /**
+     * The setup of the card that will pay for a subscription later. Checked in Stripe test mode on 2026-12-28.
+     *
+     * @return array{SetupIntent, bool} The setup, and whether the response is lost.
+     */
+    public function forSubscription(Subscription $subscription, ?PaymentMethod $card, bool $isConfirmed, Parameters $params): array
+    {
+        $setup = new SetupIntent('off_session', $subscription->customer, null, $subscription->account);
+        $setup->subscription = $subscription;
+        $this->setups[$setup->id] = $setup;
+        if ($card === null || ! $isConfirmed) {
+            $setup->paymentMethod = $card?->id;
+            $setup->status = $card === null ? 'requires_payment_method' : 'requires_confirmation';
+            $this->events->record('setup_intent.created', $setup);
+
+            return [$setup, false];
+        }
+
+        $setup->paymentMethod = $card->id;
+        $planned = $this->outcomes->take() ?? TestCards::setup($card);
+        if ($planned->code !== null) {
+            throw $params->unsupported('a card that is declined while Stripe sets it up for a subscription');
+        }
+        $card->isUsed = true;
+        $setup->start();
+        if ($planned->outcome === Outcome::RequiresAction) {
+            $setup->requireAction(null);
+        } else {
+            $this->succeed($setup);
+        }
+        $this->events->record('setup_intent.created', $setup);
+        $this->events->setup($setup);
+
+        return [$setup, $planned->outcome === Outcome::SucceedsButLosesResponse];
+    }
+
+    /** The subscription has another card now. */
+    public function giveUp(SetupIntent $setup): void
+    {
+        $setup->cancel(null);
+        $this->events->setup($setup);
+    }
+
+    /** Each account sees only its own setups. */
+    public function named(string $id, ?string $account): ?SetupIntent
+    {
+        $setup = $this->setups[$id] ?? null;
+
+        return $setup?->account === $account ? $setup : null;
+    }
+
     /** The setup that a test means, whichever account it belongs to. */
     public function onAnyAccount(string $id): ?SetupIntent
     {
@@ -214,7 +273,7 @@ final class SetupIntents
         if ($isNew) {
             $this->events->record('setup_intent.created', $setup);
         }
-        $this->events->setup($setup);
+        $this->announce($setup);
 
         return new Response(200, $setup->toArray($version), isLost: $planned->outcome === Outcome::SucceedsButLosesResponse);
     }
@@ -233,8 +292,6 @@ final class SetupIntents
 
     private function find(string $id, RecordedRequest $request): SetupIntent
     {
-        $setup = $this->setups[$id] ?? null;
-
-        return $setup !== null && $setup->account === $request->account() ? $setup : throw StripeError::noSuchSetupIntent($id);
+        return $this->named($id, $request->account()) ?? throw StripeError::noSuchSetupIntent($id);
     }
 }

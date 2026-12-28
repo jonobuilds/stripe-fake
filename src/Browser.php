@@ -15,14 +15,14 @@ use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 final readonly class Browser
 {
     /** @internal */
-    public function __construct(private PaymentIntents $payments, private Events $events, private string $id) {}
+    public function __construct(private PaymentIntents $payments, private string $id) {}
 
     /** The payment goes through, including any authentication. With manual capture the money is only held. */
     public function pays(): void
     {
         $payment = $this->startPaying();
         $this->payments->succeed($payment);
-        $this->events->payment($payment);
+        $this->payments->announce($payment);
     }
 
     /** @link https://docs.stripe.com/declines/codes */
@@ -32,7 +32,7 @@ final readonly class Browser
 
         $payment = $this->startPaying();
         $this->payments->decline($payment, $declineCode);
-        $this->events->payment($payment);
+        $this->payments->announce($payment);
     }
 
     /** The bank asks for authentication and the customer closes the page. The payment stays at requires_action. */
@@ -41,7 +41,7 @@ final readonly class Browser
         if ($this->payment()->status !== 'requires_action') {
             $payment = $this->startPaying();
             $payment->requireAction(null);
-            $this->events->payment($payment);
+            $this->payments->announce($payment);
         }
     }
 
@@ -52,8 +52,11 @@ final readonly class Browser
         if ($payment->captureMethod === 'manual') {
             throw new StripeFakeException('stripe-fake does not support staysProcessing() with manual capture.');
         }
+        if ($payment->invoice !== null) {
+            throw new StripeFakeException('stripe-fake does not support staysProcessing() with the payment of a subscription.');
+        }
         $this->payments->process($payment);
-        $this->events->payment($payment);
+        $this->payments->announce($payment);
     }
 
     /**
@@ -70,7 +73,7 @@ final readonly class Browser
         } else {
             $this->payments->succeed($payment);
         }
-        $this->events->payment($payment);
+        $this->payments->announce($payment);
     }
 
     /**
@@ -85,7 +88,7 @@ final readonly class Browser
             'code' => 'payment_intent_authentication_failure',
             'message' => 'The payment method failed authentication.',
         ]);
-        $this->events->payment($payment);
+        $this->payments->announce($payment);
     }
 
     private function startPaying(): PaymentIntent

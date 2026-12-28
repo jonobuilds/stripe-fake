@@ -21,7 +21,9 @@ use Stripe\Util\ApiVersion as StripePhpVersion;
 final class Events
 {
     private const TYPES = [
-        'charge.refund.updated', 'customer.created', 'customer.deleted', 'customer.updated',
+        'charge.refund.updated', 'customer.created', 'customer.deleted', 'customer.subscription.created', 'customer.subscription.deleted',
+        'customer.subscription.trial_will_end', 'customer.subscription.updated', 'customer.updated', 'invoice.created', 'invoice.finalized',
+        'invoice.paid', 'invoice.payment_action_required', 'invoice.payment_failed', 'invoice.payment_succeeded', 'invoice.updated', 'invoice.voided',
         'payment_intent.amount_capturable_updated', 'payment_intent.canceled', 'payment_intent.created', 'payment_intent.payment_failed',
         'payment_intent.processing', 'payment_intent.requires_action', 'payment_intent.succeeded', 'payment_method.attached',
         'payment_method.detached', 'payment_method.updated', 'price.created', 'price.updated', 'product.created', 'product.deleted', 'product.updated',
@@ -117,8 +119,24 @@ final class Events
         return $event ?? $older;
     }
 
+    /**
+     * What Stripe does by itself a moment after a request. Those events name no request. Checked in Stripe test mode on 2026-12-28.
+     *
+     * @param  callable(): void  $change
+     */
+    public function afterwards(callable $change): void
+    {
+        $request = $this->request;
+        $this->request = ['id' => null, 'idempotency_key' => null];
+        try {
+            $change();
+        } finally {
+            $this->request = $request;
+        }
+    }
+
     /** Nothing is sent when nothing changed. */
-    public function changed(string $type, Customer|PaymentMethod|Product|Price $before, Customer|PaymentMethod|Product|Price $after): void
+    public function changed(string $type, Customer|PaymentMethod|Product|Price|Subscription|Invoice $before, Customer|PaymentMethod|Product|Price|Subscription|Invoice $after): void
     {
         $previous = $this->previous($before, $after);
         if ($previous !== []) {
@@ -127,7 +145,7 @@ final class Events
     }
 
     /** @param  array<array-key, mixed>|stdClass|null  $previous */
-    public function record(string $type, PaymentIntent|SetupIntent|Refund|Customer|PaymentMethod|Product|Price $object, array|stdClass|null $previous = null): WebhookEvent
+    public function record(string $type, PaymentIntent|SetupIntent|Refund|Customer|PaymentMethod|Product|Price|Subscription|Invoice $object, array|stdClass|null $previous = null): WebhookEvent
     {
         return $this->sent[] = $this->build(
             $type,
@@ -189,13 +207,13 @@ final class Events
     }
 
     /** @return array<array-key, mixed> The values that changed, as they were. */
-    private function previous(Customer|Refund|PaymentMethod|Product|Price $before, Customer|Refund|PaymentMethod|Product|Price $after): array
+    private function previous(Customer|Refund|PaymentMethod|Product|Price|Subscription|Invoice $before, Customer|Refund|PaymentMethod|Product|Price|Subscription|Invoice $after): array
     {
         return $this->difference($this->decoded($before), $this->decoded($after));
     }
 
     /** @return array<array-key, mixed> */
-    private function decoded(Customer|Refund|PaymentMethod|Product|Price $object): array
+    private function decoded(Customer|Refund|PaymentMethod|Product|Price|Subscription|Invoice $object): array
     {
         $decoded = json_decode(json_encode($object->toArray($this->version()), JSON_THROW_ON_ERROR), true, flags: JSON_THROW_ON_ERROR);
 

@@ -38,6 +38,8 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
         private readonly SetupIntents $setupIntents,
         private readonly Products $products,
         private readonly Prices $prices,
+        private readonly Subscriptions $subscriptions,
+        private readonly Invoices $invoices,
         private readonly Expansion $expansion,
         private readonly Events $events,
         private readonly OutcomeQueue $failures,
@@ -151,8 +153,8 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
             return $this->plannedFailure($request) ?? $custom;
         }
 
-        // Everything but the deletion of an object can expand what it returns, so the endpoints never see this parameter.
-        $endpoint = $this->endpoint($request->method === 'DELETE' ? $request : $request->without('expand')) ?? throw UnsupportedRequest::endpoint($request->method, $request->path);
+        // The endpoints that can expand what they return never see this parameter.
+        $endpoint = $this->endpoint(Expansion::isOffered($request) ? $request->without('expand') : $request) ?? throw UnsupportedRequest::endpoint($request->method, $request->path);
 
         if ($request->header('Stripe-Context') !== null) {
             throw UnsupportedRequest::detail($request->method, $request->path, 'the Stripe-Context header');
@@ -196,12 +198,12 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
     /** @return (callable(ApiVersion): Response)|null */
     private function endpoint(RecordedRequest $request): ?callable
     {
-        if (preg_match('#^/v1/(payment_intents|refunds|customers|payment_methods|setup_intents|products|prices)(?:/([^/]+)(?:/([^/]+)(?:/([^/]+))?)?)?$#', $request->path, $match) !== 1) {
+        if (preg_match('#^/v1/(payment_intents|refunds|customers|payment_methods|setup_intents|products|prices|subscriptions|invoices)(?:/([^/]+)(?:/([^/]+)(?:/([^/]+))?)?)?$#', $request->path, $match) !== 1) {
             return null;
         }
         $id = isset($match[2]) ? urldecode($match[2]) : '';
         $innerId = isset($match[4]) ? urldecode($match[4]) : '';
-        if ($id === 'search') {
+        if (in_array($id, ['search', 'upcoming'], true)) {
             return null;
         }
 
@@ -242,6 +244,13 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
             'POST prices' => fn (ApiVersion $version): Response => $this->prices->create($request, $version),
             'GET prices/{id}' => fn (ApiVersion $version): Response => $this->prices->retrieve($request, $id, $version),
             'POST prices/{id}' => fn (ApiVersion $version): Response => $this->prices->update($request, $id, $version),
+            'GET subscriptions' => fn (ApiVersion $version): Response => $this->subscriptions->list($request, $version),
+            'POST subscriptions' => fn (ApiVersion $version): Response => $this->subscriptions->create($request, $version),
+            'GET subscriptions/{id}' => fn (ApiVersion $version): Response => $this->subscriptions->retrieve($request, $id, $version),
+            'POST subscriptions/{id}' => fn (ApiVersion $version): Response => $this->subscriptions->update($request, $id, $version),
+            'DELETE subscriptions/{id}' => fn (ApiVersion $version): Response => $this->subscriptions->cancel($request, $id, $version),
+            'GET invoices' => fn (ApiVersion $version): Response => $this->invoices->list($request, $version),
+            'GET invoices/{id}' => fn (ApiVersion $version): Response => $this->invoices->retrieve($request, $id, $version),
             default => null,
         };
     }

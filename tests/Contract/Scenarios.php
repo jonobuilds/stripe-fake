@@ -272,7 +272,7 @@ final class Scenarios
             $scenarios["decline {$card}"] = fn (StripeClient $stripe) => self::create($stripe, self::confirm($card));
         }
 
-        return [...$scenarios, ...self::savedCards(), ...CatalogueScenarios::all(), ...CardScenarios::all(), ...ExpandScenarios::all()];
+        return [...$scenarios, ...self::savedCards(), ...CatalogueScenarios::all(), ...CardScenarios::all(), ...ExpandScenarios::all(), ...SubscriptionScenarios::all()];
     }
 
     /**
@@ -337,6 +337,7 @@ final class Scenarios
             },
             ...CatalogueScenarios::events(),
             ...CardScenarios::events(),
+            ...SubscriptionScenarios::events(),
         ];
     }
 
@@ -348,8 +349,8 @@ final class Scenarios
     public static function event(Event $event): array
     {
         $data = $event->data->toArray();
-        // The time only changes when the second does.
-        $changed = array_values(array_diff(array_keys($data['previous_attributes'] ?? []), ['updated']));
+        // The time only changes when the second does, and only older versions have paid.
+        $changed = array_values(array_diff(array_keys($data['previous_attributes'] ?? []), ['paid', 'updated']));
         sort($changed);
 
         return [$event->type, $data['object']['status'] ?? null, $changed];

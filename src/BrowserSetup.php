@@ -15,14 +15,14 @@ use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 final readonly class BrowserSetup
 {
     /** @internal */
-    public function __construct(private SetupIntents $setups, private Events $events, private string $id) {}
+    public function __construct(private SetupIntents $setups, private string $id) {}
 
     /** The card is saved, including any authentication. */
     public function savesCard(): void
     {
         $setup = $this->start();
         $this->setups->succeed($setup);
-        $this->events->setup($setup);
+        $this->setups->announce($setup);
     }
 
     /** @link https://docs.stripe.com/declines/codes */
@@ -32,7 +32,7 @@ final readonly class BrowserSetup
 
         $setup = $this->start();
         $setup->fail(CardDecline::error($declineCode));
-        $this->events->setup($setup);
+        $this->setups->announce($setup);
     }
 
     /** The bank asks for authentication and the customer closes the page. The setup stays at requires_action. */
@@ -41,7 +41,7 @@ final readonly class BrowserSetup
         if ($this->setup()->status !== 'requires_action') {
             $setup = $this->start();
             $setup->requireAction(null);
-            $this->events->setup($setup);
+            $this->setups->announce($setup);
         }
     }
 
@@ -49,7 +49,7 @@ final readonly class BrowserSetup
     {
         $setup = $this->waitingForAuthentication();
         $this->setups->succeed($setup);
-        $this->events->setup($setup);
+        $this->setups->announce($setup);
     }
 
     /** @link https://docs.stripe.com/error-codes#setup-intent-authentication-failure */
@@ -61,7 +61,7 @@ final readonly class BrowserSetup
             'code' => 'setup_intent_authentication_failure',
             'message' => 'The payment method failed authentication.',
         ]);
-        $this->events->setup($setup);
+        $this->setups->announce($setup);
     }
 
     private function start(): SetupIntent

@@ -12,7 +12,7 @@ use Stripe\StripeClient;
 /** Products and prices, and the lists of them. Everything made here is named so that it is easy to recognise. */
 final class CatalogueScenarios
 {
-    private const NAME = 'stripe-fake contract test';
+    public const NAME = 'stripe-fake contract test';
 
     private const AMOUNT = ['currency' => 'gbp', 'unit_amount' => 500];
 

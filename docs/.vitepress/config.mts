@@ -12,6 +12,7 @@ const examples = [
   { text: 'Fulfil orders from a webhook', link: '/examples/webhooks' },
   { text: 'Refund an order', link: '/examples/refunds' },
   { text: 'Charge a member every month', link: '/examples/membership' },
+  { text: 'Sell a subscription', link: '/examples/subscription' },
   { text: 'Let customers manage their cards', link: '/examples/saved-cards' },
   { text: 'Sell at the price in Stripe', link: '/examples/price-list' },
   { text: 'Retry without charging twice', link: '/examples/safe-retries' },

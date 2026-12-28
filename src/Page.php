@@ -21,7 +21,7 @@ final class Page
     public const PARAMETERS = ['ending_before', 'limit', 'starting_after'];
 
     /**
-     * @template T of Product|Price|PaymentMethod
+     * @template T of Product|Price|PaymentMethod|Subscription|Invoice
      *
      * @param  array<string, T>  $all  Everything that the account has, by ID, oldest first.
      * @param  callable(T): bool  $isWanted
@@ -55,7 +55,7 @@ final class Page
 
         return new Response(200, [
             'object' => 'list',
-            'data' => array_map(fn (Product|Price|PaymentMethod $object): array => $object->toArray($version), $page),
+            'data' => array_map(fn (Product|Price|PaymentMethod|Subscription|Invoice $object): array => $object->toArray($version), $page),
             'has_more' => count($found) > $limit,
             'url' => $url,
         ]);

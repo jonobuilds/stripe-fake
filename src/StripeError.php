@@ -87,9 +87,9 @@ final class StripeError extends Exception
     }
 
     /** @link https://docs.stripe.com/error-codes#resource-missing */
-    public static function noSuchPaymentMethod(string $id, bool $isInPath = false): self
+    public static function noSuchPaymentMethod(string $id, bool $isInPath = false, string $param = 'payment_method'): self
     {
-        return self::invalidRequest($isInPath ? 404 : 400, 'resource_missing', "No such PaymentMethod: '{$id}'. The fake knows Stripe's test cards, such as pm_card_visa.", 'payment_method')
+        return self::invalidRequest($isInPath ? 404 : 400, 'resource_missing', "No such PaymentMethod: '{$id}'. The fake knows Stripe's test cards, such as pm_card_visa.", $param)
             ->stored($isInPath ? ErrorStorage::Undocumented : ErrorStorage::NotSaved);
     }
 
@@ -532,6 +532,64 @@ final class StripeError extends Exception
     public static function catalogueRule(string $message, ?string $param = null): self
     {
         return self::invalidRequest(400, null, $message, $param)->stored(ErrorStorage::Undocumented);
+    }
+
+    /** @link https://docs.stripe.com/error-codes#resource-missing */
+    public static function noSuchSubscription(string $id, ?string $param = null): self
+    {
+        return self::missing('subscription', $id, $param, 'id');
+    }
+
+    /** @link https://docs.stripe.com/error-codes#resource-missing */
+    public static function noSuchInvoice(string $id, ?string $param = null): self
+    {
+        return self::missing('invoice', $id, $param, 'invoice');
+    }
+
+    /** Stripe test mode names no param here, checked on 2026-12-28. */
+    public static function missingSubscriber(): self
+    {
+        return self::invalidRequest(400, 'parameter_missing', 'A subscription needs a customer.');
+    }
+
+    /** Stripe test mode uses this code for it, checked on 2026-12-28. */
+    public static function noCardToCharge(): self
+    {
+        return self::invalidRequest(400, 'resource_missing', 'This customer has no default payment method. Attach a card and send it as default_payment_method, or use payment_behavior=default_incomplete.')
+            ->stored(ErrorStorage::Undocumented);
+    }
+
+    /** A rule about a subscription and what exists around it. Stripe test mode sends no code, checked on 2026-12-28. */
+    public static function billingRule(string $message, ?string $param = null): self
+    {
+        return self::invalidRequest(400, null, $message, $param)->stored(ErrorStorage::Undocumented);
+    }
+
+    /** The code comes from Stripe test mode, checked on 2026-12-28. */
+    public static function subscriptionHasEnded(): self
+    {
+        return self::invalidRequest(400, 'invalid_canceled_subscription_fields', 'Only the cancellation_details and metadata of a subscription that has ended can change.')
+            ->stored(ErrorStorage::Undocumented);
+    }
+
+    /** Stripe test mode sends neither a code nor a param, checked on 2026-12-28. */
+    public static function paymentOfInvoice(string $message): self
+    {
+        return self::invalidRequest(400, null, $message)->stored(ErrorStorage::Undocumented);
+    }
+
+    /**
+     * With error_if_incomplete Stripe keeps nothing, so the error does not carry the payment. Checked in Stripe test mode on 2026-12-28.
+     *
+     * @link https://docs.stripe.com/api/subscriptions/create#create_subscription-payment_behavior
+     */
+    public static function firstPaymentFailed(PaymentIntent $payment, PaymentMethod $card, ApiVersion $version): self
+    {
+        return new self(402, $payment->status === 'requires_action' ? [
+            'type' => 'card_error',
+            'code' => 'subscription_payment_intent_requires_action',
+            'message' => 'The first payment of this subscription needs authentication, and with payment_behavior=error_if_incomplete nothing is kept for that.',
+        ] : [...$payment->lastPaymentError ?? [], 'payment_method' => $card->toArray($version)], ErrorStorage::Saved);
     }
 
     /** Named by a parameter it is a 400, and in the path a 404. */
