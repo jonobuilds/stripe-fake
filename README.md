@@ -699,7 +699,7 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | A card that is declined while a trial starts | the test fails | never seen in test mode |
 | Paying on session with `pm_card_authenticationRequiredOnSetup` after setup | the test fails | Stripe's two tables of test cards disagree |
 
-Most error messages are the fake's own wording.
+What Stripe says about a declined card is word for word, for the decline codes that have a test card. Most other error messages are the fake's own wording.
 
 <!-- #endregion unconfirmed -->
 

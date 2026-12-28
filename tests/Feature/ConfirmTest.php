@@ -81,6 +81,39 @@ it('keeps a payment that was declined while being created, so it can be tried ag
         ->and($paid->last_payment_error)->toBeNull();
 });
 
+// The exact words, checked in Stripe test mode on 2026-12-28 with 2023-08-16 and 2026-12-16.endive. An application may show them to the customer.
+it('declines a card in the words of Stripe', function (string $card, string $message, string $ofTheBank) {
+    $error = thrownBy(fn () => stripe()->paymentIntents->create(confirmed($card)));
+    $payment = stripe()->paymentIntents->retrieve($error->getError()->payment_intent->id, ['expand' => ['latest_charge']]);
+
+    expect($error->getError()->message)->toBe($message)
+        ->and($payment->last_payment_error->message)->toBe($message)
+        ->and($payment->latest_charge->failure_message)->toBe($message)
+        ->and($payment->latest_charge->outcome->seller_message)->toBe($ofTheBank);
+})->with([
+    ['pm_card_visa_chargeDeclined', 'Your card was declined.', 'The bank did not return any further details with this decline.'],
+    ['pm_card_visa_chargeDeclinedInsufficientFunds', 'Your card has insufficient funds. Use a different payment method to complete this purchase.', 'The bank returned the decline code `insufficient_funds`.'],
+    ['pm_card_visa_chargeDeclinedLostCard', 'Your card was declined.', 'The bank returned the decline code `lost_card`.'],
+    ['pm_card_visa_chargeDeclinedStolenCard', 'Your card was declined.', 'The bank returned the decline code `stolen_card`.'],
+    ['pm_card_visa_chargeDeclinedVelocityLimitExceeded', "Your card's balance, credit limit, or transaction amount limit was exceeded. Contact your card issuer.", 'The bank returned the decline code `card_velocity_exceeded`.'],
+    ['pm_card_chargeDeclinedExpiredCard', 'Your card has expired.', 'The bank returned the decline code `expired_card`.'],
+    ['pm_card_chargeDeclinedIncorrectCvc', "Your card's security code is incorrect.", 'The bank returned the decline code `incorrect_cvc`.'],
+    ['pm_card_chargeDeclinedProcessingError', "The card couldn't be processed. Try the payment again. If it still fails, contact your card issuer.", 'The bank returned the decline code `processing_error`.'],
+]);
+
+it('says in the words of Stripe that a payment off session needs authentication', function () {
+    $error = thrownBy(fn () => stripe()->paymentIntents->create(confirmed('pm_card_authenticationRequired', ['off_session' => true])));
+
+    expect($error->getError()->message)->toBe('This payment requires authentication. If the customer is off session, ask them to return to your application and complete the payment.');
+});
+
+it('refuses to save a card in the words of Stripe', function () {
+    expect(thrownBy(fn () => stripe()->paymentMethods->attach('pm_card_visa_chargeDeclinedInsufficientFunds', ['customer' => customer()]))->getError()->message)
+        ->toBe('Your card has insufficient funds. Use a different payment method to complete this purchase.')
+        ->and(thrownBy(fn () => stripe()->setupIntents->create(['confirm' => true, 'payment_method' => 'pm_card_chargeDeclinedProcessingError', 'return_url' => 'https://shop.test']))->getError()->message)
+        ->toBe("The card couldn't be processed. Try the payment again. If it still fails, contact your card issuer.");
+});
+
 // https://docs.stripe.com/testing#declined-payments
 it('declines the same test cards as Stripe', function (string $card, string $code, string $declineCode, ?string $param = null) {
     $error = thrownBy(fn () => stripe()->paymentIntents->create(confirmed($card)));

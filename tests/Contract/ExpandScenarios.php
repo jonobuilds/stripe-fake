@@ -183,7 +183,7 @@ final class ExpandScenarios
         $card['exp_year'] = is_int($card['exp_year']);
         $card['exp_month'] = is_int($card['exp_month']);
         $outcome = array_intersect_key($seen['outcome'], array_flip(OpenApi::fields('charge_outcome')));
-        unset($outcome['risk_score'], $outcome['seller_message'], $seen['calculated_statement_descriptor'], $seen['balance_transaction']);
+        unset($outcome['risk_score'], $seen['calculated_statement_descriptor'], $seen['balance_transaction']);
         unset($seen['billing_details']['tax_id']);
 
         return [

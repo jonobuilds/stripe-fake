@@ -257,7 +257,12 @@ final class Charge
             'reason' => $reason,
             'risk_level' => 'normal',
             'risk_score' => 20,
-            'seller_message' => $reason === null ? 'Payment complete.' : "The bank returned the decline code `{$reason}`.",
+            // Checked in Stripe test mode on 2026-12-28.
+            'seller_message' => match ($reason) {
+                null => 'Payment complete.',
+                'generic_decline' => 'The bank did not return any further details with this decline.',
+                default => "The bank returned the decline code `{$reason}`.",
+            },
             'type' => $reason === null ? 'authorized' : 'issuer_declined',
             ...($version === ApiVersion::August2023 ? [] : [
                 'advice_code' => $advice,
