@@ -323,6 +323,13 @@ final class Scenarios
 
                 return [$customer];
             },
+            'set up a card for a deleted customer' => function (StripeClient $stripe) {
+                $customer = self::customer($stripe);
+                $id = $stripe->setupIntents->create(['customer' => $customer] + self::NO_REDIRECTS)->id;
+                $stripe->customers->delete($customer);
+
+                return [$customer, $id, (string) $stripe->setupIntents->confirm($id, ['payment_method' => 'pm_card_visa'])->payment_method];
+            },
             'set up a card for a customer' => function (StripeClient $stripe) {
                 $setup = $stripe->setupIntents->create(['customer' => self::customer($stripe), 'confirm' => true, 'payment_method' => 'pm_card_visa'] + self::NO_REDIRECTS);
 
@@ -345,34 +352,19 @@ final class Scenarios
         return [$event->type, $data['object']['status'] ?? null, $changed];
     }
 
-    /**
-     * What the fake refuses to answer, because the documentation does not.
-     *
-     * @return array<string, callable(StripeClient): array<string, mixed>>
-     */
-    public static function questions(): array
+    /** A card that was set up without a customer. */
+    private static function setUpAlone(StripeClient $stripe): string
     {
-        return [
-            'Can the same payment be tried again with the card that was declined?' => function (StripeClient $stripe) {
-                $card = $stripe->paymentMethods->retrieve('pm_card_visa_chargeDeclined')->id;
-                $id = $stripe->paymentIntents->create(self::params(self::NO_REDIRECTS))->id;
-                self::observe(fn () => $stripe->paymentIntents->confirm($id, ['payment_method' => $card]));
+        return (string) $stripe->setupIntents->create(['confirm' => true, 'payment_method' => 'pm_card_visa'] + self::NO_REDIRECTS)->payment_method;
+    }
 
-                return self::observe(fn () => $stripe->paymentIntents->confirm($id, ['payment_method' => $card]));
-            },
-            'Can a payment be confirmed with a new card after its customer was deleted?' => fn (StripeClient $stripe) => self::change($stripe, ['customer' => $customer = self::customer($stripe)] + self::NO_REDIRECTS, function (string $id) use ($stripe, $customer) {
-                $stripe->customers->delete($customer);
+    /** A card that was declined for a payment without a customer. */
+    private static function declined(StripeClient $stripe): string
+    {
+        $card = $stripe->paymentMethods->retrieve('pm_card_visa_chargeDeclined')->id;
+        self::create($stripe, self::confirm($card));
 
-                return $stripe->paymentIntents->confirm($id, ['payment_method' => 'pm_card_visa']);
-            }),
-            'Can a setup be confirmed after its customer was deleted?' => function (StripeClient $stripe) {
-                [$customer, $card] = self::saved($stripe);
-                $id = $stripe->setupIntents->create(['customer' => $customer, 'payment_method' => $card] + self::NO_REDIRECTS)->id;
-                $stripe->customers->delete($customer);
-
-                return self::observe(fn () => $stripe->setupIntents->confirm($id));
-            },
-        ];
+        return $card;
     }
 
     /**
@@ -693,6 +685,86 @@ final class Scenarios
             'confirm with a card that has paid' => fn (StripeClient $stripe) => self::change($stripe, self::NO_REDIRECTS, fn (string $id) => $stripe->paymentIntents->confirm($id, [
                 'payment_method' => (string) $stripe->paymentIntents->create(self::params(self::confirm()))->payment_method,
             ])),
+            'try the same payment again with the declined card' => function (StripeClient $stripe) {
+                $card = $stripe->paymentMethods->retrieve('pm_card_visa_chargeDeclined')->id;
+                $id = $stripe->paymentIntents->create(self::params(self::NO_REDIRECTS))->id;
+                self::observe(fn () => $stripe->paymentIntents->confirm($id, ['payment_method' => $card]));
+
+                return self::observe(fn () => $stripe->paymentIntents->confirm($id, ['payment_method' => $card]));
+            },
+            'confirm with a new card after the customer was deleted' => fn (StripeClient $stripe) => self::change($stripe, ['customer' => $customer = self::customer($stripe)] + self::NO_REDIRECTS, function (string $id) use ($stripe, $customer) {
+                $stripe->customers->delete($customer);
+
+                return $stripe->paymentIntents->confirm($id, ['payment_method' => 'pm_card_visa']);
+            }),
+            'confirm a setup after its customer was deleted' => function (StripeClient $stripe) {
+                [$customer, $card] = self::saved($stripe);
+                $id = $stripe->setupIntents->create(['customer' => $customer, 'payment_method' => $card] + self::NO_REDIRECTS)->id;
+                $stripe->customers->delete($customer);
+
+                return self::observe(fn () => $stripe->setupIntents->confirm($id));
+            },
+            'set up a new card after the customer was deleted' => function (StripeClient $stripe) {
+                $customer = self::customer($stripe);
+                $id = $stripe->setupIntents->create(['customer' => $customer] + self::NO_REDIRECTS)->id;
+                $stripe->customers->delete($customer);
+
+                return self::observe(fn () => $stripe->setupIntents->confirm($id, ['payment_method' => 'pm_card_visa']));
+            },
+            'use a card that was set up for a deleted customer' => function (StripeClient $stripe) {
+                $customer = self::customer($stripe);
+                $id = $stripe->setupIntents->create(['customer' => $customer] + self::NO_REDIRECTS)->id;
+                $stripe->customers->delete($customer);
+                $card = (string) $stripe->setupIntents->confirm($id, ['payment_method' => 'pm_card_visa'])->payment_method;
+
+                return [
+                    'card' => self::card($stripe->paymentMethods->retrieve($card)),
+                    'pays alone' => self::create($stripe, self::confirm($card)),
+                    'attached to another' => self::observe(fn () => self::card($stripe->paymentMethods->attach($card, ['customer' => self::customer($stripe)]))),
+                    'detached' => self::observe(fn () => self::card($stripe->paymentMethods->detach($card))),
+                ];
+            },
+            'set up the card of a deleted customer alone' => function (StripeClient $stripe) {
+                [$customer, $card] = self::saved($stripe);
+                $stripe->customers->delete($customer);
+
+                return self::saveWithSetup($stripe, $card);
+            },
+            'pay for another customer with the card of a deleted one' => function (StripeClient $stripe) {
+                [$customer, $card] = self::saved($stripe);
+                $stripe->customers->delete($customer);
+
+                return self::create($stripe, ['customer' => self::customer($stripe)] + self::confirm($card));
+            },
+            'pay for a customer after a setup without one' => fn (StripeClient $stripe) => self::create($stripe, ['customer' => self::customer($stripe)] + self::confirm(self::setUpAlone($stripe))),
+            'set up a card twice without a customer' => fn (StripeClient $stripe) => self::saveWithSetup($stripe, self::setUpAlone($stripe)),
+            'attach a card after it was declined' => fn (StripeClient $stripe) => self::observe(fn () => self::card($stripe->paymentMethods->attach(self::declined($stripe), ['customer' => self::customer($stripe)]))),
+            'set up a card after it was declined' => fn (StripeClient $stripe) => self::saveWithSetup($stripe, self::declined($stripe)),
+            'pay for a customer after a decline without one' => fn (StripeClient $stripe) => self::create($stripe, ['customer' => self::customer($stripe)] + self::confirm(self::declined($stripe))),
+            'try the same payment of a customer again with the declined card' => function (StripeClient $stripe) {
+                $card = $stripe->paymentMethods->retrieve('pm_card_visa_chargeDeclined')->id;
+                $id = $stripe->paymentIntents->create(self::params(['customer' => self::customer($stripe)] + self::NO_REDIRECTS))->id;
+                self::observe(fn () => $stripe->paymentIntents->confirm($id, ['payment_method' => $card]));
+
+                return self::observe(fn () => $stripe->paymentIntents->confirm($id, ['payment_method' => $card]));
+            },
+            'pay after a setup was declined' => function (StripeClient $stripe) {
+                $card = $stripe->paymentMethods->retrieve('pm_card_visa_chargeDeclined')->id;
+                self::saveWithSetup($stripe, $card);
+
+                return self::create($stripe, self::confirm($card));
+            },
+            'attach a card after its setup was declined' => function (StripeClient $stripe) {
+                $card = $stripe->paymentMethods->retrieve('pm_card_visa_chargeDeclined')->id;
+                self::saveWithSetup($stripe, $card);
+
+                return self::observe(fn () => self::card($stripe->paymentMethods->attach($card, ['customer' => self::customer($stripe)])));
+            },
+            'confirm with an unsaved card after the customer was deleted' => fn (StripeClient $stripe) => self::change($stripe, ['customer' => $customer = self::customer($stripe), 'payment_method' => 'pm_card_visa'] + self::NO_REDIRECTS, function (string $id) use ($stripe, $customer) {
+                $stripe->customers->delete($customer);
+
+                return $stripe->paymentIntents->confirm($id);
+            }),
             'unknown setup' => fn (StripeClient $stripe) => self::observe(fn () => $stripe->setupIntents->retrieve('seti_doesNotExist')),
         ];
 

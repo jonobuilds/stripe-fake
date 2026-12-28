@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use LogicException;
 
 /**
@@ -114,10 +115,13 @@ final class PaymentIntents
 
         $this->ensureReturnUrl($payment, $params);
         $usage = $this->futureUsage($params) ?? $payment->setupFutureUsage;
+        if ($this->vault->isDeleted($payment->customer)) {
+            throw StripeError::customerWasDeleted($payment, $version);
+        }
         try {
             $this->usePaymentMethod($payment, $params);
         } catch (StripeError $error) {
-            // Checked in Stripe test mode on 2026-12-28 with the card of another customer.
+            // Checked in Stripe test mode on 2026-12-28 with the card of another customer and one that was declined.
             throw $error->about($payment, $version);
         }
         $payment->setupFutureUsage = $usage;
@@ -259,7 +263,10 @@ final class PaymentIntents
     /** The payment went through. The money is held when capture is manual, and taken otherwise. */
     public function succeed(PaymentIntent $payment): void
     {
-        $this->vault->ensureUsable($payment->paymentMethod, $payment->customer);
+        if ($this->vault->isDeleted($payment->customer)) {
+            throw new StripeFakeException("The customer {$payment->customer} was deleted, so this payment cannot succeed.");
+        }
+        $this->vault->ensureUsable($payment->paymentMethod);
         $payment->authorise();
         $this->saveCard($payment);
         if ($payment->captureMethod !== 'manual') {
@@ -328,10 +335,6 @@ final class PaymentIntents
 
             throw StripeError::detachedBeforePayment($payment, $version);
         }
-        if ($card->isOrphaned) {
-            throw StripeError::cardOfDeletedCustomer($payment, $version);
-        }
-        $this->vault->ensureCustomerExists($payment->customer, $params);
         $chosen = $this->confirmations->take();
         $planned = $chosen
             ?? TestCards::payment($card, $params->boolean('off_session'))
@@ -347,7 +350,7 @@ final class PaymentIntents
             : $planned->code;
 
         if ($declineCode !== null) {
-            $this->vault->wasDeclined($payment);
+            $this->vault->wasDeclined($payment->paymentMethod);
             $payment->decline(CardDecline::error($declineCode), $chosen === null && TestCards::isAskedByBank($card));
             $this->events->payment($payment);
 
@@ -409,7 +412,7 @@ final class PaymentIntents
         }
 
         if ($given !== $payment->paymentMethod) {
-            $given = $this->vault->useCard($given, $payment->customer, $payment->account, $params, $payment)->id;
+            $given = $this->vault->useCard($given, $payment->customer, $payment->account, $params, isPayment: true)->id;
             $payment->isAuthenticated = false;
         }
 

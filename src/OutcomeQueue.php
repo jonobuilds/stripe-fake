@@ -5,7 +5,8 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 /**
- * Outcomes that the test chose, used in order, one per attempt that passes Stripe's checks.
+ * Outcomes that the test chose, used in order. Those for payments, captures, refunds and setups are used only by an
+ * attempt that passes Stripe's checks.
  *
  * @internal
  */

@@ -123,11 +123,6 @@ it('stops the test rather than guess', function (Closure $call, string $names) {
     'list of customers' => [fn () => stripe()->customers->all(), 'GET /v1/customers'],
     'unknown test card' => [fn () => stripe()->paymentMethods->retrieve('pm_card_nope'), 'pm_card_nope'],
     'default card that does not exist' => [fn () => stripe()->customers->update(customer(), ['invoice_settings' => ['default_payment_method' => 'pm_nope']]), 'default_payment_method'],
-    'attached after a declined payment' => [function () {
-        $card = stripe()->paymentMethods->retrieve('pm_card_visa_chargeDeclined')->id;
-        thrownBy(fn () => stripe()->paymentIntents->create(confirmed($card)));
-        stripe()->paymentMethods->attach($card, ['customer' => customer()]);
-    }, 'did not succeed'],
 ]);
 
 // The rest of this file follows what Stripe test mode did on 2026-12-28, where the documentation says nothing.

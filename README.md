@@ -6,7 +6,7 @@ Your application keeps using `StripeClient`. The fake replaces only stripe-php's
 
 > **This does not replace a check in Stripe test mode before you release.** The fake follows Stripe's documentation. It is not Stripe.
 >
-> PaymentIntents, refunds, customers, saved cards, SetupIntents and their webhook events were compared with Stripe test mode on 28 December 2026, and the fake was then corrected to match. Browser payments, the `processing` status, connected accounts, expired authorisations and lost responses were not compared.
+> PaymentIntents, refunds, customers, saved cards, SetupIntents and their webhook events were compared with Stripe test mode on 28 December 2026, and the fake was then corrected to match. Browser payments, the `processing` status, connected accounts, expired authorisations, failed connections and rate limits were not compared.
 >
 > **Status: in development, with no release yet.** A stripe-php version is listed as supported only once the full suite passes on it in GitHub Actions.
 
@@ -239,6 +239,17 @@ $stripe->nextRefund()->succeedsButLosesResponse();
 
 stripe-php throws `ApiConnectionException`, although the money has moved. Repeating the call with the same idempotency key returns the saved answer. Repeating a payment without a key charges twice, and `toHaveCapturedTimes(1)` fails. A partial refund is repeated in the same way.
 
+### Stripe never received the request, or refused it as one too many
+
+```php
+$stripe->nextRequest()->losesConnectionBeforeSending(); // throws ApiConnectionException
+$stripe->nextRequest()->isRateLimited();                // 429, throws RateLimitException
+```
+
+This applies to the next request of any kind, including one that only reads. Nothing happens at Stripe, and nothing is saved for the idempotency key, so your code can send the same request again.
+
+A connection that fails before sending and a lost response throw the same exception, because your code cannot know which of the two happened. Test both: the first must be tried again, and the second must not charge twice.
+
 ### An endpoint the fake does not support
 
 The test fails, even if your code catches the exception. Register a response if you need one:
@@ -257,7 +268,7 @@ $stripe->respondTo('POST', '/v1/products', ['id' => 'prod_1', 'object' => 'produ
 | `toHaveRefundedTimes(1)` | this many refunds succeeded, in any currency |
 | `toHaveSentNothing()` | your code made no request to Stripe |
 
-Automatic captures count. Amounts are in the smallest currency unit. `$stripe->requests()` returns every request, with the API key hidden, and `$stripe->captures()` and `$stripe->refunds()` return every capture and refund, on every account.
+Automatic captures count. Amounts are in the smallest currency unit. `$stripe->requests()` returns every request that your code made, including those that never reached Stripe, with the API key hidden, and `$stripe->captures()` and `$stripe->refunds()` return every capture and refund, on every account.
 
 Planned outcomes are used in order. One that is never used fails the test.
 
@@ -311,8 +322,10 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | A payment whose card was detached before it was confirmed | 400 `payment_method_unexpected_state`, and the payment loses its card |
 | A card of another customer | 400 without a code. A payment without any customer gets `parameter_missing` for `source` |
 | A card whose customer was deleted | still returned, with the customer's ID. It can be detached, but not attached or charged: 400 without a code |
-| A payment whose customer was deleted before it was confirmed | 400 without a code, and the payment stays as it was |
-| A card that was declined, or set up, without a customer | it cannot pay for another payment: 400 without a code |
+| A payment whose customer was deleted before it was confirmed | 400 without a code, even with a new card, and the payment stays as it was |
+| A SetupIntent whose customer was deleted | 400 without a code for a saved card, but a new card succeeds |
+| A card that has paid or was declined, and is not attached to a customer | it cannot be used again, even for the same payment: 400 without a code |
+| A card that was set up without a customer | it can only be attached to one: 400 without a code for anything else |
 | Choosing a default card that is not attached | 400 without a code |
 | Deleting a customer twice | 404, although updating a deleted customer is 400 |
 | Setting up `pm_card_chargeCustomerFail` | succeeds, although every payment is then declined |
@@ -330,10 +343,9 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | Failed authentication, or a payment that fails to settle | `last_payment_error` has the documented code and the type `invalid_request_error` | the type is not documented |
 | Changing other fields after a payment attempt, except the amount of an authorised or paid payment, which is an error | the test fails | the documentation does not say which fields can still change |
 | Refunding money again after its refund failed | the test fails | the documentation does not say whether that is possible |
-| Confirming a payment with a new card, or any setup, after its customer was deleted | the test fails | not documented |
-| Trying the same payment again with the ID of the card that was declined, without a customer | the test fails | not documented. A saved card and a new card both work |
-| Setting up a card again, or paying with it for a customer, after a setup without a customer | the test fails | not documented. Attaching the card first works |
-| Confirming with a card that Stripe refuses | the error describes the payment | seen in test mode only for the card of another customer |
+| Using a card again while another payment or setup with it is unfinished, or after its authentication failed | the test fails | not documented. A saved card can be used again |
+| Confirming with a card that Stripe refuses | the error describes the payment | seen in test mode only for the card of another customer, one that has paid and one that was declined |
+| The `type` of a rate limit error | `invalid_request_error` | the code and the header are documented, the type is not |
 | Events of browser payments and setups | their `request` is empty | Stripe.js makes a request of its own, which the fake does not have |
 | Paying on session with `pm_card_authenticationRequiredOnSetup` after setup | the test fails | Stripe's two tables of test cards disagree |
 
@@ -384,11 +396,9 @@ read -rs "STRIPE_CONTRACT_TEST_KEY?Stripe test key: " && export STRIPE_CONTRACT_
 composer test:contract
 ```
 
-Some tests always end as incomplete. They print what Stripe answers to questions that the documentation leaves open.
-
 Events are read from Stripe's Events API, so no public webhook address is needed. A key with restricted access also needs to be able to read events.
 
-They do not check connected accounts, a refund that fails later, browser payments, the `processing` status, an expired authorisation, which takes days, or a response lost on the way.
+They do not check connected accounts, a refund that fails later, browser payments, the `processing` status, an expired authorisation, which takes days, a failed connection or a rate limit.
 
 ## Licence
 

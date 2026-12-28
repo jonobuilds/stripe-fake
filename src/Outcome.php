@@ -14,4 +14,6 @@ enum Outcome
     case StaysProcessing;
     case StaysPending;
     case IsRejected;
+    case LosesConnection;
+    case IsRateLimited;
 }

@@ -85,26 +85,22 @@ final class Vault
      * @link https://docs.stripe.com/api/payment_intents/create "Payment methods attached to other Customers cannot be used"
      * @link https://docs.stripe.com/api/setup_intents/create The same rule.
      */
-    public function useCard(string $id, ?string $customer, ?string $account, Parameters $params, ?PaymentIntent $payment = null): PaymentMethod
+    public function useCard(string $id, ?string $customer, ?string $account, Parameters $params, bool $isPayment = false): PaymentMethod
     {
         $card = $this->find($id, $account, $params);
-        if ($payment !== null && $customer === null) {
-            $this->ensureCanPayAlone($card, $payment);
-        }
-        $this->ensureNotOrphaned($card, $params);
-        if ($card->isDetached) {
+        if ($card->isDetached || $card->isOrphaned) {
             throw StripeError::detachedCard($id);
         }
         if ($card->customer !== null && $card->customer !== $customer) {
             // A setup without a customer gets the same error as one with the wrong customer. Checked in Stripe test mode on 2026-12-28.
-            throw $customer === null && $payment !== null
+            throw $customer === null && $isPayment
                 ? StripeError::missingCardOwner($id)
                 : StripeError::cardOfAnotherCustomer($id, 'payment_method');
         }
-        if ($card->customer === null && $card->setUpFor !== null) {
-            throw $params->unsupported('using a card that was set up without a customer (attach it to a customer first)');
-        }
         if ($card->customer === null) {
+            if ($card->setUpFor !== null) {
+                throw StripeError::cardUsedBefore($id); // It can only be attached. Checked in Stripe test mode on 2026-12-28.
+            }
             $this->ensureUnused($card, $params);
         }
         $card->isUsed = true;
@@ -112,46 +108,14 @@ final class Vault
         return $card;
     }
 
-    /** Without a customer a card pays only once, whatever came of it. Checked in Stripe test mode on 2026-12-28. */
-    private function ensureCanPayAlone(PaymentMethod $card, PaymentIntent $payment): void
-    {
-        if ($card->isOrphaned) {
-            throw StripeError::detachedCard($card->id);
-        }
-        // Trying the same payment again with the card that was declined is another matter, which Stripe has not answered.
-        $wasDeclined = $card->declinedPayment !== null && $card->declinedPayment !== $payment->id;
-        if ($card->customer === null && ! $card->isDetached && ($card->setUpFor !== null || $wasDeclined)) {
-            throw StripeError::cardUsedBefore($card->id);
-        }
-    }
-
-    /** Remembers a decline, which decides whether the card can be used again. */
-    public function wasDeclined(PaymentIntent $payment): void
-    {
-        $card = $this->card($payment->paymentMethod);
-        if ($card !== null) {
-            $card->declinedPayment = $payment->id;
-        }
-    }
-
-    public function ensureCustomerExists(?string $customer, Parameters $params): void
-    {
-        if ($this->isDeleted($customer)) {
-            throw $params->unsupported('a new card for a deleted customer, which Stripe does not document,');
-        }
-    }
-
-    private function isDeleted(?string $customer): bool
+    public function isDeleted(?string $customer): bool
     {
         return $customer !== null && ($this->customers[$customer] ?? null)?->isDeleted === true;
     }
 
     /** For actions in the browser, where no request is there to answer with an error. */
-    public function ensureUsable(?string $id, ?string $customer): void
+    public function ensureUsable(?string $id): void
     {
-        if ($this->isDeleted($customer)) {
-            throw new StripeFakeException("The customer {$customer} was deleted, and Stripe does not document what happens to their open payments and setups.");
-        }
         $card = $this->card($id);
         if ($card !== null && ($card->isDetached || $card->isOrphaned)) {
             throw new StripeFakeException("The card {$id} was detached or its customer was deleted, so it cannot be used any more.");
@@ -184,21 +148,18 @@ final class Vault
         $this->events->record('payment_method.attached', $card);
     }
 
-    public function ensureNotOrphaned(PaymentMethod $card, Parameters $params): void
-    {
-        if ($card->isOrphaned) {
-            throw $params->unsupported('using the card of a deleted customer, which Stripe does not document clearly,');
-        }
-    }
-
-    /** @link https://docs.stripe.com/payments/save-and-reuse Using a card again needs a customer. */
+    /**
+     * Without a customer a card is used only once, whatever came of it. Checked in Stripe test mode on 2026-12-28.
+     *
+     * @link https://docs.stripe.com/payments/save-and-reuse
+     */
     private function ensureUnused(PaymentMethod $card, Parameters $params): void
     {
-        if ($card->hasPaid) {
+        if ($card->isSpent) {
             throw StripeError::cardUsedBefore($card->id);
         }
         if ($card->isUsed) {
-            throw $params->unsupported('using a card again after a payment or setup that did not succeed');
+            throw $params->unsupported('using a card again while another payment or setup with it is unfinished, or after its authentication failed,');
         }
     }
 
@@ -206,8 +167,16 @@ final class Vault
     {
         $card = $this->card($id);
         if ($card !== null) {
-            $card->hasPaid = true;
+            $card->isSpent = true;
             $card->isChecked = true;
+        }
+    }
+
+    public function wasDeclined(?string $id): void
+    {
+        $card = $this->card($id);
+        if ($card !== null) {
+            $card->isSpent = true;
         }
     }
 

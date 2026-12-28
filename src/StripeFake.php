@@ -23,6 +23,7 @@ final class StripeFake
         private readonly Refunds $refunds,
         private readonly SetupIntents $setupIntents,
         private readonly Events $events,
+        private readonly OutcomeQueue $requestFailures,
         private readonly ?ClientInterface $previousClient,
         private readonly ?StreamingClientInterface $previousStreamingClient,
     ) {}
@@ -51,7 +52,8 @@ final class StripeFake
         $paymentIntents = new PaymentIntents($vault, $events);
         $setupIntents = new SetupIntents($vault, $events);
         $refunds = new Refunds($paymentIntents, $events);
-        $client = new FakeHttpClient($paymentIntents, $refunds, new Customers($vault, $events), new PaymentMethods($vault), $setupIntents, $events);
+        $requestFailures = new OutcomeQueue;
+        $client = new FakeHttpClient($paymentIntents, $refunds, new Customers($vault, $events), new PaymentMethods($vault), $setupIntents, $events, $requestFailures);
         ApiRequestor::setHttpClient($client);
         ApiRequestor::setStreamingHttpClient($client);
 
@@ -61,6 +63,7 @@ final class StripeFake
             $refunds,
             $setupIntents,
             $events,
+            $requestFailures,
             $previous instanceof ClientInterface ? $previous : null,
             $previousStreaming instanceof StreamingClientInterface ? $previousStreaming : null,
         );
@@ -89,11 +92,18 @@ final class StripeFake
 
         return [
             ...$fake->client->problems,
+            ...$fake->requestFailures->unused(),
             ...$fake->paymentIntents->confirmations->unused(),
             ...$fake->paymentIntents->captures->unused(),
             ...$fake->refunds->outcomes->unused(),
             ...$fake->setupIntents->outcomes->unused(),
         ];
+    }
+
+    /** The next request of any kind, when it should fail before Stripe does anything. */
+    public function nextRequest(): NextRequest
+    {
+        return new NextRequest($this->requestFailures);
     }
 
     public function nextConfirmation(): NextConfirmation

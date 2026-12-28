@@ -117,7 +117,7 @@ final class SetupIntents
     /** "The SetupIntent's payment method will be attached to the Customer on successful setup." */
     public function succeed(SetupIntent $setup): void
     {
-        $this->vault->ensureUsable($setup->paymentMethod, $setup->customer);
+        $this->vault->ensureUsable($setup->paymentMethod);
         $setup->succeed();
         $this->vault->save($setup->paymentMethod, $setup->usage, $setup->customer);
     }
@@ -126,15 +126,15 @@ final class SetupIntents
     private function attempt(SetupIntent $setup, Parameters $params, ApiVersion $version, bool $isNew = false): Response
     {
         $card = $this->vault->card($setup->paymentMethod) ?? throw new LogicException('A setup was attempted without a card.');
-        if ($card->isDetached) {
+        // A new card can still be set up for a deleted customer. Checked in Stripe test mode on 2026-12-28.
+        if ($card->isDetached || $card->isOrphaned) {
             throw StripeError::detachedCardInSetup($setup, $version);
         }
-        $this->vault->ensureNotOrphaned($card, $params);
-        $this->vault->ensureCustomerExists($setup->customer, $params);
         $planned = $this->outcomes->take() ?? TestCards::setup($card);
 
         $setup->start();
         if ($planned->code !== null) {
+            $this->vault->wasDeclined($card->id);
             $error = CardDecline::error($planned->code);
             if ($isNew) {
                 $setup->lastSetupError = $error;

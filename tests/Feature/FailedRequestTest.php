@@ -1,0 +1,132 @@
+<?php
+
+declare(strict_types=1);
+
+use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
+use JonoBuilds\StripeFake\StripeFake;
+use Stripe\Exception\ApiConnectionException;
+use Stripe\Exception\RateLimitException;
+use Stripe\Stripe;
+
+/*
+ * Requests that fail before Stripe does anything.
+ *
+ * https://docs.stripe.com/error-low-level#network-errors
+ * https://docs.stripe.com/rate-limits
+ */
+
+beforeEach(function () {
+    $this->fake = StripeFake::install();
+});
+
+afterEach(fn () => Stripe::setMaxNetworkRetries(0));
+
+dataset('failures', [
+    'connection lost' => [fn () => test()->fake->nextRequest()->losesConnectionBeforeSending(), ApiConnectionException::class],
+    'rate limited' => [fn () => test()->fake->nextRequest()->isRateLimited(), RateLimitException::class],
+]);
+
+it('does nothing at Stripe, and the next request works', function (Closure $plan, string $exception) {
+    $id = authorised();
+    $events = count($this->fake->events());
+    $plan();
+
+    expect(thrownBy(fn () => stripe()->paymentIntents->capture($id)))->toBeInstanceOf($exception)
+        ->and($this->fake->timesCaptured())->toBe(0)
+        ->and($this->fake->events())->toHaveCount($events)
+        ->and(stripe()->paymentIntents->retrieve($id)->status)->toBe('requires_capture')
+        ->and(stripe()->paymentIntents->capture($id)->status)->toBe('succeeded')
+        ->and(StripeFake::finish())->toBe([]);
+})->with('failures');
+
+it('fails any kind of request', function (Closure $plan, string $exception, Closure $call) {
+    $this->fake->respondTo('GET', '/v1/products/prod_1', ['id' => 'prod_1', 'object' => 'product']);
+    $id = customer();
+    $plan();
+
+    expect(thrownBy(fn () => $call($id)))->toBeInstanceOf($exception)
+        ->and(StripeFake::finish())->toBe([]);
+})->with('failures')->with([
+    'retrieve' => [fn (string $id) => stripe()->customers->retrieve($id)],
+    'delete' => [fn (string $id) => stripe()->customers->delete($id)],
+    'create' => [fn (string $id) => stripe()->paymentIntents->create(confirmed())],
+    'registered response' => [fn (string $id) => stripe()->products->retrieve('prod_1')],
+]);
+
+// "Errors that occur before execution begins, such as [...] rate limiting, don't cache a result."
+it('saves nothing under the idempotency key, so the same key can be tried again', function (Closure $plan) {
+    $pay = fn () => stripe()->paymentIntents->create(confirmed(), ['idempotency_key' => 'order-7']);
+    $plan();
+    thrownBy($pay);
+    $paid = $pay();
+
+    expect($paid->status)->toBe('succeeded')
+        ->and($paid->getLastResponse()->headers['Idempotent-Replayed'] ?? null)->toBeNull()
+        ->and($this->fake->timesCaptured())->toBe(1);
+
+    $plan();
+    thrownBy($pay);
+
+    expect($pay()->id)->toBe($paid->id)->and($this->fake->timesCaptured())->toBe(1);
+})->with('failures');
+
+it('keeps the attempt in the list of requests', function (Closure $plan) {
+    $plan();
+    thrownBy(fn () => stripe()->paymentIntents->create(confirmed(), ['idempotency_key' => 'order-7']));
+
+    expect($this->fake->requests())->toHaveCount(1)
+        ->and($this->fake->requests()[0]->idempotencyKey)->toBe('order-7');
+})->with('failures');
+
+it('leaves an outcome that was planned for the payment itself for the next attempt', function (Closure $plan, string $exception) {
+    $this->fake->nextConfirmation()->declines('insufficient_funds');
+    $plan();
+    $pay = fn () => stripe()->paymentIntents->create(confirmed());
+
+    expect(thrownBy($pay))->toBeInstanceOf($exception)
+        ->and(thrownBy($pay)->getDeclineCode())->toBe('insufficient_funds');
+})->with('failures');
+
+it('uses planned failures in order, one for each request', function () {
+    $this->fake->nextRequest()->isRateLimited();
+    $this->fake->nextRequest()->losesConnectionBeforeSending();
+
+    expect(thrownBy(fn () => customer()))->toBeInstanceOf(RateLimitException::class)
+        ->and(thrownBy(fn () => customer()))->toBeInstanceOf(ApiConnectionException::class)
+        ->and(customer())->toStartWith('cus_');
+});
+
+it('answers a rate limited request as Stripe documents', function () {
+    $this->fake->nextRequest()->isRateLimited();
+    $error = thrownBy(fn () => customer());
+
+    expect($error->getHttpStatus())->toBe(429)
+        ->and($error->getStripeCode())->toBe('rate_limit')
+        ->and($error->getHttpHeaders()['Stripe-Rate-Limited-Reason'])->toBe('global-rate');
+});
+
+it('reports a connection that was never made, not a timeout', function () {
+    Stripe::setMaxNetworkRetries(2);
+    $this->fake->nextRequest()->losesConnectionBeforeSending();
+    $error = thrownBy(fn () => customer());
+
+    expect($error->getHttpStatus())->toBeNull()
+        ->and($error->getMessage())->toContain('errno '.CURLE_COULDNT_CONNECT)->toContain('before')->toContain('up to 2 times')
+        ->and(method_exists($error, 'isTimeout') ? $error->isTimeout() : false)->toBeFalse();
+});
+
+it('still reports an endpoint that the fake does not support', function (Closure $plan) {
+    $plan();
+
+    expect(thrownBy(fn () => stripe()->products->all()))->toBeInstanceOf(UnsupportedRequest::class)
+        ->and(StripeFake::finish())->toHaveCount(2);
+})->with('failures');
+
+it('reports a planned failure that was never used', function () {
+    $this->fake->nextRequest()->isRateLimited();
+    $this->fake->nextRequest()->losesConnectionBeforeSending();
+
+    expect(StripeFake::finish())->toHaveCount(2)
+        ->{0}->toContain('nextRequest()->isRateLimited()')
+        ->{1}->toContain('nextRequest()->losesConnectionBeforeSending()');
+});
