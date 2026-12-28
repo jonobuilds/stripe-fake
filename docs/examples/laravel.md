@@ -190,6 +190,72 @@ it('refuses a webhook that Stripe did not sign', function () {
 });
 ```
 
+## Your own service class
+
+Many applications keep their Stripe code in one class. Test that class with the fake as well, through the container, just as the application uses it.
+
+```php [app/Services/OrderPayments.php]
+<?php
+
+namespace App\Services;
+
+use App\Models\Order;
+use Stripe\StripeClient;
+
+class OrderPayments
+{
+    public function __construct(private StripeClient $stripe) {}
+
+    public function take(Order $order, string $card): bool
+    {
+        $payment = $this->stripe->paymentIntents->create([
+            'amount' => $order->total,
+            'currency' => 'gbp',
+            'payment_method' => $card,
+            'confirm' => true,
+            'return_url' => url("/orders/{$order->id}"),
+        ], ['idempotency_key' => "order-{$order->id}"]);
+
+        $order->update(['payment_id' => $payment->id]);
+
+        return $payment->status === 'succeeded';
+    }
+}
+```
+
+```php [tests/Feature/OrderPaymentsTest.php]
+<?php
+
+use App\Models\Order;
+use App\Services\OrderPayments;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use JonoBuilds\StripeFake\StripeFake;
+
+uses(RefreshDatabase::class);
+
+it('takes the payment once', function () {
+    $stripe = StripeFake::install();
+    $order = Order::create(['total' => 4500, 'status' => 'new']);
+
+    app(OrderPayments::class)->take($order, 'pm_card_visa');
+    app(OrderPayments::class)->take($order, 'pm_card_visa');
+
+    expect($stripe)->toHaveCaptured(4500, 'gbp')->toHaveCapturedTimes(1);
+});
+```
+
+### Which binding to use
+
+The fake works with all of them, even when Laravel made the object before the test called `StripeFake::install()`. Choose what suits the application:
+
+- **No binding** is enough for a class like `OrderPayments`. Laravel sees that it needs a `StripeClient` and passes in the one you bound.
+- **`singleton`** suits the `StripeClient`, which needs your key and can be shared.
+- **`bind`** suits a service that needs a setting of its own, such as a currency from `config()`.
+
+### Do not mock the service to test it
+
+`$this->mock(OrderPayments::class)` replaces the code that talks to Stripe, so a wrong amount or a missing idempotency key goes unnoticed. The fake replaces only the connection, and your class still runs.
+
 ## Laravel Boost
 
 The package includes guidance for [Laravel Boost](https://laravel.com/docs/boost), so that AI assistants test with the fake and do not mock `StripeClient`. Boost offers it when you run its installer:
