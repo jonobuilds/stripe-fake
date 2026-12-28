@@ -23,6 +23,8 @@ final class SetupIntent
     /** @var array<string, mixed>|null */
     public ?array $nextAction = null;
 
+    public ?string $cancellationReason = null;
+
     public ?string $description = null;
 
     /** @var array<array-key, mixed> */
@@ -31,7 +33,7 @@ final class SetupIntent
     /** @param  array{enabled: bool, allow_redirects: string}|null  $automaticPaymentMethods */
     public function __construct(
         public readonly string $usage,
-        public readonly ?string $customer,
+        public ?string $customer,
         public readonly ?array $automaticPaymentMethods,
         public readonly ?string $account,
     ) {
@@ -49,6 +51,15 @@ final class SetupIntent
     public function succeed(): void
     {
         $this->status = 'succeeded';
+        $this->nextAction = null;
+    }
+
+    /** @link https://docs.stripe.com/api/setup_intents/cancel It forgets the last error. Checked in Stripe test mode on 2026-12-28. */
+    public function cancel(?string $reason): void
+    {
+        $this->status = 'canceled';
+        $this->cancellationReason = $reason;
+        $this->lastSetupError = null;
         $this->nextAction = null;
     }
 
@@ -83,7 +94,7 @@ final class SetupIntent
             'object' => 'setup_intent',
             'application' => null,
             'automatic_payment_methods' => $this->automaticPaymentMethods,
-            'cancellation_reason' => null,
+            'cancellation_reason' => $this->cancellationReason,
             'client_secret' => $this->id.'_secret_'.substr(hash('sha256', $this->id), 0, 25),
             'created' => $this->created,
             'customer' => $this->customer,

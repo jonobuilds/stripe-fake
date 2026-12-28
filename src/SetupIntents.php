@@ -15,6 +15,10 @@ final class SetupIntents
 {
     private const CREATE = 'POST /v1/setup_intents';
 
+    private const UPDATE = 'POST /v1/setup_intents/{intent}';
+
+    private const CANCEL = 'POST /v1/setup_intents/{intent}/cancel';
+
     private const CONFIRM = 'POST /v1/setup_intents/{intent}/confirm';
 
     /** @var array<string, SetupIntent> */
@@ -88,6 +92,9 @@ final class SetupIntents
         if ($setup->status === 'succeeded') {
             throw StripeError::unexpectedSetupState($setup, $version, 'This SetupIntent has already succeeded.');
         }
+        if ($setup->status === 'canceled') {
+            throw StripeError::unexpectedSetupState($setup, $version, 'This SetupIntent was canceled.');
+        }
         if ($setup->paymentMethod === null && ! $params->has('payment_method')) {
             throw StripeError::unexpectedSetupState($setup, $version, 'This SetupIntent cannot be confirmed because it has no payment method.');
         }
@@ -95,6 +102,60 @@ final class SetupIntents
         $this->usePaymentMethod($setup, $params);
 
         return $this->attempt($setup, $params, $version);
+    }
+
+    /** @link https://docs.stripe.com/api/setup_intents/update */
+    public function update(RecordedRequest $request, string $id, ApiVersion $version): Response
+    {
+        $params = Parameters::read($request, $version, self::UPDATE, ['customer', 'description', 'metadata', 'payment_method']);
+        $setup = $this->find($id, $request);
+
+        // Which parts can still change comes from Stripe test mode, checked on 2026-12-28.
+        if (in_array($setup->status, ['succeeded', 'canceled'], true) && ($params->has('customer') || $params->has('payment_method'))) {
+            throw StripeError::unexpectedSetupState($setup, $version, "Only the description and metadata of this SetupIntent can change, because its status is {$setup->status}.");
+        }
+        // Everything is read before anything changes, so that a refused update leaves the setup as it was.
+        $description = $params->string('description') ?? $setup->description;
+        $metadata = $params->metadata();
+        try {
+            $customer = $params->notEmpty('customer') === null ? $setup->customer : $this->vault->customerFrom($params, $setup->account);
+            if ($setup->customer !== null && $customer !== $setup->customer) {
+                throw StripeError::setupCustomerIsSet();
+            }
+            $given = $params->string('payment_method');
+            $card = $given === null || $given === '' || $given === $setup->paymentMethod
+                ? $setup->paymentMethod
+                : $this->vault->useCard($given, $customer, $setup->account, $params)->id;
+        } catch (StripeError $error) {
+            throw $error->about($setup, $version);
+        }
+
+        $setup->customer = $customer;
+        $setup->description = $description;
+        $setup->metadata = Metadata::merge($setup->metadata, $metadata);
+        if ($given !== null) {
+            $setup->paymentMethod = $given === '' ? null : $card;
+            $setup->status = $given === '' ? 'requires_payment_method' : 'requires_confirmation';
+            $setup->nextAction = null;
+        }
+
+        return new Response(200, $setup->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/setup_intents/cancel */
+    public function cancel(RecordedRequest $request, string $id, ApiVersion $version): Response
+    {
+        $params = Parameters::read($request, $version, self::CANCEL, ['cancellation_reason']);
+        $reason = $params->oneOf('cancellation_reason', ['abandoned', 'duplicate', 'requested_by_customer']);
+        $setup = $this->find($id, $request);
+        if (in_array($setup->status, ['succeeded', 'canceled'], true)) {
+            throw StripeError::unexpectedSetupState($setup, $version, "This SetupIntent cannot be canceled because its status is {$setup->status}.");
+        }
+        $setup->cancel($reason);
+        $this->vault->wasGivenUp($setup->paymentMethod);
+        $this->events->setup($setup);
+
+        return new Response(200, $setup->toArray($version));
     }
 
     /** The setup that a test means, whichever account it belongs to. */

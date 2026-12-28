@@ -31,7 +31,7 @@ final readonly class Browser
         CardDecline::ensureSupported($declineCode);
 
         $payment = $this->startPaying();
-        $payment->decline(CardDecline::error($declineCode));
+        $this->payments->decline($payment, $declineCode);
         $this->events->payment($payment);
     }
 

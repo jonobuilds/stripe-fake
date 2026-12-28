@@ -24,8 +24,9 @@ final class Events
         'charge.refund.updated', 'customer.created', 'customer.deleted', 'customer.updated',
         'payment_intent.amount_capturable_updated', 'payment_intent.canceled', 'payment_intent.created', 'payment_intent.payment_failed',
         'payment_intent.processing', 'payment_intent.requires_action', 'payment_intent.succeeded', 'payment_method.attached',
-        'payment_method.detached', 'refund.created', 'refund.failed', 'refund.updated', 'setup_intent.created',
-        'setup_intent.requires_action', 'setup_intent.setup_failed', 'setup_intent.succeeded',
+        'payment_method.detached', 'payment_method.updated', 'price.created', 'price.updated', 'product.created', 'product.deleted', 'product.updated',
+        'refund.created', 'refund.failed', 'refund.updated', 'setup_intent.canceled', 'setup_intent.created', 'setup_intent.requires_action',
+        'setup_intent.setup_failed', 'setup_intent.succeeded',
     ];
 
     /** @var list<WebhookEvent> */
@@ -116,16 +117,17 @@ final class Events
         return $event ?? $older;
     }
 
-    public function customerChanged(Customer $before, Customer $customer): void
+    /** Nothing is sent when nothing changed. */
+    public function changed(string $type, Customer|PaymentMethod|Product|Price $before, Customer|PaymentMethod|Product|Price $after): void
     {
-        $previous = $this->previous($before, $customer);
+        $previous = $this->previous($before, $after);
         if ($previous !== []) {
-            $this->record('customer.updated', $customer, $previous);
+            $this->record($type, $after, $previous);
         }
     }
 
     /** @param  array<array-key, mixed>|stdClass|null  $previous */
-    public function record(string $type, PaymentIntent|SetupIntent|Refund|Customer|PaymentMethod $object, array|stdClass|null $previous = null): WebhookEvent
+    public function record(string $type, PaymentIntent|SetupIntent|Refund|Customer|PaymentMethod|Product|Price $object, array|stdClass|null $previous = null): WebhookEvent
     {
         return $this->sent[] = $this->build(
             $type,
@@ -187,13 +189,13 @@ final class Events
     }
 
     /** @return array<array-key, mixed> The values that changed, as they were. */
-    private function previous(Customer|Refund $before, Customer|Refund $after): array
+    private function previous(Customer|Refund|PaymentMethod|Product|Price $before, Customer|Refund|PaymentMethod|Product|Price $after): array
     {
-        return $this->changed($this->decoded($before), $this->decoded($after));
+        return $this->difference($this->decoded($before), $this->decoded($after));
     }
 
     /** @return array<array-key, mixed> */
-    private function decoded(Customer|Refund $object): array
+    private function decoded(Customer|Refund|PaymentMethod|Product|Price $object): array
     {
         $decoded = json_decode(json_encode($object->toArray($this->version()), JSON_THROW_ON_ERROR), true, flags: JSON_THROW_ON_ERROR);
 
@@ -207,14 +209,14 @@ final class Events
      * @param  array<array-key, mixed>  $after
      * @return array<array-key, mixed>
      */
-    private function changed(array $before, array $after): array
+    private function difference(array $before, array $after): array
     {
         $changed = [];
         foreach (array_keys($before + $after) as $name) {
             $old = $before[$name] ?? null;
             $new = $after[$name] ?? null;
             if ($old !== $new) {
-                $changed[$name] = is_array($old) && is_array($new) ? $this->changed($old, $new) : $old;
+                $changed[$name] = is_array($old) && is_array($new) ? $this->difference($old, $new) : $old;
             }
         }
 

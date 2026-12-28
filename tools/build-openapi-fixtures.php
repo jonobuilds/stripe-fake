@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 /*
  * Rebuilds tests/Fixtures/openapi from Stripe's published specification (MIT licence).
- * Keeps only the schemas the fake returns and the parameter names of the endpoints it supports.
+ * Keeps only the schemas the fake returns, the parameter names of the endpoints it supports and what each object can expand.
  *
  * Run it by hand: php tools/build-openapi-fixtures.php
  * It needs the network. The test suite never runs it.
@@ -25,11 +25,24 @@ $endpoints = [
     '/v1/refunds/{refund}/cancel',
     '/v1/customers',
     '/v1/customers/{customer}',
+    '/v1/customers/{customer}/payment_methods',
+    '/v1/customers/{customer}/payment_methods/{payment_method}',
+    '/v1/payment_methods',
+    '/v1/payment_methods/{payment_method}',
     '/v1/payment_methods/{payment_method}/attach',
     '/v1/payment_methods/{payment_method}/detach',
     '/v1/setup_intents',
+    '/v1/setup_intents/{intent}',
+    '/v1/setup_intents/{intent}/cancel',
     '/v1/setup_intents/{intent}/confirm',
+    '/v1/products',
+    '/v1/products/{id}',
+    '/v1/prices',
+    '/v1/prices/{price}',
 ];
+// The lists that the fake answers. Looking up one object takes only expand, so those are left out.
+$lists = ['/v1/customers/{customer}/payment_methods', '/v1/payment_methods', '/v1/products', '/v1/prices'];
+$objects = ['payment_intent', 'charge', 'refund', 'customer', 'payment_method', 'setup_intent', 'product', 'price'];
 
 // An expandable field is only a string ID unless the request expands it, so drop the expanded branches.
 function trim_schema(mixed $node): mixed
@@ -61,7 +74,7 @@ foreach ($sources as $version => $url) {
     }
 
     $schemas = [];
-    $queue = ['payment_intent', 'refund', 'customer', 'deleted_customer', 'payment_method', 'setup_intent', 'event', 'error'];
+    $queue = [...$objects, 'deleted_customer', 'deleted_product', 'event', 'error'];
     while ($queue !== []) {
         $name = array_pop($queue);
         if (isset($schemas[$name])) {
@@ -78,10 +91,28 @@ foreach ($sources as $version => $url) {
 
     $parameters = [];
     foreach ($endpoints as $endpoint) {
-        $form = $spec['paths'][$endpoint]['post']['requestBody']['content']['application/x-www-form-urlencoded']['schema'];
-        $names = array_keys($form['properties']);
+        $form = $spec['paths'][$endpoint]['post']['requestBody']['content']['application/x-www-form-urlencoded']['schema'] ?? null;
+        if ($form !== null) {
+            $names = array_keys($form['properties']);
+            sort($names);
+            $parameters['POST '.$endpoint] = $names;
+        }
+    }
+    foreach ($lists as $endpoint) {
+        $names = array_column(array_filter($spec['paths'][$endpoint]['get']['parameters'], fn (array $parameter): bool => $parameter['in'] === 'query'), 'name');
         sort($names);
-        $parameters['POST '.$endpoint] = $names;
+        $parameters['GET '.$endpoint] = $names;
+    }
+
+    // What "expand" accepts for each object. A value is the object that an ID stands for, or null when there is none to fetch.
+    $expandable = [];
+    foreach ($objects as $object) {
+        $schema = $spec['components']['schemas'][$object];
+        foreach ($schema['x-expandableFields'] ?? [] as $field) {
+            $links = array_map(fn (array $link): string => basename($link['$ref']), $schema['properties'][$field]['x-expansionResources']['oneOf'] ?? []);
+            $expandable[$object][$field] = array_values(array_filter($links, fn (string $link): bool => ! str_starts_with($link, 'deleted_')))[0] ?? null;
+        }
+        ksort($expandable[$object]);
     }
 
     file_put_contents(__DIR__."/../tests/Fixtures/openapi/{$version}.json", json_encode([
@@ -90,6 +121,7 @@ foreach ($sources as $version => $url) {
         'paths' => new stdClass,
         'components' => ['schemas' => $schemas],
         'x-parameters' => $parameters,
+        'x-expandable' => $expandable,
     ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)."\n");
     echo "{$version}: ".count($schemas)." schemas\n";
 }

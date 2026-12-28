@@ -229,7 +229,7 @@ final class PaymentIntents
     public function withCharge(string $charge, ?string $account): ?PaymentIntent
     {
         foreach ($this->payments as $payment) {
-            if ($payment->latestCharge === $charge && $payment->account === $account) {
+            if ($payment->latestCharge?->id === $charge && $payment->account === $account) {
                 return $payment;
             }
         }
@@ -260,6 +260,12 @@ final class PaymentIntents
         $this->lastAttempted = $payment;
     }
 
+    /** The bank turned down the card that the customer used in the browser. */
+    public function decline(PaymentIntent $payment, string $declineCode): void
+    {
+        $payment->decline(CardDecline::error($declineCode), $this->cardFor($payment));
+    }
+
     /** The payment went through. The money is held when capture is manual, and taken otherwise. */
     public function succeed(PaymentIntent $payment): void
     {
@@ -267,7 +273,7 @@ final class PaymentIntents
             throw new StripeFakeException("The customer {$payment->customer} was deleted, so this payment cannot succeed.");
         }
         $this->vault->ensureUsable($payment->paymentMethod);
-        $payment->authorise();
+        $payment->authorise($this->cardFor($payment));
         $this->saveCard($payment);
         if ($payment->captureMethod !== 'manual') {
             $this->take($payment);
@@ -277,7 +283,7 @@ final class PaymentIntents
     /** The customer has confirmed, but the money takes days to arrive. */
     public function process(PaymentIntent $payment): void
     {
-        $payment->process();
+        $payment->process($this->cardFor($payment));
         $this->saveCard($payment);
     }
 
@@ -328,7 +334,7 @@ final class PaymentIntents
     /** @link https://docs.stripe.com/payments/paymentintents/lifecycle */
     private function attempt(PaymentIntent $payment, Parameters $params, ApiVersion $version): Response
     {
-        $card = $this->vault->card($payment->paymentMethod) ?? throw new LogicException('A payment was attempted without a card.');
+        $card = $this->cardFor($payment);
         if ($card->isDetached) {
             $payment->fail(StripeError::detachedCardError($card->id));
             $this->events->payment($payment);
@@ -351,7 +357,7 @@ final class PaymentIntents
 
         if ($declineCode !== null) {
             $this->vault->wasDeclined($payment->paymentMethod);
-            $payment->decline(CardDecline::error($declineCode), $chosen === null && TestCards::isAskedByBank($card));
+            $payment->decline(CardDecline::error($declineCode), $card, $chosen === null && TestCards::isAskedByBank($card));
             $this->events->payment($payment);
 
             throw StripeError::cardDeclined($payment, $version);
@@ -370,6 +376,11 @@ final class PaymentIntents
         $this->events->payment($payment);
 
         return new Response(200, $payment->toArray($version), isLost: $planned->outcome === Outcome::SucceedsButLosesResponse);
+    }
+
+    private function cardFor(PaymentIntent $payment): PaymentMethod
+    {
+        return $this->vault->card($payment->paymentMethod) ?? throw new LogicException('A payment was attempted without a card.');
     }
 
     /** @param  int|null  $amount  The full amount when null. */

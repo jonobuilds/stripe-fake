@@ -40,7 +40,7 @@ it('does nothing at Stripe, and the next request works', function (Closure $plan
 })->with('failures');
 
 it('fails any kind of request', function (Closure $plan, string $exception, Closure $call) {
-    $this->fake->respondTo('GET', '/v1/products/prod_1', ['id' => 'prod_1', 'object' => 'product']);
+    $this->fake->respondTo('GET', '/v1/coupons/coupon_1', ['id' => 'coupon_1', 'object' => 'coupon']);
     $id = customer();
     $plan();
 
@@ -50,7 +50,7 @@ it('fails any kind of request', function (Closure $plan, string $exception, Clos
     'retrieve' => [fn (string $id) => stripe()->customers->retrieve($id)],
     'delete' => [fn (string $id) => stripe()->customers->delete($id)],
     'create' => [fn (string $id) => stripe()->paymentIntents->create(confirmed())],
-    'registered response' => [fn (string $id) => stripe()->products->retrieve('prod_1')],
+    'registered response' => [fn (string $id) => stripe()->coupons->retrieve('coupon_1')],
 ]);
 
 // "Errors that occur before execution begins, such as [...] rate limiting, don't cache a result."
@@ -118,7 +118,7 @@ it('reports a connection that was never made, not a timeout', function () {
 it('still reports an endpoint that the fake does not support', function (Closure $plan) {
     $plan();
 
-    expect(thrownBy(fn () => stripe()->products->all()))->toBeInstanceOf(UnsupportedRequest::class)
+    expect(thrownBy(fn () => stripe()->coupons->all()))->toBeInstanceOf(UnsupportedRequest::class)
         ->and(StripeFake::finish())->toHaveCount(2);
 })->with('failures');
 

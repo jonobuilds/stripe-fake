@@ -14,7 +14,7 @@ A mocked `StripeClient` returns whatever the test told it to, even when Stripe n
 
 ## It remembers, then forgets
 
-Payments, refunds, customers and cards exist until the test ends, so one part of your code can create a payment and another can capture it. Afterwards everything is cleared and stripe-php gets its normal client back.
+Payments, refunds, customers, cards, products and prices exist until the test ends, so one part of your code can create a payment and another can capture it. Afterwards everything is cleared and stripe-php gets its normal client back.
 
 ## Stripe reports problems in two ways
 

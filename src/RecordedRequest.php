@@ -66,6 +66,12 @@ final readonly class RecordedRequest
         );
     }
 
+    /** @internal */
+    public function without(string $param): self
+    {
+        return new self($this->method, $this->path, array_diff_key($this->params, [$param => true]), $this->headers, $this->idempotencyKey, $this->configuredRetries, $this->wouldHaveAutomaticIdempotencyKey);
+    }
+
     public function header(string $name): ?string
     {
         return self::find($this->headers, $name);

@@ -73,6 +73,18 @@ final class TestCards
         return isset(self::CARDS[$name]);
     }
 
+    /**
+     * The name of the test card that a token such as tok_visa stands for, or null. The two lists have the same names.
+     *
+     * @link https://docs.stripe.com/testing?testing-method=tokens
+     */
+    public static function fromToken(string $token): ?string
+    {
+        $name = 'pm_card_'.substr($token, strlen('tok_'));
+
+        return str_starts_with($token, 'tok_') && self::isKnown($name) ? $name : null;
+    }
+
     /** @return array{string, string, string, string} Brand, last four digits, funding and country. */
     public static function details(string $name): array
     {

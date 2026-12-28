@@ -87,6 +87,66 @@ enum ApiVersion: string
             '2023-08-16' => [],
             '2026-12-16.endive' => ['allowed_payment_method_types', 'confirmation_token', 'radar_options'],
         ],
+        'POST /v1/payment_methods' => [
+            'both' => ['acss_debit', 'affirm', 'afterpay_clearpay', 'alipay', 'au_becs_debit', 'bacs_debit', 'bancontact', 'billing_details', 'blik', 'boleto', 'card', 'cashapp', 'customer', 'customer_balance', 'eps', 'expand', 'fpx', 'giropay', 'grabpay', 'ideal', 'interac_present', 'klarna', 'konbini', 'link', 'metadata', 'oxxo', 'p24', 'payment_method', 'paynow', 'paypal', 'pix', 'promptpay', 'radar_options', 'sepa_debit', 'sofort', 'type', 'us_bank_account', 'wechat_pay', 'zip'],
+            '2023-08-16' => [],
+            '2026-12-16.endive' => ['allow_redisplay', 'alma', 'amazon_pay', 'billie', 'bizum', 'crypto', 'custom', 'kakao_pay', 'kr_card', 'mb_way', 'mobilepay', 'multibanco', 'naver_pay', 'nz_bank_account', 'pay_by_bank', 'payco', 'paypay', 'payto', 'revolut_pay', 'samsung_pay', 'satispay', 'scalapay', 'sequra', 'sunbit', 'swish', 'twint', 'upi', 'wero'],
+        ],
+        'POST /v1/payment_methods/{payment_method}' => [
+            'both' => ['billing_details', 'card', 'expand', 'metadata', 'us_bank_account'],
+            '2023-08-16' => ['link'],
+            '2026-12-16.endive' => ['allow_redisplay'],
+        ],
+        'POST /v1/setup_intents/{intent}' => [
+            'both' => ['attach_to_self', 'customer', 'description', 'expand', 'flow_directions', 'metadata', 'payment_method', 'payment_method_configuration', 'payment_method_data', 'payment_method_options'],
+            '2023-08-16' => ['payment_method_types'],
+            '2026-12-16.endive' => ['allowed_payment_method_types', 'customer_account', 'excluded_payment_method_types'],
+        ],
+        'POST /v1/setup_intents/{intent}/cancel' => [
+            'both' => ['cancellation_reason', 'expand'],
+            '2023-08-16' => [],
+            '2026-12-16.endive' => [],
+        ],
+        'POST /v1/products' => [
+            'both' => ['active', 'default_price_data', 'description', 'expand', 'id', 'images', 'metadata', 'name', 'package_dimensions', 'shippable', 'statement_descriptor', 'tax_code', 'unit_label', 'url'],
+            '2023-08-16' => ['features'],
+            '2026-12-16.endive' => ['marketing_features', 'tax_details'],
+        ],
+        'POST /v1/products/{id}' => [
+            'both' => ['active', 'default_price', 'description', 'expand', 'images', 'metadata', 'name', 'package_dimensions', 'shippable', 'statement_descriptor', 'tax_code', 'unit_label', 'url'],
+            '2023-08-16' => ['features'],
+            '2026-12-16.endive' => ['marketing_features', 'tax_details'],
+        ],
+        'POST /v1/prices' => [
+            'both' => ['active', 'billing_scheme', 'currency', 'currency_options', 'custom_unit_amount', 'expand', 'lookup_key', 'metadata', 'nickname', 'product', 'product_data', 'recurring', 'tax_behavior', 'tiers', 'tiers_mode', 'transfer_lookup_key', 'transform_quantity', 'unit_amount', 'unit_amount_decimal'],
+            '2023-08-16' => [],
+            '2026-12-16.endive' => [],
+        ],
+        'POST /v1/prices/{price}' => [
+            'both' => ['active', 'currency_options', 'expand', 'lookup_key', 'metadata', 'nickname', 'tax_behavior', 'transfer_lookup_key'],
+            '2023-08-16' => [],
+            '2026-12-16.endive' => [],
+        ],
+        'GET /v1/customers/{customer}/payment_methods' => [
+            'both' => ['ending_before', 'expand', 'limit', 'starting_after', 'type'],
+            '2023-08-16' => [],
+            '2026-12-16.endive' => ['allow_redisplay'],
+        ],
+        'GET /v1/payment_methods' => [
+            'both' => ['customer', 'ending_before', 'expand', 'limit', 'starting_after', 'type'],
+            '2023-08-16' => [],
+            '2026-12-16.endive' => ['allow_redisplay', 'customer_account'],
+        ],
+        'GET /v1/products' => [
+            'both' => ['active', 'created', 'ending_before', 'expand', 'ids', 'limit', 'shippable', 'starting_after', 'url'],
+            '2023-08-16' => [],
+            '2026-12-16.endive' => [],
+        ],
+        'GET /v1/prices' => [
+            'both' => ['active', 'created', 'currency', 'ending_before', 'expand', 'limit', 'lookup_keys', 'product', 'recurring', 'starting_after', 'type'],
+            '2023-08-16' => [],
+            '2026-12-16.endive' => [],
+        ],
     ];
 
     public static function supported(): string
@@ -136,6 +196,18 @@ enum ApiVersion: string
     public function ownCustomerFields(): array
     {
         return $this === self::August2023 ? [] : ['customer_account' => null];
+    }
+
+    /** @return array<string, list<never>|null> */
+    public function ownProductFields(): array
+    {
+        return $this === self::August2023 ? ['features' => []] : ['marketing_features' => [], 'tax_details' => null];
+    }
+
+    /** @return array<string, null> */
+    public function ownRecurringFields(): array
+    {
+        return $this === self::August2023 ? ['aggregate_usage' => null] : ['meter' => null];
     }
 
     /** @return array<string, string|null> */

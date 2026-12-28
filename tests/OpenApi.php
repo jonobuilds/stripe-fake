@@ -53,6 +53,16 @@ final class OpenApi
         return json_decode((string) file_get_contents(self::path($version)), true, 512, JSON_THROW_ON_ERROR)['x-parameters'];
     }
 
+    /**
+     * What each object can expand, and the object that a field stands for when it holds an ID.
+     *
+     * @return array<string, array<string, string|null>>
+     */
+    public static function expandable(string $version): array
+    {
+        return json_decode((string) file_get_contents(self::path($version)), true, 512, JSON_THROW_ON_ERROR)['x-expandable'];
+    }
+
     private static function spec(): Spec
     {
         return self::$spec ??= Reader::readFromJsonFile(self::path(ApiVersion::CURRENT));

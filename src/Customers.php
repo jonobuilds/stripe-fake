@@ -53,7 +53,7 @@ final readonly class Customers
         $customer = $this->existing($id, $request);
         $before = clone $customer;
         $this->change($customer, $params);
-        $this->events->customerChanged($before, $customer);
+        $this->events->changed('customer.updated', $before, $customer);
 
         return new Response(200, $customer->toArray($version));
     }

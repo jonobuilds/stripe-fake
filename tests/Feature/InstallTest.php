@@ -112,22 +112,22 @@ it('refuses to install when stripe-php already holds a live key', function () {
 it('names an unexpected endpoint and explains how to register a response', function () {
     StripeFake::install();
 
-    $error = thrownBy(fn () => stripe()->products->create(['name' => 'Mug']));
+    $error = thrownBy(fn () => stripe()->coupons->create(['name' => 'Mug']));
 
     expect($error)->toBeInstanceOf(UnsupportedRequest::class)
         ->and($error)->not->toBeInstanceOf(ApiErrorException::class)
-        ->and($error->getMessage())->toContain('POST /v1/products')->toContain("respondTo('POST', '/v1/products'");
+        ->and($error->getMessage())->toContain('POST /v1/coupons')->toContain("respondTo('POST', '/v1/coupons'");
 
     expect(StripeFake::finish())->toBe([$error->getMessage()]);
 });
 
 it('answers a registered endpoint through stripe-php', function () {
     $fake = StripeFake::install();
-    $fake->respondTo('POST', '/v1/products', ['id' => 'prod_1', 'object' => 'product', 'name' => 'Mug']);
-    $fake->respondTo('GET', '/v1/products/prod_2', ['error' => ['type' => 'invalid_request_error', 'code' => 'resource_missing', 'message' => 'Gone.']], status: 404);
+    $fake->respondTo('POST', '/v1/coupons', ['id' => 'coupon_1', 'object' => 'coupon', 'name' => 'Mug']);
+    $fake->respondTo('GET', '/v1/coupons/coupon_2', ['error' => ['type' => 'invalid_request_error', 'code' => 'resource_missing', 'message' => 'Gone.']], status: 404);
 
-    expect(stripe()->products->create(['name' => 'Mug'])->name)->toBe('Mug')
-        ->and(thrownBy(fn () => stripe()->products->retrieve('prod_2'))->getHttpStatus())->toBe(404)
+    expect(stripe()->coupons->create(['name' => 'Mug'])->name)->toBe('Mug')
+        ->and(thrownBy(fn () => stripe()->coupons->retrieve('coupon_2'))->getHttpStatus())->toBe(404)
         ->and(StripeFake::finish())->toBe([]);
 });
 
@@ -160,7 +160,6 @@ it('refuses what it does not model yet instead of ignoring it', function (array 
 })->with([
     'a parameter' => [['statement_descriptor' => 'SHOP'], [], 'statement_descriptor'],
     'a nested parameter' => [['automatic_payment_methods' => ['enabled' => true, 'colour' => 'red']], [], 'automatic_payment_methods[colour]'],
-    'expand' => [['expand' => ['latest_charge']], [], 'expand'],
     'another API version' => [[], ['stripe_version' => '2022-11-15'], '2022-11-15'],
 ]);
 
@@ -168,16 +167,16 @@ it('refuses parameters on a lookup instead of ignoring them', function () {
     StripeFake::install();
     $id = stripe()->paymentIntents->create(['amount' => 500, 'currency' => 'gbp'])->id;
 
-    $error = thrownBy(fn () => stripe()->paymentIntents->retrieve($id, ['expand' => ['latest_charge']]));
+    $error = thrownBy(fn () => stripe()->paymentIntents->retrieve($id, ['client_secret' => 'x']));
 
     expect($error)->toBeInstanceOf(UnsupportedRequest::class)
-        ->and($error->getMessage())->toContain('expand')
+        ->and($error->getMessage())->toContain('client_secret')
         ->and(StripeFake::finish())->toHaveCount(1);
 });
 
 it('refuses to register a path that could never match', function (string $path) {
     expect(fn () => StripeFake::install()->respondTo('GET', $path, []))->toThrow(StripeFakeException::class, $path);
-})->with(['v1/products', '/v1/products?limit=3', 'https://api.stripe.com/v1/products']);
+})->with(['v1/coupons', '/v1/coupons?limit=3', 'https://api.stripe.com/v1/coupons']);
 
 it('lets a registered response replace a supported endpoint', function () {
     StripeFake::install()->respondTo('get', '/v1/payment_intents/pi_1', ['id' => 'pi_1', 'object' => 'payment_intent', 'status' => 'processing']);
