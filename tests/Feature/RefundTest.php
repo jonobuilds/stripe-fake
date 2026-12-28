@@ -129,10 +129,8 @@ it('stops the test rather than guess', function (Closure $call, string $names) {
         ->and(StripeFake::finish())->toHaveCount(1)->{0}->toContain($names);
 })->with([
     'unknown reason' => [fn () => stripe()->refunds->create(['payment_intent' => paid(), 'reason' => 'bored']), 'reason=bored'],
-    'application fee' => [fn () => stripe()->refunds->create(['payment_intent' => paid(), 'refund_application_fee' => true]), 'refund_application_fee'],
     // Documented on the API page but missing from the OpenAPI specification.
     'transfer_data' => [fn () => stripe()->refunds->create(['payment_intent' => paid(), 'transfer_data' => ['amount' => 1]]), 'transfer_data'],
-    'list' => [fn () => stripe()->refunds->all(), 'GET /v1/refunds'],
     'processing payment' => [function () {
         test()->fake->nextConfirmation()->staysProcessing();
         stripe()->refunds->create(['payment_intent' => paid()]);

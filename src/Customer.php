@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
+
 /** @internal */
 final class Customer
 {
@@ -29,23 +31,89 @@ final class Customer
 
     public ?string $defaultPaymentMethod = null;
 
+    /** @var array<array-key, mixed>|null */
+    public ?array $shipping = null;
+
+    /** @var list<string> */
+    public array $locales = [];
+
+    public string $taxExempt = 'none';
+
+    /** Only the older API version can give a customer one. */
+    public ?Discount $discount = null;
+
     /** The currency of their last subscription. */
     public ?string $currency = null;
 
     /** Whether they failed to pay an invoice that was left to them. */
     public bool $isDelinquent = false;
 
+    /** The test clock that decides which time it is for them. */
+    public ?Record $clock = null;
+
+    /** @var (Closure(): list<Record>)|null Their tax IDs. */
+    public ?Closure $taxIds = null;
+
     public int $invoices = 0;
 
-    public function __construct(public readonly ?string $account)
+    /** What they owe, or have as credit when it is negative, in their own currency. */
+    public int $balance = 0;
+
+    /** @var array<string, int> The same in other currencies, which Stripe keeps apart. */
+    private array $otherBalances = [];
+
+    /** @var array<string, CustomerBalanceTransaction> By ID, oldest first. */
+    public array $balanceTransactions = [];
+
+    public function __construct(public readonly ?string $account, ?Record $clock = null)
     {
         $this->id = Id::make('cus');
-        $this->created = time();
+        $this->clock = $clock;
+        $this->created = $this->now();
+    }
+
+    public function now(): int
+    {
+        return $this->clock?->number('frozen_time') ?? time();
+    }
+
+    /** @return list<Discount> */
+    public function discounts(): array
+    {
+        return $this->discount === null ? [] : [$this->discount];
     }
 
     public function nextInvoiceNumber(): string
     {
         return sprintf('%s-%04d', $this->invoicePrefix(), ++$this->invoices);
+    }
+
+    public function balanceIn(string $currency): int
+    {
+        return $currency === ($this->currency ?? $currency) ? $this->balance : $this->otherBalances[$currency] ?? 0;
+    }
+
+    /**
+     * @link https://docs.stripe.com/billing/customer/balance
+     *
+     * @param  'adjustment'|'applied_to_invoice'|'credit_note'|'unapplied_from_invoice'  $type
+     */
+    public function addToBalance(int $amount, string $currency, string $type, ?Invoice $invoice = null): CustomerBalanceTransaction
+    {
+        $this->currency ??= $currency; // The first amount decides which currency is theirs.
+        $balance = $this->balanceIn($currency) + $amount;
+        if ($currency === $this->currency) {
+            $this->balance = $balance;
+        } else {
+            $this->otherBalances[$currency] = $balance;
+        }
+        $transaction = new CustomerBalanceTransaction($this->id, $type, $amount, $currency, $balance, $invoice?->id, $invoice?->now());
+        if ($type === 'unapplied_from_invoice') {
+            $undone = array_filter($this->balanceTransactions, fn (CustomerBalanceTransaction $other): bool => $other->invoice === $invoice?->id);
+            $transaction->metadata = ['reversed_transaction' => array_key_last($undone)]; // Checked in Stripe test mode on 2026-12-28.
+        }
+
+        return $this->balanceTransactions[$transaction->id] = $transaction;
     }
 
     private function invoicePrefix(): string
@@ -69,13 +137,13 @@ final class Customer
             'id' => $this->id,
             'object' => 'customer',
             'address' => $this->address,
-            'balance' => 0,
+            'balance' => $this->balance,
             'created' => $this->created,
             'currency' => $this->currency,
             'default_source' => null,
             'delinquent' => $this->isDelinquent,
             'description' => $this->description,
-            'discount' => null,
+            'discount' => $this->discount?->toArray($version),
             'email' => $this->email,
             'invoice_prefix' => $this->invoicePrefix(),
             'invoice_settings' => [
@@ -88,10 +156,10 @@ final class Customer
             'metadata' => (object) $this->metadata,
             'name' => $this->name,
             'phone' => $this->phone,
-            'preferred_locales' => [],
-            'shipping' => null,
-            'tax_exempt' => 'none',
-            'test_clock' => null,
+            'preferred_locales' => $this->locales,
+            'shipping' => $this->shipping,
+            'tax_exempt' => $this->taxExempt,
+            'test_clock' => $this->clock?->id,
             ...$version->ownCustomerFields(),
         ];
     }

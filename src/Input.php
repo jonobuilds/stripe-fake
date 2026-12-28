@@ -1,0 +1,108 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
+
+/**
+ * Reads the parameters of an endpoint for records, all of them checked against Stripe's OpenAPI specification.
+ *
+ * @internal
+ */
+final class Input
+{
+    /**
+     * Whole numbers, decimals and true or false in the type that Stripe answers with. A value that a request unsets is null.
+     *
+     * @param  string  $endpoint  Such as 'POST /v1/coupons/{id}'.
+     * @return array<string, mixed>
+     */
+    public static function read(RecordedRequest $request, ApiVersion $version, string $endpoint): array
+    {
+        $known = Specification::parameters($endpoint, $version) ?? throw UnsupportedRequest::endpoint($request->method, $request->path);
+
+        return Library::named(self::object($known, $request->params, '', $request));
+    }
+
+    /**
+     * What Stripe calls "unset" is an empty string. Objects are merged, and lists replaced.
+     *
+     * @param  array<string, mixed>  $values
+     * @param  array<string, mixed>  $new
+     * @return array<string, mixed>
+     */
+    public static function merge(array $values, array $new): array
+    {
+        foreach ($new as $name => $value) {
+            $old = $values[$name] ?? null;
+            $isObject = is_array($value) && is_array($old) && ! array_is_list($value) && ! array_is_list($old);
+            $values[$name] = match (true) {
+                $name === 'metadata' => Metadata::merge(is_array($old) ? $old : [], is_array($value) ? $value : ''),
+                $isObject => array_replace($old, $value),
+                default => $value,
+            };
+        }
+
+        return $values;
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $known
+     * @param  array<array-key, mixed>  $given
+     * @return array<array-key, mixed>
+     */
+    private static function object(array $known, array $given, string $parent, RecordedRequest $request): array
+    {
+        $named = fn (int|string $name): string => $parent === '' ? (string) $name : "{$parent}[{$name}]";
+        $values = [];
+        foreach ($given as $name => $value) {
+            $type = $known[$name] ?? $known['*'] ?? throw StripeError::unknownParameter($named($name));
+            $values[$name] = self::value($type, $value, $named($name), $request);
+        }
+        foreach (is_array($known['!'] ?? null) ? $known['!'] : [] as $name) {
+            if (is_string($name) && ! array_key_exists($name, $given)) {
+                throw StripeError::missingParameter($named($name));
+            }
+        }
+
+        return isset($known['*']) && array_is_list($given) ? array_values($values) : $values;
+    }
+
+    private static function value(mixed $type, mixed $value, string $name, RecordedRequest $request): mixed
+    {
+        if (is_array($type)) {
+            if ($value === '') {
+                return isset($type['?']) ? null : throw StripeError::emptyParameter($name);
+            }
+
+            return is_array($value) ? self::object($type, $value, $name, $request) : throw StripeError::notAnObject($name);
+        }
+        $type = is_string($type) ? $type : 'x';
+        if ($type === 'x' || ($type[0] === 'm' && is_array($value))) {
+            return $value;
+        }
+        if (! is_string($value)) {
+            throw UnsupportedRequest::detail($request->method, $request->path, "a nested value for {$name}");
+        }
+        if ($value === '') {
+            // An update takes it for any text, whatever the specification says. Checked in Stripe test mode on 2026-12-28.
+            $isUpdate = $type[0] === 's' && preg_match('#^/v1/[a-z_/]+/[^/]+$#', $request->path) === 1;
+
+            return $isUpdate || str_contains(explode(':', $type)[0], '?') ? null : throw StripeError::emptyParameter($name);
+        }
+
+        return match ($type[0]) {
+            'i' => preg_match('/^-?[0-9]{1,18}$/', $value) === 1 ? (int) $value : throw StripeError::notAnInteger($name),
+            'd' => is_numeric($value) ? $value + 0 : throw StripeError::notANumber($name),
+            'b' => match ($value) {
+                'true' => true,
+                'false' => false,
+                default => throw StripeError::notABoolean($name),
+            },
+            'e' => in_array($value, explode('|', explode(':', $type, 2)[1] ?? ''), true) ? $value : throw StripeError::refusedValue("{$name} cannot be {$value}.", $name),
+            default => $value,
+        };
+    }
+}

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use CURLFile;
 use SensitiveParameter;
 use Stripe\Stripe;
 use Stripe\Util\Util;
@@ -14,6 +15,7 @@ final readonly class RecordedRequest
     /**
      * @param  array<array-key, mixed>  $params  Decoded from the form encoding, so scalars are strings as they are on the wire.
      * @param  array<string, string>  $headers
+     * @param  array<string, array{name: string, size: int}>  $uploads  The files that were uploaded, by parameter.
      */
     private function __construct(
         public string $method,
@@ -25,6 +27,7 @@ final readonly class RecordedRequest
         public int $configuredRetries,
         /** True when the real client would have added an idempotency key of its own. The fake does not. */
         public bool $wouldHaveAutomaticIdempotencyKey,
+        public array $uploads = [],
     ) {}
 
     /**
@@ -50,6 +53,8 @@ final readonly class RecordedRequest
         $key = self::find($named, 'Idempotency-Key');
         $retries = $maxNetworkRetries ?? Stripe::getMaxNetworkRetries();
 
+        [$params, $uploads] = self::uploads($params);
+
         // stripe-php's own encoder decides what reaches the wire, so 10.5 arrives here as "10.5" and is judged as Stripe would judge it.
         parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
         $wire = Util::objectsToIds($params, false);
@@ -63,13 +68,61 @@ final readonly class RecordedRequest
             idempotencyKey: $key,
             configuredRetries: $retries,
             wouldHaveAutomaticIdempotencyKey: $method === 'POST' && $key === null && $retries > 0,
+            uploads: $uploads,
         );
+    }
+
+    /**
+     * Files go to Stripe as they are, so only their names are left among the parameters.
+     *
+     * @param  array<array-key, mixed>  $params
+     * @return array{array<array-key, mixed>, array<string, array{name: string, size: int}>}
+     */
+    private static function uploads(array $params): array
+    {
+        $uploads = [];
+        foreach ($params as $name => $value) {
+            $path = match (true) {
+                $value instanceof CURLFile => $value->getFilename(),
+                is_resource($value) => stream_get_meta_data($value)['uri'] ?? '',
+                default => null,
+            };
+            if ($path !== null) {
+                $given = $value instanceof CURLFile ? $value->getPostFilename() : '';
+                $params[$name] = $given === '' ? basename($path) : $given;
+                $uploads[(string) $name] = ['name' => $params[$name], 'size' => is_file($path) ? (int) filesize($path) : 0];
+            }
+        }
+
+        return [$params, $uploads];
     }
 
     /** @internal */
     public function without(string $param): self
     {
-        return new self($this->method, $this->path, array_diff_key($this->params, [$param => true]), $this->headers, $this->idempotencyKey, $this->configuredRetries, $this->wouldHaveAutomaticIdempotencyKey);
+        return new self($this->method, $this->path, array_diff_key($this->params, [$param => true]), $this->headers, $this->idempotencyKey, $this->configuredRetries, $this->wouldHaveAutomaticIdempotencyKey, $this->uploads);
+    }
+
+    /**
+     * What this request does through another endpoint.
+     *
+     * @internal
+     *
+     * @param  array<array-key, mixed>  $params
+     */
+    public function through(string $method, string $path, array $params): self
+    {
+        return new self($method, $path, $params, $this->headers, $this->idempotencyKey, $this->configuredRetries, $this->wouldHaveAutomaticIdempotencyKey);
+    }
+
+    /**
+     * @internal
+     *
+     * @param  array<string, mixed>  $params  Those that the request does not have itself.
+     */
+    public function with(array $params): self
+    {
+        return new self($this->method, $this->path, $this->params + $params, $this->headers, $this->idempotencyKey, $this->configuredRetries, $this->wouldHaveAutomaticIdempotencyKey, $this->uploads);
     }
 
     public function header(string $name): ?string

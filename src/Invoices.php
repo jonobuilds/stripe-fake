@@ -4,32 +4,257 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
+
 /**
  * The Invoice endpoints. Stripe makes the invoices of subscriptions itself.
  *
+ * What each step does, its errors and its events come from Stripe test mode, checked on 2026-12-28. Most errors have no code.
+ *
  * @internal
+ *
+ * @link https://docs.stripe.com/invoicing/integration/workflow-transitions
  */
-final readonly class Invoices
+final readonly class Invoices implements Endpoints
 {
+    private const CREATE = 'POST /v1/invoices';
+
+    private const UPDATE = 'POST /v1/invoices/{invoice}';
+
+    private const FINALIZE = 'POST /v1/invoices/{invoice}/finalize';
+
+    private const PAY = 'POST /v1/invoices/{invoice}/pay';
+
     private const LIST = 'GET /v1/invoices';
+
+    private const LINES = 'GET /v1/invoices/{invoice}/lines';
 
     private const STATUSES = ['draft', 'open', 'paid', 'uncollectible', 'void'];
 
-    public function __construct(private Vault $vault, private Billing $billing) {}
+    private const COLLECTION_METHODS = ['charge_automatically', 'send_invoice'];
+
+    private const DAY = 24 * 60 * 60;
+
+    public function __construct(
+        private Vault $vault,
+        private Billing $billing,
+        private PaymentIntents $payments,
+        private PlanReader $reader,
+        private Events $events,
+        private Discounts $discounts,
+        private TaxRates $taxRates,
+        private Accounts $accounts,
+    ) {}
+
+    /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
+    public function routes(): array
+    {
+        return [
+            'GET /v1/invoices' => fn (RecordedRequest $request, ApiVersion $version): Response => $this->list($request, $version),
+            'GET /v1/invoices/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->retrieve($request, $id, $version),
+            'POST /v1/invoices' => fn (RecordedRequest $request, ApiVersion $version): Response => $this->create($request, $version),
+            'POST /v1/invoices/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->update($request, $id, $version),
+            'DELETE /v1/invoices/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->delete($request, $id, $version),
+            'GET /v1/invoices/{id}/lines' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->lines($request, $id, $version),
+            'POST /v1/invoices/{id}/finalize' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->finalize($request, $id, $version),
+            'POST /v1/invoices/{id}/mark_uncollectible' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->markUncollectible($request, $id, $version),
+            'POST /v1/invoices/{id}/pay' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->pay($request, $id, $version),
+            'POST /v1/invoices/{id}/send' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->send($request, $id, $version),
+            'POST /v1/invoices/{id}/void' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->void($request, $id, $version),
+        ];
+    }
+
+    /** @link https://docs.stripe.com/api/invoices/create */
+    public function create(RecordedRequest $request, ApiVersion $version): Response
+    {
+        $params = Parameters::read($request, $version, self::CREATE, [
+            'application_fee_amount', 'auto_advance', 'collection_method', 'currency', 'customer', 'days_until_due', 'default_payment_method', 'default_tax_rates', 'description', 'discounts', 'due_date',
+            'footer', 'metadata',
+            'on_behalf_of', 'pending_invoice_items_behavior', 'statement_descriptor', 'subscription', 'transfer_data',
+        ]);
+        $id = $params->notEmpty('customer') ?? throw StripeError::missingInvoiceCustomer();
+        $customer = $this->vault->customer($id, $request->account());
+        if ($customer === null || $customer->isDeleted) {
+            throw StripeError::noSuchCustomer($id, 400, 'customer');
+        }
+        $subscription = $this->subscription($params, $request, $customer);
+        $isIncluding = $params->oneOf('pending_invoice_items_behavior', ['exclude', 'include']) === 'include';
+        $known = $params->string('currency') ?? $subscription->currency ?? $customer->currency;
+        $currency = $known ?? 'usd';
+        $waiting = $isIncluding || $subscription !== null ? $this->waiting($customer, $subscription, $currency) : [];
+        $invoice = Invoice::manual($customer, $currency, [], $subscription);
+        $this->change($invoice, $params, $request);
+        if ($invoice->collectionMethod === 'send_invoice' && $invoice->dueDate === null) {
+            throw StripeError::billingRule('An invoice that is sent needs a due_date or days_until_due.');
+        }
+
+        // Everything was right, so the items now move to the invoice.
+        $final = Invoice::manual($customer, $currency, PlanChanges::newestFirst($waiting), $subscription);
+        $this->change($final, $params, $request);
+        if ($known !== null) {
+            $this->billing->useCurrency($customer, $currency);
+        }
+        $final->isCurrencyKnown = $known !== null;
+        $this->discounts->replace([], $final->discounts, $final->created);
+        $this->billing->addInvoice($final);
+        $this->events->record('invoice.created', $final);
+        $this->discounts->use($final);
+        if ($subscription !== null) {
+            $before = clone $subscription;
+            $subscription->latestInvoice = $final;
+            $this->events->changed('customer.subscription.updated', $before, $subscription);
+        }
+
+        return new Response(200, $final->toArray($version));
+    }
 
     /** @link https://docs.stripe.com/api/invoices/retrieve */
     public function retrieve(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
         Parameters::refuseAll($request);
-        $invoice = $this->billing->invoice($id, $request->account()) ?? throw StripeError::noSuchInvoice($id);
+
+        return new Response(200, $this->find($id, $request)->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/invoices/update */
+    public function update(RecordedRequest $request, string $id, ApiVersion $version): Response
+    {
+        $params = Parameters::read($request, $version, self::UPDATE, [
+            'application_fee_amount', 'auto_advance', 'collection_method', 'days_until_due', 'default_payment_method', 'default_tax_rates', 'description', 'discounts', 'due_date', 'footer', 'metadata',
+            'on_behalf_of', 'statement_descriptor', 'transfer_data',
+        ]);
+        $invoice = $this->find($id, $request);
+        // Checked in Stripe test mode on 2026-12-28.
+        $changeable = ['default_payment_method', 'metadata', 'statement_descriptor', 'auto_advance', 'expand', ...(in_array($invoice->status, ['paid', 'void'], true) ? [] : ['description', 'footer'])];
+        foreach (array_diff(array_map(strval(...), array_keys($request->params)), $changeable) as $name) {
+            if (! $invoice->isDraft()) {
+                throw StripeError::billingRule("An invoice that is {$invoice->status} cannot change its {$name}.", $name);
+            }
+        }
+        if ($params->has('auto_advance') && in_array($invoice->status, ['paid', 'void', 'uncollectible'], true)) {
+            throw StripeError::billingRule("An invoice that is {$invoice->status} is not collected any more.", 'auto_advance');
+        }
+        $this->change(clone $invoice, $params, $request);
+        $before = clone $invoice;
+        $this->change($invoice, $params, $request);
+        $this->discounts->replace($before->discounts, $invoice->discounts, $invoice->now());
+        $this->events->changed('invoice.updated', $before, $invoice);
 
         return new Response(200, $invoice->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/invoices/delete */
+    public function delete(RecordedRequest $request, string $id, ApiVersion $version): Response
+    {
+        Parameters::refuseAll($request);
+        $invoice = $this->find($id, $request);
+        if (! $invoice->isDraft()) {
+            throw StripeError::billingRule('This invoice is final, so it cannot be deleted. Void it instead.');
+        }
+        if ($invoice->reason !== 'manual') {
+            throw StripeError::billingRule('Stripe made this invoice for a subscription, so it cannot be deleted.');
+        }
+        $this->billing->removeInvoice($invoice);
+
+        return new Response(200, $invoice->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/invoices/finalize */
+    public function finalize(RecordedRequest $request, string $id, ApiVersion $version): Response
+    {
+        $params = Parameters::read($request, $version, self::FINALIZE, ['auto_advance']);
+        $invoice = $this->find($id, $request);
+        if (! $invoice->isDraft()) {
+            throw StripeError::billingRule('This invoice is not a draft, so it is final already.');
+        }
+        $this->makeFinal($invoice, $params);
+
+        return new Response(200, $invoice->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/invoices/send */
+    public function send(RecordedRequest $request, string $id, ApiVersion $version): Response
+    {
+        Parameters::refuseAll($request);
+        $invoice = $this->find($id, $request);
+        if ($invoice->collectionMethod !== 'send_invoice') {
+            throw StripeError::billingRule('Only an invoice with collection_method=send_invoice can be sent.');
+        }
+        if ($invoice->status === 'void') {
+            throw StripeError::billingRule('A void invoice cannot be sent.');
+        }
+        if ($invoice->isDraft()) {
+            $this->makeFinal($invoice);
+        }
+        $this->events->record('invoice.sent', $invoice);
+
+        return new Response(200, $invoice->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/invoices/void */
+    public function void(RecordedRequest $request, string $id, ApiVersion $version): Response
+    {
+        Parameters::refuseAll($request);
+        $invoice = $this->find($id, $request);
+        if ($invoice->status === 'paid') {
+            throw StripeError::billingRule('This invoice is paid, so it cannot become void.');
+        }
+        if (! in_array($invoice->status, ['open', 'uncollectible'], true)) {
+            throw StripeError::billingRule("Only an open invoice can become void. This one is {$invoice->status}.");
+        }
+        $this->billing->voidInvoice($invoice);
+
+        return new Response(200, $invoice->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/invoices/mark_uncollectible */
+    public function markUncollectible(RecordedRequest $request, string $id, ApiVersion $version): Response
+    {
+        Parameters::refuseAll($request);
+        $invoice = $this->find($id, $request);
+        if ($invoice->status !== 'open') {
+            throw StripeError::billingRule("Only an open invoice can become uncollectible. This one is {$invoice->status}.");
+        }
+        $before = clone $invoice;
+        $invoice->givenUpFor = 'user_forgiven'; // Checked in Stripe test mode on 2026-12-28.
+        $this->billing->giveUp($invoice, $before);
+
+        return new Response(200, $invoice->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/invoices/pay */
+    public function pay(RecordedRequest $request, string $id, ApiVersion $version): Response
+    {
+        $params = Parameters::read($request, $version, self::PAY, ['off_session', 'paid_out_of_band', 'payment_method']);
+        $invoice = $this->find($id, $request);
+        if ($invoice->status === 'paid' || $invoice->status === 'void') {
+            throw StripeError::billingRule("This invoice is {$invoice->status}, so it cannot be paid.");
+        }
+        $before = clone $invoice;
+        $card = $this->card($invoice, $params);
+        if ($params->boolean('paid_out_of_band')) {
+            return $this->payElsewhere($invoice, $before, $version);
+        }
+        if ($invoice->isDraft()) {
+            $this->fixAmounts($invoice);
+            if ($invoice->amountDue() === 0) {
+                $invoice->pay();
+                $this->billing->applyBalance($invoice);
+                $this->billing->settled($invoice, $before);
+
+                return new Response(200, $invoice->toArray($version));
+            }
+            $this->payments->forInvoice($invoice, $card, isOffSession: true);
+            $this->billing->applyBalance($invoice);
+        }
+
+        return $this->charge($invoice, $before, $card, $params, $version);
     }
 
     /** @link https://docs.stripe.com/api/invoices/list */
     public function list(RecordedRequest $request, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::LIST, [...Page::PARAMETERS, 'customer', 'status', 'subscription']);
+        $params = Parameters::read($request, $version, self::LIST, [...Page::PARAMETERS, 'collection_method', 'customer', 'status', 'subscription']);
         $customer = $params->notEmpty('customer');
         if ($customer !== null && $this->vault->customer($customer, $request->account()) === null) {
             throw StripeError::noSuchCustomer($customer, 400, 'customer');
@@ -42,16 +267,234 @@ final readonly class Invoices
         if ($status !== null && ! in_array($status, self::STATUSES, true)) {
             throw StripeError::refusedValue('The status of an invoice is '.implode(', ', self::STATUSES).'.', 'status');
         }
+        $method = $params->oneOf('collection_method', self::COLLECTION_METHODS);
 
         return Page::of(
             $this->billing->invoices($request->account()),
-            fn (Invoice $invoice): bool => ($customer === null || $invoice->subscription->customer === $customer)
-                && ($subscription === null || $invoice->subscription->id === $subscription)
+            fn (Invoice $invoice): bool => ($customer === null || $invoice->customer->id === $customer)
+                && ($subscription === null || $invoice->subscription?->id === $subscription)
+                && ($method === null || $invoice->collectionMethod === $method)
                 && ($status === null || $invoice->status === $status),
             $params,
             $request->path,
             StripeError::noSuchInvoice(...),
             $version,
         );
+    }
+
+    /** @link https://docs.stripe.com/api/invoice-line-item/retrieve */
+    public function lines(RecordedRequest $request, string $id, ApiVersion $version): Response
+    {
+        $params = Parameters::read($request, $version, self::LINES, Page::PARAMETERS);
+        $invoice = $this->find($id, $request);
+        $sums = $invoice->sums();
+
+        return Page::inOrder(
+            array_column($invoice->lines(), null, 'id'),
+            fn (): bool => true,
+            fn (InvoiceLine $line): array => $line->toArray($invoice, $version, $sums),
+            $params,
+            $request->path,
+            fn (string $line, string $param): StripeError => StripeError::refusedValue("The invoice has no line '{$line}'.", $param),
+        );
+    }
+
+    /** @link https://docs.stripe.com/invoicing/integration/workflow-transitions#finalized */
+    private function makeFinal(Invoice $invoice, ?Parameters $params = null): void
+    {
+        $before = clone $invoice;
+        if ($params?->has('auto_advance') === true) {
+            $this->collectByItself($invoice, $params->boolean('auto_advance'));
+        }
+        $this->fixAmounts($invoice);
+        if ($invoice->amountDue() === 0) {
+            $invoice->pay();
+            $this->billing->applyBalance($invoice);
+            $this->billing->settled($invoice, $before);
+
+            return;
+        }
+        $this->payments->forInvoice($invoice, $this->defaultCard($invoice), isOffSession: true);
+        $this->billing->applyBalance($invoice);
+        $this->events->changed('invoice.updated', $before, $invoice);
+        $this->events->record('invoice.finalized', $invoice);
+    }
+
+    private function fixAmounts(Invoice $invoice): void
+    {
+        if ($invoice->reason !== 'manual') {
+            $invoice->nextAttemptAt = null; // It does not wait for its hour.
+        }
+        $invoice->finalize($invoice->customer->nextInvoiceNumber());
+        $this->discounts->use($invoice);
+    }
+
+    private function charge(Invoice $invoice, Invoice $before, ?PaymentMethod $card, Parameters $params, ApiVersion $version): Response
+    {
+        $payment = $invoice->payment;
+        if ($card === null || $payment === null) {
+            $invoice->fail();
+            $this->announceFailure($invoice, $before);
+
+            throw StripeError::noCardForInvoice();
+        }
+        $isOffSession = ! $params->has('off_session') || $params->boolean('off_session');
+        $isWaiting = $payment->status === 'requires_action' && $payment->paymentMethod === $card->id && ! $isOffSession;
+        $isLost = false;
+        if (! $isWaiting) {
+            $payment->setupFutureUsage = $isOffSession ? null : $payment->setupFutureUsage;
+            $card->isUsed = true;
+            $payment->paymentMethod = $card->id;
+            $payment->status = 'requires_confirmation';
+            $isLost = $this->payments->charge($payment, $isOffSession, null, $params, isByStripe: true);
+            $this->events->payment($payment);
+        }
+        if ($payment->status === 'succeeded') {
+            $invoice->pay();
+            $this->billing->settled($invoice, $before);
+
+            return new Response(200, $invoice->toArray($version), isLost: $isLost);
+        }
+        if ($payment->status === 'requires_action') {
+            $this->announceFinal($invoice, $before);
+            $this->billing->waitForCustomer($invoice, $before);
+
+            throw StripeError::invoiceNeedsAuthentication();
+        }
+        $invoice->fail();
+        $this->announceFailure($invoice, $before);
+
+        throw StripeError::invoiceDeclined($payment, $card, $version);
+    }
+
+    /** Paying a draft makes it final first. */
+    private function announceFinal(Invoice $invoice, Invoice $before): void
+    {
+        if ($before->isDraft()) {
+            $this->events->record('invoice.finalized', $invoice);
+        }
+    }
+
+    private function announceFailure(Invoice $invoice, Invoice $before): void
+    {
+        $this->announceFinal($invoice, $before);
+        if ($before->isAttempted || ! $invoice->isCollecting) {
+            $this->events->record('invoice.payment_failed', $invoice);
+            $this->events->changed('invoice.updated', $before, $invoice);
+
+            return;
+        }
+        $invoice->nextAttemptAt = null;
+        $this->events->changed('invoice.updated', $before, $invoice);
+        $this->billing->planNextAttempt($invoice);
+        $this->events->record('invoice.payment_failed', $invoice);
+    }
+
+    /** @link https://docs.stripe.com/api/invoices/pay#pay_invoice-paid_out_of_band */
+    private function payElsewhere(Invoice $invoice, Invoice $before, ApiVersion $version): Response
+    {
+        if ($invoice->isDraft()) {
+            $this->fixAmounts($invoice);
+            $this->billing->applyBalance($invoice);
+        }
+        $invoice->isPaidElsewhere = true;
+        $invoice->pay();
+        $this->billing->settled($invoice, $before);
+
+        return new Response(200, $invoice->toArray($version));
+    }
+
+    private function card(Invoice $invoice, Parameters $params): ?PaymentMethod
+    {
+        $id = $params->notEmpty('payment_method');
+        if ($id === null) {
+            return $this->defaultCard($invoice);
+        }
+        $card = $this->vault->card($id);
+
+        return $card?->customer === $invoice->customer->id
+            ? $card
+            : throw StripeError::billingRule("The payment method {$id} is not attached to the customer of this invoice.", 'payment_method');
+    }
+
+    private function defaultCard(Invoice $invoice): ?PaymentMethod
+    {
+        return $this->vault->card($invoice->defaultPaymentMethod ?? $invoice->subscription->defaultPaymentMethod ?? $invoice->customer->defaultPaymentMethod);
+    }
+
+    private function change(Invoice $invoice, Parameters $params, RecordedRequest $request): void
+    {
+        foreach (['description', 'footer', 'statement_descriptor'] as $name) {
+            if ($params->has($name)) {
+                $value = $params->isEmpty($name) ? null : $params->string($name);
+                match ($name) {
+                    'description' => $invoice->description = $value,
+                    'footer' => $invoice->footer = $value,
+                    'statement_descriptor' => $invoice->statementDescriptor = $value,
+                };
+            }
+        }
+        $invoice->terms = ConnectTerms::read($params, $this->accounts, $request->account(), $invoice->terms);
+        $invoice->metadata = Metadata::merge($invoice->metadata, $params->metadata());
+        $invoice->collectionMethod = match ($params->oneOf('collection_method', self::COLLECTION_METHODS)) {
+            'send_invoice' => 'send_invoice',
+            'charge_automatically' => 'charge_automatically',
+            default => $invoice->collectionMethod,
+        };
+        $days = $this->reader->count($params, 'days_until_due');
+        $date = $this->reader->count($params, 'due_date');
+        $invoice->dueDate = $date ?? ($days === null ? $invoice->dueDate : $invoice->created + $days * self::DAY);
+        if ($params->has('default_payment_method')) {
+            $id = $params->isEmpty('default_payment_method') ? null : $params->string('default_payment_method');
+            if ($id !== null && $this->vault->card($id)?->customer !== $invoice->customer->id) {
+                throw $this->vault->card($id) === null ? StripeError::noSuchPaymentMethod($id, param: 'default_payment_method') : StripeError::defaultCardNotAttached($id);
+            }
+            $invoice->defaultPaymentMethod = $id;
+        }
+        $invoice->taxRates = $this->taxRates->read($params, 'default_tax_rates', $request->account(), $invoice->taxRates);
+        if ($params->has('discounts')) {
+            $invoice->discounts = $this->discounts->read($params, new Purchase($invoice->customer->id, $request->account(), $invoice->currency, null, $invoice->created), $invoice->discounts);
+            foreach ($invoice->discounts as $discount) {
+                $discount->invoice = $discount->hasBegun ? $discount->invoice : $invoice->id;
+            }
+        }
+        if ($params->has('auto_advance')) {
+            $this->collectByItself($invoice, $params->boolean('auto_advance'));
+        }
+    }
+
+    /** @link https://docs.stripe.com/invoicing/integration/automatic-advancement-collection */
+    private function collectByItself(Invoice $invoice, bool $isCollecting): void
+    {
+        if (! $isCollecting) {
+            $invoice->stopCollecting();
+        } elseif (! $invoice->isCollecting) {
+            $invoice->collectLater();
+        }
+    }
+
+    /** @return list<InvoiceItem> */
+    private function waiting(Customer $customer, ?Subscription $subscription, string $currency): array
+    {
+        return array_values(array_filter($this->billing->items($customer->account), fn (InvoiceItem $item): bool => $item->invoice === null
+            && $item->customer === $customer->id
+            && $item->price->currency === $currency
+            && ($subscription === null || $item->subscription === null || $item->subscription === $subscription))); // Checked in Stripe test mode on 2026-12-28.
+    }
+
+    private function subscription(Parameters $params, RecordedRequest $request, Customer $customer): ?Subscription
+    {
+        $id = $params->notEmpty('subscription');
+        if ($id === null) {
+            return null;
+        }
+        $subscription = $this->billing->subscription($id, $request->account());
+
+        return $subscription?->customer === $customer->id ? $subscription : throw StripeError::noSuchSubscription($id, 'subscription');
+    }
+
+    private function find(string $id, RecordedRequest $request): Invoice
+    {
+        return $this->billing->invoice($id, $request->account()) ?? throw StripeError::noSuchInvoice($id);
     }
 }

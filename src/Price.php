@@ -22,6 +22,12 @@ final class Price
 
     public ?string $lookupKey = null;
 
+    /** Only a plan has one. */
+    public ?int $trialDays = null;
+
+    /** How usage adds up: sum, count, max, or one of the last values. */
+    public string $counts = 'sum';
+
     /** @var array<array-key, mixed> */
     public array $metadata = [];
 
@@ -36,9 +42,19 @@ final class Price
         public readonly ?array $recurring,
         public string $taxBehaviour,
         public readonly ?string $account,
+        ?string $id = null,
+        public readonly string $usageType = 'licensed',
+        public readonly ?string $meter = null,
+        public readonly ?string $aggregateUsage = null,
     ) {
-        $this->id = Id::make('price');
+        $this->id = $id ?? Id::make('price');
         $this->created = time();
+    }
+
+    /** Billed by usage, after the period in which it was used. */
+    public function isMetered(): bool
+    {
+        return $this->usageType === 'metered';
     }
 
     /** @return 'one_time'|'recurring' */
@@ -54,15 +70,39 @@ final class Price
      *
      * @link https://docs.stripe.com/billing/subscriptions/billing-cycle
      */
-    public function periodEnd(int $start, int $periods = 1): int
+    public function periodEnd(int $start, int $periods = 1, ?int $anchor = null): int
     {
         ['interval' => $interval, 'interval_count' => $count] = $this->recurring ?? throw new LogicException('A one-time price has no period.');
-        $count *= $periods;
+
+        return self::after($start, $interval, $count * $periods, $anchor);
+    }
+
+    /**
+     * @param  string  $interval  day, week, month or year
+     * @param  int|null  $anchor  An earlier start, whose day of the month counts when this start is some months after it.
+     */
+    public static function after(int $start, string $interval, int $count, ?int $anchor = null): int
+    {
         if ($interval === 'day' || $interval === 'week') {
             return $start + $count * ($interval === 'day' ? 1 : 7) * 24 * 60 * 60;
         }
+
+        $months = $count * ($interval === 'year' ? 12 : 1);
+        if ($anchor !== null) {
+            $since = 12 * ((int) gmdate('Y', $start) - (int) gmdate('Y', $anchor)) + (int) gmdate('n', $start) - (int) gmdate('n', $anchor);
+            if (self::monthsAfter($anchor, $since) === $start) {
+                return self::monthsAfter($anchor, $since + $months);
+            }
+        }
+
+        return self::monthsAfter($start, $months);
+    }
+
+    /** The same day and time, or the last day of a shorter month. */
+    public static function monthsAfter(int $start, int $number): int
+    {
         [$year, $month, $day, $hour, $minute, $second] = array_map(intval(...), explode(' ', gmdate('Y n j G i s', $start)));
-        $months = $year * 12 + $month - 1 + $count * ($interval === 'year' ? 12 : 1);
+        $months = $year * 12 + $month - 1 + $number;
         [$year, $month] = [intdiv($months, 12), $months % 12 + 1];
         $lastDay = (int) gmdate('t', (int) gmmktime(0, 0, 0, $month, 1, $year));
 
@@ -98,7 +138,7 @@ final class Price
             'metadata' => (object) $this->metadata,
             'nickname' => $this->nickname,
             'product' => $this->product,
-            'recurring' => $this->recurring === null ? null : [...$this->recurring, 'usage_type' => 'licensed', ...$version->ownRecurringFields()],
+            'recurring' => $this->recurring === null ? null : [...$this->recurring, 'usage_type' => $this->usageType, ...($version === ApiVersion::August2023 ? ['aggregate_usage' => $this->aggregateUsage] : ['meter' => $this->meter])],
             'tax_behavior' => $this->taxBehaviour,
             'tiers_mode' => null,
             'transform_quantity' => null,

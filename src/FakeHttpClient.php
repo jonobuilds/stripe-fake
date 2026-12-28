@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
 use JonoBuilds\StripeFake\Exceptions\LiveKeyRefused;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
@@ -30,21 +31,22 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
     /** @var array<string, Response> */
     private array $customResponses = [];
 
+    /** @var array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> By pattern, the fixed paths before those with an ID. */
+    private readonly array $routes;
+
+    /** @param  list<Endpoints>  $endpoints */
     public function __construct(
-        private readonly PaymentIntents $paymentIntents,
-        private readonly Refunds $refunds,
-        private readonly Customers $customers,
-        private readonly PaymentMethods $paymentMethods,
-        private readonly SetupIntents $setupIntents,
-        private readonly Products $products,
-        private readonly Prices $prices,
-        private readonly Subscriptions $subscriptions,
-        private readonly Invoices $invoices,
+        array $endpoints,
         private readonly Expansion $expansion,
         private readonly Events $events,
         private readonly OutcomeQueue $failures,
         private readonly IdempotencyKeys $idempotencyKeys = new IdempotencyKeys,
-    ) {}
+    ) {
+        $routes = array_merge(...array_map(fn (Endpoints $some): array => $some->routes(), $endpoints));
+        uksort($routes, fn (string $one, string $other): int => substr_count($one, '{id}') <=> substr_count($other, '{id}'));
+        $patterns = array_map(fn (string $route): string => '#^'.str_replace('{id}', '([^/]+)', $route).'$#', array_keys($routes));
+        $this->routes = array_combine($patterns, array_values($routes));
+    }
 
     public function respondTo(string $method, string $path, Response $response): void
     {
@@ -175,7 +177,7 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
         }
 
         $answer = fn (): Response => $this->events->during($id, $request->idempotencyKey, $version, function () use ($request, $endpoint, $version): Response {
-            $names = $this->expansion->requested($request);
+            $names = $this->expansion->requested($request, $version);
 
             return $this->expansion->apply($names, $endpoint($version), $request, $version);
         });
@@ -198,60 +200,12 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
     /** @return (callable(ApiVersion): Response)|null */
     private function endpoint(RecordedRequest $request): ?callable
     {
-        if (preg_match('#^/v1/(payment_intents|refunds|customers|payment_methods|setup_intents|products|prices|subscriptions|invoices)(?:/([^/]+)(?:/([^/]+)(?:/([^/]+))?)?)?$#', $request->path, $match) !== 1) {
-            return null;
-        }
-        $id = isset($match[2]) ? urldecode($match[2]) : '';
-        $innerId = isset($match[4]) ? urldecode($match[4]) : '';
-        if (in_array($id, ['search', 'upcoming'], true)) {
-            return null;
+        foreach ($this->routes as $pattern => $answer) {
+            if (preg_match($pattern, "{$request->method} {$request->path}", $match) === 1) {
+                return fn (ApiVersion $version): Response => $answer($request, $version, urldecode($match[1] ?? ''), urldecode($match[2] ?? ''));
+            }
         }
 
-        return match ($request->method.' '.$match[1].($id === '' ? '' : '/{id}').(isset($match[3]) ? '/'.$match[3] : '').(isset($match[4]) ? '/{id}' : '')) {
-            'POST payment_intents' => fn (ApiVersion $version): Response => $this->paymentIntents->create($request, $version),
-            'GET payment_intents/{id}' => fn (ApiVersion $version): Response => $this->paymentIntents->retrieve($request, $id, $version),
-            'POST payment_intents/{id}' => fn (ApiVersion $version): Response => $this->paymentIntents->update($request, $id, $version),
-            'POST payment_intents/{id}/cancel' => fn (ApiVersion $version): Response => $this->paymentIntents->cancel($request, $id, $version),
-            'POST payment_intents/{id}/confirm' => fn (ApiVersion $version): Response => $this->paymentIntents->confirm($request, $id, $version),
-            'POST payment_intents/{id}/capture' => fn (ApiVersion $version): Response => $this->paymentIntents->capture($request, $id, $version),
-            'POST refunds' => fn (ApiVersion $version): Response => $this->refunds->create($request, $version),
-            'GET refunds/{id}' => fn (ApiVersion $version): Response => $this->refunds->retrieve($request, $id, $version),
-            'POST refunds/{id}' => fn (ApiVersion $version): Response => $this->refunds->update($request, $id, $version),
-            'POST refunds/{id}/cancel' => fn (ApiVersion $version): Response => $this->refunds->cancel($request, $id, $version),
-            'POST customers' => fn (ApiVersion $version): Response => $this->customers->create($request, $version),
-            'GET customers/{id}' => fn (ApiVersion $version): Response => $this->customers->retrieve($request, $id, $version),
-            'POST customers/{id}' => fn (ApiVersion $version): Response => $this->customers->update($request, $id, $version),
-            'DELETE customers/{id}' => fn (ApiVersion $version): Response => $this->customers->delete($request, $id, $version),
-            'GET customers/{id}/payment_methods' => fn (ApiVersion $version): Response => $this->paymentMethods->listOfCustomer($request, $id, $version),
-            'GET customers/{id}/payment_methods/{id}' => fn (ApiVersion $version): Response => $this->paymentMethods->retrieveOfCustomer($request, $id, $innerId, $version),
-            'GET payment_methods' => fn (ApiVersion $version): Response => $this->paymentMethods->list($request, $version),
-            'POST payment_methods' => fn (ApiVersion $version): Response => $this->paymentMethods->create($request, $version),
-            'POST payment_methods/{id}' => fn (ApiVersion $version): Response => $this->paymentMethods->update($request, $id, $version),
-            'GET payment_methods/{id}' => fn (ApiVersion $version): Response => $this->paymentMethods->retrieve($request, $id, $version),
-            'POST payment_methods/{id}/attach' => fn (ApiVersion $version): Response => $this->paymentMethods->attach($request, $id, $version),
-            'POST payment_methods/{id}/detach' => fn (ApiVersion $version): Response => $this->paymentMethods->detach($request, $id, $version),
-            'POST setup_intents' => fn (ApiVersion $version): Response => $this->setupIntents->create($request, $version),
-            'GET setup_intents/{id}' => fn (ApiVersion $version): Response => $this->setupIntents->retrieve($request, $id, $version),
-            'POST setup_intents/{id}' => fn (ApiVersion $version): Response => $this->setupIntents->update($request, $id, $version),
-            'POST setup_intents/{id}/cancel' => fn (ApiVersion $version): Response => $this->setupIntents->cancel($request, $id, $version),
-            'POST setup_intents/{id}/confirm' => fn (ApiVersion $version): Response => $this->setupIntents->confirm($request, $id, $version),
-            'GET products' => fn (ApiVersion $version): Response => $this->products->list($request, $version),
-            'POST products' => fn (ApiVersion $version): Response => $this->products->create($request, $version),
-            'GET products/{id}' => fn (ApiVersion $version): Response => $this->products->retrieve($request, $id, $version),
-            'POST products/{id}' => fn (ApiVersion $version): Response => $this->products->update($request, $id, $version),
-            'DELETE products/{id}' => fn (ApiVersion $version): Response => $this->products->delete($request, $id),
-            'GET prices' => fn (ApiVersion $version): Response => $this->prices->list($request, $version),
-            'POST prices' => fn (ApiVersion $version): Response => $this->prices->create($request, $version),
-            'GET prices/{id}' => fn (ApiVersion $version): Response => $this->prices->retrieve($request, $id, $version),
-            'POST prices/{id}' => fn (ApiVersion $version): Response => $this->prices->update($request, $id, $version),
-            'GET subscriptions' => fn (ApiVersion $version): Response => $this->subscriptions->list($request, $version),
-            'POST subscriptions' => fn (ApiVersion $version): Response => $this->subscriptions->create($request, $version),
-            'GET subscriptions/{id}' => fn (ApiVersion $version): Response => $this->subscriptions->retrieve($request, $id, $version),
-            'POST subscriptions/{id}' => fn (ApiVersion $version): Response => $this->subscriptions->update($request, $id, $version),
-            'DELETE subscriptions/{id}' => fn (ApiVersion $version): Response => $this->subscriptions->cancel($request, $id, $version),
-            'GET invoices' => fn (ApiVersion $version): Response => $this->invoices->list($request, $version),
-            'GET invoices/{id}' => fn (ApiVersion $version): Response => $this->invoices->retrieve($request, $id, $version),
-            default => null,
-        };
+        return null;
     }
 }

@@ -37,6 +37,25 @@ final readonly class SubscriptionTimes
     }
 
     /**
+     * Some days of the current period go by. What your application then changes is prorated from that moment.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/prorations
+     */
+    public function daysPass(int $days): void
+    {
+        $subscription = $this->running();
+        $time = $subscription->now() + $days * 24 * 60 * 60;
+        if ($days < 1 || ($time >= $subscription->periodEnd && $subscription->status !== 'paused')) {
+            $left = intdiv($subscription->periodEnd - $subscription->now(), 24 * 60 * 60);
+            throw new StripeFakeException("The current period of the subscription {$this->id} has {$left} whole days left, so {$days} days cannot pass in it. Use ".($subscription->status === 'trialing' ? 'trialEnds()' : 'renews()').' for the next one.');
+        }
+        if ($subscription->phaseEnd !== null && $time >= $subscription->phaseEnd) {
+            throw $this->phaseEndsFirst($subscription);
+        }
+        $this->renewals->pass($subscription, $time);
+    }
+
+    /**
      * The period or trial is over, and the card is declined. The subscription is past_due and Stripe will try again.
      *
      * @link https://docs.stripe.com/declines/codes
@@ -75,7 +94,7 @@ final readonly class SubscriptionTimes
         CardDecline::ensureSupported($declineCode);
 
         $invoice = $this->failed();
-        $this->ensureCard($invoice->subscription);
+        $this->ensureCard($this->started());
         $this->renewals->retry($invoice, new PlannedOutcome(Outcome::Declines, $declineCode));
     }
 
@@ -101,7 +120,7 @@ final readonly class SubscriptionTimes
      */
     public function trialEnds(): void
     {
-        $this->renewals->endTrial($this->inTrial());
+        $this->renewals->endTrial($this->withoutPhaseEnd($this->inTrial()));
     }
 
     /**
@@ -112,6 +131,11 @@ final readonly class SubscriptionTimes
     public function expires(): void
     {
         $subscription = $this->running();
+        if ($subscription->pendingUpdate !== null) {
+            $this->billing->dropPendingUpdate($subscription);
+
+            return;
+        }
         if ($subscription->status !== 'incomplete') {
             throw new StripeFakeException("Only a subscription whose first payment is still open expires. Its status is {$subscription->status}.");
         }
@@ -127,9 +151,9 @@ final readonly class SubscriptionTimes
      */
     public function ends(): WebhookEvent
     {
-        $subscription = $this->started();
-        if (! $subscription->cancelsAtPeriodEnd) {
-            throw new StripeFakeException("The subscription {$this->id} goes on after its period, because cancel_at_period_end is false. Use ".($subscription->status === 'trialing' ? 'trialEnds()' : 'renews()').'.');
+        $subscription = $this->withoutPhaseEnd($this->started());
+        if (! $subscription->endsWithPeriod()) {
+            throw new StripeFakeException("The subscription {$this->id} goes on after its period, because it is not set to end then. Use ".($subscription->status === 'trialing' ? 'trialEnds()' : 'renews()').'.');
         }
 
         return $this->billing->endWithPeriod($subscription);
@@ -159,9 +183,9 @@ final readonly class SubscriptionTimes
     /** One that goes on when its period is over. */
     private function renewable(): Subscription
     {
-        $subscription = $this->started();
+        $subscription = $this->withoutPhaseEnd($this->started());
 
-        return $subscription->cancelsAtPeriodEnd
+        return $subscription->endsWithPeriod()
             ? throw new StripeFakeException("The subscription {$this->id} is set to end with its period. Use ends().")
             : $subscription;
     }
@@ -203,6 +227,17 @@ final readonly class SubscriptionTimes
         }
     }
 
+    /** One whose schedule has nothing to do before the period is over. */
+    private function withoutPhaseEnd(Subscription $subscription): Subscription
+    {
+        return $subscription->phaseEnd !== null && $subscription->phaseEnd <= $subscription->periodEnd ? throw $this->phaseEndsFirst($subscription) : $subscription;
+    }
+
+    private function phaseEndsFirst(Subscription $subscription): StripeFakeException
+    {
+        return new StripeFakeException("The current phase of the schedule {$subscription->schedule} ends first, and it changes the subscription {$this->id}. Use subscriptionSchedule('{$subscription->schedule}')->phaseEnds().");
+    }
+
     /** One that reaches the end of its period. */
     private function started(): Subscription
     {
@@ -210,7 +245,7 @@ final readonly class SubscriptionTimes
 
         return match ($subscription->status) {
             'incomplete' => throw new StripeFakeException("The first payment of the subscription {$this->id} is still open, so Stripe gives it up before its period ends. Use expires()."),
-            'paused' => throw new StripeFakeException("The subscription {$this->id} is paused, so its periods do not go on. stripe-fake does not support resuming it."),
+            'paused' => throw new StripeFakeException("The subscription {$this->id} is paused, so its periods do not go on. Resume it through stripe-php first."),
             default => $subscription,
         };
     }

@@ -1,10 +1,10 @@
 ---
-description: Check that money lands in the right connected account and never on your platform.
+description: Check that money lands in the right connected account, that you keep your fee, and that nobody books a host whom Stripe has not checked.
 ---
 
 # Take a booking for a host
 
-A holiday site takes deposits straight into each host's own Stripe account. One missing header, and the platform keeps the money.
+A holiday site takes deposits straight into each host's own Stripe account, and keeps a tenth. One missing header, and the platform keeps the money.
 
 ## The code
 
@@ -18,8 +18,18 @@ Expectations look at your own account unless you name another. Checking both cat
 
 <<< ../../tests/Examples/MarketplaceTest.php#deposit
 
+## The platform keeps its share
+
+<<< ../../tests/Examples/MarketplaceTest.php#fee
+
+## A new host has to be checked first
+
+`finishesOnboarding()` is the owner filling in Stripe's form, and Stripe agreeing.
+
+<<< ../../tests/Examples/MarketplaceTest.php#onboarding
+
 ## Refunds come from the host too
 
 <<< ../../tests/Examples/MarketplaceTest.php#refund
 
-Each account has its own payments, customers, cards and idempotency keys. The fake accepts any account ID, and does not check that the account is connected to you. Application fees and transfers are not supported yet.
+Each account has its own payments, customers, cards and idempotency keys. Transfers, payouts and separate charges work as well. The connected accounts follow Stripe's documentation, because they could not be [compared with Stripe](/reference/limits).

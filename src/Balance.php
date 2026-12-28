@@ -1,0 +1,112 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+use Closure;
+
+/**
+ * The money of an account, and everything that changed it. Stripe's fees depend on the account and the card, so the fake takes none.
+ *
+ * @internal
+ *
+ * @link https://docs.stripe.com/api/balance_transactions
+ */
+final readonly class Balance implements Endpoints
+{
+    /** What Stripe calls each type in its reports, when that is another word. */
+    private const REPORTED_AS = ['payment' => 'charge', 'adjustment' => 'dispute'];
+
+    private const DAYS_UNTIL_AVAILABLE = 7;
+
+    public function __construct(private Library $library) {}
+
+    /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
+    public function routes(): array
+    {
+        return [
+            'GET /v1/balance' => $this->retrieve(...),
+            'GET /v1/balance_transactions/{id}' => $this->transaction(...),
+        ];
+    }
+
+    /**
+     * @param  string  $source  The ID of the charge, refund or other object that moved the money.
+     * @param  string|null  $reported  What Stripe calls it in its reports, when that does not follow from the type.
+     * @param  int  $fee  What your platform keeps of the money of a connected account.
+     */
+    public function add(string $id, string $type, string $source, int $amount, string $currency, ?string $description, ?string $account, bool $isAvailable = false, int $fee = 0, ?string $reported = null): void
+    {
+        $this->library->add(new Record('balance_transaction', $id, $account, [
+            'amount' => $amount,
+            'available_on' => $isAvailable ? time() : intdiv(time(), 86400) * 86400 + self::DAYS_UNTIL_AVAILABLE * 86400,
+            'balance_type' => 'payments',
+            'currency' => $currency,
+            'description' => $description,
+            'fee' => $fee,
+            'fee_details' => $fee === 0 ? [] : [['amount' => $fee, 'application' => Accounts::APPLICATION, 'currency' => $currency, 'description' => 'Application fee', 'type' => 'application_fee']],
+            'net' => $amount - $fee,
+            'reporting_category' => $reported ?? self::REPORTED_AS[$type] ?? $type,
+            'source' => $source,
+            'status' => $isAvailable ? 'available' : 'pending',
+            'type' => $type,
+        ]));
+    }
+
+    /** The days have passed after which Stripe lets an account use its money. */
+    public function settle(?string $account): Record
+    {
+        foreach ($this->library->records('balance_transaction', $account) as $transaction) {
+            if ($transaction->values['status'] === 'pending') {
+                $transaction->values['status'] = 'available';
+                $transaction->values['available_on'] = min(time(), $transaction->number('available_on'));
+            }
+        }
+
+        return new Record('balance', '', $account, $this->amounts($account));
+    }
+
+    /** @param  'available'|'pending'  $status */
+    public function in(string $currency, string $status, ?string $account): int
+    {
+        return array_sum(array_map(
+            fn (Record $transaction): int => $transaction->values['currency'] === $currency && $transaction->values['status'] === $status ? $transaction->number('net') : 0,
+            $this->library->records('balance_transaction', $account),
+        ));
+    }
+
+    /** @link https://docs.stripe.com/api/balance/balance_retrieve */
+    private function retrieve(RecordedRequest $request, ApiVersion $version): Response
+    {
+        Input::read($request, $version, 'GET /v1/balance');
+
+        return new Response(200, Specification::complete('balance', ['object' => 'balance', ...$this->amounts($request->account())], $version));
+    }
+
+    /** @return array<string, mixed> */
+    private function amounts(?string $account): array
+    {
+        $currencies = array_values(array_unique(array_map(fn (Record $transaction): string => (string) $transaction->text('currency'), $this->library->records('balance_transaction', $account))));
+        $amounts = fn (string $status): array => array_map(function (string $currency) use ($status, $account): array {
+            $amount = $status === 'none' ? 0 : $this->in($currency, $status === 'pending' ? 'pending' : 'available', $account);
+
+            return ['amount' => $amount, 'currency' => $currency, ...($status === 'none' ? [] : ['source_types' => ['card' => $amount]])];
+        }, $currencies === [] ? ['usd'] : $currencies);
+
+        return [
+            'available' => $amounts('available'),
+            'pending' => $amounts('pending'),
+            'refund_and_dispute_prefunding' => ['available' => $amounts('none'), 'pending' => $amounts('none')],
+        ];
+    }
+
+    /** @link https://docs.stripe.com/api/balance_transactions/retrieve */
+    private function transaction(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        Input::read($request, $version, 'GET /v1/balance_transactions/{id}');
+        $transaction = $this->library->record('balance_transaction', $id, $request->account()) ?? throw StripeError::noSuch(404, 'balance transaction', $id, 'id');
+
+        return new Response(200, $transaction->toArray($version));
+    }
+}

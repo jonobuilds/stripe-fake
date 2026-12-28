@@ -1,0 +1,121 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+/**
+ * Reads the line_items of Checkout, payment links and quotes.
+ *
+ * The errors come from Stripe test mode, checked on 2026-12-28.
+ *
+ * @internal
+ *
+ * @link https://docs.stripe.com/api/checkout/sessions/create#create_checkout_session-line_items
+ */
+final readonly class BasketReader
+{
+    public function __construct(private Library $library, private Catalogue $catalogue) {}
+
+    /**
+     * @param  array<array-key, mixed>  $given  What Input has read.
+     * @param  bool  $isTrial  Whether plans cost nothing yet.
+     * @param  int  $quantity  Of a line that names none. Checkout refuses that.
+     * @param  array{}|null  $metadata  What a line without metadata shows.
+     * @param  array<int, string>  $ids  Of the lines that were there before, by place.
+     */
+    public function read(array $given, ?string $account, bool $isTrial = false, int $quantity = 0, ?array $metadata = [], array $ids = []): Basket
+    {
+        $lines = $extras = [];
+        $currency = null;
+        foreach (array_values($given) as $place => $one) {
+            $one = is_array($one) ? $one : [];
+            $price = $this->price($one, $account, $place);
+            if ($currency !== null && $price->currency !== $currency) {
+                throw StripeError::refusedValue("All prices need the same currency. {$price->id} is in {$price->currency}, not in {$currency}.", "line_items[{$place}]");
+            }
+            $currency = $price->currency;
+            $count = is_int($one['quantity'] ?? null) ? $one['quantity'] : $quantity;
+            if ($count < 1) {
+                throw StripeError::refusedValue('This line needs a quantity.', "line_items[{$place}]");
+            }
+            $item = new InvoiceItem('', $price, $count, $isTrial && $price->recurring !== null ? 0 : $price->total($count), $account);
+            $item->description = $this->catalogue->nameOf($price);
+            $item->taxRates = $this->rates($one['tax_rates'] ?? null, $account, "line_items[{$place}][tax_rates]");
+            $lines[] = $line = InvoiceLine::ofItem($item, $ids[$place] ?? null);
+            $adjustable = $one['adjustable_quantity'] ?? null;
+            $extras[$line->id] = [
+                'adjustable_quantity' => is_array($adjustable) && ($adjustable['enabled'] ?? false) === true ? $adjustable + ['maximum' => 99, 'minimum' => 0] : null,
+                'metadata' => is_array($one['metadata'] ?? null) ? $one['metadata'] : $metadata,
+            ];
+        }
+
+        return new Basket($lines, [], extras: $extras);
+    }
+
+    /** @param  array<array-key, mixed>  $given */
+    private function price(array $given, ?string $account, int $place): Price
+    {
+        $id = $given['price'] ?? null;
+        if (is_string($id)) {
+            $price = $this->catalogue->price($id, $account) ?? throw StripeError::noSuchPrice($id, "line_items[{$place}][price]");
+
+            return $price->isActive ? $price : throw StripeError::refusedValue("The price {$id} is not active.", "line_items[{$place}]");
+        }
+        $data = is_array($given['price_data'] ?? null) ? $given['price_data'] : throw StripeError::refusedValue('This line needs a price or price_data.', "line_items[{$place}]");
+        $product = is_array($data['product_data'] ?? null) ? $this->product($data['product_data'], $account) : $data['product'] ?? null;
+        if (! is_string($product)) {
+            throw StripeError::refusedValue('price_data needs a product or product_data.', "line_items[{$place}][price_data]");
+        }
+        if ($this->catalogue->product($product, $account) === null) {
+            throw StripeError::noSuchProduct($product, "line_items[{$place}][price_data][product]");
+        }
+        $amount = $data['unit_amount'] ?? $data['unit_amount_decimal'] ?? null;
+        if (! is_numeric($amount) || $amount < 0) {
+            throw StripeError::refusedValue('price_data needs a unit_amount or a unit_amount_decimal.', "line_items[{$place}][price_data]");
+        }
+        $recurring = is_array($data['recurring'] ?? null) && is_string($data['recurring']['interval'] ?? null) ? $data['recurring'] : null;
+        $price = new Price(
+            $product,
+            strtolower(is_string($data['currency'] ?? null) ? $data['currency'] : ''),
+            (string) $amount,
+            $recurring === null ? null : ['interval' => $recurring['interval'], 'interval_count' => is_int($recurring['interval_count'] ?? null) ? $recurring['interval_count'] : 1],
+            is_string($data['tax_behavior'] ?? null) ? $data['tax_behavior'] : 'unspecified',
+            $account,
+        );
+        $price->isActive = false; // Checked in Stripe test mode on 2026-12-28.
+        $this->catalogue->add($price);
+
+        return $price;
+    }
+
+    /**
+     * Stripe sends no event about it, and it cannot be used again.
+     *
+     * @param  array<array-key, mixed>  $data
+     */
+    private function product(array $data, ?string $account): string
+    {
+        $product = new Product(Id::make('prod'), is_string($data['name'] ?? null) ? $data['name'] : '', $account);
+        $product->description = is_string($data['description'] ?? null) ? $data['description'] : null;
+        $product->images = array_values(array_filter(is_array($data['images'] ?? null) ? $data['images'] : [], is_string(...)));
+        $product->metadata = is_array($data['metadata'] ?? null) ? $data['metadata'] : [];
+        $product->unitLabel = is_string($data['unit_label'] ?? null) ? $data['unit_label'] : null;
+        $product->isActive = false;
+        $this->catalogue->add($product);
+
+        return $product->id;
+    }
+
+    /** @return list<Record> */
+    public function rates(mixed $given, ?string $account, string $param): array
+    {
+        $rates = [];
+        foreach (is_array($given) ? array_values($given) : [] as $position => $id) {
+            $id = is_string($id) ? $id : '';
+            $rates[] = $this->library->record('tax_rate', $id, $account) ?? throw StripeError::noSuch(400, 'tax rate', $id, "{$param}[{$position}]");
+        }
+
+        return $rates;
+    }
+}

@@ -165,9 +165,6 @@ it('names what it cannot expand instead of leaving the ID', function (Closure $c
         ->and(thrownBy($call)->getMessage())->toContain($named);
     StripeFake::finish();
 })->with([
-    'balance transaction' => [fn () => stripe()->refunds->create(['payment_intent' => paid(), 'expand' => ['balance_transaction']]), 'expanding balance_transaction'],
-    'below an object without data' => [fn () => stripe()->refunds->create(['payment_intent' => paid(), 'expand' => ['balance_transaction.source']]), 'expanding balance_transaction.source'],
-    'attempt of a setup' => [fn () => stripe()->setupIntents->create(['confirm' => true, 'payment_method' => 'pm_card_visa', 'return_url' => 'https://shop.test', 'expand' => ['latest_attempt']]), 'expanding latest_attempt'],
     'lists of a customer' => [fn () => stripe()->customers->create(['expand' => ['sources']]), 'expanding sources'],
     'charge of a payment that is processing' => [function () {
         test()->fake->nextConfirmation()->staysProcessing();

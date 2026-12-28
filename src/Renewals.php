@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
 use LogicException;
 
 /**
@@ -19,11 +20,13 @@ final readonly class Renewals
 {
     public function __construct(
         private Vault $vault,
-        private Catalogue $catalogue,
+        private Periods $periods,
         private Billing $billing,
         private PaymentIntents $payments,
         private SetupIntents $setups,
         private Events $events,
+        private Discounts $discounts,
+        public Waiting $waiting = new Waiting,
     ) {}
 
     /** The card that Stripe charges: that of the subscription, or else the default card of the customer. */
@@ -32,10 +35,19 @@ final readonly class Renewals
         return $this->vault->card($subscription->defaultPaymentMethod ?? $this->customer($subscription)->defaultPaymentMethod);
     }
 
-    /** What the next period costs. */
+    /** What the customer has to pay for the next period. */
     public function amount(Subscription $subscription): int
     {
-        return array_sum(array_map(fn (SubscriptionItem $item): int => $item->price->total($item->quantity), $subscription->items));
+        $next = clone $subscription;
+        $next->startNextPeriod();
+
+        return Invoice::preview($next, $this->customer($subscription), 'upcoming', $this->lines($next), ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd], isLater: true)->amountDue();
+    }
+
+    /** @return list<InvoiceLine> The current period, and what waited for this invoice. */
+    public function lines(Subscription $subscription): array
+    {
+        return [...PlanChanges::newestFirst($this->billing->waitingFor($subscription), $this->events->version() === ApiVersion::August2023), ...$this->periods->lines($subscription, $this->events->version())];
     }
 
     /**
@@ -44,24 +56,120 @@ final readonly class Renewals
      * @link https://docs.stripe.com/billing/invoices/subscription
      *
      * @param  PlannedOutcome|null  $chosen  What the test wants. The card decides when null.
+     * @param  (Closure(): void)|null  $atItsStart  What changes with the new period.
      */
-    public function renew(Subscription $subscription, ?PlannedOutcome $chosen = null): void
+    public function renew(Subscription $subscription, ?PlannedOutcome $chosen = null, ?Closure $atItsStart = null): void
     {
+        $this->pass($subscription, $subscription->periodEnd - 1);
         $customer = $this->customer($subscription);
+        $this->discounts->expire($subscription, $customer, $subscription->periodEnd);
         $before = clone $subscription;
+        $subscription->moveTo($subscription->periodEnd);
+        if ($subscription->goal !== null) {
+            $this->billing->dropPendingUpdate($subscription);
+        }
+        if ($atItsStart !== null) {
+            $atItsStart();
+        }
         $subscription->startNextPeriod();
-        $invoice = new Invoice($subscription, $customer, $this->catalogue->invoiceLines($subscription));
+        $known = array_column($this->billing->waitingFor($subscription), 'id');
+        $invoice = Invoice::ofPeriod($subscription, $customer, $this->lines($subscription));
         $subscription->latestInvoice = $invoice;
         $this->billing->add($subscription, $invoice);
-        if ($subscription->status !== 'unpaid') {
+        foreach ($invoice->lines() as $line) {
+            if ($line->item instanceof InvoiceItem && ! in_array($line->item->id, $known, true)) {
+                $this->billing->addItem($line->item);
+            }
+        }
+        $paused = $subscription->pausedCollection['behavior'] ?? null;
+        $isCollected = $subscription->status !== 'unpaid' && $paused !== 'keep_as_draft';
+        if ($isCollected) {
             $invoice->collectLater();
         }
         $this->events->record('invoice.created', $invoice);
         $this->events->changed('customer.subscription.updated', $before, $subscription);
+        $this->discounts->use($invoice);
 
+        if ($this->waiting->isOn) {
+            return; // Time goes on, and pass() comes to it.
+        }
         // "invoices continue to generate", but nothing is collected: https://docs.stripe.com/billing/subscriptions/overview#unpaid-subscriptions
-        if ($subscription->status !== 'unpaid') {
+        if ($isCollected && $paused === null && ! $invoice->isSent()) {
             $this->collect($subscription, $invoice, $customer, $chosen);
+        } elseif ($isCollected) {
+            $this->finish($invoice, $customer);
+        }
+    }
+
+    /**
+     * What happens by itself while time passes: invoices become final, and a pause of the collection ends.
+     *
+     * @param  int  $time  Until when.
+     */
+    public function pass(Subscription $subscription, int $time): void
+    {
+        if ($subscription->goal !== null && ($subscription->pendingUpdate['expires'] ?? 0) <= $time) {
+            $this->billing->dropPendingUpdate($subscription);
+        }
+        foreach ($this->billing->invoices($subscription->account) as $invoice) {
+            if ($invoice->subscription === $subscription && $invoice->isDraft() && $invoice->isCollecting && $invoice->nextAttemptAt !== null && $invoice->nextAttemptAt <= $time) {
+                $subscription->moveTo($invoice->nextAttemptAt);
+                if ($invoice->isSent() || $subscription->pausedCollection !== null) {
+                    $this->finish($invoice, $this->customer($subscription));
+                } else {
+                    $this->collect($subscription, $invoice, $this->customer($subscription), null);
+                }
+            }
+        }
+        $resumesAt = $subscription->pausedCollection['resumes_at'] ?? null;
+        if ($resumesAt !== null && $resumesAt <= $time) {
+            $before = clone $subscription;
+            $subscription->moveTo($resumesAt);
+            $subscription->pausedCollection = null;
+            $this->events->changed('customer.subscription.updated', $before, $subscription);
+        }
+        $latest = $subscription->latestInvoice;
+        if ($latest?->status === 'open' && $latest->isSent() && $latest->dueDate !== null && $latest->dueDate <= $time && $subscription->status === 'active') {
+            $subscription->moveTo($latest->dueDate);
+            $this->billing->markDelinquent($latest, true);
+            $this->becomePastDue($subscription);
+        }
+        $subscription->moveTo($time);
+    }
+
+    /**
+     * An invoice becomes final without charging a card: Stripe sends it, or the collection is paused.
+     *
+     * @link https://docs.stripe.com/billing/collection-method
+     * @link https://docs.stripe.com/billing/subscriptions/pause-payment
+     */
+    private function finish(Invoice $invoice, Customer $customer): void
+    {
+        $subscription = $this->subscription($invoice);
+        $draft = clone $invoice;
+        $invoice->finalize($customer->nextInvoiceNumber());
+        $this->billing->applyBalance($invoice);
+        if ($invoice->amountDue() === 0) {
+            $invoice->pay();
+            $this->events->record('invoice.finalized', $invoice);
+            $this->billing->settled($invoice, $draft);
+
+            return;
+        }
+        $this->giveUpSetup($subscription);
+        $this->payments->forInvoice($invoice, $this->card($subscription), isOffSession: true);
+        $this->events->record('invoice.finalized', $invoice);
+        if ($invoice->isSent()) {
+            $this->events->changed('invoice.updated', $draft, $invoice);
+            $this->events->record('invoice.sent', $invoice);
+
+            return;
+        }
+        if (($subscription->pausedCollection['behavior'] ?? null) === 'void') {
+            $this->billing->voidInvoice($invoice, $draft);
+        } else {
+            $invoice->givenUpFor = 'subscription_paused';
+            $this->billing->giveUp($invoice, $draft);
         }
     }
 
@@ -69,9 +177,10 @@ final readonly class Renewals
     public function endTrial(Subscription $subscription): void
     {
         $withoutCard = $this->card($subscription) === null ? $subscription->whenTrialEndsWithoutCard : null;
-        if ($subscription->cancelsAtPeriodEnd || $withoutCard === 'cancel') {
+        $isSent = $subscription->collectionMethod === 'send_invoice';
+        if ($subscription->endsWithPeriod() || ($withoutCard === 'cancel' && ! $isSent)) {
             $this->billing->endWithPeriod($subscription);
-        } elseif ($withoutCard === 'pause') {
+        } elseif ($withoutCard === 'pause' && ! $isSent) {
             $before = clone $subscription;
             $subscription->pause();
             $this->events->changed('customer.subscription.updated', $before, $subscription);
@@ -104,7 +213,7 @@ final readonly class Renewals
      */
     public function giveUp(Invoice $invoice, string $status): void
     {
-        $subscription = $invoice->subscription;
+        $subscription = $this->subscription($invoice);
         $before = clone $invoice;
         $this->moveToNextAttempt($invoice);
         $this->charge($invoice, $before, new PlannedOutcome(Outcome::Declines, 'generic_decline'));
@@ -118,6 +227,7 @@ final readonly class Renewals
         if ($status === 'canceled') {
             $subscription->endUnpaid();
             $this->events->record('customer.subscription.deleted', $subscription);
+            $this->billing->tellSchedule($subscription);
         } else {
             $subscription->status = $status;
             $this->events->changed('customer.subscription.updated', $before, $subscription);
@@ -128,7 +238,8 @@ final readonly class Renewals
     {
         $draft = clone $invoice;
         $invoice->finalize($customer->nextInvoiceNumber());
-        if ($invoice->amount === 0) {
+        $this->billing->applyBalance($invoice);
+        if ($invoice->amountDue() === 0) {
             $invoice->pay();
             $this->events->record('invoice.finalized', $invoice);
             $this->billing->settled($invoice, $draft);
@@ -158,7 +269,7 @@ final readonly class Renewals
      */
     private function charge(Invoice $invoice, Invoice $before, ?PlannedOutcome $chosen): bool
     {
-        $card = $this->card($invoice->subscription);
+        $card = $this->card($this->subscription($invoice));
         if ($card === null || $invoice->payment === null) {
             return false;
         }
@@ -173,7 +284,7 @@ final readonly class Renewals
         if ($invoice->payment->status === 'requires_action') {
             $invoice->attemptCount += $hasReachedBank ? 1 : 0; // When Stripe itself asks for authentication, the attempt does not count.
             $this->billing->waitForCustomer($invoice, $before);
-            $this->becomePastDue($invoice->subscription);
+            $this->becomePastDue($this->subscription($invoice));
 
             return true;
         }
@@ -181,10 +292,16 @@ final readonly class Renewals
         return false;
     }
 
+    private function subscription(Invoice $invoice): Subscription
+    {
+        return $invoice->subscription ?? throw new LogicException('Only the invoices of a subscription renew it.');
+    }
+
     /** The time of the next attempt has come. */
     private function moveToNextAttempt(Invoice $invoice): void
     {
-        $invoice->subscription->moveTo($invoice->nextAttemptAt ?? $invoice->subscription->now());
+        $subscription = $this->subscription($invoice);
+        $subscription->moveTo($invoice->nextAttemptAt ?? $subscription->now());
     }
 
     private function becomePastDue(Subscription $subscription): void
@@ -200,7 +317,7 @@ final readonly class Renewals
         $setup = $subscription->pendingSetup;
         if ($setup !== null && $this->events->version() === ApiVersion::August2023) {
             $subscription->pendingSetup = null; // Without an event about the subscription.
-            $this->setups->giveUp($setup);
+            $this->setups->giveUp($setup, 'abandoned');
         }
     }
 

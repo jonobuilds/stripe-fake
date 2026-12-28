@@ -1,0 +1,95 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+/**
+ * What the payments of a platform do with the money of connected accounts.
+ *
+ * Follows Stripe's documentation. It was not compared with Stripe test mode, which needs an account that is signed up for Connect.
+ *
+ * @internal
+ *
+ * @link https://docs.stripe.com/connect/charges
+ */
+final readonly class Connect
+{
+    public function __construct(
+        private Library $library,
+        private Events $events,
+        private Balance $balance,
+        public Accounts $accounts,
+        private Transfers $transfers,
+        private ApplicationFees $fees,
+    ) {}
+
+    /**
+     * A payment has taken its money. On a connected account your platform gets its fee. With a destination, all of the
+     * money goes on to that account, and the fee comes back.
+     *
+     * @link https://docs.stripe.com/connect/destination-charges
+     * @link https://docs.stripe.com/connect/direct-charges
+     */
+    public function pass(PaymentIntent $payment, Charge $charge, int $amount): void
+    {
+        $terms = $payment->terms;
+        // "we cap the application fee at the captured amount"
+        $fee = $terms->fee === null ? 0 : min($terms->fee, $amount);
+        $isDirect = $terms->destination === null && $payment->account !== null;
+        $this->balance->add($charge->balanceTransaction, 'charge', $charge->id, $amount, $payment->currency, $charge->description, $payment->account, $charge->isAvailable, $isDirect ? $fee : 0);
+        if ($isDirect && $fee > 0) {
+            $charge->fee = $this->fees->take($fee, $payment->currency, (string) $payment->account, $charge->id, null, $charge->isAvailable);
+        }
+        if ($terms->destination === null) {
+            return;
+        }
+        $charge->transfer = $this->transfers->send(min($terms->amount ?? $amount, $amount), $payment->currency, $terms->destination, $payment->account, $charge, fee: $fee);
+        $this->events->record('transfer.created', $charge->transfer);
+        if ($fee > 0) {
+            $received = (string) $charge->transfer->text('destination_payment');
+            $charge->fee = $this->fees->take($fee, $payment->currency, $terms->destination, $received, $charge->id, $charge->isAvailable);
+            $shown = $this->library->record('received_payment', $received, $terms->destination)?->values['payment'] ?? null;
+            if ($shown instanceof ReceivedPayment) {
+                $shown->fee = $charge->fee->id;
+                $shown->feeAmount = $fee;
+            }
+        }
+    }
+
+    /**
+     * What a refund may ask for. The first two errors come from Stripe test mode, checked on 2026-12-28.
+     *
+     * @link https://docs.stripe.com/connect/destination-charges#issue-refunds
+     */
+    public static function ensureRefundable(Charge $charge, bool $isReversing, bool $isRefundingFee): void
+    {
+        if ($isReversing && $charge->transfer === null) {
+            throw StripeError::rule("The transfer of the charge {$charge->id} cannot be reversed, because it has none.");
+        }
+        if ($isRefundingFee && $charge->fee === null) {
+            throw StripeError::rule("The charge {$charge->id} has no application fee to refund.");
+        }
+        if ($isRefundingFee && $charge->transfer !== null && ! $isReversing) {
+            throw StripeError::rule('refund_application_fee also needs reverse_transfer for a payment with a destination.');
+        }
+    }
+
+    /**
+     * "If the refund results in the entire charge being refunded, the entire transfer is reversed. Otherwise, a proportional amount"
+     *
+     * @param  bool  $isLast  Whether nothing of the payment is left after this refund.
+     */
+    public function giveBack(Refund $refund, Charge $charge, int $total, bool $isLast, bool $isReversing, bool $isRefundingFee): void
+    {
+        if ($isReversing && $charge->transfer !== null) {
+            $amount = ApplicationFees::share($charge->transfer->number('amount'), $charge->transfer->number('amount_reversed'), $refund->amount, $total, $isLast);
+            if ($amount > 0) {
+                $refund->transferReversal = $this->transfers->reverse($charge->transfer, $amount, $refund)->id;
+            }
+        }
+        if ($isRefundingFee && $charge->fee !== null) {
+            $this->fees->refundPart($charge->fee, $refund->amount, $total, $isLast);
+        }
+    }
+}

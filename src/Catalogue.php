@@ -17,6 +17,8 @@ final class Catalogue
     /** @link https://docs.stripe.com/api/prices/create "Maximum of three years interval allowed" */
     private const LONGEST_INTERVAL = ['day' => 1095, 'week' => 156, 'month' => 36, 'year' => 3];
 
+    public function __construct(private readonly Library $library, private readonly Usage $usage) {}
+
     /** @var array<string, Product> */
     private array $products = [];
 
@@ -41,13 +43,33 @@ final class Catalogue
         return $this->products[$this->slot($id, $account)] ?? null;
     }
 
-    /** @return list<InvoiceLine> What a subscription costs for its current period. */
-    public function invoiceLines(Subscription $subscription): array
+    /**
+     * @param  array{start: int, end: int}|null  $period  The current one when null.
+     * @return list<InvoiceLine> What a subscription costs for a period.
+     */
+    public function invoiceLines(Subscription $subscription, ?array $period = null): array
+    {
+        return array_values(array_filter(array_map(
+            fn (SubscriptionItem $item): ?InvoiceLine => $item->isMetered()
+                ? $this->usage->line($subscription, $item, $this->nameOf($item->price))
+                : InvoiceLine::ofPeriod($subscription, $item, $this->nameOf($item->price), $period),
+            $subscription->items,
+        )));
+    }
+
+    /** @return list<InvoiceLine> What was used in the current period, which ends now. */
+    public function lastUsage(Subscription $subscription): array
     {
         return array_map(
-            fn (SubscriptionItem $item): InvoiceLine => new InvoiceLine($subscription, $item, $this->product($item->price->product, $item->price->account)->name ?? ''),
-            $subscription->items,
+            fn (SubscriptionItem $item): InvoiceLine => $this->usage->lastLine($subscription, $item, $this->nameOf($item->price)),
+            array_values(array_filter($subscription->items, fn (SubscriptionItem $item): bool => $item->isMetered())),
         );
+    }
+
+    /** What the product of a price is called. */
+    public function nameOf(Price $price): string
+    {
+        return $this->product($price->product, $price->account)->name ?? '';
     }
 
     public function price(string $id, ?string $account): ?Price
@@ -76,6 +98,11 @@ final class Catalogue
         return array_filter($this->prices, fn (Price $price): bool => $price->account === $account);
     }
 
+    public function deletePrice(Price $price): void
+    {
+        unset($this->prices[$price->id]);
+    }
+
     public function delete(Product $product): void
     {
         $slot = $this->slot($product->id, $product->account);
@@ -89,21 +116,66 @@ final class Catalogue
     }
 
     /** @link https://docs.stripe.com/api/prices/create */
-    public function newPrice(Parameters $params, string $product, ?string $account): Price
+    public function newPrice(Parameters $params, string $product, ?string $account, ?string $id = null): Price
     {
         $currency = strtolower($params->required('currency')); // Stripe test mode accepts capitals here, checked on 2026-12-28.
         if (preg_match('/^[a-z]{3}$/', $currency) !== 1) {
             throw $params->unsupported("the currency '{$currency}' (Stripe documents three-letter codes)");
         }
 
-        return new Price(
+        $recurring = $params->has('recurring') ? $params->nested('recurring', ['interval', 'interval_count', 'usage_type', 'meter', 'aggregate_usage']) : null;
+        $isMetered = $recurring?->oneOf('usage_type', ['licensed', 'metered']) === 'metered';
+        $meter = $isMetered ? $this->meter($recurring, $account) : null;
+        $aggregate = $recurring?->oneOf('aggregate_usage', ['last_during_period', 'last_ever', 'max', 'sum']);
+        if (! $isMetered && ($aggregate !== null || $recurring?->has('meter') === true)) {
+            throw StripeError::catalogueRule('Only a price with the usage_type metered takes aggregate_usage or meter.');
+        }
+
+        $price = new Price(
             product: $product,
             currency: $currency,
             amount: $this->amount($params),
-            recurring: $params->has('recurring') ? $this->recurring($params->nested('recurring', ['interval', 'interval_count', 'usage_type'])) : null,
+            recurring: $recurring === null ? null : $this->recurring($recurring),
             taxBehaviour: $params->oneOf('tax_behavior', ['exclusive', 'inclusive', 'unspecified']) ?? 'unspecified',
             account: $account,
+            id: $id,
+            usageType: $isMetered ? 'metered' : 'licensed',
+            meter: $meter?->id,
+            aggregateUsage: $aggregate,
         );
+        $formula = $meter?->map('default_aggregation')['formula'] ?? $aggregate;
+        $price->counts = is_string($formula) ? $formula : 'sum';
+
+        return $price;
+    }
+
+    /** Newer API versions bill usage by what a meter counts. Checked in Stripe test mode on 2026-12-28. */
+    private function meter(Parameters $recurring, ?string $account): ?Record
+    {
+        $id = $recurring->string('meter');
+        if ($id === null) {
+            return $this->usage->isOlder() ? null : throw StripeError::catalogueRule('A price with the usage_type metered needs a meter.');
+        }
+
+        return $this->library->record('billing.meter', $id, $account) ?? throw StripeError::noSuch(400, 'meter', $id, $recurring->name('meter'));
+    }
+
+    /**
+     * The price that Stripe makes from price_data, for a product that exists.
+     *
+     * @link https://docs.stripe.com/products-prices/manage-prices#create-price-inline
+     */
+    public function priceFromData(Parameters $params, ?string $account): Price
+    {
+        $product = $params->required('product');
+        if ($this->product($product, $account) === null) {
+            throw StripeError::noSuchProduct($product, $params->name('product'));
+        }
+        $price = $this->newPrice($params, $product, $account);
+        $price->isActive = false; // Checked in Stripe test mode on 2026-12-28.
+        $this->add($price);
+
+        return $price;
     }
 
     /** The codes and params come from Stripe test mode, checked on 2026-12-28. */
@@ -146,7 +218,6 @@ final class Catalogue
         if ($count > $longest) {
             throw StripeError::refusedValue("A price with the interval {$interval} can have an interval_count of at most {$longest}.", $params->name('interval_count'));
         }
-        $params->oneOf('usage_type', ['licensed']);
 
         return ['interval' => $interval, 'interval_count' => $count];
     }

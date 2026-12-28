@@ -1,0 +1,362 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+use Closure;
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+
+/**
+ * Payments that a cardholder disputes with their bank, warnings of fraud, and payments that wait for a review.
+ *
+ * Checked in Stripe test mode on 2026-12-28, except for reviews, which need Radar for Fraud Teams.
+ *
+ * @internal
+ *
+ * @link https://docs.stripe.com/disputes/how-disputes-work
+ * @link https://docs.stripe.com/testing#disputes
+ */
+final readonly class Disputes implements Endpoints
+{
+    private const PATH = '/v1/disputes';
+
+    private const WARNINGS = '/v1/radar/early_fraud_warnings';
+
+    private const REVIEWS = '/v1/reviews';
+
+    /** The network code that goes with the reasons of Stripe's test cards. */
+    private const CODES = ['fraudulent' => '10.4', 'product_not_received' => '13.1'];
+
+    private const REASONS = [
+        'bank_cannot_process', 'check_returned', 'credit_not_processed', 'customer_initiated', 'debit_not_authorized', 'duplicate', 'fraudulent', 'general',
+        'incorrect_account_details', 'insufficient_funds', 'product_not_received', 'product_unacceptable', 'subscription_canceled', 'unrecognized',
+    ];
+
+    /** Days until the evidence has to be there, to the end of that day. */
+    private const DAYS_TO_ANSWER = 8;
+
+    public function __construct(private Library $library, private Events $events, private Balance $balance, private PaymentIntents $payments) {}
+
+    /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
+    public function routes(): array
+    {
+        $lists = new Lists($this->library);
+        $ofPayment = ['charge' => 'charge', 'payment_intent' => 'payment_intent'];
+
+        return [
+            'GET '.self::PATH => fn (RecordedRequest $request, ApiVersion $version): Response => $lists->list($request, $version, 'GET '.self::PATH, 'dispute', $ofPayment),
+            'GET '.self::PATH.'/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->retrieve($request, $version, 'GET '.self::PATH.'/{id}', 'dispute', $id, 'dispute'),
+            'POST '.self::PATH.'/{id}' => $this->update(...),
+            'POST '.self::PATH.'/{id}/close' => $this->accept(...),
+            'GET '.self::WARNINGS => fn (RecordedRequest $request, ApiVersion $version): Response => $lists->list($request, $version, 'GET '.self::WARNINGS, 'radar.early_fraud_warning', $ofPayment),
+            'GET '.self::WARNINGS.'/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->retrieve($request, $version, 'GET '.self::WARNINGS.'/{id}', 'radar.early_fraud_warning', $id, 'early_fraud_warning'),
+            'GET '.self::REVIEWS => fn (RecordedRequest $request, ApiVersion $version): Response => $lists->list($request, $version, 'GET '.self::REVIEWS, 'review', [], fn (array $review): bool => $review['open'] === true),
+            'GET '.self::REVIEWS.'/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->retrieve($request, $version, 'GET '.self::REVIEWS.'/{id}', 'review', $id, 'review'),
+            'POST '.self::REVIEWS.'/{id}/approve' => $this->approve(...),
+        ];
+    }
+
+    /** What some of Stripe's test cards do by themselves once a payment with them has succeeded. */
+    public function follow(PaymentIntent $payment): void
+    {
+        $charge = $payment->latestCharge;
+        if ($charge === null || ! $charge->isCaptured() || $charge->isFollowed) {
+            return;
+        }
+        $charge->isFollowed = true;
+        $this->events->afterwards(function () use ($charge): void {
+            match ($charge->testCard()) {
+                'pm_card_createDispute' => $this->open($charge, 'fraudulent', false),
+                'pm_card_createDisputeProductNotReceived' => $this->open($charge, 'product_not_received', false),
+                'pm_card_createDisputeInquiry' => $this->open($charge, 'fraudulent', true),
+                'pm_card_createIssuerFraudRecord' => $this->warn($charge),
+                default => null,
+            };
+        });
+    }
+
+    /** The charge that a test means: by its own ID, or by that of its payment. */
+    public function chargeOf(string $id): Charge
+    {
+        $payment = $this->payments->onAnyAccount($id) ?? $this->payments->withChargeAnywhere($id);
+        $charge = $payment?->latestCharge;
+        if ($charge === null || ! $charge->isCaptured()) {
+            throw new StripeFakeException("{$id} is not a payment or charge in this test that has taken money.");
+        }
+
+        return $charge;
+    }
+
+    /**
+     * The bank takes the money back, or only asks a question about the payment.
+     *
+     * @link https://docs.stripe.com/disputes/how-disputes-work#inquiries
+     */
+    public function open(Charge $charge, string $reason, bool $isInquiry): Record
+    {
+        if (! in_array($reason, self::REASONS, true)) {
+            throw new StripeFakeException("'{$reason}' is not a reason for a dispute. Use one of: ".implode(', ', self::REASONS).'.');
+        }
+        if ($this->ofCharge($charge) !== null) {
+            throw new StripeFakeException("The charge {$charge->id} is disputed already.");
+        }
+        $amount = $charge->payment->amountReceived - $charge->amountRefunded();
+        $dispute = new Record('dispute', Id::make('du'), $charge->payment->account);
+        $dispute->values = [
+            'amount' => $amount,
+            'balance_transactions' => [],
+            'charge' => $charge->id,
+            'currency' => $charge->payment->currency,
+            'evidence' => ['enhanced_evidence' => (object) [], 'product_description' => $isInquiry ? null : $charge->description],
+            'evidence_details' => [
+                'due_by' => (intdiv(time(), 86400) + self::DAYS_TO_ANSWER + 1) * 86400 - 1,
+                'enhanced_eligibility' => (object) [],
+                'has_evidence' => false,
+                'past_due' => false,
+                'submission_count' => 0,
+                'submission_method' => 'not_submitted',
+            ],
+            'intended_submission_method' => 'prefer_manual',
+            'is_charge_refundable' => $isInquiry,
+            'metadata' => [],
+            'payment_intent' => $charge->payment->id,
+            'payment_method_details' => [
+                'card' => ['brand' => $charge->brand(), 'case_type' => $isInquiry ? 'inquiry' : 'chargeback', 'network' => $charge->brand(), 'network_reason_code' => $isInquiry ? '10' : self::CODES[$reason] ?? null],
+                'type' => 'card',
+            ],
+            'reason' => $reason,
+            'status' => $isInquiry ? 'warning_needs_response' : 'needs_response',
+        ];
+        $this->library->add($dispute);
+        $charge->isDisputed = true;
+        if ($charge->announced !== null) {
+            $charge->announced['disputed'] = true; // Stripe sends no charge.updated about it.
+        }
+        if (! $isInquiry) {
+            $this->move($dispute, -$amount, "Chargeback withdrawal for {$charge->id}", isAvailable: $charge->isAvailable);
+        }
+        $this->events->record('charge.dispute.created', $dispute);
+        if (! $isInquiry) {
+            $this->events->record('charge.dispute.funds_withdrawn', $dispute);
+        }
+
+        return $dispute;
+    }
+
+    public function ofCharge(Charge $charge): ?Record
+    {
+        foreach ($this->library->records('dispute', $charge->payment->account) as $dispute) {
+            if ($dispute->text('charge') === $charge->id) {
+                return $dispute;
+            }
+        }
+
+        return null;
+    }
+
+    /** "You can't refund a payment while it's disputed", but you can refund one that the bank only asks about. */
+    public function ensureRefundable(Charge $charge): void
+    {
+        if ($this->ofCharge($charge)?->is('is_charge_refundable') === false) {
+            throw StripeError::chargeDisputed($charge->id);
+        }
+    }
+
+    /** A refund of everything answers the question of a bank, a warning and a review. */
+    public function wasRefunded(Charge $charge): void
+    {
+        if ($charge->amountRefunded() < $charge->payment->amountReceived) {
+            return;
+        }
+        $dispute = $this->ofCharge($charge);
+        if ($dispute !== null && str_starts_with((string) $dispute->text('status'), 'warning_') && $dispute->text('status') !== 'warning_closed') {
+            $this->close($dispute, 'warning_closed', isByYou: false);
+        }
+        foreach ($this->library->records('radar.early_fraud_warning', $charge->payment->account) as $warning) {
+            if ($warning->text('charge') === $charge->id && $warning->is('actionable')) {
+                $before = clone $warning;
+                $warning->values['actionable'] = false;
+                $this->events->changed('radar.early_fraud_warning.updated', $before, $warning);
+            }
+        }
+        foreach ($this->library->records('review', $charge->payment->account) as $review) {
+            if ($review->text('charge') === $charge->id && $review->is('open')) {
+                $this->endReview($review, 'refunded');
+            }
+        }
+    }
+
+    /** The one that a test means, whichever account it belongs to. */
+    public function named(string $id): Record
+    {
+        return $this->library->onAnyAccount('dispute', $id) ?? throw new StripeFakeException("There is no dispute with the ID {$id} in this test.");
+    }
+
+    /** What the bank decides. A won dispute brings the money back. */
+    public function decide(Record $dispute, bool $isWon): void
+    {
+        $status = (string) $dispute->text('status');
+        if (in_array($status, ['won', 'lost', 'warning_closed'], true)) {
+            throw new StripeFakeException("The dispute {$dispute->id} is closed already: its status is {$status}.");
+        }
+        if (str_starts_with($status, 'warning_')) {
+            $isWon ? $this->close($dispute, 'warning_closed', isByYou: false) : $this->escalate($dispute);
+
+            return;
+        }
+        if ($isWon) {
+            $dispute->values['is_charge_refundable'] = true;
+            $this->move($dispute, $dispute->number('amount'), 'Chargeback reversal for '.$dispute->text('charge'), isAvailable: false);
+        }
+        $this->close($dispute, $isWon ? 'won' : 'lost', isByYou: false);
+        if ($isWon) {
+            $this->events->record('charge.dispute.funds_reinstated', $dispute);
+        }
+    }
+
+    /** The question of a bank becomes a chargeback. */
+    private function escalate(Record $dispute): void
+    {
+        $before = clone $dispute;
+        $details = $dispute->map('payment_method_details');
+        $card = is_array($details['card'] ?? null) ? $details['card'] : [];
+        $dispute->values = [
+            'status' => 'needs_response',
+            'is_charge_refundable' => false,
+            'payment_method_details' => ['card' => ['case_type' => 'chargeback', 'network_reason_code' => self::CODES[$dispute->text('reason') ?? ''] ?? null] + $card] + $details,
+        ] + $dispute->values;
+        $this->move($dispute, -$dispute->number('amount'), 'Chargeback withdrawal for '.$dispute->text('charge'), isAvailable: false);
+        $this->events->changed('charge.dispute.updated', $before, $dispute);
+        $this->events->record('charge.dispute.funds_withdrawn', $dispute);
+    }
+
+    /** @link https://docs.stripe.com/api/radar/early_fraud_warnings */
+    public function warn(Charge $charge, string $type = 'made_with_stolen_card'): Record
+    {
+        $warning = $this->library->add(new Record('radar.early_fraud_warning', Id::make('issfr'), $charge->payment->account, [
+            'actionable' => $charge->amountRefunded() < $charge->payment->amountReceived && $this->ofCharge($charge) === null,
+            'charge' => $charge->id,
+            'fraud_type' => $type,
+            'payment_intent' => $charge->payment->id,
+        ]));
+        $this->events->record('radar.early_fraud_warning.created', $warning);
+
+        return $warning;
+    }
+
+    /** @link https://docs.stripe.com/radar/reviews */
+    public function review(Charge $charge): Record
+    {
+        if ($charge->payment->review !== null) {
+            throw new StripeFakeException("The payment {$charge->payment->id} has a review already.");
+        }
+        $review = $this->library->add(new Record('review', Id::make('prv'), $charge->payment->account, [
+            'charge' => $charge->id,
+            'open' => true,
+            'opened_reason' => 'manual',
+            'payment_intent' => $charge->payment->id,
+            'reason' => 'manual',
+        ]));
+        $charge->payment->review = $review->id;
+        $this->events->record('review.opened', $review);
+
+        return $review;
+    }
+
+    private function endReview(Record $review, string $reason): void
+    {
+        $review->values = ['closed_reason' => $reason, 'open' => false, 'reason' => $reason] + $review->values;
+        $this->events->record('review.closed', $review);
+    }
+
+    /** @link https://docs.stripe.com/api/radar/reviews/approve */
+    private function approve(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        Input::read($request, $version, 'POST '.self::REVIEWS.'/{id}/approve');
+        $review = $this->find('review', $id, $request, 'review');
+        if (! $review->is('open')) {
+            throw StripeError::rule("The review {$id} is closed already.");
+        }
+        $this->endReview($review, 'approved');
+
+        return new Response(200, $review->toArray($version));
+    }
+
+    /**
+     * Evidence goes to the bank at once unless submit is false. Two texts make Stripe decide in test mode.
+     *
+     * @link https://docs.stripe.com/api/disputes/update
+     * @link https://docs.stripe.com/testing#evidence
+     */
+    private function update(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        $given = Input::read($request, $version, 'POST '.self::PATH.'/{id}');
+        $dispute = $this->find('dispute', $id, $request, 'dispute');
+        if (in_array($dispute->text('status'), ['won', 'lost', 'warning_closed'], true) && isset($given['evidence'])) {
+            throw StripeError::rule("The dispute {$id} is closed, so it takes no more evidence.");
+        }
+        $isSubmitted = ($given['submit'] ?? isset($given['evidence'])) === true;
+        $before = clone $dispute;
+        $dispute->values = Input::merge($dispute->values, array_diff_key($given, ['submit' => 1]));
+        $evidence = $dispute->map('evidence');
+        $details = $dispute->map('evidence_details');
+        if (isset($given['evidence'])) {
+            $details['has_evidence'] = array_filter($evidence, fn (mixed $value): bool => $value !== null && $value !== '') !== [];
+        }
+        if ($isSubmitted) {
+            $details = ['submission_count' => (int) (is_int($details['submission_count'] ?? null) ? $details['submission_count'] : 0) + 1, 'submission_method' => 'manual'] + $details;
+            $dispute->values['status'] = str_starts_with((string) $dispute->text('status'), 'warning_') ? 'warning_under_review' : 'under_review';
+        }
+        $dispute->values['evidence_details'] = $details;
+        $this->events->changed('charge.dispute.updated', $before, $dispute);
+        $response = new Response(200, $dispute->toArray($version));
+        $text = $evidence['uncategorized_text'] ?? null;
+        if ($isSubmitted && in_array($text, ['winning_evidence', 'losing_evidence'], true)) {
+            $this->events->afterwards(fn () => $this->decide($dispute, $text === 'winning_evidence'));
+        }
+
+        return $response;
+    }
+
+    /** You accept that the dispute is lost. @link https://docs.stripe.com/api/disputes/close */
+    private function accept(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        Input::read($request, $version, 'POST '.self::PATH.'/{id}/close');
+        $dispute = $this->find('dispute', $id, $request, 'dispute');
+        if (in_array($dispute->text('status'), ['won', 'lost', 'warning_closed'], true)) {
+            throw StripeError::rule("The dispute {$id} is closed already.");
+        }
+        $this->close($dispute, str_starts_with((string) $dispute->text('status'), 'warning_') ? 'warning_closed' : 'lost', isByYou: true);
+
+        return new Response(200, $dispute->toArray($version));
+    }
+
+    /** The event only names what changed when your application closed it. Checked in Stripe test mode on 2026-12-28. */
+    private function close(Record $dispute, string $status, bool $isByYou): void
+    {
+        $before = clone $dispute;
+        $dispute->values['status'] = $status;
+        $isByYou ? $this->events->changed('charge.dispute.closed', $before, $dispute) : $this->events->record('charge.dispute.closed', $dispute);
+    }
+
+    private function move(Record $dispute, int $amount, string $description, bool $isAvailable): void
+    {
+        $id = Id::make('txn');
+        $this->balance->add($id, 'adjustment', $dispute->id, $amount, (string) $dispute->text('currency'), $description, $dispute->account, $isAvailable, reported: $amount < 0 ? 'dispute' : 'dispute_reversal');
+        $transaction = $this->library->record('balance_transaction', $id, $dispute->account);
+        $dispute->values['balance_transactions'] = [...$dispute->map('balance_transactions'), $transaction];
+    }
+
+    private function retrieve(RecordedRequest $request, ApiVersion $version, string $endpoint, string $kind, string $id, string $param): Response
+    {
+        Input::read($request, $version, $endpoint);
+
+        return new Response(200, $this->find($kind, $id, $request, $param)->toArray($version));
+    }
+
+    private function find(string $kind, string $id, RecordedRequest $request, string $param): Record
+    {
+        return $this->library->record($kind, $id, $request->account()) ?? throw StripeError::noSuch(404, str_replace('_', ' ', $param), $id, $param);
+    }
+}

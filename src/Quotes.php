@@ -1,0 +1,435 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+use Closure;
+use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
+
+/**
+ * The quote endpoints. An accepted quote starts a subscription, or makes an invoice when it has no recurring price.
+ *
+ * The amounts, the events and the errors were checked in Stripe test mode on 2026-12-28.
+ *
+ * @internal
+ *
+ * @link https://docs.stripe.com/quotes
+ */
+final class Quotes implements Endpoints
+{
+    private const PATH = '/v1/quotes';
+
+    private const DAY = 24 * 60 * 60;
+
+    /** "If no value is passed, the default expiration date … will be used", which is 30 days. */
+    private const LASTS = 30 * self::DAY;
+
+    private const HANDLED = [
+        'application_fee_amount', 'application_fee_percent', 'collection_method', 'customer', 'default_tax_rates', 'description', 'discounts', 'expires_at', 'footer', 'from_quote', 'header', 'invoice_settings', 'line_items',
+        'metadata', 'on_behalf_of', 'subscription_data', 'transfer_data',
+    ];
+
+    /** What an open quote still lets you change. Its price is fixed. */
+    private const FIXED = ['line_items', 'default_tax_rates', 'discounts', 'collection_method', 'customer', 'subscription_data', 'invoice_settings'];
+
+    /** @var array<string, Basket> What each quote offers, by quote. */
+    private array $baskets = [];
+
+    public function __construct(
+        private readonly Library $library,
+        private readonly Vault $vault,
+        private readonly Billing $billing,
+        private readonly Subscriptions $subscriptions,
+        private readonly SubscriptionSchedules $schedules,
+        private readonly BasketReader $reader,
+        private readonly Discounts $discounts,
+        private readonly Events $events,
+        private readonly Accounts $accounts,
+    ) {}
+
+    /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
+    public function routes(): array
+    {
+        $lines = fn (string $path, string $field): Closure => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => Basket::page($this->find($id, $request), $request, $version, 'GET '.self::PATH.'/{id}/'.$path, $field);
+
+        return [
+            'POST '.self::PATH => fn (RecordedRequest $request, ApiVersion $version): Response => $this->create($request, $version),
+            'GET '.self::PATH => fn (RecordedRequest $request, ApiVersion $version): Response => (new Lists($this->library))->list($request, $version, 'GET '.self::PATH, 'quote', ['customer' => 'customer', 'status' => 'status']),
+            'GET '.self::PATH.'/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->retrieve($request, $version, $id),
+            'POST '.self::PATH.'/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->update($request, $version, $id),
+            'POST '.self::PATH.'/{id}/finalize' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->finalize($request, $version, $id),
+            'POST '.self::PATH.'/{id}/accept' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->accept($request, $version, $id),
+            'POST '.self::PATH.'/{id}/cancel' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->cancel($request, $version, $id),
+            'GET '.self::PATH.'/{id}/line_items' => $lines('line_items', 'line_items'),
+            'GET '.self::PATH.'/{id}/computed_upfront_line_items' => $lines('computed_upfront_line_items', '_upfront'),
+        ];
+    }
+
+    /** @link https://docs.stripe.com/api/quotes/create */
+    private function create(RecordedRequest $request, ApiVersion $version): Response
+    {
+        $given = $this->read($request, $version, 'POST '.self::PATH);
+        $id = Id::make('qt');
+        $values = isset($given['from_quote']) ? $this->copied($given['from_quote'], $id, $request) : [];
+        $clock = is_string($given['test_clock'] ?? null)
+            ? TestClocks::named($given['test_clock'], $this->library, Parameters::ofPage($request), $request->account())
+            : (is_string($given['customer'] ?? null) ? $this->vault->customer($given['customer'], $request->account())?->clock : null);
+        $now = $clock?->number('frozen_time') ?? time();
+        $quote = new Record('quote', $id, $request->account(), $values + [
+            'automatic_tax' => ['enabled' => false],
+            'collection_method' => 'charge_automatically',
+            'customer' => null,
+            'default_tax_rates' => [],
+            'discounts' => [],
+            'expires_at' => $now + self::LASTS,
+            'invoice_settings' => ['issuer' => ['type' => 'self']],
+            'metadata' => [],
+            'status' => 'draft',
+            'status_transitions' => ['accepted_at' => null, 'canceled_at' => null, 'finalized_at' => null],
+            'subscription_data' => ['billing_mode' => ['flexible' => ['proration_discounts' => 'included'], 'type' => 'flexible']],
+            'test_clock' => $clock?->id,
+        ], $now);
+        $this->baskets[$id] ??= new Basket([], []);
+        $this->change($quote, $given, $request, $version);
+        $this->library->add($quote);
+        $this->events->record('quote.created', $quote);
+
+        return new Response(200, $quote->toArray($version));
+    }
+
+    private function retrieve(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        Input::read($request, $version, 'GET '.self::PATH.'/{id}');
+
+        return new Response(200, $this->find($id, $request)->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/quotes/update */
+    private function update(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        $given = $this->read($request, $version, 'POST '.self::PATH.'/{id}');
+        $quote = $this->find($id, $request);
+        if ($quote->text('status') !== 'draft' && array_intersect_key($given, array_flip(self::FIXED)) !== []) {
+            throw StripeError::billingRule("The quote {$id} is {$quote->text('status')}, so what it offers can no longer change. Only a draft can.");
+        }
+        $this->change($quote, $given, $request, $version);
+
+        return new Response(200, $quote->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/quotes/finalize */
+    private function finalize(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        $given = Input::read($request, $version, 'POST '.self::PATH.'/{id}/finalize');
+        $quote = $this->find($id, $request);
+        $this->ensureIs($quote, 'draft', 'become final');
+        if ($quote->text('customer') === null) {
+            throw StripeError::billingRule('A quote needs a customer before it becomes final.');
+        }
+        if ($this->baskets[$id]->lines === []) {
+            throw StripeError::billingRule('A quote needs line_items before it becomes final.');
+        }
+        $this->change($quote, $given, $request, $version);
+        $quote->values['number'] = 'QT-'.strtoupper(bin2hex(random_bytes(4))).'-0001-1';
+        $this->move($quote, 'open', 'finalized');
+
+        return new Response(200, $quote->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/quotes/cancel */
+    private function cancel(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        Input::read($request, $version, 'POST '.self::PATH.'/{id}/cancel');
+        $quote = $this->find($id, $request);
+        $status = $quote->text('status');
+        if (in_array($status, ['accepted', 'canceled'], true)) {
+            throw StripeError::quoteIsOver($id, $status);
+        }
+        $this->move($quote, 'canceled', 'canceled');
+
+        return new Response(200, $quote->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/quotes/accept */
+    private function accept(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        Input::read($request, $version, 'POST '.self::PATH.'/{id}/accept');
+        $quote = $this->find($id, $request);
+        $this->ensureIs($quote, 'open', 'be accepted');
+        $customer = $this->vault->customer((string) $quote->text('customer'), $quote->account);
+        if ($customer === null || $customer->isDeleted) {
+            throw StripeError::noSuchCustomer((string) $quote->text('customer'), 400, 'customer');
+        }
+        $basket = $this->baskets[$id];
+        $start = $quote->map('subscription_data')['effective_date'] ?? null;
+        if (! $basket->isRecurring()) {
+            $quote->values['invoice'] = $this->invoice($quote, $customer)->id;
+        } elseif (is_numeric($start) && (int) $start > $customer->now()) {
+            $quote->values['subscription_schedule'] = $this->schedules->startLater($quote, $basket, (int) $start, $request, $version)->id;
+        } else {
+            $subscription = $this->subscribe($quote, $customer, $version);
+            $quote->values = ['subscription' => $subscription->id, 'invoice' => $subscription->latestInvoice?->id] + $quote->values;
+        }
+        $this->move($quote, 'accepted', 'accepted');
+
+        return new Response(200, $quote->toArray($version));
+    }
+
+    private function invoice(Record $quote, Customer $customer): Invoice
+    {
+        $basket = $this->baskets[$quote->id];
+        $invoice = Invoice::manual($customer, $basket->currency(), array_map(InvoiceLine::ofItem(...), $this->itemsFor($basket, $customer)), null);
+        $invoice->reason = 'quote_accept';
+        $invoice->quote = $quote->id;
+        $invoice->terms = new ConnectTerms(
+            $quote->values['application_fee_amount'] === null ? null : $quote->number('application_fee_amount'),
+            $quote->text('on_behalf_of'),
+            is_string($quote->map('transfer_data')['destination'] ?? null) ? $quote->map('transfer_data')['destination'] : null,
+            is_int($quote->map('transfer_data')['amount'] ?? null) ? $quote->map('transfer_data')['amount'] : null,
+        );
+        $invoice->taxRates = $basket->rates;
+        $invoice->discounts = $basket->discounts;
+        $days = $quote->map('invoice_settings')['days_until_due'] ?? null;
+        if ($quote->text('collection_method') === 'send_invoice') {
+            $invoice->collectionMethod = 'send_invoice';
+            $invoice->dueDate = $invoice->created + (is_int($days) ? $days : 0) * self::DAY;
+        }
+        foreach ($invoice->lines() as $line) {
+            if ($line->item instanceof InvoiceItem) {
+                $this->billing->addItem($line->item);
+            }
+        }
+        $this->discounts->replace([], $invoice->discounts, $invoice->created);
+        $this->billing->addInvoice($invoice);
+        $this->events->record('invoice.created', $invoice);
+
+        return $invoice;
+    }
+
+    private function subscribe(Record $quote, Customer $customer, ApiVersion $version): Subscription
+    {
+        $basket = $this->baskets[$quote->id];
+        $data = $quote->map('subscription_data');
+        $plans = $fees = [];
+        foreach ($this->itemsFor($basket, $customer) as $item) {
+            if ($item->price->recurring === null) {
+                $fees[] = $item;
+            } else {
+                $plans[] = new SubscriptionItem($item->price, $item->quantity, [], taxRates: $item->taxRates);
+            }
+        }
+        assert($plans !== []);
+        $days = $data['trial_period_days'] ?? null;
+        $now = $customer->now();
+        $subscription = new Subscription($customer->id, $basket->currency(), $plans, $now, is_int($days) ? $now + $days * self::DAY : null, $quote->account);
+        $subscription->followClock($customer);
+        $subscription->description = is_string($data['description'] ?? null) ? $data['description'] : null;
+        $subscription->metadata = is_array($data['metadata'] ?? null) ? $data['metadata'] : [];
+        $subscription->shared = $this->shared($quote);
+        $subscription->taxRates = $basket->rates;
+        $subscription->discounts = $basket->discounts;
+        $due = $quote->map('invoice_settings')['days_until_due'] ?? null;
+        if ($quote->text('collection_method') === 'send_invoice') {
+            $subscription->collectionMethod = 'send_invoice';
+            $subscription->daysUntilDue = is_int($due) ? $due : 0;
+        }
+        $this->subscriptions->startByQuote($subscription, $customer, $fees, $version);
+
+        return $subscription;
+    }
+
+    private function shared(Record $quote): SharedRevenue
+    {
+        return SharedRevenue::read(array_intersect_key($quote->values, ['application_fee_percent' => 1, 'on_behalf_of' => 1, 'transfer_data' => 1]), $this->accounts, $quote->account);
+    }
+
+    /** @return list<InvoiceItem> */
+    private function itemsFor(Basket $basket, Customer $customer): array
+    {
+        return array_map(function (InvoiceItem $item) use ($customer): InvoiceItem {
+            $new = new InvoiceItem($customer->id, $item->price, $item->quantity, $item->price->total($item->quantity), $item->account);
+            $new->description = $item->description;
+            $new->taxRates = $item->taxRates;
+
+            return $new;
+        }, $basket->items());
+    }
+
+    /**
+     * A new quote with what another one offers.
+     *
+     * @link https://docs.stripe.com/quotes/clone
+     *
+     * @return array<string, mixed>
+     */
+    private function copied(mixed $from, string $id, RecordedRequest $request): array
+    {
+        $from = is_array($from) ? $from : [];
+        $other = is_string($from['quote'] ?? null) ? $from['quote'] : '';
+        $quote = $this->library->record('quote', $other, $request->account()) ?? throw StripeError::noSuch(400, 'quote', $other, 'from_quote[quote]');
+        $isRevision = ($from['is_revision'] ?? false) === true;
+        if ($isRevision && $quote->text('status') !== 'open') {
+            throw StripeError::billingRule("The quote {$other} is {$quote->text('status')}. Only an open quote can have a revision.");
+        }
+        $this->baskets[$id] = $this->baskets[$other];
+        $kept = ['collection_method', 'customer', 'default_tax_rates', 'description', 'footer', 'header', 'invoice_settings', 'metadata', 'subscription_data'];
+
+        return ['from_quote' => ['is_revision' => $isRevision, 'quote' => $other]] + array_intersect_key($quote->values, array_flip($kept));
+    }
+
+    /** @return array<string, mixed> */
+    private function read(RecordedRequest $request, ApiVersion $version, string $endpoint): array
+    {
+        $given = Input::read($request, $version, $endpoint);
+        foreach ($given as $name => $value) {
+            if ($name === 'automatic_tax' && is_array($value) && $value['enabled'] === false) {
+                continue;
+            }
+            if (! in_array($name, self::HANDLED, true)) {
+                throw UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter");
+            }
+        }
+        foreach (is_array($given['line_items'] ?? null) ? $given['line_items'] : [] as $line) {
+            if (is_array($line) && isset($line['discounts'])) {
+                throw UnsupportedRequest::detail($request->method, $request->path, 'line_items[discounts]');
+            }
+        }
+
+        return $given;
+    }
+
+    /** @param  array<string, mixed>  $given */
+    private function change(Record $quote, array $given, RecordedRequest $request, ApiVersion $version): void
+    {
+        $customer = is_string($given['customer'] ?? null) ? $given['customer'] : $quote->text('customer');
+        $owner = $customer === null ? null : $this->vault->customer($customer, $quote->account);
+        if ($customer !== null && ($owner === null || $owner->isDeleted)) {
+            throw StripeError::noSuchCustomer($customer, 400, 'customer');
+        }
+        if (is_int($given['expires_at'] ?? null) && $given['expires_at'] <= $this->now($quote)) {
+            throw StripeError::refusedValue('expires_at must be in the future.', 'expires_at');
+        }
+        $basket = $this->basket($quote, $given, $request, $version);
+        $rates = isset($given['default_tax_rates']) ? $this->reader->rates($given['default_tax_rates'], $quote->account, 'default_tax_rates') : $basket->rates;
+        $discounts = $this->discounts->read(Parameters::ofPage($request), new Purchase($customer ?? '', $quote->account, $basket->currency() === '' ? null : $basket->currency(), $basket->subtotal(), time()), $basket->discounts);
+        $basket = $basket->with($discounts, $rates, 0);
+
+        $lists = array_flip(['default_tax_rates', 'discounts', 'from_quote', 'line_items']);
+        $data = $given['subscription_data'] ?? null;
+        if (is_array($data) && is_numeric($data['effective_date'] ?? null)) {
+            $given['subscription_data'] = ['effective_date' => (int) $data['effective_date']] + $data;
+        }
+        $values = Input::merge($quote->values, array_diff_key($given, $lists));
+        $days = is_array($values['invoice_settings']) ? $values['invoice_settings']['days_until_due'] ?? null : null;
+        if ($values['collection_method'] === 'charge_automatically' && $days !== null) {
+            throw StripeError::billingRule('days_until_due is only for collection_method=send_invoice.');
+        }
+        if ($values['collection_method'] === 'send_invoice' && $days === null) {
+            throw StripeError::billingRule('collection_method=send_invoice needs invoice_settings[days_until_due].');
+        }
+        if (($values['application_fee_amount'] ?? null) !== null && $basket->isRecurring()) {
+            throw StripeError::rule('A quote for a subscription takes application_fee_percent instead of application_fee_amount.', 'application_fee_amount');
+        }
+        $quote->values = $values + ['application_fee_amount' => null];
+        $this->shared($quote);
+        array_map($this->discounts->redeem(...), $discounts);
+        $this->baskets[$quote->id] = $basket;
+        $this->showBasket($quote, $basket);
+        if ($owner !== null && $basket->lines !== []) {
+            $this->billing->useCurrency($owner, $basket->currency());
+        }
+    }
+
+    /**
+     * What the quote offers after a request. An entry with the ID of a line changes that line, and the others go.
+     *
+     * @param  array<string, mixed>  $given
+     */
+    private function basket(Record $quote, array $given, RecordedRequest $request, ApiVersion $version): Basket
+    {
+        $old = $this->baskets[$quote->id];
+        if (! is_array($given['line_items'] ?? null)) {
+            return $old;
+        }
+        $shown = [];
+        foreach ($old->items() as $place => $item) {
+            $shown['li_'.substr($old->lines[$place]->id, 3)] = ['price' => $item->price->id, 'quantity' => $item->quantity, 'tax_rates' => array_column($item->taxRates, 'id')];
+        }
+        $lines = $kept = [];
+        foreach (array_values($given['line_items']) as $place => $line) {
+            $line = is_array($line) ? $line : [];
+            $id = $line['id'] ?? null;
+            if (is_string($id)) {
+                $line += $shown[$id] ?? throw StripeError::noSuch(400, 'line item', $id, "line_items[{$place}][id]");
+                $kept[$place] = 'il_'.substr($id, 3);
+            }
+            $lines[] = $line;
+        }
+
+        try {
+            $basket = $this->reader->read($lines, $quote->account, quantity: 1, ids: $kept);
+        } catch (StripeError $error) {
+            // Stripe does not name a whole line here. Checked in test mode on 2026-12-28.
+            throw $error->isAbout('/^line_items\[\d+]$/') ? $error->withoutParam() : $error;
+        }
+        $intervals = array_unique(array_filter(array_map(fn (InvoiceItem $item): string => implode(' ', $item->price->recurring ?? []), $basket->items())));
+        if ($version === ApiVersion::August2023 && count($intervals) > 1) {
+            throw StripeError::billingRule('This API version takes plans with the same interval only.');
+        }
+
+        return $basket->with($old->discounts, $old->rates, 0);
+    }
+
+    private function showBasket(Record $quote, Basket $basket): void
+    {
+        $trial = $quote->map('subscription_data')['trial_period_days'] ?? null;
+        $upfront = is_int($trial) && $trial > 0 ? $basket->without(fn (InvoiceItem $item): bool => $item->price->recurring !== null, keepsFree: true) : $basket;
+        $recurring = $basket->without(fn (InvoiceItem $item): bool => $item->price->recurring === null);
+        $plan = $recurring->lines === [] ? null : $recurring->lines[0]->item->price->recurring;
+        $sums = fn (Basket $of): array => ['amount_subtotal' => $of->subtotal(), 'amount_total' => $of->total(), 'total_details' => $of->details()];
+        $url = self::PATH."/{$quote->id}";
+        $upfrontLines = $upfront->list($this->library, "{$url}/computed_upfront_line_items");
+
+        $quote->values = [
+            ...$sums($basket),
+            'computed' => ['recurring' => $plan === null ? null : ['interval' => $plan['interval'], 'interval_count' => $plan['interval_count'], ...$sums($recurring)], 'upfront' => $sums($upfront)],
+            'currency' => $basket->lines === [] ? null : $basket->currency(),
+            'default_tax_rates' => array_column($basket->rates, 'id'),
+            'discounts' => array_column($basket->discounts, 'id'),
+            'line_items' => $basket->list($this->library, "{$url}/line_items"),
+            'total_details.breakdown' => $basket->breakdown(),
+            'computed.upfront.line_items' => $upfrontLines,
+            'computed.upfront.total_details.breakdown' => $upfront->breakdown(),
+            'computed.recurring.total_details.breakdown' => $recurring->breakdown(),
+            '_upfront' => $upfrontLines,
+        ] + $quote->values;
+    }
+
+    /** A quote follows the test clock of its customer, or one of its own. */
+    private function now(Record $quote): int
+    {
+        $clock = $quote->text('test_clock');
+
+        return $clock === null ? time() : $this->library->record('test_helpers.test_clock', $clock, $quote->account)?->number('frozen_time') ?? time();
+    }
+
+    private function move(Record $quote, string $status, string $transition): void
+    {
+        $quote->values['status'] = $status;
+        $quote->values['status_transitions'] = ["{$transition}_at" => $this->now($quote)] + $quote->map('status_transitions');
+        $this->events->record("quote.{$transition}", $quote);
+    }
+
+    private function ensureIs(Record $quote, string $status, string $what): void
+    {
+        if ($quote->text('status') !== $status) {
+            throw StripeError::billingRule("The quote {$quote->id} is {$quote->text('status')}. Only one that is {$status} can {$what}.");
+        }
+    }
+
+    private function find(string $id, RecordedRequest $request): Record
+    {
+        return $this->library->record('quote', $id, $request->account()) ?? throw StripeError::noSuch(404, 'quote', $id, 'quote');
+    }
+}

@@ -77,10 +77,6 @@
 /* Long names wrap, so that a table fits beside the page outline. */
 @media (min-width: 768px) {
   .vp-doc td code {
-    overflow-wrap: anywhere;
-  }
-
-  .vp-doc td:first-child code {
     overflow-wrap: break-word;
   }
 }

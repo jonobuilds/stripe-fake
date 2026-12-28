@@ -1,0 +1,175 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+/**
+ * What somebody buys in Checkout, with a payment link or with a quote, and what it comes to.
+ *
+ * @internal
+ */
+final readonly class Basket
+{
+    private Sums $sums;
+
+    /**
+     * @param  list<InvoiceLine>  $lines  Each of an invoice item.
+     * @param  list<Discount>  $discounts
+     * @param  list<Record>  $rates  For the lines without tax rates of their own.
+     * @param  array<string, array<string, mixed>>  $extras  What else a line shows, by line.
+     */
+    public function __construct(public array $lines, public array $discounts, public array $rates = [], private array $extras = [], public int $shipping = 0)
+    {
+        $this->sums = Sums::of($lines, $discounts, $rates);
+    }
+
+    /**
+     * @param  list<Discount>  $discounts
+     * @param  list<Record>  $rates
+     */
+    public function with(array $discounts, array $rates, int $shipping): self
+    {
+        return new self($this->lines, $discounts, $rates, $this->extras, $shipping);
+    }
+
+    /**
+     * The same without some lines, or with them for nothing.
+     *
+     * @param  callable(InvoiceItem): bool  $which
+     */
+    public function without(callable $which, bool $keepsFree = false): self
+    {
+        $lines = [];
+        foreach ($this->lines as $line) {
+            if (! $line->item instanceof InvoiceItem || ! $which($line->item)) {
+                $lines[] = $line;
+            } elseif ($keepsFree) {
+                $free = new InvoiceItem($line->item->customer, $line->item->price, $line->item->quantity, 0, $line->item->account);
+                $free->description = $line->item->description;
+                $free->taxRates = $line->item->taxRates;
+                $lines[] = InvoiceLine::ofItem($free);
+            }
+        }
+
+        return new self($lines, $this->discounts, $this->rates, $this->extras);
+    }
+
+    /** @return list<InvoiceItem> */
+    public function items(): array
+    {
+        return array_values(array_filter(array_column($this->lines, 'item'), fn (object $item): bool => $item instanceof InvoiceItem));
+    }
+
+    public function currency(): string
+    {
+        return $this->lines === [] ? '' : $this->lines[0]->item->price->currency;
+    }
+
+    public function subtotal(): int
+    {
+        return array_sum(array_map(fn (InvoiceLine $line): int => $line->amount(), $this->lines));
+    }
+
+    public function total(): int
+    {
+        return $this->sums->total + $this->shipping;
+    }
+
+    public function isRecurring(): bool
+    {
+        return array_filter($this->items(), fn (InvoiceItem $item): bool => $item->price->recurring !== null) !== [];
+    }
+
+    /** @return array<string, int> */
+    public function details(): array
+    {
+        return ['amount_discount' => $this->discounted(), 'amount_shipping' => $this->shipping, 'amount_tax' => $this->sums->tax()];
+    }
+
+    /** @return array<string, mixed> */
+    public function breakdown(): array
+    {
+        return [
+            'discounts' => array_map(fn (array $one): array => ['amount' => $one['amount'], 'discount' => $one['discount']], $this->sums->totalDiscounts()),
+            'taxes' => array_map(self::tax(...), $this->sums->totalTaxes()),
+        ];
+    }
+
+    /**
+     * The lines as Stripe shows them, which are kept so that a request can expand what is inside.
+     *
+     * @link https://docs.stripe.com/api/checkout/sessions/line_items
+     *
+     * @return list<Record>
+     */
+    public function show(Library $library): array
+    {
+        $shown = [];
+        foreach ($this->lines as $line) {
+            $id = 'li_'.substr($line->id, 3);
+            $taxes = $this->sums->taxes[$line->id] ?? [];
+            $shown[] = $library->add(new Record('item', $id, $line->item instanceof InvoiceItem ? $line->item->account : null, [
+                'amount_discount' => $this->sums->off($line->id),
+                'amount_subtotal' => $line->amount(),
+                'amount_tax' => array_sum(array_column($taxes, 'amount')),
+                'amount_total' => $line->amount() - $this->sums->off($line->id) + array_sum(array_column($taxes, 'amount')) - $this->sums->inside($line->id),
+                'currency' => $line->item->price->currency,
+                'description' => $line->item instanceof InvoiceItem ? $line->item->description : null,
+                'discounts' => array_map(fn (array $one): array => ['amount' => $one['amount'], 'discount' => $one['discount']], $this->sums->discounts[$line->id] ?? []),
+                'price' => $line->item->price,
+                'quantity' => $line->item->quantity,
+                'taxes' => array_map(self::tax(...), $taxes),
+                ...$this->extras[$line->id] ?? [],
+            ]));
+        }
+
+        return $shown;
+    }
+
+    /**
+     * The list that an object shows when a request expands its lines.
+     *
+     * @return array<string, mixed>
+     */
+    public function list(Library $library, string $url): array
+    {
+        return ['object' => 'list', 'data' => $this->show($library), 'has_more' => false, 'url' => $url];
+    }
+
+    /** The endpoint for the lines of an object, which are in the order of the request. */
+    public static function page(Record $of, RecordedRequest $request, ApiVersion $version, string $endpoint, string $field = 'line_items'): Response
+    {
+        Input::read($request, $version, $endpoint);
+        $lines = $of->map($field)['data'] ?? [];
+        $all = [];
+        foreach (is_array($lines) ? $lines : [] as $line) {
+            if ($line instanceof Record) {
+                $all[$line->id] = $line;
+            }
+        }
+
+        return Page::inOrder(
+            $all,
+            fn (Record $line): bool => true,
+            fn (Record $line): array => $line->toArray($version),
+            Parameters::ofPage($request),
+            $request->path,
+            fn (string $id, string $name): StripeError => StripeError::noSuch(400, 'item', $id, $name),
+        );
+    }
+
+    private function discounted(): int
+    {
+        return array_sum(array_column($this->sums->totalDiscounts(), 'amount'));
+    }
+
+    /**
+     * @param  array{rate: Record, amount: int, taxable: int}  $tax
+     * @return array<string, mixed>
+     */
+    private static function tax(array $tax): array
+    {
+        return ['amount' => $tax['amount'], 'rate' => $tax['rate'], 'taxability_reason' => null, 'taxable_amount' => $tax['taxable']];
+    }
+}

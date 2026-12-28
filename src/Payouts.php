@@ -1,0 +1,244 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+use Closure;
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
+
+/**
+ * Money that leaves Stripe for a bank account, on your own account and on connected ones.
+ *
+ * Creating, changing and paying one was compared with Stripe test mode on 2026-12-28. Cancelling, reversing and failing follow the documentation.
+ *
+ * @internal
+ *
+ * @link https://docs.stripe.com/api/payouts
+ */
+final readonly class Payouts implements Endpoints
+{
+    private const PATH = '/v1/payouts';
+
+    private const STATUSES = ['canceled', 'failed', 'in_transit', 'paid', 'pending'];
+
+    public function __construct(private Library $library, private Events $events, private Balance $balance) {}
+
+    /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
+    public function routes(): array
+    {
+        return [
+            'POST '.self::PATH => $this->create(...),
+            'GET '.self::PATH => $this->list(...),
+            'GET '.self::PATH.'/{id}' => $this->retrieve(...),
+            'POST '.self::PATH.'/{id}' => $this->update(...),
+            'POST '.self::PATH.'/{id}/cancel' => $this->cancel(...),
+            'POST '.self::PATH.'/{id}/reverse' => $this->reverse(...),
+        ];
+    }
+
+    /** @link https://docs.stripe.com/api/payouts/create */
+    private function create(RecordedRequest $request, ApiVersion $version): Response
+    {
+        $given = Input::read($request, $version, 'POST '.self::PATH);
+        $amount = is_int($given['amount'] ?? null) ? $given['amount'] : 0;
+        if ($amount < 1) {
+            throw StripeError::notAnInteger('amount');
+        }
+        if (isset($given['payout_method'])) {
+            throw UnsupportedRequest::detail($request->method, $request->path, 'the payout_method parameter');
+        }
+        $account = $request->account();
+        $currency = is_string($given['currency'] ?? null) ? strtolower($given['currency']) : '';
+        $bank = $this->bank(is_string($given['destination'] ?? null) ? $given['destination'] : null, $currency, $account);
+        $isCard = ($given['source_type'] ?? 'card') === 'card';
+        if ($amount > ($isCard ? $this->balance->in($currency, 'available', $account) : 0)) {
+            throw StripeError::tooLittleBalance();
+        }
+        $payout = $this->make($amount, $currency, $bank->id, $account, [
+            ...$given,
+            'metadata' => Metadata::merge([], is_array($given['metadata'] ?? null) ? $given['metadata'] : []),
+            'method' => $given['method'] ?? 'standard',
+            'source_type' => $given['source_type'] ?? 'card',
+        ]);
+
+        return new Response(200, $payout->toArray($version));
+    }
+
+    /** @param  array<string, mixed>  $values */
+    private function make(int $amount, string $currency, string $bank, ?string $account, array $values): Record
+    {
+        $payout = $this->library->add(new Record('payout', Id::make('po'), $account, [
+            ...$values,
+            'amount' => $amount,
+            'arrival_date' => ($values['method'] ?? null) === 'instant' ? time() : (intdiv(time(), 86400) + 1) * 86400,
+            'automatic' => false,
+            'balance_transaction' => Id::make('txn'),
+            'currency' => $currency,
+            'destination' => $bank,
+            'reconciliation_status' => 'not_applicable',
+            'status' => 'pending',
+            'trace_id' => ['status' => 'pending', 'value' => null],
+            'type' => 'bank_account',
+        ]));
+        $this->balance->add((string) $payout->text('balance_transaction'), 'payout', $payout->id, -$amount, $currency, $payout->text('description'), $account, true);
+        $this->events->record('payout.created', $payout);
+
+        return $payout;
+    }
+
+    /** The bank account that a payout goes to: the one it names, or the default one for its currency. */
+    private function bank(?string $id, string $currency, ?string $account): Record
+    {
+        $banks = $this->library->records('bank_account', $account);
+        if ($id !== null) {
+            return $banks[$id] ?? $this->library->record('bank_account', $id, $account) ?? throw StripeError::noSuch(400, 'external account', $id, 'destination');
+        }
+        foreach ($banks as $bank) {
+            if ($bank->is('default_for_currency') && $bank->text('currency') === $currency) {
+                return $bank;
+            }
+        }
+        if ($account !== null && $this->library->onAnyAccount('account', $account) !== null) {
+            throw StripeError::rule("The account {$account} has no external account for {$currency}, so it cannot be paid out in it.");
+        }
+
+        // Your own account got its bank account in the Dashboard, and so did a connected account that the test did not create.
+        return $this->library->add(new Record('bank_account', Id::make('ba'), $account, [
+            ...ExternalAccounts::testBank(currency: $currency),
+            'available_payout_methods' => ['standard'],
+            'default_for_currency' => true,
+        ]));
+    }
+
+    /** @link https://docs.stripe.com/api/payouts/list */
+    private function list(RecordedRequest $request, ApiVersion $version): Response
+    {
+        $destination = $request->params['destination'] ?? null;
+        if (is_string($destination) && $this->library->record('bank_account', $destination, $request->account()) === null) {
+            throw StripeError::noSuch(400, 'external account', $destination, 'destination');
+        }
+
+        return (new Lists($this->library))->list(
+            $request, $version, 'GET '.self::PATH, 'payout', ['arrival_date' => '', 'destination' => 'destination', 'status' => ''],
+            fn (array $payout, array $given): bool => Lists::isWithin($given['arrival_date'] ?? null, $payout['arrival_date'])
+                // Stripe ignores a status that does not exist. Checked in Stripe test mode on 2026-12-28.
+                && (! in_array($given['status'] ?? null, self::STATUSES, true) || $payout['status'] === $given['status']),
+        );
+    }
+
+    private function retrieve(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        Input::read($request, $version, 'GET '.self::PATH.'/{id}');
+
+        return new Response(200, $this->find($id, $request)->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/payouts/update */
+    private function update(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        $given = Input::read($request, $version, 'POST '.self::PATH.'/{id}');
+        $payout = $this->find($id, $request);
+        $this->change($payout, 'payout.updated', Input::merge($payout->values, $given));
+
+        return new Response(200, $payout->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/payouts/cancel */
+    private function cancel(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        Input::read($request, $version, 'POST '.self::PATH.'/{id}/cancel');
+        $payout = $this->find($id, $request);
+        if ($payout->text('status') !== 'pending') {
+            throw StripeError::rule("Only a pending payout can be canceled, and the status of {$id} is {$payout->text('status')}.");
+        }
+        $this->bringBack($payout, 'payout_cancel');
+        $payout->values['status'] = 'canceled';
+        $this->events->record('payout.canceled', $payout);
+
+        return new Response(200, $payout->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/payouts/reverse "you can only reverse payouts for connected accounts to US and Canadian bank accounts" */
+    private function reverse(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        $given = Input::read($request, $version, 'POST '.self::PATH.'/{id}/reverse');
+        $payout = $this->find($id, $request);
+        $country = $this->library->record('bank_account', (string) $payout->text('destination'), $payout->account)?->text('country');
+        if ($payout->account === null) {
+            throw StripeError::rule('Only the payouts of connected accounts can be reversed.'); // Checked in Stripe test mode on 2026-12-28.
+        }
+        if (! in_array($country, ['US', 'CA'], true)) {
+            throw StripeError::rule('Only a payout to a bank account in the United States or Canada can be reversed.');
+        }
+        if ($payout->text('status') !== 'paid' || $payout->text('reversed_by') !== null) {
+            throw StripeError::rule($payout->text('reversed_by') !== null ? "The payout {$id} was reversed already." : "Only a payout that has arrived can be reversed, and the status of {$id} is {$payout->text('status')}.");
+        }
+        $reversing = $this->make(-$payout->number('amount'), (string) $payout->text('currency'), (string) $payout->text('destination'), $payout->account, [
+            'metadata' => Metadata::merge([], is_array($given['metadata'] ?? null) ? $given['metadata'] : []),
+            'method' => 'standard',
+            'original_payout' => $payout->id,
+            'source_type' => $payout->text('source_type'),
+        ]);
+        $this->change($payout, 'payout.updated', ['reversed_by' => $reversing->id] + $payout->values);
+
+        return new Response(200, $reversing->toArray($version));
+    }
+
+    /** The money is in the bank account. Compared with Stripe test mode on 2026-12-28. */
+    public function arrive(string $id): void
+    {
+        $payout = $this->waiting($id, 'pending', 'in_transit');
+        $this->change($payout, 'payout.updated', [
+            'status' => 'paid',
+            'trace_id' => ['status' => 'supported', 'value' => strtoupper(substr(hash('sha256', $payout->id), 0, 24))],
+        ] + $payout->values);
+        $this->events->record('payout.paid', $payout);
+    }
+
+    /** @link https://docs.stripe.com/payouts#payout-failures A payout can still fail after it was paid. The bank account gets no more payouts. */
+    public function fail(string $id, string $code, string $message): void
+    {
+        $payout = $this->waiting($id, 'pending', 'in_transit', 'paid');
+        $this->bringBack($payout, 'payout_failure');
+        $payout->values = ['status' => 'failed', 'failure_code' => $code, 'failure_message' => $message] + $payout->values;
+        $this->events->record('payout.failed', $payout);
+        $bank = $this->library->record('bank_account', (string) $payout->text('destination'), $payout->account);
+        if ($bank !== null) {
+            $before = clone $bank;
+            $bank->values['status'] = 'errored';
+            if ($payout->account !== null) {
+                $this->events->changed('account.external_account.updated', $before, $bank);
+            }
+        }
+    }
+
+    private function bringBack(Record $payout, string $type): void
+    {
+        $payout->values['failure_balance_transaction'] = Id::make('txn');
+        $this->balance->add((string) $payout->text('failure_balance_transaction'), $type, $payout->id, $payout->number('amount'), (string) $payout->text('currency'), $payout->text('description'), $payout->account, true);
+    }
+
+    /** @param  array<string, mixed>  $values */
+    private function change(Record $payout, string $event, array $values): void
+    {
+        $before = clone $payout;
+        $payout->values = $values;
+        $this->events->changed($event, $before, $payout);
+    }
+
+    private function waiting(string $id, string ...$expected): Record
+    {
+        $payout = $this->library->onAnyAccount('payout', $id) ?? throw new StripeFakeException("There is no payout with the ID {$id} in this test.");
+
+        return in_array($payout->text('status'), $expected, true)
+            ? $payout
+            : throw new StripeFakeException("The status of the payout {$id} is {$payout->text('status')}. It would have to be ".implode(' or ', $expected).'.');
+    }
+
+    private function find(string $id, RecordedRequest $request): Record
+    {
+        return $this->library->record('payout', $id, $request->account()) ?? throw StripeError::noSuch(404, 'payout', $id, 'payout');
+    }
+}

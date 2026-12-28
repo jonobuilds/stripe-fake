@@ -17,7 +17,7 @@ $hidingErrors = function (callable $code): void {
 
 test('unexpected call hidden by the application', function () use ($hidingErrors) {
     StripeFake::install();
-    $hidingErrors(fn () => (new StripeClient('sk_test_x'))->coupons->all());
+    $hidingErrors(fn () => (new StripeClient('sk_test_x'))->issuing->cards->all());
     expect(true)->toBeTrue();
 });
 
@@ -34,7 +34,7 @@ test('planned outcome never used', function () {
 
 test('an earlier failure is still the one reported', function () use ($hidingErrors) {
     StripeFake::install();
-    $hidingErrors(fn () => (new StripeClient('sk_test_x'))->coupons->all());
+    $hidingErrors(fn () => (new StripeClient('sk_test_x'))->issuing->cards->all());
     expect('original failure')->toBe('something else');
 });
 

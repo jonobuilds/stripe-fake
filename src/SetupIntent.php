@@ -17,6 +17,9 @@ final class SetupIntent
 
     public ?string $latestAttempt = null;
 
+    /** Whether the card belonged to a customer before the last attempt. */
+    public bool $hadSavedCard = false;
+
     /** @var array<string, string>|null */
     public ?array $lastSetupError = null;
 
@@ -37,7 +40,7 @@ final class SetupIntent
     public function __construct(
         public readonly string $usage,
         public ?string $customer,
-        public readonly ?array $automaticPaymentMethods,
+        public ?array $automaticPaymentMethods,
         public readonly ?string $account,
     ) {
         $this->id = Id::make('seti');

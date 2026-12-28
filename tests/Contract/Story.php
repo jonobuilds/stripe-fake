@@ -1,0 +1,386 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake\Tests\Contract;
+
+use Closure;
+use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\OpenApi;
+use JonoBuilds\StripeFake\WebhookEvent;
+use RuntimeException;
+use Stripe\ApiResource;
+use Stripe\Collection;
+use Stripe\Event;
+use Stripe\Exception\ApiErrorException;
+use Stripe\Exception\CardException;
+use Stripe\SearchResult;
+use Stripe\StripeClient;
+use Stripe\StripeObject;
+use Stripe\Util\ApiVersion;
+
+/**
+ * Steps that an application takes, with the whole of every answer. The fake and Stripe have to tell the same story.
+ *
+ * IDs become the kind of object that they name, and times the hours since the story began, so that two runs can be compared.
+ */
+final class Story
+{
+    /** What the fake says in its own words, or what only Stripe knows. */
+    private const OWN_WORDS = ['client_secret', 'fingerprint', 'hosted_invoice_url', 'invoice_pdf', 'invoice_prefix', 'message', 'number', 'pdf', 'receipt_url', 'url'];
+
+    /** What depends on the settings of the account, on the clock of the test or on when Stripe gets round to it. */
+    private const LEFT_OUT = [
+        'account_country', 'account_name', 'advice_code', 'authorization_code', 'available_on', 'balance_type', 'calculated_statement_descriptor', 'allowed_payment_method_types', 'amount_paid_off_stripe', 'doc_url', 'client_ip', 'size', 'exchange_rate', 'fee', 'fee_details', 'managed_payments', 'adaptive_pricing', 'branding_settings', 'net', 'network_transaction_id', 'outcome', 'network_decline_code', 'next_payment_attempt', 'payment_details',
+        'payment_method_configuration_details', 'payment_method_options', 'payment_method_type', 'reference', 'reference_status', 'payment_method_types', 'rendering', 'test_clock', 'use_stripe_sdk',
+    ];
+
+    /** Stripe writes its events in the version of the account, which names these in another way. */
+    private const NAMED_OTHERWISE = ['amount_paid', 'amount_remaining', 'automatically_finalizes_at', 'charge', 'coupon', 'current_period_end', 'current_period_start', 'discount', 'discounts', 'items', 'paid_out_of_band', 'payment_intent', 'source', 'starting_balance', 'status_details', 'tax', 'total_pretax_credit_amounts', 'total_tax_amounts', 'total_taxes'];
+
+    /** Stripe sends these by itself some days before, which the fake does not do. */
+    private const EARLY = ['customer.subscription.trial_will_end', 'invoice.upcoming'];
+
+    private readonly int $start;
+
+    private ?string $clock = null;
+
+    private string $customer = '';
+
+    private bool $followsCharges = false;
+
+    /** @var array<string, string> What the answers were about, by ID. */
+    private array $met = [];
+
+    /** @var list<Closure(): mixed> What to remove from Stripe at the end. */
+    private array $toRemove = [];
+
+    /** @var array<string, mixed> */
+    private array $told = [];
+
+    /** @var list<array{string, array<array-key, mixed>}> Every answer as it came, with its step. */
+    public static array $answers = [];
+
+    /** @param  StripeFake|null  $fake  Null for Stripe itself. */
+    public function __construct(public readonly StripeClient $stripe, private readonly ?StripeFake $fake)
+    {
+        $this->start = time();
+    }
+
+    /** @return array<string, Closure(self): void> */
+    public static function all(): array
+    {
+        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...CreditStories::all(), ...QuoteStories::all(), ...ScheduleStories::all(), ...OtherStories::all()];
+    }
+
+    /** @return array<string, mixed> The whole story. */
+    public static function of(string $name, StripeClient $stripe, ?StripeFake $fake): array
+    {
+        $story = new self($stripe, $fake);
+        self::$answers = [];
+        try {
+            self::all()[$name]($story);
+
+            return $story->told();
+        } finally {
+            $story->end();
+        }
+    }
+
+    /** A customer whose time can pass. */
+    public function customer(?string $card = 'pm_card_visa', bool $hasClock = false): string
+    {
+        if ($hasClock && $this->fake === null) {
+            $this->clock = $this->stripe->testHelpers->testClocks->create(['frozen_time' => $this->start, 'name' => 'stripe-fake contract test'])->id;
+        }
+        $this->customer = $this->stripe->customers->create(['description' => 'stripe-fake contract test', 'email' => 'sam@example.com', 'name' => 'Sam'] + ($this->clock === null ? [] : ['test_clock' => $this->clock]))->id;
+        if ($card !== null) {
+            $this->chooseCard($card);
+        }
+
+        return $this->customer;
+    }
+
+    /** @param  array<string, mixed>  $params */
+    public function coupon(array $params): string
+    {
+        $id = $this->stripe->coupons->create($params + ['duration' => 'forever', 'name' => 'stripe-fake contract test'])->id;
+        $this->met[$id] = 'coupon';
+        $this->toRemove[] = fn () => $this->stripe->coupons->delete($id);
+
+        return $id;
+    }
+
+    /** @param  array<string, mixed>  $params */
+    public function taxRate(array $params = []): string
+    {
+        $id = $this->stripe->taxRates->create($params + ['display_name' => 'stripe-fake contract test', 'percentage' => 20, 'inclusive' => false])->id;
+        $this->met[$id] = 'tax_rate';
+        $this->toRemove[] = fn () => $this->stripe->taxRates->update($id, ['active' => false]);
+
+        return $id;
+    }
+
+    /**
+     * Asks until Stripe has done what it does a moment later. The fake does it at once.
+     *
+     * @template T
+     *
+     * @param  Closure(): T  $ask
+     * @param  Closure(T): bool  $isReady
+     * @return T
+     */
+    public function soon(Closure $ask, Closure $isReady): mixed
+    {
+        for ($tries = 0; $tries < 10; $tries++) {
+            $answer = $ask();
+            if ($this->fake !== null || $isReady($answer)) {
+                break;
+            }
+            sleep(2);
+        }
+
+        return $answer;
+    }
+
+    /** What the events at the end are about, when a step made the customer. */
+    public function follow(string $customer): void
+    {
+        $this->customer = $customer;
+    }
+
+    /** @param  Closure(): mixed  $remove */
+    public function remove(Closure $remove): void
+    {
+        $this->toRemove[] = $remove;
+    }
+
+    /**
+     * The customer fills in the page of Checkout. Stripe's own command line tool does it like this in test mode, and only the error is kept.
+     *
+     * @param  string|null  $card  A test token without "tok_". Null when nothing has to be paid.
+     */
+    public function completes(string $session, ?string $card = 'visa'): void
+    {
+        $details = ['name' => 'Sam', 'email' => 'sam@example.com', 'address' => ['country' => 'GB', 'postal_code' => 'LS1 1AA']];
+        if ($this->fake !== null) {
+            $page = $this->fake->checkout($session);
+            $card !== null && str_contains($card, 'Declined') ? $page->declines() : $page->completes($card === null ? null : "pm_card_{$card}", $details);
+
+            return;
+        }
+        $params = $card === null ? ['customer_data' => ['email' => $details['email'], 'name' => $details['name']]] : ['payment_method' => $this->stripe->paymentMethods->create(['type' => 'card', 'card' => ['token' => "tok_{$card}"], 'billing_details' => $details])->id];
+        $total = $this->stripe->checkout->sessions->retrieve($session)->amount_total;
+        try {
+            $this->stripe->request('post', "/v1/payment_pages/{$session}/confirm", $params + ($total === null ? [] : ['expected_amount' => $total]), []);
+        } catch (CardException) {
+            // The page shows the error, and the customer can try again.
+        }
+    }
+
+    public function chooseCard(string $card): string
+    {
+        $saved = $this->stripe->paymentMethods->attach($card, ['customer' => $this->customer])->id;
+        $this->stripe->customers->update($this->customer, ['invoice_settings' => ['default_payment_method' => $saved]]);
+
+        return $saved;
+    }
+
+    public function isReal(): bool
+    {
+        return $this->fake === null;
+    }
+
+    /** Compares the events of charges too. Stripe adds some details a moment later, and those events are left out. */
+    public function followCharges(): void
+    {
+        $this->followsCharges = true;
+    }
+
+    /** One step, and what Stripe answers. */
+    public function tell(string $step, Closure $call): mixed
+    {
+        try {
+            $answer = $call();
+            $this->told[$step] = $answer instanceof StripeObject ? $this->picture($answer) : $answer;
+            if ($this->fake !== null && $answer instanceof ApiResource && $answer->getLastResponse() !== null) {
+                self::$answers[] = [$step, (array) $answer->getLastResponse()->json];
+            }
+
+            return $answer;
+        } catch (ApiErrorException $e) {
+            $error = $e->getError()?->toArray() ?? [];
+            unset($error['doc_url'], $error['request_log_url'], $error['payment_intent'], $error['payment_method'], $error['source'], $error['setup_intent']);
+            $this->told[$step] = ['refused' => $e::class, 'status' => $e->getHttpStatus()] + $this->comparable(array_filter($error, fn (mixed $value): bool => $value !== null));
+
+            return null;
+        }
+    }
+
+    /** @param  Closure|null  $inTheFake  When something happens in that time. */
+    public function daysPass(int $days, string $subscription, ?Closure $inTheFake = null): void
+    {
+        $this->goTo(fn (int $now): int => $now + $days * 86400, fn (StripeFake $fake) => $inTheFake === null ? $fake->subscription($subscription)->daysPass($days) : $inTheFake($fake->subscription($subscription)));
+    }
+
+    /** The period is over, and so is the hour after which Stripe collects the money. */
+    public function periodEnds(string $subscription, Closure $inTheFake, int $hoursLater = 2): void
+    {
+        $now = $this->stripe->subscriptions->retrieve($subscription);
+        $this->goTo(fn (): int => (int) ($now->items->data[0]->current_period_end ?? $now->current_period_end) + $hoursLater * 3600, fn (StripeFake $fake) => $inTheFake($fake->subscription($subscription)));
+    }
+
+    /** The current phase of a schedule is over, and so is the hour after which Stripe collects the money. */
+    public function phaseEnds(string $schedule, Closure $inTheFake): void
+    {
+        $this->timeReaches((int) $this->stripe->subscriptionSchedules->retrieve($schedule)->current_phase?->end_date + 7200, $schedule, $inTheFake);
+    }
+
+    public function timeReaches(int $time, string $schedule, Closure $inTheFake): void
+    {
+        $this->goTo(fn (): int => $time, fn (StripeFake $fake) => $inTheFake($fake->subscriptionSchedule($schedule)));
+    }
+
+    /**
+     * The whole story, with every event about the customer whatever its order.
+     *
+     * @return array<string, mixed>
+     */
+    public function told(): array
+    {
+        return $this->told + ['events' => $this->events()];
+    }
+
+    /** Deleting a clock deletes its customer. */
+    public function end(): void
+    {
+        if ($this->fake !== null) {
+            return;
+        }
+        foreach ($this->toRemove as $remove) {
+            Scenarios::observe(fn () => [$remove()]);
+        }
+        if ($this->clock !== null) {
+            $this->stripe->testHelpers->testClocks->delete($this->clock);
+        } elseif ($this->customer !== '') {
+            Scenarios::observe(fn () => [$this->stripe->customers->delete($this->customer)]);
+        }
+    }
+
+    /** @return array<array-key, mixed> */
+    private function picture(StripeObject $object): array
+    {
+        if (is_string($object->id ?? null)) {
+            $this->met[$object->id] = (string) ($object->object ?? '');
+        }
+        if ($object instanceof SearchResult) {
+            return ['has_more' => $object->has_more, 'data' => array_map($this->picture(...), $object->data)];
+        }
+        if ($object instanceof Collection) {
+            return ['has_more' => $object->has_more, 'data' => array_map($this->picture(...), $object->data)];
+        }
+        $kind = (string) ($object->object ?? '');
+        $name = ($object->deleted ?? false) === true ? "deleted_{$kind}" : $kind;
+
+        return $this->comparable((array) OpenApi::documented($object->toArray(), $kind === 'invoiceitem' ? 'invoiceitem' : $name));
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $values
+     * @return array<array-key, mixed>
+     */
+    private function comparable(array $values): array
+    {
+        $seen = [];
+        if (is_string($values['id'] ?? null) && is_string($values['object'] ?? null)) {
+            $this->met[$values['id']] ??= $values['object'];
+        }
+        foreach ($values as $name => $value) {
+            if (in_array($name, self::LEFT_OUT, true) || ($name === 'payment_method' && is_array($value))) {
+                continue;
+            }
+            if (in_array($name, self::OWN_WORDS, true) || ($name === 'code' && ($values['object'] ?? null) === 'promotion_code')) {
+                $seen[$name] = get_debug_type($value);
+
+                continue;
+            }
+            $seen[$name] = match (true) {
+                is_array($value) => $this->comparable($value),
+                is_int($value) && $value > 1_000_000_000 => 'hour '.(int) round(($value - $this->start) / 3600),
+                $name === 'description' && is_string($value) && str_starts_with($value, 'Chargeback ') => substr($value, 0, 21),
+                $name === 'description' && is_string($value) && preg_match('/^(\d+ × |Trial |Free trial |Unused time|Remaining time|Time on )/u', $value) === 1 => 'made by Stripe',
+                is_string($value) && preg_match('/^([a-z]+(?:_[a-z]+)*)_(?=[A-Za-z0-9]*[A-Z0-9])[A-Za-z0-9]{8,}$/', $value, $match) === 1 => "<{$match[1]}>",
+                is_string($value) && ($this->met[$value] ?? null) === 'coupon' => '<coupon>',
+                default => $value,
+            };
+        }
+
+        return $seen;
+    }
+
+    /** @param  Closure(int): int  $time  Given the time now. */
+    private function goTo(Closure $time, Closure $inTheFake): void
+    {
+        if ($this->fake !== null) {
+            $inTheFake($this->fake);
+
+            return;
+        }
+        $clocks = $this->stripe->testHelpers->testClocks;
+        $clocks->advance((string) $this->clock, ['frozen_time' => $time((int) $clocks->retrieve((string) $this->clock)->frozen_time)]);
+        for ($try = 0; $try < 300; $try++) {
+            sleep(1);
+            if ($clocks->retrieve((string) $this->clock)->status === 'ready') {
+                return;
+            }
+        }
+
+        throw new RuntimeException('The test clock took too long.');
+    }
+
+    /** @return list<array{string, string|null, list<int|string>}> */
+    private function events(): array
+    {
+        if ($this->fake !== null) {
+            return $this->about(array_map(fn (WebhookEvent $event): Event => Event::constructFrom((array) json_decode($event->payload, true)), $this->fake->events()));
+        }
+        // Events can take a moment, so read them until two readings agree.
+        $found = null;
+        for ($reading = 0; $reading < 10; $reading++) {
+            sleep(2);
+            $before = $found;
+            $found = $this->about($this->stripe->events->all(['created' => ['gte' => $this->start - 5], 'limit' => 100])->autoPagingIterator());
+            if ($found === $before) {
+                break;
+            }
+        }
+
+        return $found ?? [];
+    }
+
+    /**
+     * @param  iterable<Event>  $events
+     * @return list<array{string, string|null, list<int|string>}>
+     */
+    private function about(iterable $events): array
+    {
+        $found = [];
+        foreach ($events as $event) {
+            $object = $event->data->object;
+            $isMet = ($this->customer !== '' && ($object->customer ?? null) === $this->customer) || $object->id === $this->customer || isset($this->met[$object->id]);
+            $isLeftOut = str_starts_with($event->type, 'charge.') && (! $this->followsCharges || ($event->request?->id === null && ! str_starts_with($event->type, 'charge.dispute.')));
+            // The older version of the API has no events about refunds, and the newer one adds the reference later.
+            $isLeftOut = $isLeftOut || $event->type === 'refund.updated' || ($event->type === 'refund.created' && ApiVersion::CURRENT === '2023-08-16');
+            if (! $isMet || $isLeftOut || in_array($event->type, self::EARLY, true)) {
+                continue;
+            }
+            $seen = Scenarios::event($event);
+            $seen[2] = array_values(array_diff($seen[2], ['amount_paid_off_stripe', 'plan', 'quantity', 'receipt_url', 'rendering', 'starting_balance'], ApiVersion::CURRENT === '2023-08-16' ? self::NAMED_OTHERWISE : []));
+            // Stripe is sometimes so quick that the invoice is paid already when it says that it is finalised.
+            $found[] = in_array($event->type, ['invoice.created', 'invoice.finalized'], true) ? [$event->type, null, $seen[2]] : $seen;
+        }
+        sort($found);
+
+        return $found;
+    }
+}

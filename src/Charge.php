@@ -34,9 +34,9 @@ final class Charge
 
     public readonly string $id;
 
-    private readonly int $created;
+    public readonly int $created;
 
-    private readonly string $balanceTransaction;
+    public readonly string $balanceTransaction;
 
     private readonly int $amount;
 
@@ -44,14 +44,42 @@ final class Charge
 
     private readonly ?string $customer;
 
-    private readonly ?string $description;
+    private readonly ?string $invoice;
+
+    public ?string $description;
 
     /** @var array<array-key, mixed> */
-    private readonly array $metadata;
+    public array $metadata;
 
     private readonly ?string $statementDescriptorSuffix;
 
-    private readonly ?string $transferGroup;
+    private ?string $transferGroup;
+
+    /** What your platform keeps of it. */
+    public ?Record $fee = null;
+
+    /** What passed its money on to a connected account. */
+    public ?Record $transfer = null;
+
+    public bool $isDisputed = false;
+
+    /** Whether what its test card does after a payment has happened. */
+    public bool $isFollowed = false;
+
+    /** Whether Stripe lets the account use the money at once, as with one of its test cards. */
+    public readonly bool $isAvailable;
+
+    /** Follows the payment until the application changes it here. */
+    public ?string $receiptEmail;
+
+    /** @var array<array-key, mixed> */
+    public array $fraudDetails = [];
+
+    /** @var array<array-key, mixed>|null */
+    public ?array $shipping = null;
+
+    /** @var array<array-key, mixed>|null What its last event said. Null before the first one. */
+    public ?array $announced = null;
 
     /** @var list<Refund> */
     private array $refunds = [];
@@ -61,7 +89,7 @@ final class Charge
      * @param  bool  $isDelayed  The money takes days to arrive.
      */
     public function __construct(
-        private readonly PaymentIntent $payment,
+        public readonly PaymentIntent $payment,
         PaymentMethod $card,
         private readonly ?array $failure = null,
         private readonly bool $isDelayed = false,
@@ -72,10 +100,54 @@ final class Charge
         $this->amount = $payment->amount;
         $this->card = clone $card;
         $this->customer = $payment->customer;
+        $this->invoice = $payment->invoice?->id;
         $this->description = $payment->description;
+        $this->receiptEmail = $payment->receiptEmail;
         $this->metadata = $payment->metadata;
         $this->statementDescriptorSuffix = $payment->statementDescriptorSuffix;
         $this->transferGroup = $payment->transferGroup;
+        $this->isAvailable = $card->testCard === 'pm_card_bypassPending';
+    }
+
+    /**
+     * What ties a charge to its transfers. Stripe makes one up when the payment has none.
+     *
+     * @link https://docs.stripe.com/connect/separate-charges-and-transfers#transfer-availability
+     */
+    public function group(): string
+    {
+        return $this->transferGroup ??= "group_{$this->payment->id}";
+    }
+
+    public function testCard(): string
+    {
+        return $this->card->testCard;
+    }
+
+    public function brand(): string
+    {
+        return TestCards::details($this->card->testCard)[0];
+    }
+
+    public function amountRefunded(): int
+    {
+        return array_sum(array_map(fn (Refund $refund): int => $refund->status === 'failed' ? 0 : $refund->amount, $this->refunds));
+    }
+
+    public function hasFailed(): bool
+    {
+        return $this->failure !== null;
+    }
+
+    public function isCaptured(): bool
+    {
+        return ! $this->hasFailed() && $this->payment->amountReceived > 0;
+    }
+
+    /** @return list<Refund> */
+    public function refunds(): array
+    {
+        return $this->refunds;
     }
 
     public function addRefund(Refund $refund): void
@@ -94,8 +166,8 @@ final class Charge
     /** @return array<string, mixed> */
     public function toArray(ApiVersion $version): array
     {
-        $captured = $this->payment->amountReceived;
-        $isCaptured = $captured > 0;
+        $isCaptured = $this->isCaptured();
+        $captured = $isCaptured ? $this->payment->amountReceived : 0;
         $returned = array_sum(array_map(fn (Refund $refund): int => $refund->amount, $this->refunds));
         $released = $this->released($version, $captured);
 
@@ -105,9 +177,9 @@ final class Charge
             'amount' => $this->amount,
             'amount_captured' => $captured,
             'amount_refunded' => $returned + $released,
-            'application' => null,
-            'application_fee' => null,
-            'application_fee_amount' => null,
+            'application' => $this->payment->application(),
+            'application_fee' => $this->fee?->id,
+            'application_fee_amount' => $this->payment->terms->fee,
             'balance_transaction' => $isCaptured && ! $this->waitsForBalance() ? $this->balanceTransaction : null,
             'billing_details' => $this->card->billingDetails->toArray($version),
             // The real one starts with the name of your business.
@@ -117,39 +189,43 @@ final class Charge
             'currency' => $this->payment->currency,
             'customer' => $this->customer,
             'description' => $this->description,
-            'disputed' => false,
+            'disputed' => $this->isDisputed,
             'failure_balance_transaction' => null,
             'failure_code' => $this->failure['code'] ?? null,
             'failure_message' => $this->failure['message'] ?? null,
-            'fraud_details' => new stdClass,
+            'fraud_details' => (object) $this->fraudDetails,
             'livemode' => false,
             'metadata' => (object) $this->metadata,
-            'on_behalf_of' => null,
+            'on_behalf_of' => $this->payment->terms->onBehalfOf,
             'outcome' => $this->outcome($version),
             'paid' => $this->failure === null,
             'payment_intent' => $this->payment->id,
             'payment_method' => $this->card->id,
             'payment_method_details' => ['card' => $this->cardDetails($version), 'type' => 'card'],
             'radar_options' => new stdClass,
-            'receipt_email' => $this->payment->receiptEmail, // Changes with the payment, unlike the rest. Checked in Stripe test mode on 2026-12-28.
+            'receipt_email' => $this->receiptEmail,
             'receipt_number' => null,
             'receipt_url' => $this->failure === null ? "https://pay.stripe.com/receipts/payment/{$this->id}" : null,
             'refunded' => ($isCaptured && $returned === $captured) || $released === $this->amount,
-            'review' => null,
-            'shipping' => null,
+            'review' => $this->payment->review,
+            'shipping' => $this->shipping,
             'source_transfer' => null,
             'statement_descriptor' => null,
             'statement_descriptor_suffix' => $this->statementDescriptorSuffix,
             'status' => $this->failure === null ? 'succeeded' : 'failed',
-            'transfer_data' => null,
+            ...($this->transfer === null ? [] : ['transfer' => $this->transfer->id]),
+            'transfer_data' => $this->payment->terms->destination === null ? null : ['amount' => $this->payment->terms->amount, 'destination' => $this->payment->terms->destination],
             'transfer_group' => $this->transferGroup,
-            ...($version === ApiVersion::August2023 ? ['invoice' => $this->payment->invoice?->id] : []),
+            ...($version === ApiVersion::August2023 ? ['invoice' => $this->invoice] : []),
         ];
     }
 
     /** The older version counts money that was held but never taken as refunded. Checked in Stripe test mode on 2026-12-28. */
     private function released(ApiVersion $version, int $captured): int
     {
+        if ($this->hasFailed()) {
+            return 0;
+        }
         $isOver = in_array($this->payment->status, ['succeeded', 'canceled'], true);
 
         return $version === ApiVersion::August2023 && $this->failure === null && $isOver ? $this->amount - $captured : 0;

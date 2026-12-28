@@ -1,0 +1,164 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+use Closure;
+use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
+
+/**
+ * The people behind a connected account, such as its owners and the one who represents it.
+ *
+ * Follows Stripe's documentation. It was not compared with Stripe test mode, which needs an account that is signed up for Connect.
+ *
+ * @internal
+ *
+ * @link https://docs.stripe.com/api/persons
+ */
+final readonly class Persons implements Endpoints
+{
+    private const PATH = '/v1/accounts/{id}/persons';
+
+    /** Stripe never gives these back, and only says that it has them. */
+    private const SECRET = ['id_number' => 'id_number_provided', 'id_number_secondary' => 'id_number_secondary_provided', 'ssn_last_4' => 'ssn_last_4_provided'];
+
+    private const NOTHING_NEEDED = ['alternatives' => [], 'currently_due' => [], 'errors' => [], 'eventually_due' => [], 'past_due' => [], 'pending_verification' => []];
+
+    public function __construct(private Library $library, private Events $events, private Accounts $accounts) {}
+
+    /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
+    public function routes(): array
+    {
+        return [
+            'POST '.self::PATH => $this->create(...),
+            'GET '.self::PATH => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => (new Lists($this->library))->list(
+                $request, $version, 'GET '.self::PATH, 'person', ['relationship' => 'relationship'], owner: $this->accounts->find($id, $request)->id,
+            ),
+            'GET '.self::PATH.'/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id, string $person): Response => new Response(200, $this->find($id, $person, $request)->toArray($version)),
+            'POST '.self::PATH.'/{id}' => $this->update(...),
+            'DELETE '.self::PATH.'/{id}' => $this->delete(...),
+        ];
+    }
+
+    /** @link https://docs.stripe.com/api/persons/create */
+    private function create(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        $given = $this->read($request, $version, 'POST '.self::PATH);
+        $account = $this->accounts->find($id, $request);
+        $person = $this->add($account, $given);
+        $this->accounts->refresh($account);
+
+        return new Response(200, $person->toArray($version));
+    }
+
+    /** @param  array<array-key, mixed>  $given */
+    private function add(Record $account, array $given): Record
+    {
+        $person = $this->library->add(new Record('person', Id::make('person'), $account->id, $this->changed([
+            'account' => $account->id,
+            'dob' => ['day' => null, 'month' => null, 'year' => null],
+            'future_requirements' => self::NOTHING_NEEDED,
+            'id_number_provided' => false,
+            'metadata' => [],
+            'relationship' => ['director' => false, 'executive' => false, 'owner' => false, 'percent_ownership' => null, 'representative' => false, 'title' => null],
+            'requirements' => self::NOTHING_NEEDED,
+            'ssn_last_4_provided' => false,
+            'verification' => ['additional_document' => ['back' => null], 'details' => null, 'details_code' => null, 'document' => ['back' => null], 'status' => 'unverified'],
+        ], $given)));
+        $this->events->record('person.created', $person);
+
+        return $person;
+    }
+
+    /**
+     * The person whom an account of an individual stands for. It is the "individual" of the account.
+     *
+     * @param  array<array-key, mixed>  $given
+     */
+    public function represent(Record $account, array $given): Record
+    {
+        $person = $this->representative($account);
+        if ($person === null) {
+            return $this->add($account, $given + ['relationship' => ['representative' => true]]);
+        }
+        $before = clone $person;
+        $person->values = $this->changed($person->values, $given);
+        $this->events->changed('person.updated', $before, $person);
+
+        return $person;
+    }
+
+    public function representative(Record $account): ?Record
+    {
+        foreach ($this->library->records('person', $account->id) as $person) {
+            if (($person->map('relationship')['representative'] ?? null) === true) {
+                return $person;
+            }
+        }
+
+        return null;
+    }
+
+    /** @link https://docs.stripe.com/api/persons/update */
+    private function update(RecordedRequest $request, ApiVersion $version, string $id, string $personId): Response
+    {
+        $given = $this->read($request, $version, 'POST '.self::PATH.'/{id}');
+        $person = $this->find($id, $personId, $request);
+        $before = clone $person;
+        $person->values = $this->changed($person->values, $given);
+        $this->events->changed('person.updated', $before, $person);
+        $this->accounts->refresh($this->accounts->find($id, $request));
+
+        return new Response(200, $person->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/persons/delete */
+    private function delete(RecordedRequest $request, ApiVersion $version, string $id, string $personId): Response
+    {
+        Input::read($request, $version, 'DELETE '.self::PATH.'/{id}');
+        $person = $this->find($id, $personId, $request);
+        $this->events->record('person.deleted', $person);
+        $this->library->forget($person);
+        $this->accounts->refresh($this->accounts->find($id, $request));
+        $gone = clone $person;
+        $gone->isDeleted = true;
+
+        return new Response(200, $gone->toArray($version));
+    }
+
+    /** @return array<string, mixed> */
+    private function read(RecordedRequest $request, ApiVersion $version, string $endpoint): array
+    {
+        $given = Input::read($request, $version, $endpoint);
+        foreach (['documents', 'person_token', 'verification'] as $name) {
+            if (isset($given[$name])) {
+                throw UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter");
+            }
+        }
+
+        return $given;
+    }
+
+    /**
+     * @param  array<string, mixed>  $values
+     * @param  array<array-key, mixed>  $given
+     * @return array<string, mixed>
+     */
+    private function changed(array $values, array $given): array
+    {
+        foreach (self::SECRET as $name => $shown) {
+            if (isset($given[$name])) {
+                $values[$shown] = true;
+            }
+            unset($given[$name]);
+        }
+
+        return Input::merge($values, Library::named($given));
+    }
+
+    private function find(string $account, string $id, RecordedRequest $request): Record
+    {
+        return $this->library->record('person', $id, $this->accounts->find($account, $request)->id) ?? throw StripeError::noSuch(404, 'person', $id, 'person');
+    }
+}

@@ -1,0 +1,120 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+use Closure;
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+
+/**
+ * Everything that happens to the subscriptions of a customer until a time, one after the other.
+ *
+ * @internal
+ *
+ * @link https://docs.stripe.com/billing/testing/test-clocks
+ */
+final readonly class TimePassing
+{
+    private const DAY = 86400;
+
+    private const DAYS_BEFORE_TRIAL_ENDS = 3;
+
+    /** After this many the settings of the account decide. */
+    private const MOST_ATTEMPTS = 4;
+
+    public function __construct(private Library $library, private Billing $billing, private Renewals $renewals, private SubscriptionSchedules $schedules, private Events $events) {}
+
+    public function pass(Customer $customer, int $until): void
+    {
+        $this->renewals->waiting->isOn = true; // An invoice stays a draft for an hour, and the time may stop before that.
+        try {
+            while (($next = $this->earliest($customer, $until)) !== null) {
+                ($next[1])();
+            }
+            foreach ($this->billing->running($customer->id) as $subscription) {
+                $this->renewals->pass($subscription, $until);
+            }
+        } finally {
+            $this->renewals->waiting->isOn = false;
+        }
+    }
+
+    /** @return array{int, Closure(): mixed}|null What happens first, and when. Null when nothing does any more. */
+    private function earliest(Customer $customer, int $until): ?array
+    {
+        $all = [];
+        foreach ($this->library->records('subscription_schedule', $customer->account) as $schedule) {
+            if ($schedule->text('customer') === $customer->id && $schedule->text('status') === 'not_started') {
+                $all[] = [SubscriptionSchedules::startsAt($schedule), fn () => $this->schedules->start($schedule->id)];
+            }
+        }
+        foreach ($this->billing->running($customer->id) as $subscription) {
+            $all[] = $this->next($subscription);
+        }
+        $all = array_filter($all, fn (?array $one): bool => $one !== null && $one[0] <= $until);
+        usort($all, fn (array $one, array $other): int => $one[0] <=> $other[0]);
+
+        return $all[0] ?? null;
+    }
+
+    /** @return array{int, Closure(): mixed}|null */
+    private function next(Subscription $subscription): ?array
+    {
+        if ($subscription->status === 'incomplete') {
+            return [$subscription->created + Billing::TIME_TO_START, fn () => $this->billing->expire($subscription)];
+        }
+        if ($subscription->pendingUpdate !== null && $subscription->pendingUpdate['expires'] <= $subscription->periodEnd) {
+            return [$subscription->pendingUpdate['expires'], fn () => $this->billing->dropPendingUpdate($subscription)];
+        }
+        if ($subscription->status === 'paused') {
+            return null;
+        }
+        $warning = $subscription->periodEnd - self::DAYS_BEFORE_TRIAL_ENDS * self::DAY;
+        // A shorter trial was announced when it began.
+        if ($subscription->status === 'trialing' && ! $subscription->isTrialEndTold && $warning > $subscription->now()) {
+            return [$warning, fn () => $this->warnOfTrialEnd($subscription, $warning)];
+        }
+        $attempt = $this->attempt($subscription);
+        if ($attempt?->nextAttemptAt !== null && $attempt->nextAttemptAt <= $subscription->periodEnd) {
+            return [$attempt->nextAttemptAt, fn () => $this->tryAgain($attempt, $subscription)];
+        }
+        // The invoice of the period that has just begun is still a draft.
+        $draft = $subscription->latestInvoice;
+        if ($draft !== null && $draft->isDraft() && $draft->isCollecting && $draft->nextAttemptAt !== null) {
+            return [$draft->nextAttemptAt, fn () => $this->renewals->pass($subscription, (int) $draft->nextAttemptAt)];
+        }
+        if ($subscription->phaseEnd !== null && $subscription->phaseEnd <= $subscription->periodEnd && $subscription->schedule !== null) {
+            return [$subscription->phaseEnd, fn () => $this->schedules->endPhase((string) $subscription->schedule)];
+        }
+
+        return [$subscription->periodEnd, fn () => match (true) {
+            $subscription->status === 'trialing' => $this->renewals->endTrial($subscription),
+            $subscription->endsWithPeriod() => $this->billing->endWithPeriod($subscription),
+            default => $this->renewals->renew($subscription),
+        }];
+    }
+
+    private function tryAgain(Invoice $invoice, Subscription $subscription): void
+    {
+        if ($invoice->attemptCount >= self::MOST_ATTEMPTS) {
+            throw new StripeFakeException("The invoice {$invoice->id} failed {$invoice->attemptCount} times. How often Stripe tries again, and what comes then, is in the settings of your account. Advance the test clock less, and use subscription('{$subscription->id}')->stopsRetrying().");
+        }
+        $this->renewals->retry($invoice);
+    }
+
+    private function warnOfTrialEnd(Subscription $subscription, int $time): void
+    {
+        $subscription->isTrialEndTold = true;
+        $subscription->moveTo($time);
+        $this->events->record('customer.subscription.trial_will_end', $subscription);
+    }
+
+    /** The invoice that failed and is tried again. */
+    private function attempt(Subscription $subscription): ?Invoice
+    {
+        $invoice = $subscription->latestInvoice;
+
+        return $invoice !== null && $invoice->status === 'open' && $invoice->attemptCount > 0 && $invoice->payment?->status !== 'requires_action' ? $invoice : null;
+    }
+}

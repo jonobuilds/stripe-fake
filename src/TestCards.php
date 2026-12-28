@@ -42,6 +42,12 @@ final class TestCards
         // The refund of the second one fails some minutes later. In a test, lastRefund()->fails() is that moment.
         self::PENDING_REFUND => ['visa', '7726', 'credit', 'US'],
         'pm_card_refundFail' => ['visa', '5126', 'credit', 'US'],
+        'pm_card_bypassPending' => ['visa', '0077', 'credit', 'US'], // Its money is available at once.
+        // What these do comes after the payment, in Disputes.
+        'pm_card_createDispute' => ['visa', '0259', 'credit', 'US'],
+        'pm_card_createDisputeProductNotReceived' => ['visa', '2685', 'credit', 'US'],
+        'pm_card_createDisputeInquiry' => ['visa', '1976', 'credit', 'US'],
+        'pm_card_createIssuerFraudRecord' => ['visa', '5423', 'credit', 'US'],
         self::DECLINE_WHEN_ATTACHED => ['visa', '0341', 'credit', 'US'],
         self::AUTHENTICATE_UNLESS_SET_UP => ['visa', '3155', 'credit', 'FR'],
         self::ALREADY_SET_UP => ['visa', '0446', 'credit', 'IT'],

@@ -120,7 +120,6 @@ it('stops the test rather than guess', function (Closure $call, string $names) {
     expect(thrownBy($call))->toBeInstanceOf(UnsupportedRequest::class)
         ->and(StripeFake::finish())->toHaveCount(1)->{0}->toContain($names);
 })->with([
-    'list of customers' => [fn () => stripe()->customers->all(), 'GET /v1/customers'],
     'unknown test card' => [fn () => stripe()->paymentMethods->retrieve('pm_card_nope'), 'pm_card_nope'],
     'default card that does not exist' => [fn () => stripe()->customers->update(customer(), ['invoice_settings' => ['default_payment_method' => 'pm_nope']]), 'default_payment_method'],
 ]);

@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
+
 /**
  * The price endpoints and the rules that Stripe documents for them.
  *
  * @internal
  */
-final readonly class Prices
+final readonly class Prices implements Endpoints
 {
     private const CREATE = 'POST /v1/prices';
 
@@ -21,6 +23,17 @@ final readonly class Prices
     private const MOST_LOOKUP_KEYS = 10;
 
     public function __construct(private Catalogue $catalogue, private Events $events) {}
+
+    /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
+    public function routes(): array
+    {
+        return [
+            'GET /v1/prices' => fn (RecordedRequest $request, ApiVersion $version): Response => $this->list($request, $version),
+            'POST /v1/prices' => fn (RecordedRequest $request, ApiVersion $version): Response => $this->create($request, $version),
+            'GET /v1/prices/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->retrieve($request, $id, $version),
+            'POST /v1/prices/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->update($request, $id, $version),
+        ];
+    }
 
     /** @link https://docs.stripe.com/api/prices/create */
     public function create(RecordedRequest $request, ApiVersion $version): Response

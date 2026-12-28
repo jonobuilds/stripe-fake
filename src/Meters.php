@@ -1,0 +1,207 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+use Closure;
+
+/**
+ * Meters, and the events with which an application reports what a customer used. Stripe counts them some time later, and
+ * the fake at once.
+ *
+ * Checked in Stripe test mode on 2026-12-28.
+ *
+ * @internal
+ *
+ * @link https://docs.stripe.com/billing/subscriptions/usage-based/meters/configure
+ */
+final class Meters implements Endpoints
+{
+    private const PATH = '/v1/billing/meters';
+
+    private const EVENTS = '/v1/billing/meter_events';
+
+    private const ADJUSTMENTS = '/v1/billing/meter_event_adjustments';
+
+    private const DAYS_BACK = 35;
+
+    private const MINUTES_AHEAD = 5;
+
+    /** @var array<string, array{meter: string, customer: string, value: float, at: int}> By identifier. */
+    private array $reported = [];
+
+    public function __construct(private readonly Library $library, private readonly Events $events, private readonly Billing $billing, private readonly Usage $usage) {}
+
+    /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
+    public function routes(): array
+    {
+        return [
+            ...(new Resource(
+                $this->library, $this->events, 'billing.meter', self::PATH, 'mtr_test', 'meter',
+                create: $this->create(...),
+                update: fn (array $given, Record $meter): array => ['updated' => time()] + Input::merge($meter->values, $given),
+                filters: ['status' => 'status'],
+                announced: ['created', 'updated'],
+                called: 'meter',
+            ))->routes(),
+            'POST '.self::PATH.'/{id}/deactivate' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->turn($request, $version, $id, 'deactivate', 'inactive'),
+            'POST '.self::PATH.'/{id}/reactivate' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->turn($request, $version, $id, 'reactivate', 'active'),
+            'GET '.self::PATH.'/{id}/event_summaries' => $this->summaries(...),
+            'POST '.self::EVENTS => $this->report(...),
+            'POST '.self::ADJUSTMENTS => $this->adjust(...),
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $given
+     * @return array<string, mixed>
+     */
+    private function create(array $given, RecordedRequest $request): array
+    {
+        if ($this->named($given['event_name'] ?? null, $request->account()) !== null) {
+            throw StripeError::rule('Another active meter has this event_name already.');
+        }
+
+        return [
+            'customer_mapping' => ['event_payload_key' => 'stripe_customer_id', 'type' => 'by_id'],
+            'value_settings' => ['event_payload_key' => 'value'],
+            ...$given,
+            'status' => 'active',
+            'status_transitions' => ['deactivated_at' => null],
+            'updated' => time(),
+        ];
+    }
+
+    private function turn(RecordedRequest $request, ApiVersion $version, string $id, string $what, string $status): Response
+    {
+        Input::read($request, $version, 'POST '.self::PATH."/{id}/{$what}");
+        $meter = $this->find($id, $request);
+        if ($meter->text('status') === $status) {
+            throw StripeError::rule("The meter {$id} is {$status} already.");
+        }
+        $meter->values = ['status' => $status, 'status_transitions' => ['deactivated_at' => $status === 'active' ? null : time()], 'updated' => time()] + $meter->values;
+        $this->events->record("billing.meter.{$what}d", $meter);
+
+        return new Response(200, $meter->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/billing/meter-event/create */
+    private function report(RecordedRequest $request, ApiVersion $version): Response
+    {
+        $given = Input::read($request, $version, 'POST '.self::EVENTS);
+        $name = is_string($given['event_name'] ?? null) ? $given['event_name'] : '';
+        $meter = $this->named($name, $request->account()) ?? throw StripeError::rule("There is no active meter for the event_name {$name}.");
+        $payload = is_array($given['payload'] ?? null) ? $given['payload'] : [];
+        $customerKey = $meter->map('customer_mapping')['event_payload_key'] ?? null;
+        $customerKey = is_string($customerKey) ? $customerKey : 'stripe_customer_id';
+        $customer = $payload[$customerKey] ?? throw StripeError::rule("The payload needs {$customerKey}, the ID of the customer.", "payload[{$customerKey}]");
+        $valueKey = $meter->map('value_settings')['event_payload_key'] ?? null;
+        $valueKey = is_string($valueKey) ? $valueKey : 'value';
+        $isCounted = ($meter->map('default_aggregation')['formula'] ?? null) === 'count';
+        $value = $payload[$valueKey] ?? ($isCounted ? '1' : throw StripeError::rule("The payload needs {$valueKey}, how much was used."));
+        if (! is_numeric($value)) {
+            throw StripeError::rule("{$valueKey} in the payload has to be a number.");
+        }
+        $customer = is_string($customer) ? $customer : '';
+        $known = $this->library->find('customer', $customer, $request->account());
+        $now = $known instanceof Customer ? $known->now() : time();
+        $time = is_int($given['timestamp'] ?? null) ? $given['timestamp'] : $now;
+        if ($time < $now - self::DAYS_BACK * 86400) {
+            throw StripeError::rule('The timestamp of a meter event cannot be more than '.self::DAYS_BACK.' days ago.');
+        }
+        if ($time > $now + self::MINUTES_AHEAD * 60) {
+            throw StripeError::rule('The timestamp of a meter event cannot be in the future.');
+        }
+        $identifier = is_string($given['identifier'] ?? null) ? $given['identifier'] : bin2hex(random_bytes(16));
+        if (isset($this->reported[$identifier])) {
+            throw StripeError::rule("There is a meter event with the identifier {$identifier} already.");
+        }
+        $this->reported[$identifier] = ['meter' => $meter->id, 'customer' => $customer, 'value' => (float) $value, 'at' => $time];
+        foreach ($this->billing->running($customer) as $subscription) {
+            foreach ($subscription->items as $item) {
+                if ($item->price->meter === $meter->id) {
+                    // A subscription that has renewed in this test is ahead of the clock, and what is used now is used in its current period.
+                    $this->usage->add($item, (float) $value, $subscription->now() - ($now - $time), $identifier);
+                }
+            }
+        }
+
+        return new Response(200, Specification::complete('billing.meter_event', [
+            'object' => 'billing.meter_event', 'created' => time(), 'event_name' => $name, 'identifier' => $identifier, 'payload' => $payload, 'timestamp' => $time,
+        ], $version));
+    }
+
+    /** @link https://docs.stripe.com/api/billing/meter-event-adjustment/create */
+    private function adjust(RecordedRequest $request, ApiVersion $version): Response
+    {
+        $given = Input::read($request, $version, 'POST '.self::ADJUSTMENTS);
+        $cancel = is_array($given['cancel'] ?? null) ? $given['cancel'] : [];
+        $identifier = is_string($cancel['identifier'] ?? null) ? $cancel['identifier'] : throw StripeError::missingParameter('cancel[identifier]');
+        if (! isset($this->reported[$identifier])) {
+            throw StripeError::rule("There is no meter event with the identifier {$identifier}.");
+        }
+        unset($this->reported[$identifier]);
+        $this->usage->forget($identifier);
+
+        return new Response(200, Specification::complete('billing.meter_event_adjustment', [...$given, 'object' => 'billing.meter_event_adjustment', 'status' => 'complete'], $version));
+    }
+
+    /** @link https://docs.stripe.com/api/billing/meter-event-summary/list */
+    private function summaries(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        $given = Input::read($request, $version, 'GET '.self::PATH.'/{id}/event_summaries');
+        $meter = $this->find($id, $request);
+        $start = is_int($given['start_time'] ?? null) ? $given['start_time'] : 0;
+        $end = is_int($given['end_time'] ?? null) ? $given['end_time'] : 0;
+        if ($start % 60 !== 0 || $end % 60 !== 0 || $end <= $start) {
+            throw StripeError::rule('start_time and end_time have to be whole minutes, one after the other.');
+        }
+        $window = match ($given['value_grouping_window'] ?? null) {
+            'day' => 86400,
+            'hour' => 3600,
+            default => $end - $start,
+        };
+        $groups = [];
+        foreach ($this->reported as $event) {
+            if ($event['meter'] === $id && $event['customer'] === ($given['customer'] ?? null) && $event['at'] >= $start && $event['at'] < $end) {
+                $groups[$start + intdiv($event['at'] - $start, $window) * $window][] = $event['value'];
+            }
+        }
+        krsort($groups);
+        $formula = $meter->map('default_aggregation')['formula'] ?? 'sum';
+        $all = [];
+        foreach ($groups as $from => $values) {
+            $summary = new Record('billing.meter_event_summary', Id::make('mtrusg_test'), $request->account(), [
+                'aggregated_value' => match ($formula) {
+                    'count' => count($values),
+                    'last' => $values[count($values) - 1],
+                    default => array_sum($values),
+                },
+                'end_time' => min($end, $from + $window),
+                'meter' => $id,
+                'start_time' => $from,
+            ]);
+            $all[$summary->id] = $summary;
+        }
+
+        return Page::inOrder($all, fn (): bool => true, fn (Record $summary): array => $summary->toArray($version), Parameters::ofPage($request), $request->path, fn (string $unknown, string $name): StripeError => StripeError::noSuch(400, 'summary', $unknown, $name));
+    }
+
+    /** The active one that events with this name go to. */
+    private function named(mixed $event, ?string $account): ?Record
+    {
+        foreach ($this->library->records('billing.meter', $account) as $meter) {
+            if ($meter->text('event_name') === $event && $meter->text('status') === 'active') {
+                return $meter;
+            }
+        }
+
+        return null;
+    }
+
+    private function find(string $id, RecordedRequest $request): Record
+    {
+        return $this->library->record('billing.meter', $id, $request->account()) ?? throw StripeError::noSuch(404, 'meter', $id, 'meter');
+    }
+}

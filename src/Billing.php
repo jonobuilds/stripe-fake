@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
+
 /**
  * The subscriptions and invoices that exist, and what happens to them when a payment, a card or a customer changes.
  *
@@ -16,7 +18,7 @@ namespace JonoBuilds\StripeFake;
 final class Billing
 {
     /** "the customer has about 23 hours to make a successful payment" */
-    private const TIME_TO_START = 23 * 60 * 60;
+    public const TIME_TO_START = 23 * 60 * 60;
 
     /** @var array<string, Subscription> */
     private array $subscriptions = [];
@@ -24,12 +26,131 @@ final class Billing
     /** @var array<string, Invoice> */
     private array $invoices = [];
 
+    /** @var array<string, InvoiceItem> */
+    private array $items = [];
+
+    /** @var (Closure(Subscription): void)|null */
+    private ?Closure $follower = null;
+
     public function __construct(private readonly Vault $vault, private readonly Events $events) {}
 
-    public function add(Subscription $subscription, Invoice $invoice): void
+    /** @param  Closure(Subscription): void  $follower  What a schedule does when its subscription has changed or ended. */
+    public function onScheduled(Closure $follower): void
+    {
+        $this->follower = $follower;
+    }
+
+    public function tellSchedule(Subscription $subscription): void
+    {
+        if ($subscription->schedule !== null && $this->follower !== null) {
+            ($this->follower)($subscription);
+        }
+    }
+
+    public function add(Subscription $subscription, ?Invoice $invoice): void
     {
         $this->subscriptions[$subscription->id] = $subscription;
+        if ($invoice !== null) {
+            $this->addInvoice($invoice);
+            $subscription->wasBilledWith($invoice);
+        }
+    }
+
+    public function addInvoice(Invoice $invoice): void
+    {
         $this->invoices[$invoice->id] = $invoice;
+    }
+
+    public function addItem(InvoiceItem $item): void
+    {
+        $this->items[$item->id] = $item;
+        $this->events->record('invoiceitem.created', $item);
+    }
+
+    public function removeItem(InvoiceItem $item): void
+    {
+        unset($this->items[$item->id]);
+        // The event has the whole object, and only the answer to a request does not. Checked in Stripe test mode on 2026-12-28.
+        $this->events->record('invoiceitem.deleted', $item);
+        $item->invoice?->remove($item);
+        $item->isDeleted = true;
+    }
+
+    /** A draft, whose items go with it. */
+    public function removeInvoice(Invoice $invoice): void
+    {
+        $whole = clone $invoice;
+        foreach ($this->items as $item) {
+            if ($item->invoice === $invoice) {
+                $this->removeItem($item);
+            }
+        }
+        unset($this->invoices[$invoice->id]);
+        $invoice->isDeleted = true;
+        $whole->status = 'deleted'; // Checked in Stripe test mode on 2026-12-28.
+        $this->events->record('invoice.deleted', $whole);
+    }
+
+    public function item(string $id, ?string $account): ?InvoiceItem
+    {
+        $item = $this->items[$id] ?? null;
+
+        return $item?->account === $account ? $item : null;
+    }
+
+    /** @return array<string, InvoiceItem> By ID, oldest first. */
+    public function items(?string $account): array
+    {
+        return array_filter($this->items, fn (InvoiceItem $item): bool => $item->account === $account);
+    }
+
+    /** @return list<InvoiceItem> What the next invoice of a subscription bills besides its period, oldest first. */
+    public function waitingFor(Subscription $subscription): array
+    {
+        return array_values(array_filter($this->items, fn (InvoiceItem $item): bool => $item->invoice === null
+            && $item->customer === $subscription->customer
+            && $item->price->currency === $subscription->currency
+            && ($item->subscription === null || $item->subscription->id === $subscription->id)));
+    }
+
+    /** Which subscription an item belongs to. */
+    public function subscriptionWith(string $item, ?string $account): ?Subscription
+    {
+        foreach ($this->subscriptions($account) as $subscription) {
+            if (in_array($item, array_column($subscription->items, 'id'), true)) {
+                return $subscription;
+            }
+        }
+
+        return null;
+    }
+
+    /** The first thing that a customer is billed for decides which currency is theirs. */
+    public function useCurrency(Customer $customer, string $currency): void
+    {
+        $before = clone $customer;
+        $customer->currency ??= $currency;
+        $this->events->changed('customer.updated', $before, $customer);
+    }
+
+    /**
+     * What an invoice uses or leaves of the balance of the customer.
+     *
+     * @link https://docs.stripe.com/billing/customer/balance
+     */
+    public function applyBalance(Invoice $invoice): void
+    {
+        $this->moveBalance($invoice, $invoice->balanceChange(), 'applied_to_invoice');
+    }
+
+    /** @param  'applied_to_invoice'|'unapplied_from_invoice'  $type */
+    private function moveBalance(Invoice $invoice, int $amount, string $type): void
+    {
+        if ($amount !== 0) {
+            $before = clone $invoice->customer;
+            $invoice->customer->addToBalance($amount, $invoice->currency, $type, $invoice);
+            $this->events->changed('customer.updated', $before, $invoice->customer);
+        }
     }
 
     /** Each account sees only its own subscriptions. */
@@ -65,6 +186,19 @@ final class Billing
         return array_filter($this->invoices, fn (Invoice $invoice): bool => $invoice->account === $account);
     }
 
+    /** @return array<string, Record> By ID, oldest first. */
+    public function invoicePayments(?string $account): array
+    {
+        $payments = [];
+        foreach ($this->invoices($account) as $invoice) {
+            foreach (array_reverse($invoice->paidWith()) as $payment) {
+                $payments[$payment->id] = $payment;
+            }
+        }
+
+        return $payments;
+    }
+
     /** @return array<string, Subscription> Those of a customer that have not ended. */
     public function running(string $customer): array
     {
@@ -87,7 +221,7 @@ final class Billing
             $this->events->record('invoice.payment_failed', $invoice);
             $this->events->changed('invoice.updated', $before, $invoice);
             $this->markDelinquent($invoice, true);
-            if (! $invoice->isFirst && $invoice->isCollecting && $invoice->nextAttemptAt === null) {
+            if (! $invoice->isFirst() && $invoice->isCollecting && $invoice->nextAttemptAt === null) {
                 $this->planNextAttempt($invoice); // The customer did not authenticate the payment, so Stripe goes on trying.
             }
         } elseif ($payment->status === 'requires_action') {
@@ -99,16 +233,150 @@ final class Billing
     public function settled(Invoice $invoice, Invoice $before): void
     {
         $this->events->changed('invoice.updated', $before, $invoice);
+        if ($before->isDraft() && $invoice->reason === 'manual') {
+            $this->events->record('invoice.finalized', $invoice);
+        }
         $this->events->record('invoice.paid', $invoice);
-        $this->events->record('invoice.payment_succeeded', $invoice);
+        if ($invoice->isPaidElsewhere) {
+            $this->cancelPayment($invoice);
+        } else {
+            $this->events->record('invoice.payment_succeeded', $invoice);
+        }
+        $this->bringBack($invoice);
+    }
+
+    /** A payment that the customer made apart from the invoice pays for it. */
+    public function payWith(Invoice $invoice, PaymentIntent $payment): void
+    {
+        $before = clone $invoice;
+        $invoice->attached = $payment;
+        $invoice->pay();
+        $this->settled($invoice, $before);
+        $this->cancelPayment($invoice);
+    }
+
+    /**
+     * A credit note changes what is left to pay. When that is nothing, the invoice is paid.
+     *
+     * @link https://docs.stripe.com/invoicing/integration/programmatic-credit-notes
+     */
+    public function credit(Invoice $invoice, int $amount, Invoice $before): void
+    {
+        $invoice->credit($amount);
+        if ($invoice->status !== 'open' || $invoice->amountDue() > 0) {
+            $this->events->changed('invoice.updated', $before, $invoice);
+
+            return;
+        }
+        $invoice->pay();
+        $this->settled($invoice, $before);
+        $this->cancelPayment($invoice);
+    }
+
+    public function creditCustomer(Invoice $invoice, int $amount, string $note): CustomerBalanceTransaction
+    {
+        $before = clone $invoice->customer;
+        $transaction = $invoice->customer->addToBalance(-$amount, $invoice->currency, 'credit_note');
+        $transaction->creditNote = $note;
+        $this->events->changed('customer.updated', $before, $invoice->customer);
+
+        return $transaction;
+    }
+
+    /** Nothing is owed for the latest invoice any more, so its subscription goes on. */
+    private function bringBack(Invoice $invoice): void
+    {
         $subscription = $invoice->subscription;
-        if ($subscription->latestInvoice === $invoice && ! $subscription->hasEnded()) {
+        if ($subscription === null) {
+            return;
+        }
+        if ($subscription->goal !== null && $invoice->status !== 'paid') {
+            return; // It can still be paid. Checked in Stripe test mode on 2026-12-28.
+        }
+        if ($subscription->latestInvoice === $invoice && $subscription->pendingUpdate !== null) {
+            $this->goOn($subscription, $invoice);
+        } elseif ($subscription->latestInvoice === $invoice && ! $subscription->hasEnded()) {
             $previous = clone $subscription;
-            $subscription->status = 'active';
-            $this->keepCard($subscription, $invoice->payment);
+            $subscription->status = in_array($subscription->status, ['incomplete', 'past_due', 'unpaid'], true) ? 'active' : $subscription->status;
+            if ($invoice->status === 'paid') {
+                $this->keepCard($subscription, $invoice->payment);
+            }
             $this->events->changed('customer.subscription.updated', $previous, $subscription);
         }
         $this->markDelinquent($invoice, false);
+    }
+
+    /** What a paused subscription waited for is paid. The event about that still says trialing. Checked in Stripe test mode on 2026-12-28. */
+    private function goOn(Subscription $subscription, Invoice $invoice): void
+    {
+        if ($invoice->status !== 'paid') {
+            return;
+        }
+        $previous = clone $subscription;
+        if ($subscription->goal !== null) {
+            $subscription->reachGoal();
+            $subscription->wasBilledWith($invoice);
+            $this->events->record('customer.subscription.pending_update_applied', $subscription);
+            $this->events->changed('customer.subscription.updated', $previous, $subscription);
+
+            return;
+        }
+        $subscription->resume($subscription->pendingUpdate['anchor'] ?? null);
+        $subscription->wasBilledWith($invoice);
+        $resumed = clone $subscription;
+        $resumed->status = 'trialing';
+        $this->events->record('customer.subscription.resumed', $resumed);
+        $this->events->record('customer.subscription.pending_update_applied', $subscription);
+        $this->events->changed('customer.subscription.updated', $previous, $subscription);
+    }
+
+    /**
+     * The customer did not pay in time, or the subscription was changed in another way, so it stays as it is.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/pending-updates
+     */
+    public function dropPendingUpdate(Subscription $subscription, bool $isInTime = false): void
+    {
+        if (! $isInTime) {
+            $subscription->moveTo($subscription->pendingUpdate['expires'] ?? $subscription->now());
+        }
+        $subscription->pendingUpdate = $subscription->goal = null;
+        if ($subscription->latestInvoice !== null) {
+            $this->void($subscription->latestInvoice);
+        }
+        $this->events->record('customer.subscription.pending_update_expired', $subscription);
+    }
+
+    /** @link https://docs.stripe.com/api/invoices/void */
+    public function voidInvoice(Invoice $invoice, ?Invoice $before = null): void
+    {
+        $before ??= clone $invoice;
+        $invoice->void();
+        $this->events->changed('invoice.updated', $before, $invoice);
+        $this->events->record('invoice.voided', $invoice);
+        $subscription = $invoice->subscription;
+        if ($subscription?->status === 'incomplete' && $subscription->latestInvoice === $invoice) {
+            $previous = clone $subscription;
+            $subscription->expire();
+            $this->events->changed('customer.subscription.updated', $previous, $subscription);
+        } elseif ($subscription?->goal !== null && $subscription->latestInvoice === $invoice) {
+            $subscription->pendingUpdate = $subscription->goal = null;
+            $this->events->record('customer.subscription.pending_update_expired', $subscription);
+        } else {
+            $this->bringBack($invoice);
+        }
+        $this->cancelPayment($invoice);
+        $this->moveBalance($invoice, -$invoice->balanceChange(), 'unapplied_from_invoice');
+    }
+
+    /** @link https://docs.stripe.com/api/invoices/mark_uncollectible */
+    public function giveUp(Invoice $invoice, ?Invoice $before = null): void
+    {
+        $before ??= clone $invoice;
+        $invoice->giveUp();
+        $this->bringBack($invoice);
+        $this->events->changed('invoice.updated', $before, $invoice);
+        $this->events->record('invoice.marked_uncollectible', $invoice);
     }
 
     /** @link https://docs.stripe.com/billing/revenue-recovery/smart-retries */
@@ -145,18 +413,26 @@ final class Billing
     /** The period that was the last one of a subscription is over. */
     public function endWithPeriod(Subscription $subscription): WebhookEvent
     {
+        if ($subscription->goal !== null) {
+            $this->dropPendingUpdate($subscription, isInTime: true);
+        }
         $subscription->reachPeriodEnd();
         $event = $this->events->record('customer.subscription.deleted', $subscription);
         $this->stopCollecting($subscription);
+        $this->tellSchedule($subscription);
 
         return $event;
     }
 
-    /** Its invoices stay open, but Stripe does not try them again. */
-    public function stopCollecting(Subscription $subscription): void
+    /**
+     * Its invoices stay open, but Stripe does not try them again.
+     *
+     * @param  array<string, Invoice>|null  $invoices  All when null.
+     */
+    public function stopCollecting(Subscription $subscription, ?array $invoices = null): void
     {
-        foreach ($this->invoices as $invoice) {
-            if ($invoice->subscription === $subscription && $invoice->status === 'open') {
+        foreach ($invoices ?? $this->invoices as $invoice) {
+            if ($invoice->subscription === $subscription && ($invoice->status === 'open' || ($invoice->isDraft() && $invoice->isCollecting && ! $invoice->isSent()))) {
                 $before = clone $invoice;
                 $invoice->stopCollecting();
                 $this->events->afterwards(fn () => $this->events->changed('invoice.updated', $before, $invoice));
@@ -176,14 +452,23 @@ final class Billing
         }
     }
 
-    public function cancel(Subscription $subscription): void
+    /** @param  callable(): void|null  $beforeTheEnd  What is billed or credited at the end. */
+    public function cancel(Subscription $subscription, ?callable $beforeTheEnd = null): void
     {
+        if ($subscription->goal !== null) {
+            $this->dropPendingUpdate($subscription, isInTime: true);
+        }
         $before = clone $subscription;
         $wasIncomplete = $subscription->status === 'incomplete';
+        $made = $this->invoices;
         $subscription->cancelNow();
         if (! $wasIncomplete) {
+            if ($beforeTheEnd !== null) {
+                $beforeTheEnd();
+            }
             $this->events->record('customer.subscription.deleted', $subscription);
-            $this->stopCollecting($subscription);
+            $this->stopCollecting($subscription, $made); // Not what the end itself is billed with.
+            $this->tellSchedule($subscription);
 
             return;
         }
@@ -191,6 +476,7 @@ final class Billing
             $this->void($subscription->latestInvoice);
         }
         $this->events->changed('customer.subscription.updated', $before, $subscription);
+        $this->tellSchedule($subscription);
     }
 
     /** @link https://docs.stripe.com/api/customers/delete "Also immediately cancels any active subscriptions on the customer." */
@@ -222,7 +508,7 @@ final class Billing
     public function keepCard(Subscription $subscription, ?PaymentIntent $payment): void
     {
         $card = $this->vault->card($payment?->paymentMethod);
-        if ($subscription->saveDefaultPaymentMethod === 'on_subscription' && $card?->customer === $subscription->customer) {
+        if (($subscription->saveDefaultPaymentMethod === 'on_subscription' || $subscription->keepsCard) && $card?->customer === $subscription->customer) {
             $subscription->defaultPaymentMethod = $card->id;
         }
     }
@@ -233,19 +519,25 @@ final class Billing
         $invoice->void();
         $this->events->changed('invoice.updated', $before, $invoice);
         $this->events->record('invoice.voided', $invoice);
+        $this->cancelPayment($invoice);
+        $this->moveBalance($invoice, -$invoice->balanceChange(), 'unapplied_from_invoice');
+    }
+
+    private function cancelPayment(Invoice $invoice): void
+    {
         if ($invoice->payment !== null) {
-            $invoice->payment->cancel('void_invoice');
+            $invoice->payment->cancel($invoice->isPaidElsewhere || $invoice->attached !== null || $invoice->isCredited() ? 'duplicate' : 'void_invoice');
             $this->events->payment($invoice->payment);
         }
     }
 
+    /** Only the invoices of a subscription say this about a customer. Checked in Stripe test mode on 2026-12-28. */
     public function markDelinquent(Invoice $invoice, bool $isDelinquent): void
     {
-        $customer = $this->vault->customer($invoice->subscription->customer, $invoice->account);
-        if ($customer !== null) {
-            $before = clone $customer;
-            $customer->isDelinquent = $isDelinquent;
-            $this->events->changed('customer.updated', $before, $customer);
+        if ($invoice->subscription !== null && $invoice->reason !== 'manual') {
+            $before = clone $invoice->customer;
+            $invoice->customer->isDelinquent = $isDelinquent;
+            $this->events->changed('customer.updated', $before, $invoice->customer);
         }
     }
 }

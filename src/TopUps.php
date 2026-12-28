@@ -1,0 +1,125 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+use Closure;
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
+
+/**
+ * Money that you add to your Stripe balance from a bank account.
+ *
+ * Follows Stripe's documentation. Only its errors were compared with Stripe test mode, which offers top-ups in few countries.
+ *
+ * @internal
+ *
+ * @link https://docs.stripe.com/api/topups
+ */
+final readonly class TopUps implements Endpoints
+{
+    private const PATH = '/v1/topups';
+
+    public function __construct(private Library $library, private Events $events, private Balance $balance) {}
+
+    /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
+    public function routes(): array
+    {
+        return [
+            'POST '.self::PATH => $this->create(...),
+            'GET '.self::PATH => fn (RecordedRequest $request, ApiVersion $version): Response => (new Lists($this->library))->list(
+                $request, $version, 'GET '.self::PATH, 'topup', ['amount' => '', 'status' => 'status'],
+                fn (array $topUp, array $given): bool => Lists::isWithin($given['amount'] ?? null, $topUp['amount']),
+            ),
+            'GET '.self::PATH.'/{id}' => $this->retrieve(...),
+            'POST '.self::PATH.'/{id}' => $this->update(...),
+            'POST '.self::PATH.'/{id}/cancel' => $this->cancel(...),
+        ];
+    }
+
+    /** @link https://docs.stripe.com/api/topups/create */
+    private function create(RecordedRequest $request, ApiVersion $version): Response
+    {
+        $given = Input::read($request, $version, 'POST '.self::PATH);
+        foreach (['payment_method', 'payment_method_options', 'source'] as $name) {
+            if (isset($given[$name])) {
+                throw UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter");
+            }
+        }
+        if (! is_int($given['amount'] ?? null) || $given['amount'] < 1) {
+            throw StripeError::notAnInteger('amount');
+        }
+        $topUp = $this->library->add(new Record('topup', Id::make('tu'), $request->account(), [
+            ...$given,
+            'expected_availability_date' => (intdiv(time(), 86400) + 5) * 86400,
+            'metadata' => Metadata::merge([], is_array($given['metadata'] ?? null) ? $given['metadata'] : []),
+            'status' => 'pending',
+        ]));
+        $this->events->record('topup.created', $topUp);
+
+        return new Response(200, $topUp->toArray($version));
+    }
+
+    private function retrieve(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        Input::read($request, $version, 'GET '.self::PATH.'/{id}');
+
+        return new Response(200, $this->find($id, $request)->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/topups/update */
+    private function update(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        $given = Input::read($request, $version, 'POST '.self::PATH.'/{id}');
+        $topUp = $this->find($id, $request);
+        $topUp->values = Input::merge($topUp->values, $given);
+
+        return new Response(200, $topUp->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/topups/cancel */
+    private function cancel(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        Input::read($request, $version, 'POST '.self::PATH.'/{id}/cancel');
+        $topUp = $this->find($id, $request);
+        if ($topUp->text('status') !== 'pending') {
+            throw StripeError::rule("Only a pending top-up can be canceled, and the status of {$id} is {$topUp->text('status')}.");
+        }
+        $topUp->values['status'] = 'canceled';
+        $this->events->record('topup.canceled', $topUp);
+
+        return new Response(200, $topUp->toArray($version));
+    }
+
+    /** The money has come, and your platform can use it. */
+    public function succeed(string $id): void
+    {
+        $topUp = $this->pending($id);
+        $topUp->values['status'] = 'succeeded';
+        $topUp->values['balance_transaction'] = Id::make('txn');
+        $this->balance->add((string) $topUp->text('balance_transaction'), 'topup', $id, $topUp->number('amount'), (string) $topUp->text('currency'), $topUp->text('description'), $topUp->account, true);
+        $this->events->record('topup.succeeded', $topUp);
+    }
+
+    public function fail(string $id, string $code, string $message): void
+    {
+        $topUp = $this->pending($id);
+        $topUp->values = ['status' => 'failed', 'failure_code' => $code, 'failure_message' => $message] + $topUp->values;
+        $this->events->record('topup.failed', $topUp);
+    }
+
+    private function pending(string $id): Record
+    {
+        $topUp = $this->library->onAnyAccount('topup', $id) ?? throw new StripeFakeException("There is no top-up with the ID {$id} in this test.");
+
+        return $topUp->text('status') === 'pending'
+            ? $topUp
+            : throw new StripeFakeException("The status of the top-up {$id} is {$topUp->text('status')}. It would have to be pending.");
+    }
+
+    private function find(string $id, RecordedRequest $request): Record
+    {
+        return $this->library->record('topup', $id, $request->account()) ?? throw StripeError::noSuch(404, 'topup', $id, 'topup');
+    }
+}

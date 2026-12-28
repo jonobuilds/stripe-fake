@@ -272,4 +272,4 @@ php artisan boost:update
 
 ## Laravel Cashier
 
-Cashier also relies on Checkout Sessions, one-off invoices and changes of plan. The fake does not support those yet, so a test that reaches them fails and names the endpoint.
+Cashier 16 needs stripe-php 17.4 to 21. The fake supports 12.8.1 and 24.0.0, so the two cannot be installed together yet.

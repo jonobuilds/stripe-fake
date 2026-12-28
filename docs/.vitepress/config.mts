@@ -13,10 +13,13 @@ const examples = [
   { text: 'Refund an order', link: '/examples/refunds' },
   { text: 'Charge a member every month', link: '/examples/membership' },
   { text: 'Sell a subscription', link: '/examples/subscription' },
+  { text: 'Upgrade a subscription', link: '/examples/plan-change' },
+  { text: 'Sell with Stripe Checkout', link: '/examples/checkout' },
   { text: 'Let customers manage their cards', link: '/examples/saved-cards' },
   { text: 'Sell at the price in Stripe', link: '/examples/price-list' },
   { text: 'Retry without charging twice', link: '/examples/safe-retries' },
   { text: 'Take a booking for a host', link: '/examples/marketplace' },
+  { text: 'Answer a chargeback', link: '/examples/disputes' },
   { text: 'A Laravel checkout and webhook', link: '/examples/laravel' },
 ]
 
@@ -39,6 +42,10 @@ export default defineConfig({
         const block = fence(tokens, index, ...rest)
         return name ? `<figure class="named-code"><figcaption>${md.utils.escapeHtml(name)}</figcaption>${block}</figure>` : block
       }
+
+      // Long names break after _, / or a dot.
+      const code = md.renderer.rules.code_inline!
+      md.renderer.rules.code_inline = (...given) => code(...given).replace(/(?<=>[^<]*[\w}][_/.])(?=\w)/g, '<wbr>')
 
       // The README's scenarios are third-level headings. On a page of their own they are second-level.
       md.core.ruler.push('raise-headings', (state) => {
