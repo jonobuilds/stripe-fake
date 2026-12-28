@@ -691,7 +691,6 @@ final class Invoice
             'total_tax_amounts' => InvoiceLine::taxAmounts($taxes),
             'transfer_data' => $terms->destination === null ? null : ['amount' => $terms->amount, 'destination' => $terms->destination],
             'amount_overpaid' => 0,
-            'amount_paid_off_stripe' => $this->isPaidElsewhere ? $due : 0, // The specification requires it, but Stripe test mode leaves it out. Checked on 2026-12-28.
             ...($this->givenUpFor === null || $this->status !== 'uncollectible' ? [] : ['status_details' => ['uncollectible' => ['reason' => $this->givenUpFor]]]),
             'automatically_finalizes_at' => $isDraft && ! $this->isPreview ? $this->nextAttemptAt : null,
             'customer_account' => null,

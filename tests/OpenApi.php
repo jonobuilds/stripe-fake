@@ -122,6 +122,9 @@ final class OpenApi
                 return self::documented($value, $option);
             }
         }
+        // An expanded object, of which the specification in this repository has only the ID.
+        $own = self::spec()->components->schemas[(string) (is_string($value['object'] ?? null) ? $value['object'] : '')] ?? null;
+        $schema = $schema->properties === [] && $own instanceof Schema ? $own : $schema;
         $known = $schema->properties === [] ? [] : array_intersect_key($value, $schema->properties);
         foreach ($known as $name => $part) {
             $known[$name] = self::documented($part, $schema->properties[$name]);

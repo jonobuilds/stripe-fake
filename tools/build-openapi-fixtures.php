@@ -297,6 +297,8 @@ foreach ($isOnlyFixtures ? array_intersect_key($sources, array_flip($fixtures)) 
     $path = (int) substr($tag, 1) >= FIRST_IN_LATEST ? 'latest/openapi.spec3.json' : 'openapi/spec3.json';
     $url = "https://raw.githubusercontent.com/stripe/openapi/{$tag}/{$path}";
     $spec = json_decode((string) file_get_contents($folder === null ? $url : "{$folder}/{$version}.json"), true, 512, JSON_THROW_ON_ERROR);
+    // An invoice only has this when a request expands it: https://docs.stripe.com/changelog/dahlia/2026-05-27/invoice-object-amount-paid-off-stripe-property
+    $spec['components']['schemas']['invoice']['required'] = array_values(array_diff($spec['components']['schemas']['invoice']['required'] ?? [], ['amount_paid_off_stripe']));
     if ($spec['info']['version'] < $version) {
         fwrite(STDERR, "{$url} describes {$spec['info']['version']}, not {$version}\n");
         exit(1);

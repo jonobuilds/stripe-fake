@@ -221,9 +221,9 @@ final readonly class Expansion
      * What an object shows only when a request asks for it.
      *
      * @param  callable(): UnsupportedRequest  $refuse
-     * @return array<array-key, mixed>|string|null
+     * @return array<array-key, mixed>|string|int|null
      */
-    private function hidden(string $name, mixed $id, ?string $account, ApiVersion $version, callable $refuse): array|string|null
+    private function hidden(string $name, mixed $id, ?string $account, ApiVersion $version, callable $refuse): array|string|int|null
     {
         $id = is_string($id) ? $id : '';
         $invoice = $this->billing->invoice($id, $account);
@@ -243,6 +243,8 @@ final readonly class Expansion
             ],
             $name === 'charge.refunds' => $this->refunds($id, $account, $version),
             $name === 'invoice.payments' && $invoice !== null => $invoice->payments($version),
+            // https://docs.stripe.com/changelog/dahlia/2026-05-27/invoice-object-amount-paid-off-stripe-property
+            $name === 'invoice.amount_paid_off_stripe' && $invoice !== null => $invoice->isPaidElsewhere ? $invoice->amountDue() : 0,
             $name === 'invoice.confirmation_secret' && $invoice !== null => $invoice->confirmationSecret(),
             default => $this->recorded($name, $id, $account, $version) ?? throw $refuse(), // Stripe would add it.
         };
