@@ -133,7 +133,7 @@ final class Customer
             return ['id' => $this->id, 'object' => 'customer', 'deleted' => true];
         }
 
-        return [
+        return Specification::only('customer', [
             'id' => $this->id,
             'object' => 'customer',
             'address' => $this->address,
@@ -160,7 +160,7 @@ final class Customer
             'shipping' => $this->shipping,
             'tax_exempt' => $this->taxExempt,
             'test_clock' => $this->clock?->id,
-            ...$version->ownCustomerFields(),
-        ];
+            'customer_account' => null,
+        ], $version);
     }
 }

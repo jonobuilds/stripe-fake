@@ -125,7 +125,7 @@ final class Price
      */
     public function toArray(ApiVersion $version): array
     {
-        return [
+        return Specification::only('price', [
             'id' => $this->id,
             'object' => 'price',
             'active' => $this->isActive,
@@ -138,7 +138,7 @@ final class Price
             'metadata' => (object) $this->metadata,
             'nickname' => $this->nickname,
             'product' => $this->product,
-            'recurring' => $this->recurring === null ? null : [...$this->recurring, 'usage_type' => $this->usageType, ...($version === ApiVersion::August2023 ? ['aggregate_usage' => $this->aggregateUsage] : ['meter' => $this->meter])],
+            'recurring' => $this->recurring === null ? null : [...$this->recurring, 'usage_type' => $this->usageType, 'aggregate_usage' => $this->aggregateUsage, 'meter' => $this->meter],
             'tax_behavior' => $this->taxBehaviour,
             'tiers_mode' => null,
             'transform_quantity' => null,
@@ -146,6 +146,6 @@ final class Price
             // Null when the amount has a fraction of the smallest unit.
             'unit_amount' => str_contains($this->amount, '.') ? null : (int) $this->amount,
             'unit_amount_decimal' => $this->amount,
-        ];
+        ], $version);
     }
 }

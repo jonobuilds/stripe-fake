@@ -102,7 +102,7 @@ final class InvoiceLine
         $credited = ['credited_items' => $item?->credits?->line()];
         $price = $this->item->price;
 
-        return [
+        $line = Specification::only('line_item', [
             'id' => $invoice->isPreview ? 'il_tmp_'.substr($this->id, 3) : $this->id,
             'object' => 'line_item',
             'amount' => $this->amount(),
@@ -115,77 +115,90 @@ final class InvoiceLine
             'metadata' => (object) ($item === null ? $this->subscription->metadata ?? [] : $item->metadata), // What the subscription has now. See https://docs.stripe.com/api/invoice-line-item/object#invoice_line_item_object-metadata
             'period' => $this->period(),
             'quantity' => $this->item->quantity,
-            ...($version === ApiVersion::August2023 ? [
-                'amount_excluding_tax' => $withoutTax,
-                ...($item === null ? [] : ['invoice_item' => $item->id]),
-                'price' => $price->toArray($version),
-                'proration' => $isProration,
-                'proration_details' => $credited,
-                'subscription' => $this->subscription?->id,
-                ...($ofSubscription === null ? [] : ['subscription_item' => $ofSubscription->id]),
-                'tax_amounts' => self::taxes($sums->taxes[$this->id], $version),
-                'tax_rates' => TaxRates::show($this->item->taxRates, $version),
-                'type' => $item === null ? 'subscription' : 'invoiceitem',
-                'unit_amount_excluding_tax' => match (true) {
-                    $this->item->quantity === 0 => null,
-                    $withoutTax !== $this->amount() => (string) Rounding::nearest($withoutTax / $this->item->quantity),
-                    default => $unitAmount,
-                },
+            'amount_excluding_tax' => $withoutTax,
+            ...($item === null ? [] : ['invoice_item' => $item->id]),
+            'price' => $price->toArray($version),
+            'proration' => $isProration,
+            'proration_details' => $credited,
+            'subscription' => $this->subscription?->id,
+            ...($ofSubscription === null ? [] : ['subscription_item' => $ofSubscription->id]),
+            'tax_amounts' => self::taxAmounts($sums->taxes[$this->id]),
+            'tax_rates' => TaxRates::show($this->item->taxRates, $version),
+            'type' => $item === null ? 'subscription' : 'invoiceitem',
+            'unit_amount_excluding_tax' => match (true) {
+                $this->item->quantity === 0 => null,
+                $withoutTax !== $this->amount() => (string) Rounding::nearest($withoutTax / $this->item->quantity),
+                default => $unitAmount,
+            },
+            'invoice' => $invoice->isPreview ? "upcoming_{$invoice->id}" : $invoice->id,
+            'parent' => $ofSubscription === null ? [
+                'invoice_item_details' => [
+                    'invoice_item' => $this->item->id,
+                    'proration' => false,
+                    'proration_details' => $credited,
+                    'subscription' => $this->subscription?->id,
+                ],
+                'subscription_item_details' => null,
+                'type' => 'invoice_item_details',
             ] : [
-                'invoice' => $invoice->isPreview ? "upcoming_{$invoice->id}" : $invoice->id,
-                'parent' => $ofSubscription === null ? [
-                    'invoice_item_details' => [
-                        'invoice_item' => $this->item->id,
-                        'proration' => false,
-                        'proration_details' => $credited,
-                        'subscription' => $this->subscription?->id,
-                    ],
-                    'subscription_item_details' => null,
-                    'type' => 'invoice_item_details',
-                ] : [
-                    'invoice_item_details' => null,
-                    'subscription_item_details' => [
-                        'invoice_item' => $item?->id,
-                        'proration' => $isProration,
-                        'proration_details' => $credited,
-                        'subscription' => $this->subscription?->id,
-                        'subscription_item' => $ofSubscription->id,
-                    ],
-                    'type' => 'subscription_item_details',
+                'invoice_item_details' => null,
+                'subscription_item_details' => [
+                    'invoice_item' => $item?->id,
+                    'proration' => $isProration,
+                    'proration_details' => $credited,
+                    'subscription' => $this->subscription?->id,
+                    'subscription_item' => $ofSubscription->id,
                 ],
-                'pretax_credit_amounts' => array_map(fn (array $one): array => $one + ['type' => 'discount'], $discounts),
-                'pricing' => [
-                    'price_details' => ['price' => $price->id, 'product' => $price->product],
-                    'type' => 'price_details',
-                    'unit_amount_decimal' => $isProration ? null : $unitAmount,
-                ],
-                'quantity_decimal' => (string) $this->item->quantity,
-                'subtotal' => $withoutTax,
-                'taxes' => self::taxes($sums->taxes[$this->id], $version),
-            ]),
-        ];
+                'type' => 'subscription_item_details',
+            ],
+            'pretax_credit_amounts' => array_map(fn (array $one): array => $one + ['type' => 'discount'], $discounts),
+            'pricing' => [
+                'price_details' => ['price' => $price->id, 'product' => $price->product],
+                'type' => 'price_details',
+                'unit_amount_decimal' => $isProration ? null : $unitAmount,
+            ],
+            'quantity_decimal' => (string) $this->item->quantity,
+            'subtotal' => $withoutTax,
+            'taxes' => self::taxes($sums->taxes[$this->id]),
+        ], $version);
+
+        // The specification still lists the subscription, but Stripe test mode has it in the parent alone. Checked on 2026-12-28.
+        return $version->isBefore(ApiVersion::March2025) ? $line : array_diff_key($line, ['subscription' => 1]);
     }
 
     /**
      * How a line and an invoice show their taxes.
      *
+     * @link https://docs.stripe.com/changelog/basil/2025-03-31/invoice-tax-configurations
+     *
      * @param  list<array{rate: Record, amount: int, taxable: int}>  $taxes
      * @return list<array<string, mixed>>
      */
-    public static function taxes(array $taxes, ApiVersion $version): array
+    public static function taxes(array $taxes): array
     {
         return array_map(fn (array $tax): array => [
             'amount' => $tax['amount'],
-            ...($version === ApiVersion::August2023 ? [
-                'inclusive' => $tax['rate']->is('inclusive'),
-                'tax_rate' => $tax['rate']->id,
-                'taxability_reason' => null,
-            ] : [
-                'tax_behavior' => $tax['rate']->is('inclusive') ? 'inclusive' : 'exclusive',
-                'tax_rate_details' => ['tax_rate' => $tax['rate']->id],
-                'taxability_reason' => 'not_available',
-                'type' => 'tax_rate_details',
-            ]),
+            'tax_behavior' => $tax['rate']->is('inclusive') ? 'inclusive' : 'exclusive',
+            'tax_rate_details' => ['tax_rate' => $tax['rate']->id],
+            'taxability_reason' => 'not_available',
+            'type' => 'tax_rate_details',
+            'taxable_amount' => $tax['taxable'],
+        ], $taxes);
+    }
+
+    /**
+     * The same before 2025-03-31.basil.
+     *
+     * @param  list<array{rate: Record, amount: int, taxable: int}>  $taxes
+     * @return list<array<string, mixed>>
+     */
+    public static function taxAmounts(array $taxes): array
+    {
+        return array_map(fn (array $tax): array => [
+            'amount' => $tax['amount'],
+            'inclusive' => $tax['rate']->is('inclusive'),
+            'tax_rate' => $tax['rate']->id,
+            'taxability_reason' => null,
             'taxable_amount' => $tax['taxable'],
         ], $taxes);
     }

@@ -89,22 +89,26 @@ final class Discount
     /** @return array<string, mixed> */
     public function toArray(ApiVersion $version): array
     {
-        return [
+        $discount = Specification::only('discount', [
             'id' => $this->id,
             'object' => 'discount',
             'checkout_session' => null,
             'customer' => $this->isEstimate ? null : $this->customer,
-            ...($this->isDeleted ? ['deleted' => true] : ['end' => $this->end]),
+            'end' => $this->end,
             'invoice' => $this->invoice,
             'invoice_item' => $this->invoiceItem,
             'promotion_code' => $this->code?->id,
             'start' => $this->start,
             'subscription' => $this->subscription,
-            ...($version === ApiVersion::August2023 ? ['coupon' => $this->coupon->toArray($version)] : [
-                'customer_account' => null,
-                'source' => ['coupon' => $this->coupon->id, 'type' => 'coupon'],
-                'subscription_item' => $this->subscriptionItem,
-            ]),
-        ];
+            'coupon' => $this->coupon->toArray($version),
+            'customer_account' => null,
+            'source' => ['coupon' => $this->coupon->id, 'type' => 'coupon'],
+            'subscription_item' => $this->subscriptionItem,
+        ], $version);
+
+        // A deleted one says so in the place of its end.
+        return $this->isDeleted
+            ? array_combine(array_map(fn (string $name): string => $name === 'end' ? 'deleted' : $name, array_keys($discount)), array_replace($discount, ['end' => true]))
+            : $discount;
     }
 }

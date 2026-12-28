@@ -45,7 +45,7 @@ final class CustomerBalanceTransaction
      */
     public function toArray(ApiVersion $version): array
     {
-        return [
+        return Specification::only('customer_balance_transaction', [
             'id' => $this->id,
             'object' => 'customer_balance_transaction',
             'amount' => $this->amount,
@@ -59,7 +59,8 @@ final class CustomerBalanceTransaction
             'livemode' => false,
             'metadata' => (object) $this->metadata,
             'type' => $this->type,
-            ...($version === ApiVersion::August2023 ? [] : ['checkout_session' => null, 'customer_account' => null]),
-        ];
+            'checkout_session' => null,
+            'customer_account' => null,
+        ], $version);
     }
 }

@@ -8,14 +8,62 @@ declare(strict_types=1);
  *
  * Also writes src/endpoint-parameters.php, the parameter names that the fake itself uses.
  *
- * Run it by hand: php tools/build-openapi-fixtures.php
- * It needs the network, unless you name a folder with both specifications, each called after its version. The test suite never runs it.
+ * Run it by hand: php -d memory_limit=-1 tools/build-openapi-fixtures.php
+ * It needs the network, unless you name a folder with every specification, each called after its version. The test suite never runs it.
  */
 
+/*
+ * The specification of every API version that a supported stripe-php release sends, by its tag in stripe/openapi.
+ *
+ * Each release names its tag in the file OPENAPI_VERSION. That is the one used, from the last release with an API version, unless the
+ * specification of that tag still describes an older API version. Then it is the last tag that describes the right one.
+ */
 $sources = [
-    '2023-08-16' => 'https://raw.githubusercontent.com/stripe/openapi/v602/openapi/spec3.json',
-    '2026-12-16.endive' => 'https://raw.githubusercontent.com/stripe/openapi/v2608/latest/openapi.spec3.json',
+    '2023-08-16' => 'v602',
+    '2023-10-16' => 'v938',
+    '2024-04-10' => 'v1077',
+    '2024-06-20' => 'v1267',
+    '2024-09-30.acacia' => 'v1268',
+    '2024-10-28.acacia' => 'v1319',
+    '2024-11-20.acacia' => 'v1347',
+    '2024-12-18.acacia' => 'v1412',
+    '2025-01-27.acacia' => 'v1455',
+    '2025-02-24.acacia' => 'v1505',
+    '2025-03-31.basil' => 'v1642',
+    '2025-04-30.basil' => 'v1719',
+    '2025-05-28.basil' => 'v1773',
+    '2025-06-30.basil' => 'v1819',
+    '2025-07-30.basil' => 'v1868',
+    '2025-08-27.basil' => 'v1932',
+    '2025-09-30.clover' => 'v2028',
+    '2025-10-29.clover' => 'v2111',
+    '2025-11-17.clover' => 'v2124',
+    '2025-12-15.clover' => 'v2152',
+    '2026-01-28.clover' => 'v2160',
+    '2026-02-25.clover' => 'v2207',
+    '2026-03-25.dahlia' => 'v2253',
+    '2026-04-22.dahlia' => 'v2277',
+    '2026-05-27.dahlia' => 'v2329',
+    '2026-06-24.dahlia' => 'v2349',
+    '2026-07-29.dahlia' => 'v2467',
+    '2026-08-26.dahlia' => 'v2524',
+    '2026-09-30.endive' => 'v2526',
+    '2026-10-28.endive' => 'v2602',
+    '2026-11-18.endive' => 'v2604',
+    '2026-12-16.endive' => 'v2608',
 ];
+// Only for these is a copy of the specification kept: the versions that GitHub Actions tests. Name others after --fixtures=
+$fixtures = ['2023-08-16', '2023-10-16', '2024-04-10', '2024-06-20', '2025-02-24.acacia', '2025-08-27.basil', '2025-10-29.clover', '2026-02-25.clover', '2026-06-24.dahlia', '2026-08-26.dahlia', '2026-10-28.endive', '2026-11-18.endive', '2026-12-16.endive'];
+$folder = null;
+$isOnlyFixtures = false;
+foreach (array_slice($argv, 1) as $argument) {
+    if (str_starts_with($argument, '--fixtures=')) {
+        $fixtures = explode(',', substr($argument, 11));
+        $isOnlyFixtures = true; // The files in src/ stay as they are.
+    } else {
+        $folder = $argument;
+    }
+}
 $endpoints = [
     '/v1/payment_intents',
     '/v1/payment_intents/{intent}',
@@ -117,6 +165,9 @@ function followed(array $schema, array $spec): array
 
     return $schema;
 }
+
+/** The first tag that has the specification in the folder latest. */
+const FIRST_IN_LATEST = 2158;
 
 /**
  * The fields of an object. Each has a letter: n for one that can be null, a for a list, m for a map such as metadata, r for one that always has a
@@ -241,9 +292,12 @@ function nestedLinks(string $path, array $schema, array $spec, int $depth = 0): 
 
 $allFields = $allLinks = $allRecordParameters = [];
 $allParameters = [];
-foreach ($sources as $version => $url) {
-    $spec = json_decode((string) file_get_contents(isset($argv[1]) ? "{$argv[1]}/{$version}.json" : $url), true, 512, JSON_THROW_ON_ERROR);
-    if ($spec['info']['version'] !== $version) {
+foreach ($isOnlyFixtures ? array_intersect_key($sources, array_flip($fixtures)) : $sources as $version => $tag) {
+    // Newer tags have the specification in another folder.
+    $path = (int) substr($tag, 1) >= FIRST_IN_LATEST ? 'latest/openapi.spec3.json' : 'openapi/spec3.json';
+    $url = "https://raw.githubusercontent.com/stripe/openapi/{$tag}/{$path}";
+    $spec = json_decode((string) file_get_contents($folder === null ? $url : "{$folder}/{$version}.json"), true, 512, JSON_THROW_ON_ERROR);
+    if ($spec['info']['version'] < $version) {
         fwrite(STDERR, "{$url} describes {$spec['info']['version']}, not {$version}\n");
         exit(1);
     }
@@ -306,7 +360,7 @@ foreach ($sources as $version => $url) {
         ksort($expandable[$object]);
     }
 
-    foreach ($recordObjects as $object) {
+    foreach ($objects as $object) {
         if (isset($spec['components']['schemas'][$object])) {
             $allFields[$object][$version] = fields($spec['components']['schemas'][$object], $spec);
             $allLinks[$object][$version] = $everyLink[$object] ?? [];
@@ -327,7 +381,7 @@ foreach ($sources as $version => $url) {
         }
     }
 
-    file_put_contents(__DIR__."/../tests/Fixtures/openapi/{$version}.json", json_encode([
+    in_array($version, $fixtures, true) && file_put_contents(__DIR__."/../tests/Fixtures/openapi/{$version}.json", json_encode([
         'openapi' => '3.0.0',
         'info' => ['title' => 'Trimmed from '.$url, 'version' => $version],
         'paths' => new stdClass,
@@ -338,30 +392,9 @@ foreach ($sources as $version => $url) {
     echo "{$version}: ".count($schemas)." schemas\n";
 }
 
-$quoted = fn (array $names): string => implode(', ', array_map(fn (string $name): string => "'{$name}'", $names));
-$code = '';
-foreach (array_unique(array_merge(...array_map(array_keys(...), array_values($allParameters)))) as $endpoint) {
-    $lines = '';
-    $both = array_values(array_intersect(...array_map(fn (array $parameters): array => $parameters[$endpoint] ?? [], array_values($allParameters))));
-    foreach ($allParameters as $version => $parameters) {
-        $lines .= "        '{$version}' => [".$quoted(array_diff($parameters[$endpoint] ?? [], $both))."],\n";
-    }
-    $code .= "    '{$endpoint}' => [\n        'both' => [".$quoted($both)."],\n{$lines}    ],\n";
+if ($isOnlyFixtures) {
+    exit(0);
 }
-file_put_contents(__DIR__.'/../src/endpoint-parameters.php', <<<PHP
-<?php
-
-declare(strict_types=1);
-
-/*
- * The parameters that every endpoint takes, from Stripe's OpenAPI specification.
- * Written by tools/build-openapi-fixtures.php, so do not change it by hand.
- */
-
-return [
-{$code}];
-
-PHP);
 
 /** As PHP code, on as few lines as is still easy to compare. */
 function code(mixed $value): string
@@ -373,14 +406,65 @@ function code(mixed $value): string
 
     return '['.implode(', ', array_map(fn (int|string $key, mixed $entry): string => ($isList ? '' : var_export($key, true).' => ').code($entry), array_keys($value), $value)).']';
 }
+
+/**
+ * What something is from each API version on: a version is only named when it brought a change. Null is for one that does not have it.
+ *
+ * @param  array<string, mixed>  $of  By API version.
+ * @param  list<string>  $versions
+ * @return array<string, mixed>
+ */
+function changes(array $of, array $versions): array
+{
+    $changes = [];
+    $last = null;
+    foreach ($versions as $version) {
+        $now = $of[$version] ?? null;
+        if ($now !== $last) {
+            $changes[$version] = $now;
+        }
+        $last = $now;
+    }
+
+    return $changes;
+}
+
+/**
+ * The same for every part on its own, because a version changes few of them. The part without a name is whether there is anything at all.
+ *
+ * @param  array<string, array<string, mixed>>  $of  By API version.
+ * @param  list<string>  $versions
+ * @return array<string, array<string, mixed>>
+ */
+function changesOfParts(array $of, array $versions): array
+{
+    $parts = ['' => changes(array_map(fn (): bool => true, $of), $versions)];
+    foreach (array_keys(array_merge(...array_values($of))) as $name) {
+        // Null means something in object-links.php, so it is written as false there.
+        $parts[$name] = changes(array_map(fn (array $values): mixed => array_key_exists($name, $values) ? $values[$name] ?? false : null, $of), $versions);
+    }
+
+    return $parts;
+}
+
 $versions = array_keys($sources);
-$written = ['object-fields.php' => [$allFields, 'The fields of the objects that the fake keeps as records'], 'object-links.php' => [$allLinks, 'What such an object can expand'], 'record-parameters.php' => [$allRecordParameters, 'What their endpoints take']];
+$byEndpoint = [];
+foreach ($allParameters as $version => $parameters) {
+    foreach ($parameters as $endpoint => $names) {
+        $byEndpoint[$endpoint][$version] = array_fill_keys($names, true);
+    }
+}
+$written = [
+    'endpoint-parameters.php' => [$byEndpoint, 'The names of the parameters that every endpoint takes'],
+    'object-fields.php' => [$allFields, 'The fields of the objects that the fake returns'],
+    'object-links.php' => [$allLinks, 'What such an object can expand'],
+    'record-parameters.php' => [$allRecordParameters, 'What the endpoints of records take'],
+];
 foreach ($written as $file => [$all, $about]) {
     ksort($all);
     $code = '';
     foreach ($all as $name => $of) {
-        $isSame = count($of) === count($versions) && count(array_unique(array_map(serialize(...), $of))) === 1;
-        $code .= "    '{$name}' => ".($isSame ? "['both' => ".code(reset($of)).']' : code($of)).",\n";
+        $code .= "    '{$name}' => ".code(changesOfParts($of, $versions)).",\n";
     }
     file_put_contents(__DIR__."/../src/{$file}", <<<PHP
 <?php
@@ -389,6 +473,8 @@ declare(strict_types=1);
 
 /*
  * {$about}, from Stripe's OpenAPI specification.
+ * Each part says what holds from an API version on, until the next version in it. Null means that such a version does not have it.
+ * The part without a name is whether there is anything at all.
  * Written by tools/build-openapi-fixtures.php, so do not change it by hand.
  */
 

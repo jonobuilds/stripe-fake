@@ -18,29 +18,6 @@ final readonly class Expansion
     /** "Expansions have a maximum depth of four levels." */
     private const DEEPEST = 4;
 
-    /** The fields that hold the ID of another object, and what it is. From Stripe's OpenAPI specification, for both API versions together. */
-    public const LINKS = [
-        'payment_intent' => ['application' => 'application', 'customer' => 'customer', 'invoice' => 'invoice', 'latest_charge' => 'charge', 'on_behalf_of' => 'account', 'payment_method' => 'payment_method', 'payment_record' => 'payment_record', 'review' => 'review'],
-        'charge' => ['application' => 'application', 'application_fee' => 'application_fee', 'balance_transaction' => 'balance_transaction', 'customer' => 'customer', 'failure_balance_transaction' => 'balance_transaction', 'invoice' => 'invoice', 'on_behalf_of' => 'account', 'payment_intent' => 'payment_intent', 'review' => 'review', 'source_transfer' => 'transfer', 'transfer' => 'transfer'],
-        'refund' => ['application' => 'application', 'balance_transaction' => 'balance_transaction', 'charge' => 'charge', 'customer' => 'customer', 'failure_balance_transaction' => 'balance_transaction', 'payment_intent' => 'payment_intent', 'payment_method' => 'payment_method', 'source_transfer_reversal' => 'transfer_reversal', 'transfer_reversal' => 'transfer_reversal'],
-        'customer' => ['default_source' => 'bank_account', 'test_clock' => 'test_helpers.test_clock'],
-        'payment_method' => ['customer' => 'customer'],
-        'setup_intent' => ['application' => 'application', 'customer' => 'customer', 'latest_attempt' => 'setup_attempt', 'mandate' => 'mandate', 'on_behalf_of' => 'account', 'payment_method' => 'payment_method', 'single_use_mandate' => 'mandate'],
-        'product' => ['default_price' => 'price', 'tax_code' => 'tax_code'],
-        'price' => ['product' => 'product'],
-        'subscription' => ['application' => 'application', 'customer' => 'customer', 'default_payment_method' => 'payment_method', 'default_source' => 'bank_account', 'latest_invoice' => 'invoice', 'on_behalf_of' => 'account', 'pending_setup_intent' => 'setup_intent', 'schedule' => 'subscription_schedule', 'test_clock' => 'test_helpers.test_clock'],
-        'subscription_item' => [],
-        'invoice' => ['application' => 'application', 'charge' => 'charge', 'customer' => 'customer', 'default_payment_method' => 'payment_method', 'default_source' => 'bank_account', 'latest_revision' => 'invoice', 'on_behalf_of' => 'account', 'payment_intent' => 'payment_intent', 'quote' => 'quote', 'subscription' => 'subscription', 'test_clock' => 'test_helpers.test_clock'],
-        'line_item' => ['invoice_item' => 'invoiceitem', 'subscription' => 'subscription', 'subscription_item' => 'subscription_item'],
-        'invoice_payment' => ['invoice' => 'invoice'],
-        'invoiceitem' => ['customer' => 'customer', 'invoice' => 'invoice', 'subscription' => 'subscription', 'test_clock' => 'test_helpers.test_clock'],
-        'customer_balance_transaction' => ['checkout_session' => 'checkout.session', 'credit_note' => 'credit_note', 'customer' => 'customer', 'invoice' => 'invoice'],
-        'customer.invoice_settings' => ['default_payment_method' => 'payment_method'],
-        'invoice.parent' => [],
-        'invoice.parent.subscription_details' => ['subscription' => 'subscription'],
-        'invoice_payment.payment' => ['charge' => 'charge', 'payment_intent' => 'payment_intent', 'payment_record' => 'payment_record'],
-    ];
-
     /** Fields that hold a list of IDs. */
     private const MANY = ['discounts' => 'discount'];
 
@@ -67,30 +44,11 @@ final readonly class Expansion
         'quote.line_items' => 'item',
     ];
 
-    /** Newer API versions no longer have these, and leave them out without an error. Checked in Stripe test mode on 2026-12-28. */
+    /** API versions from 2025-03-31.basil no longer have these, and leave them out without an error. Checked in Stripe test mode on 2026-12-28. */
     private const REMOVED = [
         'invoice' => ['charge', 'payment_intent', 'subscription'],
         'invoiceitem' => ['price', 'subscription'],
         'line_item' => ['price'],
-    ];
-
-    /** The other fields that Stripe lets a request name. Either nothing changes, or the field is only there when asked for. */
-    public const OTHERS = [
-        'payment_intent' => ['amount_details', 'automatic_payment_methods', 'hooks', 'last_payment_error', 'managed_payments', 'next_action', 'payment_details', 'payment_method_configuration_details', 'payment_method_options', 'presentment_details', 'processing', 'shipping', 'transfer_data'],
-        'charge' => ['billing_details', 'fraud_details', 'outcome', 'payment_method_details', 'presentment_details', 'radar_options', 'refunds', 'shipping', 'transfer_data'],
-        'refund' => ['destination_details', 'next_action', 'presentment_details'],
-        'customer' => ['address', 'cash_balance', 'discount', 'invoice_settings', 'shipping', 'sources', 'subscriptions', 'tax', 'tax_ids'],
-        'payment_method' => ['acss_debit', 'affirm', 'afterpay_clearpay', 'alipay', 'alma', 'amazon_pay', 'au_becs_debit', 'bacs_debit', 'bancontact', 'billie', 'billing_details', 'bizum', 'blik', 'boleto', 'card', 'card_present', 'cashapp', 'crypto', 'custom', 'customer_balance', 'eps', 'fpx', 'giropay', 'grabpay', 'ideal', 'interac_present', 'kakao_pay', 'klarna', 'konbini', 'kr_card', 'link', 'mb_way', 'mobilepay', 'multibanco', 'naver_pay', 'nz_bank_account', 'oxxo', 'p24', 'pay_by_bank', 'payco', 'paynow', 'paypal', 'paypay', 'payto', 'pix', 'promptpay', 'radar_options', 'revolut_pay', 'samsung_pay', 'satispay', 'scalapay', 'sepa_debit', 'sequra', 'sofort', 'sunbit', 'swish', 'twint', 'upi', 'us_bank_account', 'wechat_pay', 'wero', 'zip'],
-        'setup_intent' => ['automatic_payment_methods', 'last_setup_error', 'managed_payments', 'next_action', 'payment_method_configuration_details', 'payment_method_options'],
-        'product' => ['features', 'marketing_features', 'package_dimensions', 'tax_details'],
-        'price' => ['currency_options', 'custom_unit_amount', 'recurring', 'tiers', 'transform_quantity'],
-        'subscription' => ['automatic_tax', 'billing_cycle_anchor_config', 'billing_mode', 'billing_schedules', 'billing_thresholds', 'cancellation_details', 'collection_details', 'default_tax_rates', 'discount', 'discounts', 'invoice_settings', 'items', 'managed_payments', 'pause_collection', 'payment_settings', 'pending_invoice_item_interval', 'pending_update', 'presentment_details', 'status_details', 'transfer_data', 'trial_settings'],
-        'subscription_item' => ['billing_thresholds', 'current_trial', 'discounts', 'price', 'tax_rates'],
-        'invoice' => ['account_tax_ids', 'automatic_tax', 'confirmation_secret', 'custom_fields', 'customer_address', 'customer_shipping', 'customer_tax_ids', 'default_tax_rates', 'discount', 'discounts', 'from_invoice', 'issuer', 'last_finalization_error', 'lines', 'parent', 'payment_settings', 'payments', 'rendering', 'shipping_cost', 'shipping_details', 'status_details', 'status_transitions', 'subscription_details', 'threshold_reason', 'total_discount_amounts', 'total_pretax_credit_amounts', 'total_tax_amounts', 'total_taxes', 'transfer_data'],
-        'line_item' => ['discount_amounts', 'discounts', 'parent', 'period', 'pretax_credit_amounts', 'price', 'pricing', 'proration_details', 'tax_amounts', 'tax_rates', 'taxes'],
-        'invoice_payment' => ['payment', 'status_transitions'],
-        'invoiceitem' => ['discounts', 'invoicing_rules', 'parent', 'period', 'price', 'pricing', 'proration_details', 'tax_rates'],
-        'customer_balance_transaction' => [],
     ];
 
     public function __construct(
@@ -132,16 +90,6 @@ final readonly class Expansion
         return $checked;
     }
 
-    /**
-     * What each field of an object can become. Null for an object that the fake does not have.
-     *
-     * @return array<string, string|null>|null
-     */
-    private function links(string $kind, ApiVersion $version): ?array
-    {
-        return self::LINKS[$kind] ?? Specification::links($kind, $version);
-    }
-
     /** @param  list<string>  $names */
     public function apply(array $names, Response $response, RecordedRequest $request, ApiVersion $version): Response
     {
@@ -181,12 +129,14 @@ final readonly class Expansion
                 continue;
             }
             // Stripe test mode still knows the plan of a subscription, which its documentation no longer has.
-            $links = $this->links($kind, $version);
+            $links = Specification::links($kind, $version);
             if ($links === null || $step === 'plan') {
                 throw UnsupportedRequest::detail($request->method, $request->path, "expanding {$name}");
             }
-            $isOther = in_array($step, self::OTHERS[$kind] ?? [], true) || (! isset(self::LINKS[$kind]) && array_key_exists($step, $links));
-            $kind = self::MANY[$step] ?? $links[$step] ?? self::WHOLE["{$kind}.{$step}"] ?? ($isOther ? "{$kind}.{$step}" : throw StripeError::notExpandable($name));
+            if (in_array($step, self::REMOVED[$kind] ?? [], true)) {
+                $links += Specification::links($kind, ApiVersion::February2025) ?? []; // The last version that had it.
+            }
+            $kind = self::MANY[$step] ?? $links[$step] ?? self::WHOLE["{$kind}.{$step}"] ?? (array_key_exists($step, $links) ? "{$kind}.{$step}" : throw StripeError::notExpandable($name));
         }
     }
 
@@ -201,7 +151,7 @@ final readonly class Expansion
     {
         $field = $steps[0];
         $owner = is_string($object['id'] ?? null) ? [$kind, $object['id']] : $owner;
-        if ($version !== ApiVersion::August2023 && in_array($field, self::REMOVED[$kind] ?? [], true)) {
+        if (! $version->isBefore(ApiVersion::March2025) && in_array($field, self::REMOVED[$kind] ?? [], true)) {
             return $object;
         }
         if (! array_key_exists($field, $object) && $this->isAbsent($kind, $field, $object['id'] ?? null, $account, $version)) {
@@ -211,7 +161,7 @@ final readonly class Expansion
             $object[$field] = $this->inner("{$kind}.{$field}", $owner, $account, $version) ?? $this->hidden("{$kind}.{$field}", $object['id'] ?? null, $account, $version, $refuse);
         }
         $value = $object[$field];
-        $linked = self::MANY[$field] ?? $this->links($kind, $version)[$field] ?? null;
+        $linked = self::MANY[$field] ?? Specification::links($kind, $version)[$field] ?? null;
         if (is_string($value) && $linked !== null) {
             $owning = $object[self::OF_ANOTHER_ACCOUNT["{$kind}.{$field}"] ?? ''] ?? null;
             $value = $this->find($linked, $value, is_string($owning) ? $owning : $account, $version) ?? throw $refuse();
@@ -292,7 +242,7 @@ final readonly class Expansion
                 'url' => "/v1/customers/{$id}/tax_ids",
             ],
             $name === 'charge.refunds' => $this->refunds($id, $account, $version),
-            $name === 'invoice.payments' && $invoice !== null => $invoice->payments(),
+            $name === 'invoice.payments' && $invoice !== null => $invoice->payments($version),
             $name === 'invoice.confirmation_secret' && $invoice !== null => $invoice->confirmationSecret(),
             default => $this->recorded($name, $id, $account, $version) ?? throw $refuse(), // Stripe would add it.
         };

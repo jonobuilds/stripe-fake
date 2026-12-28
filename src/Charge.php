@@ -171,7 +171,7 @@ final class Charge
         $returned = array_sum(array_map(fn (Refund $refund): int => $refund->amount, $this->refunds));
         $released = $this->released($version, $captured);
 
-        return [
+        return Specification::only('charge', [
             'id' => $this->id,
             'object' => 'charge',
             'amount' => $this->amount,
@@ -197,11 +197,11 @@ final class Charge
             'livemode' => false,
             'metadata' => (object) $this->metadata,
             'on_behalf_of' => $this->payment->terms->onBehalfOf,
-            'outcome' => $this->outcome($version),
+            'outcome' => $this->outcome(),
             'paid' => $this->failure === null,
             'payment_intent' => $this->payment->id,
             'payment_method' => $this->card->id,
-            'payment_method_details' => ['card' => $this->cardDetails($version), 'type' => 'card'],
+            'payment_method_details' => ['card' => $this->cardDetails(), 'type' => 'card'],
             'radar_options' => new stdClass,
             'receipt_email' => $this->receiptEmail,
             'receipt_number' => null,
@@ -216,11 +216,15 @@ final class Charge
             ...($this->transfer === null ? [] : ['transfer' => $this->transfer->id]),
             'transfer_data' => $this->payment->terms->destination === null ? null : ['amount' => $this->payment->terms->amount, 'destination' => $this->payment->terms->destination],
             'transfer_group' => $this->transferGroup,
-            ...($version === ApiVersion::August2023 ? ['invoice' => $this->invoice] : []),
-        ];
+            'invoice' => $this->invoice,
+        ], $version);
     }
 
-    /** The older version counts money that was held but never taken as refunded. Checked in Stripe test mode on 2026-12-28. */
+    /**
+     * Money that was held but never taken counts as refunded before 2025-03-31.basil. Checked in Stripe test mode on 2026-12-28 with 2023-08-16.
+     *
+     * @link https://docs.stripe.com/changelog/basil/2025-03-31/remove-refund-from-partial-capture-and-payment-cancellation-flow
+     */
     private function released(ApiVersion $version, int $captured): int
     {
         if ($this->hasFailed()) {
@@ -228,7 +232,7 @@ final class Charge
         }
         $isOver = in_array($this->payment->status, ['succeeded', 'canceled'], true);
 
-        return $version === ApiVersion::August2023 && $this->failure === null && $isOver ? $this->amount - $captured : 0;
+        return $version->isBefore(ApiVersion::March2025) && $this->failure === null && $isOver ? $this->amount - $captured : 0;
     }
 
     /**
@@ -247,7 +251,7 @@ final class Charge
      *
      * @return array<string, mixed>
      */
-    private function outcome(ApiVersion $version): array
+    private function outcome(): array
     {
         $reason = $this->failure === null ? null : $this->failure['decline_code'] ?? $this->failure['code'];
         [$advice, $networkAdvice, $networkDecline] = self::ADVICE[$reason ?? ''] ?? [null, null, null];
@@ -264,11 +268,9 @@ final class Charge
                 default => "The bank returned the decline code `{$reason}`.",
             },
             'type' => $reason === null ? 'authorized' : 'issuer_declined',
-            ...($version === ApiVersion::August2023 ? [] : [
-                'advice_code' => $advice,
-                'network_advice_code' => $networkAdvice,
-                'network_decline_code' => $networkDecline,
-            ]),
+            'advice_code' => $advice,
+            'network_advice_code' => $networkAdvice,
+            'network_decline_code' => $networkDecline,
         ];
     }
 
@@ -277,7 +279,7 @@ final class Charge
      *
      * @return array<string, mixed>
      */
-    private function cardDetails(ApiVersion $version): array
+    private function cardDetails(): array
     {
         [$brand, $last4, $funding, $country] = TestCards::details($this->card->testCard);
 
@@ -301,15 +303,13 @@ final class Charge
             'overcapture' => ['maximum_amount_capturable' => $this->amount, 'status' => 'unavailable'],
             'three_d_secure' => null,
             'wallet' => null,
-            ...($version === ApiVersion::August2023 ? [] : [
-                'authorization_code' => $this->failure === null ? '123456' : null,
-                'electronic_commerce_indicator' => '07',
-                'network_transaction_id' => '123456789012345',
-                'regulated_status' => 'unregulated',
-                'transaction_link_id' => null,
-                // Seven days in Stripe test mode, checked on 2026-12-28.
-                ...($this->payment->captureMethod === 'manual' && $this->failure === null ? ['capture_before' => $this->created + 7 * 24 * 60 * 60] : []),
-            ]),
+            'authorization_code' => $this->failure === null ? '123456' : null,
+            'electronic_commerce_indicator' => '07',
+            'network_transaction_id' => '123456789012345',
+            'regulated_status' => 'unregulated',
+            'transaction_link_id' => null,
+            // Seven days in Stripe test mode, checked on 2026-12-28.
+            ...($this->payment->captureMethod === 'manual' && $this->failure === null ? ['capture_before' => $this->created + 7 * 24 * 60 * 60] : []),
         ];
     }
 }

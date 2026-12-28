@@ -102,7 +102,7 @@ final class PaymentMethod
         [$brand, $last4, $funding, $country] = TestCards::details($this->testCard);
         $check = $this->isChecked ? 'pass' : 'unchecked';
 
-        return [
+        return Specification::only('payment_method', [
             'id' => $this->id,
             'object' => 'payment_method',
             'billing_details' => $this->billingDetails->toArray($version),
@@ -119,14 +119,17 @@ final class PaymentMethod
                 'networks' => ['available' => [$brand], 'preferred' => null],
                 'three_d_secure_usage' => ['supported' => true],
                 'wallet' => null,
-                ...$version->ownCardFields($brand),
+                // The specification names three brands differently here.
+                'display_brand' => ['amex' => 'american_express', 'diners' => 'diners_club', 'unionpay' => 'union_pay'][$brand] ?? $brand,
+                'regulated_status' => 'unregulated',
             ],
             'created' => $this->created,
             'customer' => $this->customer,
             'livemode' => false,
             'metadata' => (object) $this->metadata,
             'type' => 'card',
-            ...$version->ownPaymentMethodFields(),
-        ];
+            'allow_redisplay' => 'unspecified',
+            'customer_account' => null,
+        ], $version);
     }
 }

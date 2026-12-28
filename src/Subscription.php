@@ -476,14 +476,12 @@ final class Subscription
      */
     public function toArray(ApiVersion $version): array
     {
-        $isOlder = $version === ApiVersion::August2023;
-
-        return [
+        return Specification::only('subscription', [
             'id' => $this->id,
             'object' => 'subscription',
             'application' => $this->account === null ? null : Accounts::APPLICATION,
             'application_fee_percent' => $this->shared->feePercent,
-            'automatic_tax' => ['enabled' => false, ...($isOlder ? [] : ['disabled_reason' => null, 'liability' => null])],
+            'automatic_tax' => ['enabled' => false, 'disabled_reason' => null, 'liability' => null],
             'billing_cycle_anchor' => $this->anchor,
             'billing_thresholds' => null,
             'cancel_at' => $this->cancelsAtPeriodEnd ? $this->periodEnd : $this->cancelAt,
@@ -493,7 +491,7 @@ final class Subscription
                 'comment' => $this->cancellationComment,
                 'feedback' => $this->cancellationFeedback,
                 'reason' => $this->cancellationReason,
-                ...($isOlder ? [] : ['feedback_option' => null]),
+                'feedback_option' => null,
             ],
             'collection_method' => $this->collectionMethod,
             'created' => $this->created,
@@ -530,7 +528,10 @@ final class Subscription
                 'subscription_items' => $this->goal === null ? null : array_map(fn (SubscriptionItem $item): array => ['created' => $this->goal->now()] + $item->toArray($this->goal, $version), $this->goal->items),
                 'trial_end' => null,
                 'trial_from_plan' => null,
-                ...($isOlder ? [] : ['cancel_at_period_end' => null, 'discount' => null, 'discounts' => null, 'metadata' => null]),
+                'cancel_at_period_end' => null,
+                'discount' => null,
+                'discounts' => null,
+                'metadata' => null,
             ],
             'schedule' => $this->schedule,
             'start_date' => $this->startDate,
@@ -540,28 +541,25 @@ final class Subscription
             'trial_end' => $this->trialEnd,
             'trial_settings' => ['end_behavior' => [
                 'missing_payment_method' => $this->whenTrialEndsWithoutCard,
-                ...($isOlder ? [] : ['billing_cycle_anchor' => 'now']),
+                'billing_cycle_anchor' => 'now',
             ]],
             'trial_start' => $this->trialEnd === null ? null : $this->created,
-            ...($isOlder ? [
-                'current_period_end' => $this->periodEnd,
-                'current_period_start' => $this->periodStart,
-                'discount' => ($this->discounts[0] ?? null)?->toArray($version),
-            ] : [
-                'billing_cycle_anchor_config' => $this->anchorConfig,
-                'billing_mode' => ['flexible' => ['proration_discounts' => 'included'], 'type' => 'flexible', 'updated_at' => $this->created],
-                'billing_schedules' => [],
-                'collection_details' => null,
-                'customer_account' => null,
-                'discounts' => array_column($this->discounts, 'id'),
-                'invoice_settings' => ['account_tax_ids' => null, 'custom_fields' => null, 'description' => null, 'footer' => null, 'issuer' => ['type' => 'self']],
-                'managed_payments' => ['enabled' => false],
-                ...($this->status === 'paused' ? ['status_details' => ['paused' => [
-                    'subscription' => ['type' => 'trial_end_without_payment_method'],
-                    'transitioned_at' => $this->pausedAt,
-                    'type' => 'subscription',
-                ]]] : []),
-            ]),
-        ];
+            'current_period_end' => $this->periodEnd,
+            'current_period_start' => $this->periodStart,
+            'discount' => ($this->discounts[0] ?? null)?->toArray($version),
+            'billing_cycle_anchor_config' => $this->anchorConfig,
+            'billing_mode' => ['flexible' => ['proration_discounts' => 'included'], 'type' => 'flexible', 'updated_at' => $this->created],
+            'billing_schedules' => [],
+            'collection_details' => null,
+            'customer_account' => null,
+            'discounts' => array_column($this->discounts, 'id'),
+            'invoice_settings' => ['account_tax_ids' => null, 'custom_fields' => null, 'description' => null, 'footer' => null, 'issuer' => ['type' => 'self']],
+            'managed_payments' => ['enabled' => false],
+            ...($this->status === 'paused' ? ['status_details' => ['paused' => [
+                'subscription' => ['type' => 'trial_end_without_payment_method'],
+                'transitioned_at' => $this->pausedAt,
+                'type' => 'subscription',
+            ]]] : []),
+        ], $version);
     }
 }

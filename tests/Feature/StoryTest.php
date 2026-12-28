@@ -32,7 +32,15 @@ it('still tells the story that Stripe told', function (string $name) {
     $told = Story::of($name, stripe(), StripeFake::install());
 
     expect(array_map(fn (mixed $answer): string => hash('crc32b', json_encode($answer, JSON_THROW_ON_ERROR)), $told))->toBe(storyAnswers()[$name] ?? []);
-})->with(array_keys(Story::all()))->skip(getenv('UPDATE_STORIES') !== false);
+})->with(array_keys(Story::all()))
+    ->skip(getenv('UPDATE_STORIES') !== false)
+    ->skip(fn () => ! is_file(storyFixture()), 'This API version was not compared with Stripe.');
+
+it('has the stories of every API version whose specification it has', function () {
+    $names = fn (string $folder): array => array_map(basename(...), glob(dirname(__DIR__)."/Fixtures/{$folder}/*.json"));
+
+    expect($names('stories'))->toBe($names('openapi'));
+})->skip(fn () => ! is_file(storyFixture()), 'A copy for another release.');
 
 it('writes the stories', function () {
     $stories = [];

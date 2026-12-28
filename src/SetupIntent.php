@@ -95,7 +95,7 @@ final class SetupIntent
      */
     public function toArray(ApiVersion $version): array
     {
-        return [
+        return Specification::only('setup_intent', [
             'id' => $this->id,
             'object' => 'setup_intent',
             'application' => null,
@@ -120,7 +120,6 @@ final class SetupIntent
             'single_use_mandate' => null,
             'status' => $this->status,
             'usage' => $this->usage,
-            ...array_fill_keys($version->ownSetupIntentFields(), null),
-        ];
+        ], $version);
     }
 }

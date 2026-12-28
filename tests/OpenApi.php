@@ -7,6 +7,8 @@ namespace JonoBuilds\StripeFake\Tests;
 use cebe\openapi\Reader;
 use cebe\openapi\spec\OpenApi as Spec;
 use cebe\openapi\spec\Schema;
+use JonoBuilds\StripeFake\ApiVersion as FakeVersion;
+use JonoBuilds\StripeFake\Specification;
 use League\OpenAPIValidation\Schema\Exception\SchemaMismatch;
 use League\OpenAPIValidation\Schema\SchemaValidator;
 use Stripe\Util\ApiVersion;
@@ -80,9 +82,7 @@ final class OpenApi
      */
     private static function withoutLinked(array $values, string $path, array &$faults): array
     {
-        static $all = null;
-        $all ??= require __DIR__.'/../src/object-links.php';
-        $links = $all[$path]['both'] ?? $all[$path][ApiVersion::CURRENT] ?? [];
+        $links = Specification::links($path, FakeVersion::from(ApiVersion::CURRENT)) ?? [];
         foreach ($values as $name => $value) {
             if (! is_array($value) || (isset($value['object'], $value['id']) && ! is_string($links[$name] ?? null))) {
                 continue;

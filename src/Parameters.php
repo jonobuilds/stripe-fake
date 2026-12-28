@@ -25,7 +25,7 @@ final readonly class Parameters
     /** @param  list<string>  $modelled */
     public static function read(RecordedRequest $request, ApiVersion $version, string $endpoint, array $modelled): self
     {
-        $known = $version->parameters($endpoint);
+        $known = Specification::names($endpoint, $version);
 
         foreach (array_keys($request->params) as $name) {
             $name = (string) $name;

@@ -211,7 +211,7 @@ final class PaymentIntent
      */
     public function toArray(ApiVersion $version): array
     {
-        return [
+        return Specification::only('payment_intent', [
             'id' => $this->id,
             'object' => 'payment_intent',
             'amount' => $this->amount,
@@ -250,8 +250,7 @@ final class PaymentIntent
             'status' => $this->status,
             'transfer_data' => $this->terms->transferData(),
             'transfer_group' => $this->transferGroup,
-            ...array_fill_keys($version->ownPaymentIntentFields(), null),
-            ...($version === ApiVersion::August2023 ? ['invoice' => $this->invoice?->id] : []),
-        ];
+            'invoice' => $this->invoice?->id,
+        ], $version);
     }
 }

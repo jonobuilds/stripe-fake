@@ -47,7 +47,7 @@ final class Refund
      */
     public function toArray(ApiVersion $version): array
     {
-        return [
+        return Specification::only('refund', [
             'id' => $this->id,
             'object' => 'refund',
             'amount' => $this->amount,
@@ -64,15 +64,13 @@ final class Refund
             'transfer_reversal' => $this->transferReversal,
             ...($this->failure ?? []),
             // Stripe test mode gives this reason for its pending test card, checked on 2026-12-28.
-            ...($version !== ApiVersion::August2023 && $this->status === 'pending' ? ['pending_reason' => 'insufficient_funds'] : []),
-            ...($version === ApiVersion::August2023 ? [] : [
-                'application' => $this->payment->application(),
-                'customer' => $this->payment->customer,
-                'customer_account' => null,
-                // Stripe adds the reference later.
-                'destination_details' => ['card' => ['reference_status' => 'pending', 'reference_type' => 'acquirer_reference_number', 'type' => 'refund'], 'type' => 'card'],
-                'payment_method' => $this->payment->paymentMethod,
-            ]),
-        ];
+            ...($this->status === 'pending' ? ['pending_reason' => 'insufficient_funds'] : []),
+            'application' => $this->payment->application(),
+            'customer' => $this->payment->customer,
+            'customer_account' => null,
+            // Stripe adds the reference later.
+            'destination_details' => ['card' => ['reference_status' => 'pending', 'reference_type' => 'acquirer_reference_number', 'type' => 'refund'], 'type' => 'card'],
+            'payment_method' => $this->payment->paymentMethod,
+        ], $version);
     }
 }

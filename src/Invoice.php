@@ -484,9 +484,9 @@ final class Invoice
      *
      * @return array<string, mixed>
      */
-    public function payments(): array
+    public function payments(ApiVersion $version): array
     {
-        return ['object' => 'list', 'data' => array_map(fn (Record $payment): array => $payment->toArray(ApiVersion::December2026), $this->paidWith()), 'has_more' => false, 'url' => '/v1/invoices/payments'];
+        return ['object' => 'list', 'data' => array_map(fn (Record $payment): array => $payment->toArray($version), $this->paidWith()), 'has_more' => false, 'url' => '/v1/invoices/payments'];
     }
 
     /** @return list<Record> The newest first. */
@@ -596,7 +596,7 @@ final class Invoice
         if ($this->isDeleted) {
             return ['id' => $this->id, 'object' => 'invoice', 'deleted' => true];
         }
-        $isOlder = $version === ApiVersion::August2023;
+        $isOlder = $version->isBefore(ApiVersion::March2025);
         $isDraft = $this->status === 'draft';
         $terms = $this->connectTerms();
         $due = $this->amountDue();
@@ -607,7 +607,7 @@ final class Invoice
         $discounts = array_map(fn (array $one): array => ['amount' => $one['amount'], 'discount' => $one['discount']->id], $sums->totalDiscounts());
         $taxes = $sums->totalTaxes();
 
-        return [
+        $invoice = Specification::only('invoice', [
             ...($this->isPreview ? ($isOlder ? [] : ['id' => "upcoming_{$this->id}"]) : ['id' => $this->id]),
             'object' => 'invoice',
             'account_country' => null, // The country and name of your business.
@@ -621,13 +621,13 @@ final class Invoice
             'attempt_count' => $this->attemptCount,
             'attempted' => $this->isAttempted,
             ...($this->isPreview && $isOlder ? [] : ['auto_advance' => $this->isCollecting && ($isOlder || $this->isLater)]),
-            'automatic_tax' => ['enabled' => false, 'status' => null, ...($isOlder ? [] : ['disabled_reason' => null, 'liability' => null, 'provider' => null])],
+            'automatic_tax' => ['enabled' => false, 'status' => null, 'disabled_reason' => null, 'liability' => null, 'provider' => null],
             'billing_reason' => $this->reason,
             'collection_method' => $this->collectionMethod,
             'created' => $this->created,
             'currency' => $this->currency,
             'custom_fields' => null,
-            ...($isDraft ? $this->customerNow() : $this->customerThen),
+            ...($isDraft || $this->customerThen === [] ? $this->customerNow() : $this->customerThen),
             'customer_shipping' => null,
             'customer_tax_exempt' => 'none',
             'customer_tax_ids' => $isDraft ? $this->taxIdsNow() : $this->taxIdsThen,
@@ -678,34 +678,33 @@ final class Invoice
             'total_discount_amounts' => $discounts,
             'total_excluding_tax' => $total - $sums->tax(),
             'webhooks_delivered_at' => $this->isPreview ? null : $this->created,
-            ...($isOlder ? [
-                'application_fee_amount' => $terms->fee,
-                'charge' => $this->isPaidElsewhere ? null : $this->payment?->latestCharge?->id,
-                'discount' => ($this->discounts[0] ?? null)?->toArray($version),
-                'paid' => $this->status === 'paid',
-                'paid_out_of_band' => $this->isPaidElsewhere,
-                'payment_intent' => $this->isPaidElsewhere || $this->isCredited() ? null : $this->payment?->id,
-                'quote' => $this->quote,
-                'subscription' => $this->subscription?->id,
-                'subscription_details' => ['metadata' => $this->subscription === null ? null : (object) $this->subscriptionMetadata],
-                'tax' => $taxes === [] ? null : $sums->tax(),
-                'total_tax_amounts' => InvoiceLine::taxes($taxes, $version),
-                'transfer_data' => $terms->destination === null ? null : ['amount' => $terms->amount, 'destination' => $terms->destination],
-            ] : [
-                'amount_overpaid' => 0,
-                'amount_paid_off_stripe' => $this->isPaidElsewhere ? $due : 0, // The specification requires it, but Stripe test mode leaves it out. Checked on 2026-12-28.
-                ...($this->givenUpFor === null || $this->status !== 'uncollectible' ? [] : ['status_details' => ['uncollectible' => ['reason' => $this->givenUpFor]]]),
-                'automatically_finalizes_at' => $isDraft && ! $this->isPreview ? $this->nextAttemptAt : null,
-                'customer_account' => null,
-                'issuer' => ['type' => 'self'],
-                'parent' => $this->quote !== null ? ['quote_details' => ['quote' => $this->quote], 'subscription_details' => null, 'type' => 'quote_details'] : ($this->subscription === null ? null : [
-                    'quote_details' => null,
-                    'subscription_details' => ['metadata' => (object) $this->subscriptionMetadata, 'subscription' => $this->subscription->id, ...($this->prorationDate !== null ? ['subscription_proration_date' => $this->prorationDate] : [])],
-                    'type' => 'subscription_details',
-                ]),
-                'total_pretax_credit_amounts' => array_map(fn (array $one): array => $one + ['type' => 'discount'], $discounts),
-                'total_taxes' => InvoiceLine::taxes($taxes, $version),
+            'application_fee_amount' => $terms->fee,
+            'charge' => $this->isPaidElsewhere ? null : $this->payment?->latestCharge?->id,
+            'discount' => ($this->discounts[0] ?? null)?->toArray($version),
+            'paid' => $this->status === 'paid',
+            'paid_out_of_band' => $this->isPaidElsewhere,
+            'payment_intent' => $this->isPaidElsewhere || $this->isCredited() ? null : $this->payment?->id,
+            'quote' => $this->quote,
+            'subscription' => $this->subscription?->id,
+            'subscription_details' => ['metadata' => $this->subscription === null ? null : (object) $this->subscriptionMetadata],
+            'tax' => $taxes === [] ? null : $sums->tax(),
+            'total_tax_amounts' => InvoiceLine::taxAmounts($taxes),
+            'transfer_data' => $terms->destination === null ? null : ['amount' => $terms->amount, 'destination' => $terms->destination],
+            'amount_overpaid' => 0,
+            'amount_paid_off_stripe' => $this->isPaidElsewhere ? $due : 0, // The specification requires it, but Stripe test mode leaves it out. Checked on 2026-12-28.
+            ...($this->givenUpFor === null || $this->status !== 'uncollectible' ? [] : ['status_details' => ['uncollectible' => ['reason' => $this->givenUpFor]]]),
+            'automatically_finalizes_at' => $isDraft && ! $this->isPreview ? $this->nextAttemptAt : null,
+            'customer_account' => null,
+            'issuer' => ['type' => 'self'],
+            'parent' => $this->quote !== null ? ['quote_details' => ['quote' => $this->quote], 'subscription_details' => null, 'type' => 'quote_details'] : ($this->subscription === null ? null : [
+                'quote_details' => null,
+                'subscription_details' => ['metadata' => (object) $this->subscriptionMetadata, 'subscription' => $this->subscription->id, ...($this->prorationDate !== null ? ['subscription_proration_date' => $this->prorationDate] : [])],
+                'type' => 'subscription_details',
             ]),
-        ];
+            'total_pretax_credit_amounts' => array_map(fn (array $one): array => $one + ['type' => 'discount'], $discounts),
+            'total_taxes' => InvoiceLine::taxes($taxes),
+        ], $version);
+
+        return $this->isPreview && $isOlder ? array_diff_key($invoice, ['hosted_invoice_url' => 1, 'invoice_pdf' => 1]) : $invoice;
     }
 }

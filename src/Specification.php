@@ -18,12 +18,20 @@ use stdClass;
  */
 final class Specification
 {
-    /** What an object only shows when a request asks for it with "expand", which the specification does not say. */
+    /**
+     * What an object or a part of it only shows when a request asks for it with "expand", or for something else than what the fake has. The
+     * specification does not say so. Checked in Stripe test mode on 2026-12-28.
+     */
     private const HIDDEN = [
         'apps.secret' => ['payload'],
+        'charge' => ['refunds'],
         'checkout.session' => ['line_items'],
         'coupon' => ['applies_to', 'currency_options'],
+        'customer' => ['cash_balance'],
+        'invoice' => ['confirmation_secret', 'payments'],
+        'invoice.total_pretax_credit_amounts' => ['credit_balance_transaction'],
         'item' => ['discounts', 'taxes'],
+        'line_item.pretax_credit_amounts' => ['credit_balance_transaction'],
         'payment_link' => ['line_items'],
         'plan' => ['tiers'],
         'quote' => ['line_items'],
@@ -31,6 +39,9 @@ final class Specification
         'tax.calculation_line_item' => ['tax_breakdown'],
         'tax.transaction' => ['line_items'],
     ];
+
+    /** Parts of which Stripe shows more than the specification of an older API version lists. Checked in Stripe test mode on 2026-12-28 with 2023-08-16. */
+    private const ALWAYS_WHOLE = ['payment_intent.amount_details'];
 
     /** Whether an object has a field in an API version. */
     public static function has(string $kind, string $field, ApiVersion $version): bool
@@ -75,16 +86,27 @@ final class Specification
     }
 
     /**
+     * An object as an API version shows it, in the order in which it was given. What this version does not have is left out, and what
+     * can be null and was not given is null.
+     *
+     * @param  array<string, mixed>  $values
+     * @return array<string, mixed>
+     */
+    public static function only(string $kind, array $values, ApiVersion $version): array
+    {
+        return self::known(self::fields($kind, $version), $values, $kind);
+    }
+
+    /**
      * What an object can expand: the object that an ID stands for, or null for something else that a request may name.
      *
-     * @return array<string, string|null>|null Null for an object that is no record.
+     * @return array<string, string|null>|null Null for an object that the fake does not have.
      */
     public static function links(string $kind, ApiVersion $version): ?array
     {
-        /** @var array<string, array<string, array<string, string|null>>> $all */
-        static $all = require __DIR__.'/object-links.php';
+        $links = self::of('object-links.php', $kind, $version);
 
-        return isset($all[$kind]) ? ($all[$kind][$version->value] ?? $all[$kind]['both'] ?? []) + array_fill_keys(self::HIDDEN[$kind] ?? [], null) : null;
+        return $links === null ? null : array_map(fn (mixed $link): ?string => is_string($link) ? $link : null, $links) + array_fill_keys(self::HIDDEN[$kind] ?? [], null);
     }
 
     /**
@@ -94,16 +116,23 @@ final class Specification
      */
     public static function parameters(string $endpoint, ApiVersion $version): ?array
     {
-        /** @var array<string, array<string, array<string, mixed>>> $all */
-        static $all = require __DIR__.'/record-parameters.php';
+        return self::of('record-parameters.php', $endpoint, $version);
+    }
 
-        return isset($all[$endpoint]) ? $all[$endpoint][$version->value] ?? $all[$endpoint]['both'] ?? null : null;
+    /**
+     * The names of what an endpoint for payments, customers, products and billing takes.
+     *
+     * @return list<string>
+     */
+    public static function names(string $endpoint, ApiVersion $version): array
+    {
+        return array_keys(self::of('endpoint-parameters.php', $endpoint, $version) ?? []);
     }
 
     /** Whether any API version has this endpoint. */
     public static function isEndpoint(string $endpoint): bool
     {
-        return self::parameters($endpoint, ApiVersion::December2026) !== null || self::parameters($endpoint, ApiVersion::August2023) !== null;
+        return isset(self::all('record-parameters.php')[$endpoint]);
     }
 
     /** What an endpoint for records returns, with [] after it for a list. */
@@ -112,9 +141,7 @@ final class Specification
         /** @var array<string, string>|null $patterns The patterns of all paths, the fixed ones first. */
         static $patterns = null;
         if ($patterns === null) {
-            /** @var array<string, mixed> $all */
-            $all = require __DIR__.'/record-parameters.php';
-            $names = array_keys($all);
+            $names = array_keys(self::all('record-parameters.php'));
             usort($names, fn (string $one, string $other): int => substr_count($one, '{id}') <=> substr_count($other, '{id}'));
             $patterns = [];
             foreach ($names as $name) {
@@ -170,10 +197,74 @@ final class Specification
     /** @return Fields */
     private static function fields(string $kind, ApiVersion $version): array
     {
-        /** @var array<string, array<string, Fields>> $all */
-        static $all = require __DIR__.'/object-fields.php';
+        return self::of('object-fields.php', $kind, $version) ?? [];
+    }
 
-        return $all[$kind][$version->value] ?? $all[$kind]['both'] ?? [];
+    /**
+     * What a file says about something in one API version. Null when this version does not have it.
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function of(string $file, string $name, ApiVersion $version): ?array
+    {
+        /** @var array<string, array<string, mixed>|null> $found */
+        static $found = [];
+        $key = "{$file} {$name} {$version->value}";
+        if (! array_key_exists($key, $found)) {
+            $parts = self::all($file)[$name] ?? [];
+            $exists = $version->pick($parts[''] ?? []) !== null;
+            unset($parts['']);
+            $values = array_filter(array_map($version->pick(...), $parts), fn (mixed $value): bool => $value !== null);
+            ksort($values);
+            $found[$key] = $exists ? $values : null;
+        }
+
+        return $found[$key];
+    }
+
+    /** @return array<string, array<string, array<string, mixed>>> By name, part and the API version that brought a change. */
+    private static function all(string $file): array
+    {
+        /** @var array<string, array<string, array<string, array<string, mixed>>>> $files */
+        static $files = [];
+        if (! isset($files[$file])) {
+            /** @var array<string, array<string, array<string, mixed>>> $read */
+            $read = require __DIR__.'/'.$file;
+            $files[$file] = $read;
+        }
+
+        return $files[$file];
+    }
+
+    /**
+     * @param  Fields  $fields
+     * @param  array<array-key, mixed>  $values
+     * @return array<string, mixed>
+     */
+    private static function known(array $fields, array $values, string $of): array
+    {
+        $fields = array_diff_key($fields, array_flip(self::HIDDEN[$of] ?? []));
+        $known = [];
+        foreach ($values as $name => $value) {
+            if (isset($fields[$name])) {
+                $field = $fields[$name];
+                $inside = is_array($field) && is_array($field[1] ?? null) ? Library::named($field[1]) : [];
+                $known[(string) $name] = match (true) {
+                    $inside === [] || ! is_array($value) || in_array("{$of}.{$name}", self::ALWAYS_WHOLE, true) => $value,
+                    array_is_list($value) => array_map(fn (mixed $one): mixed => is_array($one) ? self::known($inside, $one, "{$of}.{$name}") : $one, $value),
+                    default => self::known($inside, $value, "{$of}.{$name}"),
+                };
+            }
+        }
+
+        foreach (array_diff_key($fields, $known) as $name => $field) {
+            $letter = is_array($field) ? $field[0] : $field;
+            if ($letter !== 'o') {
+                $known[$name] = self::blank($letter, $name, $of);
+            }
+        }
+
+        return $known;
     }
 
     /**
@@ -191,13 +282,7 @@ final class Specification
                 if ($letter === 'o') {
                     continue;
                 }
-                $filled[$name] = match (true) {
-                    $letter === 'n' => null,
-                    $letter === 'a' => [],
-                    $letter === 'm' => new stdClass,
-                    $name === 'livemode' => false,
-                    default => throw new LogicException("The fake does not say what {$name} is in {$of}."),
-                };
+                $filled[$name] = self::blank($letter, $name, $of);
 
                 continue;
             }
@@ -205,6 +290,18 @@ final class Specification
         }
 
         return $filled;
+    }
+
+    /** What a field is that was not given. */
+    private static function blank(mixed $letter, string $name, string $of): mixed
+    {
+        return match (true) {
+            $letter === 'n' => null,
+            $letter === 'a' => [],
+            $letter === 'm' => new stdClass,
+            $name === 'livemode' => false,
+            default => throw new LogicException("The fake does not say what {$name} is in {$of}."),
+        };
     }
 
     /** @param  Fields|null  $fields  What is inside, when the specification describes that. */

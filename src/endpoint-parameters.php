@@ -3,264 +3,62 @@
 declare(strict_types=1);
 
 /*
- * The parameters that every endpoint takes, from Stripe's OpenAPI specification.
+ * The names of the parameters that every endpoint takes, from Stripe's OpenAPI specification.
+ * Each part says what holds from an API version on, until the next version in it. Null means that such a version does not have it.
+ * The part without a name is whether there is anything at all.
  * Written by tools/build-openapi-fixtures.php, so do not change it by hand.
  */
 
 return [
-    'DELETE /v1/subscription_items/{item}' => [
-        'both' => ['clear_usage', 'proration_behavior', 'proration_date'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => ['payment_behavior'],
-    ],
-    'DELETE /v1/subscriptions/{subscription_exposed_id}' => [
-        'both' => ['cancellation_details', 'expand', 'invoice_now', 'prorate'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => [],
-    ],
-    'GET /v1/customers/{customer}/balance_transactions' => [
-        'both' => ['ending_before', 'expand', 'limit', 'starting_after'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => ['created', 'invoice'],
-    ],
-    'GET /v1/customers/{customer}/payment_methods' => [
-        'both' => ['ending_before', 'expand', 'limit', 'starting_after', 'type'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => ['allow_redisplay'],
-    ],
-    'GET /v1/invoiceitems' => [
-        'both' => ['created', 'customer', 'ending_before', 'expand', 'invoice', 'limit', 'pending', 'starting_after'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => ['customer_account'],
-    ],
-    'GET /v1/invoices' => [
-        'both' => ['collection_method', 'created', 'customer', 'due_date', 'ending_before', 'expand', 'limit', 'starting_after', 'status', 'subscription'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => ['customer_account'],
-    ],
-    'GET /v1/invoices/upcoming' => [
-        'both' => [],
-        '2023-08-16' => ['automatic_tax', 'coupon', 'currency', 'customer', 'customer_details', 'discounts', 'expand', 'invoice_items', 'schedule', 'subscription', 'subscription_billing_cycle_anchor', 'subscription_cancel_at', 'subscription_cancel_at_period_end', 'subscription_cancel_now', 'subscription_default_tax_rates', 'subscription_items', 'subscription_proration_behavior', 'subscription_proration_date', 'subscription_resume_at', 'subscription_start_date', 'subscription_trial_end', 'subscription_trial_from_plan'],
-        '2026-12-16.endive' => [],
-    ],
-    'GET /v1/invoices/{invoice}/lines' => [
-        'both' => ['ending_before', 'expand', 'limit', 'starting_after'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => [],
-    ],
-    'GET /v1/payment_methods' => [
-        'both' => ['customer', 'ending_before', 'expand', 'limit', 'starting_after', 'type'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => ['allow_redisplay', 'customer_account'],
-    ],
-    'GET /v1/prices' => [
-        'both' => ['active', 'created', 'currency', 'ending_before', 'expand', 'limit', 'lookup_keys', 'product', 'recurring', 'starting_after', 'type'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => [],
-    ],
-    'GET /v1/products' => [
-        'both' => ['active', 'created', 'ending_before', 'expand', 'ids', 'limit', 'shippable', 'starting_after', 'url'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => [],
-    ],
-    'GET /v1/subscription_items' => [
-        'both' => ['ending_before', 'expand', 'limit', 'starting_after', 'subscription'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => [],
-    ],
-    'GET /v1/subscriptions' => [
-        'both' => ['automatic_tax', 'collection_method', 'created', 'current_period_end', 'current_period_start', 'customer', 'ending_before', 'expand', 'limit', 'price', 'starting_after', 'status', 'test_clock'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => ['customer_account'],
-    ],
-    'POST /v1/customers' => [
-        'both' => ['address', 'balance', 'cash_balance', 'description', 'email', 'expand', 'invoice_prefix', 'invoice_settings', 'metadata', 'name', 'next_invoice_sequence', 'payment_method', 'phone', 'preferred_locales', 'shipping', 'source', 'tax', 'tax_exempt', 'tax_id_data', 'test_clock'],
-        '2023-08-16' => ['coupon', 'promotion_code'],
-        '2026-12-16.endive' => ['business_name', 'individual_name'],
-    ],
-    'POST /v1/customers/{customer}' => [
-        'both' => ['address', 'balance', 'bank_account', 'card', 'cash_balance', 'default_alipay_account', 'default_bank_account', 'default_card', 'default_source', 'description', 'email', 'expand', 'invoice_prefix', 'invoice_settings', 'metadata', 'name', 'next_invoice_sequence', 'phone', 'preferred_locales', 'shipping', 'source', 'tax', 'tax_exempt'],
-        '2023-08-16' => ['coupon', 'promotion_code'],
-        '2026-12-16.endive' => ['business_name', 'individual_name'],
-    ],
-    'POST /v1/customers/{customer}/balance_transactions' => [
-        'both' => ['amount', 'currency', 'description', 'expand', 'metadata'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => [],
-    ],
-    'POST /v1/customers/{customer}/balance_transactions/{transaction}' => [
-        'both' => ['description', 'expand', 'metadata'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => [],
-    ],
-    'POST /v1/invoiceitems' => [
-        'both' => ['amount', 'currency', 'customer', 'description', 'discountable', 'discounts', 'expand', 'invoice', 'metadata', 'period', 'price_data', 'quantity', 'subscription', 'tax_behavior', 'tax_code', 'tax_rates', 'unit_amount_decimal'],
-        '2023-08-16' => ['price', 'unit_amount'],
-        '2026-12-16.endive' => ['customer_account', 'pricing', 'quantity_decimal'],
-    ],
-    'POST /v1/invoiceitems/{invoiceitem}' => [
-        'both' => ['amount', 'description', 'discountable', 'discounts', 'expand', 'metadata', 'period', 'price_data', 'quantity', 'tax_behavior', 'tax_code', 'tax_rates', 'unit_amount_decimal'],
-        '2023-08-16' => ['price', 'unit_amount'],
-        '2026-12-16.endive' => ['invoicing_rules', 'pricing', 'quantity_decimal'],
-    ],
-    'POST /v1/invoices' => [
-        'both' => ['account_tax_ids', 'application_fee_amount', 'auto_advance', 'automatic_tax', 'collection_method', 'currency', 'custom_fields', 'customer', 'days_until_due', 'default_payment_method', 'default_source', 'default_tax_rates', 'description', 'discounts', 'due_date', 'effective_at', 'expand', 'footer', 'from_invoice', 'metadata', 'on_behalf_of', 'payment_settings', 'pending_invoice_items_behavior', 'rendering', 'shipping_cost', 'shipping_details', 'statement_descriptor', 'subscription', 'transfer_data'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => ['automatically_finalizes_at', 'customer_account', 'issuer', 'number'],
-    ],
-    'POST /v1/invoices/{invoice}' => [
-        'both' => ['account_tax_ids', 'application_fee_amount', 'auto_advance', 'automatic_tax', 'collection_method', 'custom_fields', 'days_until_due', 'default_payment_method', 'default_source', 'default_tax_rates', 'description', 'discounts', 'due_date', 'effective_at', 'expand', 'footer', 'metadata', 'on_behalf_of', 'payment_settings', 'rendering', 'shipping_cost', 'shipping_details', 'statement_descriptor', 'transfer_data'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => ['automatically_finalizes_at', 'issuer', 'number'],
-    ],
-    'POST /v1/invoices/{invoice}/finalize' => [
-        'both' => ['auto_advance', 'expand'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => [],
-    ],
-    'POST /v1/invoices/{invoice}/mark_uncollectible' => [
-        'both' => ['expand'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => [],
-    ],
-    'POST /v1/invoices/{invoice}/pay' => [
-        'both' => ['expand', 'forgive', 'mandate', 'off_session', 'paid_out_of_band', 'payment_method', 'source'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => [],
-    ],
-    'POST /v1/invoices/{invoice}/send' => [
-        'both' => ['expand'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => [],
-    ],
-    'POST /v1/invoices/{invoice}/void' => [
-        'both' => ['expand'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => [],
-    ],
-    'POST /v1/payment_intents' => [
-        'both' => ['amount', 'application_fee_amount', 'automatic_payment_methods', 'capture_method', 'confirm', 'confirmation_method', 'currency', 'customer', 'description', 'error_on_requires_action', 'expand', 'mandate', 'mandate_data', 'metadata', 'off_session', 'on_behalf_of', 'payment_method', 'payment_method_configuration', 'payment_method_data', 'payment_method_options', 'radar_options', 'receipt_email', 'return_url', 'setup_future_usage', 'shipping', 'statement_descriptor', 'statement_descriptor_suffix', 'transfer_data', 'transfer_group', 'use_stripe_sdk'],
-        '2023-08-16' => ['payment_method_types'],
-        '2026-12-16.endive' => ['allowed_payment_method_types', 'amount_details', 'confirmation_token', 'customer_account', 'excluded_payment_method_types', 'hooks', 'payment_details'],
-    ],
-    'POST /v1/payment_intents/{intent}' => [
-        'both' => ['amount', 'application_fee_amount', 'capture_method', 'currency', 'customer', 'description', 'expand', 'metadata', 'payment_method', 'payment_method_configuration', 'payment_method_data', 'payment_method_options', 'receipt_email', 'setup_future_usage', 'shipping', 'statement_descriptor', 'statement_descriptor_suffix', 'transfer_data', 'transfer_group'],
-        '2023-08-16' => ['payment_method_types'],
-        '2026-12-16.endive' => ['allowed_payment_method_types', 'amount_details', 'customer_account', 'excluded_payment_method_types', 'hooks', 'payment_details'],
-    ],
-    'POST /v1/payment_intents/{intent}/cancel' => [
-        'both' => ['cancellation_reason', 'expand'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => [],
-    ],
-    'POST /v1/payment_intents/{intent}/capture' => [
-        'both' => ['amount_to_capture', 'application_fee_amount', 'expand', 'final_capture', 'metadata', 'statement_descriptor', 'statement_descriptor_suffix', 'transfer_data'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => ['amount_details', 'hooks', 'payment_details'],
-    ],
-    'POST /v1/payment_intents/{intent}/confirm' => [
-        'both' => ['capture_method', 'client_secret', 'error_on_requires_action', 'expand', 'mandate', 'mandate_data', 'off_session', 'payment_method', 'payment_method_data', 'payment_method_options', 'radar_options', 'receipt_email', 'return_url', 'setup_future_usage', 'shipping', 'use_stripe_sdk'],
-        '2023-08-16' => ['payment_method_types'],
-        '2026-12-16.endive' => ['allowed_payment_method_types', 'amount_details', 'amount_to_confirm', 'confirmation_token', 'excluded_payment_method_types', 'hooks', 'payment_details'],
-    ],
-    'POST /v1/payment_methods' => [
-        'both' => ['acss_debit', 'affirm', 'afterpay_clearpay', 'alipay', 'au_becs_debit', 'bacs_debit', 'bancontact', 'billing_details', 'blik', 'boleto', 'card', 'cashapp', 'customer', 'customer_balance', 'eps', 'expand', 'fpx', 'giropay', 'grabpay', 'ideal', 'interac_present', 'klarna', 'konbini', 'link', 'metadata', 'oxxo', 'p24', 'payment_method', 'paynow', 'paypal', 'pix', 'promptpay', 'radar_options', 'sepa_debit', 'sofort', 'type', 'us_bank_account', 'wechat_pay', 'zip'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => ['allow_redisplay', 'alma', 'amazon_pay', 'billie', 'bizum', 'crypto', 'custom', 'kakao_pay', 'kr_card', 'mb_way', 'mobilepay', 'multibanco', 'naver_pay', 'nz_bank_account', 'pay_by_bank', 'payco', 'paypay', 'payto', 'revolut_pay', 'samsung_pay', 'satispay', 'scalapay', 'sequra', 'sunbit', 'swish', 'twint', 'upi', 'wero'],
-    ],
-    'POST /v1/payment_methods/{payment_method}' => [
-        'both' => ['billing_details', 'card', 'expand', 'metadata', 'us_bank_account'],
-        '2023-08-16' => ['link'],
-        '2026-12-16.endive' => ['allow_redisplay'],
-    ],
-    'POST /v1/payment_methods/{payment_method}/attach' => [
-        'both' => ['customer', 'expand'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => ['customer_account'],
-    ],
-    'POST /v1/payment_methods/{payment_method}/detach' => [
-        'both' => ['expand'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => [],
-    ],
-    'POST /v1/prices' => [
-        'both' => ['active', 'billing_scheme', 'currency', 'currency_options', 'custom_unit_amount', 'expand', 'lookup_key', 'metadata', 'nickname', 'product', 'product_data', 'recurring', 'tax_behavior', 'tiers', 'tiers_mode', 'transfer_lookup_key', 'transform_quantity', 'unit_amount', 'unit_amount_decimal'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => [],
-    ],
-    'POST /v1/prices/{price}' => [
-        'both' => ['active', 'currency_options', 'expand', 'lookup_key', 'metadata', 'nickname', 'tax_behavior', 'transfer_lookup_key'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => [],
-    ],
-    'POST /v1/products' => [
-        'both' => ['active', 'default_price_data', 'description', 'expand', 'id', 'images', 'metadata', 'name', 'package_dimensions', 'shippable', 'statement_descriptor', 'tax_code', 'unit_label', 'url'],
-        '2023-08-16' => ['features'],
-        '2026-12-16.endive' => ['marketing_features', 'tax_details'],
-    ],
-    'POST /v1/products/{id}' => [
-        'both' => ['active', 'default_price', 'description', 'expand', 'images', 'metadata', 'name', 'package_dimensions', 'shippable', 'statement_descriptor', 'tax_code', 'unit_label', 'url'],
-        '2023-08-16' => ['features'],
-        '2026-12-16.endive' => ['marketing_features', 'tax_details'],
-    ],
-    'POST /v1/refunds' => [
-        'both' => ['amount', 'charge', 'currency', 'customer', 'expand', 'instructions_email', 'metadata', 'origin', 'payment_intent', 'reason', 'refund_application_fee', 'reverse_transfer'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => [],
-    ],
-    'POST /v1/refunds/{refund}' => [
-        'both' => ['expand', 'metadata'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => [],
-    ],
-    'POST /v1/refunds/{refund}/cancel' => [
-        'both' => ['expand'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => [],
-    ],
-    'POST /v1/setup_intents' => [
-        'both' => ['attach_to_self', 'automatic_payment_methods', 'confirm', 'customer', 'description', 'expand', 'flow_directions', 'mandate_data', 'metadata', 'on_behalf_of', 'payment_method', 'payment_method_configuration', 'payment_method_data', 'payment_method_options', 'return_url', 'single_use', 'usage', 'use_stripe_sdk'],
-        '2023-08-16' => ['payment_method_types'],
-        '2026-12-16.endive' => ['allowed_payment_method_types', 'confirmation_token', 'customer_account', 'excluded_payment_method_types', 'radar_options'],
-    ],
-    'POST /v1/setup_intents/{intent}' => [
-        'both' => ['attach_to_self', 'customer', 'description', 'expand', 'flow_directions', 'metadata', 'payment_method', 'payment_method_configuration', 'payment_method_data', 'payment_method_options'],
-        '2023-08-16' => ['payment_method_types'],
-        '2026-12-16.endive' => ['allowed_payment_method_types', 'customer_account', 'excluded_payment_method_types'],
-    ],
-    'POST /v1/setup_intents/{intent}/cancel' => [
-        'both' => ['cancellation_reason', 'expand'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => [],
-    ],
-    'POST /v1/setup_intents/{intent}/confirm' => [
-        'both' => ['client_secret', 'expand', 'mandate_data', 'payment_method', 'payment_method_data', 'payment_method_options', 'return_url', 'use_stripe_sdk'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => ['allowed_payment_method_types', 'confirmation_token', 'radar_options'],
-    ],
-    'POST /v1/subscription_items' => [
-        'both' => ['billing_thresholds', 'expand', 'metadata', 'payment_behavior', 'price', 'price_data', 'proration_behavior', 'proration_date', 'quantity', 'subscription', 'tax_rates'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => ['current_trial', 'discounts'],
-    ],
-    'POST /v1/subscription_items/{item}' => [
-        'both' => ['billing_thresholds', 'expand', 'metadata', 'off_session', 'payment_behavior', 'price', 'price_data', 'proration_behavior', 'proration_date', 'quantity', 'tax_rates'],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => ['current_trial', 'discounts'],
-    ],
-    'POST /v1/subscriptions' => [
-        'both' => ['add_invoice_items', 'application_fee_percent', 'automatic_tax', 'backdate_start_date', 'billing_cycle_anchor', 'billing_thresholds', 'cancel_at', 'cancel_at_period_end', 'collection_method', 'currency', 'customer', 'days_until_due', 'default_payment_method', 'default_source', 'default_tax_rates', 'description', 'expand', 'items', 'metadata', 'off_session', 'on_behalf_of', 'payment_behavior', 'payment_settings', 'pending_invoice_item_interval', 'proration_behavior', 'transfer_data', 'trial_end', 'trial_from_plan', 'trial_period_days', 'trial_settings'],
-        '2023-08-16' => ['coupon', 'promotion_code'],
-        '2026-12-16.endive' => ['billing_cycle_anchor_config', 'billing_mode', 'billing_schedules', 'customer_account', 'discounts', 'invoice_settings'],
-    ],
-    'POST /v1/subscriptions/{subscription_exposed_id}' => [
-        'both' => ['add_invoice_items', 'application_fee_percent', 'automatic_tax', 'billing_cycle_anchor', 'billing_thresholds', 'cancel_at', 'cancel_at_period_end', 'cancellation_details', 'collection_method', 'days_until_due', 'default_payment_method', 'default_source', 'default_tax_rates', 'description', 'expand', 'items', 'metadata', 'off_session', 'on_behalf_of', 'pause_collection', 'payment_behavior', 'payment_settings', 'pending_invoice_item_interval', 'proration_behavior', 'proration_date', 'transfer_data', 'trial_end', 'trial_from_plan', 'trial_settings'],
-        '2023-08-16' => ['coupon', 'promotion_code'],
-        '2026-12-16.endive' => ['billing_schedules', 'discounts', 'invoice_settings'],
-    ],
-    'POST /v1/invoices/create_preview' => [
-        'both' => [],
-        '2023-08-16' => [],
-        '2026-12-16.endive' => ['automatic_tax', 'currency', 'customer', 'customer_account', 'customer_details', 'discounts', 'expand', 'invoice_items', 'issuer', 'on_behalf_of', 'preview_mode', 'schedule', 'schedule_details', 'subscription', 'subscription_details'],
-    ],
+    'DELETE /v1/subscription_items/{item}' => ['' => ['2023-08-16' => true], 'clear_usage' => ['2023-08-16' => true], 'proration_behavior' => ['2023-08-16' => true], 'proration_date' => ['2023-08-16' => true], 'payment_behavior' => ['2026-02-25.clover' => true]],
+    'DELETE /v1/subscriptions/{subscription_exposed_id}' => ['' => ['2023-08-16' => true], 'cancellation_details' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'invoice_now' => ['2023-08-16' => true], 'prorate' => ['2023-08-16' => true]],
+    'GET /v1/customers/{customer}/balance_transactions' => ['' => ['2023-08-16' => true], 'ending_before' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'limit' => ['2023-08-16' => true], 'starting_after' => ['2023-08-16' => true], 'created' => ['2025-11-17.clover' => true], 'invoice' => ['2025-12-15.clover' => true]],
+    'GET /v1/customers/{customer}/payment_methods' => ['' => ['2023-08-16' => true], 'ending_before' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'limit' => ['2023-08-16' => true], 'starting_after' => ['2023-08-16' => true], 'type' => ['2023-08-16' => true], 'allow_redisplay' => ['2024-04-10' => true]],
+    'GET /v1/invoiceitems' => ['' => ['2023-08-16' => true], 'created' => ['2023-08-16' => true], 'customer' => ['2023-08-16' => true], 'ending_before' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'invoice' => ['2023-08-16' => true], 'limit' => ['2023-08-16' => true], 'pending' => ['2023-08-16' => true], 'starting_after' => ['2023-08-16' => true], 'customer_account' => ['2025-12-15.clover' => true]],
+    'GET /v1/invoices' => ['' => ['2023-08-16' => true], 'collection_method' => ['2023-08-16' => true], 'created' => ['2023-08-16' => true], 'customer' => ['2023-08-16' => true], 'due_date' => ['2023-08-16' => true], 'ending_before' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'limit' => ['2023-08-16' => true], 'starting_after' => ['2023-08-16' => true], 'status' => ['2023-08-16' => true], 'subscription' => ['2023-08-16' => true], 'customer_account' => ['2025-12-15.clover' => true]],
+    'GET /v1/invoices/upcoming' => ['' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'automatic_tax' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'coupon' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'currency' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'customer' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'customer_details' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'discounts' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'expand' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'invoice_items' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'schedule' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'subscription' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'subscription_billing_cycle_anchor' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'subscription_cancel_at' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'subscription_cancel_at_period_end' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'subscription_cancel_now' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'subscription_default_tax_rates' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'subscription_items' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'subscription_proration_behavior' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'subscription_proration_date' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'subscription_resume_at' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'subscription_start_date' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'subscription_trial_end' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'subscription_trial_from_plan' => ['2023-08-16' => true, '2024-04-10' => null], 'issuer' => ['2023-10-16' => true, '2025-03-31.basil' => null], 'on_behalf_of' => ['2023-10-16' => true, '2025-03-31.basil' => null], 'preview_mode' => ['2024-04-10' => true, '2025-03-31.basil' => null], 'schedule_details' => ['2024-04-10' => true, '2025-03-31.basil' => null], 'subscription_details' => ['2024-04-10' => true, '2025-03-31.basil' => null]],
+    'GET /v1/invoices/{invoice}/lines' => ['' => ['2023-08-16' => true], 'ending_before' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'limit' => ['2023-08-16' => true], 'starting_after' => ['2023-08-16' => true]],
+    'GET /v1/payment_methods' => ['' => ['2023-08-16' => true], 'customer' => ['2023-08-16' => true], 'ending_before' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'limit' => ['2023-08-16' => true], 'starting_after' => ['2023-08-16' => true], 'type' => ['2023-08-16' => true], 'allow_redisplay' => ['2025-12-15.clover' => true], 'customer_account' => ['2025-12-15.clover' => true]],
+    'GET /v1/prices' => ['' => ['2023-08-16' => true], 'active' => ['2023-08-16' => true], 'created' => ['2023-08-16' => true], 'currency' => ['2023-08-16' => true], 'ending_before' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'limit' => ['2023-08-16' => true], 'lookup_keys' => ['2023-08-16' => true], 'product' => ['2023-08-16' => true], 'recurring' => ['2023-08-16' => true], 'starting_after' => ['2023-08-16' => true], 'type' => ['2023-08-16' => true]],
+    'GET /v1/products' => ['' => ['2023-08-16' => true], 'active' => ['2023-08-16' => true], 'created' => ['2023-08-16' => true], 'ending_before' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'ids' => ['2023-08-16' => true], 'limit' => ['2023-08-16' => true], 'shippable' => ['2023-08-16' => true], 'starting_after' => ['2023-08-16' => true], 'url' => ['2023-08-16' => true]],
+    'GET /v1/subscription_items' => ['' => ['2023-08-16' => true], 'ending_before' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'limit' => ['2023-08-16' => true], 'starting_after' => ['2023-08-16' => true], 'subscription' => ['2023-08-16' => true]],
+    'GET /v1/subscriptions' => ['' => ['2023-08-16' => true], 'automatic_tax' => ['2023-08-16' => true], 'collection_method' => ['2023-08-16' => true], 'created' => ['2023-08-16' => true], 'current_period_end' => ['2023-08-16' => true], 'current_period_start' => ['2023-08-16' => true], 'customer' => ['2023-08-16' => true], 'ending_before' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'limit' => ['2023-08-16' => true], 'price' => ['2023-08-16' => true], 'starting_after' => ['2023-08-16' => true], 'status' => ['2023-08-16' => true], 'test_clock' => ['2023-08-16' => true], 'customer_account' => ['2025-12-15.clover' => true]],
+    'POST /v1/customers' => ['' => ['2023-08-16' => true], 'address' => ['2023-08-16' => true], 'balance' => ['2023-08-16' => true], 'cash_balance' => ['2023-08-16' => true], 'coupon' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'description' => ['2023-08-16' => true], 'email' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'invoice_prefix' => ['2023-08-16' => true], 'invoice_settings' => ['2023-08-16' => true], 'metadata' => ['2023-08-16' => true], 'name' => ['2023-08-16' => true], 'next_invoice_sequence' => ['2023-08-16' => true], 'payment_method' => ['2023-08-16' => true], 'phone' => ['2023-08-16' => true], 'preferred_locales' => ['2023-08-16' => true], 'promotion_code' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'shipping' => ['2023-08-16' => true], 'source' => ['2023-08-16' => true], 'tax' => ['2023-08-16' => true], 'tax_exempt' => ['2023-08-16' => true], 'tax_id_data' => ['2023-08-16' => true], 'test_clock' => ['2023-08-16' => true], 'business_name' => ['2025-09-30.clover' => true], 'individual_name' => ['2025-09-30.clover' => true]],
+    'POST /v1/customers/{customer}' => ['' => ['2023-08-16' => true], 'address' => ['2023-08-16' => true], 'balance' => ['2023-08-16' => true], 'bank_account' => ['2023-08-16' => true], 'card' => ['2023-08-16' => true], 'cash_balance' => ['2023-08-16' => true], 'coupon' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'default_alipay_account' => ['2023-08-16' => true], 'default_bank_account' => ['2023-08-16' => true], 'default_card' => ['2023-08-16' => true], 'default_source' => ['2023-08-16' => true], 'description' => ['2023-08-16' => true], 'email' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'invoice_prefix' => ['2023-08-16' => true], 'invoice_settings' => ['2023-08-16' => true], 'metadata' => ['2023-08-16' => true], 'name' => ['2023-08-16' => true], 'next_invoice_sequence' => ['2023-08-16' => true], 'phone' => ['2023-08-16' => true], 'preferred_locales' => ['2023-08-16' => true], 'promotion_code' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'shipping' => ['2023-08-16' => true], 'source' => ['2023-08-16' => true], 'tax' => ['2023-08-16' => true], 'tax_exempt' => ['2023-08-16' => true], 'business_name' => ['2025-09-30.clover' => true], 'individual_name' => ['2025-09-30.clover' => true]],
+    'POST /v1/customers/{customer}/balance_transactions' => ['' => ['2023-08-16' => true], 'amount' => ['2023-08-16' => true], 'currency' => ['2023-08-16' => true], 'description' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'metadata' => ['2023-08-16' => true]],
+    'POST /v1/customers/{customer}/balance_transactions/{transaction}' => ['' => ['2023-08-16' => true], 'description' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'metadata' => ['2023-08-16' => true]],
+    'POST /v1/invoiceitems' => ['' => ['2023-08-16' => true], 'amount' => ['2023-08-16' => true], 'currency' => ['2023-08-16' => true], 'customer' => ['2023-08-16' => true], 'description' => ['2023-08-16' => true], 'discountable' => ['2023-08-16' => true], 'discounts' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'invoice' => ['2023-08-16' => true], 'metadata' => ['2023-08-16' => true], 'period' => ['2023-08-16' => true], 'price' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'price_data' => ['2023-08-16' => true], 'quantity' => ['2023-08-16' => true], 'subscription' => ['2023-08-16' => true], 'tax_behavior' => ['2023-08-16' => true], 'tax_code' => ['2023-08-16' => true], 'tax_rates' => ['2023-08-16' => true], 'unit_amount' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'unit_amount_decimal' => ['2023-08-16' => true], 'pricing' => ['2025-03-31.basil' => true], 'customer_account' => ['2025-12-15.clover' => true], 'quantity_decimal' => ['2026-03-25.dahlia' => true]],
+    'POST /v1/invoiceitems/{invoiceitem}' => ['' => ['2023-08-16' => true], 'amount' => ['2023-08-16' => true], 'description' => ['2023-08-16' => true], 'discountable' => ['2023-08-16' => true], 'discounts' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'metadata' => ['2023-08-16' => true], 'period' => ['2023-08-16' => true], 'price' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'price_data' => ['2023-08-16' => true], 'quantity' => ['2023-08-16' => true], 'tax_behavior' => ['2023-08-16' => true], 'tax_code' => ['2023-08-16' => true], 'tax_rates' => ['2023-08-16' => true], 'unit_amount' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'unit_amount_decimal' => ['2023-08-16' => true], 'pricing' => ['2025-03-31.basil' => true], 'quantity_decimal' => ['2026-03-25.dahlia' => true], 'invoicing_rules' => ['2026-09-30.endive' => true]],
+    'POST /v1/invoices' => ['' => ['2023-08-16' => true], 'account_tax_ids' => ['2023-08-16' => true], 'application_fee_amount' => ['2023-08-16' => true], 'auto_advance' => ['2023-08-16' => true], 'automatic_tax' => ['2023-08-16' => true], 'collection_method' => ['2023-08-16' => true], 'currency' => ['2023-08-16' => true], 'custom_fields' => ['2023-08-16' => true], 'customer' => ['2023-08-16' => true], 'days_until_due' => ['2023-08-16' => true], 'default_payment_method' => ['2023-08-16' => true], 'default_source' => ['2023-08-16' => true], 'default_tax_rates' => ['2023-08-16' => true], 'description' => ['2023-08-16' => true], 'discounts' => ['2023-08-16' => true], 'due_date' => ['2023-08-16' => true], 'effective_at' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'footer' => ['2023-08-16' => true], 'from_invoice' => ['2023-08-16' => true], 'metadata' => ['2023-08-16' => true], 'on_behalf_of' => ['2023-08-16' => true], 'payment_settings' => ['2023-08-16' => true], 'pending_invoice_items_behavior' => ['2023-08-16' => true], 'rendering' => ['2023-08-16' => true], 'shipping_cost' => ['2023-08-16' => true], 'shipping_details' => ['2023-08-16' => true], 'statement_descriptor' => ['2023-08-16' => true], 'subscription' => ['2023-08-16' => true], 'transfer_data' => ['2023-08-16' => true], 'issuer' => ['2023-10-16' => true], 'number' => ['2023-10-16' => true], 'automatically_finalizes_at' => ['2024-10-28.acacia' => true], 'customer_account' => ['2025-12-15.clover' => true]],
+    'POST /v1/invoices/create_preview' => ['' => ['2024-04-10' => true], 'automatic_tax' => ['2024-04-10' => true], 'coupon' => ['2024-04-10' => true, '2025-03-31.basil' => null], 'currency' => ['2024-04-10' => true], 'customer' => ['2024-04-10' => true], 'customer_details' => ['2024-04-10' => true], 'discounts' => ['2024-04-10' => true], 'expand' => ['2024-04-10' => true], 'invoice_items' => ['2024-04-10' => true], 'issuer' => ['2024-04-10' => true], 'on_behalf_of' => ['2024-04-10' => true], 'preview_mode' => ['2024-04-10' => true], 'schedule' => ['2024-04-10' => true], 'schedule_details' => ['2024-04-10' => true], 'subscription' => ['2024-04-10' => true], 'subscription_details' => ['2024-04-10' => true], 'customer_account' => ['2025-12-15.clover' => true]],
+    'POST /v1/invoices/{invoice}' => ['' => ['2023-08-16' => true], 'account_tax_ids' => ['2023-08-16' => true], 'application_fee_amount' => ['2023-08-16' => true], 'auto_advance' => ['2023-08-16' => true], 'automatic_tax' => ['2023-08-16' => true], 'collection_method' => ['2023-08-16' => true], 'custom_fields' => ['2023-08-16' => true], 'days_until_due' => ['2023-08-16' => true], 'default_payment_method' => ['2023-08-16' => true], 'default_source' => ['2023-08-16' => true], 'default_tax_rates' => ['2023-08-16' => true], 'description' => ['2023-08-16' => true], 'discounts' => ['2023-08-16' => true], 'due_date' => ['2023-08-16' => true], 'effective_at' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'footer' => ['2023-08-16' => true], 'metadata' => ['2023-08-16' => true], 'on_behalf_of' => ['2023-08-16' => true], 'payment_settings' => ['2023-08-16' => true], 'rendering' => ['2023-08-16' => true], 'shipping_cost' => ['2023-08-16' => true], 'shipping_details' => ['2023-08-16' => true], 'statement_descriptor' => ['2023-08-16' => true], 'transfer_data' => ['2023-08-16' => true], 'issuer' => ['2023-10-16' => true], 'number' => ['2023-10-16' => true], 'automatically_finalizes_at' => ['2024-10-28.acacia' => true]],
+    'POST /v1/invoices/{invoice}/finalize' => ['' => ['2023-08-16' => true], 'auto_advance' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true]],
+    'POST /v1/invoices/{invoice}/mark_uncollectible' => ['' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true]],
+    'POST /v1/invoices/{invoice}/pay' => ['' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'forgive' => ['2023-08-16' => true], 'mandate' => ['2023-08-16' => true], 'off_session' => ['2023-08-16' => true], 'paid_out_of_band' => ['2023-08-16' => true], 'payment_method' => ['2023-08-16' => true], 'source' => ['2023-08-16' => true]],
+    'POST /v1/invoices/{invoice}/send' => ['' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true]],
+    'POST /v1/invoices/{invoice}/void' => ['' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true]],
+    'POST /v1/payment_intents' => ['' => ['2023-08-16' => true], 'amount' => ['2023-08-16' => true], 'application_fee_amount' => ['2023-08-16' => true], 'automatic_payment_methods' => ['2023-08-16' => true], 'capture_method' => ['2023-08-16' => true], 'confirm' => ['2023-08-16' => true], 'confirmation_method' => ['2023-08-16' => true], 'currency' => ['2023-08-16' => true], 'customer' => ['2023-08-16' => true], 'description' => ['2023-08-16' => true], 'error_on_requires_action' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'mandate' => ['2023-08-16' => true], 'mandate_data' => ['2023-08-16' => true], 'metadata' => ['2023-08-16' => true], 'off_session' => ['2023-08-16' => true], 'on_behalf_of' => ['2023-08-16' => true], 'payment_method' => ['2023-08-16' => true], 'payment_method_configuration' => ['2023-08-16' => true], 'payment_method_data' => ['2023-08-16' => true], 'payment_method_options' => ['2023-08-16' => true], 'payment_method_types' => ['2023-08-16' => true, '2026-09-30.endive' => null], 'radar_options' => ['2023-08-16' => true], 'receipt_email' => ['2023-08-16' => true], 'return_url' => ['2023-08-16' => true], 'setup_future_usage' => ['2023-08-16' => true], 'shipping' => ['2023-08-16' => true], 'statement_descriptor' => ['2023-08-16' => true], 'statement_descriptor_suffix' => ['2023-08-16' => true], 'transfer_data' => ['2023-08-16' => true], 'transfer_group' => ['2023-08-16' => true], 'use_stripe_sdk' => ['2023-08-16' => true], 'confirmation_token' => ['2023-10-16' => true], 'excluded_payment_method_types' => ['2025-08-27.basil' => true], 'amount_details' => ['2025-10-29.clover' => true], 'payment_details' => ['2025-10-29.clover' => true], 'hooks' => ['2025-11-17.clover' => true], 'customer_account' => ['2025-12-15.clover' => true], 'allowed_payment_method_types' => ['2026-07-29.dahlia' => true]],
+    'POST /v1/payment_intents/{intent}' => ['' => ['2023-08-16' => true], 'amount' => ['2023-08-16' => true], 'application_fee_amount' => ['2023-08-16' => true], 'capture_method' => ['2023-08-16' => true], 'currency' => ['2023-08-16' => true], 'customer' => ['2023-08-16' => true], 'description' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'metadata' => ['2023-08-16' => true], 'payment_method' => ['2023-08-16' => true], 'payment_method_configuration' => ['2023-08-16' => true], 'payment_method_data' => ['2023-08-16' => true], 'payment_method_options' => ['2023-08-16' => true], 'payment_method_types' => ['2023-08-16' => true, '2026-09-30.endive' => null], 'receipt_email' => ['2023-08-16' => true], 'setup_future_usage' => ['2023-08-16' => true], 'shipping' => ['2023-08-16' => true], 'statement_descriptor' => ['2023-08-16' => true], 'statement_descriptor_suffix' => ['2023-08-16' => true], 'transfer_data' => ['2023-08-16' => true], 'transfer_group' => ['2023-08-16' => true], 'excluded_payment_method_types' => ['2025-09-30.clover' => true], 'amount_details' => ['2025-10-29.clover' => true], 'payment_details' => ['2025-10-29.clover' => true], 'hooks' => ['2025-11-17.clover' => true], 'customer_account' => ['2025-12-15.clover' => true], 'allowed_payment_method_types' => ['2026-07-29.dahlia' => true]],
+    'POST /v1/payment_intents/{intent}/cancel' => ['' => ['2023-08-16' => true], 'cancellation_reason' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true]],
+    'POST /v1/payment_intents/{intent}/capture' => ['' => ['2023-08-16' => true], 'amount_to_capture' => ['2023-08-16' => true], 'application_fee_amount' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'final_capture' => ['2023-08-16' => true], 'metadata' => ['2023-08-16' => true], 'statement_descriptor' => ['2023-08-16' => true], 'statement_descriptor_suffix' => ['2023-08-16' => true], 'transfer_data' => ['2023-08-16' => true], 'amount_details' => ['2025-10-29.clover' => true], 'payment_details' => ['2025-10-29.clover' => true], 'hooks' => ['2025-11-17.clover' => true]],
+    'POST /v1/payment_intents/{intent}/confirm' => ['' => ['2023-08-16' => true], 'capture_method' => ['2023-08-16' => true], 'client_secret' => ['2023-08-16' => true], 'error_on_requires_action' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'mandate' => ['2023-08-16' => true], 'mandate_data' => ['2023-08-16' => true], 'off_session' => ['2023-08-16' => true], 'payment_method' => ['2023-08-16' => true], 'payment_method_data' => ['2023-08-16' => true], 'payment_method_options' => ['2023-08-16' => true], 'payment_method_types' => ['2023-08-16' => true, '2026-09-30.endive' => null], 'radar_options' => ['2023-08-16' => true], 'receipt_email' => ['2023-08-16' => true], 'return_url' => ['2023-08-16' => true], 'setup_future_usage' => ['2023-08-16' => true], 'shipping' => ['2023-08-16' => true], 'use_stripe_sdk' => ['2023-08-16' => true], 'confirmation_token' => ['2023-10-16' => true], 'excluded_payment_method_types' => ['2025-09-30.clover' => true], 'amount_details' => ['2025-10-29.clover' => true], 'payment_details' => ['2025-10-29.clover' => true], 'hooks' => ['2025-11-17.clover' => true], 'amount_to_confirm' => ['2026-04-22.dahlia' => true], 'allowed_payment_method_types' => ['2026-07-29.dahlia' => true]],
+    'POST /v1/payment_methods' => ['' => ['2023-08-16' => true], 'acss_debit' => ['2023-08-16' => true], 'affirm' => ['2023-08-16' => true], 'afterpay_clearpay' => ['2023-08-16' => true], 'alipay' => ['2023-08-16' => true], 'au_becs_debit' => ['2023-08-16' => true], 'bacs_debit' => ['2023-08-16' => true], 'bancontact' => ['2023-08-16' => true], 'billing_details' => ['2023-08-16' => true], 'blik' => ['2023-08-16' => true], 'boleto' => ['2023-08-16' => true], 'card' => ['2023-08-16' => true], 'cashapp' => ['2023-08-16' => true], 'customer' => ['2023-08-16' => true], 'customer_balance' => ['2023-08-16' => true], 'eps' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'fpx' => ['2023-08-16' => true], 'giropay' => ['2023-08-16' => true], 'grabpay' => ['2023-08-16' => true], 'ideal' => ['2023-08-16' => true], 'interac_present' => ['2023-08-16' => true], 'klarna' => ['2023-08-16' => true], 'konbini' => ['2023-08-16' => true], 'link' => ['2023-08-16' => true], 'metadata' => ['2023-08-16' => true], 'oxxo' => ['2023-08-16' => true], 'p24' => ['2023-08-16' => true], 'payment_method' => ['2023-08-16' => true], 'paynow' => ['2023-08-16' => true], 'paypal' => ['2023-08-16' => true], 'pix' => ['2023-08-16' => true], 'promptpay' => ['2023-08-16' => true], 'radar_options' => ['2023-08-16' => true], 'sepa_debit' => ['2023-08-16' => true], 'sofort' => ['2023-08-16' => true], 'type' => ['2023-08-16' => true], 'us_bank_account' => ['2023-08-16' => true], 'wechat_pay' => ['2023-08-16' => true], 'zip' => ['2023-08-16' => true], 'mobilepay' => ['2023-10-16' => true], 'revolut_pay' => ['2023-10-16' => true], 'swish' => ['2023-10-16' => true], 'allow_redisplay' => ['2024-04-10' => true], 'amazon_pay' => ['2024-04-10' => true], 'multibanco' => ['2024-04-10' => true], 'twint' => ['2024-04-10' => true], 'alma' => ['2024-10-28.acacia' => true], 'kakao_pay' => ['2024-10-28.acacia' => true], 'kr_card' => ['2024-10-28.acacia' => true], 'naver_pay' => ['2024-10-28.acacia' => true], 'payco' => ['2024-10-28.acacia' => true], 'samsung_pay' => ['2024-10-28.acacia' => true], 'pay_by_bank' => ['2025-01-27.acacia' => true], 'billie' => ['2025-03-31.basil' => true], 'nz_bank_account' => ['2025-03-31.basil' => true], 'satispay' => ['2025-03-31.basil' => true], 'crypto' => ['2025-06-30.basil' => true], 'mb_way' => ['2025-09-30.clover' => true], 'custom' => ['2025-10-29.clover' => true], 'payto' => ['2025-12-15.clover' => true], 'upi' => ['2026-03-25.dahlia' => true], 'sunbit' => ['2026-04-22.dahlia' => true], 'bizum' => ['2026-05-27.dahlia' => true], 'scalapay' => ['2026-05-27.dahlia' => true], 'sequra' => ['2026-08-26.dahlia' => true], 'paypay' => ['2026-09-30.endive' => true], 'wero' => ['2026-12-16.endive' => true]],
+    'POST /v1/payment_methods/{payment_method}' => ['' => ['2023-08-16' => true], 'billing_details' => ['2023-08-16' => true], 'card' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'link' => ['2023-08-16' => true, '2025-09-30.clover' => null], 'metadata' => ['2023-08-16' => true], 'us_bank_account' => ['2023-08-16' => true], 'allow_redisplay' => ['2024-04-10' => true], 'naver_pay' => ['2024-10-28.acacia' => true, '2025-03-31.basil' => null], 'pay_by_bank' => ['2025-01-27.acacia' => true, '2025-09-30.clover' => null], 'payto' => ['2025-12-15.clover' => true, '2026-09-30.endive' => null]],
+    'POST /v1/payment_methods/{payment_method}/attach' => ['' => ['2023-08-16' => true], 'customer' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'customer_account' => ['2025-12-15.clover' => true]],
+    'POST /v1/payment_methods/{payment_method}/detach' => ['' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true]],
+    'POST /v1/prices' => ['' => ['2023-08-16' => true], 'active' => ['2023-08-16' => true], 'billing_scheme' => ['2023-08-16' => true], 'currency' => ['2023-08-16' => true], 'currency_options' => ['2023-08-16' => true], 'custom_unit_amount' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'lookup_key' => ['2023-08-16' => true], 'metadata' => ['2023-08-16' => true], 'nickname' => ['2023-08-16' => true], 'product' => ['2023-08-16' => true], 'product_data' => ['2023-08-16' => true], 'recurring' => ['2023-08-16' => true], 'tax_behavior' => ['2023-08-16' => true], 'tiers' => ['2023-08-16' => true], 'tiers_mode' => ['2023-08-16' => true], 'transfer_lookup_key' => ['2023-08-16' => true], 'transform_quantity' => ['2023-08-16' => true], 'unit_amount' => ['2023-08-16' => true], 'unit_amount_decimal' => ['2023-08-16' => true]],
+    'POST /v1/prices/{price}' => ['' => ['2023-08-16' => true], 'active' => ['2023-08-16' => true], 'currency_options' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'lookup_key' => ['2023-08-16' => true], 'metadata' => ['2023-08-16' => true], 'nickname' => ['2023-08-16' => true], 'tax_behavior' => ['2023-08-16' => true], 'transfer_lookup_key' => ['2023-08-16' => true]],
+    'POST /v1/products' => ['' => ['2023-08-16' => true], 'active' => ['2023-08-16' => true], 'default_price_data' => ['2023-08-16' => true], 'description' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'features' => ['2023-08-16' => true, '2024-04-10' => null], 'id' => ['2023-08-16' => true], 'images' => ['2023-08-16' => true], 'metadata' => ['2023-08-16' => true], 'name' => ['2023-08-16' => true], 'package_dimensions' => ['2023-08-16' => true], 'shippable' => ['2023-08-16' => true], 'statement_descriptor' => ['2023-08-16' => true], 'tax_code' => ['2023-08-16' => true], 'unit_label' => ['2023-08-16' => true], 'url' => ['2023-08-16' => true], 'marketing_features' => ['2024-04-10' => true], 'tax_details' => ['2026-09-30.endive' => true]],
+    'POST /v1/products/{id}' => ['' => ['2023-08-16' => true], 'active' => ['2023-08-16' => true], 'default_price' => ['2023-08-16' => true], 'description' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'features' => ['2023-08-16' => true, '2024-04-10' => null], 'images' => ['2023-08-16' => true], 'metadata' => ['2023-08-16' => true], 'name' => ['2023-08-16' => true], 'package_dimensions' => ['2023-08-16' => true], 'shippable' => ['2023-08-16' => true], 'statement_descriptor' => ['2023-08-16' => true], 'tax_code' => ['2023-08-16' => true], 'unit_label' => ['2023-08-16' => true], 'url' => ['2023-08-16' => true], 'marketing_features' => ['2024-04-10' => true], 'tax_details' => ['2026-09-30.endive' => true]],
+    'POST /v1/refunds' => ['' => ['2023-08-16' => true], 'amount' => ['2023-08-16' => true], 'charge' => ['2023-08-16' => true], 'currency' => ['2023-08-16' => true], 'customer' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'instructions_email' => ['2023-08-16' => true], 'metadata' => ['2023-08-16' => true], 'origin' => ['2023-08-16' => true], 'payment_intent' => ['2023-08-16' => true], 'reason' => ['2023-08-16' => true], 'refund_application_fee' => ['2023-08-16' => true], 'reverse_transfer' => ['2023-08-16' => true]],
+    'POST /v1/refunds/{refund}' => ['' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'metadata' => ['2023-08-16' => true]],
+    'POST /v1/refunds/{refund}/cancel' => ['' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true]],
+    'POST /v1/setup_intents' => ['' => ['2023-08-16' => true], 'attach_to_self' => ['2023-08-16' => true], 'automatic_payment_methods' => ['2023-08-16' => true], 'confirm' => ['2023-08-16' => true], 'customer' => ['2023-08-16' => true], 'description' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'flow_directions' => ['2023-08-16' => true], 'mandate_data' => ['2023-08-16' => true], 'metadata' => ['2023-08-16' => true], 'on_behalf_of' => ['2023-08-16' => true], 'payment_method' => ['2023-08-16' => true], 'payment_method_configuration' => ['2023-08-16' => true], 'payment_method_data' => ['2023-08-16' => true], 'payment_method_options' => ['2023-08-16' => true], 'payment_method_types' => ['2023-08-16' => true, '2026-09-30.endive' => null], 'return_url' => ['2023-08-16' => true], 'single_use' => ['2023-08-16' => true], 'usage' => ['2023-08-16' => true], 'use_stripe_sdk' => ['2023-08-16' => true], 'confirmation_token' => ['2023-10-16' => true], 'excluded_payment_method_types' => ['2025-10-29.clover' => true], 'customer_account' => ['2025-12-15.clover' => true], 'allowed_payment_method_types' => ['2026-07-29.dahlia' => true], 'radar_options' => ['2026-12-16.endive' => true]],
+    'POST /v1/setup_intents/{intent}' => ['' => ['2023-08-16' => true], 'attach_to_self' => ['2023-08-16' => true], 'customer' => ['2023-08-16' => true], 'description' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'flow_directions' => ['2023-08-16' => true], 'metadata' => ['2023-08-16' => true], 'payment_method' => ['2023-08-16' => true], 'payment_method_configuration' => ['2023-08-16' => true], 'payment_method_data' => ['2023-08-16' => true], 'payment_method_options' => ['2023-08-16' => true], 'payment_method_types' => ['2023-08-16' => true, '2026-09-30.endive' => null], 'excluded_payment_method_types' => ['2025-10-29.clover' => true], 'customer_account' => ['2025-12-15.clover' => true], 'allowed_payment_method_types' => ['2026-07-29.dahlia' => true]],
+    'POST /v1/setup_intents/{intent}/cancel' => ['' => ['2023-08-16' => true], 'cancellation_reason' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true]],
+    'POST /v1/setup_intents/{intent}/confirm' => ['' => ['2023-08-16' => true], 'client_secret' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'mandate_data' => ['2023-08-16' => true], 'payment_method' => ['2023-08-16' => true], 'payment_method_data' => ['2023-08-16' => true], 'payment_method_options' => ['2023-08-16' => true], 'return_url' => ['2023-08-16' => true], 'use_stripe_sdk' => ['2023-08-16' => true], 'confirmation_token' => ['2023-10-16' => true], 'allowed_payment_method_types' => ['2026-07-29.dahlia' => true], 'radar_options' => ['2026-12-16.endive' => true]],
+    'POST /v1/subscription_items' => ['' => ['2023-08-16' => true], 'billing_thresholds' => ['2023-08-16' => true, '2025-03-31.basil' => null, '2025-05-28.basil' => true], 'expand' => ['2023-08-16' => true], 'metadata' => ['2023-08-16' => true], 'payment_behavior' => ['2023-08-16' => true], 'price' => ['2023-08-16' => true], 'price_data' => ['2023-08-16' => true], 'proration_behavior' => ['2023-08-16' => true], 'proration_date' => ['2023-08-16' => true], 'quantity' => ['2023-08-16' => true], 'subscription' => ['2023-08-16' => true], 'tax_rates' => ['2023-08-16' => true], 'discounts' => ['2023-10-16' => true], 'current_trial' => ['2026-09-30.endive' => true]],
+    'POST /v1/subscription_items/{item}' => ['' => ['2023-08-16' => true], 'billing_thresholds' => ['2023-08-16' => true, '2025-03-31.basil' => null, '2025-05-28.basil' => true], 'expand' => ['2023-08-16' => true], 'metadata' => ['2023-08-16' => true], 'off_session' => ['2023-08-16' => true], 'payment_behavior' => ['2023-08-16' => true], 'price' => ['2023-08-16' => true], 'price_data' => ['2023-08-16' => true], 'proration_behavior' => ['2023-08-16' => true], 'proration_date' => ['2023-08-16' => true], 'quantity' => ['2023-08-16' => true], 'tax_rates' => ['2023-08-16' => true], 'discounts' => ['2023-10-16' => true], 'current_trial' => ['2026-09-30.endive' => true]],
+    'POST /v1/subscriptions' => ['' => ['2023-08-16' => true], 'add_invoice_items' => ['2023-08-16' => true], 'application_fee_percent' => ['2023-08-16' => true], 'automatic_tax' => ['2023-08-16' => true], 'backdate_start_date' => ['2023-08-16' => true], 'billing_cycle_anchor' => ['2023-08-16' => true], 'billing_thresholds' => ['2023-08-16' => true, '2025-03-31.basil' => null, '2025-05-28.basil' => true], 'cancel_at' => ['2023-08-16' => true], 'cancel_at_period_end' => ['2023-08-16' => true], 'collection_method' => ['2023-08-16' => true], 'coupon' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'currency' => ['2023-08-16' => true], 'customer' => ['2023-08-16' => true], 'days_until_due' => ['2023-08-16' => true], 'default_payment_method' => ['2023-08-16' => true], 'default_source' => ['2023-08-16' => true], 'default_tax_rates' => ['2023-08-16' => true], 'description' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'items' => ['2023-08-16' => true], 'metadata' => ['2023-08-16' => true], 'off_session' => ['2023-08-16' => true], 'on_behalf_of' => ['2023-08-16' => true], 'payment_behavior' => ['2023-08-16' => true], 'payment_settings' => ['2023-08-16' => true], 'pending_invoice_item_interval' => ['2023-08-16' => true], 'promotion_code' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'proration_behavior' => ['2023-08-16' => true], 'transfer_data' => ['2023-08-16' => true], 'trial_end' => ['2023-08-16' => true], 'trial_from_plan' => ['2023-08-16' => true], 'trial_period_days' => ['2023-08-16' => true], 'trial_settings' => ['2023-08-16' => true], 'billing_cycle_anchor_config' => ['2023-10-16' => true], 'discounts' => ['2023-10-16' => true], 'invoice_settings' => ['2023-10-16' => true], 'billing_mode' => ['2025-06-30.basil' => true], 'customer_account' => ['2025-12-15.clover' => true], 'billing_schedules' => ['2026-05-27.dahlia' => true]],
+    'POST /v1/subscriptions/{subscription_exposed_id}' => ['' => ['2023-08-16' => true], 'add_invoice_items' => ['2023-08-16' => true], 'application_fee_percent' => ['2023-08-16' => true], 'automatic_tax' => ['2023-08-16' => true], 'billing_cycle_anchor' => ['2023-08-16' => true], 'billing_thresholds' => ['2023-08-16' => true, '2025-03-31.basil' => null, '2025-05-28.basil' => true], 'cancel_at' => ['2023-08-16' => true], 'cancel_at_period_end' => ['2023-08-16' => true], 'cancellation_details' => ['2023-08-16' => true], 'collection_method' => ['2023-08-16' => true], 'coupon' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'days_until_due' => ['2023-08-16' => true], 'default_payment_method' => ['2023-08-16' => true], 'default_source' => ['2023-08-16' => true], 'default_tax_rates' => ['2023-08-16' => true], 'description' => ['2023-08-16' => true], 'expand' => ['2023-08-16' => true], 'items' => ['2023-08-16' => true], 'metadata' => ['2023-08-16' => true], 'off_session' => ['2023-08-16' => true], 'on_behalf_of' => ['2023-08-16' => true], 'pause_collection' => ['2023-08-16' => true], 'payment_behavior' => ['2023-08-16' => true], 'payment_settings' => ['2023-08-16' => true], 'pending_invoice_item_interval' => ['2023-08-16' => true], 'promotion_code' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'proration_behavior' => ['2023-08-16' => true], 'proration_date' => ['2023-08-16' => true], 'transfer_data' => ['2023-08-16' => true], 'trial_end' => ['2023-08-16' => true], 'trial_from_plan' => ['2023-08-16' => true], 'trial_settings' => ['2023-08-16' => true], 'discounts' => ['2023-10-16' => true], 'invoice_settings' => ['2023-10-16' => true], 'billing_schedules' => ['2026-05-27.dahlia' => true]],
 ];

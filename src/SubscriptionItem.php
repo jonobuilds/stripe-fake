@@ -88,7 +88,7 @@ final readonly class SubscriptionItem
      */
     public function toArray(Subscription $subscription, ApiVersion $version): array
     {
-        return [
+        return Specification::only('subscription_item', [
             'id' => $this->id,
             'object' => 'subscription_item',
             'billing_thresholds' => null,
@@ -98,12 +98,10 @@ final readonly class SubscriptionItem
             ...($this->isMetered() ? [] : ['quantity' => $this->quantity]),
             'subscription' => $subscription->id,
             'tax_rates' => TaxRates::show($this->taxRates, $version),
-            ...($version === ApiVersion::August2023 ? [] : [
-                'current_period_end' => $subscription->periodEnd,
-                'current_period_start' => $subscription->periodStart,
-                'current_trial' => null,
-                'discounts' => array_column($this->discounts, 'id'),
-            ]),
-        ];
+            'current_period_end' => $subscription->periodEnd,
+            'current_period_start' => $subscription->periodStart,
+            'current_trial' => null,
+            'discounts' => array_column($this->discounts, 'id'),
+        ], $version);
     }
 }
