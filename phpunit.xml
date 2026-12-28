@@ -3,6 +3,7 @@
     <testsuites>
         <testsuite name="Feature"><directory>tests/Feature</directory></testsuite>
         <testsuite name="EndToEnd"><directory>tests/EndToEnd</directory></testsuite>
+        <testsuite name="Examples"><directory>tests/Examples</directory></testsuite>
         <testsuite name="Pest"><directory>tests/Pest</directory></testsuite>
     </testsuites>
     <source><include><directory>src</directory></include></source>

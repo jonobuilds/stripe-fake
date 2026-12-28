@@ -1,0 +1,77 @@
+import { defineConfig } from 'vitepress'
+
+const repository = 'https://github.com/jonobuilds/stripe-fake'
+
+// Set DOCS_BASE to '/stripe-fake/' when the site is served from a folder, as GitHub Pages does.
+const base = process.env.DOCS_BASE ?? '/'
+
+const examples = [
+  { text: 'All examples', link: '/examples/' },
+  { text: 'Take a card payment', link: '/examples/card-payment' },
+  { text: 'Charge when the order ships', link: '/examples/charge-on-dispatch' },
+  { text: 'Fulfil orders from a webhook', link: '/examples/webhooks' },
+  { text: 'Refund an order', link: '/examples/refunds' },
+  { text: 'Charge a member every month', link: '/examples/membership' },
+  { text: 'Retry without charging twice', link: '/examples/safe-retries' },
+  { text: 'Take a booking for a host', link: '/examples/marketplace' },
+  { text: 'A Laravel checkout and webhook', link: '/examples/laravel' },
+]
+
+export default defineConfig({
+  title: 'stripe-fake',
+  description: 'Test your Stripe code in Pest or PHPUnit, with no network and no Stripe account.',
+  lang: 'en-GB',
+  base,
+  cleanUrls: true,
+  head: [['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}favicon.svg` }]],
+
+  markdown: {
+    theme: { light: 'github-light-high-contrast', dark: 'github-dark' },
+    config(md) {
+      // The README's scenarios are third-level headings. On a page of their own they are second-level.
+      md.core.ruler.push('raise-headings', (state) => {
+        if (!state.env.frontmatter?.raiseHeadings) return
+        for (const token of state.tokens) {
+          if (token.type.startsWith('heading_') && token.tag === 'h3') token.tag = 'h2'
+        }
+      })
+    },
+  },
+
+  // The home page reads tests/Examples/outcomes.json, which is outside this folder.
+  vite: { server: { fs: { allow: ['..'] } } },
+
+  themeConfig: {
+    nav: [
+      { text: 'Guide', link: '/guide/getting-started', activeMatch: '/guide/' },
+      { text: 'Examples', link: '/examples/', activeMatch: '/examples/' },
+      { text: 'Reference', link: '/reference/outcomes', activeMatch: '/reference/' },
+    ],
+    sidebar: [
+      {
+        text: 'Guide',
+        items: [
+          { text: 'Getting started', link: '/guide/getting-started' },
+          { text: 'How it works', link: '/guide/how-it-works' },
+        ],
+      },
+      { text: 'Real-world examples', items: examples },
+      {
+        text: 'Reference',
+        items: [
+          { text: 'Outcomes you can choose', link: '/reference/outcomes' },
+          { text: 'Expectations', link: '/reference/expectations' },
+          { text: 'Webhooks', link: '/reference/webhooks' },
+          { text: 'Supported endpoints', link: '/reference/endpoints' },
+          { text: 'Where Stripe surprises you', link: '/reference/differences' },
+          { text: 'What it does not cover', link: '/reference/limits' },
+        ],
+      },
+    ],
+    outline: { level: 2, label: 'On this page' },
+    search: { provider: 'local' },
+    socialLinks: [{ icon: 'github', link: repository }],
+    editLink: { pattern: `${repository}/edit/main/docs/:path`, text: 'Improve this page' },
+    footer: { message: 'An unofficial package, not affiliated with or endorsed by Stripe or Pest. MIT licence.' },
+  },
+})
