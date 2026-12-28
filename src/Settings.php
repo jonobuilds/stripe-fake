@@ -220,7 +220,7 @@ final readonly class Settings implements Endpoints
             create: fn (array $given, RecordedRequest $request): array => ['status' => 'active', ...$this->withMeter($given, $request)],
             filters: ['alert_type' => 'alert_type', 'meter' => ''],
             without: ['retrieve'],
-            isListed: fn (array $alert, array $given): bool => ! isset($given['meter']) || (is_array($alert['usage_threshold']) && $alert['usage_threshold']['meter'] === $given['meter']),
+            isListed: fn (array $alert, array $given): bool => ! isset($given['meter']) || in_array($given['meter'], array_column([$alert['usage_threshold'] ?? null, $alert['usage_threshold_config'] ?? null], 'meter'), true),
         ))->routes();
         $routes['GET '.self::ALERTS.'/{id}'] = function (RecordedRequest $request, ApiVersion $version, string $id) use ($find): Response {
             Input::read($request, $version, 'GET '.self::ALERTS.'/{id}');
