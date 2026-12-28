@@ -21,6 +21,12 @@ final readonly class Response
         public array $headers = [],
     ) {}
 
+    /** @param  array<array-key, mixed>  $body */
+    public function withBody(array $body): self
+    {
+        return new self($this->status, $body, $this->isLost, $this->isReplay, $this->headers);
+    }
+
     public function replayed(): self
     {
         return new self($this->status, $this->body, isReplay: true);

@@ -12,7 +12,7 @@ use Stripe\StripeClient;
  * Compares the fake with Stripe test mode. These are the only tests that use the network.
  *
  * They are not part of the normal suite. Run them with: composer test:contract
- * They read a test key from STRIPE_CONTRACT_TEST_KEY, and create test payments in that account.
+ * They read a test key from STRIPE_CONTRACT_TEST_KEY, and create test payments, customers and products in that account.
  */
 
 /** JSON objects have no order, so the comparison must not depend on it. */
@@ -27,7 +27,7 @@ function inKeyOrder(array $value): array
 
 /**
  * What a list of events says about some objects, whatever the order. Events of a charge are left out, because the
- * fake has no charges, and so are those without a request, which Stripe sends when it adds details later.
+ * fake does not send them, and so are those without a request, which Stripe sends when it adds details later.
  *
  * @param  iterable<Event>  $events
  * @param  list<string>  $ids

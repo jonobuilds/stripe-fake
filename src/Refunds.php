@@ -57,6 +57,7 @@ final class Refunds
             $refund->status = 'pending';
         }
         $this->refunds[$refund->id] = $refund;
+        $payment->latestCharge?->addRefund($refund);
         $this->events->refundCreated($refund);
 
         return new Response(200, $refund->toArray($version), isLost: $planned?->outcome === Outcome::SucceedsButLosesResponse);

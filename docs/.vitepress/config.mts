@@ -12,6 +12,8 @@ const examples = [
   { text: 'Fulfil orders from a webhook', link: '/examples/webhooks' },
   { text: 'Refund an order', link: '/examples/refunds' },
   { text: 'Charge a member every month', link: '/examples/membership' },
+  { text: 'Let customers manage their cards', link: '/examples/saved-cards' },
+  { text: 'Sell at the price in Stripe', link: '/examples/price-list' },
   { text: 'Retry without charging twice', link: '/examples/safe-retries' },
   { text: 'Take a booking for a host', link: '/examples/marketplace' },
   { text: 'A Laravel checkout and webhook', link: '/examples/laravel' },

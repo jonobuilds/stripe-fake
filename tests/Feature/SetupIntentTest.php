@@ -143,7 +143,6 @@ it('stops the test rather than guess', function (Closure $call, string $names) {
     expect(thrownBy($call))->toBeInstanceOf(UnsupportedRequest::class)
         ->and(StripeFake::finish())->toHaveCount(1)->{0}->toContain($names);
 })->with([
-    'cancel' => [fn () => stripe()->setupIntents->cancel(stripe()->setupIntents->create()->id), '/cancel'],
     'waiting' => [fn () => stripe()->setupIntents->confirm(newSetup(['payment_method' => 'pm_card_authenticationRequired'])->id, ['payment_method' => 'pm_card_visa']), 'authentication'],
     'single_use' => [fn () => newSetup(['single_use' => ['amount' => 1, 'currency' => 'gbp']]), 'single_use'],
 ]);
@@ -177,4 +176,102 @@ it('answers with an error when the card was detached before the setup was confir
         ->and($error->getMessage())->not->toContain('unconfirmed')
         ->and($error->getError()->setup_intent->status)->toBe('requires_confirmation')
         ->and($error->getError()->setup_intent->payment_method)->toBe($card);
+});
+
+// https://docs.stripe.com/api/setup_intents/update
+it('updates a setup before it is confirmed', function () {
+    $customer = customer();
+    $id = stripe()->setupIntents->create(['metadata' => ['a' => 'b']])->id;
+
+    $setup = stripe()->setupIntents->update($id, ['description' => 'Card', 'metadata' => ['c' => 'd'], 'customer' => $customer, 'payment_method' => savedCard($customer)]);
+
+    expect($setup->toArray())->toMatchArray(['status' => 'requires_confirmation', 'customer' => $customer, 'description' => 'Card', 'metadata' => ['a' => 'b', 'c' => 'd']])
+        ->and(stripe()->setupIntents->update($id, ['customer' => $customer])->customer)->toBe($customer)
+        ->and(stripe()->setupIntents->update($id, ['payment_method' => ''])->toArray())->toMatchArray(['status' => 'requires_payment_method', 'payment_method' => null]);
+});
+
+// Checked in Stripe test mode on 2026-12-28.
+it('starts again with a new card while a setup waits for authentication, but keeps waiting for a new customer', function () {
+    $id = newSetup(['payment_method' => 'pm_card_authenticationRequired'])->id;
+
+    expect(stripe()->setupIntents->update($id, ['customer' => customer(), 'metadata' => ['a' => 'b']])->status)->toBe('requires_action')
+        ->and(stripe()->setupIntents->update($id, ['payment_method' => 'pm_card_visa'])->toArray())->toMatchArray(['status' => 'requires_confirmation', 'next_action' => null])
+        ->and(stripe()->setupIntents->confirm($id, ['return_url' => 'https://shop.test'])->status)->toBe('succeeded');
+});
+
+it('lets only the description and metadata of a finished setup change', function (bool $isCanceled) {
+    $id = $isCanceled ? stripe()->setupIntents->create()->id : newSetup()->id;
+    $isCanceled && stripe()->setupIntents->cancel($id);
+
+    expect(stripe()->setupIntents->update($id, ['description' => 'x', 'metadata' => ['a' => 'b']])->status)->toBe($isCanceled ? 'canceled' : 'succeeded');
+    foreach ([['payment_method' => 'pm_card_visa'], ['customer' => customer()]] as $params) {
+        $error = thrownBy(fn () => stripe()->setupIntents->update($id, $params));
+        expect($error->getStripeCode())->toBe('setup_intent_unexpected_state')->and($error->getError()->setup_intent->id)->toBe($id);
+    }
+})->with(['canceled' => true, 'succeeded' => false]);
+
+it('refuses to change the customer of a setup, and changes nothing else then', function (Closure $params, ?string $code, ?string $param) {
+    $customer = customer();
+    $id = stripe()->setupIntents->create(['customer' => $customer])->id;
+
+    $error = thrownBy(fn () => stripe()->setupIntents->update($id, $params() + ['description' => 'Changed']));
+
+    expect($error)->toBeInstanceOf(InvalidRequestException::class)
+        ->and([$error->getStripeCode(), $error->getError()->param])->toBe([$code, $param])
+        ->and($error->getError()->setup_intent->id)->toBe($id)
+        ->and(stripe()->setupIntents->retrieve($id)->toArray())->toMatchArray(['customer' => $customer, 'description' => null, 'payment_method' => null]);
+})->with([
+    'another customer' => [fn () => ['customer' => customer()], null, null],
+    'no customer' => [fn () => ['customer' => ''], 'parameter_invalid_empty', 'customer'],
+    'the card of another customer' => [fn () => ['payment_method' => savedCard(customer())], null, 'payment_method'],
+]);
+
+// https://docs.stripe.com/api/setup_intents/cancel
+it('cancels a setup that is not finished', function (array $params) {
+    $id = stripe()->setupIntents->create($params)->id;
+
+    $setup = stripe()->setupIntents->cancel($id, ['cancellation_reason' => 'abandoned']);
+
+    expect($setup->toArray())->toMatchArray(['status' => 'canceled', 'cancellation_reason' => 'abandoned', 'next_action' => null])
+        ->and($this->fake->lastEvent('setup_intent.canceled')->type)->toBe('setup_intent.canceled');
+
+    foreach ([
+        fn () => stripe()->setupIntents->cancel($id),
+        fn () => stripe()->setupIntents->confirm($id, ['payment_method' => 'pm_card_visa', 'return_url' => 'https://shop.test']),
+    ] as $call) {
+        expect(thrownBy($call)->getStripeCode())->toBe('setup_intent_unexpected_state');
+    }
+})->with([
+    'without a card' => [[]],
+    'with a card' => [['payment_method' => 'pm_card_visa']],
+    'waiting for authentication' => [['confirm' => true, 'payment_method' => 'pm_card_authenticationRequired', 'return_url' => 'https://shop.test']],
+]);
+
+it('does not cancel a setup that succeeded', function () {
+    $id = newSetup()->id;
+
+    expect(thrownBy(fn () => stripe()->setupIntents->cancel($id))->getStripeCode())->toBe('setup_intent_unexpected_state')
+        ->and(stripe()->setupIntents->retrieve($id)->status)->toBe('succeeded');
+});
+
+it('forgets the last error when a declined setup is canceled', function () {
+    $id = stripe()->setupIntents->create()->id;
+    thrownBy(fn () => stripe()->setupIntents->confirm($id, ['payment_method' => 'pm_card_visa_chargeDeclined', 'return_url' => 'https://shop.test']));
+
+    expect(stripe()->setupIntents->cancel($id)->last_setup_error)->toBeNull();
+});
+
+it('spends the card of a canceled setup', function () {
+    $card = stripe()->paymentMethods->retrieve('pm_card_visa')->id;
+    stripe()->setupIntents->cancel(stripe()->setupIntents->create(['payment_method' => $card])->id);
+
+    expect(thrownBy(fn () => stripe()->paymentIntents->create(confirmed($card))))->toBeInstanceOf(InvalidRequestException::class);
+});
+
+it('does not let a customer use a canceled setup in the browser', function () {
+    $id = stripe()->setupIntents->create()->id;
+    stripe()->setupIntents->cancel($id);
+
+    expect(thrownBy(fn () => $this->fake->browserSetup($id)->savesCard()))->toBeInstanceOf(StripeFakeException::class)
+        ->and(stripe()->setupIntents->retrieve($id)->status)->toBe('canceled');
 });

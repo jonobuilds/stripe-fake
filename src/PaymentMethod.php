@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
-use stdClass;
-
 /** @internal */
 final class PaymentMethod
 {
@@ -32,10 +30,21 @@ final class PaymentMethod
     /** The usage it was set up for: off_session, on_session, or null when it was not set up. */
     public ?string $setUpFor = null;
 
-    public function __construct(public readonly string $testCard, public readonly ?string $account)
-    {
+    public int $expiryMonth = 12;
+
+    public int $expiryYear;
+
+    /** @var array<array-key, mixed> */
+    public array $metadata = [];
+
+    public function __construct(
+        public readonly string $testCard,
+        public readonly ?string $account,
+        public BillingDetails $billingDetails = new BillingDetails,
+    ) {
         $this->id = Id::make('pm');
         $this->created = time();
+        $this->expiryYear = (int) date('Y', $this->created) + 1;
     }
 
     /** @link https://docs.stripe.com/api/payment_methods/detach It is permanent. */
@@ -43,6 +52,12 @@ final class PaymentMethod
     {
         $this->customer = null;
         $this->isDetached = true;
+    }
+
+    /** The same card always has the same one. */
+    public function fingerprint(): string
+    {
+        return substr(hash('sha256', $this->testCard), 0, 16);
     }
 
     /**
@@ -53,25 +68,19 @@ final class PaymentMethod
     public function toArray(ApiVersion $version): array
     {
         [$brand, $last4, $funding, $country] = TestCards::details($this->testCard);
+        $check = $this->isChecked ? 'pass' : 'unchecked';
 
         return [
             'id' => $this->id,
             'object' => 'payment_method',
-            'billing_details' => [
-                'address' => ['city' => null, 'country' => null, 'line1' => null, 'line2' => null, 'postal_code' => null, 'state' => null],
-                'email' => null,
-                'name' => null,
-                'phone' => null,
-                ...$version->ownBillingDetails(),
-            ],
+            'billing_details' => $this->billingDetails->toArray($version),
             'card' => [
                 'brand' => $brand,
-                'checks' => ['address_line1_check' => null, 'address_postal_code_check' => null, 'cvc_check' => $this->isChecked ? 'pass' : 'unchecked'],
+                'checks' => [...$this->billingDetails->checks($check), 'cvc_check' => $check],
                 'country' => $country,
-                'exp_month' => 12,
-                'exp_year' => (int) date('Y', $this->created) + 1,
-                // The same card always has the same fingerprint.
-                'fingerprint' => substr(hash('sha256', $this->testCard), 0, 16),
+                'exp_month' => $this->expiryMonth,
+                'exp_year' => $this->expiryYear,
+                'fingerprint' => $this->fingerprint(),
                 'funding' => $funding,
                 'generated_from' => null,
                 'last4' => $last4,
@@ -83,7 +92,7 @@ final class PaymentMethod
             'created' => $this->created,
             'customer' => $this->customer,
             'livemode' => false,
-            'metadata' => new stdClass,
+            'metadata' => (object) $this->metadata,
             'type' => 'card',
             ...$version->ownPaymentMethodFields(),
         ];

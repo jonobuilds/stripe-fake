@@ -93,6 +93,12 @@ final class StripeError extends Exception
             ->stored($isInPath ? ErrorStorage::Undocumented : ErrorStorage::NotSaved);
     }
 
+    /** Named by starting_after or ending_before. @link https://docs.stripe.com/error-codes#resource-missing */
+    public static function noSuchCardInList(string $id, string $param): self
+    {
+        return self::invalidRequest(400, 'resource_missing', "No such PaymentMethod: '{$id}'.", $param);
+    }
+
     /**
      * Stripe test mode answers 400 for a deleted customer and 404 for an unknown one, checked on 2026-12-28.
      *
@@ -220,6 +226,57 @@ final class StripeError extends Exception
     public static function futureUsageOffSession(): self
     {
         return self::invalidRequest(400, null, 'setup_future_usage cannot be used together with off_session=true.');
+    }
+
+    /** @link https://docs.stripe.com/error-codes#email-invalid */
+    public static function invalidEmail(string $email, string $param): self
+    {
+        return self::invalidRequest(400, 'email_invalid', "Invalid email address: {$email}.", $param);
+    }
+
+    /**
+     * Stripe reports these as card errors. Checked in Stripe test mode on 2026-12-28.
+     *
+     * @link https://docs.stripe.com/error-codes#invalid-expiry-month
+     *
+     * @param  'month'|'year'  $part
+     */
+    public static function invalidExpiry(string $part): self
+    {
+        return new self(402, [
+            'type' => 'card_error',
+            'code' => "invalid_expiry_{$part}",
+            'message' => "Your card's expiration {$part} is invalid.",
+            'param' => "exp_{$part}",
+        ], ErrorStorage::Undocumented);
+    }
+
+    /** Stripe test mode sends neither a code nor a param, checked on 2026-12-28. */
+    public static function customerOfNewCard(): self
+    {
+        return self::invalidRequest(400, null, 'A card cannot be attached to a customer while it is created. Create it first and attach it then.');
+    }
+
+    /**
+     * Stripe test mode sends neither a code nor a param, checked on 2026-12-28.
+     *
+     * @link https://docs.stripe.com/api/payment_methods/update "The payment method must be attached to a customer to be updated."
+     */
+    public static function cardNotSaved(string $id): self
+    {
+        return self::invalidRequest(400, null, "The payment method {$id} has to be attached to a customer before it can be updated.")->stored(ErrorStorage::Undocumented);
+    }
+
+    /** The card exists, but this customer does not have it. Stripe test mode sends no code, checked on 2026-12-28. */
+    public static function notACardOf(string $customer, string $id): self
+    {
+        return self::invalidRequest(404, null, "The customer {$customer} has no payment method {$id}.", 'customer');
+    }
+
+    /** Stripe test mode sends neither a code nor a param, checked on 2026-12-28. */
+    public static function setupCustomerIsSet(): self
+    {
+        return self::invalidRequest(400, null, 'The customer of a SetupIntent cannot change once it is set.')->stored(ErrorStorage::Undocumented);
     }
 
     /** @link https://docs.stripe.com/error-codes#setup-intent-unexpected-state */
@@ -407,6 +464,80 @@ final class StripeError extends Exception
             'type' => 'idempotency_error',
             'message' => 'Keys for idempotent requests can only be used for the same endpoint and with the same parameters.',
         ]);
+    }
+
+    /**
+     * The code and param come from Stripe test mode, checked on 2026-12-28.
+     *
+     * @link https://docs.stripe.com/error-codes#parameter-invalid-empty
+     */
+    public static function emptyParameter(string $name): self
+    {
+        return self::invalidRequest(400, 'parameter_invalid_empty', "{$name} cannot be empty.", $name);
+    }
+
+    /**
+     * Stripe test mode sends neither a code nor a param, checked on 2026-12-28. Whether it saves the error under an
+     * idempotency key is only known for a name directly on the object, where it does not.
+     *
+     * @link https://docs.stripe.com/expand
+     */
+    public static function notExpandable(string $name, bool $isInList = false): self
+    {
+        $error = self::invalidRequest(400, null, "This property cannot be expanded ({$name}).".($isInList ? " In a list the name starts with data, as in data.{$name}." : ''));
+
+        return str_contains($name, '.') ? $error->stored(ErrorStorage::Undocumented) : $error;
+    }
+
+    /** @link https://docs.stripe.com/error-codes#property-expansion-max-depth */
+    public static function expandsTooDeep(string $name): self
+    {
+        return self::invalidRequest(400, 'property_expansion_max_depth', "You cannot expand more than 4 levels of a property. Property: {$name}.")->stored(ErrorStorage::Undocumented);
+    }
+
+    /** A value that Stripe test mode refuses without a code, checked on 2026-12-28. The message says why. */
+    public static function refusedValue(string $message, ?string $param = null): self
+    {
+        return self::invalidRequest(400, null, $message, $param);
+    }
+
+    /**
+     * Stripe test mode names the param "id" for a product and "price" for a price, checked on 2026-12-28.
+     *
+     * @link https://docs.stripe.com/error-codes#resource-missing
+     */
+    public static function noSuchProduct(string $id, ?string $param = null): self
+    {
+        return self::missing('product', $id, $param, 'id');
+    }
+
+    /** @link https://docs.stripe.com/error-codes#resource-missing */
+    public static function noSuchPrice(string $id, ?string $param = null): self
+    {
+        return self::missing('price', $id, $param, 'price');
+    }
+
+    /** @link https://docs.stripe.com/error-codes#resource-already-exists */
+    public static function productExists(): self
+    {
+        return self::invalidRequest(400, 'resource_already_exists', 'Product already exists.', 'id')->stored(ErrorStorage::Undocumented);
+    }
+
+    /**
+     * A rule about products and prices that already exist. Stripe test mode sends no code, checked on 2026-12-28.
+     *
+     * @link https://docs.stripe.com/api/products/delete
+     * @link https://docs.stripe.com/api/prices/update
+     */
+    public static function catalogueRule(string $message, ?string $param = null): self
+    {
+        return self::invalidRequest(400, null, $message, $param)->stored(ErrorStorage::Undocumented);
+    }
+
+    /** Named by a parameter it is a 400, and in the path a 404. */
+    private static function missing(string $kind, string $id, ?string $param, string $paramInPath): self
+    {
+        return self::invalidRequest($param === null ? 404 : 400, 'resource_missing', "No such {$kind}: '{$id}'.", $param ?? $paramInPath)->stored(ErrorStorage::Undocumented);
     }
 
     /** Stripe documents that the request fails, but not exactly how. The message says so wherever it appears. */

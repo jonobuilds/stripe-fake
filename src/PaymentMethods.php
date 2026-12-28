@@ -13,11 +13,97 @@ final readonly class PaymentMethods
 {
     private const RETRIEVE = 'GET /v1/payment_methods/{payment_method}';
 
+    private const CREATE = 'POST /v1/payment_methods';
+
+    private const UPDATE = 'POST /v1/payment_methods/{payment_method}';
+
+    private const LIST = 'GET /v1/payment_methods';
+
+    private const LIST_OF_CUSTOMER = 'GET /v1/customers/{customer}/payment_methods';
+
     private const ATTACH = 'POST /v1/payment_methods/{payment_method}/attach';
 
     private const DETACH = 'POST /v1/payment_methods/{payment_method}/detach';
 
-    public function __construct(private Vault $vault) {}
+    public function __construct(private Vault $vault, private Events $events) {}
+
+    /** @link https://docs.stripe.com/api/payment_methods/create */
+    public function create(RecordedRequest $request, ApiVersion $version): Response
+    {
+        $params = Parameters::read($request, $version, self::CREATE, ['billing_details', 'card', 'customer', 'metadata', 'type']);
+        $params->required('type');
+        $params->oneOf('type', ['card']);
+        if ($params->has('customer')) {
+            throw StripeError::customerOfNewCard();
+        }
+        if (! $params->has('card')) {
+            throw StripeError::missingParameter('card');
+        }
+        if (array_key_exists('number', $params->map('card'))) {
+            throw $params->unsupported('a card number. Use a test token, such as tok_visa,');
+        }
+        $token = $params->nested('card', ['token'])->required('token');
+        $testCard = TestCards::fromToken($token) ?? throw $params->unsupported("the token '{$token}'");
+        $billingDetails = (new BillingDetails)->with($params);
+        $metadata = $params->map('metadata');
+
+        $card = $this->vault->makeCard($testCard, $request->account());
+        $card->billingDetails = $billingDetails;
+        $card->metadata = Metadata::merge([], $metadata);
+
+        return new Response(200, $card->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/payment_methods/update */
+    public function update(RecordedRequest $request, string $id, ApiVersion $version): Response
+    {
+        $params = Parameters::read($request, $version, self::UPDATE, ['billing_details', 'card', 'metadata']);
+        $card = $this->vault->find($id, $request->account(), $params, isInPath: true);
+        if ($card->customer === null) {
+            throw StripeError::cardNotSaved($id);
+        }
+        // Everything is read before anything changes, so that a refused update leaves the card as it was.
+        [$month, $year] = $this->expiry($card, $params->nested('card', ['exp_month', 'exp_year']));
+        $billingDetails = $card->billingDetails->with($params);
+        $metadata = $params->metadata();
+
+        $before = clone $card;
+        $card->expiryMonth = $month;
+        $card->expiryYear = $year;
+        $card->billingDetails = $billingDetails;
+        $card->metadata = Metadata::merge($card->metadata, $metadata);
+        $this->events->changed('payment_method.updated', $before, $card);
+
+        return new Response(200, $card->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/payment_methods/list */
+    public function list(RecordedRequest $request, ApiVersion $version): Response
+    {
+        $params = Parameters::read($request, $version, self::LIST, [...Page::PARAMETERS, 'customer', 'type']);
+        $customer = $this->vault->customerFrom($params, $request->account()) ?? throw $params->unsupported('a list of payment methods without a customer');
+
+        return $this->cardsOf($customer, $request, $params, $version);
+    }
+
+    /** @link https://docs.stripe.com/api/payment_methods/customer_list */
+    public function listOfCustomer(RecordedRequest $request, string $customer, ApiVersion $version): Response
+    {
+        $params = Parameters::read($request, $version, self::LIST_OF_CUSTOMER, [...Page::PARAMETERS, 'type']);
+        $this->ensureCustomer($customer, $request);
+
+        return $this->cardsOf($customer, $request, $params, $version);
+    }
+
+    /** @link https://docs.stripe.com/api/payment_methods/customer */
+    public function retrieveOfCustomer(RecordedRequest $request, string $customer, string $id, ApiVersion $version): Response
+    {
+        Parameters::refuseAll($request);
+        $this->ensureCustomer($customer, $request);
+        $card = $this->vault->find($id, $request->account(), Parameters::read($request, $version, self::RETRIEVE, []), isInPath: true);
+
+        return $card->customer === $customer ? new Response(200, $card->toArray($version)) : throw StripeError::notACardOf($customer, $id);
+    }
 
     /** @link https://docs.stripe.com/api/payment_methods/retrieve */
     public function retrieve(RecordedRequest $request, string $id, ApiVersion $version): Response
@@ -50,5 +136,56 @@ final readonly class PaymentMethods
         $this->vault->detach($card);
 
         return new Response(200, $card->toArray($version));
+    }
+
+    private function cardsOf(string $customer, RecordedRequest $request, Parameters $params, ApiVersion $version): Response
+    {
+        $params->oneOf('type', ['card']);
+
+        return Page::of(
+            $this->vault->cards($request->account()),
+            fn (PaymentMethod $card): bool => $card->customer === $customer,
+            $params,
+            $request->path,
+            StripeError::noSuchCardInList(...),
+            $version,
+        );
+    }
+
+    private function ensureCustomer(string $id, RecordedRequest $request): void
+    {
+        $customer = $this->vault->customer($id, $request->account());
+        if ($customer === null || $customer->isDeleted) {
+            throw StripeError::noSuchCustomer($id);
+        }
+    }
+
+    /**
+     * The month and year that the card has from now on. The codes come from Stripe test mode, checked on 2026-12-28.
+     *
+     * @return array{int, int}
+     */
+    private function expiry(PaymentMethod $card, Parameters $params): array
+    {
+        $month = $params->string('exp_month') ?? (string) $card->expiryMonth;
+        $year = $params->string('exp_year') ?? (string) $card->expiryYear;
+        foreach (['exp_month' => $month, 'exp_year' => $year] as $name => $value) {
+            if (preg_match('/^[0-9]{1,4}$/', $value) !== 1) {
+                throw $params->unsupported("the {$name} '{$value}'");
+            }
+        }
+        $year = (int) $year < 100 ? 2000 + (int) $year : (int) $year;
+        [$thisYear, $thisMonth] = [(int) date('Y'), (int) date('n')];
+        if ($year > $thisYear + 20) {
+            throw $params->unsupported("the exp_year {$year}, which is so far away that Stripe may refuse it");
+        }
+        if ($year < $thisYear) {
+            throw StripeError::invalidExpiry('year');
+        }
+        if ((int) $month < 1 || (int) $month > 12 || ($year === $thisYear && (int) $month < $thisMonth)) {
+            throw StripeError::invalidExpiry('month');
+        }
+
+        return [(int) $month, $year];
     }
 }

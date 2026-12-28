@@ -21,7 +21,7 @@ use Stripe\StripeObject;
  */
 final class Scenarios
 {
-    private const NO_REDIRECTS = ['automatic_payment_methods' => ['enabled' => true, 'allow_redirects' => 'never']];
+    public const NO_REDIRECTS = ['automatic_payment_methods' => ['enabled' => true, 'allow_redirects' => 'never']];
 
     /** @return array<string, callable(StripeClient): array<string, mixed>> */
     public static function all(): array
@@ -272,7 +272,7 @@ final class Scenarios
             $scenarios["decline {$card}"] = fn (StripeClient $stripe) => self::create($stripe, self::confirm($card));
         }
 
-        return [...$scenarios, ...self::savedCards()];
+        return [...$scenarios, ...self::savedCards(), ...CatalogueScenarios::all(), ...CardScenarios::all(), ...ExpandScenarios::all()];
     }
 
     /**
@@ -335,6 +335,8 @@ final class Scenarios
 
                 return [$setup->id, (string) $setup->payment_method];
             },
+            ...CatalogueScenarios::events(),
+            ...CardScenarios::events(),
         ];
     }
 
@@ -346,7 +348,8 @@ final class Scenarios
     public static function event(Event $event): array
     {
         $data = $event->data->toArray();
-        $changed = array_keys($data['previous_attributes'] ?? []);
+        // The time only changes when the second does.
+        $changed = array_values(array_diff(array_keys($data['previous_attributes'] ?? []), ['updated']));
         sort($changed);
 
         return [$event->type, $data['object']['status'] ?? null, $changed];
@@ -371,7 +374,7 @@ final class Scenarios
      * @param  callable(): (PaymentIntent|Refund|SetupIntent|array<string, mixed>)  $call
      * @return array<string, mixed>
      */
-    private static function observe(callable $call): array
+    public static function observe(callable $call): array
     {
         try {
             $result = $call();
@@ -431,13 +434,13 @@ final class Scenarios
         ];
     }
 
-    private static function customer(StripeClient $stripe): string
+    public static function customer(StripeClient $stripe): string
     {
         return $stripe->customers->create(['description' => 'stripe-fake contract test'])->id;
     }
 
     /** @return array{string, string} The IDs of a new customer and their card. */
-    private static function saved(StripeClient $stripe, string $card = 'pm_card_visa'): array
+    public static function saved(StripeClient $stripe, string $card = 'pm_card_visa'): array
     {
         $customer = self::customer($stripe);
 
@@ -464,6 +467,35 @@ final class Scenarios
         sort($fields);
 
         return ['fields' => $fields];
+    }
+
+    /**
+     * The documented fields of an object, with only the kind of each ID and time.
+     *
+     * @return array<string, mixed>
+     */
+    public static function shape(StripeObject $object, string $schema): array
+    {
+        return self::withoutIds(array_intersect_key($object->toArray(), array_flip(OpenApi::fields($schema))));
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $values
+     * @return array<array-key, mixed>
+     */
+    private static function withoutIds(array $values): array
+    {
+        foreach ($values as $name => $value) {
+            $values[$name] = match (true) {
+                in_array($name, ['created', 'updated', 'capture_before'], true) => get_debug_type($value),
+                $name === 'recurring' && is_array($value) => array_intersect_key($value, array_flip(OpenApi::fields('recurring'))),
+                is_array($value) => self::withoutIds($value),
+                is_string($value) && preg_match('/^(ch|cus|pi|pm|price|prod|txn)_[A-Za-z0-9]+$/', $value, $match) === 1 => $match[1],
+                default => $value,
+            };
+        }
+
+        return $values;
     }
 
     /** @return array<string, callable(StripeClient): array<string, mixed>> */
@@ -884,18 +916,18 @@ final class Scenarios
      * @param  array<string, mixed>  $extra
      * @return array<string, mixed>
      */
-    private static function params(array $extra = []): array
+    public static function params(array $extra = []): array
     {
         return $extra + ['amount' => 1000, 'currency' => 'gbp', 'description' => 'stripe-fake contract test'];
     }
 
     /** @return array<string, mixed> */
-    private static function confirm(string $paymentMethod = 'pm_card_visa'): array
+    public static function confirm(string $paymentMethod = 'pm_card_visa'): array
     {
         return ['confirm' => true, 'payment_method' => $paymentMethod] + self::NO_REDIRECTS;
     }
 
-    private static function key(): string
+    public static function key(): string
     {
         return 'stripe-fake-'.bin2hex(random_bytes(12));
     }

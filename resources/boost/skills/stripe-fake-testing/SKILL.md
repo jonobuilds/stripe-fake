@@ -1,6 +1,6 @@
 ---
 name: stripe-fake-testing
-description: Test Stripe payments, refunds, saved cards, SetupIntents and webhooks in Pest or PHPUnit with jonobuilds/stripe-fake. Use when writing or changing tests for code that calls stripe-php.
+description: Test Stripe payments, refunds, saved cards, SetupIntents, products, prices and webhooks in Pest or PHPUnit with jonobuilds/stripe-fake. Use when writing or changing tests for code that calls stripe-php.
 ---
 
 # Testing Stripe with stripe-fake
@@ -89,6 +89,19 @@ $stripe->nextConfirmation()->succeedsButLosesResponse();
 expect($stripe)->toHaveCapturedTimes(1); // only true with a stable idempotency_key
 ```
 
+## Products, prices, lists and expand
+
+These work without planning, and only contain what the test or the application created first.
+
+```php
+$price = $client->prices->create(['currency' => 'gbp', 'unit_amount' => 1200, 'lookup_key' => 'mug', 'product_data' => ['name' => 'Mug']]);
+$client->prices->all(['lookup_keys' => ['mug'], 'expand' => ['data.product']]);
+$client->customers->allPaymentMethods($customerId); // newest first, ten at a time
+$client->paymentIntents->retrieve($id, ['expand' => ['latest_charge']])->latest_charge->payment_method_details->card->last4;
+```
+
+Create cards from test tokens such as `tok_visa`, or attach test cards such as `pm_card_visa`. Never use card numbers.
+
 ## Not supported
 
-Subscriptions, invoices, products, prices, Checkout Sessions, listing and `expand` are not supported. Laravel Cashier depends on several of these. Check the README's list of supported endpoints before planning a test.
+Subscriptions, invoices, Checkout Sessions, coupons, searching, and lists of payments, refunds or customers are not supported. Laravel Cashier depends on several of these. Check the README's list of supported endpoints before planning a test.

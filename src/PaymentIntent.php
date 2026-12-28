@@ -21,7 +21,8 @@ final class PaymentIntent
 
     public ?string $paymentMethod = null;
 
-    public ?string $latestCharge = null;
+    /** The charge of the last attempt that reached the bank. */
+    public ?Charge $latestCharge = null;
 
     /** @var array<string, mixed>|null */
     public ?array $lastPaymentError = null;
@@ -69,11 +70,11 @@ final class PaymentIntent
     }
 
     /** @link https://docs.stripe.com/payments/place-a-hold-on-a-payment-method */
-    public function authorise(): void
+    public function authorise(PaymentMethod $card): void
     {
         $this->status = 'requires_capture';
         $this->amountCapturable = $this->amount;
-        $this->latestCharge = Id::make('ch');
+        $this->latestCharge = new Charge($this, $card);
         $this->lastPaymentError = null;
         $this->nextAction = null;
     }
@@ -108,10 +109,10 @@ final class PaymentIntent
     }
 
     /** @link https://docs.stripe.com/payments/payment-intents/verifying-status The money has not arrived yet. */
-    public function process(): void
+    public function process(PaymentMethod $card): void
     {
         $this->status = 'processing';
-        $this->latestCharge = Id::make('ch');
+        $this->latestCharge = new Charge($this, $card, isDelayed: true);
         $this->lastPaymentError = null;
         $this->nextAction = null;
     }
@@ -127,11 +128,11 @@ final class PaymentIntent
      *
      * @param  array<string, string>  $error
      */
-    public function decline(array $error, bool $isAskedByBank = false): void
+    public function decline(array $error, PaymentMethod $card, bool $isAskedByBank = false): void
     {
         // When Stripe itself asks for authentication there is no charge. Checked in Stripe test mode on 2026-12-28.
-        $this->latestCharge = $error['code'] === 'authentication_required' && ! $isAskedByBank ? null : Id::make('ch');
-        $this->fail($this->latestCharge === null ? $error : [...$error, 'charge' => $this->latestCharge]);
+        $this->latestCharge = $error['code'] === 'authentication_required' && ! $isAskedByBank ? null : new Charge($this, $card, $error);
+        $this->fail($this->latestCharge === null ? $error : [...$error, 'charge' => $this->latestCharge->id]);
     }
 
     /** Stripe test mode does this when the amount changes during authentication. Checked on 2026-12-28. */
@@ -184,7 +185,7 @@ final class PaymentIntent
             'customer' => $this->customer,
             'description' => $this->description,
             'last_payment_error' => $this->lastPaymentError,
-            'latest_charge' => $this->latestCharge,
+            'latest_charge' => $this->latestCharge?->id,
             'livemode' => false,
             'metadata' => (object) $this->metadata,
             'next_action' => $this->nextAction,

@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\ApiVersion;
+use JonoBuilds\StripeFake\Expansion;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\OpenApi;
 use Stripe\Exception\ApiErrorException;
@@ -81,6 +82,20 @@ function responses(): array
 
             return stripe()->setupIntents->retrieve($id);
         }],
+        'canceled setup' => ['setup_intent', fn () => stripe()->setupIntents->cancel(stripe()->setupIntents->create()->id, ['cancellation_reason' => 'abandoned'])],
+        'updated setup' => ['setup_intent', fn () => stripe()->setupIntents->update(stripe()->setupIntents->create()->id, ['payment_method' => 'pm_card_visa', 'description' => 'Card'])],
+        'new card' => ['payment_method', fn () => stripe()->paymentMethods->create(['type' => 'card', 'card' => ['token' => 'tok_visa'], 'billing_details' => ['name' => 'Sam', 'address' => ['line1' => 'x']], 'metadata' => ['a' => 'b']])],
+        'updated card' => ['payment_method', fn () => stripe()->paymentMethods->update(savedCard(customer()), ['card' => ['exp_month' => 5, 'exp_year' => 2031]])],
+        'wrong expiry' => ['error', fn () => stripe()->paymentMethods->update(savedCard(customer()), ['card' => ['exp_month' => 13]])],
+        'product' => ['product', fn () => stripe()->products->create(['name' => 'Mug'])],
+        'full product' => ['product', fn () => stripe()->products->create([
+            'name' => 'Mug', 'description' => 'Blue', 'images' => ['https://shop.test/a.png'], 'metadata' => ['a' => 'b'], 'shippable' => true,
+            'statement_descriptor' => 'MUG', 'unit_label' => 'mug', 'url' => 'https://shop.test', 'default_price_data' => ['currency' => 'gbp', 'unit_amount' => 1],
+        ])],
+        'deleted product' => ['deleted_product', fn () => stripe()->products->delete(stripe()->products->create(['name' => 'Mug'])->id)],
+        'price' => ['price', fn () => stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 1, 'product_data' => ['name' => 'Mug']])],
+        'recurring price' => ['price', fn () => stripe()->prices->create(['currency' => 'gbp', 'unit_amount_decimal' => '0.5', 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => 'Mug'], 'lookup_key' => 'a', 'nickname' => 'b', 'metadata' => ['a' => 'b']])],
+        'unknown expansion' => ['error', fn () => $new(['expand' => ['nonsense']])],
         'missing parameter' => ['error', fn () => stripe()->paymentIntents->create(['amount' => 1])],
         'not found' => ['error', fn () => stripe()->paymentIntents->retrieve('pi_nope')],
     ];
@@ -102,6 +117,73 @@ it('answers in the shape that the OpenAPI specification gives', function (string
     expect(OpenApi::differences(rawBody($call), $schema))->toBe([]);
 })->with(fn () => array_keys(responses()));
 
+it('describes a charge in the shape that the OpenAPI specification gives', function (callable $pay) {
+    $this->fake = StripeFake::install();
+    $body = json_decode(rawBody(fn () => stripe()->paymentIntents->retrieve($pay(), ['expand' => ['latest_charge']])), true);
+
+    expect($body['latest_charge']['object'])->toBe('charge')
+        ->and(OpenApi::differences(json_encode($body['latest_charge']), 'charge'))->toBe([]);
+    foreach (['payment_method_details_card' => $body['latest_charge']['payment_method_details']['card'], 'charge_outcome' => $body['latest_charge']['outcome']] as $schema => $part) {
+        expect(OpenApi::differences(json_encode($part), $schema))->toBe([]);
+    }
+})->with([
+    'paid' => [fn () => paid()],
+    'authorised' => [fn () => authorised()],
+    'refunded' => [fn () => stripe()->refunds->create(['payment_intent' => paid()])->payment_intent],
+    'declined' => [fn () => thrownBy(fn () => stripe()->paymentIntents->create(confirmed('pm_card_visa_chargeDeclined')))->getError()->payment_intent->id],
+]);
+
+it('expands objects in the shape that the OpenAPI specification gives', function (string $schema, int $expanded, callable $call) {
+    StripeFake::install();
+    $links = OpenApi::expandable(Stripe\Util\ApiVersion::CURRENT);
+    $objects = 0;
+    // The specification in this repository has only the ID of a linked object, so each one is checked on its own.
+    $check = function (array $object, string $schema) use (&$check, &$objects, $links): string {
+        foreach (array_filter($links[$schema], is_string(...)) as $field => $linked) {
+            if (is_array($object[$field] ?? null)) {
+                $objects++;
+                $object[$field] = $check($object[$field], $linked);
+            }
+        }
+        expect(OpenApi::differences(json_encode($object), $schema))->toBe([]);
+
+        return $object['id'];
+    };
+    $check(json_decode(rawBody($call), true), $schema);
+
+    expect($objects)->toBe($expanded);
+})->with([
+    'payment' => ['payment_intent', 4, fn () => stripe()->paymentIntents->create(confirmed(extra: ['customer' => customer(), 'expand' => ['customer', 'payment_method', 'latest_charge.payment_intent']]))],
+    'refund' => ['refund', 3, fn () => stripe()->refunds->create(['payment_intent' => paid(), 'expand' => ['charge.payment_intent', 'payment_intent']])],
+    'price' => ['price', 2, fn () => stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 1, 'product_data' => ['name' => 'Mug'], 'expand' => ['product.default_price']])],
+]);
+
+it('lists objects in the shape that the OpenAPI specification gives', function (string $schema, callable $list) {
+    StripeFake::install();
+    $body = json_decode(rawBody($list), true);
+
+    expect(array_keys($body))->toBe(['object', 'data', 'has_more', 'url'])
+        ->and([$body['object'], $body['has_more']])->toBe(['list', false])
+        ->and($body['data'])->toHaveCount(1)
+        ->and(OpenApi::differences(json_encode($body['data'][0]), $schema))->toBe([]);
+})->with([
+    'products' => ['product', function () {
+        stripe()->products->create(['name' => 'Mug']);
+
+        return stripe()->products->all();
+    }],
+    'prices' => ['price', function () {
+        stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 1, 'product_data' => ['name' => 'Mug']]);
+
+        return stripe()->prices->all();
+    }],
+    'cards' => ['payment_method', function () {
+        savedCard($customer = customer());
+
+        return stripe()->customers->allPaymentMethods($customer);
+    }],
+]);
+
 it('would notice a response with the wrong shape', function (callable $damage, string $noticed) {
     StripeFake::install();
     $body = json_decode(rawBody(fn () => stripe()->paymentIntents->create(confirmed())), true);
@@ -122,3 +204,20 @@ it('knows the parameters of every API version it supports', function (ApiVersion
         expect($known)->toBe($expected);
     }
 })->with(ApiVersion::cases());
+
+it('knows what every object of every API version can expand', function () {
+    $all = [];
+    foreach (ApiVersion::cases() as $version) {
+        foreach (OpenApi::expandable($version->value) as $object => $fields) {
+            $all[$object] = ($all[$object] ?? []) + $fields;
+        }
+    }
+
+    foreach ($all as $object => $fields) {
+        ksort($fields);
+        $links = array_filter($fields, is_string(...));
+        expect(Expansion::LINKS[$object])->toBe($links)
+            ->and(Expansion::OTHERS[$object])->toBe(array_keys(array_diff_key($fields, $links)));
+    }
+    expect(array_keys(Expansion::OTHERS))->toEqualCanonicalizing(array_keys($all));
+});

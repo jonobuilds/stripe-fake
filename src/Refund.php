@@ -49,7 +49,7 @@ final class Refund
             'object' => 'refund',
             'amount' => $this->amount,
             'balance_transaction' => $this->balanceTransaction,
-            'charge' => $this->payment->latestCharge,
+            'charge' => $this->payment->latestCharge?->id,
             'created' => $this->created,
             'currency' => $this->payment->currency,
             'metadata' => (object) $this->metadata,

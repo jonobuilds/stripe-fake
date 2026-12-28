@@ -8,7 +8,7 @@ Read the [documentation](https://jonobuilds.github.io/stripe-fake/) for a guide,
 
 > **This does not replace a check in Stripe test mode before you release.** The fake follows Stripe's documentation. It is not Stripe.
 >
-> PaymentIntents, refunds, customers, saved cards, SetupIntents and their webhook events were compared with Stripe test mode on 28 December 2026, and the fake was then corrected to match. Browser payments, the `processing` status, connected accounts, expired authorisations, failed connections and rate limits were not compared.
+> PaymentIntents, refunds, customers, saved cards, SetupIntents, products, prices, `expand` and the webhook events were compared with Stripe test mode on 28 December 2026, and the fake was then corrected to match. Browser payments, the `processing` status, connected accounts, expired authorisations, failed connections and rate limits were not compared.
 >
 > **Status: early.** Names and behaviour may still change before version 1.0. A stripe-php version is listed as supported only once the full suite passes on it in GitHub Actions.
 
@@ -160,6 +160,41 @@ $stripe->browserSetup($id)->completesAuthentication(); // after requires_action
 $stripe->browserSetup($id)->failsAuthentication();     // after requires_action
 ```
 
+### Listing and changing saved cards
+
+A customer's cards are listed as Stripe lists them, newest first and ten at a time, so a test shows whether your code reads every page.
+
+```php
+$client->customers->allPaymentMethods($customer->id);
+$client->paymentMethods->update($card->id, ['card' => ['exp_month' => 5, 'exp_year' => 2031]]);
+```
+
+To create a card, use a test token such as `tok_visa`. Card numbers are refused, because Stripe refuses them too unless your account may handle them.
+
+### Products and prices
+
+```php
+$price = $client->prices->create([
+    'currency' => 'gbp', 'unit_amount' => 1200, 'lookup_key' => 'mug', 'product_data' => ['name' => 'Blue mug'],
+]);
+
+$client->prices->all(['lookup_keys' => ['mug'], 'expand' => ['data.product']]);
+```
+
+Stripe's rules apply. The amount of a price cannot change, a lookup key belongs to one price, and a product that has a price cannot be deleted.
+
+### Expanding objects
+
+`expand` puts the whole object in the place of its ID, up to four levels deep, on every supported endpoint that returns an object or a list.
+
+```php
+$payment = $client->paymentIntents->retrieve($id, ['expand' => ['latest_charge', 'customer']]);
+
+$payment->latest_charge->payment_method_details->card->last4; // 4242
+```
+
+A name that cannot be expanded gets Stripe's error, and then no money is taken. Asking for an object that the fake does not have, such as `balance_transaction`, fails the test.
+
 ### Test cards for saved cards
 
 | Test card | What it does |
@@ -213,9 +248,11 @@ These events are built:
 | Object | Events |
 | --- | --- |
 | PaymentIntent | `created`, `succeeded`, `payment_failed`, `requires_action`, `processing`, `amount_capturable_updated`, `canceled` |
-| SetupIntent | `created`, `succeeded`, `setup_failed`, `requires_action` |
+| SetupIntent | `created`, `succeeded`, `setup_failed`, `requires_action`, `canceled` |
 | Customer | `created`, `updated`, `deleted` |
-| PaymentMethod | `attached`, `detached` |
+| PaymentMethod | `attached`, `updated`, `detached` |
+| Product | `created`, `updated`, `deleted` |
+| Price | `created`, `updated` |
 | Refund | `created`, `updated`, `failed`, and `charge.refund.updated` |
 
 Asking for any other type fails with an explanation. Describe the event yourself if you need one:
@@ -264,7 +301,7 @@ A connection that fails before sending and a lost response throw the same except
 The test fails, even if your code catches the exception. Register a response if you need one:
 
 ```php
-$stripe->respondTo('POST', '/v1/products', ['id' => 'prod_1', 'object' => 'product'], status: 200);
+$stripe->respondTo('POST', '/v1/coupons', ['id' => 'coupon_1', 'object' => 'coupon'], status: 200);
 ```
 
 <!-- #endregion more-outcomes -->
@@ -294,25 +331,43 @@ Planned outcomes are used in order. One that is never used fails the test.
 | Endpoint | Notes |
 | --- | --- |
 | `POST /v1/payment_intents` | with or without `confirm` |
-| `GET /v1/payment_intents/{id}` | without parameters |
+| `GET /v1/payment_intents/{id}` | |
 | `POST /v1/payment_intents/{id}` | amount, currency, capture method, payment method, customer, `setup_future_usage` and descriptive fields. After an attempt, only `metadata` and `description` |
 | `POST /v1/payment_intents/{id}/cancel` | not while `processing`, because that depends on the payment method |
 | `POST /v1/payment_intents/{id}/confirm` | `payment_method`, `off_session`, `return_url`, `setup_future_usage` |
 | `POST /v1/payment_intents/{id}/capture` | `amount_to_capture`, `metadata` |
 | `POST /v1/refunds` | `payment_intent` or `charge`, `amount`, `reason`, `metadata` |
-| `GET /v1/refunds/{id}` | without parameters |
+| `GET /v1/refunds/{id}` | |
 | `POST /v1/refunds/{id}` | `metadata` |
 | `POST /v1/refunds/{id}/cancel` | always an error, because Stripe cancels card refunds only in the Dashboard |
 | `POST /v1/customers` | `address`, `description`, `email`, `invoice_settings[default_payment_method]`, `metadata`, `name`, `payment_method`, `phone` |
-| `GET /v1/customers/{id}` | without parameters. A deleted customer is returned with `deleted: true` |
+| `GET /v1/customers/{id}` | a deleted customer is returned with `deleted: true` |
 | `POST /v1/customers/{id}` | the same fields as create, except `payment_method` |
 | `DELETE /v1/customers/{id}` | the customer's cards can no longer be used |
-| `GET /v1/payment_methods/{id}` | without parameters. The name of a test card returns a new card |
+| `GET /v1/customers/{id}/payment_methods` | cards only. `limit`, `starting_after`, `ending_before` |
+| `GET /v1/customers/{id}/payment_methods/{id}` | |
+| `GET /v1/payment_methods` | cards of one `customer`. `limit`, `starting_after`, `ending_before` |
+| `POST /v1/payment_methods` | a card from a test token, `billing_details`, `metadata` |
+| `GET /v1/payment_methods/{id}` | the name of a test card returns a new card |
+| `POST /v1/payment_methods/{id}` | `billing_details`, `card[exp_month]`, `card[exp_year]`, `metadata` |
 | `POST /v1/payment_methods/{id}/attach` | `customer` |
 | `POST /v1/payment_methods/{id}/detach` | permanent, as in Stripe |
 | `POST /v1/setup_intents` | with or without `confirm` |
-| `GET /v1/setup_intents/{id}` | without parameters |
+| `GET /v1/setup_intents/{id}` | |
+| `POST /v1/setup_intents/{id}` | `customer`, `description`, `metadata`, `payment_method` |
+| `POST /v1/setup_intents/{id}/cancel` | `cancellation_reason` |
 | `POST /v1/setup_intents/{id}/confirm` | `payment_method`, `return_url` |
+| `GET /v1/products` | `active`, `ids`, `limit`, `starting_after`, `ending_before` |
+| `POST /v1/products` | `id`, `name`, `active`, `default_price_data`, `description`, `images`, `metadata`, `shippable`, `statement_descriptor`, `unit_label`, `url` |
+| `GET /v1/products/{id}` | |
+| `POST /v1/products/{id}` | the same fields as create, with `default_price` in the place of `id` and `default_price_data` |
+| `DELETE /v1/products/{id}` | only a product without prices, as in Stripe |
+| `GET /v1/prices` | `active`, `currency`, `lookup_keys`, `product`, `recurring[interval]`, `type`, `limit`, `starting_after`, `ending_before` |
+| `POST /v1/prices` | `currency`, `unit_amount` or `unit_amount_decimal`, `product` or `product_data`, `recurring`, `active`, `lookup_key`, `transfer_lookup_key`, `metadata`, `nickname`, `tax_behavior` |
+| `GET /v1/prices/{id}` | |
+| `POST /v1/prices/{id}` | `active`, `lookup_key`, `transfer_lookup_key`, `metadata`, `nickname`, `tax_behavior` |
+
+All of them take `expand`, except the two that delete. Searching is not supported.
 
 A parameter that Stripe does not know gets Stripe's error. One that Stripe knows but the fake does not support fails the test.
 
@@ -357,6 +412,15 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | Last four digits of `pm_card_amex`, `pm_card_discover` and `pm_card_jcb` | not those of the card numbers it lists |
 | `payment_intent.created` | never shows the payment method, even when the payment was created with one or confirmed at once |
 | `setup_intent.created` | shows the result of the attempt when the setup was confirmed at once |
+| Creating a product with `default_price_data` | `price.created` comes before `product.created` |
+| Creating a price with `product_data` | the price becomes the product's default price, and no event says so |
+| Listing products by `ids` | in no particular order. The fake lists the newest first, as every other list does |
+| `limit` below 1 or above 100 | the nearest of the two is used |
+| Changing a SetupIntent that has succeeded or was canceled | allowed for `description` and `metadata` |
+| The card of a canceled SetupIntent without a customer | it cannot be used again: 400 without a code |
+| Changing the expiry date to one in the past | 402, so stripe-php throws `CardException` |
+| `amount_refunded` of a charge on 2023-08-16 | includes money that was authorised but never captured |
+| `description` and `metadata` of a charge | copied from the payment when the charge is made. Later changes do not reach it |
 | Fields of a Customer | no `next_invoice_sequence` |
 | Fields of a PaymentIntent | a few more than its OpenAPI specification lists. The fake leaves them out |
 
@@ -374,6 +438,9 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | Refunding money again after its refund failed | the test fails | the documentation does not say whether that is possible |
 | Using a card again while another payment or setup with it is unfinished, or after its authentication failed | the test fails | not documented. A saved card can be used again |
 | Confirming with a card that Stripe refuses | the error describes the payment | seen in test mode only for the card of another customer, one that has paid and one that was declined |
+| Expanding the charge of a payment that is `processing`, or whose refund failed | the test fails | never seen in test mode |
+| The balance transaction of a charge | set as soon as the money is captured, or with `automatic_async` once it is refunded | Stripe adds it some time after an `automatic_async` payment |
+| Expanding an unknown name below an object that is null, such as `customer.nonsense` | 400 | Stripe reports it only when the object is there |
 | The `type` of a rate limit error | `invalid_request_error` | the code and the header are documented, the type is not |
 | Events of browser payments and setups | their `request` is empty | Stripe.js makes a request of its own, which the fake does not have |
 | Paying on session with `pm_card_authenticationRequiredOnSetup` after setup | the test fails | Stripe's two tables of test cards disagree |
@@ -387,9 +454,11 @@ Most error messages are the fake's own wording.
 <!-- #region limits -->
 
 - **Retries.** stripe-php's own HTTP client makes them, and the fake replaces it. The fake makes one attempt and adds no automatic idempotency key. Each recorded request shows how many retries were configured.
-- Minimum and maximum amounts, multicapture, overcapture and `expand`.
-- Listing or searching, including the cards of a customer.
-- Updating or cancelling a SetupIntent, and creating or updating a PaymentMethod.
+- Minimum and maximum amounts, multicapture and overcapture.
+- Listing payments, refunds, customers or SetupIntents, and searching anything.
+- Card numbers, and payment methods other than cards.
+- Tiered, metered and customer-chosen prices, prices in several currencies, tax codes and package sizes.
+- Expanding objects that the fake does not have, such as a `balance_transaction`, a `latest_attempt` or a customer's subscriptions.
 - Subscriptions, invoices, sources and a customer's balance, shipping and tax details.
 - Application fees, transfers, `on_behalf_of` and the `Stripe-Context` header.
 - Delivering webhooks, or sending them again when your application does not answer.
@@ -419,7 +488,7 @@ This runs the formatter check, static analysis and the tests. Responses are chec
 
 These run the same scenarios against Stripe test mode and the fake, and fail where the two differ. They are not part of the normal suite.
 
-They read a test key from the `STRIPE_CONTRACT_TEST_KEY` environment variable. Without it they are skipped, and anything but an `sk_test_` or `rk_test_` key is refused. They create small test payments, test customers and SetupIntents in that account, and do not remove them.
+They read a test key from the `STRIPE_CONTRACT_TEST_KEY` environment variable. Without it they are skipped, and anything but an `sk_test_` or `rk_test_` key is refused. They create small test payments, test customers, SetupIntents, products and prices in that account, and do not remove them.
 
 To enter the key without leaving it in your shell history (zsh):
 

@@ -51,7 +51,13 @@ final class Vault
 
     public function card(?string $id): ?PaymentMethod
     {
-        return $this->cards[$id] ?? null;
+        return $id === null ? null : $this->cards[$id] ?? null;
+    }
+
+    /** @return array<string, PaymentMethod> By ID, oldest first. */
+    public function cards(?string $account): array
+    {
+        return array_filter($this->cards, fn (PaymentMethod $card): bool => $card->account === $account);
     }
 
     public function makeCard(string $testCard, ?string $account): PaymentMethod
@@ -163,6 +169,15 @@ final class Vault
         }
     }
 
+    /** A setup was canceled, so its card has been used without anything coming of it. Checked in Stripe test mode on 2026-12-28. */
+    public function wasGivenUp(?string $id): void
+    {
+        $card = $this->card($id);
+        if ($card !== null) {
+            $card->isSpent = true;
+        }
+    }
+
     public function hasPaid(?string $id): void
     {
         $card = $this->card($id);
@@ -200,7 +215,7 @@ final class Vault
             if ($customer->defaultPaymentMethod === $card->id) {
                 $before = clone $customer;
                 $customer->defaultPaymentMethod = null;
-                $this->events->customerChanged($before, $customer);
+                $this->events->changed('customer.updated', $before, $customer);
             }
         }
         $previous = $card->customer;

@@ -16,8 +16,11 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
  */
 final readonly class Parameters
 {
-    /** @param  array<array-key, mixed>  $values */
-    private function __construct(private RecordedRequest $request, private array $values) {}
+    /**
+     * @param  array<array-key, mixed>  $values
+     * @param  string|null  $parent  The parameter that holds these values, when they are nested in one.
+     */
+    private function __construct(private RecordedRequest $request, private array $values, private ?string $parent = null) {}
 
     /** @param  list<string>  $modelled */
     public static function read(RecordedRequest $request, ApiVersion $version, string $endpoint, array $modelled): self
@@ -45,6 +48,22 @@ final readonly class Parameters
         }
     }
 
+    /**
+     * The values inside one parameter, such as recurring[interval].
+     *
+     * @param  list<string>  $modelled
+     */
+    public function nested(string $name, array $modelled): self
+    {
+        return new self($this->request, $this->map($name, $modelled), $this->name($name));
+    }
+
+    /** The full name of a parameter, as Stripe's errors give it. */
+    public function name(string $name): string
+    {
+        return $this->parent === null ? $name : "{$this->parent}[{$name}]";
+    }
+
     public function has(string $name): bool
     {
         return array_key_exists($name, $this->values);
@@ -70,7 +89,7 @@ final readonly class Parameters
     {
         $value = $this->values[$name] ?? null;
         if ($value !== null && ! is_string($value)) {
-            throw $this->unsupported("a nested value for {$name}");
+            throw $this->unsupported("a nested value for {$this->name($name)}");
         }
 
         return $value;
@@ -78,14 +97,14 @@ final readonly class Parameters
 
     public function required(string $name): string
     {
-        return $this->string($name) ?? throw StripeError::missingParameter($name);
+        return $this->string($name) ?? throw StripeError::missingParameter($this->name($name));
     }
 
     /** @link https://docs.stripe.com/currencies#minor-units Amounts are in the currency's smallest unit. */
     public function amount(string $name, string $value): int
     {
         if (! self::isAmount($value)) {
-            throw StripeError::notAnInteger($name);
+            throw StripeError::notAnInteger($this->name($name));
         }
 
         return (int) $value;
@@ -96,12 +115,27 @@ final readonly class Parameters
         return preg_match('/^[0-9]{1,18}$/', $value) === 1 && (int) $value > 0;
     }
 
+    /** @return list<string> */
+    public function strings(string $name): array
+    {
+        return array_values(array_map(
+            fn (mixed $value): string => is_string($value) ? $value : throw $this->unsupported("a nested value in {$this->name($name)}"),
+            $this->map($name),
+        ));
+    }
+
+    /** Text that a request may leave out but not empty. */
+    public function notEmpty(string $name): ?string
+    {
+        return $this->isEmpty($name) ? throw StripeError::emptyParameter($this->name($name)) : $this->string($name);
+    }
+
     public function boolean(string $name): bool
     {
         return match ($this->string($name)) {
             'true' => true,
             null, 'false' => false,
-            default => throw $this->unsupported("a value other than true or false for {$name}"),
+            default => throw $this->unsupported("a value other than true or false for {$this->name($name)}"),
         };
     }
 
@@ -110,7 +144,7 @@ final readonly class Parameters
     {
         $value = $this->string($name);
         if ($value !== null && ! in_array($value, $allowed, true)) {
-            throw $this->unsupported("{$name}={$value}");
+            throw $this->unsupported("{$this->name($name)}={$value}");
         }
 
         return $value;
@@ -124,11 +158,11 @@ final readonly class Parameters
     {
         $value = $this->values[$name] ?? [];
         if (! is_array($value)) {
-            throw $this->unsupported("a plain value for {$name}");
+            throw $this->unsupported("a plain value for {$this->name($name)}");
         }
         foreach (array_keys($value) as $key) {
             if ($modelled !== null && ! in_array($key, $modelled, true)) {
-                throw $this->unsupported("{$name}[{$key}]");
+                throw $this->unsupported("{$this->name($name)}[{$key}]");
             }
         }
 

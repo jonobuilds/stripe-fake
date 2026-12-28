@@ -70,8 +70,8 @@ final readonly class BrowserSetup
         if ($setup->status === 'requires_action') {
             throw new StripeFakeException("The setup {$this->id} is waiting for authentication. Use completesAuthentication() or failsAuthentication().");
         }
-        if ($setup->status === 'succeeded') {
-            throw new StripeFakeException("A customer cannot save a card with {$this->id} because it has already succeeded.");
+        if (in_array($setup->status, ['succeeded', 'canceled'], true)) {
+            throw new StripeFakeException("A customer cannot save a card with {$this->id} because its status is {$setup->status}.");
         }
         $this->setups->start($setup);
 

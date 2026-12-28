@@ -52,8 +52,9 @@ final class StripeFake
         $paymentIntents = new PaymentIntents($vault, $events);
         $setupIntents = new SetupIntents($vault, $events);
         $refunds = new Refunds($paymentIntents, $events);
+        $catalogue = new Catalogue;
         $requestFailures = new OutcomeQueue;
-        $client = new FakeHttpClient($paymentIntents, $refunds, new Customers($vault, $events), new PaymentMethods($vault), $setupIntents, $events, $requestFailures);
+        $client = new FakeHttpClient($paymentIntents, $refunds, new Customers($vault, $events), new PaymentMethods($vault, $events), $setupIntents, new Products($catalogue, $events), new Prices($catalogue, $events), new Expansion($vault, $paymentIntents, $catalogue), $events, $requestFailures);
         ApiRequestor::setHttpClient($client);
         ApiRequestor::setStreamingHttpClient($client);
 
@@ -188,7 +189,7 @@ final class StripeFake
     public function respondTo(string $method, string $path, array $body, int $status = 200): void
     {
         if (preg_match('#^/[^?\s]+$#', $path) !== 1) {
-            throw new StripeFakeException("'{$path}' would never match. Give the path alone, such as '/v1/products', without a host or query string.");
+            throw new StripeFakeException("'{$path}' would never match. Give the path alone, such as '/v1/coupons', without a host or query string.");
         }
 
         $this->client->respondTo($method, $path, new Response($status, $body));
