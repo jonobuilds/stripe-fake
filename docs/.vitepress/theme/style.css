@@ -1,0 +1,82 @@
+:root {
+  --vp-font-family-base: 'Hanken Grotesk Variable', ui-sans-serif, system-ui, sans-serif;
+  --vp-font-family-mono: ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+
+  --vp-c-brand-1: #0a6259;
+  --vp-c-brand-2: #0b7469;
+  --vp-c-brand-3: #0a6259;
+  --vp-c-brand-soft: #d9efeb;
+
+  --vp-c-bg: #ffffff;
+  --vp-c-bg-alt: #f1f6f5;
+  --vp-c-bg-elv: #ffffff;
+  --vp-c-bg-soft: #f1f6f5;
+  --vp-c-divider: #d5e0de;
+  --vp-c-gutter: #d5e0de;
+  --vp-c-border: #b8c8c5;
+  --vp-c-text-1: #142422;
+  --vp-c-text-2: #465a57;
+  --vp-c-text-3: #5c706d;
+
+  --vp-code-color: var(--vp-c-text-1);
+}
+
+.dark {
+  --vp-c-brand-1: #6fd6c6;
+  --vp-c-brand-2: #92e3d6;
+  --vp-c-brand-3: #0b7469;
+  --vp-c-brand-soft: #143b37;
+
+  --vp-c-bg: #101918;
+  --vp-c-bg-alt: #0b1312;
+  --vp-c-bg-elv: #17211f;
+  --vp-c-bg-soft: #17211f;
+  --vp-c-divider: #273634;
+  --vp-c-gutter: #060b0a;
+  --vp-c-border: #3c4f4c;
+  --vp-c-text-1: #e4eeec;
+  --vp-c-text-2: #a9bbb8;
+  --vp-c-text-3: #8a9f9b;
+}
+
+::selection {
+  background: var(--vp-c-brand-soft);
+}
+
+:focus-visible {
+  outline: 2px solid var(--vp-c-brand-1);
+  outline-offset: 2px;
+}
+
+.vp-doc h1,
+.vp-doc h2,
+.vp-doc h3 {
+  text-wrap: balance;
+}
+
+/* Sections follow each other closely in the examples, so space separates them and not a rule. */
+.vp-doc h2 {
+  margin-top: 44px;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.vp-doc a {
+  text-underline-offset: 3px;
+}
+
+.vp-doc table {
+  font-size: 0.9375rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.vp-doc td {
+  vertical-align: top;
+}
+
+/* Long names wrap, so that a table fits beside the page outline. */
+@media (min-width: 768px) {
+  .vp-doc td code {
+    overflow-wrap: anywhere;
+  }
+}

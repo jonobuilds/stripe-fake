@@ -48,9 +48,15 @@ it('takes the money when the order ships', function () {
 
 Everything resets after each test. In PHPUnit, add the `JonoBuilds\StripeFake\PHPUnit\CleansUpStripeFake` trait to your test case and use `$stripe->captured('gbp')`, `$stripe->timesCaptured()`, `$stripe->refunded('gbp')` and `$stripe->timesRefunded()`. Pest tests kept outside the main tests directory need the trait too.
 
+## Laravel Boost
+
+The package includes a guideline and a skill for [Laravel Boost](https://laravel.com/docs/boost), so that AI assistants test with the fake and do not mock `StripeClient`. `php artisan boost:install` offers them, and so does `php artisan boost:update` if you already use Boost.
+
 ## Scenarios
 
 Stripe reports problems in two ways, and your code has to handle both: an error response, which stripe-php throws, and a normal response whose `status` says the payment is not complete.
+
+<!-- #region outcomes -->
 
 ### A declined card (402, throws `CardException`)
 
@@ -168,7 +174,11 @@ $stripe->browserSetup($id)->failsAuthentication();     // after requires_action
 | `pm_card_authenticationRequiredOnSetup` | the same, until it has been set up for off-session use |
 | `pm_card_authenticationRequiredSetupForOffSession` | off-session charges succeed, and on-session ones ask for authentication |
 
+<!-- #endregion outcomes -->
+
 ### Webhooks
+
+<!-- #region webhooks -->
 
 The fake keeps the events that Stripe would have sent. It delivers nothing, so sign an event and send it to your own webhook route:
 
@@ -219,6 +229,10 @@ Asking for any other type fails with an explanation. Describe the event yourself
 $stripe->customEvent('invoice.paid', ['id' => 'in_123', 'object' => 'invoice', 'total' => 500]);
 ```
 
+<!-- #endregion webhooks -->
+
+<!-- #region more-outcomes -->
+
 ### Connected accounts
 
 Each account that you name with `stripe_account` has its own payments, refunds, customers, cards and idempotency keys. Expectations check your own account unless you name another, so money taken on the wrong account fails the test.
@@ -258,7 +272,11 @@ The test fails, even if your code catches the exception. Register a response if 
 $stripe->respondTo('POST', '/v1/products', ['id' => 'prod_1', 'object' => 'product'], status: 200);
 ```
 
+<!-- #endregion more-outcomes -->
+
 ## Expectations
+
+<!-- #region expectations -->
 
 | Expectation | Passes when |
 | --- | --- |
@@ -272,7 +290,11 @@ Automatic captures count. Amounts are in the smallest currency unit. `$stripe->r
 
 Planned outcomes are used in order. One that is never used fails the test.
 
+<!-- #endregion expectations -->
+
 ## Supported endpoints
+
+<!-- #region supported-endpoints -->
 
 | Endpoint | Notes |
 | --- | --- |
@@ -299,7 +321,11 @@ Planned outcomes are used in order. One that is never used fails the test.
 
 A parameter that Stripe does not know gets Stripe's error. One that Stripe knows but the fake does not support fails the test.
 
+<!-- #endregion supported-endpoints -->
+
 ## Versions
+
+<!-- #region versions -->
 
 | stripe-php | Stripe API version | Status |
 | --- | --- | --- |
@@ -309,7 +335,11 @@ A parameter that Stripe does not know gets Stripe's error. One that Stripe knows
 
 GitHub Actions runs the full suite on both, with the network blocked: Pest 3 on PHP 8.3, Pest 4 on PHP 8.4 and Pest 5 on PHP 8.5.
 
+<!-- #endregion versions -->
+
 ## Where Stripe differs from its documentation
+
+<!-- #region differences -->
 
 The fake follows what Stripe test mode did, not the documentation, in these cases:
 
@@ -335,7 +365,11 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | Fields of a Customer | no `next_invoice_sequence` |
 | Fields of a PaymentIntent | a few more than its OpenAPI specification lists. The fake leaves them out |
 
+<!-- #endregion differences -->
+
 ## Not confirmed against Stripe
+
+<!-- #region unconfirmed -->
 
 | Situation | What the fake answers | Why it is uncertain |
 | --- | --- | --- |
@@ -351,7 +385,11 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 
 Most error messages are the fake's own wording.
 
+<!-- #endregion unconfirmed -->
+
 ## What it does not test
+
+<!-- #region limits -->
 
 - **Retries.** stripe-php's own HTTP client makes them, and the fake replaces it. The fake makes one attempt and adds no automatic idempotency key. Each recorded request shows how many retries were configured.
 - Minimum and maximum amounts, multicapture, overcapture and `expand`.
@@ -371,6 +409,8 @@ Most error messages are the fake's own wording.
 If a test fails for its own reason and also had a hidden Stripe problem, the problem is printed below the failure. Parallel runs do not show that note, so run the test on its own to see it.
 
 Live keys are refused, and no full key is ever printed.
+
+<!-- #endregion limits -->
 
 ## Development
 

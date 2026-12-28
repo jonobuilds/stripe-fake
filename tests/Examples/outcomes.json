@@ -1,0 +1,8 @@
+[
+  { "label": "The card is declined", "plan": "$stripe->nextConfirmation()->declines('insufficient_funds');", "throws": "CardException", "http": 402, "status": "requires_payment_method", "captured": 0, "advice": "Catch the exception and ask for another card." },
+  { "label": "The bank wants authentication", "plan": "$stripe->nextConfirmation()->requiresAction();", "throws": null, "http": 200, "status": "requires_action", "captured": 0, "advice": "Nothing is thrown. Code that only catches exceptions would ship this order for free." },
+  { "label": "The money takes days", "plan": "$stripe->nextConfirmation()->staysProcessing();", "throws": null, "http": 200, "status": "processing", "captured": 0, "advice": "Wait for the webhook, or look the payment up later." },
+  { "label": "Paid, but the answer is lost", "plan": "$stripe->nextConfirmation()->succeedsButLosesResponse();", "throws": "ApiConnectionException", "http": null, "status": "succeeded", "captured": 10000, "advice": "Try again with the same idempotency key, or the customer pays twice." },
+  { "label": "The connection fails first", "plan": "$stripe->nextRequest()->losesConnectionBeforeSending();", "throws": "ApiConnectionException", "http": null, "status": null, "captured": 0, "advice": "Your code sees the same exception as for a lost answer, so it has to treat both alike." },
+  { "label": "Too many requests", "plan": "$stripe->nextRequest()->isRateLimited();", "throws": "RateLimitException", "http": 429, "status": null, "captured": 0, "advice": "Wait a moment, then send the same request again." }
+]
