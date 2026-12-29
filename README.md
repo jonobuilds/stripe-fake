@@ -96,6 +96,19 @@ $stripe->lastPayment()->failsToSettle();
 
 The money counts as captured only once it settles. `lastPayment()` is the payment attempted last.
 
+### Bank accounts and bank transfers
+
+`pm_usBankAccount_success` pays from a US bank account, and `pm_usBankAccount_failMicrodeposits` first asks the customer to confirm two small amounts:
+
+```php
+$client->paymentIntents->verifyMicrodeposits($id, ['amounts' => [32, 45]]); // or ['descriptor_code' => 'SM11AA']
+$stripe->lastPayment()->settles();                                          // the money arrives some days later
+```
+
+A payment with `customer_balance` waits for a bank transfer. `testHelpers->customers->fundCashBalance()` is the transfer, and Stripe uses the money for the payment that waits. A customer whose `reconciliation_mode` is `manual` keeps it until you call `paymentIntents->applyCustomerBalance()`. When several payments wait for money that a cancelled payment gives back, the fake does not choose one, and the test stops.
+
+Bank accounts and transfers do not pay invoices or subscriptions in the fake, and their payments cannot be refunded or disputed. A bank account has to be verified before it can be attached to a customer.
+
 ### A refused capture
 
 ```php
@@ -222,7 +235,7 @@ $client->subscriptions->update($subscription->id, [
 ]);
 ```
 
-`invoices->createPreview()`, or `invoices->upcoming()` on stripe-php 12, says beforehand what it will cost. With `pending_if_incomplete` a payment that fails leaves the old plan in place. The customer pays the invoice within 23 hours, or `expires()` gives the change up.
+`invoices->createPreview()`, or `invoices->upcoming()` before stripe-php 17, says beforehand what it will cost. With `pending_if_incomplete` a payment that fails leaves the old plan in place. The customer pays the invoice within 23 hours, or `expires()` gives the change up.
 
 Subscriptions can also be paused and resumed, end on a date, take discounts and tax rates, send their invoices by email, and follow a schedule.
 
@@ -275,7 +288,7 @@ Unlike with `renews()`, the invoice of a renewal stays a draft for an hour, as a
 
 ### Paying by use
 
-On stripe-php 24, create a meter, a metered price and meter events. On stripe-php 12, report usage records. The next invoice bills what was used:
+From stripe-php 13.16, create a meter, a metered price and meter events. Releases before 17 can also report usage records. The next invoice bills what was used:
 
 ```php
 $client->billing->meterEvents->create([
@@ -285,6 +298,8 @@ $stripe->subscription($subscription->id)->renews();
 ```
 
 Stripe takes some minutes to count meter events. The fake counts them at once.
+
+Tiered prices (graduated and volume, with flat amounts) and `transform_quantity` are charged as Stripe does, with a line for each tier and for each flat amount. As in Stripe, `tiers` is only there when you expand it, and a metered price takes no quantity in Checkout.
 
 ### Checkout, payment links and the customer portal
 
@@ -404,7 +419,7 @@ $stripe->lastPayment()->settles();                   // payment_intent.succeeded
 $stripe->lastPayment()->failsToSettle();             // payment_intent.payment_failed
 ```
 
-On stripe-php 12.8.1 both refund events are `charge.refund.updated`, because its API version has no `refund.*` events for card refunds.
+Before API version 2024-10-28.acacia (stripe-php 16.2), both refund events are `charge.refund.updated`, because card refunds had no `refund.*` events then.
 
 - **Order and repeats:** Stripe may send events twice or in another order. `$stripe->events()` lists them all, so a test can do the same.
 - **Old signatures:** `signedWith('whsec_test', time() - 600)` is refused by stripe-php as too old.
@@ -517,8 +532,8 @@ Planned outcomes are used in order. One that is never used fails the test.
 
 | Area | Paths below `/v1` | What works | Notes |
 | --- | --- | --- | --- |
-| Payments | `payment_intents` | create, retrieve, update, list, search, `cancel`, `capture`, `confirm` | cards only. After an attempt, only `metadata` and `description` change |
-| | `charges` | retrieve, update, list, search, `refunds`, `capture` | payments make them |
+| Payments | `payment_intents` | create, retrieve, update, list, search, `apply_customer_balance`, `cancel`, `capture`, `confirm`, `increment_authorization`, `verify_microdeposits` | cards, US bank accounts and bank transfers (`customer_balance`). After an attempt, only `metadata` and `description` change |
+| | `charges` | create, retrieve, update, list, search, `refunds`, `capture` | payments make them. `create` is always an error, because Stripe no longer takes cards for it |
 | | `refunds` | create, retrieve, update, list, `cancel` | `cancel` is always an error, because Stripe cancels card refunds only in the Dashboard |
 | | `disputes` | retrieve, update, list, `close` | |
 | | `reviews` | retrieve, list, `approve` | |
@@ -527,8 +542,8 @@ Planned outcomes are used in order. One that is never used fails the test.
 | | `balance_settings` | retrieve, update | |
 | | `payouts` | create, retrieve, update, list, `cancel`, `reverse` | |
 | | `topups` | create, retrieve, update, list, `cancel` | |
-| Cards | `payment_methods` | create, retrieve, update, list, `attach`, `detach` | cards from test tokens |
-| | `setup_intents` | create, retrieve, update, list, `cancel`, `confirm` | |
+| Cards | `payment_methods` | create, retrieve, update, list, `attach`, `detach` | cards from test tokens, and two US bank accounts |
+| | `setup_intents` | create, retrieve, update, list, `cancel`, `confirm`, `verify_microdeposits` | |
 | | `setup_attempts` | list | |
 | | `payment_method_configurations` | create, retrieve, update, list | |
 | | `payment_method_domains` | create, retrieve, update, list, `validate` | always accepted |
@@ -542,12 +557,12 @@ Planned outcomes are used in order. One that is never used fails the test.
 | | `entitlements/features` | create, retrieve, update, list | |
 | | `entitlements/active_entitlements` | retrieve, list | |
 | Products | `products` | create, retrieve, update, delete, list, search, `features` | |
-| | `prices` | create, retrieve, update, list, search | not tiered, in several currencies or by the package |
+| | `prices` | create, retrieve, update, list, search | not in several currencies |
 | | `plans`, `coupons` | create, retrieve, update, delete, list | |
 | | `promotion_codes`, `shipping_rates`, `tax_rates` | create, retrieve, update, list | |
 | | `tax_codes` | retrieve, list | only the codes that are used most |
 | Billing | `subscriptions` | create, retrieve, update, delete, list, search, `discount`, `resume` | `delete` cancels it |
-| | `subscription_items` | create, retrieve, update, delete, list, `usage_record_summaries`, `usage_records` | usage is reported on stripe-php 12 |
+| | `subscription_items` | create, retrieve, update, delete, list, `usage_record_summaries`, `usage_records` | usage is reported before stripe-php 17 |
 | | `subscription_schedules` | create, retrieve, update, list, `cancel`, `release` | |
 | | `invoices` | create, retrieve, update, delete, list, search, `upcoming`, `lines`, `create_preview`, `add_lines`, `attach_payment`, `finalize`, `mark_uncollectible`, `pay`, `remove_lines`, `send`, `update_lines`, `void` | |
 | | `invoiceitems` | create, retrieve, update, delete, list | |
@@ -557,7 +572,7 @@ Planned outcomes are used in order. One that is never used fails the test.
 | | `quotes` | create, retrieve, update, list, `computed_upfront_line_items`, `line_items`, `accept`, `cancel`, `finalize` | no PDF |
 | | `billing_portal/configurations` | create, retrieve, update, list | |
 | | `billing_portal/sessions` | create | |
-| Use | `billing/meters` | create, retrieve, update, list, `event_summaries`, `deactivate`, `reactivate` | on stripe-php 24 |
+| Use | `billing/meters` | create, retrieve, update, list, `event_summaries`, `deactivate`, `reactivate` | from stripe-php 13.16 |
 | | `billing/meter_events`, `billing/meter_event_adjustments` | create | |
 | | `billing/credit_grants` | create, retrieve, update, list, `expire`, `void` | credits are not taken off invoices |
 | | `billing/credit_balance_summary` | retrieve | |
@@ -599,13 +614,31 @@ A parameter that Stripe does not know gets Stripe's error. One that Stripe knows
 
 <!-- #region versions -->
 
-| stripe-php | Stripe API version | Status |
-| --- | --- | --- |
-| 12.8.1 | 2023-08-16 | supported |
-| 24.0.0 | 2026-12-16.endive | supported |
-| 17.4 to 23 | | planned |
+Every stable release of stripe-php from 12.8.1 to 24.0.0 works, which is 99 releases and 32 API versions. The fake answers in the API version of the release that you have installed.
 
-GitHub Actions runs the full suite on both, with the network blocked: Pest 3 on PHP 8.3, Pest 4 on PHP 8.4 and Pest 5 on PHP 8.5.
+GitHub Actions runs the full suite on these, with the network blocked:
+
+| stripe-php | Stripe API version | PHP and Pest |
+| --- | --- | --- |
+| 12.8.1 | 2023-08-16 | PHP 8.3 with Pest 3, PHP 8.4 with Pest 4, PHP 8.5 with Pest 5 |
+| 13.18.1 | 2023-10-16 | PHP 8.4 with Pest 4 |
+| 14.10.1 | 2024-04-10 | PHP 8.4 with Pest 4 |
+| 15.10.1 | 2024-06-20 | PHP 8.4 with Pest 4 |
+| 16.6.1 | 2025-02-24.acacia | PHP 8.4 with Pest 4 |
+| 17.6.1 | 2025-08-27.basil | PHP 8.4 with Pest 4 |
+| 18.2.1 | 2025-10-29.clover | PHP 8.4 with Pest 4 |
+| 19.4.2 | 2026-02-25.clover | PHP 8.4 with Pest 4 |
+| 20.3.2 | 2026-06-24.dahlia | PHP 8.4 with Pest 4 |
+| 21.3.3 | 2026-08-26.dahlia | PHP 8.4 with Pest 4 |
+| 22.1.0 | 2026-10-28.endive | PHP 8.4 with Pest 4 |
+| 23.1.0 | 2026-11-18.endive | PHP 8.4 with Pest 4 |
+| 24.0.0 | 2026-12-16.endive | PHP 8.3 with Pest 3, PHP 8.4 with Pest 4, PHP 8.5 with Pest 5 |
+
+The other 86 releases passed the full suite once, on 2026-12-29 with PHP 8.3, and are not tested again after every change. `php tools/test-release.php 17.4.0` tests one of them.
+
+What differs between API versions comes from Stripe's specification and changelog of each version. The answers of the versions in the table were also compared with Stripe test mode. Those of the 19 API versions in between were not.
+
+Subscriptions follow the default billing mode of the API version: `classic` before 2025-09-30.clover and `flexible` from then on. A test that asks for the other one stops.
 
 <!-- #endregion versions -->
 
@@ -617,7 +650,7 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 
 | Situation | What Stripe does |
 | --- | --- |
-| `payment_method_types` on 2026-12-16.endive | 400 without the documented code |
+| `payment_method_types` from 2026-09-30.endive | 400 without the documented code |
 | Declines for `expired_card`, `incorrect_cvc` and `processing_error` | a decline code as well as the error code |
 | Changing `metadata` or `description` on a canceled payment | allowed |
 | Changing the amount while authentication waits | allowed, and the payment goes back to `requires_confirmation` |
@@ -646,7 +679,7 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | The payment of an invoice | the application cannot cancel it, or change its amount: 400 without a code |
 | A renewal that needs authentication | the payment fails with `authentication_required`, and then waits at `requires_action`. Stripe does not try again until the customer has failed to authenticate, and `attempt_count` does not go up unless the bank itself refused |
 | `last_payment_error` | gone once the payment waits for authentication or is cancelled |
-| A trial that ends while its SetupIntent is still open | on 2023-08-16 Stripe cancels the SetupIntent once a payment is due, and later versions leave it open |
+| A trial that ends while its SetupIntent is still open | before 2025-09-30.clover Stripe cancels the SetupIntent once a payment is due, and later versions leave it open |
 | Paying the older of two open invoices | the subscription stays `past_due`, but the customer is no longer `delinquent` |
 | `save_default_payment_method` | a card that pays without being attached to the customer is not saved |
 | Confirming off session a payment that also saves its card | 400 without a code. This includes the first payment of a subscription |
@@ -660,10 +693,24 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | An upgrade that waits for its payment with `pending_if_incomplete` | any other change of the items gives it up, and voids its invoice |
 | Paying for a change at once without a card | the change is refused, but the canceled payment stays |
 | Deleting the discount of a subscription | the event `customer.subscription.updated` does not say what changed |
-| Leaving a discount out of the list `discounts` | on 2026-12-16.endive no `customer.discount.deleted` is sent |
+| Leaving a discount out of the list `discounts` | from 2025-09-30.clover no `customer.discount.deleted` is sent |
 | A paused subscription whose invoice is paid | `customer.subscription.resumed` still says `trialing` |
 | Creating a recurring price | also sends `plan.created` |
 | Creating an invoice item for an amount | makes a price that is not active, and a product with the same description |
+| Creating a charge without a payment | refused for every card, on every API version: 400 without a code for a token or a payment method, and 402 `missing` for a customer alone |
+| The answer of `applyCustomerBalance()` | a shorter PaymentIntent, without fields such as `amount_received`, `customer` and `latest_charge`. Retrieve the payment to see them |
+| Microdeposits that nobody confirms in time (`SM44DD`) | 200, and the payment is back at `requires_payment_method` |
+| `pm_usBankAccount_success` with `verification_method=microdeposits` | needs no microdeposits. Only `pm_usBankAccount_failMicrodeposits` waits for them |
+| Deleting a customer who still has cash | 400 without a code |
+| A price billed by usage in a quote | shows a quantity of 1, but any quantity that is sent is refused: 400 without a code. Checkout wants none either |
+| A price billed by usage in a payment link | refused: 400 without a code |
+| Completing a Checkout Session that sells usage alone | from 2025-09-30.clover there is no invoice, and `payment_status` stays `unpaid` |
+| Backdating a subscription billed by usage, before 2025-09-30.clover | a meter counts from the earlier day, and usage records from the creation |
+| Changing the price or quantity of a proration | allowed before 2025-09-30.clover, and refused from then on because it is frozen |
+| `discount` of an invoice or a subscription with several discounts | null, on the API versions that have the field |
+| Expanding `payments`, `confirmation_secret` or `amount_paid_off_stripe` of an invoice | works on every API version, also on those that came before the field |
+| Percentages, such as `percent_off` | always with a decimal point: `10.0`, not `10` |
+| Releasing a schedule whose subscription has an end | `canceled_at` becomes the time of the release |
 | A status that does not exist, as a filter of a list | ignored |
 | Fields of a Customer | no `next_invoice_sequence` |
 | Fields of a PaymentIntent, an Invoice and a Subscription | a few more than the OpenAPI specification lists. The fake leaves them out |
@@ -676,6 +723,9 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 
 | Situation | What the fake answers | Why it is uncertain |
 | --- | --- | --- |
+| Raising an authorisation | it follows the documentation. Only Visa, Mastercard and American Express | the account used for the comparison may not do it. What Stripe refuses before it asks the bank was checked |
+| The API versions of the releases that GitHub Actions does not test | they follow Stripe's changelog and specifications | they were not compared with Stripe |
+| Bank transfers in other currencies than GBP, and bank holidays | they follow the documentation | not compared |
 | Capturing after the authorisation expired | 400 `charge_expired_for_capture`, with no `cancellation_reason` | `capture_charge_authorization_expired` is also documented. The error message says it is unconfirmed |
 | Failed authentication, or a payment that fails to settle | `last_payment_error` has the documented code and the type `invalid_request_error` | the type is not documented |
 | Changing other fields after a payment attempt, except the amount of an authorised or paid payment, which is an error | the test fails | the documentation does not say which fields can still change |
@@ -687,7 +737,7 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | Expanding an unknown name below an object that is null, such as `customer.nonsense` | 400 | Stripe reports it only when the object is there |
 | The `type` of a rate limit error | `invalid_request_error` | the code and the header are documented, the type is not |
 | Events of browser payments and setups | their `request` is empty | Stripe.js makes a request of its own, which the fake does not have |
-| Subscribing in another currency right after a cancelled subscription was changed | allowed | on 2026-12-16.endive Stripe sometimes refuses it |
+| Subscribing in another currency right after a cancelled subscription was changed | allowed | newer API versions sometimes refuse it |
 | `next_payment_attempt` after a failed renewal | two days later | Stripe chooses the time of every retry |
 | `stopsRetrying('unpaid')` and `stopsRetrying('past_due')`, and the renewals of an unpaid subscription | they follow the documentation | the account used for the comparison cancels the subscription instead |
 | Everything about connected accounts, application fees and transfers | it follows the documentation, and a new account needs what the example in the API reference needs | the account used for the comparison is not signed up for Connect |
@@ -708,9 +758,11 @@ What Stripe says about a declined card is word for word, for the decline codes t
 <!-- #region limits -->
 
 - **Retries.** stripe-php's own HTTP client makes them, and the fake replaces it. The fake makes one attempt and adds no automatic idempotency key. Each recorded request shows how many retries were configured.
-- Minimum and maximum amounts, multicapture, overcapture and raising an authorisation. Stripe carries an invoice below the minimum over to the next one, and the fake charges it.
-- Card numbers, and payment methods other than cards. For bank debits and transfers, use `staysProcessing()`.
-- Tiered and customer-chosen prices, prices in several currencies and package sizes.
+- Minimum and maximum amounts, multicapture and overcapture. Stripe carries an invoice below the minimum over to the next one, and the fake charges it.
+- Card and account numbers, and payment methods other than cards, US bank accounts and bank transfers. For the others, use `staysProcessing()`.
+- Customer-chosen prices, and prices in several currencies. A quantity or a sum beyond 1,000,000,000,000 stops the test.
+- Another billing mode than the default of the API version, and itemised proration discounts.
+- The exact share of a first period before 2025-09-30.clover when a subscription starts on the 29th or 30th with `billing_cycle_anchor_config[day_of_month]=31`. Stripe counts a longer month there.
 - Time that passes by itself. Nothing is renewed, tried again or expired until your test says so, with `subscription()`, `subscriptionSchedule()`, `checkout()` or a test clock.
 - Stripe's delays. Search, meters, entitlements, subscriptions and invoices are up to date at once.
 - Stripe's fees, which are 0, and currency conversion. Where Stripe uses the currency of your account, the fake uses `usd`.
@@ -730,7 +782,7 @@ What Stripe says about a declined card is word for word, for the decline codes t
 
 If a test fails for its own reason and also had a hidden Stripe problem, the problem is printed below the failure. Parallel runs do not show that note, so run the test on its own to see it.
 
-[Laravel Cashier](https://laravel.com/docs/billing) 16 needs stripe-php 17.4 to 21, which the fake does not support yet.
+CASHIER
 
 Live keys are refused, and no full key is ever printed.
 

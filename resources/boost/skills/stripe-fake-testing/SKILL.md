@@ -156,4 +156,4 @@ Create cards from test tokens such as `tok_visa`, or attach test cards such as `
 
 ## Not supported
 
-Issuing, Treasury, Terminal, Identity, sources, `POST /v1/charges`, tiered prices, payment methods other than cards, and automatic tax on invoices. Laravel Cashier 16 needs a version of stripe-php that the fake does not support. Check the README's list of supported endpoints before planning a test.
+Issuing, Treasury, Terminal, Identity, sources, payment methods other than cards, US bank accounts (`us_bank_account`) and bank transfers (`customer_balance`), and automatic tax on invoices. `POST /v1/charges` refuses every source, as Stripe test mode does: create a PaymentIntent instead. Invoices and subscriptions are paid by card only. Every stripe-php release from 12.8.1 to 24.0.0 works. Check the README's list of supported endpoints before planning a test.
