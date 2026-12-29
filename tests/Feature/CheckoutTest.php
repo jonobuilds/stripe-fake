@@ -191,13 +191,14 @@ function billedLater(array $data = [], array $extra = []): array
 }
 
 it('takes the days before the billing date, and then whole periods', function (): void {
-    $session = session(billedLater());
+    $terms = billedLater();
+    $session = session($terms);
     $this->fake->checkout($session->id)->completes();
     $paid = stripe()->checkout->sessions->retrieve($session->id, ['expand' => ['subscription']]);
 
     expect($session->amount_total)->toBe(300)
         ->and($paid->payment_status)->toBe('paid')
-        ->and(periodOf($paid->subscription)[1])->toBe($session->created + 3 * DAY)
+        ->and(periodOf($paid->subscription)[1])->toBe($terms['subscription_data']['billing_cycle_anchor'])
         ->and($this->fake)->toHaveCaptured(300, 'gbp');
 
     $this->fake->subscription($paid->subscription->id)->renews();
