@@ -1,0 +1,238 @@
+<?php
+
+declare(strict_types=1);
+
+use JonoBuilds\StripeFake\Server\Answer;
+use JonoBuilds\StripeFake\Server\Request;
+use JonoBuilds\StripeFake\Server\Server;
+use JonoBuilds\StripeFake\StripeFake;
+use Stripe\StripeClient;
+use Stripe\Webhook;
+
+function stripeApi(Server $server, string $method, string $path, array $params = []): stdClass
+{
+    $answer = $server->answer(new Request($method, $path, ['authorization' => 'Bearer sk_test_pages', 'content-type' => 'application/x-www-form-urlencoded'], http_build_query($params)));
+    $body = json_decode((string) $answer?->body);
+    expect($answer?->status)->toBe(200, (string) $answer?->body);
+
+    return $body;
+}
+
+/** Opens a page as a browser does, without a key. A form is sent with POST. */
+function browse(Server $server, string $address, ?array $form = null): Answer
+{
+    $target = str_replace('http://127.0.0.1:12111', '', $address);
+
+    return $server->answer(new Request($form === null ? 'GET' : 'POST', $target, $form === null ? [] : ['content-type' => 'application/x-www-form-urlencoded'], http_build_query($form ?? [])));
+}
+
+function cardNumber(string $number): array
+{
+    return ['way' => 'card', 'number' => $number, 'expiry' => '12/34', 'cvc' => '123', 'name' => 'Ada'];
+}
+
+function sessionPage(Server $server, array $params = [], int $amount = 1200): stdClass
+{
+    return stripeApi($server, 'POST', '/v1/checkout/sessions', $params + [
+        'mode' => 'payment',
+        'line_items' => [['quantity' => 1, 'price_data' => ['currency' => 'gbp', 'unit_amount' => $amount, 'product_data' => ['name' => 'Tea <script>alert(1)</script>']]]],
+        'success_url' => 'https://shop.example/thanks?session={CHECKOUT_SESSION_ID}',
+        'customer_email' => 'ada@example.com',
+    ]);
+}
+
+function subscriber(Server $server): stdClass
+{
+    $customer = stripeApi($server, 'POST', '/v1/customers', ['email' => 'grace@example.com', 'payment_method' => 'pm_card_visa', 'invoice_settings' => ['default_payment_method' => 'pm_card_visa']]);
+    $price = stripeApi($server, 'POST', '/v1/prices', ['currency' => 'usd', 'unit_amount' => 2000, 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => 'Pro']]);
+
+    return stripeApi($server, 'POST', '/v1/subscriptions', ['customer' => $customer->id, 'items' => [['price' => $price->id]]]);
+}
+
+function openInvoice(Server $server): stdClass
+{
+    $customer = stripeApi($server, 'POST', '/v1/customers', ['email' => 'zoe@example.com', 'name' => 'Zoë (Ltd)']);
+    $invoice = stripeApi($server, 'POST', '/v1/invoices', ['customer' => $customer->id, 'collection_method' => 'send_invoice', 'days_until_due' => 30, 'currency' => 'eur']);
+    stripeApi($server, 'POST', '/v1/invoiceitems', ['customer' => $customer->id, 'invoice' => $invoice->id, 'amount' => 123456, 'currency' => 'eur', 'description' => 'Work']);
+
+    return stripeApi($server, 'POST', "/v1/invoices/{$invoice->id}/finalize");
+}
+
+it('pays on the page of a Checkout session', function () {
+    $server = new Server;
+    $session = sessionPage($server);
+
+    $page = browse($server, $session->url);
+    $paid = browse($server, $session->url, ['do' => 'pay', 'email' => 'ada@example.com'] + cardNumber('4242 4242 4242 4242'));
+    $after = stripeApi($server, 'GET', "/v1/checkout/sessions/{$session->id}");
+
+    expect($session->url)->toStartWith('http://127.0.0.1:12111/c/pay/')
+        ->and($page->status)->toBe(200)
+        ->and($page->headers['Content-Type'])->toStartWith('text/html')
+        ->and($page->body)->toContain('£12.00')->toContain('Tea &lt;script&gt;')->not->toContain('<script>alert')
+        ->and($paid->status)->toBe(303)
+        ->and($paid->headers['Location'])->toBe("https://shop.example/thanks?session={$session->id}")
+        ->and($after->status)->toBe('complete')
+        ->and($after->payment_status)->toBe('paid')
+        ->and(browse($server, $session->url)->body)->not->toContain('name="number"');
+});
+
+it('keeps the Checkout page open when the card is declined', function () {
+    $server = new Server;
+    $session = sessionPage($server);
+
+    $declined = browse($server, $session->url, ['do' => 'pay', 'email' => 'ada@example.com'] + cardNumber('4000000000009995'));
+
+    expect($declined->status)->toBe(200)
+        ->and($declined->body)->toContain('insufficient funds')
+        ->and(stripeApi($server, 'GET', "/v1/checkout/sessions/{$session->id}")->status)->toBe('open')
+        ->and(browse($server, $session->url, ['do' => 'pay', 'email' => 'ada@example.com'] + cardNumber('4242424242424242'))->status)->toBe(303);
+});
+
+it('accepts test cards only', function () {
+    $server = new Server;
+    $session = sessionPage($server);
+
+    $page = browse($server, $session->url, ['do' => 'pay', 'email' => 'ada@example.com'] + cardNumber('4111111111111111'));
+
+    expect($page->status)->toBe(200)
+        ->and($page->body)->toContain('class="problem"')
+        ->and(stripeApi($server, 'GET', "/v1/checkout/sessions/{$session->id}")->status)->toBe('open');
+});
+
+it('says how long a trial is free', function () {
+    $server = new Server;
+    $price = subscriber($server)->items->data[0]->price->id;
+    $session = sessionPage($server, ['mode' => 'subscription', 'line_items' => [['price' => $price, 'quantity' => 1]], 'subscription_data' => ['trial_period_days' => 7]]);
+
+    expect(browse($server, $session->url)->body)->toContain('$20.00 per month')->toContain('The first 7 days are free.');
+});
+
+it('opens a new Checkout page from a payment link', function () {
+    $server = new Server;
+    $price = stripeApi($server, 'POST', '/v1/prices', ['currency' => 'gbp', 'unit_amount' => 900, 'product_data' => ['name' => 'Tea']]);
+    $link = stripeApi($server, 'POST', '/v1/payment_links', ['line_items' => [['price' => $price->id, 'quantity' => 1]]]);
+
+    $first = browse($server, $link->url);
+    $second = browse($server, $link->url);
+
+    expect($link->url)->toStartWith('http://127.0.0.1:12111/b/test_')
+        ->and($first->status)->toBe(303)
+        ->and($first->headers['Location'])->not->toBe($second->headers['Location'])
+        ->and(browse($server, $first->headers['Location'])->body)->toContain('£9.00');
+});
+
+it('pays an invoice on its page, and has it as a PDF', function () {
+    $server = new Server;
+    $invoice = openInvoice($server);
+
+    $page = browse($server, $invoice->hosted_invoice_url);
+    $file = browse($server, $invoice->invoice_pdf);
+    browse($server, $invoice->hosted_invoice_url, ['do' => 'pay'] + cardNumber('4000000000000002'));
+    $before = stripeApi($server, 'GET', "/v1/invoices/{$invoice->id}")->status;
+    browse($server, $invoice->hosted_invoice_url, ['do' => 'pay'] + cardNumber('4242424242424242'));
+
+    expect($page->body)->toContain('€1,234.56')->toContain('Zoë')
+        ->and($file->headers['Content-Type'])->toBe('application/pdf')
+        ->and($file->body)->toStartWith('%PDF-')->toContain('%%EOF')
+        ->and($before)->toBe('open')
+        ->and(stripeApi($server, 'GET', "/v1/invoices/{$invoice->id}")->status)->toBe('paid');
+});
+
+it('has a receipt and a credit note that open', function () {
+    $server = new Server;
+    $session = sessionPage($server);
+    browse($server, $session->url, ['do' => 'pay', 'email' => 'ada@example.com'] + cardNumber('4242424242424242'));
+    $payment = stripeApi($server, 'GET', '/v1/payment_intents/'.stripeApi($server, 'GET', "/v1/checkout/sessions/{$session->id}")->payment_intent.'?expand[]=latest_charge');
+    $note = stripeApi($server, 'POST', '/v1/credit_notes', ['invoice' => openInvoice($server)->id, 'amount' => 1000]);
+
+    expect(browse($server, $payment->latest_charge->receipt_url)->body)->toContain('£12.00')
+        ->and(browse($server, $note->pdf)->body)->toStartWith('%PDF-');
+});
+
+it('cancels a subscription in the customer portal', function () {
+    $server = new Server;
+    $subscription = subscriber($server);
+    $settings = stripeApi($server, 'POST', '/v1/billing_portal/configurations', ['features' => [
+        'invoice_history' => ['enabled' => 'true'],
+        'payment_method_update' => ['enabled' => 'true'],
+        'subscription_cancel' => ['enabled' => 'true', 'mode' => 'at_period_end'],
+    ]]);
+    $portal = stripeApi($server, 'POST', '/v1/billing_portal/sessions', ['customer' => $subscription->customer, 'configuration' => $settings->id, 'return_url' => 'https://shop.example/account']);
+
+    $home = browse($server, $portal->url);
+    browse($server, $portal->url, ['do' => 'cancel', 'view' => 'cancel', 'subscription' => $subscription->id]);
+    $ending = stripeApi($server, 'GET', "/v1/subscriptions/{$subscription->id}")->cancel_at_period_end;
+    browse($server, $portal->url, ['do' => 'renew', 'subscription' => $subscription->id]);
+
+    expect($portal->url)->toStartWith('http://127.0.0.1:12111/p/')
+        ->and($home->body)->toContain('Pro')->toContain('https://shop.example/account')->toContain('Cancel subscription')
+        ->and($ending)->toBeTrue()
+        ->and(stripeApi($server, 'GET', "/v1/subscriptions/{$subscription->id}")->cancel_at_period_end)->toBeFalse();
+});
+
+it('keeps to what the portal allows, and to its own customer', function () {
+    $server = new Server;
+    $mine = subscriber($server);
+    $other = subscriber($server);
+    $closed = stripeApi($server, 'POST', '/v1/billing_portal/configurations', ['features' => ['invoice_history' => ['enabled' => 'true']]]);
+    $open = stripeApi($server, 'POST', '/v1/billing_portal/configurations', ['features' => ['subscription_cancel' => ['enabled' => 'true', 'mode' => 'immediately']]]);
+    $sessionWith = fn (stdClass $settings): string => stripeApi($server, 'POST', '/v1/billing_portal/sessions', ['customer' => $mine->customer, 'configuration' => $settings->id])->url;
+
+    browse($server, $sessionWith($closed), ['do' => 'cancel', 'view' => 'cancel', 'subscription' => $mine->id]);
+    browse($server, $sessionWith($open), ['do' => 'cancel', 'view' => 'cancel', 'subscription' => $other->id]);
+
+    expect(stripeApi($server, 'GET', "/v1/subscriptions/{$mine->id}")->status)->toBe('active')
+        ->and(stripeApi($server, 'GET', "/v1/subscriptions/{$other->id}")->status)->toBe('active');
+});
+
+it('asks the customer to approve a payment', function (string $answer, string $redirect, string $status) {
+    $server = new Server;
+    $payment = stripeApi($server, 'POST', '/v1/payment_intents', [
+        'amount' => 5000, 'currency' => 'gbp', 'payment_method' => 'pm_card_authenticationRequired', 'confirm' => 'true',
+        'return_url' => 'https://shop.example/back?order=1', 'automatic_payment_methods' => ['enabled' => 'true'],
+    ]);
+    $address = $payment->next_action->redirect_to_url->url;
+
+    $page = browse($server, $address);
+    $back = browse($server, $address, ['do' => $answer]);
+
+    expect($page->body)->toContain('Approve')
+        ->and($back->headers['Location'])->toStartWith('https://shop.example/back?order=1&')
+        ->toContain("payment_intent={$payment->id}")->toContain("redirect_status={$redirect}")
+        ->and(stripeApi($server, 'GET', "/v1/payment_intents/{$payment->id}")->status)->toBe($status);
+})->with([
+    'approved' => ['approve', 'succeeded', 'succeeded'],
+    'refused' => ['refuse', 'failed', 'requires_payment_method'],
+]);
+
+it('signs webhooks with the address of the page', function () {
+    $server = new Server(address: 'http://127.0.0.1:9000');
+    $invoice = openInvoice($server);
+
+    $webhook = json_decode((string) $server->answer(new Request('POST', '/_fake', ['authorization' => 'Bearer sk_test_pages'], '[["lastEvent","invoice.finalized"],["signedWith","whsec_test"]]'))?->body)->result;
+    $event = Webhook::constructEvent($webhook->payload, $webhook->signature, 'whsec_test');
+
+    expect($event->data->object->hosted_invoice_url)->toBe($invoice->hosted_invoice_url)
+        ->toStartWith('http://127.0.0.1:9000/i/');
+});
+
+it('says so when a page is gone', function () {
+    $server = new Server;
+    $session = sessionPage($server);
+    $server->answer(new Request('DELETE', '/_fake', ['authorization' => 'Bearer sk_test_pages']));
+
+    expect(browse($server, $session->url)->status)->toBe(404);
+});
+
+it('keeps the addresses of Stripe in a PHP test', function () {
+    StripeFake::install();
+
+    $session = (new StripeClient('sk_test_123'))->checkout->sessions->create([
+        'mode' => 'payment',
+        'line_items' => [['quantity' => 1, 'price_data' => ['currency' => 'gbp', 'unit_amount' => 1200, 'product_data' => ['name' => 'Tea']]]],
+        'success_url' => 'https://shop.example/thanks',
+    ]);
+
+    expect($session->url)->toStartWith('https://checkout.stripe.com/c/pay/');
+});

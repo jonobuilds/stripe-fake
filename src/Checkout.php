@@ -625,6 +625,7 @@ final class Checkout implements Endpoints
                 'tax_ids' => [],
             ],
             ...self::shownShipping($cart),
+            ...(isset($details['consent']) ? ['consent' => $details['consent']] : []), // Only the page of the local server asks for it.
             'custom_fields' => self::filledIn($session->map('custom_fields'), is_array($details['custom_fields'] ?? null) ? $details['custom_fields'] : []),
         ] + $session->values;
         $this->events->record('checkout.session.completed', $session);
@@ -717,14 +718,53 @@ final class Checkout implements Endpoints
         }
     }
 
-    /** The bank turned the card down, and the page stays open. */
-    public function decline(string $id, string $declineCode): void
+    /**
+     * The bank turned the card down, and the page stays open.
+     *
+     * @param  array<string, mixed>  $details  What the customer has filled in, when there is a page.
+     */
+    public function decline(string $id, string $declineCode, array $details = []): void
+    {
+        $this->attempt($id, 'pm_card_visa', $details, fn (PaymentIntent $payment) => $this->payments->decline($payment, $declineCode));
+    }
+
+    /**
+     * The customer did not authenticate the card, or did not approve the payment on the page of a method such as klarna. The page stays open.
+     *
+     * It follows the documentation.
+     *
+     * @link https://docs.stripe.com/error-codes#payment-intent-authentication-failure
+     *
+     * @param  array<string, mixed>  $details
+     */
+    public function refuse(string $id, string $method, array $details): void
+    {
+        $this->attempt($id, $method, $details, function (PaymentIntent $payment) use ($method): void {
+            $payment->types = $payment->types->including(RedirectMethods::isKnown($method) ? $method : PaymentTypes::CARD);
+            $payment->requireAction(null);
+            $this->payments->announce($payment);
+            RedirectMethods::isKnown($method) ? $this->payments->refuse($payment) : $payment->fail([
+                'type' => 'invalid_request_error',
+                'code' => 'payment_intent_authentication_failure',
+                'message' => 'The payment method failed authentication.',
+            ]);
+        });
+    }
+
+    /**
+     * @param  array<string, mixed>  $details
+     * @param  Closure(PaymentIntent): mixed  $fail
+     */
+    private function attempt(string $id, string $method, array $details, Closure $fail): void
     {
         $session = $this->open($id);
         $cart = $this->carts[$id];
         $this->ensureChosen($session, $cart);
         if ($session->text('mode') === 'setup' || $cart->basket->total() === 0) {
             throw new StripeFakeException("stripe-fake does not support declines() for the Checkout Session {$id}, which takes no payment.");
+        }
+        if (isset($details['address'])) {
+            $this->findForTax($session, $cart, $details);
         }
         if ($cart->basket->automaticTax?->isLocated() === false) {
             throw new StripeFakeException("stripe-fake does not support declines() for the Checkout Session {$id}, which has automatic tax and no address yet. Use a customer who has one.");
@@ -735,8 +775,8 @@ final class Checkout implements Endpoints
         $payment = $isPlan && $customer !== null && self::startsUnpaid($cart)
             ? $this->unpaidStart($session, $cart, $customer)
             : $cart->payment ?? $this->newPayment($session, $cart, $customer?->id);
-        $payment->paymentMethod = $this->newCard('pm_card_visa', $this->billingDetails($session, []), $session)->id;
-        $this->payments->decline($payment, $declineCode);
+        $payment->paymentMethod = $this->newCard($method, $this->billingDetails($session, $details), $session)->id;
+        $fail($payment);
         $this->payments->announce($payment);
         if ($cart->subscription !== null) {
             $session->values = ['subscription' => $cart->subscription->id, 'invoice' => $cart->subscription->latestInvoice?->id] + $session->values;
@@ -749,6 +789,52 @@ final class Checkout implements Endpoints
         } elseif ($customer !== null) {
             $this->billing->useCurrency($customer, $cart->basket->currency());
         }
+    }
+
+    /** Whether the page asks for a way to pay now. A promotion code can change that. */
+    public function asksForCard(string $id): bool
+    {
+        return $this->takesMoney($id) || $this->needsCard($this->open($id), $this->carts[$id]);
+    }
+
+    /** Whether money is taken as soon as the customer has filled in the page. */
+    public function takesMoney(string $id): bool
+    {
+        $session = $this->open($id);
+
+        $basket = $this->carts[$id]->basket;
+
+        return $session->text('mode') !== 'setup' && ($basket->total() > 0 || ($basket->custom() !== null && $basket->subtotal() === 0)); // Still to be chosen.
+    }
+
+    /** @return list<string> The types of payment method that the page offers and the fake can complete it with. */
+    public function waysToPay(string $id): array
+    {
+        $session = $this->open($id);
+
+        return array_values(array_filter([PaymentTypes::CARD, ...PaymentTypes::debits(), ...RedirectMethods::types()], function (string $type) use ($session, $id): bool {
+            try {
+                $this->ensureOffered($type === PaymentTypes::CARD ? 'pm_card_visa' : TestBankAccounts::SUCCESS[$type] ?? $type, $session, $this->carts[$id]);
+
+                return true;
+            } catch (StripeFakeException) {
+                return false;
+            }
+        }));
+    }
+
+    /** What the page shows, which older API versions keep out of the session until it is paid. */
+    public function basketOf(string $id): Basket
+    {
+        $this->open($id);
+
+        return $this->carts[$id]->basket;
+    }
+
+    /** @return array<array-key, mixed> What the session said about its subscription, such as a trial. */
+    public function subscriptionDataOf(string $id): array
+    {
+        return $this->carts[$id]->data('subscription_data');
     }
 
     private function needsCard(Record $session, Cart $cart): bool

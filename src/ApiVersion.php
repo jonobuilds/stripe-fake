@@ -54,6 +54,11 @@ enum ApiVersion: string
         return self::August2023->value.' to '.self::December2026->value;
     }
 
+    public static function newest(): self
+    {
+        return self::cases()[count(self::cases()) - 1];
+    }
+
     /** They begin with a date, so they sort by it. */
     public function isBefore(self $other): bool
     {

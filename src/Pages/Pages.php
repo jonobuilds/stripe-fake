@@ -1,0 +1,158 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake\Pages;
+
+use Closure;
+use JonoBuilds\StripeFake\Billing;
+use JonoBuilds\StripeFake\Browser;
+use JonoBuilds\StripeFake\BrowserSetup;
+use JonoBuilds\StripeFake\Checkout;
+use JonoBuilds\StripeFake\Events;
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\Inside;
+use JonoBuilds\StripeFake\Library;
+use JonoBuilds\StripeFake\PaymentIntent;
+use JonoBuilds\StripeFake\PaymentIntents;
+use JonoBuilds\StripeFake\PaymentLinks;
+use JonoBuilds\StripeFake\Record;
+use JonoBuilds\StripeFake\RedirectMethods;
+use JonoBuilds\StripeFake\Server\Answer;
+use JonoBuilds\StripeFake\SetupIntent;
+use JonoBuilds\StripeFake\SetupIntents;
+use JonoBuilds\StripeFake\StripeError;
+
+/**
+ * The pages that a person can open in a browser, for the local server. PageAddresses says where.
+ *
+ * @internal
+ */
+final readonly class Pages
+{
+    private CheckoutScreen $checkoutScreen;
+
+    private InvoiceScreen $invoices;
+
+    private PortalScreen $portal;
+
+    public function __construct(
+        private Library $library,
+        private Billing $billing,
+        private Checkout $checkout,
+        private PaymentLinks $links,
+        private PaymentIntents $payments,
+        private SetupIntents $setups,
+        private Events $events,
+        Inside $inside,
+    ) {
+        $this->checkoutScreen = new CheckoutScreen($library, $checkout);
+        $this->invoices = new InvoiceScreen($library, $payments);
+        $this->portal = new PortalScreen($library, $inside, $setups);
+    }
+
+    /**
+     * What answers at a path, or null when this fake has no such object. The IDs in the paths are random, so nobody finds the page of another key.
+     *
+     * @return (Closure(string, array<array-key, mixed>, array<array-key, mixed>): Answer)|null With the method, the query and the form.
+     */
+    public function at(string $path): ?Closure
+    {
+        if (preg_match('#^/c/pay/([^/]+)(/thanks)?$#', $path, $match) === 1) {
+            $session = $this->library->onAnyAccount('checkout.session', $match[1]);
+
+            return $session === null ? null : fn (string $method, array $query, array $form): Answer => isset($match[2]) ? $this->checkoutScreen->thanks($session) : $this->checkoutScreen->answer($session, $method, $form);
+        }
+        if (preg_match('#^/i/([^/]+)$#', $path, $match) === 1) {
+            $invoice = $this->billing->invoiceAnywhere($match[1]);
+
+            return $invoice === null ? null : fn (string $method, array $query, array $form): Answer => $this->invoices->answer($invoice, $method, $form);
+        }
+        if (preg_match('#^/invoice/([^/]+)/pdf$#', $path, $match) === 1) {
+            $invoice = $this->billing->invoiceAnywhere($match[1]);
+
+            return $invoice === null ? null : fn (): Answer => $this->invoices->file($invoice);
+        }
+        if (preg_match('#^/credit_notes/([^/]+)/pdf$#', $path, $match) === 1) {
+            $note = $this->library->onAnyAccount('credit_note', $match[1]);
+
+            return $note === null ? null : fn (): Answer => $this->invoices->creditNote($note);
+        }
+        if (preg_match('#^/receipts/payment/([^/]+)$#', $path, $match) === 1) {
+            $payment = $this->payments->withChargeAnywhere($match[1]);
+
+            return $payment === null ? null : fn (): Answer => $this->invoices->receipt($payment, $match[1]);
+        }
+        if (preg_match('#^/authenticate/([^/]+)$#', $path, $match) === 1) {
+            $one = $this->payments->onAnyAccount($match[1]) ?? $this->setups->onAnyAccount($match[1]);
+
+            return $one === null ? null : fn (string $method, array $query, array $form): Answer => $this->authenticate($one, $method, $form);
+        }
+        if (str_starts_with($path, '/b/')) {
+            $link = $this->withAddress('payment_link', 'url', 'https://buy.stripe.com/'.substr($path, 3));
+
+            return $link === null ? null : fn (): Answer => $this->openLink($link->id);
+        }
+        $portal = $this->withAddress('billing_portal.session', 'url', "https://billing.stripe.com{$path}");
+        if ($portal !== null) {
+            return fn (string $method, array $query, array $form): Answer => $this->portal->answer($portal, $method, $query, $form);
+        }
+        $login = $this->withAddress('billing_portal.configuration', 'login_page.url', "https://billing.stripe.com{$path}");
+
+        return $login === null ? null : fn (string $method, array $query, array $form): Answer => $this->portal->signIn($login, $method, $form);
+    }
+
+    private function withAddress(string $kind, string $field, string $address): ?Record
+    {
+        foreach ($this->library->everywhere($kind) as $record) {
+            if (Html::text($record->values, $field) === $address) {
+                return $record;
+            }
+        }
+
+        return null;
+    }
+
+    /** Everybody who opens a payment link gets a Checkout Session of their own. */
+    private function openLink(string $id): Answer
+    {
+        try {
+            return Html::go('/c/pay/'.$this->links->open($id, $this->events->version()));
+        } catch (StripeFakeException|StripeError $problem) {
+            return Html::say('This link does not work', $problem->getMessage(), status: 404);
+        }
+    }
+
+    /**
+     * The page of the bank, or of a provider such as Klarna, for a payment that your own page began. It sends the customer back.
+     *
+     * @link https://docs.stripe.com/payments/3d-secure/authentication-flow#when-to-use-3d-secure
+     *
+     * @param  array<array-key, mixed>  $form
+     */
+    private function authenticate(PaymentIntent|SetupIntent $of, string $method, array $form): Answer
+    {
+        $name = $of instanceof PaymentIntent ? 'payment_intent' : 'setup_intent';
+        $shown = $of->toArray($this->events->version());
+        $back = Html::text($shown, 'next_action.redirect_to_url.return_url');
+        if ($back === '') {
+            return Html::say('There is nothing to approve', 'The status is '.$of->status.'.');
+        }
+        $type = $of instanceof PaymentIntent ? $this->payments->methodOf($of)?->type() ?? 'card' : 'card';
+        if ($method !== 'POST') {
+            return CardForm::approve(RedirectMethods::isKnown($type) ? $type : 'card', $of instanceof PaymentIntent ? 'To pay: '.Html::money($of->amount, $of->currency) : 'To save it for later payments.');
+        }
+        $browser = $of instanceof PaymentIntent ? new Browser($this->payments, $of->id) : new BrowserSetup($this->setups, $of->id);
+        try {
+            Html::text($form, 'do') === 'approve' ? $browser->completesAuthentication() : $browser->failsAuthentication();
+        } catch (StripeFakeException $problem) {
+            return Html::say('This does not work', $problem->getMessage());
+        }
+        $address = explode('#', $back, 2)[0];
+        $fragment = substr($back, strlen($address));
+
+        return Html::go($address.(str_contains($address, '?') ? '&' : '?').http_build_query([
+            $name => $of->id, "{$name}_client_secret" => Html::text($shown, 'client_secret'), 'redirect_status' => Html::text($form, 'do') === 'approve' ? 'succeeded' : 'failed',
+        ]).$fragment);
+    }
+}
