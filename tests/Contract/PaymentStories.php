@@ -6,6 +6,7 @@ namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
 use JonoBuilds\StripeFake\Tests\Version;
+use Stripe\PaymentIntent;
 
 /** Stories about payments that are not by card, about raising an authorisation and about charges without a payment. */
 final class PaymentStories
@@ -25,6 +26,12 @@ final class PaymentStories
     private static function transfer(string $customer, array $extra = []): array
     {
         return $extra + ['amount' => 2000, 'currency' => 'gbp', 'customer' => $customer, 'confirm' => true, 'description' => 'Mugs', 'payment_method_data' => ['type' => 'customer_balance']] + self::TRANSFER + self::of('customer_balance');
+    }
+
+    /** Stripe only deletes a customer without cash. */
+    public static function spend(Story $story, string $customer, int $amount): PaymentIntent
+    {
+        return $story->stripe->paymentIntents->applyCustomerBalance($story->stripe->paymentIntents->create(self::transfer($customer, ['amount' => $amount]))->id);
     }
 
     /** @return array<string, mixed> */
@@ -108,9 +115,7 @@ final class PaymentStories
                 $story->tell('movements', fn () => $stripe->customers->allCashBalanceTransactions($customer));
                 $story->tell('used after all', fn () => $stripe->paymentIntents->applyCustomerBalance($payment));
                 $story->tell('deleted with cash', fn () => $stripe->customers->delete($customer));
-                // Stripe only deletes a customer without cash.
-                $last = $stripe->paymentIntents->create(self::transfer($customer, ['amount' => 500]))->id;
-                $stripe->paymentIntents->applyCustomerBalance($last);
+                self::spend($story, $customer, 500);
             },
             'bank transfer that Stripe applies' => function (Story $story): void {
                 $stripe = $story->stripe;

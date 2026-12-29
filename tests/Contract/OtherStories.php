@@ -182,6 +182,7 @@ final class OtherStories
                 $story->tell('money in', fn () => $story->stripe->testHelpers->customers->fundCashBalance($customer, ['amount' => 5000, 'currency' => 'gbp']));
                 $story->tell('filled', fn () => $story->soon(fn () => $of->retrieveCashBalance($customer), fn ($now): bool => $now->available !== null));
                 $story->tell('movements', fn () => $of->allCashBalanceTransactions($customer));
+                $story->remove(fn () => PaymentStories::spend($story, $customer, 5000));
             },
             'events' => function (Story $story): void {
                 $customer = $story->customer(null);
