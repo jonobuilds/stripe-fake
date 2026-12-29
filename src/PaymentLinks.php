@@ -137,7 +137,7 @@ final readonly class PaymentLinks implements Endpoints
     {
         $id = Id::make('plink');
         $lines = is_array($given['line_items'] ?? null) ? $given['line_items'] : [];
-        $basket = $this->reader->read($lines, $request->account(), metadata: null);
+        $basket = $this->reader->read($lines, $request->account(), for: BasketKind::PaymentLink, metadata: null);
 
         return [
             ...$given,

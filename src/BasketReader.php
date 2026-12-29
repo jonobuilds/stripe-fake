@@ -20,11 +20,10 @@ final readonly class BasketReader
     /**
      * @param  array<array-key, mixed>  $given  What Input has read.
      * @param  bool  $isTrial  Whether plans cost nothing yet.
-     * @param  int  $quantity  Of a line that names none. Checkout refuses that.
      * @param  array{}|null  $metadata  What a line without metadata shows.
      * @param  array<int, string>  $ids  Of the lines that were there before, by place.
      */
-    public function read(array $given, ?string $account, bool $isTrial = false, int $quantity = 0, ?array $metadata = [], array $ids = []): Basket
+    public function read(array $given, ?string $account, bool $isTrial = false, BasketKind $for = BasketKind::Checkout, ?array $metadata = [], array $ids = []): Basket
     {
         $lines = $extras = [];
         $currency = null;
@@ -35,14 +34,7 @@ final readonly class BasketReader
                 throw StripeError::refusedValue("All prices need the same currency. {$price->id} is in {$price->currency}, not in {$currency}.", "line_items[{$place}]");
             }
             $currency = $price->currency;
-            $count = is_int($one['quantity'] ?? null) ? $one['quantity'] : $quantity;
-            // Checked in Stripe test mode on 2026-12-28. A quote shows a quantity of one for such a price.
-            if ($price->isMetered() && $count > $quantity) {
-                throw StripeError::refusedValue('A price that is billed by usage takes no quantity.', "line_items[{$place}]");
-            }
-            if ($count < 1 && ! $price->isMetered()) {
-                throw StripeError::refusedValue('This line needs a quantity.', "line_items[{$place}]");
-            }
+            $count = $this->quantity(is_int($one['quantity'] ?? null) ? $one['quantity'] : null, $price, $for, "line_items[{$place}]");
             $item = new InvoiceItem('', $price, $count, $isTrial && $price->recurring !== null ? 0 : $price->total($count), $account);
             $item->description = $this->catalogue->nameOf($price);
             $item->taxRates = $this->rates($one['tax_rates'] ?? null, $account, "line_items[{$place}][tax_rates]");
@@ -55,6 +47,43 @@ final readonly class BasketReader
         }
 
         return new Basket($lines, [], extras: $extras);
+    }
+
+    /**
+     * How many a line has. A price that is billed by usage takes no quantity, not even zero.
+     *
+     * Checked in Stripe test mode on 2026-12-29, on 2023-10-16, 2025-08-27.basil and 2026-12-16.endive.
+     *
+     * @param  int|null  $sent  Null when the line names none.
+     */
+    private function quantity(?int $sent, Price $price, BasketKind $for, string $line): int
+    {
+        if ($for === BasketKind::Quote) {
+            return match (true) {
+                $sent !== null && $sent < 0 => throw StripeError::refusedValue('A quantity cannot be negative.', "{$line}[quantity]"),
+                $sent !== null && $price->isMetered() => throw self::takesNoQuantity($line),
+                default => $sent ?? 1, // Also of a price that is billed by usage.
+            };
+        }
+        if ($sent === null) {
+            return match (true) {
+                $for === BasketKind::PaymentLink => throw StripeError::missingParameter("{$line}[quantity]"),
+                $price->isMetered() => 0,
+                default => throw StripeError::refusedValue('This line needs a quantity.', $line),
+            };
+        }
+
+        return match (true) {
+            $sent < 1 => throw StripeError::notAnInteger("{$line}[quantity]"),
+            // A payment link does not sell such a price at all.
+            $price->isMetered() => throw self::takesNoQuantity($for === BasketKind::PaymentLink ? "{$line}[price]" : $line),
+            default => $sent,
+        };
+    }
+
+    private static function takesNoQuantity(string $param): StripeError
+    {
+        return StripeError::refusedValue('A price that is billed by usage takes no quantity, and a payment link cannot sell one.', $param);
     }
 
     /** @param  array<array-key, mixed>  $given */

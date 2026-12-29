@@ -4,13 +4,17 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use LogicException;
 
 /** @internal */
 final class Price
 {
-    /** @link https://docs.stripe.com/api/prices/create "at most 12 decimal places" */
-    private const DECIMALS = 12;
+    /** Stripe takes "at most 12 decimal places". Two halves of them keep every product below what an integer holds. */
+    private const HALF_OF_DECIMALS = 6;
+
+    /** The largest quantity and the largest sum that can be counted without a float. */
+    private const MOST = 1_000_000_000_000;
 
     public readonly string $id;
 
@@ -201,13 +205,23 @@ final class Price
             : intdiv($quantity + ($this->transform['round'] === 'up' ? $this->transform['divide_by'] - 1 : 0), $this->transform['divide_by']);
     }
 
-    /** A fraction of the smallest unit is rounded, and half of one goes up. Checked in Stripe test mode on 2026-12-28. */
+    /**
+     * A fraction of the smallest unit is rounded, and half of one goes up. Checked in Stripe test mode on 2026-12-28.
+     *
+     * @link https://docs.stripe.com/api/prices/create#create_price-unit_amount_decimal
+     */
     private static function times(string $amount, int $quantity): int
     {
+        if ($quantity > self::MOST || (float) $amount * $quantity > self::MOST) {
+            throw new StripeFakeException("stripe-fake does not support {$quantity} units of a price at {$amount} each, because the sum is too large to count exactly.");
+        }
         [$whole, $fraction] = explode('.', $amount) + [1 => ''];
-        $one = 10 ** self::DECIMALS;
+        [$high, $low] = str_split(str_pad($fraction, 2 * self::HALF_OF_DECIMALS, '0'), self::HALF_OF_DECIMALS);
+        $one = 10 ** self::HALF_OF_DECIMALS;
+        $lowest = (int) $low * $quantity;
+        $highest = (int) $high * $quantity + intdiv($lowest, $one);
 
-        return (int) $whole * $quantity + intdiv((int) str_pad($fraction, self::DECIMALS, '0') * $quantity + intdiv($one, 2), $one);
+        return (int) $whole * $quantity + intdiv($highest, $one) + ($highest % $one >= intdiv($one, 2) ? 1 : 0);
     }
 
     /** An amount as a whole number. Null when it has a fraction of the smallest unit. */

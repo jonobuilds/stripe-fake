@@ -247,8 +247,9 @@ final class Catalogue
         foreach ($params->each('tiers') as $given) {
             $tiers[] = $this->tier($given, $tiers === [] ? null : $tiers[count($tiers) - 1]);
         }
-        if ($tiers !== [] && $params->has('transform_quantity')) {
-            throw StripeError::refusedValue('A price takes tiers or transform_quantity, not both.', 'tiers');
+        // Checked in Stripe test mode on 2026-12-29 for a plan, which has the other name.
+        if ($tiers !== [] && ($params->has('transform_quantity') || $params->has('transform_usage'))) {
+            throw StripeError::refusedValue('A price takes tiers or packages, not both.', 'tiers');
         }
         if ($scheme === null) {
             return [null, []];

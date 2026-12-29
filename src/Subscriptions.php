@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
-use LogicException;
 
 /**
  * The Subscription endpoints and the rules that Stripe has for them.
@@ -150,11 +149,13 @@ final readonly class Subscriptions implements Endpoints
     public function startInCheckout(Subscription $subscription, Customer $customer, array $fees, bool $isUnpaid, ?PaymentIntent $earlier, ApiVersion $version): void
     {
         $subscription->ownDiscounts();
-        $invoice = $this->firstInvoice($subscription, $customer, $fees, true, $version) ?? throw new LogicException('Checkout bills what it sells.');
-        $invoice->isPaidInCheckout = ! $isUnpaid;
-        $invoice->payment = $earlier;
+        $invoice = $this->firstInvoice($subscription, $customer, $fees, true, $version);
+        if ($invoice !== null) { // Newer API versions make none for usage alone.
+            $invoice->isPaidInCheckout = ! $isUnpaid;
+            $invoice->payment = $earlier;
+        }
         $params = Parameters::ofPage(RecordedRequest::fromStripePhp('POST', '/v1/checkout/sessions', [], [], 0));
-        $start = fn (): Response => $invoice->total() > 0
+        $start = fn (): Response => $invoice !== null && $invoice->total() > 0
             ? $this->startWithPayment($subscription, $customer, $invoice, $isUnpaid ? 'default_incomplete' : 'allow_incomplete', false, $params, $version)
             : $this->startWithoutPayment($subscription, $customer, $invoice, 'allow_incomplete', $params, $version, isCardNeeded: false);
         $succeeds = new PlannedOutcome(Outcome::Succeeds);

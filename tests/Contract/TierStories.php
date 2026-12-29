@@ -77,13 +77,17 @@ final class TierStories
                     'two amounts' => ['tiers' => [['up_to' => 5, 'unit_amount' => 1, 'unit_amount_decimal' => '1'], $end]],
                     'negative amount' => ['tiers' => [['up_to' => 5, 'flat_amount' => -1], $end]],
                     'fraction of a flat amount' => ['tiers' => [['up_to' => 5, 'flat_amount_decimal' => '10.4'], $end]],
+                    'two ends' => ['tiers' => [$end, $end]],
+                    'the same border twice' => ['tiers' => [['up_to' => 5, 'unit_amount' => 1], ['up_to' => 5, 'unit_amount' => 1], $end]],
+                    'empty tiers' => ['tiers' => ''],
                     'unknown part' => ['tiers' => [['up_to' => 5, 'unit_amount' => 1, 'other' => 1], $end]],
                 ] as $mistake => $change) {
                     $story->tell($mistake, fn () => $price($change + self::GRADUATED));
                 }
-                foreach (['one' => ['divide_by' => 1, 'round' => 'up'], 'other rounding' => ['divide_by' => 2, 'round' => 'nearest'], 'no rounding' => ['divide_by' => 2], 'no number' => ['round' => 'up']] as $mistake => $given) {
+                foreach (['one' => ['divide_by' => 1, 'round' => 'up'], 'other rounding' => ['divide_by' => 2, 'round' => 'nearest'], 'no rounding' => ['divide_by' => 2], 'no number' => ['round' => 'up'], 'nothing' => '', 'a fraction' => ['divide_by' => '2.5', 'round' => 'up'], 'a word' => ['divide_by' => 'ten', 'round' => 'up']] as $mistake => $given) {
                     $story->tell("packages of {$mistake}", fn () => $price(['transform_quantity' => $given] + self::PACKAGES));
                 }
+                $story->tell('a plan with packages', fn () => $story->stripe->plans->create(['currency' => 'gbp', 'interval' => 'month', 'product' => $product, 'transform_usage' => ['divide_by' => 10, 'round' => 'up']] + self::GRADUATED));
                 $customer = $story->customer(null);
                 $story->tell('inside a subscription', fn () => $story->stripe->subscriptions->create(['customer' => $customer, 'items' => [['price_data' => ['currency' => 'gbp', 'product' => $product, 'recurring' => ['interval' => 'month'], 'tiers' => self::TIERS]]]]));
                 $story->tell('packages inside a subscription', fn () => $story->stripe->subscriptions->create(['customer' => $customer, 'items' => [['price_data' => ['currency' => 'gbp', 'product' => $product, 'recurring' => ['interval' => 'month']] + self::PACKAGES]]]));
@@ -196,6 +200,13 @@ final class TierStories
                     self::look($story, "{$step}, invoice", $subscription->id);
                 }
             }),
+            'change packages with a tax inside' => self::story(function (Story $story, Closure $price) use ($now): void {
+                $customer = $story->customer(hasClock: true);
+                $subscription = $story->stripe->subscriptions->create(['customer' => $customer, 'items' => [['price' => $price(self::PACKAGES)->id, 'quantity' => 17]], 'default_tax_rates' => [$story->taxRate(['inclusive' => true])]]);
+                $story->daysPass(10, $subscription->id);
+                $story->tell('changed', fn () => $story->stripe->subscriptions->update($subscription->id, ['items' => [['id' => $subscription->items->data[0]->id, 'quantity' => 33]]] + $now));
+                self::look($story, 'paid', $subscription->id);
+            }),
             'change tiers with a discount' => self::story(function (Story $story, Closure $price) use ($now): void {
                 $customer = $story->customer(hasClock: true);
                 $subscription = $story->stripe->subscriptions->create(['customer' => $customer, 'items' => [['price' => $price(self::GRADUATED)->id, 'quantity' => 7]], ...self::reduced($story->coupon(['percent_off' => 15]))]);
@@ -238,6 +249,15 @@ final class TierStories
                 $accepted = $quotes->accept($quote->id);
                 self::look($story, 'invoice', (string) $accepted->subscription);
             }),
+            'quote for none' => self::story(function (Story $story, Closure $price): void {
+                $customer = $story->customer();
+                $quotes = $story->stripe->quotes;
+                $id = $story->tell('created', fn () => $quotes->create(['customer' => $customer, 'line_items' => [['price' => $price(self::GRADUATED)->id, 'quantity' => 0], ['price' => $price(['recurring' => null, 'unit_amount' => 500])->id, 'quantity' => 0]], 'expand' => ['line_items']]))->id;
+                $story->tell('less than none', fn () => $quotes->create(['customer' => $customer, 'line_items' => [['price' => $price(['unit_amount' => 500])->id, 'quantity' => -1]]]));
+                $quotes->finalizeQuote($id);
+                $accepted = $quotes->accept($id);
+                self::look($story, 'invoice', (string) $accepted->subscription);
+            }),
             'schedule with tiers' => self::story(function (Story $story, Closure $price): void {
                 $customer = $story->customer(hasClock: true);
                 $graduated = $price(self::GRADUATED)->id;
@@ -257,6 +277,71 @@ final class TierStories
         $prices = [self::GRADUATED, self::VOLUME, self::PACKAGES];
 
         return [
+            'usage that is sold' => self::story(function (Story $story, Closure $price): void {
+                $customer = $story->customer();
+                $stripe = $story->stripe;
+                $metered = $price(['unit_amount' => 10, 'recurring' => self::meteredBy(self::meter($story))])->id;
+                $lines = fn (string $id, ?int $quantity): array => ['line_items' => [['price' => $id] + ($quantity === null ? [] : ['quantity' => $quantity])], 'expand' => ['line_items']];
+                foreach (['usage' => $metered, 'seats' => $price(['unit_amount' => 100])->id] as $kind => $id) {
+                    foreach (['without a quantity' => null, 'none' => 0, 'one' => 1, 'two' => 2, 'less than none' => -1] as $step => $quantity) {
+                        $story->tell("{$kind} in Checkout, {$step}", fn () => $stripe->checkout->sessions->create(['mode' => 'subscription', 'success_url' => 'https://example.com'] + $lines($id, $quantity))->line_items);
+                        $quote = $story->tell("{$kind} in a quote, {$step}", fn () => $stripe->quotes->create(['customer' => $customer] + $lines($id, $quantity)));
+                        if ($quote !== null) {
+                            $story->remove(fn () => $stripe->quotes->cancel($quote->id));
+                        }
+                        if ($kind === 'usage' || (int) $quantity < 1) {
+                            $story->tell("{$kind} in a payment link, {$step}", fn () => $stripe->paymentLinks->create($lines($id, $quantity)));
+                        }
+                    }
+                }
+                $quote = $stripe->quotes->create(['customer' => $customer] + $lines($metered, null));
+                $kept = $quote->line_items->data[0]->id;
+                $story->tell('kept with a quantity', fn () => $stripe->quotes->update($quote->id, ['line_items' => [['id' => $kept, 'quantity' => 1]]]));
+                $story->tell('kept', fn () => $stripe->quotes->update($quote->id, ['line_items' => [['id' => $kept]], 'expand' => ['line_items']]));
+                $stripe->quotes->finalizeQuote($quote->id);
+                $accepted = $stripe->quotes->accept($quote->id);
+                $story->tell('subscription', fn () => $stripe->subscriptions->retrieve((string) $accepted->subscription));
+                $story->tell('invoices', fn () => $stripe->invoices->all(['customer' => $customer]));
+            }),
+            'checkout of usage' => self::story(function (Story $story, Closure $price): void {
+                $sessions = $story->stripe->checkout->sessions;
+                $customer = $story->customer(null);
+                $metered = $price(['recurring' => self::meteredBy(self::meter($story))] + self::GRADUATED)->id;
+                foreach (['usage alone' => [], 'usage and seats' => [['price' => $price(self::GRADUATED)->id, 'quantity' => 6]]] as $step => $more) {
+                    $id = $sessions->create(['mode' => 'subscription', 'customer' => $customer, 'success_url' => 'https://example.com', 'line_items' => [['price' => $metered], ...$more]])->id;
+                    $story->completes($id);
+                    $story->tell($step, fn () => $story->soon(fn () => $sessions->retrieve($id, ['expand' => ['line_items', 'subscription.latest_invoice']]), fn ($session): bool => $session->status === 'complete'));
+                }
+            }),
+            'usage until another day' => self::story(function (Story $story, Closure $price): void {
+                $customer = $story->customer(hasClock: true);
+                $recurring = self::meteredBy(self::meter($story));
+                $items = [['price' => $price(['recurring' => $recurring] + self::GRADUATED)->id], ['price' => $price(self::GRADUATED)->id, 'quantity' => 7]];
+                $from = ['billing_cycle_anchor' => time() + 10 * 86400] + self::reduced($story->coupon(['percent_off' => 15]));
+                foreach (['usage alone' => [$items[0]], 'usage and seats' => $items] as $step => $chosen) {
+                    $id = $story->tell($step, fn () => $story->stripe->subscriptions->create(['customer' => $customer, 'items' => $chosen] + $from))->id;
+                    $story->tell("{$step}, invoices", fn () => $story->stripe->invoices->all(['subscription' => $id]));
+                    $story->tell("{$step}, next", fn () => self::preview($story->stripe, $id));
+                }
+            }),
+            'usage since another day' => self::story(function (Story $story, Closure $price): void {
+                $customer = $story->customer(hasClock: true);
+                $items = [['price' => $price(['recurring' => self::meteredBy(self::meter($story))] + self::GRADUATED)->id], ['price' => $price(self::GRADUATED)->id, 'quantity' => 7]];
+                foreach (['usage alone' => [$items[0]], 'usage and seats' => $items] as $step => $chosen) {
+                    $id = $story->tell($step, fn () => $story->stripe->subscriptions->create(['customer' => $customer, 'items' => $chosen, 'backdate_start_date' => time() - 10 * 86400]))->id;
+                    $story->tell("{$step}, invoices", fn () => $story->stripe->invoices->all(['subscription' => $id]));
+                    $story->tell("{$step}, next", fn () => self::preview($story->stripe, $id));
+                }
+            }),
+            'usage joins a plan' => self::changing([], self::GRADUATED, 7, function (Story $story, Subscription $subscription, Closure $price): void {
+                $story->daysPass(10, $subscription->id);
+                $metered = $price(['unit_amount' => 10, 'recurring' => self::meteredBy(self::meter($story))])->id;
+                $story->tell('joined', fn () => $story->stripe->subscriptions->update($subscription->id, ['items' => [['price' => $metered]], 'proration_behavior' => 'always_invoice']));
+                $story->tell('invoices', fn () => $story->stripe->invoices->all(['subscription' => $subscription->id]));
+                $story->tell('items', fn () => $story->stripe->invoiceItems->all(['customer' => $subscription->customer]));
+            }),
+            // The sum of the first price ends in half a penny, which goes up.
+            'a lot of usage' => self::use([['unit_amount_decimal' => '0.5'], ['unit_amount_decimal' => '0.040000000001']], 20_000_001, hasMeter: ! Version::isBefore('2025-03-31.basil')),
             ...(Version::isBefore('2025-03-31.basil') ? ['reported usage of tiers and packages' => self::use($prices, 12, hasMeter: false)] : []),
             ...(Version::has('Billing\Meter') ? [
                 'metered usage of tiers and packages' => self::use($prices, 12),
@@ -284,11 +369,8 @@ final class TierStories
             $customer = $stripe->customers->create(['test_clock' => $clock, 'payment_method' => 'pm_card_visa', 'invoice_settings' => ['default_payment_method' => 'pm_card_visa'], 'description' => self::NAME])->id;
             $story->follow($customer);
             $name = 'stripe_fake_'.bin2hex(random_bytes(4));
-            $meter = $hasMeter ? $stripe->billing->meters->create(['display_name' => self::NAME, 'event_name' => $name, 'default_aggregation' => ['formula' => 'sum']])->id : null;
-            if ($meter !== null) {
-                $story->remove(fn () => $stripe->billing->meters->deactivate($meter));
-            }
-            $recurring = ['recurring' => ['interval' => 'week', 'usage_type' => 'metered'] + ($meter === null ? [] : ['meter' => $meter])];
+            $meter = $hasMeter ? self::meter($story, $name) : null;
+            $recurring = ['recurring' => self::meteredBy($meter, 'week')];
             $items = array_map(fn (array $params): array => ['price' => $price($recurring + $params)->id], $prices);
             $subscription = $story->tell('created', fn () => $stripe->subscriptions->create(['customer' => $customer, 'items' => $items] + $more));
             $story->tell('first', fn () => $stripe->invoices->all(['subscription' => $subscription->id]));
@@ -316,6 +398,24 @@ final class TierStories
             $story->tell('ended', fn () => $stripe->subscriptions->cancel($subscription->id, ['invoice_now' => true, 'prorate' => true]));
             $story->tell('last', fn () => $stripe->invoices->all(['subscription' => $subscription->id, 'limit' => 1]));
         });
+    }
+
+    /** The ID of a new meter. Null where a price can still do without one, because usage is reported for an item. */
+    private static function meter(Story $story, ?string $event = null): ?string
+    {
+        if ($event === null && Version::isBefore('2025-03-31.basil')) {
+            return null;
+        }
+        $id = $story->stripe->billing->meters->create(['display_name' => self::NAME, 'event_name' => $event ?? 'stripe_fake_'.bin2hex(random_bytes(4)), 'default_aggregation' => ['formula' => 'sum']])->id;
+        $story->remove(fn () => $story->stripe->billing->meters->deactivate($id));
+
+        return $id;
+    }
+
+    /** @return array<string, string> */
+    private static function meteredBy(?string $meter, string $interval = 'month'): array
+    {
+        return ['interval' => $interval, 'usage_type' => 'metered'] + ($meter === null ? [] : ['meter' => $meter]);
     }
 
     /**

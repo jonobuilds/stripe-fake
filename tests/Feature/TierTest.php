@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
@@ -92,10 +94,36 @@ it('refuses tiers that Stripe refuses', function (array $change, string $param) 
 })->with([
     'no last tier' => [['tiers' => [['up_to' => 5, 'unit_amount' => 1]]], 'tiers[0][up_to]'],
     'wrong order' => [['tiers' => [['up_to' => 5, 'unit_amount' => 1], ['up_to' => 4, 'unit_amount' => 1], ['up_to' => 'inf', 'unit_amount' => 1]]], 'tiers[1][up_to]'],
+    'the same border twice' => [['tiers' => [['up_to' => 5, 'unit_amount' => 1], ['up_to' => 5, 'unit_amount' => 1], ['up_to' => 'inf', 'unit_amount' => 1]]], 'tiers[1][up_to]'],
+    'two ends' => [['tiers' => [['up_to' => 'inf', 'unit_amount' => 1], ['up_to' => 'inf', 'unit_amount' => 1]]], 'tiers[1][up_to]'],
+    'empty tiers' => [['tiers' => ''], 'tiers'],
     'no amount' => [['tiers' => [['up_to' => 'inf']]], 'amount'],
     'an amount of its own' => [['unit_amount' => 5], 'amount'],
     'packages' => [['transform_quantity' => ['divide_by' => 10, 'round' => 'up']], 'tiers'],
 ]);
+
+it('refuses a plan with tiers and packages', function () {
+    $error = thrownBy(fn () => stripe()->plans->create(['currency' => 'gbp', 'interval' => 'month', 'product' => ['name' => 'Seats'], 'billing_scheme' => 'tiered', 'tiers_mode' => 'volume', 'tiers' => SEAT_TIERS, 'transform_usage' => ['divide_by' => 10, 'round' => 'up']]));
+
+    expect($error)->toBeInstanceOf(InvalidRequestException::class)
+        ->and([$error->getHttpStatus(), $error->getStripeCode(), $error->getError()->param])->toBe([400, null, 'tiers']);
+});
+
+it('refuses packages that Stripe refuses', function (mixed $packages, ?string $code, string $param) {
+    $error = thrownBy(fn () => packagePrice(more: ['transform_quantity' => $packages]));
+
+    expect($error)->toBeInstanceOf(InvalidRequestException::class)
+        ->and([$error->getStripeCode(), $error->getError()->param])->toBe([$code, $param]);
+})->with([
+    'of a fraction' => [['divide_by' => '2.5', 'round' => 'up'], 'parameter_invalid_integer', 'transform_quantity[divide_by]'],
+    'of one' => [['divide_by' => 1, 'round' => 'up'], null, 'transform_quantity[divide_by]'],
+]);
+
+it('refuses empty packages', function () {
+    $error = thrownBy(fn () => stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 1000, 'product_data' => ['name' => 'Credits'], 'transform_quantity' => '']));
+
+    expect([$error->getStripeCode(), $error->getError()->param])->toBe(['parameter_invalid_empty', 'transform_quantity']);
+});
 
 it('refuses tiers for one payment and inside price_data', function () {
     $once = thrownBy(fn () => stripe()->prices->create(['currency' => 'gbp', 'product_data' => ['name' => 'Seats'], 'billing_scheme' => 'tiered', 'tiers_mode' => 'volume', 'tiers' => SEAT_TIERS]));
@@ -137,6 +165,18 @@ it('charges for whole packages', function (string $round, int $quantity, int $to
         ->and($invoice->total)->toBe($total);
 })->with(['one, up' => ['up', 1, 1000], 'ten, up' => ['up', 10, 1000], 'eleven, up' => ['up', 11, 2000], 'nine, down' => ['down', 9, 0], 'nineteen, down' => ['down', 19, 1000], 'twenty, down' => ['down', 20, 2000]]);
 
+it('counts packages and tiers when it says that a subscription costs too much', function () {
+    $tiers = tieredPrice(tiers: [['up_to' => 10, 'unit_amount' => 1000], ['up_to' => 'inf', 'unit_amount' => 1]]);
+    $flat = tieredPrice(tiers: [['up_to' => 'inf', 'unit_amount' => 0, 'flat_amount' => 100_000_000]]);
+
+    expect(invoiceOf(subscribeToTiers(packagePrice(), 900_000))->total)->toBe(90_000_000)
+        ->and(invoiceOf(subscribeToTiers($tiers, 900_000))->total)->toBe(909_990)
+        ->and(thrownBy(fn () => subscribeToTiers(tieredPrice(), 900_000)))->toBeInstanceOf(UnsupportedRequest::class)
+        ->and(thrownBy(fn () => subscribeToTiers($flat, 1)))->toBeInstanceOf(UnsupportedRequest::class);
+
+    StripeFake::finish(); // The test expects both.
+});
+
 it('sells packages for one payment', function () {
     $price = packagePrice(more: ['recurring' => null]);
     $customer = member();
@@ -167,6 +207,38 @@ it('credits and charges a change of the quantity by the tiers', function () {
     // 35.00 for five seats, and 59.00 for six. A proration has no line for each tier.
     expect(tierLinesOf(invoiceOf(again($subscription))))->toBe([[5, -(int) round(3500 * $part)], [6, (int) round(5900 * $part)]]);
 });
+
+it('shows what each unit of a changed package costs without the tax', function () {
+    $rate = stripe()->taxRates->create(['display_name' => 'VAT', 'percentage' => 20, 'inclusive' => true])->id;
+    $subscription = subscribeToTiers(packagePrice(), 17, ['default_tax_rates' => [$rate]]);
+    $this->fake->subscription($subscription->id)->daysPass(10);
+    stripe()->subscriptions->update($subscription->id, ['items' => [['id' => $subscription->items->data[0]->id, 'quantity' => 33]], 'proration_behavior' => 'always_invoice']);
+    $lines = invoiceOf(again($subscription))->lines->data;
+
+    expect(array_column(tierLinesOf(invoiceOf(again($subscription))), 0))->toBe([17, 33])
+        ->and($lines[0]->unit_amount_excluding_tax)->toBe((string) (int) round($lines[0]->amount_excluding_tax / 17))
+        ->and($lines[1]->unit_amount_excluding_tax)->toBe((string) (int) round($lines[1]->amount_excluding_tax / 33));
+})->skip(! Version::isBefore('2025-03-31.basil'), 'Lines do not show it any more.');
+
+it('sells nothing at all in a quote', function () {
+    $quote = stripe()->quotes->create(['customer' => member(), 'line_items' => [['price' => tieredPrice(), 'quantity' => 0], ['price' => monthly(), 'quantity' => 0]]]);
+    $negative = thrownBy(fn () => stripe()->quotes->create(['customer' => member(), 'line_items' => [['price' => monthly(), 'quantity' => -1]]]));
+
+    expect($quote->amount_total)->toBe(1000)
+        ->and([$negative->getStripeCode(), $negative->getError()->param])->toBe([null, 'line_items[0][quantity]']);
+});
+
+it('refuses a sale without a number of units', function (array $line, string $where, ?string $code, string $param) {
+    $lines = ['line_items' => [['price' => monthly()] + $line]];
+    $error = thrownBy(fn () => $where === 'link' ? stripe()->paymentLinks->create($lines) : stripe()->checkout->sessions->create(['mode' => 'subscription', 'success_url' => 'https://shop.test'] + $lines));
+
+    expect([$error->getHttpStatus(), $error->getStripeCode(), $error->getError()->param])->toBe([400, $code, $param]);
+})->with([
+    'Checkout, none named' => [[], 'Checkout', null, 'line_items[0]'],
+    'Checkout, zero' => [['quantity' => 0], 'Checkout', 'parameter_invalid_integer', 'line_items[0][quantity]'],
+    'payment link, none named' => [[], 'link', 'parameter_missing', 'line_items[0][quantity]'],
+    'payment link, zero' => [['quantity' => 0], 'link', 'parameter_invalid_integer', 'line_items[0][quantity]'],
+]);
 
 it('credits and charges a change of the plan by its tiers', function () {
     $subscription = subscribeToTiers(tieredPrice(), 6);
@@ -283,12 +355,117 @@ describe('usage', function () {
         expect(array_filter(array_column(tierLinesOf(invoiceOf(again($subscription))), 1), fn (int $amount): bool => $amount < 0))->toBe([]);
     });
 
-    it('takes no quantity for usage in Checkout', function () {
+    it('takes no quantity for usage in Checkout', function (?int $quantity, ?string $code, ?string $param) {
+        [$subscription] = usedInTiers(['unit_amount' => 5]);
+        $line = ['price' => $subscription->items->data[0]->price->id] + ($quantity === null ? [] : ['quantity' => $quantity]);
+        $sell = fn () => stripe()->checkout->sessions->create(['mode' => 'subscription', 'success_url' => 'https://shop.test', 'line_items' => [$line]]);
+
+        if ($quantity === null) {
+            $session = $sell();
+            $this->fake->checkout($session->id)->completes();
+            $session = stripe()->checkout->sessions->retrieve($session->id, ['expand' => ['subscription']]);
+
+            // Newer API versions make no invoice for usage alone.
+            expect($session->status)->toBe('complete')
+                ->and($session->payment_status)->toBe(Version::isBefore('2025-09-30.clover') ? 'paid' : 'unpaid')
+                ->and($session->invoice === null)->toBe(! Version::isBefore('2025-09-30.clover'))
+                ->and(isset($session->subscription->items->data[0]->quantity))->toBeFalse();
+
+            return;
+        }
+        $error = thrownBy($sell);
+
+        expect([$error->getStripeCode(), $error->getError()->param])->toBe([$code, $param]);
+    })->with([
+        'none named' => [null, null, null],
+        'zero' => [0, 'parameter_invalid_integer', 'line_items[0][quantity]'],
+        'one' => [1, null, 'line_items[0]'],
+        'two' => [2, null, 'line_items[0]'],
+    ]);
+
+    it('takes no quantity for usage in a quote, not even zero', function () {
         [$subscription] = usedInTiers(['unit_amount' => 5]);
         $price = $subscription->items->data[0]->price->id;
-        $sell = fn (array $line) => stripe()->checkout->sessions->create(['mode' => 'subscription', 'success_url' => 'https://shop.test', 'line_items' => [['price' => $price] + $line]]);
+        $offer = fn (array $line) => stripe()->quotes->create(['customer' => $subscription->customer, 'line_items' => [['price' => $price] + $line], 'expand' => ['line_items']]);
+        $quote = $offer([]);
+        $line = $quote->line_items->data[0];
 
-        expect($sell([])->amount_total)->toBe(0)
-            ->and(thrownBy(fn () => $sell(['quantity' => 1]))->getError()->param)->toBe('line_items[0]');
+        expect([$quote->amount_total, $line->quantity])->toBe([0, 1]);
+
+        foreach ([0, 1, 2] as $quantity) {
+            $errors = [thrownBy(fn () => $offer(['quantity' => $quantity])), thrownBy(fn () => stripe()->quotes->update($quote->id, ['line_items' => [['id' => $line->id, 'quantity' => $quantity]]]))];
+            foreach ($errors as $error) {
+                expect([$error->getHttpStatus(), $error->getStripeCode(), $error->getError()->param])->toBe([400, null, null]);
+            }
+        }
+
+        // The line stays when a change names nothing but its ID.
+        expect(stripe()->quotes->update($quote->id, ['line_items' => [['id' => $line->id]]])->amount_total)->toBe(0);
+    });
+
+    it('cannot be sold with a payment link', function () {
+        [$subscription] = usedInTiers(['unit_amount' => 5]);
+        $error = thrownBy(fn () => stripe()->paymentLinks->create(['line_items' => [['price' => $subscription->items->data[0]->price->id, 'quantity' => 1]]]));
+
+        expect([$error->getStripeCode(), $error->getError()->param])->toBe([null, 'line_items[0][price]']);
+    });
+
+    it('costs nothing in a first period that is cut short', function () {
+        [$subscription] = usedInTiers(['billing_scheme' => 'tiered', 'tiers_mode' => 'graduated', 'tiers' => SEAT_TIERS], ['billing_cycle_anchor' => time() + 10 * DAY]);
+
+        expect($subscription->latest_invoice === null ? 0 : invoiceOf($subscription)->total)->toBe(0)
+            ->and($subscription->status)->toBe('active');
+    });
+
+    it('bills usage in one line, after the share of a plan, when a subscription began earlier', function (array $extra) {
+        [$used] = usedInTiers(['unit_amount' => 5]);
+        $items = [['price' => $used->items->data[0]->price->id], ['price' => monthly()]];
+        $subscription = subscribe(extra: ['items' => $items] + array_map(fn (int $days): int => time() + $days * DAY, $extra));
+
+        // Newer API versions bill usage only after the period.
+        expect(array_column(tierLinesOf(invoiceOf($subscription)), 0))->toBe(match (true) {
+            ! Version::isBefore('2025-09-30.clover') => [1],
+            isset($extra['billing_cycle_anchor']) => [1, 0],
+            default => [1, 0, 1],
+        });
+        if (Version::isBefore('2025-09-30.clover')) {
+            // A meter counts from the earlier day, and usage records from now.
+            $start = invoiceOf($subscription)->lines->data[1]->period->start;
+            expect((int) round(($start - $subscription->created) / DAY))->toBe(Version::isBefore('2025-03-31.basil') || ! isset($extra['backdate_start_date']) ? 0 : -10);
+        }
+    })->with(['began earlier' => [['backdate_start_date' => -10]], 'billed on another day' => [['billing_cycle_anchor' => 10]]]);
+
+    it('sends no invoice when usage joins a plan', function () {
+        [$used] = usedInTiers(['unit_amount' => 5]);
+        $subscription = subscribe();
+        $this->fake->subscription($subscription->id)->daysPass(10);
+        $changed = stripe()->subscriptions->update($subscription->id, ['items' => [['price' => $used->items->data[0]->price->id]], 'proration_behavior' => 'always_invoice']);
+
+        expect($changed->items->data)->toHaveCount(2)
+            ->and($changed->latest_invoice)->toBe($subscription->latest_invoice)
+            ->and(stripe()->invoiceItems->all(['customer' => $subscription->customer])->data)->toBe([]);
+    });
+
+    it('counts a lot of usage at a fraction of a penny exactly', function (string $each, int $value, int $total) {
+        [$subscription, $use] = usedInTiers(['unit_amount_decimal' => $each]);
+        $use($value);
+        $this->fake->subscription($subscription->id)->renews();
+
+        expect(invoiceOf(again($subscription))->total)->toBe($total);
+    })->with([
+        'twenty million halves' => ['0.5', 20_000_000, 10_000_000],
+        'a half more' => ['0.5', 20_000_001, 10_000_001],
+        'a thousand million' => ['0.04', 1_000_000_000, 40_000_000],
+        'all twelve decimals, just below a half' => ['0.000000499999', 1_000_000, 0],
+        'all twelve decimals, a half' => ['0.000000500000', 1_000_000, 1],
+        'all twelve decimals of many' => ['0.000999999999', 10_000_000_000, 9_999_999 + 1],
+        'a whole and a fraction' => ['1.000000000001', 50_000_000, 50_000_000],
+    ]);
+
+    it('says that it cannot count more than that', function () {
+        [$subscription, $use] = usedInTiers(['unit_amount_decimal' => '0.5']);
+        $use(4_000_000_000_000);
+
+        expect(fn () => $this->fake->subscription($subscription->id)->renews())->toThrow(StripeFakeException::class, 'too large to count exactly');
     });
 });

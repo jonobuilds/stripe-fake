@@ -224,7 +224,8 @@ final readonly class PlanChanges
     }
 
     /**
-     * What an item costs for the rest of the period. The older API version leaves out what costs nothing.
+     * What an item costs for the rest of the period. The older API version leaves out what costs nothing, and every version
+     * what is billed by usage. Checked in Stripe test mode on 2026-12-29.
      *
      * @param  int  $off  What discounts take off it in a whole period.
      */
@@ -232,7 +233,7 @@ final readonly class PlanChanges
     {
         $amount = Periods::share($item->costs() - $off, $subscription->periodEnd - $from, $subscription->length());
 
-        return $isOlder && $item->costs() === 0 ? null : InvoiceItem::proration(
+        return $item->isMetered() || ($isOlder && $item->costs() === 0) ? null : InvoiceItem::proration(
             $subscription, $item, $item->price, $item->quantity, $amount,
             'Remaining time on '.Periods::described($item->quantity, $this->catalogue->nameOf($item->price), $from), $from, $subscription->periodEnd, null,
         );

@@ -216,7 +216,7 @@ final class Quotes implements Endpoints
             if ($item->price->recurring === null) {
                 $fees[] = $item;
             } else {
-                $plans[] = new SubscriptionItem($item->price, $item->price->isMetered() ? 0 : $item->quantity, [], taxRates: $item->taxRates);
+                $plans[] = new SubscriptionItem($item->price, $item->quantity, [], taxRates: $item->taxRates);
             }
         }
         assert($plans !== []);
@@ -358,7 +358,7 @@ final class Quotes implements Endpoints
         }
         $shown = [];
         foreach ($old->items() as $place => $item) {
-            $shown['li_'.substr($old->lines[$place]->id, 3)] = ['price' => $item->price->id, 'quantity' => $item->quantity, 'tax_rates' => array_column($item->taxRates, 'id')];
+            $shown['li_'.substr($old->lines[$place]->id, 3)] = ['price' => $item->price->id, 'tax_rates' => array_column($item->taxRates, 'id')] + ($item->price->isMetered() ? [] : ['quantity' => $item->quantity]);
         }
         $lines = $kept = [];
         foreach (array_values($given['line_items']) as $place => $line) {
@@ -372,7 +372,7 @@ final class Quotes implements Endpoints
         }
 
         try {
-            $basket = $this->reader->read($lines, $quote->account, quantity: 1, ids: $kept);
+            $basket = $this->reader->read($lines, $quote->account, for: BasketKind::Quote, ids: $kept);
         } catch (StripeError $error) {
             // Stripe does not name a whole line here. Checked in test mode on 2026-12-28.
             throw $error->isAbout('/^line_items\[\d+]$/') ? $error->withoutParam() : $error;

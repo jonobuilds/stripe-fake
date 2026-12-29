@@ -59,7 +59,7 @@ final class Usage
     public function lines(Subscription $subscription, SubscriptionItem $item, string $product): array
     {
         if ($this->events->version()->billsClassically() && ! $subscription->hasBegun) {
-            return [InvoiceLine::ofNothing($subscription, $item->used(0), $product, ['start' => $subscription->periodStart, 'end' => self::edge($item, $subscription->periodEnd)])];
+            return [InvoiceLine::ofNothing($subscription, $item->used(0), $product, ['start' => self::firstStart($subscription, $item), 'end' => self::edge($item, $subscription->periodEnd)])];
         }
 
         return $subscription->hasBegun ? $this->until($subscription, $item, $product, $subscription->previousStart(), $subscription->periodStart) : [];
@@ -74,8 +74,8 @@ final class Usage
     /** @return list<InvoiceLine> */
     private function until(Subscription $subscription, SubscriptionItem $item, string $product, int $from, int $to, bool $isEnd = false): array
     {
-        // With the classic billing mode, the first period of all begins when the subscription does.
-        $start = $this->events->version()->billsClassically() && $from <= $subscription->startDate ? $from : self::edge($item, $from);
+        // With the classic billing mode, the first period of all has no edge.
+        $start = $this->events->version()->billsClassically() && $from <= $subscription->created ? self::firstStart($subscription, $item) : self::edge($item, $from);
         $end = $isEnd ? ($item->price->meter === null ? $to : self::edge($item, $to + 59)) : self::edge($item, $to);
         $isFree = $subscription->trialEnd !== null && $to <= $subscription->trialEnd;
         if (! $isFree && $this->total($item, $start, $end) > 0 && $this->credits->has($subscription->customer, $subscription->account)) {
@@ -88,6 +88,18 @@ final class Usage
         return $isFree
             ? [InvoiceLine::ofNothing($subscription, $item->used(0), $product, $period, isTrial: true)]
             : InvoiceLine::ofPeriod($subscription, $item->used($this->total($item, $start, $isEnd ? $end + 1 : $end)), $product, $period);
+    }
+
+    /**
+     * With the classic billing mode, usage records count from when the subscription was made, and a meter from when it began.
+     *
+     * Checked in Stripe test mode on 2026-12-29, on 2023-10-16, 2025-02-24.acacia and 2025-08-27.basil.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/backdating
+     */
+    private static function firstStart(Subscription $subscription, SubscriptionItem $item): int
+    {
+        return $item->price->meter === null ? $subscription->created : $subscription->startDate;
     }
 
     /** What counts between two moments, the first one with it. */
