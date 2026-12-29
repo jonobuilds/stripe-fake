@@ -132,6 +132,35 @@ The server sends webhooks to `http://` addresses on your computer and in its pri
 
 Each address gets its webhooks one at a time and in order, so that a test runs the same way every time. Stripe does not promise that. To test another order or a repeated event, take events with `lastEvent` and post them yourself.
 
+## Pages in a browser <Badge type="info" text="Since 0.12.0" /> {#pages-in-a-browser}
+
+The server has the pages that Stripe shows to customers. The addresses in its answers lead there, so your application can send a customer to them as usual:
+
+| Address | Page |
+| --- | --- |
+| `url` of a Checkout session or payment link | Pays, subscribes or saves a card, then goes to your `success_url`. |
+| `url` of a customer portal session | Changes the plan, cards and details, or cancels, as far as its configuration allows. |
+| `hosted_invoice_url` and `invoice_pdf` of an invoice | Shows and pays the invoice, or downloads it. |
+| `receipt_url` of a charge, and `pdf` of a credit note | Shows the receipt or the credit note. |
+| `next_action.redirect_to_url.url` of a payment or setup | Approves or refuses it, then goes to your `return_url`. |
+
+Create a session, and open the `url` in the answer:
+
+```bash
+curl http://127.0.0.1:12111/v1/checkout/sessions -u sk_test_anything: \
+    -d mode=payment -d success_url=http://localhost:3000/thanks \
+    -d "line_items[0][quantity]=1" \
+    -d "line_items[0][price_data][currency]=gbp" \
+    -d "line_items[0][price_data][unit_amount]=1200" \
+    -d "line_items[0][price_data][product_data][name]=Tea"
+```
+
+The pages take Stripe's [test cards](https://docs.stripe.com/testing#cards) with any future date and security code, and refuse every other number. `4242 4242 4242 4242` pays, `4000 0000 0000 9995` has insufficient funds, and `4000 0025 0000 3155` asks the customer to approve the payment. Under "Fill in a test card" you can choose one.
+
+They work in a browser test too, for example with Playwright, and cause the same events as at Stripe. They are plain pages of stripe-fake, with other fields and texts than Stripe's, so a test that clicks through them does not work on Stripe's own pages.
+
+A page opens without a key. It is gone once the test ends or the server stops. [What the fake does not support](/reference/limits#checkout-and-pages) lists what the pages leave out.
+
 ## Letting time run <Badge type="info" text="Since 0.12.0" /> {#letting-time-run}
 
 Subscriptions renew only when you say so, unless time runs. With `--speed` it does, for every key. The number is how many seconds pass in one:

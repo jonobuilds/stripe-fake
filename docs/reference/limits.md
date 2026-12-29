@@ -25,7 +25,10 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 ### Checkout and pages
 
 - Checkout choosing a currency by where the customer is. Name it with `currency`.
-- Pages and files: hosted invoices, PDFs, the customer portal and the Checkout page have no address that opens.
+- Pages and files, such as Checkout, the customer portal, hosted invoices and PDFs, in a PHP test. Their addresses open on the [local server](/guide/local-server#pages-in-a-browser) only, and look different from Stripe's.
+- On the Checkout page of the local server: sessions with a `ui_mode` for a page of your own, which need Stripe.js, and changing quantities, optional items and tax IDs. Automatic tax is added when the customer pays, and not shown before. A direct debit uses a test account that pays.
+- In the customer portal of the local server: pausing a subscription, promotion codes, tax IDs, and changes that wait until the end of the period.
+- On the PDFs of the local server: letters outside Western European alphabets.
 
 ### Subscriptions and invoices
 
@@ -77,6 +80,7 @@ Most of the fake was compared with Stripe test mode, on every [API version that 
 
 - card payments and setups that the customer completes in the browser
 - payments that stay `processing`, except direct debits
+- what the pages of the local server do, beyond the methods of the fake that they use: the customer portal, and what Checkout says after a refused authentication
 - payments by Klarna, Pay by Bank and TWINT after the customer has gone to their page
 - refunds that fail later
 - connected accounts made with `/v1/accounts`, and the fees and transfers of subscriptions, invoices, Checkout and quotes. Those of payments, and accounts below `/v2`, were compared
