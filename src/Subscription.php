@@ -546,7 +546,7 @@ final class Subscription
             'trial_start' => $this->trialEnd === null ? null : $this->created,
             'current_period_end' => $this->periodEnd,
             'current_period_start' => $this->periodStart,
-            'discount' => ($this->discounts[0] ?? null)?->toArray($version),
+            'discount' => count($this->discounts) === 1 ? $this->discounts[0]->toArray($version) : null, // Null with several. Checked in Stripe test mode on 2026-12-29.
             'billing_cycle_anchor_config' => $this->anchorConfig,
             'billing_mode' => $version->billingMode($this->created),
             'billing_schedules' => [],

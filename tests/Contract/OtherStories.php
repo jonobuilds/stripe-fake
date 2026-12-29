@@ -284,7 +284,7 @@ final class OtherStories
                 $story->tell('balance', fn () => $billing->creditBalanceSummary->retrieve(['customer' => $customer, 'filter' => ['type' => 'applicability_scope', 'applicability_scope' => ['price_type' => 'metered']]]));
                 $story->tell('movements', fn () => $billing->creditBalanceTransactions->all(['customer' => $customer]));
                 $story->tell('ended', fn () => $billing->creditGrants->expire($first->id));
-                $second = $story->tell('second', fn () => $billing->creditGrants->create(['category' => 'paid', 'effective_at' => time() + 86400, 'priority' => 10] + $given));
+                $second = $story->tell('second', fn () => $billing->creditGrants->create(['category' => 'paid', 'effective_at' => time() + 86400] + (Version::isBefore('2025-02-24.acacia') ? [] : ['priority' => 10]) + $given));
                 $story->tell('taken back', fn () => $billing->creditGrants->voidGrant($second->id));
                 $story->tell('all', fn () => $billing->creditGrants->all(['customer' => $customer]));
                 $story->tell('no money', fn () => $billing->creditGrants->create(['amount' => ['type' => 'monetary', 'monetary' => ['currency' => 'gbp', 'value' => 0]]] + $given));
@@ -314,7 +314,7 @@ final class OtherStories
             },
             'tokens for the browser' => function (Story $story): void {
                 $customer = $story->customer();
-                $story->tell('session', fn () => $story->stripe->customerSessions->create(['customer' => $customer, 'components' => ['payment_element' => ['enabled' => true, 'features' => ['payment_method_redisplay' => 'enabled']]]]));
+                $story->tell('session', fn () => $story->stripe->customerSessions->create(['customer' => $customer, 'components' => Version::isBefore('2024-06-20') ? ['buy_button' => ['enabled' => true]] : ['payment_element' => ['enabled' => true, 'features' => ['payment_method_redisplay' => 'enabled']]]]));
                 $story->tell('session for nothing', fn () => $story->stripe->customerSessions->create(['customer' => $customer, 'components' => []]));
                 $token = $story->tell('confirmation token', fn () => $story->stripe->testHelpers->confirmationTokens->create(['payment_method' => 'pm_card_visa', 'return_url' => 'https://example.com', 'setup_future_usage' => 'off_session']));
                 $story->tell('found', fn () => $story->stripe->confirmationTokens->retrieve($token->id));

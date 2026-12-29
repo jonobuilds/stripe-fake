@@ -53,6 +53,9 @@ final readonly class RecordedRequest
         $key = self::find($named, 'Idempotency-Key');
         $retries = $maxNetworkRetries ?? Stripe::getMaxNetworkRetries();
 
+        // Before 22.1.0, stripe-php only looked at the setting for every client: https://github.com/stripe/stripe-php/blob/master/CHANGELOG.md
+        $looksAtClient = version_compare(Stripe::VERSION, '22.1.0', '>=');
+
         [$params, $uploads] = self::uploads($params);
 
         // stripe-php's own encoder decides what reaches the wire, so 10.5 arrives here as "10.5" and is judged as Stripe would judge it.
@@ -67,7 +70,7 @@ final readonly class RecordedRequest
             headers: $named,
             idempotencyKey: $key,
             configuredRetries: $retries,
-            wouldHaveAutomaticIdempotencyKey: $method === 'POST' && $key === null && $retries > 0,
+            wouldHaveAutomaticIdempotencyKey: $method === 'POST' && $key === null && ($looksAtClient ? /** @phpstan-ignore ternary.alwaysTrue */ $retries : Stripe::getMaxNetworkRetries()) > 0,
             uploads: $uploads,
         );
     }
