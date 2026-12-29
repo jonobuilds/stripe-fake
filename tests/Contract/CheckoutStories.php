@@ -179,8 +179,8 @@ final class CheckoutStories
             'expire a checkout' => function (Story $story): void {
                 $sessions = $story->stripe->checkout->sessions;
                 $id = $sessions->create(['mode' => 'payment', 'line_items' => [self::MUGS], 'customer' => $story->customer(null), 'metadata' => ['a' => 'b']] + self::THANKS)->id;
-                if (Version::has('Checkout\Session', 'update')) {
-                    $story->tell('changed', fn () => $sessions->update($id, ['metadata' => ['c' => 'd']]));
+                if (! Version::isBefore('2024-06-20')) { // The first releases with this API version have no method for it yet.
+                    $story->tell('changed', fn () => $story->stripe->request('post', "/v1/checkout/sessions/{$id}", ['metadata' => ['c' => 'd']], []));
                 }
                 $story->tell('expired', fn () => $sessions->expire($id));
                 $story->tell('again', fn () => $sessions->expire($id));
