@@ -118,6 +118,8 @@ $this->call('POST', '/stripe/webhook', server: [
 ], content: $webhook->payload)->assertOk();
 ```
 
+If the application takes thin events, put `v1.` before the type: `$stripe->lastEvent('v1.payment_intent.succeeded')`.
+
 Send the same event twice as well, because Stripe can. For an event that the fake does not build, use `$stripe->customEvent('issuing_card.created', ['id' => 'ic_123', 'object' => 'issuing.card'])`.
 
 ## Test that a retry is safe

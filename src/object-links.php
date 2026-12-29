@@ -711,5 +711,6 @@ return [
     'v2.billing.meter_event' => ['' => ['2024-09-30.acacia' => true]],
     'v2.billing.meter_event_adjustment' => ['' => ['2024-09-30.acacia' => true]],
     'v2.billing.meter_event_session' => ['' => ['2024-09-30.acacia' => true]],
+    'v2.core.event_destination' => ['' => ['2024-09-30.acacia' => true]],
     'webhook_endpoint' => ['' => ['2023-08-16' => true]],
 ];

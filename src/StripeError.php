@@ -58,6 +58,18 @@ final class StripeError extends Exception
         return new self($status, ['code' => $code, 'message' => $message] + $more);
     }
 
+    /** Below /v2. Checked in Stripe test mode on 2026-12-29. */
+    public static function notFound(string $kind, string $id): self
+    {
+        return self::belowV2(404, 'not_found', "No such {$kind}: '{$id}'");
+    }
+
+    /** Below /v2. Checked in Stripe test mode on 2026-12-29. */
+    public static function reusedKeyBelowV2(string $key): self
+    {
+        return self::belowV2(409, 'idempotency_error', "Idempotency keys can only be reused with the same parameters they were first used with. Try using a different key than {$key} if you want to execute a new request.");
+    }
+
     /**
      * What is wrong with the parameters of an endpoint below /v2. Checked in Stripe test mode on 2026-12-29.
      *

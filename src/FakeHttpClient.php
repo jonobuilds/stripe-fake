@@ -187,6 +187,14 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
             return $this->expansion->apply($names, $endpoint($version), $request, $version);
         });
 
+        if ($isBelowV2 && $request->idempotencyKey !== null && in_array($request->method, ['POST', 'DELETE'], true) && ! str_starts_with($request->path, '/v2/billing/')) {
+            return $this->idempotencyKeys->answerBelowV2($request->idempotencyKey, $request, $answer, function (string $made) use ($request, $version): ?Response {
+                $show = $this->endpoint($request->reading($made));
+
+                return $show === null ? null : $show($version);
+            });
+        }
+
         // Keys only matter for POST: https://docs.stripe.com/api/idempotent_requests
         // Those of usage below /v2 count every request, also with a key that was used before. Checked in Stripe test mode on 2026-12-29.
         return $request->method === 'POST' && $request->idempotencyKey !== null && ! str_starts_with($request->path, '/v2/billing/')

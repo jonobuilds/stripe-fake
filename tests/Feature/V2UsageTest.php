@@ -38,15 +38,6 @@ function countedFor(string $meter, string $customer): float
     return $found === [] ? 0.0 : (float) $found[0]->aggregated_value;
 }
 
-/** @return array{string|null, string} Code and message. */
-function refusedBelowV2(Closure $call): array
-{
-    $error = thrownBy($call);
-    expect($error)->toBeInstanceOf(ApiErrorException::class)->and($error->getHttpStatus())->toBe(400);
-
-    return [$error->getJsonBody()['error']['code'], $error->getJsonBody()['error']['message']];
-}
-
 // https://docs.stripe.com/api/v2/billing/meter-events/object Checked in Stripe test mode on 2026-12-29.
 describe('meter events below v2', function () {
     it('answers as Stripe does', function () {

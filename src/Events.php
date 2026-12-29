@@ -78,6 +78,12 @@ final class Events
         }
     }
 
+    /** @return array{id: string|null, idempotency_key: string|null} The request that is being answered. */
+    public function request(): array
+    {
+        return $this->request;
+    }
+
     public function last(string $type): WebhookEvent
     {
         foreach (array_reverse($this->sent) as $event) {

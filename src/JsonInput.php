@@ -85,13 +85,31 @@ final class JsonInput
         $type = is_string($type) ? $type : 'x';
 
         return match ($type[0]) {
+            'i' => is_int($value) || (is_string($value) && preg_match('/^-?\d{1,18}$/D', $value) === 1)
+                ? (int) $value
+                : $this->refuse($name, 'Expected an Integer value got: '.(is_scalar($value) ? (string) $value : '').'.'),
             's' => is_string($value) ? $value : $this->refuse($name, 'Expected a string value.'),
             't' => self::time($value) ?? $this->refuse($name, 'Invalid timestamp string. Must be an RFC 3339 date & time value, for example: 1972-01-01T10:00:20.021-05:00'),
             'e' => $this->word(explode('|', explode(':', $type, 2)[1] ?? ''), $value, $name),
             // Anything else than an object is an empty one to Stripe, which the endpoint refuses.
-            'm' => is_array($value) && ! array_is_list($value) ? $this->object(['*' => 's'], $value, $name) : [],
+            'm' => is_array($value) && ! array_is_list($value) ? $this->map($value, $name) : [],
             default => $value,
         };
+    }
+
+    /**
+     * Null takes a key out of the metadata, and is wrong anywhere else.
+     *
+     * @link https://docs.stripe.com/api-v2-overview
+     *
+     * @param  array<array-key, mixed>  $value
+     * @return array<array-key, mixed>
+     */
+    private function map(array $value, string $name): array
+    {
+        $gone = $name === 'metadata' ? array_filter($value, fn (mixed $each): bool => $each === null) : [];
+
+        return $this->object(['*' => 's'], array_diff_key($value, $gone), $name) + $gone;
     }
 
     /** In UTC. Stripe checks only the digits, so an hour 25 is 1:00 on the next day. */

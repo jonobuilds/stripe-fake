@@ -466,6 +466,7 @@ Before API version 2024-10-28.acacia (stripe-php 16.2), both refund events are `
 - **Order and repeats:** Stripe may send events twice or in another order. `$stripe->events()` lists them all, so a test can do the same.
 - **Old signatures:** `signedWith('whsec_test', time() - 600)` is refused by stripe-php as too old.
 - **Later changes:** an event keeps the object as it was at that moment.
+- **Thin events:** put `v1.` before the type, as in `$stripe->lastEvent('v1.payment_intent.succeeded')`, for the event that a destination with thin events gets. `$client->v2->core->events->retrieve()` reads the whole event, with what changed.
 
 These events are built:
 
@@ -617,6 +618,8 @@ Planned outcomes are used in order. One that is never used fails the test.
 | Use | `billing/meters` | create, retrieve, update, list, `event_summaries`, `deactivate`, `reactivate` | from stripe-php 13.16 |
 | | `billing/meter_events`, `billing/meter_event_adjustments` | create | |
 | | `/v2/billing/meter_events`, `meter_event_adjustments`, `meter_event_session`, `meter_event_stream` | create | from stripe-php 16.0 |
+| Events below `/v2` | `/v2/core/events` | retrieve, list | from stripe-php 16.0 |
+| | `/v2/core/event_destinations` | create, retrieve, update, delete, list, `disable`, `enable`, `ping` | from stripe-php 16.2. Only of the type `webhook_endpoint` |
 | | `billing/credit_grants` | create, retrieve, update, list, `expire`, `void` | credits are not taken off invoices |
 | | `billing/credit_balance_summary` | retrieve | |
 | | `billing/credit_balance_transactions` | retrieve, list | |
@@ -647,7 +650,7 @@ Planned outcomes are used in order. One that is never used fails the test.
 
 All of them take `expand` where Stripe does. An endpoint exists only in the versions of stripe-php that have it.
 
-Not supported: Issuing, Treasury, Terminal, Identity, Financial Connections, Climate, Sigma, reporting, forwarding, payment records, sources, mandates, country specifications, exchange rates and every path below `/v2` except `/v2/billing`.
+Not supported: Issuing, Treasury, Terminal, Identity, Financial Connections, Climate, Sigma, reporting, forwarding, payment records, sources, mandates, country specifications, exchange rates and every path below `/v2` that is not in the table.
 
 A parameter that Stripe does not know gets Stripe's error. One that Stripe knows but the fake does not support fails the test.
 
@@ -799,6 +802,8 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | What a customer types into a Checkout page | what Stripe answered to the page's own endpoint | Stripe does not document that endpoint |
 | The smallest amount of a charge | the documented minimum of the charge's own currency, and none for a currency without a figure | Stripe converts the amount to the currency in which your account is paid out, and checks it there. So it can accept 9 Mexican pesos that the fake refuses, or refuse what the fake accepts. `acceptsSmallAmounts()` turns the minimum off |
 | Capturing a payment several times (`request_multicapture`) | it follows the documentation, with one balance transaction for each capture | the account used for the comparison may not do it |
+| Event destinations, and the thin events of objects that were not compared, such as payouts and connected accounts | they follow the documentation | an event destination changes the settings of the account |
+| Thin events that only `/v2` has, such as `v1.price.deactivated` and `v1.customer.subscription.active` | they are not made. Every event of `/v1` has its thin event | when Stripe sends them is not documented |
 | The meter event stream (`/v2/billing/meter_event_stream`) | it follows the documentation, and fails the test for a wrong token or event | not compared |
 | `/v2/billing` on the API versions before 2026-01-28.clover | the same as on that version | Stripe's specification leaves `/v2` out before it |
 | `invoice.upcoming` with a test clock | seven days before the renewal, which is what the account used for the comparison does | the number of days is a setting of your account |

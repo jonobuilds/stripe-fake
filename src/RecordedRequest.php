@@ -77,7 +77,7 @@ final readonly class RecordedRequest
             headers: $named,
             idempotencyKey: $key,
             configuredRetries: $retries,
-            wouldHaveAutomaticIdempotencyKey: $method === 'POST' && $key === null && ($looksAtClient ? /** @phpstan-ignore ternary.alwaysTrue */ $retries : Stripe::getMaxNetworkRetries()) > 0,
+            wouldHaveAutomaticIdempotencyKey: $key === null && (str_starts_with($path, '/v2/') ? $method !== 'GET' : $method === 'POST' && ($looksAtClient ? /** @phpstan-ignore ternary.alwaysTrue */ $retries : Stripe::getMaxNetworkRetries()) > 0),
             uploads: $uploads,
         );
     }
@@ -141,6 +141,12 @@ final readonly class RecordedRequest
     }
 
     /** The connected account that the request was made for, or null for your own. */
+    /** The request that reads what this one made. */
+    public function reading(string $id): self
+    {
+        return new self('GET', "{$this->path}/{$id}", [], $this->headers, null, $this->configuredRetries, false);
+    }
+
     public function account(): ?string
     {
         return $this->header('Stripe-Account');

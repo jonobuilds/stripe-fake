@@ -10,6 +10,7 @@ use Stripe\ApiRequestor;
 use Stripe\Billing\Meter;
 use Stripe\Checkout\Session;
 use Stripe\Event;
+use Stripe\Exception\ApiErrorException;
 use Stripe\Invoice;
 use Stripe\PaymentIntent;
 use Stripe\StripeClient;
@@ -245,4 +246,13 @@ function meter(string $formula = 'sum'): Meter
 function used(string $customer, int $value, array $more = []): void
 {
     stripe()->billing->meterEvents->create(['event_name' => 'calls', 'payload' => ['stripe_customer_id' => $customer, 'value' => (string) $value], ...$more]);
+}
+
+/** @return array{string|null, string} Code and message. */
+function refusedBelowV2(Closure $call): array
+{
+    $error = thrownBy($call);
+    expect($error)->toBeInstanceOf(ApiErrorException::class)->and($error->getHttpStatus())->toBe(400);
+
+    return [$error->getJsonBody()['error']['code'], $error->getJsonBody()['error']['message']];
 }
