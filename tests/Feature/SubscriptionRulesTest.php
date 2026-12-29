@@ -5,6 +5,7 @@ declare(strict_types=1);
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Time;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\Subscription;
@@ -20,6 +21,10 @@ const WAIT = ['payment_behavior' => 'default_incomplete'];
 
 beforeEach(function () {
     $this->fake = StripeFake::install();
+});
+
+afterEach(function () {
+    Time::$frozenAt = null;
 });
 
 /** @param  array<string, mixed>  $extra */
@@ -119,7 +124,7 @@ it('changes the details of a subscription', function () {
 it('renews the time of the cancellation as Stripe does', function (array $change, bool $renews) {
     $subscription = subscribe();
     $asked = stripe()->subscriptions->update($subscription->id, ['cancel_at_period_end' => true])->canceled_at;
-    sleep(1);
+    Time::$frozenAt = time() + 1;
 
     $changed = stripe()->subscriptions->update($subscription->id, $change);
 

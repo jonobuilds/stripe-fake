@@ -21,6 +21,9 @@ final class OpenApi
 
     private static ?Spec $spec = null;
 
+    /** @var array<string, array{'x-parameters': array<string, list<string>>, 'x-expandable': array<string, array<string, string|null>>}> */
+    private static array $extensions = [];
+
     /** @return list<string> The differences found. Empty when the response matches. */
     public static function differences(string $json, string $schemaName): array
     {
@@ -160,7 +163,7 @@ final class OpenApi
     /** @return array<string, list<string>> */
     public static function parameters(string $version): array
     {
-        return json_decode((string) file_get_contents(self::path($version)), true, 512, JSON_THROW_ON_ERROR)['x-parameters'];
+        return self::extensions($version)['x-parameters'];
     }
 
     /**
@@ -170,7 +173,20 @@ final class OpenApi
      */
     public static function expandable(string $version): array
     {
-        return json_decode((string) file_get_contents(self::path($version)), true, 512, JSON_THROW_ON_ERROR)['x-expandable'];
+        return self::extensions($version)['x-expandable'];
+    }
+
+    /**
+     * What this repository added to a specification. It is kept, because reading a whole specification for every object is slow.
+     *
+     * @return array{'x-parameters': array<string, list<string>>, 'x-expandable': array<string, array<string, string|null>>}
+     */
+    private static function extensions(string $version): array
+    {
+        return self::$extensions[$version] ??= array_intersect_key(
+            json_decode((string) file_get_contents(self::path($version)), true, 512, JSON_THROW_ON_ERROR),
+            ['x-parameters' => true, 'x-expandable' => true],
+        );
     }
 
     private static function spec(): Spec
