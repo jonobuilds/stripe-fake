@@ -7,6 +7,7 @@ use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
 use JonoBuilds\StripeFake\WebhookEvent;
 use Stripe\ApiRequestor;
+use Stripe\Billing\Meter;
 use Stripe\Checkout\Session;
 use Stripe\Event;
 use Stripe\Invoice;
@@ -225,4 +226,23 @@ function forPlan(): array
     $price = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 1200, 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => 'Pro']]);
 
     return ['mode' => 'subscription', 'line_items' => [['price' => $price->id, 'quantity' => 1]]];
+}
+
+/** @return array{string, string} A subscription that is paid by use, and its item. Older API versions take usage records. */
+function metered(array $recurring = [], array $price = []): array
+{
+    $id = stripe()->prices->create($price + ['currency' => 'gbp', 'unit_amount' => 10, 'recurring' => ['interval' => 'month', 'usage_type' => 'metered', ...$recurring], 'product_data' => ['name' => 'Calls']])->id;
+    $subscription = stripe()->subscriptions->create(['customer' => member(), 'items' => [['price' => $id]]]);
+
+    return [$subscription->id, $subscription->items->data[0]->id];
+}
+
+function meter(string $formula = 'sum'): Meter
+{
+    return stripe()->billing->meters->create(['display_name' => 'Calls', 'event_name' => 'calls', 'default_aggregation' => ['formula' => $formula]]);
+}
+
+function used(string $customer, int $value, array $more = []): void
+{
+    stripe()->billing->meterEvents->create(['event_name' => 'calls', 'payload' => ['stripe_customer_id' => $customer, 'value' => (string) $value], ...$more]);
 }

@@ -708,5 +708,8 @@ return [
     'transfer_reversal' => ['' => ['2023-08-16' => true], 'balance_transaction' => ['2023-08-16' => 'balance_transaction'], 'destination_payment_refund' => ['2023-08-16' => 'refund'], 'source_refund' => ['2023-08-16' => 'refund'], 'transfer' => ['2023-08-16' => 'transfer']],
     'usage_record' => ['' => ['2023-08-16' => true, '2025-03-31.basil' => null]],
     'usage_record_summary' => ['' => ['2023-08-16' => true, '2025-03-31.basil' => null], 'period' => ['2023-08-16' => false, '2025-03-31.basil' => null]],
+    'v2.billing.meter_event' => ['' => ['2024-09-30.acacia' => true]],
+    'v2.billing.meter_event_adjustment' => ['' => ['2024-09-30.acacia' => true]],
+    'v2.billing.meter_event_session' => ['' => ['2024-09-30.acacia' => true]],
     'webhook_endpoint' => ['' => ['2023-08-16' => true]],
 ];

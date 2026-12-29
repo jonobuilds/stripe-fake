@@ -161,7 +161,7 @@ Create cards from test tokens such as `tok_visa`, or attach test cards such as `
 
 ## Laravel Cashier
 
-Cashier 16 works without any setup. Install the fake first, and create prices with `Cashier::stripe()`. Reporting usage (`/v2/billing/meter_events`) and `anchorBillingCycleOn()` in Checkout are not supported.
+Cashier 16 works without any setup. Install the fake first, and create prices with `Cashier::stripe()`. `reportMeterEvent()` works, and the next `renews()` bills what was reported. `anchorBillingCycleOn()` in Checkout is not supported.
 
 ## Not supported
 

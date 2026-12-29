@@ -48,6 +48,30 @@ final class StripeError extends Exception
         ], headers: ['Stripe-Rate-Limited-Reason' => 'global-rate']);
     }
 
+    /**
+     * Every error below /v2. It has no type.
+     *
+     * @param  array<string, mixed>  $more
+     */
+    public static function belowV2(int $status, string $code, string $message, array $more = []): self
+    {
+        return new self($status, ['code' => $code, 'message' => $message] + $more);
+    }
+
+    /**
+     * What is wrong with the parameters of an endpoint below /v2. Checked in Stripe test mode on 2026-12-29.
+     *
+     * @param  non-empty-array<string, string>  $problems  By field.
+     */
+    public static function invalidFields(array $problems): self
+    {
+        $each = array_map(fn (string $field, string $why): string => "'{$field}: {$why}'", array_keys($problems), $problems);
+
+        return self::belowV2(400, 'invalid_fields', 'Some fields in the request were invalid: '.implode('; ', $each), [
+            'invalid_fields' => array_map(fn (string $field, string $why): array => ['field' => $field, 'message' => $why], array_keys($problems), $problems),
+        ]);
+    }
+
     /** @link https://docs.stripe.com/error-codes#parameter-missing */
     public static function missingParameter(string $name): self
     {

@@ -5,30 +5,10 @@ declare(strict_types=1);
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
-use Stripe\Billing\Meter;
 
 beforeEach(function () {
     $this->fake = StripeFake::install();
 });
-
-/** @return array{string, string} A subscription that is paid by use, and its item. Older API versions take usage records. */
-function metered(array $recurring = [], array $price = []): array
-{
-    $id = stripe()->prices->create($price + ['currency' => 'gbp', 'unit_amount' => 10, 'recurring' => ['interval' => 'month', 'usage_type' => 'metered', ...$recurring], 'product_data' => ['name' => 'Calls']])->id;
-    $subscription = stripe()->subscriptions->create(['customer' => member(), 'items' => [['price' => $id]]]);
-
-    return [$subscription->id, $subscription->items->data[0]->id];
-}
-
-function meter(string $formula = 'sum'): Meter
-{
-    return stripe()->billing->meters->create(['display_name' => 'Calls', 'event_name' => 'calls', 'default_aggregation' => ['formula' => $formula]]);
-}
-
-function used(string $customer, int $value, array $more = []): void
-{
-    stripe()->billing->meterEvents->create(['event_name' => 'calls', 'payload' => ['stripe_customer_id' => $customer, 'value' => (string) $value], ...$more]);
-}
 
 // https://docs.stripe.com/billing/subscriptions/usage-based Checked in Stripe test mode on 2026-12-28.
 describe('meters', function () {

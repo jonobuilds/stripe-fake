@@ -155,8 +155,10 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
             return $this->plannedFailure($request) ?? $custom;
         }
 
+        // https://docs.stripe.com/api-v2-overview There is no expand below /v2.
+        $isBelowV2 = str_starts_with($request->path, '/v2/');
         // The endpoints that can expand what they return never see this parameter.
-        $endpoint = $this->endpoint(Expansion::isOffered($request) ? $request->without('expand') : $request) ?? throw UnsupportedRequest::endpoint($request->method, $request->path);
+        $endpoint = $this->endpoint(Expansion::isOffered($request) && ! $isBelowV2 ? $request->without('expand') : $request) ?? throw UnsupportedRequest::endpoint($request->method, $request->path);
 
         if ($request->header('Stripe-Context') !== null) {
             throw UnsupportedRequest::detail($request->method, $request->path, 'the Stripe-Context header');
@@ -176,14 +178,18 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
             return $failure;
         }
 
-        $answer = fn (): Response => $this->events->during($id, $request->idempotencyKey, $version, function () use ($request, $endpoint, $version): Response {
+        $answer = fn (): Response => $this->events->during($id, $request->idempotencyKey, $version, function () use ($request, $endpoint, $version, $isBelowV2): Response {
+            if ($isBelowV2) {
+                return $endpoint($version);
+            }
             $names = $this->expansion->requested($request, $version);
 
             return $this->expansion->apply($names, $endpoint($version), $request, $version);
         });
 
         // Keys only matter for POST: https://docs.stripe.com/api/idempotent_requests
-        return $request->method === 'POST' && $request->idempotencyKey !== null
+        // Those of usage below /v2 count every request, also with a key that was used before. Checked in Stripe test mode on 2026-12-29.
+        return $request->method === 'POST' && $request->idempotencyKey !== null && ! str_starts_with($request->path, '/v2/billing/')
             ? $this->idempotencyKeys->answer($request->idempotencyKey, $request, $answer)
             : $answer();
     }

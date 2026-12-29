@@ -245,7 +245,7 @@ Subscriptions can also be paused and resumed, end on a date, take discounts and 
 
 ### Laravel Cashier
 
-Cashier 16 works with the fake. Its subscriptions, single charges, invoices, Checkout sessions, the billing portal and webhooks were tried with Cashier 16.12 and stripe-php 21.3.3, and need nothing special. Two features are not supported: reporting usage, which Cashier sends to `/v2/billing/meter_events`, and `anchorBillingCycleOn()` in Checkout.
+Cashier 16 works with the fake. Its subscriptions, single charges, invoices, Checkout sessions, the billing portal and webhooks were tried with Cashier 16.12 and stripe-php 21.3.3, and need nothing special. Reporting usage with `reportMeterEvent()` works too. `anchorBillingCycleOn()` in Checkout is not supported.
 
 ### Renewals and failed payments
 
@@ -305,6 +305,8 @@ $client->billing->meterEvents->create([
 ]);
 $stripe->subscription($subscription->id)->renews();
 ```
+
+From stripe-php 16, `$client->v2->billing->meterEvents` and `meterEventStream` report usage for the same meters. A stream needs the token of a `meterEventSession` as its API key. Stripe accepts a stream before it looks at the events and drops those that are wrong. The fake fails the test for them.
 
 Stripe takes some minutes to count meter events. The fake counts them at once.
 
@@ -614,6 +616,7 @@ Planned outcomes are used in order. One that is never used fails the test.
 | | `billing_portal/sessions` | create | |
 | Use | `billing/meters` | create, retrieve, update, list, `event_summaries`, `deactivate`, `reactivate` | from stripe-php 13.16 |
 | | `billing/meter_events`, `billing/meter_event_adjustments` | create | |
+| | `/v2/billing/meter_events`, `meter_event_adjustments`, `meter_event_session`, `meter_event_stream` | create | from stripe-php 16.0 |
 | | `billing/credit_grants` | create, retrieve, update, list, `expire`, `void` | credits are not taken off invoices |
 | | `billing/credit_balance_summary` | retrieve | |
 | | `billing/credit_balance_transactions` | retrieve, list | |
@@ -644,7 +647,7 @@ Planned outcomes are used in order. One that is never used fails the test.
 
 All of them take `expand` where Stripe does. An endpoint exists only in the versions of stripe-php that have it.
 
-Not supported: Issuing, Treasury, Terminal, Identity, Financial Connections, Climate, Sigma, reporting, forwarding, payment records, sources, mandates, country specifications, exchange rates and every path below `/v2`.
+Not supported: Issuing, Treasury, Terminal, Identity, Financial Connections, Climate, Sigma, reporting, forwarding, payment records, sources, mandates, country specifications, exchange rates and every path below `/v2` except `/v2/billing`.
 
 A parameter that Stripe does not know gets Stripe's error. One that Stripe knows but the fake does not support fails the test.
 
@@ -757,6 +760,10 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | Releasing a schedule whose subscription has an end | `canceled_at` becomes the time of the release |
 | A status that does not exist, as a filter of a list | ignored |
 | `stored_credential_usage` of a charge, from 2026-10-28.endive on | the documentation does not explain it. An invoice that Stripe collects without the customer has `recurring` with a subscription and `unscheduled` without one. Every other payment lacks the field, also with `off_session` |
+| Sending a meter event below `/v2` twice with the same idempotency key | both count. Only the same `identifier` is refused |
+| Taking back a meter event below `/v2` with another `event_name`, or for the second time | 200 |
+| A meter event below `/v2` with the value `-1`, `1.5` or `1e3` | accepted, although the message for `five` asks for a positive integer |
+| A `timestamp` below `/v2` that does not exist, such as `T25:00:00Z` | rolls over to the next hour, day or month |
 | Fields of a Customer | no `next_invoice_sequence` |
 | Fields of a PaymentIntent, an Invoice and a Subscription | a few more than the OpenAPI specification lists. The fake leaves them out |
 
@@ -792,6 +799,8 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | What a customer types into a Checkout page | what Stripe answered to the page's own endpoint | Stripe does not document that endpoint |
 | The smallest amount of a charge | the documented minimum of the charge's own currency, and none for a currency without a figure | Stripe converts the amount to the currency in which your account is paid out, and checks it there. So it can accept 9 Mexican pesos that the fake refuses, or refuse what the fake accepts. `acceptsSmallAmounts()` turns the minimum off |
 | Capturing a payment several times (`request_multicapture`) | it follows the documentation, with one balance transaction for each capture | the account used for the comparison may not do it |
+| The meter event stream (`/v2/billing/meter_event_stream`) | it follows the documentation, and fails the test for a wrong token or event | not compared |
+| `/v2/billing` on the API versions before 2026-01-28.clover | the same as on that version | Stripe's specification leaves `/v2` out before it |
 | `invoice.upcoming` with a test clock | seven days before the renewal, which is what the account used for the comparison does | the number of days is a setting of your account |
 | The amount that Stripe suggests for a `custom_unit_amount` without a `preset` | 0, until your test calls `choosesAmount()` | Stripe shows an amount of its own |
 | Usage in the same minute as a change of the price | counts for the old price | Stripe counts by whole minutes, so it counts for the new price too |
@@ -809,6 +818,7 @@ What Stripe says about a declined card is word for word, for the decline codes t
 <!-- #region limits -->
 
 - **Retries.** stripe-php's own HTTP client makes them, and the fake replaces it. The fake makes one attempt and adds no automatic idempotency key. Each recorded request shows how many retries were configured.
+- `request_log_url` in the errors below `/v2`. Stripe sends it, and the fake has no log to link to.
 - Overcapture. With multicapture: API versions before 2025-03-31.basil, a part below the smallest charge, fees or transfers with several captures, and a partial refund that also takes back the fee or the transfer.
 - Card and account numbers, and payment methods other than cards, US bank accounts and bank transfers. For the others, use `staysProcessing()`.
 - Checkout choosing a currency by where the customer is. Name it with `currency`.

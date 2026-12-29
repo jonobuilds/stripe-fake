@@ -124,14 +124,15 @@ $recordPaths = ['/v1/balance', '/v1/balance_transactions', '/v1/setup_attempts',
     '/v1/subscription_items/{subscription_item}/usage_records', '/v1/subscription_items/{subscription_item}/usage_record_summaries', '/v1/invoice_rendering_templates', '/v1/linked_accounts',
     '/v1/billing/credit_balance_summary', '/v1/billing/credit_balance_transactions', '/v1/billing/alerts', '/v1/customers/{customer}/cash_balance_transactions', '/v1/test_helpers/customers', '/v1/customers/{customer}/funding_instructions',
     '/v1/tax_codes', '/v1/balance_settings', '/v1/apps/secrets', '/v1/ephemeral_keys', '/v1/test_helpers/refunds', '/v1/test_helpers/confirmation_tokens', '/v1/invoices/{invoice}/add_lines', '/v1/invoices/{invoice}/update_lines',
-    '/v1/invoices/{invoice}/remove_lines', '/v1/invoices/{invoice}/lines', '/v1/invoices/{invoice}/attach_payment', '/v1/invoices/upcoming/lines'];
+    '/v2/billing', '/v1/invoices/{invoice}/remove_lines', '/v1/invoices/{invoice}/lines', '/v1/invoices/{invoice}/attach_payment', '/v1/invoices/upcoming/lines'];
 $recordObjects = ['invoice_payment', 'balance', 'balance_transaction', 'setup_attempt', 'coupon', 'promotion_code', 'tax_rate', 'discount', 'checkout.session', 'item', 'payment_link', 'billing_portal.configuration', 'billing_portal.session',
     'shipping_rate', 'subscription_schedule', 'credit_note', 'credit_note_line_item', 'quote', 'account', 'account_link', 'login_link', 'account_session', 'person', 'capability', 'bank_account', 'card', 'transfer', 'transfer_reversal',
     'application_fee', 'fee_refund', 'payout', 'topup', 'dispute', 'webhook_endpoint', 'file', 'file_link', 'tax_id', 'plan', 'billing.meter', 'billing.meter_event', 'billing.meter_event_adjustment', 'billing.meter_event_summary',
     'billing.credit_grant', 'entitlements.feature', 'entitlements.active_entitlement', 'product_feature', 'review', 'radar.value_list', 'radar.value_list_item', 'radar.early_fraud_warning', 'test_helpers.test_clock',
     'payment_method_domain', 'payment_method_configuration', 'mandate', 'confirmation_token', 'customer_session', 'cash_balance', 'tax.settings', 'tax.registration', 'tax.calculation', 'tax.calculation_line_item', 'tax.transaction',
     'apple_pay_domain', 'country_spec', 'token', 'usage_record', 'usage_record_summary', 'invoice_rendering_template', 'billing.credit_balance_summary', 'billing.credit_balance_transaction', 'billing.alert',
-    'customer_cash_balance_transaction', 'funding_instructions', 'tax_code', 'balance_settings', 'apps.secret', 'ephemeral_key', 'tax.transaction_line_item', 'tax.location', 'tax.association'];
+    'customer_cash_balance_transaction', 'funding_instructions', 'tax_code', 'balance_settings', 'apps.secret', 'ephemeral_key', 'tax.transaction_line_item', 'tax.location', 'tax.association',
+    'v2.billing.meter_event', 'v2.billing.meter_event_adjustment', 'v2.billing.meter_event_session'];
 $objects = array_values(array_unique([...$objects, ...$recordObjects]));
 
 // An expandable field is only a string ID unless the request expands it, so drop the expanded branches.
@@ -201,7 +202,7 @@ function fields(array $schema, array $spec, array $inside = []): array
     return $fields;
 }
 
-/** What a parameter takes: s for text, i for a whole number, d for a number, b for true or false, one of several words, x for anything else, or a list of what is inside. */
+/** What a parameter takes: s for text, t for a moment as text, i for a whole number, d for a number, b for true or false, one of several words, x for anything else, or a list of what is inside. */
 function parameter(array $schema, array $spec, int $depth = 0): array|string
 {
     $options = $schema['anyOf'] ?? [$schema];
@@ -228,6 +229,10 @@ function parameter(array $schema, array $spec, int $depth = 0): array|string
     }
     if (isset($schema['enum'])) {
         return 'e'.$empty.':'.implode('|', array_filter($schema['enum'], fn (string $word): bool => $word !== ''));
+    }
+
+    if (($schema['format'] ?? null) === 'date-time') {
+        return 't'.$empty; // Only below /v2.
     }
 
     return ['integer' => 'i', 'number' => 'd', 'boolean' => 'b', 'string' => ($schema['format'] ?? null) === 'decimal' ? 'd' : 's'][$type].$empty;
@@ -458,6 +463,20 @@ function changesOfParts(array $of, array $versions): array
 }
 
 $versions = array_keys($sources);
+
+// The specification has /v2 since 2026-01-28.clover, but stripe-php since 16.0.0, with the same parameters and fields for these. Checked in its
+// 16.0.0, 17.6.1 and 19.0.0: https://github.com/stripe/stripe-php/tree/v16.0.0/lib/Service/V2/Billing
+const V2_BILLING_SINCE = '2024-09-30.acacia';
+const V2_SPECIFIED_SINCE = '2026-01-28.clover';
+foreach (array_filter($versions, fn (string $version): bool => $version >= V2_BILLING_SINCE && $version < V2_SPECIFIED_SINCE) as $version) {
+    foreach (array_filter(array_keys($allFields), fn (string $object): bool => str_starts_with($object, 'v2.billing.')) as $object) {
+        $allFields[$object][$version] = $allFields[$object][V2_SPECIFIED_SINCE];
+        $allLinks[$object][$version] = $allLinks[$object][V2_SPECIFIED_SINCE];
+    }
+    foreach (array_filter(array_keys($allRecordParameters), fn (string $endpoint): bool => str_contains($endpoint, ' /v2/billing/')) as $endpoint) {
+        $allRecordParameters[$endpoint][$version] = $allRecordParameters[$endpoint][V2_SPECIFIED_SINCE];
+    }
+}
 $byEndpoint = [];
 foreach ($allParameters as $version => $parameters) {
     foreach ($parameters as $endpoint => $names) {

@@ -79,6 +79,7 @@ final class StripeFake
         $refunds = new Refunds($paymentIntents, $events, $balance, $connect, $disputes);
         $credits = new Credits($library, $events, $vault);
         $usage = new Usage($events, $credits);
+        $meters = new Meters($library, $events, $billing, $usage);
         $catalogue = new Catalogue($library, $usage);
         $entitlements = new Entitlements($library, $events, $catalogue, $billing);
         $events->afterSubscription = $entitlements->follow(...);
@@ -123,7 +124,8 @@ final class StripeFake
             new ValueLists($library, $events),
             new Plans($catalogue, $events),
             new UsageRecords($billing, $usage),
-            new Meters($library, $events, $billing, $usage),
+            $meters,
+            new MeterEvents($meters, $library),
             new TestClocks($library, $events, $vault, $billing, new TimePassing($library, $billing, $renewals, $schedules, $events)),
             new PaymentMethods($vault, $events, $billing),
             $setupIntents,
