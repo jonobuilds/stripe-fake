@@ -20,6 +20,11 @@ use Stripe\Util\ApiVersion;
 
 require_once __DIR__.'/Time.php';
 
+// Pest fits its output to the width of the terminal. Without a terminal, as in CI, it starts a process to ask for it for almost every line.
+if (getenv('COLUMNS') === false && ! stream_isatty(STDIN)) {
+    putenv('COLUMNS=80');
+}
+
 /** A client like the one in the application under test. It knows nothing about the fake. */
 function stripe(string $key = 'sk_test_'.'4eC39HqLyjWDarjtT1zdp7dc'): StripeClient
 {
