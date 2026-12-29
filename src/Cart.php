@@ -22,6 +22,12 @@ final class Cart
      */
     public function __construct(public readonly array $given, public Basket $basket, public readonly ApiVersion $version) {}
 
+    /** The billing mode of the subscription that it starts. */
+    public function mode(): BillingMode
+    {
+        return BillingMode::shown($this->data('subscription_data')) ?? BillingMode::usual($this->version);
+    }
+
     /** @return array<string, mixed> */
     public function data(string $name): array
     {

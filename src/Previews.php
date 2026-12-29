@@ -23,6 +23,8 @@ final readonly class Previews implements Endpoints
 
     private const DETAILS = ['billing_cycle_anchor', 'default_tax_rates', 'items', 'proration_behavior', 'proration_date', 'trial_end'];
 
+    private const FOR_PREVIEW = ['billing_mode', ...self::DETAILS];
+
     public function __construct(private Vault $vault, private Catalogue $catalogue, private Billing $billing, private PlanReader $reader, private PlanChanges $changes, private Periods $periods, private Discounts $discounts, private TaxRates $taxRates) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -68,7 +70,7 @@ final readonly class Previews implements Endpoints
             throw StripeError::billingRule('A preview needs a subscription, or the subscription_details[items] of a new one.');
         }
 
-        return $this->answer($request, $params, $params->nested('subscription_details', self::DETAILS), '', $version);
+        return $this->answer($request, $params, $params->nested('subscription_details', self::FOR_PREVIEW), '', $version);
     }
 
     /** @param  Parameters  $details  The change, whose names begin with the prefix. */
@@ -98,8 +100,9 @@ final readonly class Previews implements Endpoints
     private function ofNew(Customer $customer, Parameters $params, Parameters $details, string $prefix, ApiVersion $version): Invoice
     {
         $now = max([time(), ...array_map(fn (Subscription $other): int => $other->now(), array_values($this->billing->running($customer->id)))]); // Their subscriptions share one time.
-        $items = $this->reader->newItems($details, $customer, $now, $version, "{$prefix}items");
-        $subscription = $this->reduced(new Subscription($customer->id, $items[0]->price->currency, $items, $now, null, $customer->account), $params, $details, $prefix, $version);
+        $mode = BillingMode::read($details, $version);
+        $items = $this->reader->newItems($details, $customer, $now, $mode, "{$prefix}items");
+        $subscription = $this->reduced(new Subscription($customer->id, $items[0]->price->currency, $items, $now, null, $customer->account, $mode), $params, $details, $prefix, $version);
 
         return Invoice::preview($subscription, $customer, 'subscription_create', $this->catalogue->invoiceLines($subscription), ['start' => $now, 'end' => $now], isLater: false, from: $now);
     }
@@ -137,7 +140,7 @@ final readonly class Previews implements Endpoints
         }
         $new = PlanChanges::newestFirst($new);
         if ($full !== [] || ($new !== [] && $change->proration === 'always_invoice')) {
-            $older = $version->billsClassically() ? [] : $waiting;
+            $older = $subscription->isClassic() ? [] : $waiting;
 
             return Invoice::preview($subscription, $customer, 'upcoming', [...$new, ...$older, ...$full], ['start' => $subscription->periodStart, 'end' => $subscription->now()], isLater: false, from: $from);
         }

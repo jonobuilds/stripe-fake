@@ -47,7 +47,7 @@ final readonly class Renewals
     /** @return list<InvoiceLine> The current period, and what waited for this invoice. */
     public function lines(Subscription $subscription): array
     {
-        return [...PlanChanges::newestFirst($this->billing->waitingFor($subscription), $this->events->version()->billsClassically()), ...$this->periods->lines($subscription, $this->events->version())];
+        return [...PlanChanges::newestFirst($this->billing->waitingFor($subscription), $subscription->isClassic()), ...$this->periods->lines($subscription, $this->events->version())];
     }
 
     /**
@@ -311,11 +311,11 @@ final readonly class Renewals
         $this->events->changed('customer.subscription.updated', $before, $subscription);
     }
 
-    /** A payment takes over from a setup that was left open. Only the older API version gives that setup up. Checked in Stripe test mode on 2026-12-28. */
+    /** A payment takes over from a setup that was left open. Only the classic billing mode gives that setup up. Checked in Stripe test mode on 2026-12-28. */
     private function giveUpSetup(Subscription $subscription): void
     {
         $setup = $subscription->pendingSetup;
-        if ($setup !== null && $this->events->version()->billsClassically()) {
+        if ($setup !== null && $subscription->isClassic()) {
             $subscription->pendingSetup = null; // Without an event about the subscription.
             $this->setups->giveUp($setup, 'abandoned');
         }

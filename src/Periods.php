@@ -35,7 +35,7 @@ final readonly class Periods
     public function firstLines(Subscription $subscription, bool $isProrated, ApiVersion $version): array
     {
         $isBackdated = $subscription->startDate < $subscription->created;
-        if ($version->billsClassically() && $isBackdated && ! $subscription->isPartial()) {
+        if ($subscription->isClassic() && $isBackdated && ! $subscription->isPartial()) {
             return [
                 ...($isProrated ? $this->parts($subscription, $subscription->startDate, $subscription->created, $version) : []),
                 ...$this->catalogue->invoiceLines($subscription),
@@ -45,7 +45,7 @@ final readonly class Periods
             return $this->catalogue->invoiceLines($subscription);
         }
 
-        if (! $isProrated && $version->billsClassically() && $subscription->cancelAt === $subscription->periodEnd) {
+        if (! $isProrated && $subscription->isClassic() && $subscription->cancelAt === $subscription->periodEnd) {
             return $this->catalogue->invoiceLines($subscription);
         }
 
@@ -68,7 +68,7 @@ final readonly class Periods
     }
 
     /**
-     * Each item that is not billed by usage, for a time that is not one full period. Newer API versions bill every period in it apart.
+     * Each item that is not billed by usage, for a time that is not one full period. The flexible billing mode bills every period in it apart.
      *
      * @param  bool  $isMore  Whether the time before it was billed already.
      * @return list<InvoiceLine>
@@ -81,8 +81,8 @@ final readonly class Periods
             if ($item->isMetered()) {
                 continue;
             }
-            $parts = $subscription->partsOf($start, $end, $version->billsClassically());
-            if ($version->billsClassically()) {
+            $parts = $subscription->partsOf($start, $end);
+            if ($subscription->isClassic()) {
                 $amount = array_sum(array_map(fn (array $part): int => self::share($item->costs() - $off[$item->id], $part['end'] - $part['start'], $part['length']), $parts));
                 $lines[] = $this->part($subscription, $item, $amount, $start, $end, $subscription->length(), $off[$item->id], $isMore);
 

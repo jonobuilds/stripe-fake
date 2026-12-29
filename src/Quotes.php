@@ -87,7 +87,7 @@ final class Quotes implements Endpoints
             'metadata' => [],
             'status' => 'draft',
             'status_transitions' => ['accepted_at' => null, 'canceled_at' => null, 'finalized_at' => null],
-            'subscription_data' => ['billing_mode' => $version->billingMode()],
+            'subscription_data' => ['billing_mode' => BillingMode::usual($version)->toArray()],
             'test_clock' => $clock?->id,
         ], $now);
         $this->baskets[$id] ??= new Basket([], []);
@@ -222,7 +222,7 @@ final class Quotes implements Endpoints
         assert($plans !== []);
         $days = $data['trial_period_days'] ?? null;
         $now = $customer->now();
-        $subscription = new Subscription($customer->id, $basket->currency(), $plans, $now, is_int($days) ? $now + $days * self::DAY : null, $quote->account);
+        $subscription = new Subscription($customer->id, $basket->currency(), $plans, $now, is_int($days) ? $now + $days * self::DAY : null, $quote->account, self::modeOf($quote));
         $subscription->followClock($customer);
         $subscription->description = is_string($data['description'] ?? null) ? $data['description'] : null;
         $subscription->metadata = is_array($data['metadata'] ?? null) ? $data['metadata'] : [];
@@ -237,6 +237,11 @@ final class Quotes implements Endpoints
         $this->subscriptions->startByQuote($subscription, $customer, $fees, $version);
 
         return $subscription;
+    }
+
+    private static function modeOf(Record $quote): BillingMode
+    {
+        return BillingMode::shown($quote->map('subscription_data')) ?? BillingMode::Classic; // Every quote shows it.
     }
 
     private function shared(Record $quote): SharedRevenue
@@ -310,7 +315,10 @@ final class Quotes implements Endpoints
         if (is_int($given['expires_at'] ?? null) && $given['expires_at'] <= $this->now($quote)) {
             throw StripeError::refusedValue('expires_at must be in the future.', 'expires_at');
         }
-        $basket = $this->basket($quote, $given, $request, $version);
+        if (is_array($given['subscription_data'] ?? null) && isset($given['subscription_data']['billing_mode'])) {
+            $given['subscription_data']['billing_mode'] = BillingMode::named(Parameters::inside($request, 'subscription_data'))->toArray();
+        }
+        $basket = $this->basket($quote, $given, $request);
         $rates = isset($given['default_tax_rates']) ? $this->reader->rates($given['default_tax_rates'], $quote->account, 'default_tax_rates') : $basket->rates;
         $discounts = $this->discounts->read(Parameters::ofPage($request), new Purchase($customer ?? '', $quote->account, $basket->currency() === '' ? null : $basket->currency(), $basket->subtotal(), time()), $basket->discounts);
         $basket = $basket->with($discounts, $rates, 0);
@@ -319,10 +327,6 @@ final class Quotes implements Endpoints
         $data = $given['subscription_data'] ?? null;
         if (is_array($data) && is_numeric($data['effective_date'] ?? null)) {
             $given['subscription_data'] = ['effective_date' => (int) $data['effective_date']] + $data;
-        }
-        $mode = is_array($data) && is_array($data['billing_mode'] ?? null) ? $data['billing_mode'] : $version->billingMode();
-        if (($mode['type'] ?? null) !== $version->billingMode()['type'] || (is_array($mode['flexible'] ?? null) && ($mode['flexible']['proration_discounts'] ?? 'included') !== 'included')) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'this subscription_data[billing_mode]');
         }
         $values = Input::merge($quote->values, array_diff_key($given, $lists));
         $days = is_array($values['invoice_settings']) ? $values['invoice_settings']['days_until_due'] ?? null : null;
@@ -350,7 +354,7 @@ final class Quotes implements Endpoints
      *
      * @param  array<string, mixed>  $given
      */
-    private function basket(Record $quote, array $given, RecordedRequest $request, ApiVersion $version): Basket
+    private function basket(Record $quote, array $given, RecordedRequest $request): Basket
     {
         $old = $this->baskets[$quote->id];
         if (! is_array($given['line_items'] ?? null)) {
@@ -377,9 +381,10 @@ final class Quotes implements Endpoints
             // Stripe does not name a whole line here. Checked in test mode on 2026-12-28.
             throw $error->isAbout('/^line_items\[\d+]$/') ? $error->withoutParam() : $error;
         }
+        $mode = is_array($given['subscription_data'] ?? null) ? BillingMode::shown($given['subscription_data']) : null;
         $intervals = array_unique(array_filter(array_map(fn (InvoiceItem $item): string => implode(' ', $item->price->recurring ?? []), $basket->items())));
-        if ($version->billsClassically() && count($intervals) > 1) {
-            throw StripeError::billingRule('This API version takes plans with the same interval only.');
+        if (($mode ?? self::modeOf($quote)) === BillingMode::Classic && count($intervals) > 1) {
+            throw StripeError::billingRule('With the classic billing mode, a quote takes plans with the same interval only.');
         }
 
         return $basket->with($old->discounts, $old->rates, 0);

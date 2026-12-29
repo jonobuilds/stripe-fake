@@ -78,7 +78,7 @@ final readonly class Pauses
         $this->billing->applyBalance($invoice);
         $this->events->record('invoice.created', $invoice);
         $this->events->record('invoice.finalized', $invoice);
-        if ($version->billsClassically() && $subscription->pendingSetup !== null) {
+        if ($subscription->isClassic() && $subscription->pendingSetup !== null) {
             $this->setups->giveUp($subscription->pendingSetup, 'abandoned');
         }
         $this->events->changed('customer.subscription.updated', $before, $subscription);

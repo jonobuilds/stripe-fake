@@ -25,10 +25,13 @@ final readonly class Parameters
      */
     private function __construct(private RecordedRequest $request, private array $values, private ?string $parent = null) {}
 
-    /** @param  list<string>  $modelled */
-    public static function read(RecordedRequest $request, ApiVersion $version, string $endpoint, array $modelled): self
+    /**
+     * @param  list<string>  $modelled
+     * @param  list<string>  $undocumented  What Stripe takes although its specification does not have it.
+     */
+    public static function read(RecordedRequest $request, ApiVersion $version, string $endpoint, array $modelled, array $undocumented = []): self
     {
-        $known = Specification::names($endpoint, $version);
+        $known = [...Specification::names($endpoint, $version), ...$undocumented];
 
         foreach (array_keys($request->params) as $name) {
             $name = (string) $name;

@@ -87,7 +87,7 @@ final class SubscriptionSchedules implements Endpoints
         }
         $now = $owner->now();
         $start = self::time($given['start_date'] ?? throw StripeError::billingRule('A schedule needs a start_date.'), $now);
-        $schedule = $this->make($request->account(), $customer, $given);
+        $schedule = $this->make($request->account(), $customer, $given, BillingMode::read(Parameters::ofPage($request), $version));
         $schedule->values['phases'] = $this->phases($phases, $start, $schedule, $request, $version);
         $this->library->add($schedule);
         if ($start > $now) {
@@ -106,13 +106,13 @@ final class SubscriptionSchedules implements Endpoints
     }
 
     /** @param  array<string, mixed>  $given */
-    private function make(?string $account, string $customer, array $given): Record
+    private function make(?string $account, string $customer, array $given, BillingMode $mode): Record
     {
         $owner = $this->vault->customer($customer, $account);
         $now = $owner?->now() ?? time();
 
         return new Record('subscription_schedule', Id::make('sub_sched'), $account, [
-            'billing_mode' => $this->events->version()->billingMode($now),
+            'billing_mode' => $mode->toArray($now),
             'customer' => $customer,
             'default_settings' => Input::merge([
                 'automatic_tax' => ['disabled_reason' => null, 'enabled' => false, 'liability' => null],
@@ -136,13 +136,14 @@ final class SubscriptionSchedules implements Endpoints
     private function createFrom(string $id, array $given, RecordedRequest $request, ApiVersion $version): Response
     {
         $subscription = $this->billing->subscription($id, $request->account()) ?? throw StripeError::noSuch(400, 'subscription', $id, 'from_subscription');
-        if (array_diff(array_keys($given), ['from_subscription', 'billing_mode', 'metadata', 'expand']) !== []) {
-            throw StripeError::billingRule('With from_subscription, a new schedule takes no phases or settings. Update it afterwards.');
+        // "If you set billing_mode when using from_subscription, Stripe returns an error." https://docs.stripe.com/billing/subscriptions/billing-mode
+        if (array_diff(array_keys($given), ['from_subscription', 'metadata', 'expand']) !== []) {
+            throw StripeError::billingRule('With from_subscription, a new schedule takes no phases, settings or billing mode. Update it afterwards.');
         }
         if ($subscription->schedule !== null || $subscription->hasEnded()) {
             throw StripeError::billingRule($subscription->schedule !== null ? "The subscription {$id} already has a schedule." : "The subscription {$id} has ended.");
         }
-        $schedule = $this->make($request->account(), $subscription->customer, $given);
+        $schedule = $this->make($request->account(), $subscription->customer, $given, $subscription->mode);
         if ($subscription->collectionMethod === 'send_invoice') {
             $schedule->values['default_settings'] = Input::merge(Library::named($schedule->map('default_settings')), ['collection_method' => 'send_invoice', 'invoice_settings' => ['days_until_due' => $subscription->daysUntilDue]]);
         }
@@ -413,7 +414,7 @@ final class SubscriptionSchedules implements Endpoints
             'cancel_at' => $this->endsWith($schedule, 0) ? $phase['end_date'] : null,
             ...$this->terms($schedule, $phase, $version),
         ], fn (mixed $value): bool => $value !== null && $value !== [] && $value !== '');
-        $subscription = $this->subscriptions->startInSchedule($params, $schedule->id, $now, $schedule->account, $version);
+        $subscription = $this->subscriptions->startInSchedule($params, $schedule->id, BillingMode::shown($schedule->values) ?? BillingMode::usual($version), $now, $schedule->account, $version);
         $subscription->phaseEnd = self::endOf($phase);
         $schedule->values = [
             'status' => 'active',
@@ -531,6 +532,7 @@ final class SubscriptionSchedules implements Endpoints
 
             return;
         }
+        $this->followMode($subscription, $schedule);
         $phases = self::phasesOf($schedule);
         $place = $this->current($schedule);
         $now = $subscription->now();
@@ -544,6 +546,14 @@ final class SubscriptionSchedules implements Endpoints
         $schedule->values['phases'] = $phases;
         $schedule->values['current_phase'] = ['end_date' => $new['end_date'], 'start_date' => $now];
         $this->events->changed('subscription_schedule.updated', $before, $schedule);
+    }
+
+    /** @link https://docs.stripe.com/billing/subscriptions/billing-mode "Stripe also updates the subscription schedule's billing_mode automatically." */
+    private function followMode(Subscription $subscription, Record $schedule): void
+    {
+        if (BillingMode::shown($schedule->values) !== $subscription->mode) {
+            $schedule->values['billing_mode'] = $subscription->mode->toArray($subscription->modeSince);
+        }
     }
 
     private function letGo(Subscription $subscription): void
@@ -742,13 +752,6 @@ final class SubscriptionSchedules implements Endpoints
                 throw $refuse("default_settings[{$name}]");
             }
         }
-        $mode = self::named($given['billing_mode'] ?? null)['type'] ?? null;
-        if (is_string($mode) && $mode !== $version->billingMode()['type']) {
-            throw $refuse("billing_mode[type]={$mode}");
-        }
-        if ((self::named(self::named($given['billing_mode'] ?? null)['flexible'] ?? null)['proration_discounts'] ?? 'included') !== 'included') {
-            throw $refuse('billing_mode[flexible][proration_discounts]');
-        }
         if (in_array($given['end_behavior'] ?? null, ['none', 'renew'], true)) {
             throw $refuse("end_behavior={$given['end_behavior']}");
         }
@@ -803,7 +806,7 @@ final class SubscriptionSchedules implements Endpoints
                 'invoice_settings' => $method === 'send_invoice' ? array_intersect_key($quote->map('invoice_settings'), ['days_until_due' => 1]) : null,
                 'description' => $data['description'] ?? null,
             ]),
-        ]);
+        ], BillingMode::shown($data) ?? BillingMode::usual($version));
         $items = $fees = [];
         foreach ($basket->items() as $item) {
             $line = ['price' => $item->price->id, 'quantity' => $item->quantity, 'tax_rates' => array_column($item->taxRates, 'id')];

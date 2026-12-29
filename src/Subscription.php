@@ -99,7 +99,7 @@ final class Subscription
     /** Whether the card of its payment becomes its own, as with Checkout. */
     public bool $keepsCard = false;
 
-    /** From when the periods are counted. A new interval starts counting again, but newer API versions keep showing the old anchor. */
+    /** From when the periods are counted. A new interval starts counting again, but the flexible billing mode keeps showing the old anchor. */
     private int $countsFrom;
 
     /** The periods since then, with the current one. */
@@ -114,6 +114,9 @@ final class Subscription
     /** How many seconds this subscription is ahead of the clock of the test. */
     private int $ahead = 0;
 
+    /** When it got its billing mode. */
+    public int $modeSince;
+
     /** @param  non-empty-list<SubscriptionItem>  $items  All with the same interval. */
     public function __construct(
         public readonly string $customer,
@@ -122,10 +125,12 @@ final class Subscription
         public readonly int $created,
         public ?int $trialEnd,
         public readonly ?string $account,
+        public BillingMode $mode,
     ) {
         $this->shared = new SharedRevenue;
         $this->ahead = max(0, $created - time());
         $this->id = Id::make('sub');
+        $this->modeSince = $created;
         $this->periodStart = $this->previousStart = $this->startDate = $created;
         $this->periodEnd = $trialEnd ?? $items[0]->price->periodEnd($created);
         $this->anchor = $this->countsFrom = $trialEnd ?? $created;
@@ -133,27 +138,32 @@ final class Subscription
     }
 
     /**
-     * It began earlier, or is billed on another day than that. Newer API versions count from the earlier day, and the
-     * older one from now. Checked in Stripe test mode on 2026-12-28.
+     * It began earlier, or is billed on another day than that. The flexible billing mode counts from the earlier day, and the
+     * classic one from now. Checked in Stripe test mode on 2026-12-28.
      *
      * @link https://docs.stripe.com/billing/subscriptions/backdating
      * @link https://docs.stripe.com/billing/subscriptions/billing-cycle
      */
-    public function beginOn(?int $start, ?int $anchor, bool $isOlder): void
+    public function beginOn(?int $start, ?int $anchor): void
     {
         $this->startDate = $start ?? $this->startDate;
         if ($anchor !== null) {
             [$this->anchor, $this->countsFrom, $this->periods] = [$anchor, $anchor, 0];
-        } elseif ($start !== null && ! $isOlder) {
+        } elseif ($start !== null && ! $this->isClassic()) {
             $this->anchor = $this->countsFrom = $start;
             while ($this->boundary($this->periods) <= $this->created) {
                 $this->periods++;
             }
         }
-        if (! $isOlder) {
+        if (! $this->isClassic()) {
             $this->periodStart = $this->previousStart = max($this->startDate, $this->boundary($this->periods - 1));
         }
         $this->fitPeriod();
+    }
+
+    public function isClassic(): bool
+    {
+        return $this->mode === BillingMode::Classic;
     }
 
     public function anchor(): int
@@ -182,17 +192,23 @@ final class Subscription
     /**
      * The periods, or parts of them, in a time.
      *
-     * @param  bool  $isOlder  Whether it is for the older API version.
      * @return list<array{start: int, end: int, length: int}>
      */
-    public function partsOf(int $start, int $end, bool $isOlder = false): array
+    public function partsOf(int $start, int $end): array
     {
-        if ($isOlder && $start < $this->created) {
-            $whole = clone $this; // The older API version counts from the first day.
+        if ($this->isClassic() && $start < $this->created) {
+            $whole = clone $this; // The classic billing mode counts from the first day.
             $whole->countsFrom = $start;
 
-            return $whole->partsOf($start, $end);
+            return $whole->partsBetween($start, $end);
         }
+
+        return $this->partsBetween($start, $end);
+    }
+
+    /** @return list<array{start: int, end: int, length: int}> */
+    private function partsBetween(int $start, int $end): array
+    {
         $number = $this->periods;
         while ($this->boundary($number) > $start) {
             $number--;
@@ -221,7 +237,7 @@ final class Subscription
         return $this->cancelsAtPeriodEnd || ($this->cancelAt !== null && $this->cancelAt <= $this->periodEnd);
     }
 
-    /** The older API version bills a new subscription that ends in its first period on that day. Checked in Stripe test mode on 2026-12-28. */
+    /** The classic billing mode bills a new subscription that ends in its first period on that day. Checked in Stripe test mode on 2026-12-28. */
     public function endInFirstPeriod(): void
     {
         $this->anchor = $this->periodEnd;
@@ -479,6 +495,8 @@ final class Subscription
      */
     public function toArray(ApiVersion $version): array
     {
+        $only = count($this->items) === 1 ? $this->items[0] : null;
+
         return Specification::only('subscription', [
             'id' => $this->id,
             'object' => 'subscription',
@@ -551,7 +569,7 @@ final class Subscription
             'current_period_start' => $this->periodStart,
             'discount' => count($this->discounts) === 1 ? $this->discounts[0]->toArray($version) : null, // Null with several. Checked in Stripe test mode on 2026-12-29.
             'billing_cycle_anchor_config' => $this->anchorConfig,
-            'billing_mode' => $version->billingMode($this->created),
+            'billing_mode' => $this->mode->toArray($this->modeSince),
             'billing_schedules' => [],
             'collection_details' => null,
             'customer_account' => null,
@@ -563,6 +581,9 @@ final class Subscription
                 'transitioned_at' => $this->pausedAt,
                 'type' => 'subscription',
             ]]] : []),
-        ], $version);
+        ], $version) + [
+            // Stripe shows it although its specification does not have it, and Laravel Cashier reads it. Checked in Stripe test mode on 2026-12-29.
+            'quantity' => $only === null || $only->isMetered() ? null : $only->quantity,
+        ];
     }
 }

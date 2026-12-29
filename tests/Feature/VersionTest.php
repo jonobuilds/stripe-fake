@@ -39,20 +39,10 @@ it('lets a proration get another price only with the classic billing mode', func
     expect($change(['description' => 'Tea'])()->description)->toBe('Tea');
 });
 
-it('does not take another billing mode than that of the API version', function (Closure $create) {
-    $other = Version::isBefore('2025-09-30.clover') ? 'flexible' : 'classic';
-
-    saysUnsupported('billing_mode', fn () => $create(['type' => $other]));
-})->with([
-    'a subscription' => fn (array $mode) => subscribe(extra: ['billing_mode' => $mode]),
-    'a schedule' => fn (array $mode) => stripe()->subscriptionSchedules->create(['customer' => customer(), 'start_date' => 'now', 'billing_mode' => $mode, 'phases' => [['items' => [['price' => monthly()]], 'end_date' => time() + 86400 * 31]]]),
-    'a quote' => fn (array $mode) => stripe()->quotes->create(['customer' => customer(), 'line_items' => [['price' => monthly()]], 'subscription_data' => ['billing_mode' => $mode]]),
-])->skip(fn () => Version::isBefore('2025-06-30.basil'), 'This API version has no billing modes.');
-
 it('does not take itemised proration discounts', function () {
     $mode = ['type' => 'flexible', 'flexible' => ['proration_discounts' => 'itemized']];
 
-    saysUnsupported('billing_mode', fn () => stripe()->quotes->create(['customer' => customer(), 'line_items' => [['price' => monthly()]], 'subscription_data' => ['billing_mode' => $mode]]),
+    saysUnsupported('proration_discounts', fn () => subscribe(extra: ['billing_mode' => $mode]), fn () => stripe()->quotes->create(['customer' => customer(), 'line_items' => [['price' => monthly()]], 'subscription_data' => ['billing_mode' => $mode]]),
         fn () => stripe()->subscriptionSchedules->create(['customer' => customer(), 'start_date' => 'now', 'billing_mode' => $mode, 'phases' => [['items' => [['price' => monthly()]], 'end_date' => time() + 86400 * 31]]]));
 })->skip(fn () => Version::isBefore('2025-09-30.clover'), 'This API version has no such setting.');
 

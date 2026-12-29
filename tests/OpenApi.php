@@ -16,6 +16,9 @@ use Stripe\Util\ApiVersion;
 /** Checks a raw response against Stripe's specification for the API version in use. */
 final class OpenApi
 {
+    /** What Stripe shows although its specification does not have it, by object. */
+    private const UNDOCUMENTED = ['subscription' => ['quantity']];
+
     private static ?Spec $spec = null;
 
     /** @return list<string> The differences found. Empty when the response matches. */
@@ -27,7 +30,7 @@ final class OpenApi
 
         $differences = array_map(
             fn (string $field): string => "{$schemaName}.{$field} is not in the specification",
-            array_values(array_diff(array_keys($body), array_keys($schema->properties))),
+            array_values(array_diff(array_keys($body), array_keys($schema->properties), self::UNDOCUMENTED[$schemaName] ?? [])),
         );
 
         try {

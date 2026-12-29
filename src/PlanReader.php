@@ -26,7 +26,7 @@ final readonly class PlanReader
      *
      * @return non-empty-list<SubscriptionItem>
      */
-    public function newItems(Parameters $params, Customer $customer, int $now, ApiVersion $version, string $name = 'items'): array
+    public function newItems(Parameters $params, Customer $customer, int $now, BillingMode $mode, string $name = 'items'): array
     {
         if ($params->isEmpty($name)) {
             throw StripeError::emptyParameter($name);
@@ -41,7 +41,7 @@ final readonly class PlanReader
             $quantity = $this->quantity($given, $price, 1);
             $discounts = $this->discounts->read($given, new Purchase($customer->id, $account, $currency, $price->total($quantity), $now));
             $items[] = new SubscriptionItem($price, $quantity, Metadata::merge([], $given->metadata()), $now, discounts: $discounts, taxRates: $this->taxRates->read($given, 'tax_rates', $account));
-            $this->ensureFit($items, $params, $version);
+            $this->ensureFit($items, $params, $mode);
         }
 
         return $items === [] ? throw StripeError::missingParameter($name) : $items;
@@ -149,7 +149,7 @@ final readonly class PlanReader
         if ($items === []) {
             throw StripeError::billingRule('A subscription needs at least one item. Cancel the subscription to end it.');
         }
-        $this->ensureFit($items, $params, $version);
+        $this->ensureFit($items, $params, $subscription->mode);
 
         $proration = $params->string("{$prefix}proration_behavior") ?? 'create_prorations';
         if (! in_array($proration, self::PRORATIONS, true)) {
@@ -273,7 +273,7 @@ final readonly class PlanReader
     }
 
     /** @param  list<SubscriptionItem>  $items */
-    private function ensureFit(array $items, Parameters $params, ApiVersion $version): void
+    private function ensureFit(array $items, Parameters $params, BillingMode $mode): void
     {
         foreach ($items as $position => $item) {
             foreach (array_slice($items, 0, $position) as $other) {
@@ -281,7 +281,7 @@ final readonly class PlanReader
                     throw StripeError::refusedValue("The price {$item->price->id} is in this subscription twice. Use quantity instead.", 'plan');
                 }
                 if ($other->price->recurring !== $item->price->recurring) {
-                    throw $version->billsClassically()
+                    throw $mode === BillingMode::Classic
                         ? StripeError::refusedValue('All prices of a subscription need the same interval and interval_count.')
                         : $params->unsupported('prices with different intervals in one subscription');
                 }

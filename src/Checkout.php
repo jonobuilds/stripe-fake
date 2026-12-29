@@ -34,7 +34,7 @@ final class Checkout implements Endpoints
     /** What the fake can pass on to the payment, the subscription and the setup. */
     private const PASSED_ON = [
         'payment_intent_data' => ['application_fee_amount', 'capture_method', 'description', 'metadata', 'on_behalf_of', 'receipt_email', 'setup_future_usage', 'statement_descriptor_suffix', 'transfer_data', 'transfer_group'],
-        'subscription_data' => ['application_fee_percent', 'default_tax_rates', 'description', 'metadata', 'on_behalf_of', 'transfer_data', 'trial_end', 'trial_period_days', 'trial_settings'],
+        'subscription_data' => ['application_fee_percent', 'billing_mode', 'default_tax_rates', 'description', 'metadata', 'on_behalf_of', 'transfer_data', 'trial_end', 'trial_period_days', 'trial_settings'],
         'setup_intent_data' => ['description', 'metadata'],
     ];
 
@@ -132,6 +132,7 @@ final class Checkout implements Endpoints
 
         ConnectTerms::read(Parameters::inside($request, 'payment_intent_data'), $this->accounts, $request->account());
         $this->sharedRevenue($given['subscription_data'] ?? null, $request->account());
+        BillingMode::read(Parameters::inside($request, 'subscription_data'), $version); // Refuses what the fake cannot do.
         $basket = $this->basket($given, $lines, $request);
         $shipping = $this->shipping->read($given['shipping_options'] ?? null, $request->account());
         $cart = new Cart($given, $basket->with($basket->discounts, $basket->rates, $shipping === [] ? 0 : ShippingRates::amount($shipping[0])), $version);
@@ -609,7 +610,7 @@ final class Checkout implements Endpoints
             }
         }
         assert($plans !== []);
-        $subscription = new Subscription($customer->id, $cart->basket->currency(), $plans, $customer->now(), is_int($end) ? $end : null, $session->account);
+        $subscription = new Subscription($customer->id, $cart->basket->currency(), $plans, $customer->now(), is_int($end) ? $end : null, $session->account, $cart->mode());
         $subscription->followClock($customer);
         $subscription->description = is_string($data['description'] ?? null) ? $data['description'] : null;
         $subscription->metadata = is_array($data['metadata'] ?? null) ? $data['metadata'] : [];

@@ -58,7 +58,7 @@ final class Usage
     /** @return list<InvoiceLine> What was used before the current period of a subscription. None when there was no period yet. */
     public function lines(Subscription $subscription, SubscriptionItem $item, string $product): array
     {
-        if ($this->events->version()->billsClassically() && ! $subscription->hasBegun) {
+        if ($subscription->isClassic() && ! $subscription->hasBegun) {
             return [InvoiceLine::ofNothing($subscription, $item->used(0), $product, ['start' => self::firstStart($subscription, $item), 'end' => self::edge($item, $subscription->periodEnd)])];
         }
 
@@ -75,7 +75,7 @@ final class Usage
     private function until(Subscription $subscription, SubscriptionItem $item, string $product, int $from, int $to, bool $isEnd = false): array
     {
         // With the classic billing mode, the first period of all has no edge.
-        $start = $this->events->version()->billsClassically() && $from <= $subscription->created ? self::firstStart($subscription, $item) : self::edge($item, $from);
+        $start = $subscription->isClassic() && $from <= $subscription->created ? self::firstStart($subscription, $item) : self::edge($item, $from);
         $end = $isEnd ? ($item->price->meter === null ? $to : self::edge($item, $to + 59)) : self::edge($item, $to);
         $isFree = $subscription->trialEnd !== null && $to <= $subscription->trialEnd;
         if (! $isFree && $this->total($item, $start, $end) > 0 && $this->credits->has($subscription->customer, $subscription->account)) {

@@ -224,7 +224,7 @@ final class PlanStories
      * @param  array<string, mixed>  $params
      * @param  array<string, mixed>  $change
      */
-    private static function preview(StripeClient $stripe, array $params, array $change = []): mixed
+    public static function preview(StripeClient $stripe, array $params, array $change = []): mixed
     {
         return Version::isBefore('2025-03-31.basil')
             ? $stripe->invoices->upcoming($params + array_combine(array_map(fn (string $name): string => "subscription_{$name}", array_keys($change)), $change))

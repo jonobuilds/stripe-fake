@@ -23,6 +23,8 @@ final readonly class Subscriptions implements Endpoints
 
     private const RESUME = 'POST /v1/subscriptions/{id}/resume';
 
+    private const MIGRATE = 'POST /v1/subscriptions/{id}/migrate';
+
     private const LIST = 'GET /v1/subscriptions';
 
     private const FEEDBACK = ['customer_service', 'low_quality', 'missing_features', 'other', 'switched_service', 'too_complex', 'too_expensive', 'unused'];
@@ -78,6 +80,7 @@ final readonly class Subscriptions implements Endpoints
             'GET /v1/subscriptions/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->retrieve($request, $id, $version),
             'POST /v1/subscriptions/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->update($request, $id, $version),
             'POST /v1/subscriptions/{id}/resume' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->resume($request, $id, $version),
+            self::MIGRATE => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->migrate($request, $id, $version),
             'DELETE /v1/subscriptions/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->cancel($request, $id, $version),
         ];
     }
@@ -101,13 +104,14 @@ final readonly class Subscriptions implements Endpoints
     }
 
     /** @return array{Subscription, Customer, Invoice|null} What a request describes, before anything is charged. */
-    private function draw(Parameters $params, ?string $account, ApiVersion $version, int $now): array
+    private function draw(Parameters $params, ?string $account, ApiVersion $version, int $now, ?BillingMode $mode = null): array
     {
         $customer = $this->customer($params, $account);
         $this->paymentBehaviour($params);
         $isProrated = $params->oneOf('proration_behavior', ['always_invoice', 'create_prorations', 'none']) !== 'none';
         $trialEnd = $this->trialEnd($params, $now);
-        $items = $this->reader->newItems($params, $customer, $now, $version);
+        $mode ??= BillingMode::read($params, $version);
+        $items = $this->reader->newItems($params, $customer, $now, $mode);
         $currency = $items[0]->price->currency;
         foreach ($this->billing->running($customer->id) as $other) {
             if ($other->currency !== $currency) {
@@ -115,18 +119,17 @@ final readonly class Subscriptions implements Endpoints
             }
         }
 
-        $subscription = new Subscription($customer->id, $currency, $items, $now, $trialEnd, $account);
+        $subscription = new Subscription($customer->id, $currency, $items, $now, $trialEnd, $account, $mode);
         $subscription->followClock($customer);
         $subscription->description = $this->description($params, $params->notEmpty('description'));
         $subscription->metadata = Metadata::merge([], $params->map('metadata'));
         $subscription->defaultPaymentMethod = $this->card($params, $params->notEmpty('default_payment_method'), $customer)?->id;
         $this->readSettings($subscription, $params);
-        $this->terms->ensureUsualMode($params, $version);
-        $this->terms->begin($subscription, $params, $version);
+        $this->terms->begin($subscription, $params);
         $this->terms->collection($subscription, $params);
         $this->terms->share($subscription, $params);
         $this->terms->end($subscription, $params);
-        if ($version->billsClassically() && $subscription->cancelAt === $subscription->periodEnd) {
+        if ($subscription->isClassic() && $subscription->cancelAt === $subscription->periodEnd) {
             $subscription->endInFirstPeriod();
         }
 
@@ -150,7 +153,7 @@ final readonly class Subscriptions implements Endpoints
     {
         $subscription->ownDiscounts();
         $invoice = $this->firstInvoice($subscription, $customer, $fees, true, $version);
-        if ($invoice !== null) { // Newer API versions make none for usage alone.
+        if ($invoice !== null) { // The flexible billing mode makes none for usage alone.
             $invoice->isPaidInCheckout = ! $isUnpaid;
             $invoice->payment = $earlier;
         }
@@ -172,7 +175,7 @@ final readonly class Subscriptions implements Endpoints
     public function startByQuote(Subscription $subscription, Customer $customer, array $fees, ApiVersion $version): void
     {
         $subscription->ownDiscounts();
-        if ($version->billsClassically()) { // They stay with the quote. Checked in Stripe test mode on 2026-12-28.
+        if ($subscription->isClassic()) { // They stay with the quote. Checked in Stripe test mode on 2026-12-28.
             array_map(fn (Discount $discount): null => $discount->subscription = null, $subscription->discounts);
         }
         $subscription->saveDefaultPaymentMethod = null;
@@ -186,10 +189,10 @@ final readonly class Subscriptions implements Endpoints
      *
      * @param  array<string, mixed>  $given  What a request for a new subscription would have.
      */
-    public function startInSchedule(array $given, string $schedule, int $now, ?string $account, ApiVersion $version): Subscription
+    public function startInSchedule(array $given, string $schedule, BillingMode $mode, int $now, ?string $account, ApiVersion $version): Subscription
     {
         $request = self::request('/v1/subscriptions', $given, $account);
-        [$subscription, $customer, $invoice] = $this->draw(Parameters::read($request, $version, self::CREATE, self::FOR_NEW), $account, $version, $now);
+        [$subscription, $customer, $invoice] = $this->draw(Parameters::read($request, $version, self::CREATE, self::FOR_NEW), $account, $version, $now, $mode);
         $subscription->schedule = $schedule;
         $subscription->saveDefaultPaymentMethod = null;
         $this->startWithDraft($subscription, $customer, $invoice);
@@ -234,8 +237,9 @@ final readonly class Subscriptions implements Endpoints
     /** @link https://docs.stripe.com/api/subscriptions/update */
     public function update(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::UPDATE, self::FOR_CHANGE);
         $subscription = $this->find($id, $request);
+        $request = $this->withoutQuantity($request, $subscription, Parameters::read($request, $version, self::UPDATE, [...self::FOR_CHANGE, 'quantity'], ['quantity']));
+        $params = Parameters::read($request, $version, self::UPDATE, self::FOR_CHANGE);
         if ($subscription->hasEnded() && array_diff(array_keys($request->params), ['cancellation_details', 'metadata']) !== []) {
             throw StripeError::subscriptionHasEnded();
         }
@@ -248,6 +252,27 @@ final readonly class Subscriptions implements Endpoints
         }
 
         return $this->makeChange($subscription, $params, $version);
+    }
+
+    /**
+     * The quantity of a subscription is that of its only item. Stripe no longer documents it, but Laravel Cashier sends it.
+     *
+     * Checked in Stripe test mode on 2026-12-29.
+     */
+    private function withoutQuantity(RecordedRequest $request, Subscription $subscription, Parameters $params): RecordedRequest
+    {
+        if (! $params->has('quantity')) {
+            return $request;
+        }
+        if ($params->has('items')) {
+            throw StripeError::billingRule('An update takes items or quantity, not both.');
+        }
+        $quantity = $this->reader->count($params, 'quantity');
+        if (count($subscription->items) > 1) {
+            throw StripeError::billingRule('This subscription has several items, so quantity does not say which one. Use items.');
+        }
+
+        return $request->through($request->method, $request->path, ['items' => [['id' => $subscription->items[0]->id, 'quantity' => (string) $quantity]]] + array_diff_key($request->params, ['quantity' => 1]));
     }
 
     /**
@@ -278,12 +303,12 @@ final readonly class Subscriptions implements Endpoints
         }
         $subscription->items = $plan->items;
         $subscription->ownDiscounts();
-        $this->discounts->replace($version->billsClassically() ? $before->allDiscounts() : [], $subscription->allDiscounts(), $subscription->now(), isSwapped: isset($given['coupon']));
+        $this->discounts->replace($subscription->isClassic() ? $before->allDiscounts() : [], $subscription->allDiscounts(), $subscription->now(), isSwapped: isset($given['coupon']));
         $new = Parameters::read(self::request('/v1/subscriptions', ['add_invoice_items' => $fees], $subscription->account), $version, self::CREATE, self::FOR_NEW);
         foreach ($this->reader->fees($new, $subscription) as $fee) {
             $fee->subscription = $subscription;
-            // The older API version gives them the period that is over. Checked in Stripe test mode on 2026-12-28.
-            $fee->period = $version->billsClassically()
+            // The classic billing mode gives them the period that is over. Checked in Stripe test mode on 2026-12-28.
+            $fee->period = $subscription->isClassic()
                 ? ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd]
                 : ['start' => $subscription->periodEnd, 'end' => $plan->items[0]->price->periodEnd($subscription->periodEnd)];
             $this->billing->addItem($fee);
@@ -307,13 +332,13 @@ final readonly class Subscriptions implements Endpoints
         $after = clone $subscription;
         $after->items = $plan->items;
         $after->ownDiscounts();
-        if ($version->billsClassically() && $subscription->cancelsAtPeriodEnd) {
+        if ($subscription->isClassic() && $subscription->cancelsAtPeriodEnd) {
             $subscription->cancelAtPeriodEnd(); // There every update renews the time of the cancellation. Checked in Stripe test mode on 2026-12-28.
         }
         $isLost = $params->has('default_payment_method') && $newCard !== $subscription->defaultPaymentMethod && $this->useCard($subscription, $newCard, $params);
         // With the flexible billing mode, Stripe says nothing about a discount that a list leaves out. Only a single coupon or code takes the place of another one.
         // Checked in Stripe test mode on 2026-12-28.
-        $this->discounts->replace($version->billsClassically() ? $before->allDiscounts() : [], $after->allDiscounts(), $subscription->now(), isSwapped: $params->has('coupon') || $params->has('promotion_code'));
+        $this->discounts->replace($subscription->isClassic() ? $before->allDiscounts() : [], $after->allDiscounts(), $subscription->now(), isSwapped: $params->has('coupon') || $params->has('promotion_code'));
         $isLost = $this->changes->apply($subscription, $before, $isLater ? $plan->later() : $plan, $params, $version) || $isLost;
 
         return new Response(200, $subscription->toArray($version), isLost: $isLost);
@@ -351,6 +376,30 @@ final readonly class Subscriptions implements Endpoints
         }
         $subscription = $this->find($id, $request);
         $this->pauses->resume($subscription, $this->reader->resumption($subscription, $params, $version), $params, $version);
+
+        return new Response(200, $subscription->toArray($version));
+    }
+
+    /**
+     * From now on the flexible billing mode decides, also for what was billed before. There is no way back.
+     *
+     * @link https://docs.stripe.com/api/subscriptions/migrate
+     */
+    private function migrate(RecordedRequest $request, string $id, ApiVersion $version): Response
+    {
+        Input::read($request, $version, self::MIGRATE);
+        $mode = BillingMode::named(Parameters::ofPage($request));
+        $subscription = $this->find($id, $request);
+        if ($subscription->hasEnded()) {
+            throw StripeError::billingRule('A subscription that has ended keeps its billing mode.');
+        }
+        if ($subscription->mode === $mode) {
+            throw StripeError::billingRule('This subscription has the flexible billing mode already.');
+        }
+        $before = clone $subscription;
+        [$subscription->mode, $subscription->modeSince] = [$mode, $subscription->now()];
+        $this->events->changed('customer.subscription.updated', $before, $subscription);
+        $this->billing->tellSchedule($subscription);
 
         return new Response(200, $subscription->toArray($version));
     }

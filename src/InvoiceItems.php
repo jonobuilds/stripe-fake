@@ -104,7 +104,7 @@ final readonly class InvoiceItems implements Endpoints
             $changesPrice = $changesPrice || $params->has($name);
         }
         // With the flexible billing mode, whatever the API version. Checked in Stripe test mode with eight versions on 2026-12-29.
-        if ($changesPrice && $item->isProration && ! $version->billsClassically()) {
+        if ($changesPrice && $item->isProration && $item->subscription?->isClassic() === false) {
             throw StripeError::billingRule('What Stripe charges or credits for a change of a subscription cannot get another price or quantity.');
         }
         $costs = $changesPrice ? $this->newCosts($item, $params, $request->account(), $version) : null;
