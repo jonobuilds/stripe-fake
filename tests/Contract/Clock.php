@@ -22,7 +22,7 @@ final class Clock
 {
     private const HOUR = 3600;
 
-    /** Stripe sends these by itself some days before, which the fake does not do. */
+    /** Stripe sends these by itself some days before, which the fake only does with a test clock of its own. */
     private const EARLY = ['customer.subscription.trial_will_end', 'invoice.upcoming'];
 
     private const NAMED_OTHERWISE = ['automatically_finalizes_at', 'charge', 'current_period_end', 'current_period_start', 'items', 'payment_intent', 'status_details'];

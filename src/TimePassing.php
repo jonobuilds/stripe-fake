@@ -20,6 +20,14 @@ final readonly class TimePassing
 
     private const DAYS_BEFORE_TRIAL_ENDS = 3;
 
+    /**
+     * A setting of the account, "Upcoming renewal events", whose standard value Stripe does not document. It was this in Stripe test mode
+     * on 2026-12-29, where a renewal within that time of the last one was not announced at all.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/webhooks
+     */
+    private const DAYS_BEFORE_RENEWAL = 7;
+
     /** After this many the settings of the account decide. */
     private const MOST_ATTEMPTS = 4;
 
@@ -50,12 +58,26 @@ final readonly class TimePassing
             }
         }
         foreach ($this->billing->running($customer->id) as $subscription) {
+            $all[] = $this->announcement($subscription);
             $all[] = $this->next($subscription);
         }
         $all = array_filter($all, fn (?array $one): bool => $one !== null && $one[0] <= $until);
         usort($all, fn (array $one, array $other): int => $one[0] <=> $other[0]);
 
         return $all[0] ?? null;
+    }
+
+    /** @return array{int, Closure(): mixed}|null When Stripe tells that the subscription is going to renew. */
+    private function announcement(Subscription $subscription): ?array
+    {
+        $time = $subscription->periodEnd - self::DAYS_BEFORE_RENEWAL * self::DAY;
+        $renews = in_array($subscription->status, ['active', 'past_due', 'trialing'], true) && ! $subscription->endsWithPeriod() && $subscription->collectionMethod === 'charge_automatically'
+            && ($subscription->phaseEnd === null || $subscription->phaseEnd > $subscription->periodEnd); // What the next phase bills is only known when it begins.
+
+        return ! $renews || $time <= $subscription->periodStart || $time <= $subscription->now() ? null : [$time, function () use ($subscription, $time): void {
+            $this->renewals->announce($subscription);
+            $subscription->moveTo($time);
+        }];
     }
 
     /** @return array{int, Closure(): mixed}|null */

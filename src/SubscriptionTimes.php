@@ -171,6 +171,23 @@ final readonly class SubscriptionTimes
         return $this->events->record('customer.subscription.trial_will_end', $this->inTrial());
     }
 
+    /**
+     * Stripe announces a renewal some days before, as the setting "Upcoming renewal events" of your account says.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/webhooks
+     *
+     * @return WebhookEvent invoice.upcoming
+     */
+    public function willRenew(): WebhookEvent
+    {
+        $subscription = $this->renewable();
+        if ($subscription->collectionMethod === 'send_invoice') {
+            throw new StripeFakeException("The subscription {$this->id} has collection_method=send_invoice, and Stripe does not announce such a renewal.");
+        }
+
+        return $this->renewals->announce($subscription);
+    }
+
     private function inTrial(): Subscription
     {
         $subscription = $this->running();

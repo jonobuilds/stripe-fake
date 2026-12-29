@@ -663,7 +663,7 @@ final class Invoice
         $taxes = $sums->totalTaxes();
 
         $invoice = Specification::only('invoice', [
-            ...($isNameless ? [] : ['id' => $this->shownId()]),
+            'id' => $this->shownId(),
             'object' => 'invoice',
             'account_country' => null, // The country and name of your business.
             'account_name' => null,
@@ -675,7 +675,7 @@ final class Invoice
             'application' => $this->account === null ? null : Accounts::APPLICATION,
             'attempt_count' => $this->attemptCount,
             'attempted' => $this->isAttempted,
-            ...($isNameless ? [] : ['auto_advance' => $this->isCollecting && ($this->isLater || $this->isLast)]),
+            'auto_advance' => $this->isCollecting && ($this->isLater || $this->isLast),
             'automatic_tax' => ['enabled' => false, 'status' => null, 'disabled_reason' => null, 'liability' => null, 'provider' => null],
             'billing_reason' => $this->reason,
             'collection_method' => $this->collectionMethod,
@@ -760,6 +760,7 @@ final class Invoice
             'total_taxes' => InvoiceLine::taxes($taxes),
         ], $version);
 
-        return $isNameless ? array_diff_key($invoice, ['hosted_invoice_url' => 1, 'invoice_pdf' => 1]) : $invoice;
+        // An invoice that does not exist yet has none of these. Checked in Stripe test mode on 2026-12-29.
+        return $isNameless ? array_diff_key($invoice, ['id' => 1, 'auto_advance' => 1, 'hosted_invoice_url' => 1, 'invoice_pdf' => 1]) : $invoice;
     }
 }

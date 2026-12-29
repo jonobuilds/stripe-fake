@@ -41,7 +41,7 @@ final class Story
     /** Stripe writes its events in the version of the account, which names these in another way. */
     private const NAMED_OTHERWISE = ['amount_paid', 'amount_remaining', 'automatically_finalizes_at', 'charge', 'coupon', 'current_period_end', 'current_period_start', 'discount', 'discounts', 'items', 'paid_out_of_band', 'payment_intent', 'source', 'starting_balance', 'status_details', 'tax', 'total_pretax_credit_amounts', 'total_tax_amounts', 'total_taxes'];
 
-    /** Stripe sends these by itself some days before, which the fake does not do. */
+    /** Stripe sends these by itself some days before, which the fake only does with a test clock of its own. */
     private const EARLY = ['customer.subscription.trial_will_end', 'invoice.upcoming'];
 
     private readonly int $start;

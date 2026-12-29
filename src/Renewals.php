@@ -38,10 +38,28 @@ final readonly class Renewals
     /** What the customer has to pay for the next period. */
     public function amount(Subscription $subscription): int
     {
+        return $this->upcoming($subscription)->amountDue();
+    }
+
+    /** The invoice for the next period, as it would be now. */
+    private function upcoming(Subscription $subscription): Invoice
+    {
         $next = clone $subscription;
         $next->startNextPeriod();
 
-        return Invoice::preview($next, $this->customer($subscription), 'upcoming', $this->lines($next), ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd], isLater: true)->amountDue();
+        return Invoice::preview($next, $this->customer($subscription), 'upcoming', $this->lines($next), ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd], isLater: true);
+    }
+
+    /**
+     * Tells that a renewal comes. The invoice in this event has no ID, because it does not exist yet.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/webhooks
+     *
+     * @return WebhookEvent invoice.upcoming
+     */
+    public function announce(Subscription $subscription): WebhookEvent
+    {
+        return $this->events->record('invoice.upcoming', $this->upcoming($subscription));
     }
 
     /** @return list<InvoiceLine> The current period, and what waited for this invoice. */
