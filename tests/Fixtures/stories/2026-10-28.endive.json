@@ -488,5 +488,5 @@
 "let a shared payment token expire": {"token":"e3a60531","on hold":"3710e550","after that: token":"fb964b4b","too late":"d94eecb1","captured":"1a14ac77","at the end: token":"c7caf79f","events":"7e63ce8d"},
 "decline a shared payment token": {"token":"f0651cd7","declined":"3b8481e3","after that: token":"9bc25d52","confirmed":"3b8481e3","confirmed again":"3b8481e3","confirmed with another token":"d94eecb1","confirmed with a card":"d94eecb1","names no token":"25cbfc4f","events":"0d4cbb29"},
 "authenticate a shared payment token": {"token":"cc6370c1","waits":"e470ab9e","next action":"5c9661dc","second payment":"d94eecb1","canceled":"3eabba99","at the end: token":"cc6370c1","events":"b687219c"},
-"charge a recurring shared payment token": {"daily":"30d44b52","both":"ca75c597","monthly":"c9d4ddad","too much":"d94eecb1","first month":"ede1ffc5","second month":"f9709dd6","at the end: token":"c4763d36","at the end, as a preview":"81f261a5","revoked":"cd26d3ea","events":"d46be5b2"}
+"charge a recurring shared payment token": {"daily":"30d44b52","both":"ca75c597","monthly":"c9d4ddad","too much":"d94eecb1","first month":"00e00e10","second month":"f9709dd6","at the end: token":"c4763d36","at the end, as a preview":"81f261a5","revoked":"cd26d3ea","events":"da5aa78d"}
 }

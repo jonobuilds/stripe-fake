@@ -124,7 +124,12 @@ final class SharedPaymentStories
                 $make('both', ['recurring' => ['interval' => 'month'], 'recurring_interval' => 'month']);
                 $token = $make('monthly', ['recurring_interval' => 'month'])->id;
                 self::pay($story, 'too much', $token, ['amount' => 1001, 'off_session' => true]);
-                self::pay($story, 'first month', $token, ['amount' => 1000, 'off_session' => true], self::PREVIEW);
+                // The rest of this answer has the shape of the preview's own version, not of the one in use.
+                $story->tell('first month', function () use ($story, $token): array {
+                    $payment = $story->stripe->paymentIntents->create(['amount' => 1000, 'currency' => 'gbp', 'confirm' => true, 'off_session' => true] + self::with($token), self::PREVIEW);
+
+                    return [$payment->status, $payment->amount_received, $payment->shared_payment_granted_token === $token];
+                });
                 self::pay($story, 'second month', $token, ['amount' => 600, 'off_session' => true]);
                 self::look($story, 'at the end', $token);
                 $story->tell('at the end, as a preview', fn () => $story->stripe->request('get', self::GRANTED."/{$token}", [], self::PREVIEW));
@@ -156,13 +161,10 @@ final class SharedPaymentStories
         return ['payment_method_data' => ['shared_payment_granted_token' => $token]];
     }
 
-    /**
-     * @param  array<string, mixed>  $extra
-     * @param  array<string, string>  $options
-     */
-    private static function pay(Story $story, string $step, string $token, array $extra = [], array $options = []): ?PaymentIntent
+    /** @param  array<string, mixed>  $extra */
+    private static function pay(Story $story, string $step, string $token, array $extra = []): ?PaymentIntent
     {
-        return $story->tell($step, fn () => $story->stripe->paymentIntents->create($extra + ['amount' => 1000, 'currency' => 'gbp', 'confirm' => true] + self::with($token), $options));
+        return $story->tell($step, fn () => $story->stripe->paymentIntents->create($extra + ['amount' => 1000, 'currency' => 'gbp', 'confirm' => true] + self::with($token)));
     }
 
     private static function look(Story $story, string $step, string $token): void
