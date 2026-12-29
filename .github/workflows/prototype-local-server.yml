@@ -41,6 +41,8 @@ jobs:
     container: rust:1-slim
     timeout-minutes: 15
     steps:
+      # Without git, the checkout is an archive, which leaves the prototype out.
+      - run: apt-get update -q && apt-get install -y -q git
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
