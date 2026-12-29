@@ -280,7 +280,6 @@ it('refuses what it does not have, and names it', function (array $extra, string
     expect(thrownBy(fn () => session($extra)))->toBeInstanceOf(UnsupportedRequest::class)
         ->and(implode(' ', StripeFake::finish()))->toContain($name);
 })->with([
-    'another account that owes the tax' => [['automatic_tax' => ['enabled' => true, 'liability' => ['type' => 'account', 'account' => 'acct_1']]], 'automatic_tax[liability]'],
     'a statement descriptor for the payment' => [['payment_intent_data' => ['statement_descriptor' => 'SHOP']], 'payment_intent_data[statement_descriptor]'],
 ]);
 

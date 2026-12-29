@@ -204,7 +204,10 @@ final class AutomaticTaxStories
     private static function price(Story $story, array $params = []): string
     {
         $price = SubscriptionScenarios::price($story->stripe, $params + ['tax_behavior' => 'exclusive', 'product_data' => ['name' => CatalogueScenarios::NAME, 'tax_code' => 'txcd_10000000']]);
-        $story->remove(fn () => $story->stripe->prices->update($price, ['active' => false]));
+        $story->remove(function () use ($story, $price): void { // Stripe does not deactivate the default price of a product that is active.
+            $story->stripe->products->update((string) $story->stripe->prices->retrieve($price)->product, ['active' => false]);
+            $story->stripe->prices->update($price, ['active' => false]);
+        });
 
         return $price;
     }

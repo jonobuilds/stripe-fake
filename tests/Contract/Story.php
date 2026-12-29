@@ -337,7 +337,7 @@ final class Story
         if (is_string($values['id'] ?? null) && is_string($values['object'] ?? null)) {
             $this->met[$values['id']] ??= $values['object'];
         }
-        if (($values['object'] ?? null) === 'tax_rate' && ($values['jurisdiction_level'] ?? null) === 'country') { // Stripe made it, perhaps long ago for another invoice.
+        if (($values['object'] ?? null) === 'tax_rate' && ($values['jurisdiction'] ?? null) === 'United Kingdom') { // Stripe made it, perhaps long ago for another invoice.
             unset($values['created']);
         }
         foreach ($values as $name => $value) {
