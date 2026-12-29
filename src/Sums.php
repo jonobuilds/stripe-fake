@@ -149,9 +149,6 @@ final readonly class Sums
     /** $sum * $until / $all, rounded down. The product of two large sums is more than an integer holds. */
     private static function portion(int $sum, int $until, int $all): int
     {
-        if ($sum < 0) {
-            return -self::portion(-$sum, $until, $all);
-        }
         if ($sum === 0 || $until <= intdiv(PHP_INT_MAX, $sum)) {
             return intdiv($sum * $until, $all);
         }

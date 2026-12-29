@@ -163,6 +163,7 @@ it('refuses a trial outside its phase, and an end that Stripe does not take', fu
         ->and($error->getError()->param ?? null)->toBeNull();
 })->with([
     'a trial after its phase' => [fn () => scheduled([['items' => [['price' => monthly()]], 'end_date' => time() + 7 * DAY, 'trial_end' => time() + 9 * DAY]])],
+    'a trial before its phase' => [fn () => scheduled([['items' => [['price' => $price = monthly()]], 'end_date' => time() + 7 * DAY], ['items' => [['price' => $price]], 'end_date' => time() + 14 * DAY, 'trial_end' => time() + 5 * DAY]])],
     'end_behavior none' => [fn () => scheduled([phase(monthly())], ['end_behavior' => 'none'])],
     'end_behavior renew' => [fn () => scheduled([phase(monthly())], ['end_behavior' => 'renew'])],
 ]);

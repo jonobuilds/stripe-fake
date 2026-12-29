@@ -184,3 +184,46 @@ it('is active when the only invoice that an unpaid subscription owes is given up
 
     expect(again($subscription)->status)->toBe('active');
 })->with(['voidInvoice', 'markUncollectible']);
+
+it('leaves the last invoice of an unpaid subscription a draft', function () {
+    $subscription = givenUpAsUnpaid();
+    changePrice($subscription, 3000);
+    stripe()->subscriptions->update($subscription->id, ['cancel_at_period_end' => true]);
+
+    $this->fake->subscription($subscription->id)->ends();
+    $invoice = invoiceOf(again($subscription));
+
+    expect(again($subscription)->status)->toBe('canceled')
+        ->and($invoice->status)->toBe('draft')
+        ->and($invoice->total)->toBeGreaterThan(1500)
+        ->and($invoice->amount_paid)->toBe(0);
+});
+
+it('is active when its latest invoice is voided and a paid one comes before the open one', function () {
+    $subscription = givenUpAsUnpaid();
+    $latest = [];
+    foreach ([1, 2] as $_) {
+        $this->fake->subscription($subscription->id)->renews();
+        $latest[] = again($subscription)->latest_invoice;
+    }
+    stripe()->invoices->pay($latest[0]);
+    stripe()->invoices->finalizeInvoice($latest[1]);
+
+    stripe()->invoices->voidInvoice($latest[1]);
+
+    expect(again($subscription)->status)->toBe('active');
+});
+
+it('names a change of the items of a paused subscription as unsupported', function () {
+    $customer = stripe()->customers->create()->id;
+    $subscription = stripe()->subscriptions->create(['customer' => $customer, 'items' => [['price' => monthly()]], 'trial_period_days' => 5, 'trial_settings' => ['end_behavior' => ['missing_payment_method' => 'pause']]]);
+    $this->fake->subscription($subscription->id)->trialEnds();
+
+    $status = again($subscription)->status;
+    $error = thrownBy(fn () => changePrice($subscription, 3000));
+    StripeFake::finish();
+
+    expect($status)->toBe('paused')
+        ->and($error)->toBeInstanceOf(UnsupportedRequest::class)
+        ->and($error->getMessage())->toContain('paused');
+});

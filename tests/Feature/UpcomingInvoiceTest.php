@@ -65,6 +65,35 @@ it('announces the renewal after a trial, and one that costs nothing', function (
     'a free plan' => [[], 23.9],
 ]);
 
+it('announces the renewal after a trial of seven days as the trial begins, once', function () {
+    subscribeWithClock(['trial_period_days' => 7]);
+
+    expect(upcomingAfter(1))->toBe(1)
+        ->and(upcomingAfter(6.9))->toBe(1);
+});
+
+it('ends a pause of the collection before it announces the renewal after it', function () {
+    $subscription = subscribeWithClock();
+    stripe()->subscriptions->update($subscription->id, ['pause_collection' => ['behavior' => 'void', 'resumes_at' => gmmktime(12, 0, 0, 3, 11, 2027)]]);
+    $before = count($this->fake->events());
+    upcomingAfter(27);
+
+    expect(sentAfter($before))->toBe(['test_helpers.test_clock.advancing', 'customer.subscription.updated', 'invoice.upcoming', 'test_helpers.test_clock.ready']);
+});
+
+// Stripe announces it, with what the next phase bills. The fake does not, and says so in the README.
+it('announces nothing when a new phase begins with the period', function () {
+    $subscription = subscribeWithClock();
+    $schedule = stripe()->subscriptionSchedules->create(['from_subscription' => $subscription->id]);
+    $phase = $schedule->phases[0];
+    stripe()->subscriptionSchedules->update($schedule->id, ['phases' => [
+        ['start_date' => $phase->start_date, 'end_date' => $phase->end_date, 'items' => [['price' => $phase->items[0]->price, 'quantity' => 1]]],
+        ['items' => [['price' => monthly(2000), 'quantity' => 1]]],
+    ]]);
+
+    expect(upcomingAfter(30))->toBe(0);
+});
+
 it('announces no renewal that does not come, or that Stripe says nothing about', function (array $extra) {
     subscribeWithClock($extra);
 

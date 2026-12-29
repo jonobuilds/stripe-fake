@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use LogicException;
 
 /**
@@ -205,6 +206,8 @@ final readonly class Renewals
         $this->pass($subscription, $subscription->periodEnd - 1);
         $customer = $this->customer($subscription);
         $wasTrial = $subscription->status === 'trialing';
+        // As for a renewal, see renew(). Checked in Stripe test mode on 2026-12-29 for each way to pause the collection.
+        $isCollected = $subscription->status !== 'unpaid' && ($subscription->pausedCollection['behavior'] ?? null) !== 'keep_as_draft';
         $event = $this->billing->endWithPeriod($subscription);
         $waiting = $this->billing->waitingFor($subscription);
         foreach ($waiting as $item) {
@@ -220,13 +223,15 @@ final readonly class Renewals
         $invoice = Invoice::ofChange($subscription, $customer, 'subscription_cycle', $lines);
         $subscription->latestInvoice = $invoice;
         $this->billing->addInvoice($invoice);
-        $invoice->collectLater();
+        if ($isCollected) {
+            $invoice->collectLater();
+        }
         $this->events->record('invoice.created', $invoice);
         $this->discounts->use($invoice);
-        if ($this->waiting->isOn) {
-            return $event; // Time goes on, and pass() comes to it.
+        if ($this->waiting->isOn || ! $isCollected) {
+            return $event; // Time goes on, and pass() comes to it. Or it stays a draft.
         }
-        $invoice->isSent() ? $this->finish($invoice, $customer) : $this->collect($subscription, $invoice, $customer, null);
+        $invoice->isSent() || $subscription->pausedCollection !== null ? $this->finish($invoice, $customer) : $this->collect($subscription, $invoice, $customer, null);
 
         return $event;
     }
@@ -236,6 +241,9 @@ final readonly class Renewals
     {
         $withoutCard = $this->card($subscription) === null ? $subscription->whenTrialEndsWithoutCard : null;
         $isSent = $subscription->collectionMethod === 'send_invoice';
+        if ($withoutCard === 'cancel' && ! $isSent && ! $subscription->endsWithPeriod() && $this->billing->waitingFor($subscription) !== []) {
+            throw new StripeFakeException("The subscription {$subscription->id} is cancelled because its trial ends without a payment method, while invoice items wait. Stripe then bills those on an invoice of their own, which stripe-fake does not support.");
+        }
         if ($subscription->endsWithPeriod() || ($withoutCard === 'cancel' && ! $isSent)) {
             $this->end($subscription);
         } elseif ($withoutCard === 'pause' && ! $isSent) {

@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Subscription;
@@ -103,4 +104,42 @@ it('makes the last invoice as a draft, and collects it an hour later with a test
     expect($status($end + 60))->toBe('draft')
         ->and(again($subscription)->status)->toBe('canceled')
         ->and($status($end + HOUR + 60))->toBe('paid');
+});
+
+it('collects nothing for the last invoice of a paused subscription', function (string $behavior, string $status, bool $hasClock) {
+    $start = time();
+    $clock = $hasClock ? stripe()->testHelpers->testClocks->create(['frozen_time' => $start])->id : null;
+    $customer = stripe()->customers->create(['email' => 'kim@shop.test'] + ($clock === null ? [] : ['test_clock' => $clock]))->id;
+    stripe()->customers->update($customer, ['invoice_settings' => ['default_payment_method' => savedCard($customer)]]);
+    $subscription = withUsage(70, ['customer' => $customer, 'cancel_at_period_end' => true]);
+    stripe()->subscriptions->update($subscription->id, ['pause_collection' => ['behavior' => $behavior]]);
+
+    $clock === null
+        ? $this->fake->subscription($subscription->id)->ends()
+        : stripe()->testHelpers->testClocks->advance($clock, ['frozen_time' => periodOf($subscription)[1] + 2 * HOUR]);
+
+    $invoice = stripe()->invoices->retrieve(again($subscription)->latest_invoice);
+    expect(again($subscription)->status)->toBe('canceled')
+        ->and($invoice->total)->toBe(700)
+        ->and($invoice->status)->toBe($status)
+        ->and($invoice->amount_paid)->toBe(0);
+})->with([['void', 'void'], ['keep_as_draft', 'draft'], ['mark_uncollectible', 'uncollectible']])->with(['at once' => false, 'with a test clock' => true]);
+
+it('refuses to end a trial without a card while something else waits to be billed', function () {
+    $customer = stripe()->customers->create()->id;
+    $subscription = stripe()->subscriptions->create(['customer' => $customer, 'items' => [['price' => monthly()]], 'trial_period_days' => 5, 'trial_settings' => ['end_behavior' => ['missing_payment_method' => 'cancel']]]);
+    stripe()->invoiceItems->create(['customer' => $customer, 'amount' => 250, 'currency' => 'gbp']);
+
+    expect(fn () => $this->fake->subscription($subscription->id)->trialEnds())->toThrow(StripeFakeException::class, 'invoice items wait');
+});
+
+it('uses up a coupon with the last invoice', function () {
+    $coupon = stripe()->coupons->create(['percent_off' => 50, 'duration' => 'once'])->id;
+    $subscription = withUsage(70);
+    stripe()->subscriptions->update($subscription->id, ['discounts' => [['coupon' => $coupon]], 'cancel_at_period_end' => true]);
+
+    $this->fake->subscription($subscription->id)->ends();
+
+    expect(stripe()->invoices->retrieve(again($subscription)->latest_invoice)->total)->toBe(350)
+        ->and(sentAfter(0))->toContain('customer.discount.deleted');
 });

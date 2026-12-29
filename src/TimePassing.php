@@ -78,11 +78,16 @@ final readonly class TimePassing
     {
         $time = $subscription->periodEnd - self::DAYS_BEFORE_RENEWAL * self::DAY;
         $renews = in_array($subscription->status, ['active', 'past_due', 'trialing'], true) && ! $subscription->endsWithPeriod() && $subscription->collectionMethod === 'charge_automatically'
-            && ($subscription->phaseEnd === null || $subscription->phaseEnd > $subscription->periodEnd); // What the next phase bills is only known when it begins.
+            && ($subscription->phaseEnd === null || $subscription->phaseEnd > $subscription->periodEnd); // Stripe also announces the first invoice of a new phase, which the fake cannot show yet.
+        // A trial of exactly that long is announced as it begins, and a period of that length is not. Checked in Stripe test mode on 2026-12-29.
+        $isInTime = $subscription->status === 'trialing'
+            ? $time >= max($subscription->periodStart, $subscription->now()) && $subscription->announcedEnd !== $subscription->periodEnd
+            : $time > max($subscription->periodStart, $subscription->now());
 
-        return ! $renews || $time <= $subscription->periodStart || $time <= $subscription->now() ? null : [$time, function () use ($subscription, $time): void {
+        return ! $renews || ! $isInTime ? null : [$time, function () use ($subscription, $time): void {
+            $this->renewals->pass($subscription, $time);
+            $subscription->announcedEnd = $subscription->periodEnd;
             $this->renewals->announce($subscription);
-            $subscription->moveTo($time);
         }];
     }
 

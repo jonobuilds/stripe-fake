@@ -117,6 +117,9 @@ final class Subscription
     /** When its trial began. */
     public ?int $trialStart;
 
+    /** The end of the period whose renewal was announced last. */
+    public ?int $announcedEnd = null;
+
     /** When it got its billing mode. */
     public int $modeSince;
 
