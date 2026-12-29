@@ -199,7 +199,7 @@ it('keeps the time of each key apart', function () {
 });
 
 it('wakes up for what happens by itself, for the keys whose time runs', function () {
-    $server = new Server(['http://localhost:3000/hooks' => 'whsec_test'], 3600.0);
+    $server = new Server(['http://localhost:3000/hooks' => 'whsec_test'], speed: 3600.0);
     askServer($server, 'POST', '/v1/customers', key: 'sk_test_two');
     expect($server->patience())->toBeNull();
 

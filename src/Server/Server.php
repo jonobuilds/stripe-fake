@@ -8,6 +8,8 @@ use JonoBuilds\StripeFake\ApiVersion;
 use JonoBuilds\StripeFake\ChargeLimits;
 use JonoBuilds\StripeFake\Clock;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\PageAddresses;
+use JonoBuilds\StripeFake\Pages\Html;
 use JonoBuilds\StripeFake\StripeFake;
 use JsonException;
 use ReflectionMethod;
@@ -26,6 +28,8 @@ use Throwable;
  * POST /_fake/webhooks sends every event of a key to an address: {"url": "http://localhost:3000/webhooks", "secret": "whsec_test"}.
  *
  * GET /_fake/webhooks answers how the deliveries went, once all have ended. POST /_fake/webhooks/retry first repeats those that failed.
+ *
+ * It also shows the pages that Stripe has for customers, such as that of Checkout, to a browser. The addresses in its answers lead there.
  *
  * @internal
  */
@@ -56,9 +60,10 @@ final class Server
 
     /**
      * @param  array<string, string>  $forwards  Addresses that get every event of every key, with the secret to sign with.
+     * @param  string  $address  Where a browser finds the server.
      * @param  float|null  $speed  How many seconds pass in one, for every key. Null when time does not pass by itself.
      */
-    public function __construct(#[SensitiveParameter] private readonly array $forwards = [], private readonly ?float $speed = null) {}
+    public function __construct(#[SensitiveParameter] private readonly array $forwards = [], private readonly string $address = 'http://127.0.0.1:12111', private readonly ?float $speed = null) {}
 
     /** Does what Stripe does by itself, for the keys whose time runs. */
     public function keepTime(): void
@@ -92,6 +97,10 @@ final class Server
         $path = (string) parse_url("http://localhost{$request->target}", PHP_URL_PATH);
         if ($path === '/_fake/health') {
             return Answer::json(200, ['ok' => true]);
+        }
+
+        if (PageAddresses::isPage($path)) {
+            return $this->show($path, $request);
         }
 
         $key = $request->key();
@@ -129,6 +138,33 @@ final class Server
         }
     }
 
+    /** A page needs no key. Whoever knows its address may open it, as with Stripe. */
+    private function show(string $path, Request $request): Answer
+    {
+        foreach ($this->fakes as $key => $fake) {
+            if ($fake->pages()->at($path) !== null) {
+                parse_str((string) parse_url("http://localhost{$request->target}", PHP_URL_QUERY), $query);
+                try {
+                    return $this->as((string) $key, function (StripeFake $fake) use ($path, $request, $query): Answer {
+                        $fake->catchUp(); // Such as a Checkout page that has expired since.
+                        $page = $fake->pages()->at($path);
+
+                        return $page === null ? $this->gone() : $page($request->method, $query, $request->params());
+                    });
+                } catch (Throwable $bug) {
+                    return Html::say('stripe-fake has a problem', $bug::class.': '.$bug->getMessage().' in '.basename($bug->getFile()).':'.$bug->getLine(), status: 500);
+                }
+            }
+        }
+
+        return $this->gone();
+    }
+
+    private function gone(): Answer
+    {
+        return Html::say('This page is gone', 'The server does not know it. It forgets everything when it stops, and when a test ends.', status: 404);
+    }
+
     private function answerAboutWebhooks(string $endpoint, Request $request, string $key): Answer|Later
     {
         $webhooks = $this->webhooksOf($key);
@@ -161,7 +197,7 @@ final class Server
     private function fakeOf(string $key): StripeFake
     {
         if (! isset($this->fakes[$key])) {
-            $this->fakes[$key] = StripeFake::separate();
+            $this->fakes[$key] = StripeFake::separate($this->address);
             if ($this->speed !== null) {
                 $this->fakes[$key]->timeRuns($this->speed);
             }
@@ -205,7 +241,7 @@ final class Server
     {
         $headers = ['authorization' => "Bearer {$key}"] + $request->headers;
         // Stripe uses the default version of the account when a request names none.
-        $headers['stripe-version'] ??= ApiVersion::cases()[count(ApiVersion::cases()) - 1]->value;
+        $headers['stripe-version'] ??= ApiVersion::newest()->value;
         $lines = [];
         foreach (array_intersect_key($headers, self::HEADERS) as $name => $value) {
             $lines[] = self::HEADERS[$name].": {$value}";

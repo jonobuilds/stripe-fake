@@ -134,9 +134,25 @@ final class ChargeLimits
     /** Such as "£0.30 GBP". Only the franc has its code in front of the amount. */
     private static function money(int $amount, string $currency): string
     {
-        $isWhole = in_array($currency, self::WHOLE, true);
-        $written = str_replace('#', number_format($isWhole ? $amount : $amount / 100, $isWhole ? 0 : 2), self::WRITTEN[$currency] ?? '#');
+        return self::written($amount, $currency).($currency === 'chf' ? '' : ' '.strtoupper($currency));
+    }
 
-        return $currency === 'chf' ? $written : $written.' '.strtoupper($currency);
+    /** Such as "£0.30", or "0.30" for a currency without a sign. */
+    public static function written(int $amount, string $currency): string
+    {
+        $places = self::places($currency);
+
+        return ($amount < 0 ? '-' : '').str_replace('#', number_format(abs($amount) / 10 ** $places, $places), self::WRITTEN[$currency] ?? '#');
+    }
+
+    /** How many digits come after the point. */
+    public static function places(string $currency): int
+    {
+        return in_array($currency, self::WHOLE, true) ? 0 : 2;
+    }
+
+    public static function hasSign(string $currency): bool
+    {
+        return isset(self::WRITTEN[$currency]);
     }
 }

@@ -6,7 +6,7 @@ description: Act for the customer on a Checkout page or payment link, and test s
 
 ## Introduction
 
-With Stripe Checkout, your code creates a session and the customer pays on Stripe's page. There is no page in a test, so the `checkout` method acts for the customer. Pass it the ID of the session:
+With Stripe Checkout, your code creates a session and the customer pays on Stripe's page. No customer opens it in a test, so the `checkout` method acts for them. Pass it the ID of the session:
 
 ```php
 $session = $client->checkout->sessions->create([
@@ -21,6 +21,8 @@ $client->checkout->sessions->retrieve($session->id)->payment_status; // paid
 ```
 
 The `completes` method pays, starts the subscription or saves the card, whichever the session is for.
+
+To click through the page yourself, or with a browser test, run the [local server](/guide/local-server#pages-in-a-browser). It has a page at the session's `url`.
 
 ## Choosing how the customer pays
 
@@ -119,4 +121,6 @@ $stripe->openPaymentLink($link->id)->completes();
 
 ## The customer portal
 
-You can create sessions and configurations of the customer portal, but there is no page behind them. To test what happens after a customer uses the portal, make their change through stripe-php.
+You can create sessions and configurations of the customer portal. In a PHP test there is no page behind them. To test what happens after a customer uses the portal, make their change through stripe-php.
+
+The [local server](/guide/local-server#pages-in-a-browser) does have the page, so there you can open the session's `url` and use the portal as a customer.

@@ -6,6 +6,7 @@ namespace JonoBuilds\StripeFake;
 
 use JonoBuilds\StripeFake\Exceptions\LiveKeyRefused;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\Pages\Pages;
 use ReflectionProperty;
 use SensitiveParameter;
 use Stripe\ApiRequestor;
@@ -53,6 +54,7 @@ final class StripeFake
         private readonly FinancialConnections $connections,
         private readonly Reports $reports,
         private readonly Outbox $outbox,
+        private readonly Pages $pages,
         private readonly Calendar $calendar,
         private readonly TimePassing $timePassing,
         private readonly OutcomeQueue $requestFailures,
@@ -97,15 +99,17 @@ final class StripeFake
      * A fake that stripe-php knows nothing about, for the server that answers other languages. There can be any number of them.
      *
      * @internal
+     *
+     * @param  string|null  $server  The address at which pages(), such as that of Checkout, open.
      */
-    public static function separate(): self
+    public static function separate(?string $server = null): self
     {
-        return self::make(null, null);
+        return self::make(null, null, new PageAddresses($server));
     }
 
-    private static function make(?ClientInterface $previous, ?StreamingClientInterface $previousStreaming): self
+    private static function make(?ClientInterface $previous, ?StreamingClientInterface $previousStreaming, PageAddresses $addresses = new PageAddresses): self
     {
-        $events = new Events;
+        $events = new Events($addresses);
         $thinEvents = new ThinEvents($events);
         $vault = new Vault($events);
         $billing = new Billing($vault, $events);
@@ -275,6 +279,7 @@ final class StripeFake
             $events,
             $requestFailures,
             $accounts,
+            $addresses,
         );
 
         return new self(
@@ -311,6 +316,7 @@ final class StripeFake
             $connections,
             $reports,
             new Outbox($library, $events, $thinEvents),
+            new Pages($library, $billing, $checkout, $paymentLinks, $paymentIntents, $setupIntents, $events, $inside),
             new Calendar(new Clock, [$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), $sharedTokens, $quotes, $disputes, $balance, $payouts, $topUps, $issuedPurchases, $reports, $flows]),
             $timePassing,
             $requestFailures,
@@ -391,6 +397,16 @@ final class StripeFake
     public function outbox(): Outbox
     {
         return $this->outbox;
+    }
+
+    /**
+     * The pages that the server shows.
+     *
+     * @internal
+     */
+    public function pages(): Pages
+    {
+        return $this->pages;
     }
 
     /**

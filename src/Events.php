@@ -78,6 +78,8 @@ final class Events
     /** @var array{id: string|null, idempotency_key: string|null} */
     private array $request = ['id' => null, 'idempotency_key' => null];
 
+    public function __construct(private readonly PageAddresses $pages = new PageAddresses) {}
+
     /**
      * Runs a request, so that its events name it.
      *
@@ -344,7 +346,7 @@ final class Events
      */
     private function build(string $type, array $object, array|stdClass|null $previous, ?string $account): WebhookEvent
     {
-        return new WebhookEvent($type, json_encode([
+        return new WebhookEvent($type, $this->pages->in(json_encode([
             'id' => Id::make('evt'),
             'object' => 'event',
             ...($account === null ? [] : ['account' => $account]),
@@ -355,7 +357,7 @@ final class Events
             'pending_webhooks' => 1, // The delivery to your application, which has not answered yet.
             'request' => $this->request,
             'type' => $type,
-        ], JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION), $account);
+        ], JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION)), $account);
     }
 
     /**

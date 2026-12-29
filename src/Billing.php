@@ -224,6 +224,11 @@ final class Billing
         return $this->subscriptions[$id] ?? null;
     }
 
+    public function invoiceAnywhere(string $id): ?Invoice
+    {
+        return $this->invoices[$id] ?? null;
+    }
+
     /** @return array<string, Subscription> By ID, oldest first. */
     public function subscriptions(?string $account): array
     {

@@ -112,6 +112,43 @@ final class TestCards
         '4000000000005126' => 'pm_card_refundFail',
     ];
 
+    /** The numbers that a customer types on a page. https://docs.stripe.com/testing#cards */
+    private const NUMBERS = [
+        '4242424242424242' => 'pm_card_visa',
+        '4000056655665556' => 'pm_card_visa_debit',
+        '5555555555554444' => 'pm_card_mastercard',
+        '2223003122003222' => 'pm_card_mastercard',
+        '5200828282828210' => 'pm_card_mastercard_debit',
+        '5105105105105100' => 'pm_card_mastercard_prepaid',
+        '378282246310005' => 'pm_card_amex',
+        '371449635398431' => 'pm_card_amex',
+        '6011111111111117' => 'pm_card_discover',
+        '6011000990139424' => 'pm_card_discover',
+        '3056930009020004' => 'pm_card_diners',
+        '3566002020360505' => 'pm_card_jcb',
+        '6200000000000005' => 'pm_card_unionpay',
+        '4000000000007726' => self::PENDING_REFUND,
+        '4000000000005126' => 'pm_card_refundFail',
+        '4000000000000077' => 'pm_card_bypassPending',
+        '4000000000000259' => 'pm_card_createDispute',
+        '4000000000002685' => 'pm_card_createDisputeProductNotReceived',
+        '4000000000001976' => 'pm_card_createDisputeInquiry',
+        '4000000000005423' => 'pm_card_createIssuerFraudRecord',
+        '4000000000000341' => self::DECLINE_WHEN_ATTACHED,
+        '4000002500003155' => self::AUTHENTICATE_UNLESS_SET_UP,
+        '4000003800000446' => self::ALREADY_SET_UP,
+        '4000002760003184' => self::ALWAYS_AUTHENTICATE,
+        '4000000000003220' => self::THREE_D_SECURE,
+        '4000000000000002' => 'pm_card_visa_chargeDeclined',
+        '4000000000009995' => 'pm_card_visa_chargeDeclinedInsufficientFunds',
+        '4000000000009987' => 'pm_card_visa_chargeDeclinedLostCard',
+        '4000000000009979' => 'pm_card_visa_chargeDeclinedStolenCard',
+        '4000000000006975' => 'pm_card_visa_chargeDeclinedVelocityLimitExceeded',
+        '4000000000000069' => 'pm_card_chargeDeclinedExpiredCard',
+        '4000000000000127' => 'pm_card_chargeDeclinedIncorrectCvc',
+        '4000000000000119' => 'pm_card_chargeDeclinedProcessingError',
+    ];
+
     private const DECLINE = [
         'pm_card_visa_chargeDeclined' => 'generic_decline',
         'pm_card_visa_chargeDeclinedInsufficientFunds' => 'insufficient_funds',
@@ -150,6 +187,22 @@ final class TestCards
     public static function verification(string $name): ?string
     {
         return ['offline_pin_cvm' => 'offline_pin', 'online_pin_cvm' => 'online_pin'][$name] ?? null;
+    }
+
+    /** The name of the test card with this number, or null. */
+    public static function fromNumber(string $number): ?string
+    {
+        return self::NUMBERS[$number] ?? null;
+    }
+
+    /** What a page has to do with a card that a customer types for the first time: take it, ask for authentication, or say why it is declined. */
+    public static function onPage(string $name, bool $takesMoney): PlannedOutcome
+    {
+        return match ($name) {
+            self::ALWAYS_AUTHENTICATE, self::AUTHENTICATE_UNLESS_SET_UP, self::ALREADY_SET_UP, self::THREE_D_SECURE => new PlannedOutcome(Outcome::RequiresAction),
+            self::DECLINE_WHEN_ATTACHED => $takesMoney ? new PlannedOutcome(Outcome::Declines, 'generic_decline') : new PlannedOutcome(Outcome::Succeeds),
+            default => self::decline($name) === null ? new PlannedOutcome(Outcome::Succeeds) : new PlannedOutcome(Outcome::Declines, self::decline($name)),
+        };
     }
 
     /** @return array{string, string, string, string} Brand, last four digits, funding and country. */

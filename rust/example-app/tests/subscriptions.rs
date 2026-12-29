@@ -210,7 +210,7 @@ async fn the_rest_of_cashier_works_too() -> laravel::Result<()> {
         let url = user
             .billing_portal_url(Some("https://example.com"), json!({}))
             .await?;
-        assert!(url.starts_with("https://"));
+        assert!(url.starts_with(stripe.url())); // The page of the local server.
 
         // Stripe's own errors arrive as errors of Cashier.
         let error = user
