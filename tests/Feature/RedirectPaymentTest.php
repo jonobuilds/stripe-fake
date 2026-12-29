@@ -5,6 +5,7 @@ declare(strict_types=1);
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\PaymentIntent;
 
 beforeEach(function () {
@@ -14,6 +15,8 @@ beforeEach(function () {
 /** A payment of 20.00 for which the customer goes to another page. */
 function redirected(string $type, string $currency = 'eur', array $extra = []): PaymentIntent
 {
+    onlySince(['revolut_pay' => '2023-10-16', 'amazon_pay' => '2024-04-10', 'twint' => '2024-04-10', 'pay_by_bank' => '2025-02-24.acacia'][$type] ?? '2023-08-16');
+
     return stripe()->paymentIntents->create($extra + [
         'amount' => 2000, 'currency' => $currency, 'confirm' => true, 'return_url' => 'https://example.com/back',
         'payment_method_data' => ['type' => $type, 'billing_details' => ['email' => 'sam@example.com']],
@@ -85,7 +88,7 @@ it('refunds a payment on another page later', function () {
     $this->fake->browser($payment->id)->completesAuthentication();
     $refund = stripe()->refunds->create(['payment_intent' => $payment->id]);
 
-    expect([$refund->status, $refund->pending_reason])->toBe(['pending', 'processing']);
+    expect([$refund->status, $refund->pending_reason])->toBe(['pending', Version::isBefore('2025-08-27.basil') ? null : 'processing']);
     $this->fake->lastRefund()->succeeds();
     expect(stripe()->refunds->retrieve($refund->id)->status)->toBe('succeeded')
         ->and(stripe()->charges->retrieve(stripe()->paymentIntents->retrieve($payment->id)->latest_charge)->refunded)->toBeTrue();

@@ -172,6 +172,7 @@ final readonly class Subscriptions implements Endpoints
         $invoice = $this->firstInvoice($subscription, $customer, $fees, $isProrated, $version);
         if ($invoice !== null) { // The flexible billing mode makes none for usage alone.
             $invoice->isPaidInCheckout = ! $isUnpaid;
+            $invoice->isWaitingInCheckout = $isUnpaid;
         }
         $params = Parameters::ofPage(RecordedRequest::fromStripePhp('POST', '/v1/checkout/sessions', [], [], 0));
         $isCharged = $invoice !== null && $invoice->total() > 0 && ! $invoice->isTooSmall();
@@ -546,7 +547,7 @@ final readonly class Subscriptions implements Endpoints
             return new Response(200, $subscription->toArray($version), isLost: $isLost);
         }
         if ($payment->status === 'processing') { // It begins before the money is there. Checked in Stripe test mode on 2026-12-29.
-            $invoice->isCollecting = true;
+            $invoice->isCollecting = ! $invoice->isPaidInCheckout; // Checkout leaves the rest to you.
             $invoice->await();
             $subscription->status = $subscription->trialEnd === null ? 'active' : 'trialing';
             $this->billing->keepCard($subscription, $payment);

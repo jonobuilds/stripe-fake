@@ -111,3 +111,13 @@ it('says what a page does not have', function (Closure $open, string $method, st
     'Klarna for a plan' => [fn () => planPageFor(['card', 'klarna']), 'klarna', 'mode=subscription'],
     'an invoice by direct debit' => [fn () => pageFor(['bacs_debit'], extra: ['customer' => customer(), 'invoice_creation' => ['enabled' => true]]), 'pm_bacsDebit_success', 'invoice_creation'],
 ]);
+
+it('is past due when the money for a subscription on a page does not come', function () {
+    $session = planPageFor(['bacs_debit']);
+    $this->fake->checkout($session->id)->completes('pm_bacsDebit_insufficientFunds');
+    $later = listenTo(fn () => $this->fake->lastPayment()->failsToSettle());
+    $subscription = stripe()->subscriptions->retrieve(pageNow($session)->subscription, ['expand' => ['latest_invoice']]);
+
+    expect([$subscription->status, $subscription->latest_invoice->status, $subscription->latest_invoice->next_payment_attempt])->toBe(['past_due', 'open', null])
+        ->and($later)->toContain('invoice.payment_failed')->toContain('checkout.session.async_payment_failed')->not->toContain('invoice.updated');
+});

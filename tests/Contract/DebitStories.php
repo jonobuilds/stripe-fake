@@ -189,7 +189,7 @@ final class DebitStories
             $line = $mode === 'subscription' ? ['price' => SubscriptionScenarios::price($stripe)] : ['price_data' => ['currency' => 'gbp', 'unit_amount' => 1000, 'product_data' => ['name' => 'stripe-fake contract test']]];
             $session = $stripe->checkout->sessions->create(['mode' => $mode, 'customer' => $customer, 'success_url' => 'https://example.com'] + ($mode === 'setup' ? [] : ['line_items' => [$line + ['quantity' => 1]]]) + self::of('bacs_debit'))->id;
             $story->completesFromBank($session, $pays ? 'pm_bacsDebit_success' : 'pm_bacsDebit_insufficientFunds', $mode === 'setup' ? null : $stripe->checkout->sessions->retrieve($session)->amount_total);
-            $story->tell('completed', fn () => $story->soon(fn () => $stripe->checkout->sessions->retrieve($session, $mode === 'subscription' ? ['expand' => ['subscription', 'invoice']] : []), fn ($session): bool => $session->status === 'complete'));
+            $story->tell('completed', fn () => $story->soon(fn () => $stripe->checkout->sessions->retrieve($session, $mode === 'subscription' ? ['expand' => ['subscription', 'invoice']] : []), fn ($session): bool => $session->status === 'complete' && ($mode !== 'subscription' || ($session->invoice?->attempted && (! Version::isBefore('2025-03-31.basil') || $session->invoice->attempt_count === 1)))));
             if ($mode !== 'setup') {
                 $story->bankAnswers(self::payment($story, $customer), $pays);
                 $story->tell('ended', fn () => $stripe->checkout->sessions->retrieve($session));
@@ -200,6 +200,7 @@ final class DebitStories
             'checkout by direct debit' => $open('payment', true),
             'checkout by direct debit that fails' => $open('payment', false),
             'checkout for a subscription by direct debit' => $open('subscription', true),
+            'checkout for a subscription by direct debit that fails' => $open('subscription', false),
             'checkout to save a bank account' => $open('setup', true),
         ];
     }

@@ -93,6 +93,9 @@ final class Invoice
     /** Stripe does not count that as an attempt. */
     public bool $isPaidInCheckout = false;
 
+    /** Whether an older API version made it before the customer paid on the page of Checkout. */
+    public bool $isWaitingInCheckout = false;
+
     /** Whether its subscription had no invoice before, which its payment tells. */
     public readonly bool $isEarliest;
 
@@ -552,6 +555,9 @@ final class Invoice
     {
         $this->isAwaited = true;
         $this->nextAttemptAt = null;
+        if ($this->isPaidInCheckout) { // Stripe says so only after the page is complete, and does not count it.
+            return;
+        }
         $this->isAttempted = true;
         $this->attemptCount = max(1, $this->attemptCount);
     }

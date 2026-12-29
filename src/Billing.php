@@ -256,6 +256,13 @@ final class Billing
         } elseif ($payment->status === 'processing') {
             $invoice->await();
             $this->startWithDebit($invoice);
+            if ($invoice->isWaitingInCheckout) { // Stripe tells of it in two steps then. Checked in Stripe test mode on 2026-12-29.
+                $count = $invoice->attemptCount;
+                $invoice->attemptCount = $before->attemptCount;
+                $this->events->changed('invoice.updated', $before, $invoice);
+                $before = clone $invoice;
+                $invoice->attemptCount = $count;
+            }
             $this->events->changed('invoice.updated', $before, $invoice);
         } elseif ($payment->status === 'requires_payment_method' && $invoice->isAwaited) {
             $this->debitFailed($invoice, $before);
@@ -294,6 +301,7 @@ final class Billing
     private function debitFailed(Invoice $invoice, Invoice $before): void
     {
         $invoice->fail();
+        $invoice->attemptCount = $before->attemptCount; // It counted when the debit began.
         $subscription = $invoice->subscription;
         if ($subscription?->status === 'active') {
             $previous = clone $subscription;

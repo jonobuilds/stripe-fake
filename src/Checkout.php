@@ -628,6 +628,12 @@ final class Checkout implements Endpoints
             'custom_fields' => self::filledIn($session->map('custom_fields'), is_array($details['custom_fields'] ?? null) ? $details['custom_fields'] : []),
         ] + $session->values;
         $this->events->record('checkout.session.completed', $session);
+        $invoice = $cart->subscription?->latestInvoice;
+        if ($invoice?->isAwaited === true && ! $invoice->isAttempted) { // Checked in Stripe test mode on 2026-12-29.
+            $before = clone $invoice;
+            $invoice->isAttempted = true;
+            $this->events->changed('invoice.updated', $before, $invoice);
+        }
     }
 
     /** Whether the page has this way to pay. When the session names no types, the fake cannot know which ones the account has, and takes every one. */
