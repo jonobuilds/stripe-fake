@@ -255,7 +255,7 @@ final class Charge
         $returned = array_sum(array_map(fn (Refund $refund): int => $refund->amount, $this->refunds));
         $released = $this->released($version);
 
-        return Specification::only('charge', [
+        $shown = Specification::only('charge', [
             'id' => $this->id,
             'object' => 'charge',
             'amount' => $this->amount,
@@ -310,6 +310,11 @@ final class Charge
             'transfer_group' => $this->transferGroup,
             'invoice' => $this->invoice,
         ], $version);
+        if ($this->card->sharedToken !== null && is_array($shown['payment_method_details'])) {
+            $shown['payment_method_details']['shared_payment_granted_token'] = $this->card->sharedToken;
+        }
+
+        return $shown;
     }
 
     /**

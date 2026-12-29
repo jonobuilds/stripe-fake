@@ -38,6 +38,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | `apple_pay/domains` | Create, retrieve, delete, list | Always accepted. |
 | `tokens` | Create, retrieve | Not from card numbers. |
 | `confirmation_tokens` | Retrieve |  |
+| `shared_payment/granted_tokens` | Retrieve | A preview of Stripe. See [Payments from AI agents](/guide/shared-payments). |
 | `customer_sessions` | Create |  |
 | `ephemeral_keys` | Create, delete |  |
 
@@ -134,6 +135,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | `apps/secrets` | Create, list, `find`, `delete` |  |
 | `test_helpers/test_clocks` | Create, retrieve, delete, list, `advance` |  |
 | `test_helpers/confirmation_tokens` | Create |  |
+| `test_helpers/shared_payment/granted_tokens` | Create, `revoke` | For cards. |
 | `test_helpers/customers` | `fund_cash_balance` |  |
 
 ## v2 events

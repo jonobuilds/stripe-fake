@@ -17,7 +17,7 @@ use Stripe\Util\ApiVersion;
 final class OpenApi
 {
     /** What Stripe shows although its specification does not have it, by object. */
-    private const UNDOCUMENTED = ['subscription' => ['quantity']];
+    private const UNDOCUMENTED = ['payment_intent' => ['shared_payment_granted_token'], 'payment_method' => ['shared_payment_granted_token'], 'subscription' => ['quantity']];
 
     private static ?Spec $spec = null;
 
@@ -132,6 +132,12 @@ final class OpenApi
         assert($schema instanceof Schema);
 
         return array_keys($schema->properties);
+    }
+
+    /** Previews of Stripe are not in the specification. */
+    public static function has(string $schemaName): bool
+    {
+        return isset(self::spec()->components->schemas[$schemaName]);
     }
 
     /** The part of a value that the specification has, all the way down. Stripe sends more than it documents. */

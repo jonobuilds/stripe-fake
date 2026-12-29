@@ -30,6 +30,7 @@ final class StripeFake
         private readonly Accounts $accounts,
         private readonly Payouts $payouts,
         private readonly TopUps $topUps,
+        private readonly SharedPaymentTokens $sharedTokens,
         private readonly Disputes $disputes,
         private readonly Tax $tax,
         private readonly Balance $balance,
@@ -81,7 +82,8 @@ final class StripeFake
         $topUps = new TopUps($library, $events, $balance);
         $tokens = new ConfirmationTokens($library, $vault);
         $cash = new CashBalances($library, $vault, $events);
-        $paymentIntents = new PaymentIntents($vault, $events, $billing, $connect, $tokens, $cash);
+        $sharedTokens = new SharedPaymentTokens($vault, $events);
+        $paymentIntents = new PaymentIntents($vault, $events, $billing, $connect, $tokens, $cash, $sharedTokens);
         $setupIntents = new SetupIntents($vault, $events, $billing, $library, $tokens, $accounts);
         $disputes = new Disputes($library, $events, $balance, $paymentIntents);
         $events->afterPayment = $disputes->follow(...);
@@ -179,6 +181,7 @@ final class StripeFake
             new DirectCharges($library, $vault),
             new BrowserKeys($library, $vault),
             $tokens,
+            $sharedTokens,
             $tax,
             new TaxCodes,
             new Settings($library, $events),
@@ -229,6 +232,7 @@ final class StripeFake
             $accounts,
             $payouts,
             $topUps,
+            $sharedTokens,
             $disputes,
             $tax,
             $balance,
@@ -480,6 +484,16 @@ final class StripeFake
     public function topUp(string $id): TopUpTimes
     {
         return new TopUpTimes($this->topUps, $id);
+    }
+
+    /**
+     * What happens to the shared payment token of an AI agent that nobody uses in time. This is a preview of Stripe, which can still change.
+     *
+     * @link https://docs.stripe.com/agentic-commerce/concepts/shared-payment-tokens
+     */
+    public function sharedPaymentToken(string $id): SharedPaymentTokenTimes
+    {
+        return new SharedPaymentTokenTimes($this->sharedTokens, $this->events, $id);
     }
 
     /**

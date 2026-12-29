@@ -112,6 +112,7 @@ $stripe->catalogueImport($importId)->succeeds();             // or starts(), suc
 $stripe->claimableSandbox($sandboxId)->isClaimed();          // then finishesOnboarding() and installsApp(). Or expires()
 $stripe->accountEvaluation($evaluationId)->finds('user_multi_accounting', 'highest');
 $stripe->hasAccountSignal($accountId, 'fraudulent_merchant', 'elevated');
+$stripe->sharedPaymentToken($tokenId)->expires();            // a shared payment token of an AI agent. A preview of Stripe
 $stripe->fundsBecomeAvailable();
 $stripe->payout($payoutId)->arrives();                       // or fails()
 $stripe->chargesTax(20);                                     // for automatic_tax and the Stripe Tax API. Or (20, country: 'GB') for one country
@@ -178,6 +179,10 @@ Call `chargesTax()` before a request with `automatic_tax`, give the customer an 
 Coupons, tax rates, one-off invoices, credit notes, quotes, usage and searching work in the same way. Search finds new objects at once.
 
 Create cards from test tokens such as `tok_visa`, or attach test cards such as `pm_card_visa`. Never use card numbers. Amounts have to reach Stripe's minimum, such as 30 for GBP and 50 for USD or EUR. When the amount does not matter to the test, call `$stripe->acceptsSmallAmounts()`.
+
+## Payments from AI agents
+
+Shared payment tokens are a preview of Stripe, and stable stripe-php has no classes for them. Create one with `$client->request('post', '/v1/test_helpers/shared_payment/granted_tokens', ['payment_method' => 'pm_card_visa', 'usage_limits' => ['currency' => 'usd', 'max_amount' => 5000, 'expires_at' => time() + 3600]], [])`, and pay with `payment_method_data[shared_payment_granted_token]`. One payment uses it up. Never send `return_url` or `setup_future_usage` with it.
 
 ## Laravel Cashier
 

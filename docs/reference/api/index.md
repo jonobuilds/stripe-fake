@@ -67,6 +67,7 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | [`lastRefund()`](./later#last-refund) | A refund fails, or a pending one succeeds. |
 | [`disputePayment()`](./later#dispute-payment) and [`dispute()`](./later#dispute) | A cardholder disputes a payment, and the bank decides. |
 | [`warnOfFraud()`](./later#warn-of-fraud) and [`openReview()`](./later#open-review) | The bank warns of fraud, or a payment has to be reviewed. |
+| [`sharedPaymentToken()`](./later#shared-payment-token) | The token of an AI agent expires. |
 | [`fundsBecomeAvailable()`](./later#funds-become-available) | The money of payments can be used. |
 | [`payout()`](./later#payout) and [`topUp()`](./later#top-up) | The bank accepts or refuses a payout or top-up. |
 | [`subscription()`](./subscriptions#subscription) | Renewals, retries, trials and the end of a subscription. |

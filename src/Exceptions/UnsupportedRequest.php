@@ -36,6 +36,7 @@ final class UnsupportedRequest extends StripeFakeException
 
     public static function apiVersion(string $version, string $supported): self
     {
-        return new self("stripe-fake does not support Stripe API version {$version}. It supports {$supported}.");
+        return new self("stripe-fake does not support Stripe API version {$version}. It supports {$supported}."
+            .(str_ends_with($version, '.preview') ? ' A .preview version of the same day as one of them works for shared payment tokens only: to create, look up and revoke one, and to pay with one.' : ''));
     }
 }

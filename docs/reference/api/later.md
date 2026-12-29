@@ -61,6 +61,38 @@ The reason is that of the test account. For one whose debits go through, it is `
 
 **Returns** the event `payment_intent.payment_failed`.
 
+## Payments from AI agents
+
+### sharedPaymentToken() <Badge type="info" text="Since 0.10.0" /> {#shared-payment-token}
+
+The `sharedPaymentToken` method finds a [shared payment token](/guide/shared-payments) of an AI agent. Pass it the ID of the token, and call the method below on what it returns:
+
+```php
+$stripe->sharedPaymentToken($token->id)->expires();
+```
+
+```php [Signature]
+public function sharedPaymentToken(string $id): SharedPaymentTokenTimes
+```
+
+These tokens are a preview of Stripe, which can still change.
+
+### sharedPaymentToken()->expires() <Badge type="info" text="Since 0.10.0" /> {#shared-payment-token-expires}
+
+The `expires` method ends the time in which the token can be used. Payments with it are refused from now on, but one that is on hold can still be captured:
+
+```php
+$event = $stripe->sharedPaymentToken($token->id)->expires();
+```
+
+```php [Signature]
+public function expires(): WebhookEvent
+```
+
+A token that was used up or revoked, or that has expired already, **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception).
+
+**Returns** the event `shared_payment.granted_token.deactivated`.
+
 ## Refunds
 
 ### lastRefund() {#last-refund}

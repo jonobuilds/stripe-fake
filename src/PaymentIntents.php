@@ -48,6 +48,7 @@ final class PaymentIntents implements Endpoints
         private readonly Connect $connect,
         private readonly ConfirmationTokens $tokens,
         private readonly CashBalances $cash,
+        private readonly SharedPaymentTokens $sharedTokens,
         public readonly OutcomeQueue $confirmations = new OutcomeQueue,
         public readonly OutcomeQueue $captures = new OutcomeQueue,
     ) {}
@@ -77,6 +78,10 @@ final class PaymentIntents implements Endpoints
             'allowed_payment_method_types', 'mandate_data', 'payment_method_data', 'payment_method_options', 'shipping',
         ]);
 
+        $shared = $this->sharedTokens->named($params, $request->account());
+        if ($shared !== null && ! $params->boolean('confirm')) {
+            throw StripeError::rule('A shared payment token can only be given when a payment is created with confirm=true, or when it is confirmed.');
+        }
         $amount = $params->required('amount');
         $amount = $amount === '0' ? throw StripeError::nothingToPay() : $params->amount('amount', $amount);
         $currency = $this->currency($params, $params->required('currency'));
@@ -86,7 +91,8 @@ final class PaymentIntents implements Endpoints
             currency: $currency,
             captureMethod: $params->oneOf('capture_method', ['automatic', 'automatic_async', 'manual']) ?? $version->defaultCaptureMethod(),
             confirmationMethod: $params->oneOf('confirmation_method', ['automatic', 'manual']) ?? 'automatic',
-            automaticPaymentMethods: AutomaticPaymentMethods::from($params),
+            // Without this parameter, a shared payment token makes it a payment by card. Checked in Stripe test mode on 2026-12-29.
+            automaticPaymentMethods: $shared !== null && ! $params->has('automatic_payment_methods') ? null : AutomaticPaymentMethods::from($params),
             account: $request->account(),
         );
         $payment->description = $params->string('description');
@@ -119,6 +125,10 @@ final class PaymentIntents implements Endpoints
             throw $params->unsupported('confirm=true without a payment_method');
         }
 
+        if ($shared !== null) {
+            $this->sharedTokens->ensureUsable($shared, $payment, $params);
+            $payment->sharedToken = $shared;
+        }
         $new = clone $payment;
         $this->usePaymentMethod($payment, $params, $version);
         $this->payments[$payment->id] = $payment;
@@ -154,6 +164,7 @@ final class PaymentIntents implements Endpoints
             throw StripeError::unexpectedState($payment, $version, 'This PaymentIntent cannot be confirmed because it has no payment method.');
         }
 
+        $shared = $this->sharedTokens->named($params, $payment->account);
         $this->ensureReturnUrl($payment, $params);
         $types = $payment->types->with($params);
         $types->ensureFor($params, $payment->currency, $payment->captureMethod, $payment->customer);
@@ -166,6 +177,11 @@ final class PaymentIntents implements Endpoints
             throw StripeError::customerWasDeleted($payment, $version);
         }
         try {
+            SharedPaymentTokens::ensureSame($shared, $payment, $params);
+            if ($shared !== null) {
+                $this->sharedTokens->ensureUsable($shared, $payment, $params);
+                $payment->sharedToken = $shared;
+            }
             $this->usePaymentMethod($payment, $params, $version);
         } catch (StripeError $error) {
             // Checked in Stripe test mode on 2026-12-28 with the card of another customer and one that was declined.
@@ -193,6 +209,10 @@ final class PaymentIntents implements Endpoints
             if ($params->has($name)) {
                 throw StripeError::paymentOfInvoice("The {$name} of this PaymentIntent cannot change because it pays an invoice.")->about($payment, $version);
             }
+        }
+
+        if ($payment->sharedToken !== null && $params->has('payment_method')) {
+            throw $params->unsupported('payment_method for a payment that was tried with a shared payment token');
         }
 
         // Stripe test mode allows metadata and description at any time, checked on 2026-12-28. What else can change is not documented.
@@ -904,6 +924,7 @@ final class PaymentIntents implements Endpoints
     {
         $amount ??= $payment->amount;
         $payment->capture($amount);
+        $this->sharedTokens->wasCharged($payment, $amount);
         $this->captured[] = new Capture($payment->id, $amount, $payment->currency, $payment->account);
         $charge = $payment->latestCharge;
         if ($charge !== null) {
@@ -978,6 +999,16 @@ final class PaymentIntents implements Endpoints
 
     private function usePaymentMethod(PaymentIntent $payment, Parameters $params, ApiVersion $version): void
     {
+        if ($payment->sharedToken !== null && $params->has('payment_method_data')) {
+            $card = $this->sharedTokens->use($payment->sharedToken, $payment);
+            $payment->types = $payment->types->including($card->type());
+            $payment->isAuthenticated = false;
+            $payment->recordId ??= Id::make('pr_test');
+            $payment->paymentMethod = $card->id;
+            $payment->status = 'requires_confirmation';
+
+            return;
+        }
         $given = $params->string('payment_method');
         $data = null;
         if ($params->has('payment_method_data')) {

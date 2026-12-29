@@ -74,7 +74,7 @@ final class Story
     /** @return array<string, Closure(self): void> */
     public static function all(): array
     {
-        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...CreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...DebitStories::all(), ...AutomaticTaxStories::all()];
+        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...CreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...DebitStories::all(), ...AutomaticTaxStories::all(), ...SharedPaymentStories::all()];
     }
 
     /** @return array<string, mixed> The whole story. */
@@ -355,9 +355,9 @@ final class Story
             return ['has_more' => $object->has_more, 'data' => array_map($this->picture(...), $object->data)];
         }
         $kind = (string) ($object->object ?? '');
-        $name = ($object->deleted ?? false) === true ? "deleted_{$kind}" : $kind;
+        $name = $kind !== 'invoiceitem' && ($object->deleted ?? false) === true ? "deleted_{$kind}" : $kind;
 
-        return $this->comparable((array) OpenApi::documented($object->toArray(), $kind === 'invoiceitem' ? 'invoiceitem' : $name));
+        return $this->comparable(OpenApi::has($name) ? (array) OpenApi::documented($object->toArray(), $name) : $object->toArray());
     }
 
     /**
