@@ -80,7 +80,7 @@ final class Customer
 
     public function now(): int
     {
-        return $this->clock?->number('frozen_time') ?? time();
+        return $this->clock?->number('frozen_time') ?? Clock::now();
     }
 
     /** @return list<Discount> */

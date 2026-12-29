@@ -24,7 +24,7 @@ final readonly class MoneyObjects
     /** @param  array<string, mixed>  $values */
     public function add(string $kind, string $prefix, ?string $account, array $values): Record
     {
-        return $this->library->add(new Record($kind, Id::make($prefix.'_test'), $account, ['created' => JsonInput::moment(time())] + $values));
+        return $this->library->add(new Record($kind, Id::make($prefix.'_test'), $account, ['created' => JsonInput::moment(Clock::now())] + $values));
     }
 
     public function find(string $kind, string $id, ?string $account): Record

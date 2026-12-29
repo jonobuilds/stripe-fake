@@ -53,7 +53,7 @@ final class SetupIntent
         public readonly ?string $account,
     ) {
         $this->id = Id::make('seti');
-        $this->created = time();
+        $this->created = Clock::now();
         $this->types = new PaymentTypes;
     }
 

@@ -3,7 +3,7 @@ import { defineConfig } from 'vitepress'
 const repository = 'https://github.com/jonobuilds/stripe-fake'
 
 // The release that these pages describe. Change it with every release, before the site is published.
-const version = '0.10.0'
+const version = '0.11.0'
 
 // Set DOCS_BASE to '/stripe-fake/' when the site is served from a folder, as GitHub Pages does.
 const base = process.env.DOCS_BASE ?? '/'
@@ -97,6 +97,7 @@ export default defineConfig({
         text: 'Your application',
         items: [
           { text: 'Webhooks', link: '/guide/webhooks' },
+          { text: 'Passing time', link: '/guide/time' },
           { text: 'Connection problems', link: '/guide/connection-problems' },
           { text: 'Laravel', link: '/guide/laravel' },
           { text: 'Other languages', link: '/guide/other-languages' },

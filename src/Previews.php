@@ -156,7 +156,7 @@ final readonly class Previews implements Endpoints
 
     private function ofNew(Customer $customer, Parameters $params, Parameters $details, string $prefix, ApiVersion $version): Invoice
     {
-        $now = max([time(), ...array_map(fn (Subscription $other): int => $other->now(), array_values($this->billing->running($customer->id)))]); // Their subscriptions share one time.
+        $now = max([Clock::now(), ...array_map(fn (Subscription $other): int => $other->now(), array_values($this->billing->running($customer->id)))]); // Their subscriptions share one time.
         if ($details->boolean("{$prefix}cancel_now") || $details->boolean("{$prefix}cancel_at_period_end") || $details->notEmpty("{$prefix}cancel_at") !== null) {
             throw $details->unsupported('the end of a new subscription in a preview');
         }

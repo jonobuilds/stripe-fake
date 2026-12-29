@@ -15,7 +15,7 @@ use Closure;
  *
  * @link https://docs.stripe.com/invoicing/integration/workflow-transitions
  */
-final readonly class Invoices implements Endpoints
+final readonly class Invoices implements Deadlines, Endpoints
 {
     private const CREATE = 'POST /v1/invoices';
 
@@ -546,5 +546,47 @@ final readonly class Invoices implements Endpoints
     private function find(string $id, RecordedRequest $request): Invoice
     {
         return $this->billing->invoice($id, $request->account()) ?? throw StripeError::noSuchInvoice($id);
+    }
+
+    /** Invoices of their own that Stripe collects. Those of subscriptions are in TimePassing. */
+    public function deadlines(): array
+    {
+        $all = [];
+        foreach ($this->billing->allInvoices() as $invoice) {
+            $isWaiting = $invoice->isDraft() || ($invoice->status === 'open' && ! $invoice->isSent() && ! $invoice->isAwaited && $invoice->payment?->status !== 'requires_action');
+            if ($invoice->subscription === null && $invoice->customer->clock === null && $invoice->isCollecting && $invoice->nextAttemptAt !== null && $isWaiting) {
+                $all[] = [$invoice->nextAttemptAt, fn () => $this->advance($invoice)];
+            }
+        }
+
+        return $all;
+    }
+
+    /**
+     * The hour of a draft is over, or the next attempt is due. Follows the documentation.
+     *
+     * @link https://docs.stripe.com/invoicing/integration/automatic-advancement-collection
+     */
+    private function advance(Invoice $invoice): void
+    {
+        $isRetry = $invoice->isAttempted;
+        $invoice->nextAttemptAt = null;
+        try {
+            if ($invoice->isDraft() && $invoice->isSent()) {
+                $this->makeFinal($invoice);
+                $this->events->record('invoice.sent', $invoice);
+            } else {
+                $request = RecordedRequest::fromStripePhp('POST', "/v1/invoices/{$invoice->id}/pay", $invoice->account === null ? [] : ["Stripe-Account: {$invoice->account}"], [], 0);
+                $this->pay($request, $invoice->id, $this->events->version());
+            }
+        } catch (StripeError) {
+            // Its events say what went wrong.
+            if ($isRetry && $invoice->status === 'open' && $invoice->payment?->status !== 'requires_action') {
+                $invoice->attemptCount++;
+                if ($invoice->attemptCount <= TimePassing::MOST_ATTEMPTS) {
+                    $this->billing->planNextAttempt($invoice);
+                }
+            }
+        }
     }
 }

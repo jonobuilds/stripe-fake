@@ -143,6 +143,20 @@ public function stopsRetrying(string $status): void
 
 `$status` is what the settings of your Stripe account do then: `canceled`, `unpaid` or `past_due`.
 
+### afterLastRetry() <Badge type="info" text="Since 0.11.0" /> {#after-last-retry}
+
+The `afterLastRetry` method says what your Stripe account does with a subscription when the last retry fails too, for [`timePasses`](./later#time-passes), [`timeRuns`](./later#time-runs) and test clocks:
+
+```php
+$stripe->afterLastRetry('unpaid');
+```
+
+```php [Signature]
+public function afterLastRetry(string $status): void
+```
+
+`$status` is `canceled`, `unpaid` or `past_due`. Without this call the subscription is cancelled, except with a test clock, which stops the test.
+
 ## Trials and endings
 
 ### subscription()->trialWillEnd() <Badge type="info" text="Since 0.3.0" /> {#trial-will-end}

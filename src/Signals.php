@@ -89,7 +89,7 @@ final readonly class Signals implements Endpoints
      */
     private function add(string $kind, string $prefix, ?string $account, array $values): Record
     {
-        return $this->library->add(new Record($kind, Id::make($prefix), $account, ['created' => JsonInput::moment(time())] + array_filter($values, fn (mixed $value): bool => $value !== null)));
+        return $this->library->add(new Record($kind, Id::make($prefix), $account, ['created' => JsonInput::moment(Clock::now())] + array_filter($values, fn (mixed $value): bool => $value !== null)));
     }
 
     /**
@@ -128,7 +128,7 @@ final readonly class Signals implements Endpoints
 
         return $this->add(self::ACTIVITY, 'acctact', $request->account(), [
             'account_details' => $given['account_details'] ?? null, 'account_evaluation' => $given['account_evaluation'] ?? null,
-            'occurred_at' => $given['occurred_at'] ?? JsonInput::moment(time()), 'type' => $type, $type => $given[$type],
+            'occurred_at' => $given['occurred_at'] ?? JsonInput::moment(Clock::now()), 'type' => $type, $type => $given[$type],
         ]);
     }
 
@@ -232,7 +232,7 @@ final readonly class Signals implements Endpoints
         $signal = $this->signal($evaluation->map('account_details'), $evaluation->account, $type, $risk, $likelihood, $evaluation->id);
         $left = array_values(array_diff($pending, [$type]));
         $evaluation->values = [
-            'pending_signals' => $left, 'evaluated_signals' => [$type => ['evaluated_at' => JsonInput::moment(time()), 'signal' => $signal->id] + $signal->map($type)] + $evaluation->map('evaluated_signals'),
+            'pending_signals' => $left, 'evaluated_signals' => [$type => ['evaluated_at' => JsonInput::moment(Clock::now()), 'signal' => $signal->id] + $signal->map($type)] + $evaluation->map('evaluated_signals'),
         ] + $evaluation->values;
         if ($left === []) {
             $this->tell($evaluation, 'complete', 'account_evaluations');

@@ -17,7 +17,7 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
  *
  * @link https://docs.stripe.com/api/payouts
  */
-final readonly class Payouts implements Endpoints
+final readonly class Payouts implements Deadlines, Endpoints
 {
     private const PATH = '/v1/payouts';
 
@@ -72,7 +72,7 @@ final readonly class Payouts implements Endpoints
         $payout = $this->library->add(new Record('payout', Id::make('po'), $account, [
             ...$values,
             'amount' => $amount,
-            'arrival_date' => ($values['method'] ?? null) === 'instant' ? time() : (intdiv(time(), 86400) + 1) * 86400,
+            'arrival_date' => ($values['method'] ?? null) === 'instant' ? Clock::now() : (intdiv(Clock::now(), 86400) + 1) * 86400,
             'automatic' => false,
             'balance_transaction' => Id::make('txn'),
             'currency' => $currency,
@@ -240,5 +240,14 @@ final readonly class Payouts implements Endpoints
     private function find(string $id, RecordedRequest $request): Record
     {
         return $this->library->record('payout', $id, $request->account()) ?? throw StripeError::noSuch(404, 'payout', $id, 'payout');
+    }
+
+    /** The money arrives on the day that Stripe expects. */
+    public function deadlines(): array
+    {
+        return array_values(array_map(
+            fn (Record $payout): array => [$payout->number('arrival_date'), fn () => $this->arrive($payout->id)],
+            array_filter($this->library->everywhere('payout'), fn (Record $payout): bool => $payout->text('status') === 'pending'),
+        ));
     }
 }

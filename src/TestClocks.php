@@ -34,7 +34,7 @@ final readonly class TestClocks implements Endpoints
         return [
             ...(new Resource(
                 $this->library, $this->events, 'test_helpers.test_clock', self::PATH, 'clock', 'test_clock',
-                create: fn (array $given): array => [...$given, 'deletes_after' => time() + self::DAYS_KEPT * 86400, 'status' => 'ready', 'status_details' => (object) []],
+                create: fn (array $given): array => [...$given, 'deletes_after' => Clock::now() + self::DAYS_KEPT * 86400, 'status' => 'ready', 'status_details' => (object) []],
                 announced: ['created'],
                 without: ['delete'],
                 called: 'test clock',

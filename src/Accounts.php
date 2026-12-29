@@ -109,7 +109,7 @@ final class Accounts implements Endpoints
         }
         $account = $this->make(['type' => 'express', 'country' => $country], $id);
         foreach (['card_payments', 'transfers'] as $name) {
-            $this->library->add($this->unrequested($account, $name))->values = ['requested' => true, 'requested_at' => time()] + $this->unrequested($account, $name)->values;
+            $this->library->add($this->unrequested($account, $name))->values = ['requested' => true, 'requested_at' => Clock::now()] + $this->unrequested($account, $name)->values;
         }
         $this->addTestBank($account);
         $this->haveEverything($account);
@@ -411,7 +411,7 @@ final class Accounts implements Endpoints
         }
         foreach ($names as $name) {
             $capability = $this->library->record('capability', "{$account->id}/{$name}", $account->id) ?? $this->library->add($this->unrequested($account, $name));
-            $capability->values = ['requested' => true, 'requested_at' => $capability->values['requested_at'] ?? time()] + $capability->values;
+            $capability->values = ['requested' => true, 'requested_at' => $capability->values['requested_at'] ?? Clock::now()] + $capability->values;
         }
         $this->refresh($account);
     }
@@ -426,7 +426,7 @@ final class Accounts implements Endpoints
         if ($isRequested !== $capability->is('requested')) {
             $before = clone $capability;
             $capability->values['requested'] = $isRequested;
-            $capability->values['requested_at'] = $isRequested ? time() : null;
+            $capability->values['requested_at'] = $isRequested ? Clock::now() : null;
             $this->refresh($account);
             $this->events->changed('capability.updated', $before, $capability);
         }
@@ -645,7 +645,7 @@ final class Accounts implements Endpoints
             throw StripeError::rule('Only an account with the Express Dashboard has a login link.');
         }
 
-        return new Response(200, Specification::complete('login_link', ['object' => 'login_link', 'created' => time(), 'url' => "https://connect.stripe.com/express/{$account->id}/".Id::make('link')], $version));
+        return new Response(200, Specification::complete('login_link', ['object' => 'login_link', 'created' => Clock::now(), 'url' => "https://connect.stripe.com/express/{$account->id}/".Id::make('link')], $version));
     }
 
     /** The capability that a path names. Each one can be asked for, so it exists before that. */
@@ -692,7 +692,7 @@ final class Accounts implements Endpoints
         }
 
         return new Response(200, Specification::complete('account_link', [
-            'object' => 'account_link', 'created' => time(), 'expires_at' => time() + 300, 'url' => "https://connect.stripe.com/setup/c/{$id}/".substr(Id::make(''), 1, 12),
+            'object' => 'account_link', 'created' => Clock::now(), 'expires_at' => Clock::now() + 300, 'url' => "https://connect.stripe.com/setup/c/{$id}/".substr(Id::make(''), 1, 12),
         ], $version));
     }
 
@@ -710,7 +710,7 @@ final class Accounts implements Endpoints
             'account' => $id,
             'client_secret' => Id::make('accs_secret_'),
             'components' => array_replace_recursive($off, $components),
-            'expires_at' => time() + 60 * 60,
+            'expires_at' => Clock::now() + 60 * 60,
         ], $version));
     }
 }

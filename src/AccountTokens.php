@@ -35,7 +35,7 @@ final readonly class AccountTokens
             $ensureAccount($of);
         }
         $token = $this->library->add(new Record($kind, Id::make($kind === self::OF_ACCOUNT ? 'accttok_test' : 'perstok_test'), $of, [
-            'created' => JsonInput::moment(time()), 'expires_at' => JsonInput::moment(time() + self::SECONDS), 'used' => false, 'given' => $given,
+            'created' => JsonInput::moment(Clock::now()), 'expires_at' => JsonInput::moment(Clock::now() + self::SECONDS), 'used' => false, 'given' => $given,
         ]));
 
         return new Response(200, $token->toArray($version));
@@ -62,7 +62,7 @@ final readonly class AccountTokens
             return $given;
         }
         $token = $this->library->record($kind, $id, $of) ?? throw UnsupportedRequest::detail($request->method, $request->path, "the {$param} {$id}, which was not made in this test,");
-        if ($token->is('used') || strtotime((string) $token->text('expires_at')) <= time()) {
+        if ($token->is('used') || strtotime((string) $token->text('expires_at')) <= Clock::now()) {
             throw UnsupportedRequest::detail($request->method, $request->path, "the {$param} {$id}, which was used before or is too old,");
         }
 
@@ -89,7 +89,7 @@ final readonly class AccountTokens
      */
     private static function accepted(array $given): array
     {
-        $proof = ['date' => JsonInput::moment(time()), 'ip' => '127.0.0.1', 'user_agent' => null];
+        $proof = ['date' => JsonInput::moment(Clock::now()), 'ip' => '127.0.0.1', 'user_agent' => null];
         foreach ([
             'identity.attestations.directorship_declaration' => 'attested', 'identity.attestations.ownership_declaration' => 'attested',
             'identity.attestations.representative_declaration' => 'attested', 'identity.attestations.terms_of_service.account' => 'shown_and_accepted',

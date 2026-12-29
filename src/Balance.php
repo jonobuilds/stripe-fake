@@ -13,14 +13,14 @@ use Closure;
  *
  * @link https://docs.stripe.com/api/balance_transactions
  */
-final readonly class Balance implements Endpoints
+final readonly class Balance implements Deadlines, Endpoints
 {
     /** What Stripe calls each type in its reports, when that is another word. */
     private const REPORTED_AS = ['payment' => 'charge', 'adjustment' => 'dispute'];
 
     private const DAYS_UNTIL_AVAILABLE = 7;
 
-    public function __construct(private Library $library) {}
+    public function __construct(private Library $library, private Events $events) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -40,7 +40,7 @@ final readonly class Balance implements Endpoints
     {
         $this->library->add(new Record('balance_transaction', $id, $account, [
             'amount' => $amount,
-            'available_on' => $isAvailable ? time() : intdiv(time(), 86400) * 86400 + self::DAYS_UNTIL_AVAILABLE * 86400,
+            'available_on' => $isAvailable ? Clock::now() : intdiv(Clock::now(), 86400) * 86400 + self::DAYS_UNTIL_AVAILABLE * 86400,
             'balance_type' => 'payments',
             'currency' => $currency,
             'description' => $description,
@@ -54,17 +54,23 @@ final readonly class Balance implements Endpoints
         ]));
     }
 
-    /** The days have passed after which Stripe lets an account use its money. */
-    public function settle(?string $account): Record
+    /**
+     * The days have passed after which Stripe lets an account use its money. It sends balance.available.
+     *
+     * @param  int|null  $until  Only the money that is available by then. All of it when null.
+     */
+    public function settle(?string $account, ?int $until = null): void
     {
         foreach ($this->library->records('balance_transaction', $account) as $transaction) {
-            if ($transaction->values['status'] === 'pending') {
+            if ($transaction->values['status'] === 'pending' && ($until === null || $transaction->number('available_on') <= $until)) {
                 $transaction->values['status'] = 'available';
-                $transaction->values['available_on'] = min(time(), $transaction->number('available_on'));
+                $transaction->values['available_on'] = min(Clock::now(), $transaction->number('available_on'));
             }
         }
 
-        return new Record('balance', '', $account, $this->amounts($account));
+        if ($this->events->isListening()) {
+            $this->events->record('balance.available', new Record('balance', '', $account, $this->amounts($account)));
+        }
     }
 
     /** @param  'available'|'pending'  $status */
@@ -108,5 +114,21 @@ final readonly class Balance implements Endpoints
         $transaction = $this->library->record('balance_transaction', $id, $request->account()) ?? throw StripeError::noSuch(404, 'balance transaction', $id, 'id');
 
         return new Response(200, $transaction->toArray($version));
+    }
+
+    public function deadlines(): array
+    {
+        $first = [];
+        foreach ($this->library->everywhere('balance_transaction') as $transaction) {
+            if ($transaction->text('status') === 'pending') {
+                $first[(string) $transaction->account] = min($first[(string) $transaction->account] ?? PHP_INT_MAX, $transaction->number('available_on'));
+            }
+        }
+
+        return array_map(
+            fn (int $time, string $account): array => [$time, fn () => $this->settle($account === '' ? null : $account, $time)],
+            array_values($first),
+            array_map(strval(...), array_keys($first)),
+        );
     }
 }

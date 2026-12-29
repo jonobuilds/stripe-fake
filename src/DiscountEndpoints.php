@@ -43,7 +43,7 @@ final readonly class DiscountEndpoints implements Endpoints
         $customer = $this->customer($request, $id);
         $discount = $customer->discount ?? throw StripeError::noDiscount($id);
         $customer->discount = null;
-        $ended = $this->discounts->end($discount, time());
+        $ended = $this->discounts->end($discount, Clock::now());
 
         return $this->gone($ended, $version);
     }

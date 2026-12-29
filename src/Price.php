@@ -69,7 +69,7 @@ final class Price
         public readonly ?array $custom = null,
     ) {
         $this->id = $id ?? Id::make('price');
-        $this->created = time();
+        $this->created = Clock::now();
     }
 
     /**

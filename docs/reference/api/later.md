@@ -6,9 +6,51 @@ pageClass: api-reference
 
 # What happens later
 
-What a bank, a cardholder or Stripe does after your code has made its request. Time does not pass in a test, so you say when it happens.
+What a bank, a cardholder or Stripe does after your code has made its request. You say when it happens, or [let time pass](#time-passes).
 
 A method that does not fit the state of the object **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception) that says why.
+
+## Time
+
+### timePasses() <Badge type="info" text="Since 0.11.0" /> {#time-passes}
+
+The `timePasses` method lets time go by for everything in the fake. Stripe then [does what it does by itself](/guide/time#what-happens-by-itself), such as renewing subscriptions and trying failed payments again:
+
+```php
+$stripe->timePasses('1 month');
+```
+
+```php [Signature]
+public function timePasses(string $time): void
+```
+
+`$time` is a number and a unit: `seconds`, `minutes`, `hours`, `days`, `weeks`, `months` or `years`. Anything else **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception). The clock of your test does not move.
+
+### timeRuns() <Badge type="info" text="Since 0.11.0" /> {#time-runs}
+
+The `timeRuns` method makes time pass by itself from now on. The fake catches up at every request, and when you ask for events or money:
+
+```php
+$stripe->timeRuns(86400); // a day every second
+```
+
+```php [Signature]
+public function timeRuns(float $speed = 1.0): void
+```
+
+`$speed` is how many seconds pass in one real second. It has to be more than 0.
+
+### timeStops() <Badge type="info" text="Since 0.11.0" /> {#time-stops}
+
+The `timeStops` method ends `timeRuns`. The fake stays at the time that it has got to, and nothing happens by itself any more:
+
+```php
+$stripe->timeStops();
+```
+
+```php [Signature]
+public function timeStops(): void
+```
 
 ## Payments that take days
 

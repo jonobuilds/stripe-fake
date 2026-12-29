@@ -6,10 +6,11 @@ declare(strict_types=1);
 /*
  * Runs the fake as a local server, for programs in any language.
  *
- *   vendor/bin/stripe-fake [--port=12111] [--forward-to=<url>] [--webhook-secret=whsec_test] [--stop-with-stdin]
+ *   vendor/bin/stripe-fake [--port=12111] [--forward-to=<url>] [--webhook-secret=whsec_test] [--speed=86400] [--stop-with-stdin]
  *
  * Port 0 takes any that is free. The first line of the output has the address.
  * With --forward-to, every event goes to that address, signed with the secret.
+ * With --speed, time passes by itself: --speed=1 as at Stripe, and --speed=86400 a day every second.
  * With --stop-with-stdin, the server ends when the program that started it does.
  */
 
@@ -36,6 +37,7 @@ $port = 12111;
 $parent = null;
 $forwardTo = null;
 $secret = Server::SECRET;
+$speed = null;
 foreach (array_slice($argv, 1) as $argument) {
     if (preg_match('/^--port=(\d+)$/', $argument, $match) === 1) {
         $port = (int) $match[1];
@@ -49,10 +51,12 @@ foreach (array_slice($argv, 1) as $argument) {
         }
     } elseif (preg_match('/^--webhook-secret=(.*\S.*)$/', $argument, $match) === 1) {
         $secret = $match[1];
+    } elseif (preg_match('/^--speed=(\d{1,9}(?:\.\d+)?)$/', $argument, $match) === 1 && (float) $match[1] > 0) {
+        $speed = (float) $match[1];
     } elseif ($argument === '--stop-with-stdin') {
         $parent = fopen('php://stdin', 'r');
     } else {
-        fwrite(fopen('php://stderr', 'w'), "Usage: stripe-fake [--port=12111] [--forward-to=<url>] [--webhook-secret=whsec_test] [--stop-with-stdin]\n");
+        fwrite(fopen('php://stderr', 'w'), "Usage: stripe-fake [--port=12111] [--forward-to=<url>] [--webhook-secret=whsec_test] [--speed=86400] [--stop-with-stdin]\n");
         exit($argument === '--help' ? 0 : 1);
     }
 }
@@ -66,5 +70,5 @@ if ($listener === false) {
 echo 'stripe-fake is listening on http://'.stream_socket_get_name($listener, false)."\n";
 flush();
 
-$server = new Server($forwardTo === null ? [] : [$forwardTo => $secret]);
+$server = new Server($forwardTo === null ? [] : [$forwardTo => $secret], $speed);
 (new Loop($server, new Courier($forwardTo === null ? null : fopen('php://stderr', 'w')), $listener, $parent))->run();

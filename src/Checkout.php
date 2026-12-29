@@ -17,7 +17,7 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
  *
  * @link https://docs.stripe.com/api/checkout/sessions
  */
-final class Checkout implements Endpoints
+final class Checkout implements Deadlines, Endpoints
 {
     private const PATH = '/v1/checkout/sessions';
 
@@ -144,9 +144,9 @@ final class Checkout implements Endpoints
         $plan = Library::named(is_array($given['subscription_data'] ?? null) ? $given['subscription_data'] : []);
         $this->dates->ensureFit($plan);
         $basket = $this->basket($given, $lines, $request, $known);
-        $this->dates->ensurePossible($basket, $plan, $known?->now() ?? time());
+        $this->dates->ensurePossible($basket, $plan, $known?->now() ?? Clock::now());
         CheckoutDates::ensureFitsDiscounts($basket->discounts, $plan);
-        $basket = $this->dates->shorten($basket, $plan, $known?->now() ?? time(), $request->account(), $billing, $version);
+        $basket = $this->dates->shorten($basket, $plan, $known?->now() ?? Clock::now(), $request->account(), $billing, $version);
         $shipping = $this->shipping->read($given['shipping_options'] ?? null, $request->account(), $basket->currency());
         $tax = $this->automaticTax($given, $request, $basket, $shipping, $known);
         $cart = new Cart($given, ($shipping === [] ? $basket : $basket->sentWith($shipping[0]))->taxed($tax), $version);
@@ -294,7 +294,7 @@ final class Checkout implements Endpoints
             throw StripeError::refusedValue('A Checkout Session asks for a shipping address or has one in payment_intent_data, not both.');
         }
         $end = $given['expires_at'] ?? null;
-        if (is_int($end) && ($end < time() + self::SHORTEST || $end > time() + self::DAY + 60)) {
+        if (is_int($end) && ($end < Clock::now() + self::SHORTEST || $end > Clock::now() + self::DAY + 60)) {
             throw StripeError::refusedValue('A Checkout Session expires between 30 minutes and 24 hours after it is made.');
         }
     }
@@ -326,7 +326,7 @@ final class Checkout implements Endpoints
                 throw StripeError::refusedValue("A price whose amount the customer chooses takes no {$name}.", $name);
             }
         }
-        $discounts = $this->discounts->read(Parameters::ofPage($request), new Purchase($customer->id ?? '', $request->account(), $basket->currency(), $basket->subtotal(), time(), isInCheckout: true));
+        $discounts = $this->discounts->read(Parameters::ofPage($request), new Purchase($customer->id ?? '', $request->account(), $basket->currency(), $basket->subtotal(), Clock::now(), isInCheckout: true));
         $rates = $this->reader->rates($data['default_tax_rates'] ?? null, $request->account(), 'subscription_data[default_tax_rates]');
 
         return $basket->with(array_map(fn (Discount $discount): Discount => $discount->estimated(), $discounts), $rates, 0);
@@ -375,7 +375,7 @@ final class Checkout implements Endpoints
             'customer_creation' => $customer === null ? $creation : null,
             'customer_details' => $email === null && $customer === null ? null : ['email' => $email, 'tax_exempt' => $mode === 'setup' ? null : $customer->taxExempt ?? 'none'],
             'collected_information' => $email === null && $customer === null ? null : ['shipping_details' => null],
-            'expires_at' => $given['expires_at'] ?? time() + self::DAY,
+            'expires_at' => $given['expires_at'] ?? Clock::now() + self::DAY,
             'invoice_creation' => $mode !== 'payment' ? null : self::invoiceCreation($cart),
             'metadata' => $given['metadata'] ?? [],
             'payment_method_collection' => $given['payment_method_collection'] ?? ($mode === 'payment' ? 'if_required' : 'always'),
@@ -475,7 +475,7 @@ final class Checkout implements Endpoints
         if ($session->text('mode') === 'subscription' && self::startsUnpaid($cart) && $basket->total() > 0 && ChargeLimits::isTooSmall($basket->total(), $basket->currency())) {
             throw new StripeFakeException("stripe-fake does not support a promotion code that leaves so little to pay for the Checkout Session {$id} in this API version.");
         }
-        $cart->basket = $this->dates->shorten($basket, $cart->data('subscription_data'), $this->vault->customer($session->text('customer') ?? '', $session->account)?->now() ?? time(), $session->account, $cart->mode(), $cart->version);
+        $cart->basket = $this->dates->shorten($basket, $cart->data('subscription_data'), $this->vault->customer($session->text('customer') ?? '', $session->account)?->now() ?? Clock::now(), $session->account, $cart->mode(), $cart->version);
         if ($session->text('mode') === 'subscription' && $cart->version->isBefore(ApiVersion::March2025)) {
             // The page shows what is left to pay, and the session only once it is paid. Checked in Stripe test mode on 2026-12-29.
             $session->values['discounts'] = [['coupon' => null, 'promotion_code' => $discount->code?->id]];
@@ -488,7 +488,7 @@ final class Checkout implements Endpoints
     /** The shipping counts for a minimum amount, and tax does not. Checked in Stripe test mode on 2026-12-29. */
     private function purchase(Record $session, Cart $cart): Purchase
     {
-        return new Purchase($session->text('customer') ?? '', $session->account, $cart->basket->currency(), $cart->basket->subtotal() + $cart->basket->shipping, time(), isInCheckout: true);
+        return new Purchase($session->text('customer') ?? '', $session->account, $cart->basket->currency(), $cart->basket->subtotal() + $cart->basket->shipping, Clock::now(), isInCheckout: true);
     }
 
     /** Somebody else can have used a coupon or a code since the session got it. Stripe then takes it off the page. Checked in Stripe test mode on 2026-12-29. */
@@ -916,7 +916,7 @@ final class Checkout implements Endpoints
         $invoice->footer = is_string($data['footer'] ?? null) ? $data['footer'] : null;
         $invoice->metadata = is_array($data['metadata'] ?? null) ? $data['metadata'] : [];
         $invoice->collectionMethod = 'send_invoice';
-        $invoice->dueDate = time();
+        $invoice->dueDate = Clock::now();
         $cost = $session->map('shipping_cost');
         $invoice->shippingCost = $cost === [] ? null : $cost;
         $invoice->shippingRate = $cart->basket->shippingRate;
@@ -1060,7 +1060,7 @@ final class Checkout implements Endpoints
         foreach ($discounts as $discount) {
             $discount->checkoutSession = $session->id;
         }
-        $this->discounts->replace([], $discounts, time());
+        $this->discounts->replace([], $discounts, Clock::now());
         $cart->basket = $cart->basket->with($discounts, $cart->basket->rates, $cart->basket->shipping);
         $this->showBasket($session, $cart);
     }
@@ -1105,5 +1105,14 @@ final class Checkout implements Endpoints
         }
 
         return $session;
+    }
+
+    /** Nobody paid in time. */
+    public function deadlines(): array
+    {
+        return array_values(array_map(
+            fn (Record $session): array => [$session->number('expires_at'), fn () => $this->runOut($session->id)],
+            array_filter($this->library->everywhere('checkout.session'), fn (Record $session): bool => $session->text('status') === 'open'),
+        ));
     }
 }

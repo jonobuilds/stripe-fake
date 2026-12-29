@@ -154,7 +154,7 @@ final readonly class PayoutIntents implements Endpoints
 
     private function turn(Record $intent, string $status): void
     {
-        $times = array_key_exists("{$status}_at", $intent->map('status_transitions')) ? ["{$status}_at" => JsonInput::moment(time())] : [];
+        $times = array_key_exists("{$status}_at", $intent->map('status_transitions')) ? ["{$status}_at" => JsonInput::moment(Clock::now())] : [];
         $intent->values = ['status' => $status, 'next_action' => null, 'status_transitions' => $times + $intent->map('status_transitions')] + $intent->values;
     }
 
@@ -175,10 +175,10 @@ final readonly class PayoutIntents implements Endpoints
         if (! is_string($date) || preg_match('/^\d{4}-\d\d-\d\d$/D', $date) !== 1) {
             throw UnsupportedRequest::detail($request->method, $request->path, 'an execute_on that is not a date such as 2026-12-31');
         }
-        if ($date <= gmdate('Y-m-d')) {
+        if ($date <= gmdate('Y-m-d', Clock::now())) {
             throw StripeError::documentedBelowV2('payout_intent_scheduled_date_too_soon', 'Error returned when the scheduled date is not in the future.');
         }
-        if ($date > gmdate('Y-m-d', time() + self::MOST_DAYS * 86400)) {
+        if ($date > gmdate('Y-m-d', Clock::now() + self::MOST_DAYS * 86400)) {
             throw StripeError::documentedBelowV2('payout_intent_scheduled_date_exceed_maximum', 'Error returned when the scheduled date exceeds the maximum allowed range.');
         }
     }

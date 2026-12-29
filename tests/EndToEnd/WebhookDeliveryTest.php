@@ -140,3 +140,22 @@ it('refuses to forward to the internet', function () {
 
     expect((string) stream_get_contents($pipes[2]))->toContain('http:// addresses only')->and(proc_close($process))->toBe(1);
 });
+
+it('sends the webhooks of a renewal while nobody asks for anything', function () {
+    $stripe = startServer("--forward-to={$this->app['url']}/webhooks", '--speed=1296000'); // 15 days in a second.
+    file_put_contents("{$this->file}.secret", 'whsec_test');
+    try {
+        $customer = askRunning('POST', "{$stripe['url']}/v1/customers", 'payment_method=pm_card_visa&invoice_settings[default_payment_method]=pm_card_visa');
+        $price = askRunning('POST', "{$stripe['url']}/v1/prices", 'currency=gbp&unit_amount=1000&recurring[interval]=month&product_data[name]=Pro');
+        askRunning('POST', "{$stripe['url']}/v1/subscriptions", "customer={$customer->id}&items[0][price]={$price->id}");
+        for ($tries = 0; $tries < 100 && (array_count_values(arrived($this->file))['invoice.paid'] ?? 0) < 2; $tries++) {
+            usleep(100_000);
+        }
+
+        expect(array_count_values(arrived($this->file))['invoice.paid'])->toBeGreaterThanOrEqual(2)
+            ->and(arrived($this->file))->toContain('invoice.upcoming');
+    } finally {
+        proc_terminate($stripe['process']);
+        proc_close($stripe['process']);
+    }
+});

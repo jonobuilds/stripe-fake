@@ -126,7 +126,7 @@ final readonly class InboundTransfers implements Endpoints
     /** @param  array<string, string>  $details */
     private function enter(Record $transfer, string $type, array $details = [], bool $isAsked = false): void
     {
-        $now = JsonInput::moment(time());
+        $now = JsonInput::moment(Clock::now());
         // The documentation shows no ID of an entry, so its prefix is made up.
         $transfer->values = ['transfer_history' => [...$transfer->map('transfer_history'), ['id' => Id::make('ibthe_test'), 'created' => $now, 'effective_at' => $now, 'type' => $type, $type => $details === [] ? (object) [] : $details]]] + $transfer->values;
         $this->objects->tell($transfer, $type, self::PATH, isAsked: $isAsked);
