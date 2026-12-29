@@ -28,6 +28,7 @@ final class Specification
         'card' => ['account', 'allow_redisplay', 'available_payout_methods', 'customer', 'default_for_currency', 'status'], // Stripe leaves these out of a token. Checked in Stripe test mode on 2026-12-29.
         'charge' => ['refunds'],
         'checkout.session' => ['line_items', 'optional_items'],
+        'checkout.session.collected_information.shipping_details' => ['carrier', 'phone', 'tracking_number'],
         'coupon' => ['applies_to', 'currency_options'],
         'customer' => ['cash_balance'],
         'customer.shipping' => ['carrier', 'tracking_number'], // Only a payment has them. Checked in Stripe test mode on 2026-12-29.

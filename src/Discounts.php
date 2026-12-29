@@ -137,7 +137,7 @@ final class Discounts
         $discount->isCounted = true;
         $this->count($discount->coupon, 'coupon.updated', 'valid');
         if ($discount->code !== null) {
-            $this->count($discount->code, 'promotion_code.updated', 'active');
+            $this->count($discount->code, 'promotion_code.updated', 'active', $discount->isCountedSilently);
         }
     }
 
@@ -218,13 +218,18 @@ final class Discounts
     }
 
     /** @param  'active'|'valid'  $field  What it no longer is after its last use. */
-    private function count(Record $record, string $event, string $field): void
+    private function count(Record $record, string $event, string $field, bool $isSilent = false): void
     {
         $before = clone $record;
         $record->values['times_redeemed'] = $record->number('times_redeemed') + 1;
         $most = $record->number('max_redemptions');
         if ($most > 0 && $record->number('times_redeemed') >= $most) {
             $record->values[$field] = false;
+        }
+        if ($isSilent) {
+            $this->events->record($event, $record);
+
+            return;
         }
         // Stripe sends nothing about a coupon that can still be used.
         if ($record->kind !== 'coupon' || $record->values[$field] !== $before->values[$field]) {

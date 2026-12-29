@@ -37,6 +37,9 @@ final class Discount
     /** Whether a quote has already counted it as a use of its coupon. */
     public bool $isCounted = false;
 
+    /** Whether the event about its promotion code does not say what changed. */
+    public bool $isCountedSilently = false;
+
     public bool $isDeleted = false;
 
     public function __construct(

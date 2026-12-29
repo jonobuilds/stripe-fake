@@ -804,6 +804,9 @@ final class Checkout implements Endpoints
         if (in_array($ending, ['cancel', 'create_invoice', 'pause'], true)) {
             $subscription->whenTrialEndsWithoutCard = $ending;
         }
+        foreach ($cart->version->isBefore(ApiVersion::March2025) && $cart->basket->total() === 0 ? $subscription->discounts : [] as $discount) {
+            $discount->isCountedSilently = true; // Checked in Stripe test mode on 2026-12-29.
+        }
         $discounts = $subscription->discounts; // It loses those for one invoice.
         foreach ($subscription->trialEnd === null || $cart->version->isBefore(ApiVersion::March2025) ? [] : $discounts as $discount) { // Newer API versions tell of it twice then, first without the subscription. Checked in test mode on 2026-12-29.
             $this->events->record('customer.discount.created', $discount);
