@@ -54,6 +54,12 @@ final class Library
         return array_filter($this->records[$kind] ?? [], fn (Record $record): bool => $record->account === $account);
     }
 
+    /** @return array<string, Record> Those of every account, oldest first. */
+    public function everywhere(string $kind): array
+    {
+        return $this->records[$kind] ?? [];
+    }
+
     public function find(string $kind, string $id, ?string $account): ?object
     {
         return $this->all($kind, $account)[$id] ?? null;

@@ -67,13 +67,37 @@ final class ThinEvents implements Endpoints
     {
         foreach ($this->inOrder() as ['account' => $account, 'shown' => $shown]) {
             if ($shown['type'] === $type) {
-                $sent = array_intersect_key($shown, array_flip(['id', 'object', 'type', 'livemode', 'created', 'context', 'reason', 'related_object']));
-
-                return new WebhookEvent($type, json_encode($sent, JSON_THROW_ON_ERROR), $account);
+                return self::sent($shown, $account);
             }
         }
 
         throw new StripeFakeException("Stripe has sent no {$type} event in this test.".(str_starts_with($type, 'v1.') ? ' The fake has a thin event for each event of /v1 that it sends, and not those that only /v2 has.' : ''));
+    }
+
+    /** How many events there are that only /v2 has. */
+    public function count(): int
+    {
+        return count($this->own);
+    }
+
+    /**
+     * As a destination receives them, the oldest first.
+     *
+     * @param  int  $after  How many events of /v1 to leave out.
+     * @param  int  $ownAfter  How many of those that only /v2 has to leave out.
+     * @return list<WebhookEvent>
+     */
+    public function since(int $after, int $ownAfter): array
+    {
+        return array_map(fn (array $event): WebhookEvent => self::sent($event['shown'], $event['account']), array_reverse($this->inOrder($after, $ownAfter)));
+    }
+
+    /** @param  array<string, mixed>  $shown */
+    private static function sent(array $shown, ?string $account): WebhookEvent
+    {
+        $sent = array_intersect_key($shown, array_flip(['id', 'object', 'type', 'livemode', 'created', 'context', 'reason', 'related_object']));
+
+        return new WebhookEvent(is_string($shown['type']) ? $shown['type'] : '', json_encode($sent, JSON_THROW_ON_ERROR), $account);
     }
 
     private function list(RecordedRequest $request, ApiVersion $version): Response
@@ -107,11 +131,11 @@ final class ThinEvents implements Endpoints
     }
 
     /** @return list<array{account: string|null, shown: array<string, mixed>}> The newest first. */
-    private function inOrder(): array
+    private function inOrder(int $after = 0, int $ownAfter = 0): array
     {
         $all = [];
-        $own = $this->own;
-        foreach ($this->events->sent as $number => $event) {
+        $own = array_slice($this->own, $ownAfter);
+        foreach (array_slice($this->events->sent, $after, preserve_keys: true) as $number => $event) {
             while ($own !== [] && $own[0]['after'] <= $number) {
                 $all[] = array_shift($own);
             }

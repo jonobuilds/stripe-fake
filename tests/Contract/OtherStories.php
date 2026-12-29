@@ -292,7 +292,7 @@ final class OtherStories
                 $story->tell('unknown', fn () => $billing->creditGrants->retrieve('credgr_doesNotExist'));
             },
             'what a customer is entitled to' => function (Story $story): void {
-                $key = 'stripe_fake_'.bin2hex(random_bytes(4));
+                $key = 'stripe_fake_1'.bin2hex(random_bytes(4));
                 $features = $story->stripe->entitlements->features;
                 $feature = $story->tell('created', fn () => $features->create(['lookup_key' => $key, 'name' => self::NAME, 'metadata' => ['a' => 'b']]));
                 $story->remove(fn () => $features->update($feature->id, ['active' => false]));

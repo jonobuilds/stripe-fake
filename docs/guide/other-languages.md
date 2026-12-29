@@ -248,6 +248,16 @@ class PaymentTest < Minitest::Test
 end
 ```
 
+## Webhooks
+
+The server can send signed webhooks to your application by itself, whatever language it is in:
+
+```bash
+npx stripe-fake --forward-to=http://localhost:3000/stripe/webhook
+```
+
+[Receiving webhooks](/guide/local-server#receiving-webhooks) shows how to do that for a single test, and how to wait until your application has handled them.
+
 ## Any other language
 
 You need a Stripe library that lets you change its address, or you can send the requests yourself:

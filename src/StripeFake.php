@@ -44,6 +44,7 @@ final class StripeFake
         private readonly CatalogueImports $catalogueImports,
         private readonly ClaimableSandboxes $claimableSandboxes,
         private readonly Signals $signals,
+        private readonly Outbox $outbox,
         private readonly OutcomeQueue $requestFailures,
         private readonly ?ClientInterface $previousClient,
         private readonly ?StreamingClientInterface $previousStreamingClient,
@@ -266,6 +267,7 @@ final class StripeFake
             $catalogueImports,
             $claimableSandboxes,
             $signals,
+            new Outbox($library, $events, $thinEvents),
             $requestFailures,
             $previous,
             $previousStreaming,
@@ -333,6 +335,16 @@ final class StripeFake
         }
 
         return [$body, $status, $named];
+    }
+
+    /**
+     * What the server has to deliver.
+     *
+     * @internal
+     */
+    public function outbox(): Outbox
+    {
+        return $this->outbox;
     }
 
     /** The next request of any kind, when it should fail before Stripe does anything. */

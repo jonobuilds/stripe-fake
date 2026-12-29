@@ -1,3 +1,7 @@
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::thread;
+
 use serde_json::json;
 use stripe_fake::StripeFake;
 
@@ -62,4 +66,43 @@ fn a_planned_decline_happens() {
 fn a_plan_that_never_happens_fails_the_test() {
     let stripe = StripeFake::start();
     stripe.next_confirmation().requires_action();
+}
+
+#[test]
+fn webhooks_reach_an_application_and_are_sent_again_when_it_fails() {
+    let application = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/webhooks", application.local_addr().unwrap());
+    let listening = thread::spawn(move || {
+        ["500 Internal Server Error", "200 OK"].map(|status| {
+            let (mut connection, _) = application.accept().unwrap();
+            let mut request = String::new();
+            let mut part = [0; 4096];
+            while !request.ends_with('}') {
+                let length = connection.read(&mut part).unwrap();
+                request.push_str(std::str::from_utf8(&part[..length]).unwrap());
+            }
+            write!(connection, "HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n").unwrap();
+            request
+        })
+    });
+
+    let stripe = StripeFake::start();
+    stripe.send_webhooks_to(&url, "whsec_test");
+    stripe.create("/v1/customers", &[("email", "ada@example.com")]);
+
+    let failed = stripe.webhooks();
+    assert_eq!(
+        (failed.len(), failed[0].status, failed[0].delivered),
+        (1, Some(500), false)
+    );
+    let again = stripe.retry_webhooks();
+    assert_eq!(
+        (again[0].status, again[0].delivered, again[0].attempts),
+        (Some(200), true, 2)
+    );
+
+    for request in listening.join().unwrap() {
+        assert!(request.starts_with("POST /webhooks ") && request.contains("Stripe-Signature: t="));
+        assert!(request.contains("customer.created"));
+    }
 }

@@ -98,6 +98,7 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | --- | --- | --- |
 | Events of browser payments and setups | their `request` is empty | Stripe.js makes a request of its own, which the fake does not have |
 | Event destinations, and the thin events of objects that were not compared, such as payouts and connected accounts | they follow the documentation | an event destination changes the settings of the account |
+| Webhooks from the local server | which endpoint gets an event follows the documentation. `*` stands for every type | an endpoint changes the settings of the account. Stripe leaves out types that have to be named, and does not say which |
 | Thin events that only `/v2` has, such as `v1.price.deactivated` and `v1.customer.subscription.active` | they are not made. Every event of `/v1` has its thin event | when Stripe sends them is not documented |
 
 ## Everything else

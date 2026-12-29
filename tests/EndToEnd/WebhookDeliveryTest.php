@@ -1,0 +1,142 @@
+<?php
+
+declare(strict_types=1);
+
+/* The server and an application run as programs of their own here, and talk over real connections. */
+
+/** Starts a program and waits for the first line that it writes about its address. */
+function program(array $command, array $environment = [], int $output = 1): array
+{
+    $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $environment + getenv());
+    preg_match('#http://\S+:\d+#', (string) fgets($pipes[$output]), $address);
+
+    return ['process' => $process, 'pipes' => $pipes, 'url' => $address[0] ?? ''];
+}
+
+function startServer(string ...$arguments): array
+{
+    return program([PHP_BINARY, dirname(__DIR__, 2).'/bin/stripe-fake', '--port=0', '--stop-with-stdin', ...$arguments]);
+}
+
+/** A port that was free a moment ago. */
+function freePort(): int
+{
+    $socket = stream_socket_server('tcp://127.0.0.1:0');
+    $port = (int) substr((string) strrchr((string) stream_socket_get_name($socket, false), ':'), 1);
+    fclose($socket);
+
+    return $port;
+}
+
+function askRunning(string $method, string $url, string $body = '', string $key = 'sk_test_one'): stdClass
+{
+    $answer = file_get_contents($url, context: stream_context_create(['http' => [
+        'method' => $method, 'header' => "Authorization: Bearer {$key}\r\nContent-Type: application/x-www-form-urlencoded", 'content' => $body, 'ignore_errors' => true, 'timeout' => 20,
+    ]]));
+
+    return json_decode((string) $answer);
+}
+
+/** An application that knows where Stripe is. */
+function startApplication(string $stripe, string $file): array
+{
+    $port = freePort();
+
+    return program([PHP_BINARY, '-S', "127.0.0.1:{$port}", __DIR__.'/WebhookApplication.php'], ['RECEIVED' => $file, 'STRIPE' => $stripe], 2);
+}
+
+/** @return list<string> What the application has received, in order. */
+function arrived(string $file): array
+{
+    return array_column(array_map(json_decode(...), (array) file($file, FILE_IGNORE_NEW_LINES)), 'type');
+}
+
+beforeEach(function () {
+    $this->file = tempnam(sys_get_temp_dir(), 'webhooks');
+    $this->stripe = startServer();
+    $this->app = startApplication($this->stripe['url'], $this->file);
+});
+
+afterEach(function () {
+    foreach ([$this->app, $this->stripe] as ['process' => $process]) {
+        proc_terminate($process);
+        proc_close($process);
+    }
+    array_map(unlink(...), (array) glob("{$this->file}*"));
+});
+
+it('delivers to an endpoint that was made through the API, to an application that asks Stripe back', function () {
+    $endpoint = askRunning('POST', "{$this->stripe['url']}/v1/webhook_endpoints", http_build_query([
+        'url' => "{$this->app['url']}/slow?key=sk_test_one", 'enabled_events' => ['customer.created', 'customer.deleted'],
+    ]));
+    file_put_contents("{$this->file}.secret", $endpoint->secret);
+
+    $customer = askRunning('POST', "{$this->stripe['url']}/v1/customers", 'email=ada@example.com');
+    askRunning('POST', "{$this->stripe['url']}/v1/customers/{$customer->id}", 'name=Ada');
+    askRunning('GET', "{$this->stripe['url']}/_fake/webhooks"); // Otherwise the customer is gone before this slow application asks about them.
+    askRunning('DELETE', "{$this->stripe['url']}/v1/customers/{$customer->id}");
+    // Another test sees nothing of it.
+    askRunning('POST', "{$this->stripe['url']}/v1/customers", 'email=grace@example.com', 'sk_test_two');
+    $webhooks = askRunning('GET', "{$this->stripe['url']}/_fake/webhooks")->webhooks;
+
+    expect(array_column($webhooks, 'type'))->toBe(['customer.created', 'customer.deleted'])
+        ->and(array_column($webhooks, 'delivered'))->toBe([true, true])
+        ->and($webhooks[0]->endpoint)->toBe($endpoint->id)
+        ->and(arrived($this->file))->toBe(['customer.created', 'customer.deleted'])
+        ->and((string) file_get_contents($this->file))->toContain('"path":"\/slow","type":"customer.created","found":"ada@example.com"');
+});
+
+it('sends a webhook again when the test asks for it', function () {
+    askRunning('POST', "{$this->stripe['url']}/_fake/webhooks", (string) json_encode(['url' => "{$this->app['url']}/broken-once"]));
+    askRunning('POST', "{$this->stripe['url']}/v1/customers", 'email=ada@example.com');
+
+    $failed = askRunning('GET', "{$this->stripe['url']}/_fake/webhooks")->webhooks;
+    $again = askRunning('POST', "{$this->stripe['url']}/_fake/webhooks/retry")->webhooks;
+    $once = askRunning('POST', "{$this->stripe['url']}/_fake/webhooks/retry")->webhooks;
+
+    expect([$failed[0]->delivered, $failed[0]->status, $failed[0]->attempts])->toBe([false, 500, 1])
+        ->and([$again[0]->delivered, $again[0]->status, $again[0]->attempts])->toBe([true, 200, 2])
+        ->and($once[0]->attempts)->toBe(2)
+        ->and(arrived($this->file))->toBe(['customer.created']);
+});
+
+it('says why a webhook did not arrive', function () {
+    $closed = freePort();
+    foreach (["{$this->app['url']}/moved", "http://127.0.0.1:{$closed}/", "http://localhost:{$closed}/", 'https://shop.example.com/stripe'] as $url) {
+        askRunning('POST', "{$this->stripe['url']}/v1/webhook_endpoints", http_build_query(['url' => $url, 'enabled_events' => ['*']]));
+    }
+    askRunning('POST', "{$this->stripe['url']}/v1/customers");
+
+    $webhooks = askRunning('GET', "{$this->stripe['url']}/_fake/webhooks")->webhooks;
+
+    expect(array_column($webhooks, 'delivered'))->toBe([false, false, false, false])
+        ->and($webhooks[0]->status)->toBe(302)
+        ->and($webhooks[1]->error)->toBe('the server could not connect')
+        ->and($webhooks[2]->error)->toBe('the server could not connect')
+        ->and($webhooks[3]->error)->toContain('http:// addresses only')
+        ->and(arrived($this->file))->toBe([]);
+});
+
+it('forwards every event of every key, and says so', function () {
+    $stripe = startServer("--forward-to={$this->app['url']}/webhooks", '--webhook-secret=whsec_chosen');
+    file_put_contents("{$this->file}.secret", 'whsec_chosen');
+    try {
+        $product = askRunning('POST', "{$stripe['url']}/v1/products", 'name=Pro', 'sk_test_one');
+        askRunning('POST', "{$stripe['url']}/v1/products", 'name=Basic', 'sk_test_two');
+        askRunning('GET', "{$stripe['url']}/_fake/webhooks");
+        askRunning('GET', "{$stripe['url']}/_fake/webhooks", key: 'sk_test_two');
+
+        expect($product->object)->toBe('product')
+            ->and(arrived($this->file))->toBe(['product.created', 'product.created'])
+            ->and((string) fgets($stripe['pipes'][2]))->toBe("product.created -> {$this->app['url']}/webhooks [200]\n");
+    } finally {
+        proc_terminate($stripe['process']);
+        proc_close($stripe['process']);
+    }
+});
+
+it('refuses to forward to the internet', function () {
+    $process = proc_open([PHP_BINARY, dirname(__DIR__, 2).'/bin/stripe-fake', '--forward-to=https://example.com/stripe'], [2 => ['pipe', 'w']], $pipes);
+
+    expect((string) stream_get_contents($pipes[2]))->toContain('http:// addresses only')->and(proc_close($process))->toBe(1);
+});

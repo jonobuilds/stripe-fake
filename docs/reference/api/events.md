@@ -6,7 +6,7 @@ pageClass: api-reference
 
 # Webhook events
 
-The fake keeps the events that Stripe would have sent, and delivers none. [Webhooks](/guide/webhooks) shows how to send one to your application, and [Webhook event types](/reference/webhooks) lists every type that is built.
+The fake keeps the events that Stripe would have sent, and delivers none by itself. [Webhooks](/guide/webhooks) shows how to send one to your application, and [Webhook event types](/reference/webhooks) lists every type that is built.
 
 ## Finding events
 

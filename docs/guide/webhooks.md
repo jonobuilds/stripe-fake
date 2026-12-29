@@ -6,7 +6,7 @@ description: Find the event that Stripe would have sent, sign it, and send it to
 
 ## Introduction
 
-The fake records every event that Stripe would have sent, but it delivers none. In a test you take an event, sign it, and send it to your own webhook route.
+The fake records every event that Stripe would have sent, but in PHP it delivers none. In a test you take an event, sign it, and send it to your own webhook route. The [local server](/guide/local-server#receiving-webhooks) for other languages can send them by itself.
 
 ## Sending an event to your application
 

@@ -7,8 +7,8 @@ namespace JonoBuilds\StripeFake;
 use Closure;
 
 /**
- * The events that Stripe has sent, and the addresses that it sends them to. The fake delivers nothing by itself: a test
- * takes an event with lastEvent() and hands it to your application.
+ * The events that Stripe has sent, and the addresses that it sends them to. Only the local server delivers them, from the
+ * Outbox. In PHP a test takes an event with lastEvent() and hands it to your application.
  *
  * Events were checked in Stripe test mode on 2026-12-28. Webhook endpoints follow the documentation.
  *
@@ -52,7 +52,15 @@ final readonly class EventEndpoints implements Endpoints
             throw StripeError::rule('The url of a webhook endpoint has to be a full address, such as https://example.com/webhooks.', 'url', 'url_invalid');
         }
 
-        return [...array_diff_key($given, ['connect' => 1]), 'secret' => Id::make('whsec'), 'status' => 'enabled'];
+        $secret = Id::make('whsec');
+
+        // Stripe shows the secret once and never says whether an endpoint is for connected accounts. "delivery" is for the Outbox, and no answer has it.
+        return [
+            ...array_diff_key($given, ['connect' => 1]),
+            'secret' => $secret,
+            'status' => 'enabled',
+            'delivery' => ['secret' => $secret, 'connect' => ($given['connect'] ?? null) === true],
+        ];
     }
 
     private function list(RecordedRequest $request, ApiVersion $version): Response
@@ -68,7 +76,7 @@ final readonly class EventEndpoints implements Endpoints
             }
         }
         if (isset($given['delivery_success'])) {
-            throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, 'the delivery_success parameter, because the fake delivers no events');
+            throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, 'the delivery_success parameter, because the fake does not keep there how a delivery ended');
         }
         $all = [];
         foreach (array_reverse($this->events->sent) as $event) {
