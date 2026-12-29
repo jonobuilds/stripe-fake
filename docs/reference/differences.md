@@ -21,6 +21,10 @@ Stripe does not always do what its documentation says. These cases were found by
 | Creating a charge without a payment | refused for every card, on every API version: 400 without a code for a token or a payment method, and 402 `missing` for a customer alone |
 | The largest amount on one card | 999,999,999,999 for every card, although the documentation gives American Express less |
 | `stored_credential_usage` of a charge, from 2026-10-28.endive on | the documentation does not explain it. An invoice that Stripe collects without the customer has `recurring` with a subscription and `unscheduled` without one. Every other payment lacks the field, also with `off_session` |
+| `billing_details` next to a [shared payment token](/guide/shared-payments) | ignored |
+| `payment_intent.created` of a payment with a shared payment token | names the token, but not the payment method |
+| `payment_method_details` of a shared payment token | null once the token was used up, has expired or was revoked, also in its event |
+| Capturing a payment whose shared payment token was revoked or has expired since | allowed, and `amount_captured` of the token goes up |
 
 ## Cards and setups
 

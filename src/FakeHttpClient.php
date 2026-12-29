@@ -174,7 +174,7 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
 
         $sent = (string) $request->header('Stripe-Version');
 
-        $version = ApiVersion::tryFrom($sent) ?? throw UnsupportedRequest::apiVersion($sent, ApiVersion::supported());
+        $version = ApiVersion::tryFrom($sent) ?? SharedPaymentTokens::versionOf($request) ?? throw UnsupportedRequest::apiVersion($sent, ApiVersion::supported());
 
         // Before the idempotency keys, because such a failure is not saved: https://docs.stripe.com/error-low-level#content-errors
         $failure = $this->plannedFailure($request);
