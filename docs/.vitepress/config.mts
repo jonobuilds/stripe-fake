@@ -56,6 +56,7 @@ export default defineConfig({
   vite: { server: { fs: { allow: ['..'] } } },
 
   themeConfig: {
+    logo: { light: '/symbol.svg', dark: '/symbol-dark.svg', alt: '' },
     nav: [
       { text: 'Documentation', link: '/guide/getting-started', activeMatch: '/guide/' },
       { text: 'Examples', link: '/examples/', activeMatch: '/examples/' },
