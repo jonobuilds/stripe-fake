@@ -10,6 +10,8 @@ stripe-fake lets you test code that talks to Stripe, without talking to Stripe. 
 
 You don't need a Stripe account, an internet connection or an extra server.
 
+This page is about PHP. For Go, Rust, JavaScript, Python, Ruby and the rest, read [Other languages](/guide/other-languages).
+
 ## Installation
 
 You need PHP 8.3 or later, and any stripe-php release from 12.8.1 to 24.0.0. Install the package with Composer as a development dependency:

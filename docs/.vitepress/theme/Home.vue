@@ -29,6 +29,15 @@ const examples = [
   ['disputes', 'Answer a chargeback', 'Send the evidence, and decide for the bank.'],
   ['laravel', 'A Laravel checkout and webhook', 'Real routes, a controller and the database.'],
 ]
+
+const languages = [
+  ['go', 'Go'],
+  ['rust', 'Rust'],
+  ['javascript-and-typescript', 'JavaScript'],
+  ['python', 'Python'],
+  ['ruby', 'Ruby'],
+  ['any-other-language', 'Any other'],
+]
 </script>
 
 <template>
@@ -38,6 +47,11 @@ const examples = [
       <p class="lead">
         stripe-fake answers the official stripe-php library inside your Pest and PHPUnit tests. Decline a card, lose a
         response or fail a refund days later, with no network and no Stripe account.
+      </p>
+      <p class="lead">
+        Not using PHP? It also runs as a
+        <a :href="withBase('/guide/other-languages')">local server for Go, Rust, JavaScript, Python, Ruby</a> and other
+        languages.
       </p>
       <p class="actions">
         <a class="primary" :href="withBase('/guide/getting-started')">Get started</a>
@@ -94,6 +108,18 @@ expect($stripe)->toHaveCaptured(<b>{{ outcome.captured }}</b>, 'gbp');</code></p
           <span>{{ text }}</span>
         </li>
       </ul>
+    </section>
+
+    <section class="languages" aria-labelledby="languages-title">
+      <h2 id="languages-title">Use it in any language</h2>
+      <p>
+        Start the fake with one command, which needs no PHP, and point your Stripe library at it. The guide
+        has an example for each language. This part is experimental.
+      </p>
+      <pre tabindex="0" aria-label="The command"><code>npx stripe-fake</code></pre>
+      <p class="actions">
+        <a v-for="[id, name] in languages" :key="id" class="secondary" :href="withBase(`/guide/other-languages#${id}`)">{{ name }}</a>
+      </p>
     </section>
 
     <section class="honest" aria-labelledby="honest-title">
@@ -290,11 +316,25 @@ dd code {
 }
 
 .examples,
+.languages,
 .honest {
   margin-top: 72px;
 }
 
+.languages pre {
+  margin-top: 18px;
+  padding: 14px 18px;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 8px;
+  background: var(--vp-c-bg-alt);
+}
+
+.languages .actions {
+  margin-top: 18px;
+}
+
 .examples > p,
+.languages > p:not(.actions),
 .honest p {
   max-width: 66ch;
   margin-top: 10px;
@@ -314,12 +354,14 @@ li {
   border-top: 1px solid var(--vp-c-divider);
 }
 
+.lead a,
 li a,
 .honest a {
   font-weight: 600;
   color: var(--vp-c-brand-1);
 }
 
+.lead a,
 li a:hover,
 .honest a {
   text-decoration: underline;
