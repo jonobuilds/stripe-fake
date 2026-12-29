@@ -540,3 +540,39 @@ it('says why a subscription cannot do that', function (Closure $call, string $re
     }, 'is unpaid'],
     'decline with an unknown code' => [fn (StripeFake $fake) => $fake->subscription(subscribe()->id)->failsToRenew('nope'), 'nope'],
 ]);
+
+// https://docs.stripe.com/billing/subscriptions/coupons#coupon-duration "considered used after the invoice finalizes and is removed from the subscription's discounts"
+it('uses up a coupon for one invoice that came after the first one', function () {
+    $subscription = subscribe();
+    $coupon = stripe()->coupons->create(['percent_off' => 25, 'duration' => 'once'])->id;
+    stripe()->subscriptions->update($subscription->id, Version::isBefore('2025-03-31.basil') ? ['coupon' => $coupon] : ['discounts' => [['coupon' => $coupon]]]);
+    $totals = [];
+    foreach ([1, 2] as $month) {
+        $events[$month] = listenTo(fn () => $this->fake->subscription($subscription->id)->renews());
+        $totals[] = invoiceOf(again($subscription))->total;
+    }
+
+    expect($totals)->toBe([750, 1000])
+        ->and($events[1])->toContain('customer.discount.deleted')
+        ->and($events[2])->not->toContain('customer.discount.deleted');
+});
+
+// https://docs.stripe.com/billing/revenue-recovery/smart-retries "After the final payment attempt, Stripe makes no further payment attempts."
+it('plans no other attempt once the last one has failed', function () {
+    $subscription = pastDue();
+    expect(contentOf('invoice.updated')->next_payment_attempt)->not->toBeNull();
+    $this->fake->subscription($subscription->id)->stopsRetrying('unpaid');
+
+    expect(contentOf('invoice.payment_failed')->next_payment_attempt)->toBeNull();
+});
+
+// https://docs.stripe.com/api/invoices/object#invoice_object-status_transitions-paid_at
+it('can be paid only after the day on which it ended', function () {
+    $subscription = pastDue();
+    stripe()->subscriptions->update($subscription->id, ['cancel_at_period_end' => true]);
+    $this->fake->subscription($subscription->id)->ends();
+    $ended = again($subscription);
+    changeCard($ended, 'pm_card_visa');
+
+    expect(stripe()->invoices->pay($ended->latest_invoice)->status_transitions->paid_at)->toBeGreaterThanOrEqual($ended->ended_at);
+});

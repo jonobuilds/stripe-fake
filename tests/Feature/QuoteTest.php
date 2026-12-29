@@ -129,3 +129,16 @@ it('says why an accepted quote cannot be cancelled', function () {
 
     expect(thrownBy(fn () => stripe()->quotes->cancel($quote->id))->getStripeCode())->toBe('quote_cancellation_already_accepted');
 });
+
+// https://docs.stripe.com/api/coupons/object#coupon_object-times_redeemed. A draft uses its coupon at once. Checked in Stripe test mode on 2026-12-28.
+it('uses its coupon once, however often it changes', function (Closure $price) {
+    $coupon = stripe()->coupons->create(['percent_off' => 25])->id;
+    $used = fn (): int => stripe()->coupons->retrieve($coupon)->times_redeemed;
+    $quote = quoted(['line_items' => [['price' => $price()]], 'discounts' => [['coupon' => $coupon]]]);
+    expect($used())->toBe(1);
+
+    stripe()->quotes->update($quote->id, ['metadata' => ['deal' => '7']]);
+    accepted($quote);
+
+    expect($used())->toBe(1);
+})->with(['for a subscription' => [fn () => monthly()], 'for one payment' => [fn () => forOnePayment(1000)]]);
