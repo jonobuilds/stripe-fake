@@ -1,0 +1,96 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+/*
+ * Runs the fake as a local server, for programs in any language.
+ *
+ *   vendor/bin/stripe-fake [--port=12111] [--stop-with-stdin]
+ *
+ * Port 0 takes any that is free. The first line of the output has the address.
+ * With --stop-with-stdin, the server ends when the program that started it does.
+ */
+
+use JonoBuilds\StripeFake\Server\Request;
+use JonoBuilds\StripeFake\Server\Server;
+
+// A small PHP has no curl. This is all that the fake needs of it.
+defined('CURLE_COULDNT_CONNECT') || define('CURLE_COULDNT_CONNECT', 7);
+defined('CURLE_OPERATION_TIMEOUTED') || define('CURLE_OPERATION_TIMEOUTED', 28);
+
+foreach ([$_composer_autoload_path ?? '', __DIR__.'/../autoload.php', __DIR__.'/../vendor/autoload.php'] as $autoload) {
+    if (is_file($autoload)) {
+        require $autoload;
+        break;
+    }
+}
+
+ini_set('memory_limit', '-1');
+
+$port = 12111;
+$parent = null;
+foreach (array_slice($argv, 1) as $argument) {
+    if (preg_match('/^--port=(\d+)$/', $argument, $match) === 1) {
+        $port = (int) $match[1];
+    } elseif ($argument === '--stop-with-stdin') {
+        $parent = fopen('php://stdin', 'r');
+    } else {
+        fwrite(fopen('php://stderr', 'w'), "Usage: stripe-fake [--port=12111] [--stop-with-stdin]\n");
+        exit($argument === '--help' ? 0 : 1);
+    }
+}
+
+// Only this computer can reach it.
+$listener = @stream_socket_server("tcp://127.0.0.1:{$port}", $code, $why, STREAM_SERVER_BIND | STREAM_SERVER_LISTEN, stream_context_create(['socket' => ['backlog' => 511, 'tcp_nodelay' => true]]));
+if ($listener === false) {
+    fwrite(fopen('php://stderr', 'w'), "Cannot listen on port {$port}: {$why}\n");
+    exit(1);
+}
+echo 'stripe-fake is listening on http://'.stream_socket_get_name($listener, false)."\n";
+flush();
+
+$server = new Server;
+$connections = [];
+$buffers = [];
+while (true) {
+    $ready = [$listener, ...($parent ? [$parent] : []), ...array_values($connections)];
+    $none = null;
+    if (@stream_select($ready, $none, $none, null) === false) {
+        continue;
+    }
+    foreach ($ready as $socket) {
+        if ($socket === $parent) {
+            if (in_array(fread($parent, 1024), ['', false], true) && feof($parent)) {
+                exit(0);
+            }
+
+            continue;
+        }
+        if ($socket === $listener) {
+            $new = @stream_socket_accept($listener, 0);
+            if ($new !== false) {
+                stream_set_blocking($new, false);
+                $connections[(int) $new] = $new;
+                $buffers[(int) $new] = '';
+            }
+
+            continue;
+        }
+
+        $id = (int) $socket;
+        $read = @fread($socket, 1 << 16);
+        $isOpen = $read !== false && ($read !== '' || ! feof($socket));
+        $buffers[$id] .= (string) $read;
+        while ($isOpen && ($request = Request::take($buffers[$id])) !== null) {
+            $answer = $server->answer($request);
+            stream_set_blocking($socket, true);
+            $isOpen = $answer !== null && @fwrite($socket, $answer->toHttp()) !== false && ! $request->closes();
+            stream_set_blocking($socket, false);
+        }
+        if (! $isOpen) {
+            fclose($socket);
+            unset($connections[$id], $buffers[$id]);
+        }
+    }
+}

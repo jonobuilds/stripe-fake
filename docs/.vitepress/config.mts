@@ -99,6 +99,7 @@ export default defineConfig({
           { text: 'Webhooks', link: '/guide/webhooks' },
           { text: 'Connection problems', link: '/guide/connection-problems' },
           { text: 'Laravel', link: '/guide/laravel' },
+          { text: 'Local server', link: '/guide/local-server' },
         ],
       },
       {

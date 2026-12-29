@@ -33,6 +33,8 @@ composer require --dev jonobuilds/stripe-fake
 
 Pest finds the plugin by itself, and Laravel needs no setup. In PHPUnit, add the `JonoBuilds\StripeFake\PHPUnit\CleansUpStripeFake` trait to your test case.
 
+Tests in another language can use the fake too, through a [local server](https://jonobuilds.github.io/stripe-fake/guide/local-server). That is experimental.
+
 ## Usage
 
 Every test follows the same three steps: install the fake, run your code, then check the money.

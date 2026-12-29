@@ -36,6 +36,9 @@
     "suggest": {
         "pestphp/pest": "Adds the toHaveCaptured() family of expectations and automatic clean-up."
     },
+    "bin": [
+        "bin/stripe-fake"
+    ],
     "autoload": {
         "psr-4": {
             "JonoBuilds\\StripeFake\\": "src/"

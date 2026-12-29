@@ -57,6 +57,11 @@ final class ChargeLimits
         self::$acceptsSmall = $accepts;
     }
 
+    public static function acceptsSmall(): bool
+    {
+        return self::$acceptsSmall;
+    }
+
     private static function smallest(string $currency): int
     {
         return self::$acceptsSmall ? 1 : self::SMALLEST[$currency] ?? 1;

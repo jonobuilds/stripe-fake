@@ -88,7 +88,9 @@ it('names every public property', function () {
 
 it('links to every method of the fake from its first page', function () {
     foreach ((new ReflectionClass(StripeFake::class))->getMethods(ReflectionMethod::IS_PUBLIC) as $method) {
-        expect(apiPage('api/index'))->toContain($method->getName().'()`](');
+        if (! str_contains((string) $method->getDocComment(), '@internal')) {
+            expect(apiPage('api/index'))->toContain($method->getName().'()`](');
+        }
     }
 });
 

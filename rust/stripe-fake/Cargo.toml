@@ -1,0 +1,15 @@
+[package]
+name = "stripe-fake"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT"
+description = "A Stripe that remembers, for the tests of Rust applications. Experimental."
+repository = "https://github.com/jonobuilds/stripe-fake"
+homepage = "https://jonobuilds.github.io/stripe-fake/"
+readme = "README.md"
+keywords = ["stripe", "testing", "fake", "mock", "payments"]
+categories = ["development-tools::testing"]
+
+[dependencies]
+serde_json = "1"
