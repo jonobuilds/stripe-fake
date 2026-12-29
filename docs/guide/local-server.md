@@ -58,6 +58,7 @@ The answer has what the last method returned, as `result`:
 | Steps | What it does |
 | --- | --- |
 | `[["subscription", "sub_123"], ["renews"]]` | Begins the next period, and charges for it. |
+| `[["timePasses", "1 month"]]` | Lets a month go by, with everything that is due in it. |
 | `[["checkout", "cs_123"], ["completes"]]` | Pays on the page of a Checkout session. |
 | `[["captured", "gbp"]]` | Answers with the money taken so far. |
 | `[["lastEvent", "invoice.paid"], ["signedWith", "whsec_test"]]` | Answers with the `payload` and `signature` of a webhook. |
@@ -159,6 +160,24 @@ The pages take Stripe's [test cards](https://docs.stripe.com/testing#cards) with
 They work in a browser test too, for example with Playwright, and cause the same events as at Stripe. They are plain pages of stripe-fake, with other fields and texts than Stripe's, so a test that clicks through them does not work on Stripe's own pages.
 
 A page opens without a key. It is gone once the test ends or the server stops. [What the fake does not support](/reference/limits#checkout-and-pages) lists what the pages leave out.
+
+## Letting time run <Badge type="info" text="Since 0.12.0" /> {#letting-time-run}
+
+Subscriptions renew only when you say so, unless time runs. With `--speed` it does, for every key. The number is how many seconds pass in one:
+
+```bash
+npx stripe-fake --speed=86400 --forward-to=http://localhost:3000/stripe/webhook
+```
+
+At `86400` a day passes every second, so a monthly subscription renews after half a minute and your application gets the webhooks. `--speed=1` is as fast as at Stripe. [Passing time](/guide/time#what-happens-by-itself) lists everything that happens.
+
+Everything else is faster too. At a day every second, a Checkout page expires after one second. When you click through your application by hand, leave `--speed` out and let time jump whenever you want it to:
+
+```bash
+curl http://127.0.0.1:12111/_fake -u sk_test_anything: -d '[["timePasses", "1 month"]]'
+```
+
+A test can change the speed of its own key with `[["timeRuns", 3600]]`, and stop it with `[["timeStops"]]`. In Rust, use `stripe.call(json!([["timePasses", "1 month"]]))`.
 
 ## Ending a test
 

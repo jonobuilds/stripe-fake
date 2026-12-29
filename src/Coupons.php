@@ -80,7 +80,7 @@ final readonly class Coupons implements Endpoints
         if (is_string($given['name'] ?? null) && mb_strlen($given['name']) > 40) {
             throw $refuse('The name of a coupon has at most 40 characters.', 'name');
         }
-        if (is_int($given['redeem_by'] ?? null) && $given['redeem_by'] <= time()) {
+        if (is_int($given['redeem_by'] ?? null) && $given['redeem_by'] <= Clock::now()) {
             throw $refuse('redeem_by must be in the future.', 'redeem_by');
         }
         $products = is_array($given['applies_to'] ?? null) && is_array($given['applies_to']['products'] ?? null) ? $given['applies_to']['products'] : [];
@@ -138,7 +138,7 @@ final readonly class Coupons implements Endpoints
         if (is_string($customer) && $this->library->find('customer', $customer, $request->account()) === null) {
             throw StripeError::noSuchCustomer($customer, 400, 'customer');
         }
-        if (is_int($given['expires_at'] ?? null) && $given['expires_at'] <= time()) {
+        if (is_int($given['expires_at'] ?? null) && $given['expires_at'] <= Clock::now()) {
             throw StripeError::refusedValue('expires_at must be in the future.', 'expires_at');
         }
         $code = $given['code'] ?? null;

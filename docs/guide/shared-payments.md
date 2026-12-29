@@ -90,7 +90,7 @@ An agent can take a token back. Stripe has a test helper for that:
 $client->request('post', "/v1/test_helpers/shared_payment/granted_tokens/{$token->id}/revoke", [], []);
 ```
 
-Time does not pass in a test, so say when a token expires:
+Say when a token expires, or [let the time pass](/guide/time):
 
 ```php
 $stripe->sharedPaymentToken($token->id)->expires();

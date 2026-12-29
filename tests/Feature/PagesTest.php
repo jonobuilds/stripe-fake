@@ -217,6 +217,21 @@ it('signs webhooks with the address of the page', function () {
         ->toStartWith('http://127.0.0.1:9000/i/');
 });
 
+it('closes the Checkout page once it has expired', function (string $step) {
+    $server = new Server;
+    $session = sessionPage($server);
+    $answer = $server->answer(new Request('POST', '/_fake', ['authorization' => 'Bearer sk_test_pages'], $step));
+    usleep(20_000);
+
+    expect($answer?->status)->toBe(200)
+        ->and(browse($server, $session->url)->body)->not->toContain('name="number"')
+        ->and(browse($server, $session->url, ['do' => 'pay', 'email' => 'ada@example.com'] + cardNumber('4242424242424242'))->status)->not->toBe(303)
+        ->and(stripeApi($server, 'GET', "/v1/checkout/sessions/{$session->id}")->status)->toBe('expired');
+})->with([
+    'time that jumped' => ['[["timePasses","2 days"]]'],
+    'time that runs' => ['[["timeRuns",86400000]]'],
+]);
+
 it('says so when a page is gone', function () {
     $server = new Server;
     $session = sessionPage($server);

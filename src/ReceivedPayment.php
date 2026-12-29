@@ -35,7 +35,7 @@ final class ReceivedPayment
         private readonly string $currency,
     ) {
         $this->id = Id::make('py');
-        $this->created = time();
+        $this->created = Clock::now();
         $this->balanceTransaction = Id::make('txn');
     }
 

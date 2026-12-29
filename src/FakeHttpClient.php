@@ -28,6 +28,9 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
     /** @var list<string> */
     public array $problems = [];
 
+    /** @var (Closure(): void)|null What Stripe did by itself since the last request, when time runs. */
+    public ?Closure $catchUp = null;
+
     /** @var array<string, Response> */
     private array $customResponses = [];
 
@@ -67,6 +70,10 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
      */
     public function request($method, $absUrl, #[SensitiveParameter] $headers, $params, $hasFile, $apiMode = 'v1', $maxNetworkRetries = null)
     {
+        if ($this->catchUp !== null) {
+            ($this->catchUp)();
+        }
+
         return $this->reportingProblems(function () use ($method, $absUrl, $headers, $params, $maxNetworkRetries): array {
             $request = $this->record($method, $absUrl, $headers, $params, $maxNetworkRetries);
             $id = Id::make('req'); // https://docs.stripe.com/api/request_ids

@@ -54,7 +54,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 ### Time and delays
 
-- Time that passes by itself. Nothing is renewed, tried again or expired until your test says so, with `subscription()`, `subscriptionSchedule()`, `checkout()` or a test clock.
+- Some things do not happen when [time passes](/guide/time): pending refunds, card payments that stay `processing`, anything below `/v2`, a hold of which a part was captured, and automatic payouts. Settle those with their own method. Webhooks that failed are only sent again when your test asks for it.
 - Stripe's delays. Search, meters, entitlements, subscriptions and invoices are up to date at once.
 
 ### Requests

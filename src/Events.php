@@ -334,7 +334,7 @@ final class Events
             'object' => 'event',
             ...($account === null ? [] : ['account' => $account]),
             'api_version' => $this->version->value ?? StripePhpVersion::CURRENT,
-            'created' => time(),
+            'created' => Clock::now(),
             'data' => ['object' => $object, ...($previous === null ? [] : ['previous_attributes' => $previous])],
             'livemode' => false,
             'pending_webhooks' => 1, // The delivery to your application, which has not answered yet.

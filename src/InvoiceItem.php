@@ -80,7 +80,7 @@ final class InvoiceItem
     ) {
         $this->id = Id::make('ii');
         $this->lineId = Id::make('il');
-        $this->created = $created ?? time();
+        $this->created = $created ?? Clock::now();
         $this->period = ['start' => $this->created, 'end' => $this->created];
     }
 

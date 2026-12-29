@@ -49,6 +49,8 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | `next_payment_attempt` after a failed renewal | two days later | Stripe chooses the time of every retry |
 | `stopsRetrying('unpaid')` and `stopsRetrying('past_due')`, and changes, renewals, payments and the end of an unpaid subscription | they follow the documentation | the account used for the comparison cancels the subscription instead |
 | `invoice.upcoming` with a test clock | seven days before the renewal, which is what the account used for the comparison does | the number of days is a setting of your account |
+| When things happen while [time passes](/guide/time) | retries every two days and four at most, debits after five days, holds for seven days | Stripe chooses the time of each retry, by default up to eight in two weeks. Debits depend on the bank, and holds on the card |
+| An invoice of its own with `auto_advance`, when time passes | charged after an hour, and tried again like a renewal | it follows the documentation |
 | Usage in the same minute as a change of the price | counts for the old price | Stripe counts by whole minutes, so it counts for the new price too |
 
 ## Checkout and payment links

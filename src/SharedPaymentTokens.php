@@ -16,7 +16,7 @@ use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
  *
  * @link https://docs.stripe.com/agentic-commerce/concepts/shared-payment-tokens
  */
-final class SharedPaymentTokens implements Endpoints
+final class SharedPaymentTokens implements Deadlines, Endpoints
 {
     private const PARAMETER = 'shared_payment_granted_token';
 
@@ -86,7 +86,7 @@ final class SharedPaymentTokens implements Endpoints
         $recurring = $this->interval($limits);
         $expiresAt = $limits->string('expires_at') ?? throw StripeError::rule('A shared payment token needs usage_limits[expires_at].');
         $expiresAt = $limits->amount('expires_at', $expiresAt);
-        if ($expiresAt <= time() || $expiresAt > time() + self::MOST_DAYS * 86400) {
+        if ($expiresAt <= Clock::now() || $expiresAt > Clock::now() + self::MOST_DAYS * 86400) {
             throw StripeError::rule('usage_limits[expires_at] has to be between now and '.self::MOST_DAYS.' days from now.');
         }
 
@@ -233,7 +233,7 @@ final class SharedPaymentTokens implements Endpoints
         $this->ensureCurrent($token);
         $token->amountCaptured += $amount;
         if ($token->recurring === null && $token->isActive()) {
-            $token->deactivate('consumed', time());
+            $token->deactivate('consumed', Clock::now());
             $this->events->following(fn () => $this->announce($token)); // After the events of the payment.
         }
     }
@@ -246,7 +246,7 @@ final class SharedPaymentTokens implements Endpoints
         if (! $token->isActive()) {
             throw new StripeFakeException("The shared payment token {$id} cannot expire, because it is {$token->deactivatedReason} already.");
         }
-        $token->expiresAt = time();
+        $token->expiresAt = Clock::now();
         $this->ensureCurrent($token);
     }
 
@@ -263,19 +263,26 @@ final class SharedPaymentTokens implements Endpoints
 
     private function ensureCurrent(SharedPaymentToken $token): void
     {
-        if ($token->isActive() && $token->expiresAt <= time()) {
+        if ($token->isActive() && $token->expiresAt <= Clock::now()) {
             $this->events->afterwards(fn () => $this->end($token, 'expired')); // It expired by itself, before this request.
         }
     }
 
     private function end(SharedPaymentToken $token, string $reason): void
     {
-        $token->deactivate($reason, $reason === 'expired' ? $token->expiresAt : time());
+        $token->deactivate($reason, $reason === 'expired' ? $token->expiresAt : Clock::now());
         $this->announce($token);
     }
 
     private function announce(SharedPaymentToken $token): void
     {
         $this->events->record('shared_payment.granted_token.deactivated', $token);
+    }
+
+    public function deadlines(): array
+    {
+        $active = array_filter($this->tokens, fn (SharedPaymentToken $token): bool => $token->isActive());
+
+        return array_values(array_map(fn (SharedPaymentToken $token): array => [$token->expiresAt, fn () => $this->ensureCurrent($token)], $active));
     }
 }

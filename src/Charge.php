@@ -32,6 +32,9 @@ final class Charge
         'stolen_card' => ['do_not_try_again', '01', '43'],
     ];
 
+    /** @link https://docs.stripe.com/payments/place-a-hold-on-a-payment-method Some cards allow less. */
+    public const TIME_TO_CAPTURE = 7 * 24 * 60 * 60;
+
     public readonly string $id;
 
     public readonly int $created;
@@ -117,7 +120,7 @@ final class Charge
     ) {
         $this->id = Id::make($card->type() === PaymentTypes::CARD ? 'ch' : 'py');
         $this->mandate = Id::make('mandate');
-        $this->created = time();
+        $this->created = Clock::now();
         $this->balanceTransaction = Id::make('txn');
         $this->amount = $payment->amount;
         $this->card = clone $card;
@@ -413,7 +416,7 @@ final class Charge
             // Only for invoices, and not for a payment that the application confirms itself. Checked in Stripe test mode on 2026-12-29.
             ...($this->credentialUsage === null ? [] : ['stored_credential_usage' => $this->credentialUsage]),
             // Seven days in Stripe test mode, checked on 2026-12-28.
-            ...($this->payment->captureMethod === 'manual' && $this->failure === null ? ['capture_before' => $this->created + 7 * 24 * 60 * 60] : []),
+            ...($this->payment->captureMethod === 'manual' && $this->failure === null ? ['capture_before' => $this->created + self::TIME_TO_CAPTURE] : []),
         ];
     }
 }

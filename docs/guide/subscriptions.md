@@ -31,7 +31,7 @@ $subscription->status; // active
 expect($stripe)->toHaveCaptured(1500, 'gbp');
 ```
 
-Time does not pass in a test. To renew the subscription, end its trial or let a payment fail, use the [`subscription` method](#moving-through-time).
+No time passes in a test until you say so. To renew the subscription, end its trial or let a payment fail, use the [`subscription` method](#moving-through-time), or [let a month go by](/guide/time).
 
 ## The first payment
 
@@ -214,4 +214,4 @@ A few things differ from the `subscription` method:
 - The invoice of a renewal stays a draft for an hour, as at Stripe.
 - `invoice.upcoming` is sent seven days before a renewal.
 - The clock is `ready` when you next look at it.
-- How often Stripe retries a declined card is a setting of your account. The test therefore stops at the last retry, and asks you to decide with `stopsRetrying`.
+- How often Stripe retries a declined card is a setting of your account. The test therefore stops at the last retry, and asks you to decide with `stopsRetrying`. You can also decide beforehand with [`afterLastRetry`](/guide/time#after-the-last-retry).

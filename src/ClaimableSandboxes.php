@@ -56,12 +56,12 @@ final readonly class ClaimableSandboxes implements Endpoints
         foreach (['mcp' => 'rk', 'publishable' => 'pk', 'secret' => 'sk'] as $name => $prefix) {
             $type = $name === 'publishable' ? 'publishable_key' : 'secret_key';
             $keys[$name] = $name === 'mcp' && ($given['enable_mcp_access'] ?? null) !== true ? null : [
-                'created' => JsonInput::moment(time()), 'expires_at' => null, 'id' => Id::make('mk'), 'status' => 'active', 'type' => $type, $type => ['token' => Id::make("{$prefix}_test")],
+                'created' => JsonInput::moment(Clock::now()), 'expires_at' => null, 'id' => Id::make('mk'), 'status' => 'active', 'type' => $type, $type => ['token' => Id::make("{$prefix}_test")],
             ];
         }
         $link = Tree::map($given, 'onboarding_link_details');
         $sandbox = $this->objects->add(self::KIND, 'clmsbx', $request->account(), [
-            'channel' => $given['channel'] ?? 'public', 'claimed_at' => null, 'expires_at' => JsonInput::moment(time() + 60 * self::DAY),
+            'channel' => $given['channel'] ?? 'public', 'claimed_at' => null, 'expires_at' => JsonInput::moment(Clock::now() + 60 * self::DAY),
             'onboarding_link_details' => self::link(['refresh_url' => $link['refresh_url'] ?? null, 'return_url' => $link['return_url'] ?? null]),
             'owner_details' => null, 'prefill' => $prefill, 'sandbox_details' => ['account' => Id::make('acct'), 'api_keys' => $keys], 'status' => 'unclaimed',
         ]);
@@ -78,7 +78,7 @@ final readonly class ClaimableSandboxes implements Endpoints
      */
     private static function link(array $details): array
     {
-        return ['expires_at' => JsonInput::moment(time() + 7 * self::DAY), 'url' => 'https://dashboard.stripe.com/onboard_sandbox/'.Id::make('fake')] + $details;
+        return ['expires_at' => JsonInput::moment(Clock::now() + 7 * self::DAY), 'url' => 'https://dashboard.stripe.com/onboard_sandbox/'.Id::make('fake')] + $details;
     }
 
     /**
@@ -124,7 +124,7 @@ final readonly class ClaimableSandboxes implements Endpoints
     public function claim(Record $sandbox, string $installation): void
     {
         $this->ensure($sandbox, 'unclaimed', 'be claimed');
-        $sandbox->values = ['claimed_at' => JsonInput::moment(time()), 'expires_at' => null, 'status' => 'claimed'] + $sandbox->values;
+        $sandbox->values = ['claimed_at' => JsonInput::moment(Clock::now()), 'expires_at' => null, 'status' => 'claimed'] + $sandbox->values;
         $this->install($sandbox, $installation);
         $this->objects->tell($sandbox, 'claimed', self::PATH, isAsked: false);
     }

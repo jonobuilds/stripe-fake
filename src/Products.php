@@ -93,7 +93,7 @@ final readonly class Products implements Endpoints
         $this->change($product, $params);
         $product->defaultPrice = $defaultPrice;
         if ($product != $before) {
-            $product->updated = time();
+            $product->updated = Clock::now();
         }
         $this->events->changed('product.updated', $before, $product);
 

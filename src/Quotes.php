@@ -16,7 +16,7 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
  *
  * @link https://docs.stripe.com/quotes
  */
-final class Quotes implements Endpoints
+final class Quotes implements Deadlines, Endpoints
 {
     private const PATH = '/v1/quotes';
 
@@ -76,7 +76,7 @@ final class Quotes implements Endpoints
         $clock = is_string($given['test_clock'] ?? null)
             ? TestClocks::named($given['test_clock'], $this->library, Parameters::ofPage($request), $request->account())
             : (is_string($given['customer'] ?? null) ? $this->vault->customer($given['customer'], $request->account())?->clock : null);
-        $now = $clock?->number('frozen_time') ?? time();
+        $now = $clock?->number('frozen_time') ?? Clock::now();
         $quote = new Record('quote', $id, $request->account(), $values + [
             'collection_method' => 'charge_automatically',
             'customer' => null,
@@ -326,7 +326,7 @@ final class Quotes implements Endpoints
         }
         $basket = $this->basket($quote, $given, $request);
         $rates = isset($given['default_tax_rates']) ? $this->reader->rates($given['default_tax_rates'], $quote->account, 'default_tax_rates') : $basket->rates;
-        $discounts = $this->discounts->read(Parameters::ofPage($request), new Purchase($customer ?? '', $quote->account, $basket->currency() === '' ? null : $basket->currency(), $basket->subtotal(), time()), $basket->discounts);
+        $discounts = $this->discounts->read(Parameters::ofPage($request), new Purchase($customer ?? '', $quote->account, $basket->currency() === '' ? null : $basket->currency(), $basket->subtotal(), Clock::now()), $basket->discounts);
         $tax = isset($given['automatic_tax']) ? $this->taxRates->automaticIn($given, $request) : $this->baskets[$quote->id]->automaticTax;
         if ($tax !== null) { // Checked in Stripe test mode on 2026-12-29.
             $tax->ensureFits($basket->items(), $rates);
@@ -431,7 +431,7 @@ final class Quotes implements Endpoints
     {
         $clock = $quote->text('test_clock');
 
-        return $clock === null ? time() : $this->library->record('test_helpers.test_clock', $clock, $quote->account)?->number('frozen_time') ?? time();
+        return $clock === null ? Clock::now() : $this->library->record('test_helpers.test_clock', $clock, $quote->account)?->number('frozen_time') ?? Clock::now();
     }
 
     private function move(Record $quote, string $status, string $transition): void
@@ -451,5 +451,14 @@ final class Quotes implements Endpoints
     private function find(string $id, RecordedRequest $request): Record
     {
         return $this->library->record('quote', $id, $request->account()) ?? throw StripeError::noSuch(404, 'quote', $id, 'quote');
+    }
+
+    /** "The date on which the quote will be canceled if in open or draft status." */
+    public function deadlines(): array
+    {
+        return array_values(array_map(
+            fn (Record $quote): array => [$quote->number('expires_at'), fn () => $this->move($quote, 'canceled', 'canceled')],
+            array_filter($this->library->everywhere('quote'), fn (Record $quote): bool => in_array($quote->text('status'), ['draft', 'open'], true) && $quote->text('test_clock') === null),
+        ));
     }
 }

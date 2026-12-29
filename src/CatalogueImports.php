@@ -48,7 +48,7 @@ final readonly class CatalogueImports implements Endpoints
         $import = $this->objects->add(self::KIND, 'pcimprt', $request->account(), [
             'feed_type' => $given['feed_type'] ?? null, 'mode' => $given['mode'] ?? null, 'metadata' => MoneyObjects::metadata($given), 'status' => 'awaiting_upload',
             // An hour, as in the example of the documentation.
-            'status_details' => ['awaiting_upload' => ['upload_url' => ['expires_at' => JsonInput::moment(time() + 3600), 'url' => 'https://stripeusercontent.com/files/us-west-2/upload/'.Id::make('wksp')]]],
+            'status_details' => ['awaiting_upload' => ['upload_url' => ['expires_at' => JsonInput::moment(Clock::now() + 3600), 'url' => 'https://stripeusercontent.com/files/us-west-2/upload/'.Id::make('wksp')]]],
         ]);
 
         return new Response(200, $import->toArray($version));
