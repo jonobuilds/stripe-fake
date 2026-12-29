@@ -85,7 +85,7 @@ final readonly class PlanChanges
     {
         $isInTrial = $subscription->status === 'trialing';
         $isChanged = $this->changesPrice($subscription->items, $change->items);
-        if ($subscription->goal !== null && $isChanged) {
+        if ($subscription->goal !== null && ($isChanged || $change->trialEnd !== null)) { // Also for a trial. Checked in Stripe test mode on 2026-12-29.
             $this->billing->dropPendingUpdate($subscription, isInTime: true);
             $before->pendingUpdate = $before->goal = null;
         }

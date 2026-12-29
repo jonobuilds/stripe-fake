@@ -505,14 +505,14 @@ final class Subscription
     }
 
     /**
-     * The change of its plan is paid. What else changed in the meantime stays.
+     * The change of its plan is paid. What else changed in the meantime stays. A trial can neither wait for that nor start before it.
      *
      * @link https://docs.stripe.com/billing/subscriptions/pending-updates
      */
     public function reachGoal(): void
     {
         if ($this->goal !== null) {
-            foreach (['items', 'anchor', 'countsFrom', 'periodStart', 'previousStart', 'periodEnd', 'periods', 'trialStart', 'trialEnd', 'status'] as $name) {
+            foreach (['items', 'anchor', 'countsFrom', 'periodStart', 'previousStart', 'periodEnd', 'periods', 'status'] as $name) {
                 $this->{$name} = $this->goal->{$name};
             }
         }

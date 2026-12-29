@@ -350,7 +350,9 @@ describe('usage', function () {
     it('credits nothing when usage gives way to a plan', function () {
         [$subscription] = usedInTiers(['billing_scheme' => 'tiered', 'tiers_mode' => 'graduated', 'tiers' => SEAT_TIERS]);
         $this->fake->subscription($subscription->id)->daysPass(10);
-        stripe()->subscriptions->update($subscription->id, ['items' => [['id' => $subscription->items->data[0]->id, 'deleted' => true], ['price' => monthly()]], 'proration_behavior' => 'always_invoice']);
+        // Usage records have to be cleared, also when there are none. Checked in Stripe test mode on 2026-12-29.
+        $clears = Version::isBefore('2025-03-31.basil') ? ['clear_usage' => true] : [];
+        stripe()->subscriptions->update($subscription->id, ['items' => [['id' => $subscription->items->data[0]->id, 'deleted' => true] + $clears, ['price' => monthly()]], 'proration_behavior' => 'always_invoice']);
 
         expect(array_filter(array_column(tierLinesOf(invoiceOf(again($subscription))), 1), fn (int $amount): bool => $amount < 0))->toBe([]);
     });

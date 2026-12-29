@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
@@ -12,16 +11,6 @@ use Stripe\Exception\InvalidRequestException;
 beforeEach(function () {
     $this->fake = StripeFake::install();
 });
-
-/** Whether the fake says that it does not support a request, and names what it does not know. */
-function saysUnsupported(string $named, Closure ...$calls): void
-{
-    $errors = array_map(thrownBy(...), $calls);
-    StripeFake::finish();
-    foreach ($errors as $error) {
-        expect($error)->toBeInstanceOf(UnsupportedRequest::class)->and($error->getMessage())->toContain($named);
-    }
-}
 
 // Checked in Stripe test mode with eight API versions on 2026-12-29.
 it('lets a proration get another price only with the classic billing mode', function () {
