@@ -21,7 +21,7 @@ Every method that a test can call. For what Stripe does in each case, with examp
 | [`respondTo()`](./setup#respond-to) | Answers an endpoint that the fake does not support. |
 | [`acceptsSmallAmounts()`](./setup#accepts-small-amounts) | Turns off Stripe's minimum amounts. |
 | [`requiresShippingAddress()`](./setup#requires-shipping-address) | Makes a Checkout page insist on an address. |
-| [`chargesTax()`](./setup#charges-tax) | Says what Stripe Tax charges. |
+| [`chargesTax()`](./setup#charges-tax) | Says what Stripe Tax and automatic tax charge. |
 
 ## Checking the result
 

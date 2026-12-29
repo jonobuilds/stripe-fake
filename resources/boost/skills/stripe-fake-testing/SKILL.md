@@ -110,7 +110,7 @@ $stripe->accountEvaluation($evaluationId)->finds('user_multi_accounting', 'highe
 $stripe->hasAccountSignal($accountId, 'fraudulent_merchant', 'elevated');
 $stripe->fundsBecomeAvailable();
 $stripe->payout($payoutId)->arrives();                       // or fails()
-$stripe->chargesTax(20);                                     // for the Stripe Tax API
+$stripe->chargesTax(20);                                     // for automatic_tax and the Stripe Tax API
 ```
 
 Read what they sent with `$stripe->lastEvent('invoice.payment_failed')` or `$stripe->events()`.
@@ -167,6 +167,8 @@ $client->customers->allPaymentMethods($customerId); // newest first, ten at a ti
 $client->paymentIntents->retrieve($id, ['expand' => ['latest_charge']])->latest_charge->payment_method_details->card->last4;
 ```
 
+Call `chargesTax()` before a request with `automatic_tax`, give the customer an address and the price a `tax_behavior`. A Checkout page with automatic tax needs the `address` detail in `completes()`, unless its customer already has an address.
+
 Coupons, tax rates, one-off invoices, credit notes, quotes, usage and searching work in the same way. Search finds new objects at once.
 
 Create cards from test tokens such as `tok_visa`, or attach test cards such as `pm_card_visa`. Never use card numbers. Amounts have to reach Stripe's minimum, such as 30 for GBP and 50 for USD or EUR. When the amount does not matter to the test, call `$stripe->acceptsSmallAmounts()`.
@@ -177,4 +179,4 @@ Cashier 16 works without any setup. Install the fake first, and create prices wi
 
 ## Not supported
 
-Issuing, Treasury, Terminal, Identity, sources, payment methods other than cards, US bank accounts (`us_bank_account`) and bank transfers (`customer_balance`), and automatic tax on invoices. `POST /v1/charges` refuses every source, as Stripe test mode does: create a PaymentIntent instead. Invoices and subscriptions are paid by card only. Every stripe-php release from 12.8.1 to 24.0.0 works. All secret keys share the same fake data within a test. Check the README's list of supported endpoints before planning a test.
+Issuing, Treasury, Terminal, Identity, sources, payment methods other than cards, US bank accounts (`us_bank_account`) and bank transfers (`customer_balance`), and automatic tax in subscription schedules. `POST /v1/charges` refuses every source, as Stripe test mode does: create a PaymentIntent instead. Invoices and subscriptions are paid by card only. Every stripe-php release from 12.8.1 to 24.0.0 works. All secret keys share the same fake data within a test. Check the README's list of supported endpoints before planning a test.

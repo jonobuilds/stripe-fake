@@ -203,7 +203,7 @@ it('stops the test instead of ignoring what it does not model', function (Closur
 })->with([
     'an unknown currency' => [fn () => price(['currency_options' => ['e' => ['unit_amount' => 1]]]), "the currency 'e'"],
     'part of recurring' => [fn () => price(['recurring' => ['interval' => 'month', 'trial_period_days' => 7]]), 'recurring[trial_period_days]'],
-    'part of a new product' => [fn () => price(['product_data' => ['name' => 'x', 'tax_code' => 'txcd_1']]), 'product_data[tax_code]'],
+    'part of a new product' => [fn () => price(['product_data' => ['name' => 'x', 'statement_descriptor' => 'SHOP']]), 'product_data[statement_descriptor]'],
     'list by date' => [fn () => stripe()->prices->all(['created' => ['gte' => 1]]), 'the created parameter'],
 ]);
 

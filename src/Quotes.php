@@ -26,12 +26,12 @@ final class Quotes implements Endpoints
     private const LASTS = 30 * self::DAY;
 
     private const HANDLED = [
-        'application_fee_amount', 'application_fee_percent', 'collection_method', 'customer', 'default_tax_rates', 'description', 'discounts', 'expires_at', 'footer', 'from_quote', 'header', 'invoice_settings', 'line_items',
+        'application_fee_amount', 'application_fee_percent', 'automatic_tax', 'collection_method', 'customer', 'default_tax_rates', 'description', 'discounts', 'expires_at', 'footer', 'from_quote', 'header', 'invoice_settings', 'line_items',
         'metadata', 'on_behalf_of', 'subscription_data', 'transfer_data',
     ];
 
     /** What an open quote still lets you change. Its price is fixed. */
-    private const FIXED = ['line_items', 'default_tax_rates', 'discounts', 'collection_method', 'customer', 'subscription_data', 'invoice_settings'];
+    private const FIXED = ['automatic_tax', 'line_items', 'default_tax_rates', 'discounts', 'collection_method', 'customer', 'subscription_data', 'invoice_settings'];
 
     /** @var array<string, Basket> What each quote offers, by quote. */
     private array $baskets = [];
@@ -46,6 +46,7 @@ final class Quotes implements Endpoints
         private readonly Discounts $discounts,
         private readonly Events $events,
         private readonly Accounts $accounts,
+        private readonly TaxRates $taxRates,
     ) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -77,7 +78,6 @@ final class Quotes implements Endpoints
             : (is_string($given['customer'] ?? null) ? $this->vault->customer($given['customer'], $request->account())?->clock : null);
         $now = $clock?->number('frozen_time') ?? time();
         $quote = new Record('quote', $id, $request->account(), $values + [
-            'automatic_tax' => ['enabled' => false],
             'collection_method' => 'charge_automatically',
             'customer' => null,
             'default_tax_rates' => [],
@@ -131,6 +131,9 @@ final class Quotes implements Endpoints
             throw StripeError::billingRule('A quote needs line_items before it becomes final.');
         }
         $this->change($quote, $given, $request, $version);
+        if ($this->baskets[$id]->automaticTax?->isLocated() === false) { // Checked in Stripe test mode on 2026-12-29.
+            throw StripeError::billingRule('A quote with automatic tax needs a customer whose address Stripe Tax knows before it becomes final.');
+        }
         $quote->values['number'] = 'QT-'.strtoupper(bin2hex(random_bytes(4))).'-0001-1';
         $this->move($quote, 'open', 'finalized');
 
@@ -166,6 +169,9 @@ final class Quotes implements Endpoints
         if (! $basket->isRecurring()) {
             $quote->values['invoice'] = $this->invoice($quote, $customer)->id;
         } elseif (is_numeric($start) && (int) $start > $customer->now()) {
+            if ($basket->automaticTax !== null) {
+                throw UnsupportedRequest::detail($request->method, $request->path, 'automatic_tax for a quote whose subscription starts later');
+            }
             $quote->values['subscription_schedule'] = $this->schedules->startLater($quote, $basket, (int) $start, $request, $version)->id;
         } else {
             $subscription = $this->subscribe($quote, $customer, $version);
@@ -190,6 +196,8 @@ final class Quotes implements Endpoints
         );
         $invoice->taxRates = $basket->rates;
         $invoice->discounts = $basket->discounts;
+        $invoice->automaticTax = $basket->automaticTax;
+        $invoice->locate();
         $days = $quote->map('invoice_settings')['days_until_due'] ?? null;
         if ($quote->text('collection_method') === 'send_invoice') {
             $invoice->collectionMethod = 'send_invoice';
@@ -228,6 +236,7 @@ final class Quotes implements Endpoints
         $subscription->metadata = is_array($data['metadata'] ?? null) ? $data['metadata'] : [];
         $subscription->shared = $this->shared($quote);
         $subscription->taxRates = $basket->rates;
+        $subscription->automaticTax = $basket->automaticTax;
         $subscription->discounts = $basket->discounts;
         $due = $quote->map('invoice_settings')['days_until_due'] ?? null;
         if ($quote->text('collection_method') === 'send_invoice') {
@@ -287,10 +296,7 @@ final class Quotes implements Endpoints
     private function read(RecordedRequest $request, ApiVersion $version, string $endpoint): array
     {
         $given = Input::read($request, $version, $endpoint);
-        foreach ($given as $name => $value) {
-            if ($name === 'automatic_tax' && is_array($value) && $value['enabled'] === false) {
-                continue;
-            }
+        foreach (array_keys($given) as $name) {
             if (! in_array($name, self::HANDLED, true)) {
                 throw UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter");
             }
@@ -321,7 +327,12 @@ final class Quotes implements Endpoints
         $basket = $this->basket($quote, $given, $request);
         $rates = isset($given['default_tax_rates']) ? $this->reader->rates($given['default_tax_rates'], $quote->account, 'default_tax_rates') : $basket->rates;
         $discounts = $this->discounts->read(Parameters::ofPage($request), new Purchase($customer ?? '', $quote->account, $basket->currency() === '' ? null : $basket->currency(), $basket->subtotal(), time()), $basket->discounts);
-        $basket = $basket->with($discounts, $rates, 0);
+        $tax = isset($given['automatic_tax']) ? $this->taxRates->automaticIn($given, $request) : $this->baskets[$quote->id]->automaticTax;
+        if ($tax !== null) { // Checked in Stripe test mode on 2026-12-29.
+            $tax->ensureFits($basket->items(), $rates);
+            $tax = $tax->at($owner ?? throw StripeError::billingRule('A quote with automatic tax needs a customer.'));
+        }
+        $basket = $basket->taxed($tax)->with($discounts, $rates, 0);
 
         $lists = array_flip(['default_tax_rates', 'discounts', 'from_quote', 'line_items']);
         $data = $given['subscription_data'] ?? null;
@@ -339,7 +350,7 @@ final class Quotes implements Endpoints
         if (($values['application_fee_amount'] ?? null) !== null && $basket->isRecurring()) {
             throw StripeError::rule('A quote for a subscription takes application_fee_percent instead of application_fee_amount.', 'application_fee_amount');
         }
-        $quote->values = $values + ['application_fee_amount' => null];
+        $quote->values = ['automatic_tax' => AutomaticTax::show($basket->automaticTax)] + $values + ['application_fee_amount' => null];
         $this->shared($quote);
         array_map($this->discounts->redeem(...), $discounts);
         $this->baskets[$quote->id] = $basket;

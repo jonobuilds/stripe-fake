@@ -39,6 +39,12 @@ final class Customer
 
     public string $taxExempt = 'none';
 
+    /** Which can tell Stripe Tax where they are. */
+    public ?string $ipAddress = null;
+
+    /** @var (Closure(self): array<string, mixed>)|null What Stripe Tax knows about them. */
+    public ?Closure $tax = null;
+
     /** Only the older API version can give a customer one. */
     public ?Discount $discount = null;
 

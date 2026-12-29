@@ -825,6 +825,16 @@ final class StripeError extends Exception
     }
 
     /** What only Stripe can know when it carries a request out, so the idempotency key keeps the answer. */
+    /**
+     * The code comes from Stripe test mode, checked on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/error-codes#customer-tax-location-invalid
+     */
+    public static function unknownTaxLocation(): self
+    {
+        return self::rule('Automatic tax needs to know where the customer is. Give the customer an address with a country, and with a postal code in the United States.', code: 'customer_tax_location_invalid');
+    }
+
     /** Without a code or a param. Checked in Stripe test mode on 2026-12-28. */
     public static function gone(string $message): self
     {

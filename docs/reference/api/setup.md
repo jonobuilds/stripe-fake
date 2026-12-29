@@ -97,14 +97,15 @@ Makes [`completes()`](./customers#checkout-completes) fail the test when the Che
 ### chargesTax() <Badge type="info" text="Since 0.5.0" /> {#charges-tax}
 
 ```php
-public function chargesTax(float $percentage, string $type = 'vat'): void
+public function chargesTax(float $percentage, string $type = 'vat', ?string $country = null): void
 ```
 
-Says what [Stripe Tax](https://docs.stripe.com/tax/custom) charges, wherever the customer is. The fake knows no tax rates, so a tax calculation without this fails the test. Tax rates that your code creates itself do not need it.
+Says what [Stripe Tax](https://docs.stripe.com/tax/custom) charges, for tax calculations and for `automatic_tax` on invoices, subscriptions, Checkout, payment links and quotes. The fake knows no tax rates, so without this they fail the test. Call it once for each country in which you collect tax. Customers in other countries then pay no tax (`not_collecting`). Tax rates that your code creates itself do not need it.
 
 | Parameter | Meaning |
 | --- | --- |
 | `$percentage` | From 0 to 100, such as `20`. |
 | `$type` | What Stripe calls the tax, such as `'vat'`, `'gst'` or `'sales_tax'`. |
+| `$country` | Where it is charged, such as `'GB'`. Everywhere without it. Since 0.9.0. |
 
 **Throws** [`StripeFakeException`](./exceptions#stripe-fake-exception) for any other percentage.

@@ -30,7 +30,7 @@ final class Specification
         'checkout.session' => ['line_items', 'optional_items'],
         'checkout.session.collected_information.shipping_details' => ['carrier', 'phone', 'tracking_number'],
         'coupon' => ['applies_to', 'currency_options'],
-        'customer' => ['cash_balance'],
+        'customer' => ['cash_balance', 'tax'],
         'customer.shipping' => ['carrier', 'tracking_number'], // Only a payment has them. Checked in Stripe test mode on 2026-12-29.
         'invoice.customer_shipping' => ['carrier', 'tracking_number'],
         'invoice.shipping_details' => ['carrier', 'tracking_number'],

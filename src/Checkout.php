@@ -60,6 +60,7 @@ final class Checkout implements Endpoints
         private readonly Inside $inside,
         private readonly Accounts $accounts,
         private readonly CheckoutDates $dates,
+        private readonly TaxRates $taxRates,
     ) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -144,7 +145,8 @@ final class Checkout implements Endpoints
         CheckoutDates::ensureFitsDiscounts($basket->discounts, $plan);
         $basket = $this->dates->shorten($basket, $plan, $known?->now() ?? time(), $request->account(), $billing, $version);
         $shipping = $this->shipping->read($given['shipping_options'] ?? null, $request->account(), $basket->currency());
-        $cart = new Cart($given, $basket->with($basket->discounts, $basket->rates, $shipping === [] ? 0 : ShippingRates::amount($shipping[0], $basket->currency())), $version);
+        $tax = $this->automaticTax($given, $request, $basket, $shipping, $known);
+        $cart = new Cart($given, ($shipping === [] ? $basket : $basket->sentWith($shipping[0]))->taxed($tax), $version);
         if ($cart->basket->custom() === null || $cart->basket->subtotal() > 0) { // The customer still has to choose what to pay.
             ChargeLimits::ensureTotal($cart->basket->total(), $cart->basket->currency(), $mode === 'subscription');
             if ($terms->amount !== null && $terms->amount > $cart->basket->total()) {
@@ -163,7 +165,7 @@ final class Checkout implements Endpoints
         $session = new Record('checkout.session', $id, $request->account(), [
             ...$own,
             ...$this->values($cart, $id, $known),
-            ...self::shipping($shipping, $basket->currency()),
+            'shipping_options' => array_map(fn (Record $rate): array => ['shipping_amount' => ShippingRates::amount($rate, $basket->currency()), 'shipping_rate' => $rate->id], $shipping),
             'setup_intent' => $setup,
         ]);
         $this->carts[$id] = $cart;
@@ -192,9 +194,67 @@ final class Checkout implements Endpoints
                 }
             }
         }
-        if (is_array($given['automatic_tax'] ?? null) && $given['automatic_tax']['enabled'] === true) {
-            throw $refuse('automatic_tax');
+    }
+
+    /**
+     * Stripe wants to know that it can find the customer, and what the prices mean. It looks for the address on the page unless the customer has one that stays.
+     *
+     * Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/tax/checkout
+     *
+     * @param  array<string, mixed>  $given
+     * @param  list<Record>  $shipping
+     */
+    private function automaticTax(array $given, RecordedRequest $request, Basket $basket, array $shipping, ?Customer $customer): ?AutomaticTax
+    {
+        $tax = $this->taxRates->automaticIn($given, $request);
+        if ($tax === null) {
+            return null;
         }
+        if ($given['mode'] === 'setup') {
+            throw StripeError::refusedValue('A Checkout Session with mode=setup takes no automatic_tax.');
+        }
+        $tax->ensureFits($basket->items(), $basket->rates);
+        $tax->ensureFitsShipping($shipping, $basket->currency());
+        if ($customer === null) {
+            return $tax;
+        }
+        $new = array_filter(is_array($given['customer_update'] ?? null) ? $given['customer_update'] : [], fn (mixed $when): bool => $when === 'auto');
+        if (isset($given['shipping_address_collection']) && ! isset($new['shipping'])) {
+            throw StripeError::refusedValue('Automatic tax uses the shipping address, so a session that asks for one has to save it to the customer. Set customer_update[shipping] to auto.');
+        }
+        $known = $tax->entered(is_array($customer->shipping['address'] ?? null) ? $customer->shipping['address'] : null, $customer->address, $customer->taxExempt);
+        if (isset($new['address']) || isset($new['shipping'])) {
+            return $tax->entered(null, null, $customer->taxExempt);
+        }
+
+        return $known->isLocated() ? $known : throw StripeError::unknownTaxLocation();
+    }
+
+    /**
+     * What the customer entered says where they are. The page asks for an address when it needs one.
+     *
+     * @param  array<string, mixed>  $details
+     */
+    private function findForTax(Record $session, Cart $cart, array $details): void
+    {
+        $tax = $cart->basket->automaticTax;
+        if ($tax === null) {
+            return;
+        }
+        $customer = $this->vault->customer($session->text('customer') ?? '', $session->account);
+        if ($tax->isLocated()) {
+            $cart->taxedAt = $customer?->address; // Checked in Stripe test mode on 2026-12-29.
+        } else {
+            $exempt = $customer->taxExempt ?? 'none';
+            $tax = $tax->entered($cart->sentTo['address'] ?? null, is_array($details['address'] ?? null) ? $details['address'] : null, $exempt);
+        }
+        if (! $tax->isLocated()) {
+            throw new StripeFakeException("The Checkout Session {$session->id} has automatic tax, so its page asks where the customer is. Give completes() the detail 'address' with a country, and a postal code where the country needs one.");
+        }
+        $cart->basket = $cart->basket->taxed($tax);
+        $this->showBasket($session, $cart);
     }
 
     /**
@@ -304,13 +364,13 @@ final class Checkout implements Endpoints
         return [
             ...array_diff_key($given, array_flip([...self::HANDLED, 'custom_fields', 'tax_id_collection', 'after_expiration'])),
             'ui_mode' => $page,
-            'automatic_tax' => ['enabled' => false],
+            'automatic_tax' => AutomaticTax::show($cart->basket->automaticTax),
             'client_secret' => $isInside ? "{$id}_secret_".bin2hex(random_bytes(12)) : null,
             'currency' => $cart->basket->currency() === '' ? $given['currency'] ?? null : $cart->basket->currency(),
             'custom_fields' => self::fields($given),
             'custom_text' => (is_array($given['custom_text'] ?? null) ? $given['custom_text'] : []) + ['submit' => null],
             'customer_creation' => $customer === null ? $creation : null,
-            'customer_details' => $email === null && $customer === null ? null : ['email' => $email, 'tax_exempt' => $mode === 'setup' ? null : 'none'],
+            'customer_details' => $email === null && $customer === null ? null : ['email' => $email, 'tax_exempt' => $mode === 'setup' ? null : $customer->taxExempt ?? 'none'],
             'collected_information' => $email === null && $customer === null ? null : ['shipping_details' => null],
             'expires_at' => $given['expires_at'] ?? time() + self::DAY,
             'invoice_creation' => $mode !== 'payment' ? null : self::invoiceCreation($cart),
@@ -328,32 +388,6 @@ final class Checkout implements Endpoints
                 ? ['after_expiration' => ['recovery' => $given['after_expiration']['recovery'] + ['allow_promotion_codes' => false]]]
                 : []),
         ];
-    }
-
-    /**
-     * The first option is chosen until the customer takes another one.
-     *
-     * @param  list<Record>  $rates
-     * @return array<string, mixed>
-     */
-    private static function shipping(array $rates, string $currency): array
-    {
-        if ($rates === []) {
-            return [];
-        }
-
-        return [
-            ...self::shippingCost($rates[0], $currency),
-            'shipping_options' => array_map(fn (Record $rate): array => ['shipping_amount' => ShippingRates::amount($rate, $currency), 'shipping_rate' => $rate->id], $rates),
-        ];
-    }
-
-    /** @return array<string, mixed> */
-    private static function shippingCost(Record $rate, string $currency): array
-    {
-        $amount = ShippingRates::amount($rate, $currency);
-
-        return ['shipping_cost' => ['amount_subtotal' => $amount, 'amount_tax' => 0, 'amount_total' => $amount, 'shipping_rate' => $rate->id]];
     }
 
     /**
@@ -391,10 +425,13 @@ final class Checkout implements Endpoints
         $session->values = [
             'amount_subtotal' => $basket->subtotal(),
             'amount_total' => $basket->total(),
+            'automatic_tax' => AutomaticTax::show($basket->automaticTax),
             'discounts' => array_map(fn (Discount $discount): array => $discount->code === null
                 ? ['coupon' => $discount->coupon->id, 'promotion_code' => null]
                 : ['coupon' => null, 'promotion_code' => $discount->code->id], $basket->discounts),
             'line_items' => $basket->list($this->library, self::PATH."/{$session->id}/line_items"),
+            'shipping_cost' => $basket->shippingCost(),
+            'shipping_cost.taxes' => $basket->shippingTaxes(),
             'total_details' => $basket->details(),
             'total_details.breakdown' => $basket->breakdown(),
         ] + $session->values;
@@ -474,8 +511,7 @@ final class Checkout implements Endpoints
         foreach ($session->map('shipping_options') as $option) {
             $chosen = is_array($option) && is_string($option['shipping_rate'] ?? null) ? $this->library->record('shipping_rate', $option['shipping_rate'], $session->account) : null;
             if ($chosen !== null && ($chosen->id === $rate || $chosen->text('display_name') === $rate)) {
-                $cart->basket = $cart->basket->with($cart->basket->discounts, $cart->basket->rates, ShippingRates::amount($chosen, $cart->basket->currency()));
-                $session->values = self::shippingCost($chosen, $cart->basket->currency()) + $session->values;
+                $cart->basket = $cart->basket->sentWith($chosen);
                 $this->showBasket($session, $cart);
 
                 return;
@@ -561,6 +597,7 @@ final class Checkout implements Endpoints
         $this->ensureChosen($session, $cart);
         $billing = $this->billingDetails($session, $details);
         $cart->sentTo = $this->sentTo($session, $details);
+        $this->findForTax($session, $cart, $details);
         $this->ensureStillValid($session, $cart);
         $this->ensureCanCharge($session, $cart);
         $isFree = $session->text('mode') === 'payment' && $cart->basket->total() === 0;
@@ -582,7 +619,8 @@ final class Checkout implements Endpoints
                 ...$billing->toArray($cart->version),
                 // Nobody asks for an address then. Checked in Stripe test mode on 2026-12-28.
                 ...($card === null || $session->text('mode') === 'setup' ? ['address' => null] : []),
-                'tax_exempt' => $session->text('mode') === 'setup' ? null : 'none',
+                ...($cart->taxedAt === null ? [] : ['address' => $cart->taxedAt]),
+                'tax_exempt' => $session->text('mode') === 'setup' ? null : $customer->taxExempt ?? 'none',
                 'tax_ids' => [],
             ],
             ...self::shownShipping($cart),
@@ -620,6 +658,9 @@ final class Checkout implements Endpoints
         $this->ensureChosen($session, $cart);
         if ($session->text('mode') === 'setup' || $cart->basket->total() === 0) {
             throw new StripeFakeException("stripe-fake does not support declines() for the Checkout Session {$id}, which takes no payment.");
+        }
+        if ($cart->basket->automaticTax?->isLocated() === false) {
+            throw new StripeFakeException("stripe-fake does not support declines() for the Checkout Session {$id}, which has automatic tax and no address yet. Use a customer who has one.");
         }
         $this->ensureCanCharge($session, $cart);
         $customer = $this->vault->customer($session->text('customer') ?? '', $session->account);
@@ -795,9 +836,11 @@ final class Checkout implements Endpoints
         $invoice->dueDate = time();
         $cost = $session->map('shipping_cost');
         $invoice->shippingCost = $cost === [] ? null : $cost;
+        $invoice->shippingRate = $cart->basket->shippingRate;
+        $invoice->automaticTax = $cart->basket->automaticTax;
         $invoice->shippingDetails = $cart->sentTo === null ? null : array_diff_key(ShippingDetails::entered($cart->sentTo), ['carrier' => 1, 'tracking_number' => 1]);
         $invoice->finalize($customer->nextInvoiceNumber());
-        $address = $billing->toArray($cart->version)['address'];
+        $address = $cart->taxedAt ?? $billing->toArray($cart->version)['address'];
         $invoice->billTo(is_array($address) ? $address : null);
         $this->billing->addInvoice($invoice);
 
@@ -879,6 +922,7 @@ final class Checkout implements Endpoints
         $subscription->shared = $this->sharedRevenue($data, $session->account);
         $subscription->keepsCard = true;
         $subscription->taxRates = $cart->basket->rates;
+        $subscription->automaticTax = $cart->basket->automaticTax;
         $subscription->discounts = $this->discountsOf($cart, $customer);
         $ending = is_array($data['trial_settings'] ?? null) && is_array($data['trial_settings']['end_behavior'] ?? null) ? $data['trial_settings']['end_behavior']['missing_payment_method'] ?? null : null;
         if (in_array($ending, ['cancel', 'create_invoice', 'pause'], true)) {

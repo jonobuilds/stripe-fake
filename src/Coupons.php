@@ -35,9 +35,7 @@ final readonly class Coupons implements Endpoints
                 $this->library, $this->events, 'promotion_code', '/v1/promotion_codes', 'promo', 'promotion_code', $this->code(...), $this->changeCode(...),
                 filters: ['active' => 'active', 'code' => '', 'coupon' => '', 'customer' => 'customer'], announced: $all, isListed: $this->isListed(...),
             ))->routes(),
-            ...(new Resource(
-                $this->library, $this->events, 'tax_rate', '/v1/tax_rates', 'txr', 'tax_rate', $this->taxRate(...), filters: ['active' => 'active', 'inclusive' => 'inclusive'], announced: $all,
-            ))->routes(),
+            ...(new Resource($this->library, $this->events, 'tax_rate', '/v1/tax_rates', 'txr', 'tax_rate', $this->taxRate(...), filters: ['active' => 'active', 'inclusive' => 'inclusive'], announced: $all))->routes(),
         ];
     }
 

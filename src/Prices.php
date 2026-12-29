@@ -150,10 +150,11 @@ final readonly class Prices implements Endpoints
         if (! $params->has('product_data')) {
             return null;
         }
-        $data = $params->nested('product_data', ['active', 'metadata', 'name']);
+        $data = $params->nested('product_data', ['active', 'metadata', 'name', 'tax_code']);
         $product = new Product(Id::make('prod'), $data->notEmpty('name') ?? $data->required('name'), $request->account());
         $product->isActive = $data->has('active') ? $data->boolean('active') : true;
         $product->metadata = Metadata::merge([], $data->map('metadata'));
+        $product->taxCode = $data->notEmpty('tax_code') === null ? null : TaxCodes::ensure((string) $data->notEmpty('tax_code'));
 
         return $product;
     }

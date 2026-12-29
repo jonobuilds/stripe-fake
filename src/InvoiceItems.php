@@ -40,7 +40,7 @@ final readonly class InvoiceItems implements Endpoints
     {
         $params = Parameters::read($request, $version, self::CREATE, [
             'amount', 'currency', 'customer', 'description', 'discountable', 'discounts', 'invoice', 'metadata', 'period', 'price', 'price_data', 'pricing', 'quantity',
-            'subscription', 'tax_rates', 'unit_amount', 'unit_amount_decimal',
+            'subscription', 'tax_behavior', 'tax_code', 'tax_rates', 'unit_amount', 'unit_amount_decimal',
         ]);
         $customer = $this->customer($params, $request->account());
         $invoice = $this->invoice($params, $request->account(), $customer);
@@ -62,10 +62,12 @@ final readonly class InvoiceItems implements Endpoints
         $item->period = $this->period($params) ?? $item->period;
 
         $this->reduce($item, $params);
+        $invoice?->automaticTax?->ensureFits([$item], []);
         $this->discounts->replace([], $item->discounts, $item->created);
         $this->billing->useCurrency($customer, $price->currency);
         $before = $invoice === null ? null : clone $invoice;
         $invoice?->add($item);
+        $invoice?->locate();
         $this->billing->addItem($item);
         if ($invoice !== null && $before !== null) {
             $this->events->changed('invoice.updated', $before, $invoice);
@@ -95,14 +97,14 @@ final readonly class InvoiceItems implements Endpoints
     public function update(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
         $params = Parameters::read($request, $version, self::UPDATE, [
-            'amount', 'description', 'discountable', 'discounts', 'metadata', 'period', 'price', 'price_data', 'pricing', 'quantity', 'tax_rates', 'unit_amount', 'unit_amount_decimal',
+            'amount', 'description', 'discountable', 'discounts', 'metadata', 'period', 'price', 'price_data', 'pricing', 'quantity', 'tax_behavior', 'tax_code', 'tax_rates', 'unit_amount', 'unit_amount_decimal',
         ]);
         $item = $this->find($id, $request);
         if (! $item->isEditable()) {
             throw StripeError::billingRule('This invoice item is on an invoice that is final, so it can no longer change.');
         }
         $changesPrice = false;
-        foreach (['amount', 'price', 'price_data', 'pricing', 'quantity', 'unit_amount', 'unit_amount_decimal'] as $name) {
+        foreach (['amount', 'price', 'price_data', 'pricing', 'quantity', 'tax_behavior', 'tax_code', 'unit_amount', 'unit_amount_decimal'] as $name) {
             $changesPrice = $changesPrice || $params->has($name);
         }
         // With the flexible billing mode, whatever the API version. Checked in Stripe test mode with eight versions on 2026-12-29.
@@ -114,6 +116,10 @@ final readonly class InvoiceItems implements Endpoints
         $period = $this->period($params);
         $reduced = clone $item;
         $this->reduce($reduced, $params);
+        if ($costs !== null) {
+            $reduced->price = $costs[0];
+        }
+        $item->invoice?->automaticTax?->ensureFits([$reduced], []);
 
         $invoice = $item->invoice;
         $before = $invoice === null ? null : $this->events->snapshot($invoice);
@@ -128,6 +134,7 @@ final readonly class InvoiceItems implements Endpoints
             $item->description = $params->isEmpty('description') ? null : $params->string('description');
         }
         $item->isDiscountable = $params->has('discountable') ? $params->boolean('discountable') : $item->isDiscountable;
+        $invoice?->locate();
         if ($before !== null) {
             $this->events->changedFrom('invoice.updated', $before, $invoice);
         }
@@ -146,6 +153,7 @@ final readonly class InvoiceItems implements Endpoints
         $invoice = $item->invoice;
         $before = $invoice === null ? null : clone $invoice;
         $this->billing->removeItem($item);
+        $invoice?->locate();
         if ($invoice !== null && $before !== null) {
             $this->events->changed('invoice.updated', $before, $invoice);
         }
@@ -186,6 +194,7 @@ final readonly class InvoiceItems implements Endpoints
     private function costs(Parameters $params, ?string $account, ApiVersion $version, ?string $wanted, ?string $usual): array
     {
         $named = $this->namedPrice($params, $account, $version, $wanted, $usual);
+        $this->ensureOwnTax($params, $named);
         if ($params->has('amount') && ($params->has('quantity') || $named !== null)) {
             throw StripeError::refusedValue('An invoice item takes an amount, or a price with a quantity, not both.', 'amount');
         }
@@ -199,18 +208,33 @@ final readonly class InvoiceItems implements Endpoints
             throw $params->unsupported("the currency '{$currency}' (Stripe documents lowercase three-letter codes)");
         }
         $quantity = $this->reader->count($params, 'quantity') ?? 1;
-        $price = $this->hiddenPrice($this->unitAmount($params), $currency, $account, $params->notEmpty('description'));
+        $price = $this->hiddenPrice($this->unitAmount($params), $currency, $account, $params->notEmpty('description'), $this->taxBehaviour($params) ?? 'unspecified');
+        $this->setTaxCode($price, $params);
 
         return [$price, $quantity, $price->total($quantity), null];
+    }
+
+    /** A price and its product bring their own. Checked in Stripe test mode on 2026-12-29. */
+    private function ensureOwnTax(Parameters $params, ?Price $named): void
+    {
+        foreach ($named === null ? [] : ['tax_behavior', 'tax_code'] as $name) {
+            if ($params->has($name)) {
+                throw StripeError::refusedValue("An invoice item takes a price or {$name}, not both.");
+            }
+        }
     }
 
     /** @return array{Price, int, int} */
     private function newCosts(InvoiceItem $item, Parameters $params, ?string $account, ApiVersion $version): array
     {
         $named = $this->namedPrice($params, $account, $version, $item->price->currency);
-        $price = $named ?? ($params->has('amount') || $params->has('unit_amount') || $params->has('unit_amount_decimal')
-            ? $this->hiddenPrice($this->unitAmount($params), $item->price->currency, $account, $item->description)
+        $this->ensureOwnTax($params, $named);
+        $behaviour = $this->taxBehaviour($params);
+        $hasAmount = $params->has('amount') || $params->has('unit_amount') || $params->has('unit_amount_decimal');
+        $price = $named ?? ($hasAmount || $behaviour !== null
+            ? $this->hiddenPrice($hasAmount ? $this->unitAmount($params) : (string) $item->price->amount, $item->price->currency, $account, $item->description, $behaviour ?? $item->price->taxBehaviour, $this->ownProduct($item))
             : $item->price);
+        $this->setTaxCode($price, $params);
         if ($price->currency !== $item->price->currency) {
             throw StripeError::billingRule("The invoice item is in {$item->price->currency}, not in {$price->currency}.");
         }
@@ -220,16 +244,39 @@ final readonly class InvoiceItems implements Endpoints
     }
 
     /** Stripe makes a price of its own for an amount, which is not active and has a product with the same description. Checked in Stripe test mode on 2026-12-28. */
-    private function hiddenPrice(string $amount, string $currency, ?string $account, ?string $name = null): Price
+    private function hiddenPrice(string $amount, string $currency, ?string $account, ?string $name = null, string $taxBehaviour = 'unspecified', ?Product $product = null): Price
     {
-        $product = new Product(Id::make('prod'), $name ?? 'Invoice item', $account);
+        $product ??= new Product(Id::make('prod'), $name ?? 'Invoice item', $account);
         $product->isActive = false;
-        $price = new Price($product->id, $currency, $amount, null, 'unspecified', $account);
+        $price = new Price($product->id, $currency, $amount, null, $taxBehaviour, $account);
         $price->isActive = false;
         $this->catalogue->add($product);
         $this->catalogue->add($price);
 
         return $price;
+    }
+
+    /** An item with another amount or tax behaviour gets another price of the same product. Checked in Stripe test mode on 2026-12-29. */
+    private function ownProduct(InvoiceItem $item): ?Product
+    {
+        $product = $item->price->isActive ? null : $this->catalogue->product($item->price->product, $item->account);
+
+        return $product?->isActive === false ? $product : null;
+    }
+
+    /** @link https://docs.stripe.com/api/invoiceitems/create#create_invoiceitem-tax_behavior */
+    private function taxBehaviour(Parameters $params): ?string
+    {
+        return $params->oneOf('tax_behavior', ['exclusive', 'inclusive', 'unspecified']);
+    }
+
+    /** @link https://docs.stripe.com/api/invoiceitems/create#create_invoiceitem-tax_code */
+    private function setTaxCode(Price $price, Parameters $params): void
+    {
+        $product = $this->catalogue->product($price->product, $price->account);
+        if ($params->has('tax_code') && $product !== null) {
+            $product->taxCode = $params->isEmpty('tax_code') ? null : TaxCodes::ensure((string) $params->string('tax_code'));
+        }
     }
 
     /** An amount of 10,000,000,000.00 is still accepted, although nothing can charge it. Checked in Stripe test mode on 2026-12-29. */

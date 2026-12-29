@@ -75,6 +75,15 @@ final class Invoice
     /** @var list<Record> For the lines without tax rates of their own. */
     public array $taxRates;
 
+    /** With what Stripe knew about the place of the customer when the invoice last changed. Null when it is off. */
+    public ?AutomaticTax $automaticTax = null;
+
+    /** Why Stripe switched automatic tax off by itself. */
+    public ?string $taxStoppedFor = null;
+
+    /** @var array<string, mixed>|null Why it could not become final. */
+    public ?array $finalizationError = null;
+
     /** Paid without Stripe, such as in cash. */
     public bool $isPaidElsewhere = false;
 
@@ -164,6 +173,8 @@ final class Invoice
         $this->paymentMethodTypes = $subscription?->paymentMethodTypes;
         $this->isEarliest = $subscription !== null && $subscription->latestInvoice === null;
         $this->taxRates = $subscription->taxRates ?? [];
+        $this->automaticTax = $subscription?->automaticTax;
+        $this->locate();
         $discounts = $subscription === null || $subscription->discounts === [] ? $customer->discounts() : $subscription->discounts;
         $this->discounts = array_values(array_filter($discounts, fn (Discount $discount): bool => $discount->appliesAt($this->created)));
         foreach ($lines as $line) {
@@ -348,6 +359,9 @@ final class Invoice
     /** @var array<array-key, mixed>|null What sending it costs, when it was bought in Checkout. */
     public ?array $shippingCost = null;
 
+    /** The shipping rate of that. */
+    public ?Record $shippingRate = null;
+
     /** @var array<array-key, mixed>|null */
     public ?array $shippingDetails = null;
 
@@ -358,7 +372,7 @@ final class Invoice
 
     private function shipping(): int
     {
-        $amount = $this->shippingCost['amount_total'] ?? 0;
+        $amount = $this->shippingCost['amount_subtotal'] ?? 0;
 
         return is_int($amount) ? $amount : 0;
     }
@@ -366,7 +380,17 @@ final class Invoice
     /** With the discounts and taxes of every line. */
     public function sums(): Sums
     {
-        return Sums::of($this->lines, $this->discounts, $this->taxRates);
+        return Sums::of($this->lines, $this->discounts, $this->taxRates, automatic: $this->automaticTax, shipping: $this->shippingRate === null ? null : ['rate' => $this->shippingRate, 'amount' => $this->shipping()]);
+    }
+
+    /**
+     * Stripe looks up where the customer is when the invoice changes and when it becomes final, and not when only the customer changes.
+     *
+     * Checked in Stripe test mode on 2026-12-29.
+     */
+    public function locate(): void
+    {
+        $this->automaticTax = $this->automaticTax?->at($this->customer, $this->defaultPaymentMethod ?? $this->subscription?->defaultPaymentMethod);
     }
 
     /** What the customer has to pay, after the balance that they had. */
@@ -474,6 +498,11 @@ final class Invoice
      */
     public function finalize(string $number): void
     {
+        $this->locate();
+        if ($this->automaticTax?->isLocated() === false) {
+            throw new StripeFakeException("The invoice {$this->id} has automatic tax, and nobody knows where the customer {$this->customer->id} is. stripe-fake does not support that here. Give the customer an address.");
+        }
+        $this->finalizationError = null;
         $sum = $this->total() + $this->startingBalance();
         if (ChargeLimits::isTooLarge($sum)) {
             throw new StripeFakeException("The invoice {$this->id} comes to {$sum}, which is more than Stripe charges. What Stripe does with it by itself is not documented, so stripe-fake does not support it.");
@@ -637,6 +666,7 @@ final class Invoice
             'customer_name' => $this->customer->name,
             'customer_phone' => $this->customer->phone,
             'customer_shipping' => $this->customer->shipping,
+            'customer_tax_exempt' => $this->customer->taxExempt,
         ];
     }
 
@@ -682,14 +712,13 @@ final class Invoice
             'attempt_count' => $this->attemptCount,
             'attempted' => $this->isAttempted,
             'auto_advance' => $this->isCollecting && ($this->isLater || $this->isLast),
-            'automatic_tax' => ['enabled' => false, 'status' => null, 'disabled_reason' => null, 'liability' => null, 'provider' => null],
+            'automatic_tax' => AutomaticTax::show($this->automaticTax, $this->taxStoppedFor, $this->lines === []),
             'billing_reason' => $this->reason,
             'collection_method' => $this->collectionMethod,
             'created' => $this->created,
             'currency' => $this->currency,
             'custom_fields' => null,
             ...($isDraft || $this->customerThen === [] ? $this->customerNow() : $this->customerThen),
-            'customer_tax_exempt' => 'none',
             'customer_tax_ids' => $isDraft ? $this->taxIdsNow() : $this->taxIdsThen,
             'default_payment_method' => $this->defaultPaymentMethod,
             'default_source' => null,
@@ -705,7 +734,7 @@ final class Invoice
                 'hosted_invoice_url' => $isDraft ? null : "https://invoice.stripe.com/i/{$this->id}",
                 'invoice_pdf' => $isDraft ? null : "https://pay.stripe.com/invoice/{$this->id}/pdf",
             ]),
-            'last_finalization_error' => null,
+            'last_finalization_error' => $this->finalizationError,
             'latest_revision' => null,
             'lines' => [
                 'object' => 'list',

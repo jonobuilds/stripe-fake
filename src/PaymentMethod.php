@@ -78,6 +78,18 @@ final class PaymentMethod
         $this->isDetached = true;
     }
 
+    /**
+     * Where the customer is, as far as it tells: by its billing address, or else by the country of the card.
+     *
+     * @return array<string, string>
+     */
+    public function place(): array
+    {
+        $address = $this->billingDetails->address();
+
+        return isset($address['country']) || $this->type() !== PaymentTypes::CARD ? $address : ['country' => TestCards::details($this->testCard)[3]]; // Checked in Stripe test mode on 2026-12-29.
+    }
+
     /** The same card always has the same one. */
     public function fingerprint(): string
     {

@@ -191,13 +191,14 @@ function billedLater(array $data = [], array $extra = []): array
 }
 
 it('takes the days before the billing date, and then whole periods', function (): void {
-    $session = session(billedLater());
+    $terms = billedLater();
+    $session = session($terms);
     $this->fake->checkout($session->id)->completes();
     $paid = stripe()->checkout->sessions->retrieve($session->id, ['expand' => ['subscription']]);
 
     expect($session->amount_total)->toBe(300)
         ->and($paid->payment_status)->toBe('paid')
-        ->and(periodOf($paid->subscription)[1])->toBe($session->created + 3 * DAY)
+        ->and(periodOf($paid->subscription)[1])->toBe($terms['subscription_data']['billing_cycle_anchor'])
         ->and($this->fake)->toHaveCaptured(300, 'gbp');
 
     $this->fake->subscription($paid->subscription->id)->renews();
@@ -280,7 +281,6 @@ it('refuses what it does not have, and names it', function (array $extra, string
     expect(thrownBy(fn () => session($extra)))->toBeInstanceOf(UnsupportedRequest::class)
         ->and(implode(' ', StripeFake::finish()))->toContain($name);
 })->with([
-    'automatic tax' => [['automatic_tax' => ['enabled' => true]], 'automatic_tax'],
     'a statement descriptor for the payment' => [['payment_intent_data' => ['statement_descriptor' => 'SHOP']], 'payment_intent_data[statement_descriptor]'],
 ]);
 

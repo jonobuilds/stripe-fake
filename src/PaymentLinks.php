@@ -28,7 +28,7 @@ final readonly class PaymentLinks implements Endpoints
 
     private Resource $links;
 
-    public function __construct(private Library $library, Events $events, private BasketReader $reader, private ShippingRates $shipping, private Checkout $checkout)
+    public function __construct(private Library $library, Events $events, private BasketReader $reader, private ShippingRates $shipping, private Checkout $checkout, private TaxRates $taxRates)
     {
         $this->links = new Resource(
             $library, $events, 'payment_link', self::PATH, 'plink', 'payment_link',
@@ -72,6 +72,7 @@ final readonly class PaymentLinks implements Endpoints
             'line_items' => $lines,
             'currency' => $link->text('currency'),
             'metadata' => $link->map('metadata'),
+            ...(($link->map('automatic_tax')['enabled'] ?? false) === true ? ['automatic_tax' => ['enabled' => true]] : []),
             'success_url' => 'https://stripe.com',
             ...array_filter(array_intersect_key($link->values, array_flip(self::SHARED)), fn (mixed $value): bool => $value !== null && $value !== [] && $value !== false),
             ...(($link->map('tax_id_collection')['enabled'] ?? false) === true ? ['tax_id_collection' => ['enabled' => true]] : []),
@@ -143,6 +144,10 @@ final readonly class PaymentLinks implements Endpoints
         if ($basket->custom() !== null && ($given['allow_promotion_codes'] ?? false) === true) { // Checked in Stripe test mode on 2026-12-29.
             throw StripeError::refusedValue('A price whose amount the customer chooses takes no promotion codes.', 'allow_promotion_codes');
         }
+        $tax = $this->taxRates->automaticIn($given, $request);
+        $tax?->ensureFits($basket->items(), []); // Checked in Stripe test mode on 2026-12-29.
+        $shipping = $this->shipping->read($given['shipping_options'] ?? null, $request->account(), $basket->currency());
+        $tax?->ensureFitsShipping($shipping, $basket->currency());
         ChargeLimits::ensureLink($basket->total(), $basket->currency()); // Also for a subscription, unlike in Checkout. Checked in Stripe test mode on 2026-12-29.
 
         return [
@@ -151,7 +156,7 @@ final readonly class PaymentLinks implements Endpoints
             'active' => true,
             'after_completion' => $given['after_completion'] ?? ['type' => 'hosted_confirmation', 'hosted_confirmation' => ['custom_message' => null]],
             'allow_promotion_codes' => $given['allow_promotion_codes'] ?? false,
-            'automatic_tax' => $given['automatic_tax'] ?? ['enabled' => false],
+            'automatic_tax' => AutomaticTax::show($tax),
             'billing_address_collection' => $given['billing_address_collection'] ?? 'auto',
             'currency' => $basket->currency(),
             'custom_fields' => array_map(fn (mixed $field): array => (is_array($field) ? $field : []) + ['optional' => false], array_values(is_array($given['custom_fields'] ?? null) ? $given['custom_fields'] : [])),
@@ -164,7 +169,7 @@ final readonly class PaymentLinks implements Endpoints
             'phone_number_collection' => $given['phone_number_collection'] ?? ['enabled' => false],
             'shipping_options' => array_map(
                 fn (Record $rate): array => ['shipping_amount' => ShippingRates::amount($rate, $basket->currency()), 'shipping_rate' => $rate->id],
-                $this->shipping->read($given['shipping_options'] ?? null, $request->account(), $basket->currency()),
+                $shipping,
             ),
             'submit_type' => $given['submit_type'] ?? 'auto',
             'subscription_data' => self::subscriptionData($given['subscription_data'] ?? null, $basket->isRecurring()),
@@ -182,6 +187,9 @@ final readonly class PaymentLinks implements Endpoints
     {
         if (isset($given['line_items'])) {
             throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, 'the line_items parameter');
+        }
+        if (isset($given['automatic_tax'])) {
+            $given['automatic_tax'] = AutomaticTax::show($this->taxRates->automaticIn($given, $request));
         }
         // What comes after the payment is one thing or the other.
         $after = isset($given['after_completion']) ? ['after_completion' => $given['after_completion']] : [];
