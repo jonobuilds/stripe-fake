@@ -7,6 +7,7 @@ use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Contract\PlanStories;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
+use Stripe\InvoiceItem;
 use Stripe\Subscription;
 
 // The billing mode belongs to a subscription, whatever the API version. Only a request that names none gets that of the version.
@@ -183,6 +184,24 @@ it('bills the usage of a price that is taken away with the flexible billing mode
     'classic' => ['classic', [], []],
     'flexible' => ['flexible', [], [90]],
     'flexible without prorations' => ['flexible', ['proration_behavior' => 'none'], []],
+])->skip(hasNoModes(...), 'This API version has no billing modes.');
+
+// Checked in Stripe test mode on 2026-12-29.
+it('bills usage that is taken away by the tiers and packages of its price', function (array $price, int $unused, int $used) {
+    $meter = stripe()->billing->meters->create(['display_name' => 'Calls', 'event_name' => 'calls', 'default_aggregation' => ['formula' => 'sum']])->id;
+    $metered = fn (): string => stripe()->prices->create($price + ['currency' => 'gbp', 'recurring' => ['interval' => 'month', 'usage_type' => 'metered', 'meter' => $meter], 'product_data' => ['name' => 'Calls']])->id;
+    $subscription = subscribe(extra: ['items' => [['price' => monthly()], ['price' => $metered()], ['price' => $metered()]]] + inMode('flexible'));
+    [, $first, $second] = array_column($subscription->items->data, 'id');
+
+    stripe()->subscriptionItems->delete($first);
+    stripe()->billing->meterEvents->create(['event_name' => 'calls', 'payload' => ['stripe_customer_id' => $subscription->customer, 'value' => '13']]);
+    stripe()->subscriptionItems->delete($second);
+
+    expect(array_map(fn (InvoiceItem $item): array => [$item->amount, $item->quantity], stripe()->invoiceItems->all(['customer' => $subscription->customer, 'pending' => true])->data))->toBe([[$used, 13], [$unused, 0]]);
+})->with([
+    'graduated' => [['billing_scheme' => 'tiered', 'tiers_mode' => 'graduated', 'tiers' => [['up_to' => 5, 'unit_amount' => 500, 'flat_amount' => 1000], ['up_to' => 'inf', 'unit_amount' => 400, 'flat_amount' => 2000]]], 1000, 8700],
+    'volume' => [['billing_scheme' => 'tiered', 'tiers_mode' => 'volume', 'tiers' => [['up_to' => 5, 'unit_amount' => 500], ['up_to' => 'inf', 'unit_amount' => 400, 'flat_amount' => 2000]]], 0, 7200],
+    'packages' => [['unit_amount' => 700, 'transform_quantity' => ['divide_by' => 10, 'round' => 'up']], 0, 1400],
 ])->skip(hasNoModes(...), 'This API version has no billing modes.');
 
 // https://docs.stripe.com/billing/subscriptions/billing-mode/compare

@@ -72,21 +72,20 @@ final class Usage
     }
 
     /**
-     * What was used of an item that the flexible billing mode takes away. There is one even without any use.
+     * What was used of an item that the flexible billing mode takes away. Without any use it is there too, with what the first tier costs once.
      *
-     * Checked in Stripe test mode on 2026-12-29.
+     * Checked in Stripe test mode on 2026-12-29, on 2025-06-30.basil, also with tiers and packages.
      *
      * @link https://docs.stripe.com/billing/subscriptions/billing-mode/compare "An invoice item is generated for unbilled usage"
      */
     public function ofRemoved(Subscription $subscription, SubscriptionItem $item, string $product): InvoiceItem
     {
-        if ($item->price->tiers !== [] || $item->price->transform !== null) {
-            throw new StripeFakeException("The fake does not know yet how Stripe bills the use of {$item->id}, whose price has tiers or packages, when it is taken away.");
-        }
-        $line = $this->lastLines($subscription, $item, $product, $subscription->now())[0];
-        $name = ($line->quantity() > 1 ? "{$line->quantity()} × " : '').$product.' from '.gmdate('d M Y', $line->period()['start']).' until '.gmdate('d M Y', $line->period()['end']);
+        $lines = $this->lastLines($subscription, $item, $product, $subscription->now());
+        ['start' => $start, 'end' => $end] = $lines[0]->period();
+        $used = $this->total($item, $start, $end + 1);
+        $description = ($used > 0 ? "{$used} × " : '').$product.' from '.gmdate('d M Y', $start).' until '.gmdate('d M Y', $end);
 
-        return InvoiceItem::proration($subscription, $item, $item->price, $line->quantity(), $line->amount(), $name, $line->period()['start'], $line->period()['end'], null);
+        return InvoiceItem::proration($subscription, $item, $item->price, $used, array_sum(array_map(fn (InvoiceLine $line): int => $line->amount(), $lines)), $description, $start, $end, null);
     }
 
     /** @return list<InvoiceLine> */

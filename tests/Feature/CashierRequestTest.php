@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Contract\PlanStories;
+use JonoBuilds\StripeFake\Tests\Time;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\Subscription;
@@ -11,7 +12,12 @@ use Stripe\Subscription;
 // What Laravel Cashier 16 sends, without Cashier itself.
 
 beforeEach(function () {
+    Time::$frozenAt = time(); // The shares of a month are counted in seconds.
     $this->fake = StripeFake::install();
+});
+
+afterEach(function () {
+    Time::$frozenAt = null;
 });
 
 /** Cashier 16 asks for the classic billing mode where the API version has a choice. */
@@ -105,6 +111,18 @@ it('previews a change of the plan together with its end', function () {
 
     expect($goesOn)->toBe([...$prorations, 2000])->and($ends)->toBe($prorations);
 });
+
+// Checked in Stripe test mode with 2025-06-30.basil and 2026-12-16.endive in both billing modes on 2026-12-29.
+it('previews the usage of the last period', function (string $type) {
+    $metered = usagePrice();
+    $subscription = subscribe(extra: ['items' => [['price' => monthly()], ['price' => $metered]], 'billing_mode' => ['type' => $type]]);
+    $event = stripe()->billing->meters->all()->data[0]->event_name;
+    stripe()->billing->meterEvents->create(['event_name' => $event, 'payload' => ['stripe_customer_id' => $subscription->customer, 'value' => '10']]);
+
+    expect(linesOfEnd($subscription, ['cancel_now' => true]))->toBe([-1000, 50])
+        ->and(linesOfEnd($subscription, ['cancel_now' => true, 'proration_behavior' => 'none']))->toBe([50])
+        ->and(linesOfEnd($subscription, ['cancel_at_period_end' => true]))->toBe([50]);
+})->with(['classic', 'flexible'])->skip(fn (): bool => Version::isBefore('2025-06-30.basil'), 'This API version has no billing modes.');
 
 it('refuses a preview that ends a subscription in two ways, too late or with other items', function (array $change, string $param) {
     [$subscription] = tenDaysIn();
