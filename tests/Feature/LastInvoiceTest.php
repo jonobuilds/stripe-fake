@@ -136,7 +136,7 @@ it('refuses to end a trial without a card while something else waits to be bille
 it('uses up a coupon with the last invoice', function () {
     $coupon = stripe()->coupons->create(['percent_off' => 50, 'duration' => 'once'])->id;
     $subscription = withUsage(70);
-    stripe()->subscriptions->update($subscription->id, ['discounts' => [['coupon' => $coupon]], 'cancel_at_period_end' => true]);
+    stripe()->subscriptions->update($subscription->id, (Version::isBefore('2023-10-16') ? ['coupon' => $coupon] : ['discounts' => [['coupon' => $coupon]]]) + ['cancel_at_period_end' => true]);
 
     $this->fake->subscription($subscription->id)->ends();
 
