@@ -61,6 +61,9 @@ final class PaymentIntent
 
     public ?string $customer = null;
 
+    /** @var array<string, mixed>|null Where it is sent. */
+    public ?array $shipping = null;
+
     /** @var array<string, mixed> What Checkout knows about the shipping and the tax in it. */
     public array $amountDetails = [];
 
@@ -282,7 +285,7 @@ final class PaymentIntent
             'receipt_email' => $this->receiptEmail,
             'review' => $this->review,
             'setup_future_usage' => $this->setupFutureUsage,
-            'shipping' => null,
+            'shipping' => $this->shipping,
             'statement_descriptor' => $this->statementDescriptor,
             'statement_descriptor_suffix' => $this->statementDescriptorSuffix,
             'status' => $this->status,

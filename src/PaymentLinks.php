@@ -70,6 +70,7 @@ final readonly class PaymentLinks implements Endpoints
         $given = [
             'mode' => $link->is('_isPlan') ? 'subscription' : 'payment',
             'line_items' => $lines,
+            'currency' => $link->text('currency'),
             'metadata' => $link->map('metadata'),
             'success_url' => 'https://stripe.com',
             ...array_filter(array_intersect_key($link->values, array_flip(self::SHARED)), fn (mixed $value): bool => $value !== null && $value !== [] && $value !== false),
@@ -137,7 +138,11 @@ final readonly class PaymentLinks implements Endpoints
     {
         $id = Id::make('plink');
         $lines = is_array($given['line_items'] ?? null) ? $given['line_items'] : [];
-        $basket = $this->reader->read($lines, $request->account(), for: BasketKind::PaymentLink, metadata: null);
+        $basket = $this->reader->read($lines, $request->account(), for: BasketKind::PaymentLink, metadata: null, wanted: is_string($given['currency'] ?? null) ? strtolower($given['currency']) : null);
+
+        if ($basket->custom() !== null && ($given['allow_promotion_codes'] ?? false) === true) { // Checked in Stripe test mode on 2026-12-29.
+            throw StripeError::refusedValue('A price whose amount the customer chooses takes no promotion codes.', 'allow_promotion_codes');
+        }
 
         return [
             ...$given,
@@ -157,8 +162,8 @@ final readonly class PaymentLinks implements Endpoints
             'payment_method_collection' => $given['payment_method_collection'] ?? ($basket->isRecurring() ? 'always' : 'if_required'),
             'phone_number_collection' => $given['phone_number_collection'] ?? ['enabled' => false],
             'shipping_options' => array_map(
-                fn (Record $rate): array => ['shipping_amount' => ShippingRates::amount($rate), 'shipping_rate' => $rate->id],
-                $this->shipping->read($given['shipping_options'] ?? null, $request->account()),
+                fn (Record $rate): array => ['shipping_amount' => ShippingRates::amount($rate, $basket->currency()), 'shipping_rate' => $rate->id],
+                $this->shipping->read($given['shipping_options'] ?? null, $request->account(), $basket->currency()),
             ),
             'submit_type' => $given['submit_type'] ?? 'auto',
             'subscription_data' => self::subscriptionData($given['subscription_data'] ?? null, $basket->isRecurring()),

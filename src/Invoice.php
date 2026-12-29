@@ -323,9 +323,22 @@ final class Invoice
         }
     }
 
+    /** @var array<array-key, mixed>|null What sending it costs, when it was bought in Checkout. */
+    public ?array $shippingCost = null;
+
+    /** @var array<array-key, mixed>|null */
+    public ?array $shippingDetails = null;
+
     public function total(): int
     {
-        return $this->sums()->total;
+        return $this->sums()->total + $this->shipping();
+    }
+
+    private function shipping(): int
+    {
+        $amount = $this->shippingCost['amount_total'] ?? 0;
+
+        return is_int($amount) ? $amount : 0;
     }
 
     /** With the discounts and taxes of every line. */
@@ -577,6 +590,7 @@ final class Invoice
             'customer_email' => $this->customer->email,
             'customer_name' => $this->customer->name,
             'customer_phone' => $this->customer->phone,
+            'customer_shipping' => $this->customer->shipping,
         ];
     }
 
@@ -603,7 +617,7 @@ final class Invoice
         // The older API version does not count what was paid elsewhere. Checked in Stripe test mode on 2026-12-28.
         $paid = $this->status === 'paid' && ! ($isOlder && $this->isPaidElsewhere) ? $due : 0;
         $sums = $this->sums();
-        $total = $sums->total;
+        $total = $this->total();
         $discounts = array_map(fn (array $one): array => ['amount' => $one['amount'], 'discount' => $one['discount']->id], $sums->totalDiscounts());
         $taxes = $sums->totalTaxes();
 
@@ -616,7 +630,7 @@ final class Invoice
             'amount_due' => $due,
             'amount_paid' => $paid,
             'amount_remaining' => $due - $paid,
-            'amount_shipping' => 0,
+            'amount_shipping' => $this->shipping(),
             'application' => $this->account === null ? null : Accounts::APPLICATION,
             'attempt_count' => $this->attemptCount,
             'attempted' => $this->isAttempted,
@@ -628,7 +642,6 @@ final class Invoice
             'currency' => $this->currency,
             'custom_fields' => null,
             ...($isDraft || $this->customerThen === [] ? $this->customerNow() : $this->customerThen),
-            'customer_shipping' => null,
             'customer_tax_exempt' => 'none',
             'customer_tax_ids' => $isDraft ? $this->taxIdsNow() : $this->taxIdsThen,
             'default_payment_method' => $this->defaultPaymentMethod,
@@ -665,8 +678,8 @@ final class Invoice
             'pre_payment_credit_notes_amount' => $this->creditedBefore,
             'receipt_number' => null,
             'rendering' => null,
-            'shipping_cost' => null,
-            'shipping_details' => null,
+            'shipping_cost' => $this->shippingCost,
+            'shipping_details' => $this->shippingDetails,
             'starting_balance' => $total < 0 && $isDraft ? 0 : $this->startingBalance(),
             'statement_descriptor' => $this->statementDescriptor,
             'status' => $this->status,

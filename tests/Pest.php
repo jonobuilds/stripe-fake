@@ -5,6 +5,7 @@ declare(strict_types=1);
 use JonoBuilds\StripeFake\Tests\Version;
 use JonoBuilds\StripeFake\WebhookEvent;
 use Stripe\ApiRequestor;
+use Stripe\Checkout\Session;
 use Stripe\Event;
 use Stripe\Invoice;
 use Stripe\PaymentIntent;
@@ -194,4 +195,22 @@ function invoiced(array $amounts, array $extra = [], array $ofItems = []): Invoi
     }
 
     return stripe()->invoices->create(['customer' => $customer, 'pending_invoice_items_behavior' => 'include'] + $extra);
+}
+
+/** @param  array<string, mixed>  $extra */
+function session(array $extra = []): Session
+{
+    return stripe()->checkout->sessions->create(array_filter($extra + [
+        'mode' => 'payment',
+        'success_url' => 'https://shop.test/thanks',
+        'line_items' => [['price_data' => ['currency' => 'gbp', 'unit_amount' => 1500, 'product_data' => ['name' => 'Mug']], 'quantity' => 2]],
+    ], fn (mixed $value): bool => $value !== null));
+}
+
+/** @return array<string, mixed> */
+function forPlan(): array
+{
+    $price = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 1200, 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => 'Pro']]);
+
+    return ['mode' => 'subscription', 'line_items' => [['price' => $price->id, 'quantity' => 1]]];
 }

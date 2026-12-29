@@ -35,12 +35,19 @@ final class Price
     /** @var array<array-key, mixed> */
     public array $metadata = [];
 
+    /** @var array<string, self> What it costs in other currencies, by currency. They have the same ID. */
+    public array $options = [];
+
+    /** The price that this is another currency of. */
+    private ?self $of = null;
+
     /**
      * @param  string|null  $amount  In the smallest unit of the currency, with decimals when it has a fraction of one. Null when the tiers say it.
      * @param  array{interval: string, interval_count: int}|null  $recurring  Null for a one-time price.
      * @param  'graduated'|'volume'|null  $tiersMode
      * @param  list<Tier>  $tiers
      * @param  array{divide_by: int, round: string}|null  $transform  How a quantity becomes a number of packages.
+     * @param  array{maximum: int|null, minimum: int|null, preset: int|null}|null  $custom  What the customer can choose to pay.
      */
     public function __construct(
         public readonly string $product,
@@ -56,9 +63,54 @@ final class Price
         public readonly ?string $tiersMode = null,
         public readonly array $tiers = [],
         public readonly ?array $transform = null,
+        public readonly ?array $custom = null,
     ) {
         $this->id = $id ?? Id::make('price');
         $this->created = time();
+    }
+
+    /**
+     * The same price in another currency, or null when it has no option for that.
+     *
+     * @link https://docs.stripe.com/api/prices/object#price_object-currency_options
+     */
+    public function in(string $currency): ?self
+    {
+        $price = $this->of ?? $this;
+
+        return $price->currency === $currency ? $price : $price->options[$currency] ?? null;
+    }
+
+    /**
+     * Adds a currency, or changes it.
+     *
+     * @param  list<Tier>  $tiers
+     * @param  array{maximum: int|null, minimum: int|null, preset: int|null}|null  $custom
+     */
+    public function setOption(string $currency, ?string $amount, string $taxBehaviour, array $tiers, ?array $custom): void
+    {
+        $option = new self($this->product, $currency, $amount, $this->recurring, $taxBehaviour, $this->account, $this->id, $this->usageType, $this->meter, $this->aggregateUsage, $this->tiersMode, $tiers, $this->transform, $custom);
+        $option->of = $this;
+        $option->counts = $this->counts;
+        $this->options[$currency] = $option;
+    }
+
+    /**
+     * Every currency that it has, with its own.
+     *
+     * @return array<string, array<string, mixed>>
+     */
+    public function showOptions(): array
+    {
+        $all = [$this->currency => $this] + $this->options;
+        ksort($all);
+
+        return array_map(fn (self $option): array => [
+            'custom_unit_amount' => $option->custom,
+            'tax_behavior' => $option->taxBehaviour,
+            'unit_amount' => self::whole($option->amount),
+            'unit_amount_decimal' => $option->amount,
+        ], $all);
     }
 
     /** Billed by usage, after the period in which it was used. */
@@ -237,6 +289,10 @@ final class Price
      */
     public function toArray(ApiVersion $version): array
     {
+        if ($this->of !== null) {
+            return $this->of->toArray($version); // Also where it is sold in another currency. Checked in Stripe test mode on 2026-12-29.
+        }
+
         return Specification::only('price', [
             'id' => $this->id,
             'object' => 'price',
@@ -244,7 +300,7 @@ final class Price
             'billing_scheme' => $this->scheme(),
             'created' => $this->created,
             'currency' => $this->currency,
-            'custom_unit_amount' => null,
+            'custom_unit_amount' => $this->custom,
             'livemode' => false,
             'lookup_key' => $this->lookupKey,
             'metadata' => (object) $this->metadata,

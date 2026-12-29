@@ -112,6 +112,7 @@ final class Charge
         $this->metadata = $payment->metadata;
         $this->statementDescriptorSuffix = $payment->statementDescriptorSuffix;
         $this->transferGroup = $payment->transferGroup;
+        $this->shipping = $payment->shipping;
         $this->mayIncrease = $payment->types->mayIncrease() && $payment->captureMethod === 'manual' && $failure === null && TestCards::mayIncrease($card);
         $this->isAvailable = $card->testCard === 'pm_card_bypassPending';
     }

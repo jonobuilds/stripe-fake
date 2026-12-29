@@ -108,6 +108,9 @@ final class InvoiceItem
     /** What one of them costs, in the smallest unit of the currency. */
     public function unitAmount(): ?string
     {
+        if ($this->price->custom !== null) {
+            return (string) $this->amount;
+        }
         if (! $this->isProration) {
             return $this->price->amount;
         }

@@ -130,7 +130,7 @@ final readonly class Expansion
             }
             // Stripe test mode still knows the plan of a subscription, which its documentation no longer has.
             $links = Specification::links($kind, $version);
-            if ($links === null || $step === 'plan') {
+            if ($links === null || $step === 'plan' || $kind === 'price.currency_options') { // Such as the tiers of one currency.
                 throw UnsupportedRequest::detail($request->method, $request->path, "expanding {$name}");
             }
             if (in_array($step, self::REMOVED[$kind] ?? [], true)) {
@@ -223,9 +223,14 @@ final readonly class Expansion
     /** @return list<Tier> */
     private function tiers(mixed $price, ?string $account): array
     {
-        $price = is_string($price) ? $this->library->find('price', $price, $account) : null;
+        return is_string($price) ? $this->price($price, $account)->tiers ?? [] : [];
+    }
 
-        return $price instanceof Price ? $price->tiers : [];
+    private function price(string $id, ?string $account): ?Price
+    {
+        $price = $this->library->find('price', $id, $account);
+
+        return $price instanceof Price ? $price : null;
     }
 
     /**
@@ -252,6 +257,7 @@ final readonly class Expansion
                 'has_more' => false,
                 'url' => "/v1/customers/{$id}/tax_ids",
             ],
+            $name === 'price.currency_options' => $this->price($id, $account)?->showOptions(),
             $name === 'price.tiers', $name === 'plan.tiers' => array_map(fn (Tier $tier): array => $tier->toArray(), $this->tiers($id, $account)),
             $name === 'charge.refunds' => $this->refunds($id, $account, $version),
             $name === 'invoice.payments' && $invoice !== null => $invoice->payments($version),

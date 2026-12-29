@@ -80,6 +80,9 @@ final readonly class Previews implements Endpoints
             throw StripeError::noSuchCustomer($customerId, 404, 'customer');
         }
         $id = $params->notEmpty('subscription');
+        if ($id !== null && $params->has('currency')) { // Checked in Stripe test mode on 2026-12-29.
+            throw StripeError::refusedValue('A preview takes a currency or a subscription, not both.', 'currency');
+        }
         $subscription = $id === null ? null : $this->billing->subscription($id, $request->account()) ?? throw StripeError::noSuchSubscription($id, 'subscription');
         if ($subscription === null && $customer !== null && ! $details->has("{$prefix}items")) {
             $subscription = array_values($this->billing->running($customer->id))[0] ?? throw StripeError::nothingUpcoming();
@@ -98,7 +101,7 @@ final readonly class Previews implements Endpoints
     private function ofNew(Customer $customer, Parameters $params, Parameters $details, string $prefix, ApiVersion $version): Invoice
     {
         $now = max([time(), ...array_map(fn (Subscription $other): int => $other->now(), array_values($this->billing->running($customer->id)))]); // Their subscriptions share one time.
-        $items = $this->reader->newItems($details, $customer, $now, $version, "{$prefix}items");
+        $items = $this->reader->newItems($details, $customer, $now, $version, "{$prefix}items", $params->string('currency') ?? $customer->currency); // Checked in Stripe test mode on 2026-12-29.
         $subscription = $this->reduced(new Subscription($customer->id, $items[0]->price->currency, $items, $now, null, $customer->account), $params, $details, $prefix, $version);
 
         return Invoice::preview($subscription, $customer, 'subscription_create', $this->catalogue->invoiceLines($subscription), ['start' => $now, 'end' => $now], isLater: false, from: $now);

@@ -79,11 +79,24 @@ final class Discount
     }
 
     /** What it takes off a sum, which is never more than that. */
-    public function of(int $sum): int
+    public function of(int $sum, string $currency): int
     {
         $percent = $this->coupon->values['percent_off'] ?? null;
 
-        return is_numeric($percent) ? Rounding::nearest($sum * $percent / 100) : min($sum, $this->coupon->number('amount_off'));
+        return is_numeric($percent) ? Rounding::nearest($sum * $percent / 100) : min($sum, self::amountOff($this->coupon, $currency) ?? 0);
+    }
+
+    /**
+     * What a coupon takes off in one currency, or null when it is not for that currency.
+     *
+     * @link https://docs.stripe.com/api/coupons/object#coupon_object-currency_options
+     */
+    public static function amountOff(Record $coupon, string $currency): ?int
+    {
+        $option = $coupon->map('currency_options')[$currency] ?? null;
+        $amount = is_array($option) ? $option['amount_off'] ?? null : null;
+
+        return is_int($amount) ? $amount : ($coupon->text('currency') === $currency ? $coupon->number('amount_off') : null);
     }
 
     /** @return array<string, mixed> */

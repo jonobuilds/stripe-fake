@@ -51,7 +51,7 @@ final readonly class Sums
                 foreach ($from as $line) {
                     $shares[$line->id] = $line->isDiscountable() && $discount->appliesTo($products[$line->id]) ? max(0, $left[$line->id]) : 0;
                 }
-                foreach (self::shared($discount->of(array_sum($shares)), $shares) as $id => $amount) {
+                foreach (self::shared($discount->of(array_sum($shares), $from[0]->item->price->currency ?? ''), $shares) as $id => $amount) {
                     $off[$id][] = ['discount' => $discount, 'amount' => $amount];
                     $left[$id] -= $amount;
                 }
