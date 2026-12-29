@@ -619,6 +619,34 @@ final class StripeError extends Exception
             ->stored(ErrorStorage::Undocumented);
     }
 
+    /** Neither a code nor a param. Checked in Stripe test mode on 2026-12-28. */
+    public static function directChargesEnded(string $instead): self
+    {
+        return self::refusedValue("Stripe no longer makes charges from card tokens. {$instead}")->stored(ErrorStorage::Saved);
+    }
+
+    /** Also when the customer has a default payment method. Checked in Stripe test mode on 2026-12-28. */
+    public static function noCardToChargeDirectly(): self
+    {
+        return (new self(402, ['type' => 'card_error', 'code' => 'missing', 'message' => 'This customer has no card that a charge could use.', 'param' => 'card']))->stored(ErrorStorage::Undocumented);
+    }
+
+    /** The code is not resource_missing here. Checked in Stripe test mode on 2026-12-28. */
+    public static function noSuchSource(string $id): self
+    {
+        return self::invalidRequest(404, 'missing', "This customer has no source '{$id}'.", 'source')->stored(ErrorStorage::Undocumented);
+    }
+
+    /**
+     * The bank does not hold more. The payment keeps what it had.
+     *
+     * @link https://docs.stripe.com/payments/incremental-authorization#increment-authorization
+     */
+    public static function increaseDeclined(PaymentIntent $payment, ApiVersion $version): self
+    {
+        return (new self(402, CardDecline::error('generic_decline') + ['charge' => $payment->latestCharge?->id]))->about($payment, $version)->stored(ErrorStorage::Saved);
+    }
+
     /** A rule about a subscription and what exists around it. Stripe test mode sends no code, checked on 2026-12-28. */
     public static function billingRule(string $message, ?string $param = null): self
     {

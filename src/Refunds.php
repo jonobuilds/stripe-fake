@@ -58,6 +58,10 @@ final class Refunds implements Endpoints
         $amount = $given === null ? null : $params->amount('amount', $given);
 
         $payment = $this->payment($params, $request);
+        $type = $payment->latestCharge?->type() ?? PaymentTypes::CARD;
+        if ($type !== PaymentTypes::CARD) {
+            throw $params->unsupported("a refund of a payment by {$type}, which takes days,");
+        }
         $amount = $this->refundable($payment, $amount, $params);
 
         $isReversing = $params->boolean('reverse_transfer');

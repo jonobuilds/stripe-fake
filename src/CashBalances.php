@@ -7,8 +7,7 @@ namespace JonoBuilds\StripeFake;
 use Closure;
 
 /**
- * Money that customers sent by bank transfer and that no payment has used yet. The fake has no payments by bank transfer,
- * so the money stays there.
+ * Money that customers sent by bank transfer and that no payment has used yet. BankTransfers says which payment uses it.
  *
  * Checked in Stripe test mode on 2026-12-28 with British pounds.
  *
@@ -22,7 +21,7 @@ final readonly class CashBalances implements Endpoints
 
     private const MOVEMENTS = '/v1/customers/{id}/cash_balance_transactions';
 
-    private const FUND = 'POST /v1/test_helpers/customers/{id}/fund_cash_balance';
+    public const FUND = 'POST /v1/test_helpers/customers/{id}/fund_cash_balance';
 
     private const INSTRUCTIONS = 'POST /v1/customers/{id}/funding_instructions';
 
@@ -57,7 +56,6 @@ final readonly class CashBalances implements Endpoints
                 return new Response(200, $this->find($customer, $request)->toArray($version));
             },
             'POST '.self::PATH => $this->update(...),
-            self::FUND => $this->fund(...),
             self::INSTRUCTIONS => $this->instruct(...),
             'GET '.self::MOVEMENTS => function (RecordedRequest $request, ApiVersion $version, string $customer): Response {
                 $this->find($customer, $request);
@@ -73,31 +71,103 @@ final readonly class CashBalances implements Endpoints
         ];
     }
 
+    /** @return list<string> */
+    public static function transferTypes(): array
+    {
+        return array_column(self::TRANSFERS, 0);
+    }
+
+    /** The kind of bank transfer in a currency. */
+    public static function transferIn(string $currency): ?string
+    {
+        return self::TRANSFERS[$currency][0] ?? null;
+    }
+
+    public function available(PaymentIntent $payment): int
+    {
+        $available = $this->of((string) $payment->customer, $payment->account)->map('available')[$payment->currency] ?? 0;
+
+        return is_int($available) ? $available : 0;
+    }
+
+    public function hasMoney(string $customer, ?string $account): bool
+    {
+        return array_filter($this->library->record('cash_balance', $customer, $account)?->map('available') ?? []) !== [];
+    }
+
+    /** Whether Stripe itself uses the money for payments that wait. @link https://docs.stripe.com/payments/customer-balance/reconciliation */
+    public function isAutomatic(string $customer, ?string $account): bool
+    {
+        return ($this->of($customer, $account)->map('settings')['reconciliation_mode'] ?? null) === 'automatic';
+    }
+
+    public function reconcile(string $customer, ?string $account, ?string $mode): void
+    {
+        if ($mode !== null) {
+            $isDefault = $mode === 'merchant_default';
+            $this->of($customer, $account)->values['settings'] = ['reconciliation_mode' => $isDefault ? 'automatic' : $mode, 'using_merchant_default' => $isDefault];
+        }
+    }
+
+    /**
+     * Money goes to a payment, or comes back from it when the amount is negative.
+     *
+     * @link https://docs.stripe.com/api/cash_balance_transactions/object
+     */
+    public function apply(PaymentIntent $payment, int $amount): void
+    {
+        $type = $amount > 0 ? 'applied_to_payment' : 'unapplied_from_payment';
+        $this->move((string) $payment->customer, $payment->account, $payment->currency, -$amount, $type, ['payment_intent' => $payment->id]);
+    }
+
+    public function announce(string $customer, ?string $account): void
+    {
+        $this->events->record('cash_balance.funds_available', $this->of($customer, $account));
+    }
+
+    /**
+     * Where the customer sends the money for a payment.
+     *
+     * @link https://docs.stripe.com/api/payment_intents/object#payment_intent_object-next_action-display_bank_transfer_instructions
+     *
+     * @return array<string, mixed>
+     */
+    public function instructions(PaymentIntent $payment): array
+    {
+        return ['type' => 'display_bank_transfer_instructions', 'display_bank_transfer_instructions' => [
+            'amount_remaining' => $payment->amount - $payment->amountFunded,
+            'currency' => $payment->currency,
+            'financial_addresses' => $this->addresses($payment->currency),
+            // A reserved domain that can never resolve: https://www.rfc-editor.org/rfc/rfc2606#section-2
+            'hosted_instructions_url' => "https://stripe-fake.invalid/bank_transfers/{$payment->id}",
+            'reference' => strtoupper(substr(hash('sha256', $payment->id), 0, 12)),
+            'type' => $payment->types->transferType(),
+        ]];
+    }
+
     /** @link https://docs.stripe.com/api/cash_balance/update */
     private function update(RecordedRequest $request, ApiVersion $version, string $customer): Response
     {
         $given = Input::read($request, $version, 'POST '.self::PATH);
         $balance = $this->find($customer, $request);
         $mode = is_array($given['settings'] ?? null) ? $given['settings']['reconciliation_mode'] ?? null : null;
-        if ($mode !== null) {
-            $isDefault = $mode === 'merchant_default';
-            $balance->values['settings'] = ['reconciliation_mode' => $isDefault ? 'automatic' : $mode, 'using_merchant_default' => $isDefault];
-        }
+        $this->reconcile($customer, $request->account(), is_string($mode) ? $mode : null);
 
         return new Response(200, $balance->toArray($version));
     }
 
-    /** @link https://docs.stripe.com/api/cash_balance/fund_cash_balance */
-    private function fund(RecordedRequest $request, ApiVersion $version, string $customer): Response
+    /**
+     * @link https://docs.stripe.com/api/cash_balance/fund_cash_balance
+     *
+     * @param  Closure(string): void  $use  Gives money in this currency to the payments that wait for it.
+     */
+    public function fund(RecordedRequest $request, ApiVersion $version, string $customer, Closure $use): Response
     {
         $given = Input::read($request, $version, self::FUND);
         $balance = $this->find($customer, $request);
         $currency = is_string($given['currency'] ?? null) ? $given['currency'] : '';
         $amount = is_int($given['amount'] ?? null) && $given['amount'] > 0 ? $given['amount'] : throw StripeError::rule('The amount has to be at least 1.', 'amount', 'parameter_invalid_integer');
         [$type] = self::TRANSFERS[$currency] ?? throw StripeError::rule("There are no bank transfers in {$currency}.");
-        $available = array_filter($balance->map('available'), is_int(...));
-        $available[$currency] = ($available[$currency] ?? 0) + $amount;
-        $balance->values['available'] = $available;
         $from = match ($type) {
             'eu_bank_transfer' => ['bic' => 'TESTDEFFXXX', 'iban_last4' => '0000', 'sender_name' => 'Test Sender'],
             'gb_bank_transfer' => ['account_number_last4' => '2345', 'sender_name' => 'Test Sender', 'sort_code' => '108800'],
@@ -105,18 +175,33 @@ final readonly class CashBalances implements Endpoints
             'us_bank_transfer' => ['network' => 'ach', 'sender_name' => 'Test Sender'],
             default => null, // The specification has no details for Mexico.
         };
-        $movement = $this->library->add(new Record('customer_cash_balance_transaction', Id::make('ccsbtxn'), $request->account(), [
+        $movement = $this->move($customer, $request->account(), $currency, $amount, 'funded', ['bank_transfer' => [...($from === null ? [] : [$type => $from]), 'reference' => $given['reference'] ?? null, 'type' => $type]]);
+        $use($currency);
+        if (($balance->map('available')[$currency] ?? 0) > 0) { // Checked in Stripe test mode on 2026-12-28.
+            $this->announce($customer, $request->account());
+        }
+
+        return new Response(200, $movement->toArray($version));
+    }
+
+    /** @param  array<string, mixed>  $details */
+    private function move(string $customer, ?string $account, string $currency, int $amount, string $type, array $details): Record
+    {
+        $balance = $this->of($customer, $account);
+        $available = array_filter($balance->map('available'), is_int(...));
+        $available[$currency] = ($available[$currency] ?? 0) + $amount;
+        $balance->values['available'] = $available;
+        $movement = $this->library->add(new Record('customer_cash_balance_transaction', Id::make('ccsbtxn'), $account, [
             'currency' => $currency,
             'customer' => $customer,
             'ending_balance' => $available[$currency],
-            'funded' => ['bank_transfer' => [...($from === null ? [] : [$type => $from]), 'reference' => $given['reference'] ?? null, 'type' => $type]],
+            $type => $details,
             'net_amount' => $amount,
-            'type' => 'funded',
+            'type' => $type,
         ]));
         $this->events->record('customer_cash_balance_transaction.created', $movement);
-        $this->events->record('cash_balance.funds_available', $balance);
 
-        return new Response(200, $movement->toArray($version));
+        return $movement;
     }
 
     /** @link https://docs.stripe.com/api/funding_instructions/create */
@@ -126,10 +211,27 @@ final readonly class CashBalances implements Endpoints
         $this->find($customer, $request);
         $currency = is_string($given['currency'] ?? null) ? $given['currency'] : '';
         $wanted = is_array($given['bank_transfer'] ?? null) ? $given['bank_transfer'] : [];
-        [$type, $country, $addresses] = self::TRANSFERS[$currency] ?? [null, '', []];
+        [$type, $country] = self::TRANSFERS[$currency] ?? [null, ''];
         if ($type !== ($wanted['type'] ?? null)) {
             throw StripeError::rule('This kind of bank transfer does not take the currency '.$currency.'.');
         }
+
+        return new Response(200, Specification::complete('funding_instructions', [
+            'object' => 'funding_instructions',
+            'bank_transfer' => ['country' => $country, 'financial_addresses' => $this->addresses($currency), 'type' => $type],
+            'currency' => $currency,
+            'funding_type' => 'bank_transfer',
+        ], $version));
+    }
+
+    /**
+     * All API versions show the same fields. Checked in Stripe test mode on 2026-12-28 with four versions from 2023-08-16 to 2026-12-16.endive.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function addresses(string $currency): array
+    {
+        [, $country, $addresses] = self::TRANSFERS[$currency] ?? [null, '', []];
         $address = ['city' => 'Test', 'country' => $country, 'line1' => '1 Test Street', 'line2' => null, 'postal_code' => '00000', 'state' => 'Test'];
         $shown = [];
         foreach ($addresses as $kind => $networks) {
@@ -140,12 +242,7 @@ final readonly class CashBalances implements Endpoints
             ];
         }
 
-        return new Response(200, Specification::complete('funding_instructions', [
-            'object' => 'funding_instructions',
-            'bank_transfer' => ['country' => $country, 'financial_addresses' => $shown, 'type' => $type],
-            'currency' => $currency,
-            'funding_type' => 'bank_transfer',
-        ], $version));
+        return $shown;
     }
 
     private function find(string $id, RecordedRequest $request): Record
@@ -155,7 +252,12 @@ final readonly class CashBalances implements Endpoints
             throw StripeError::noSuchCustomer($id, 404, 'customer');
         }
 
-        return $this->library->record('cash_balance', $id, $request->account()) ?? $this->library->add(new Record('cash_balance', $id, $request->account(), [
+        return $this->of($id, $request->account());
+    }
+
+    private function of(string $id, ?string $account): Record
+    {
+        return $this->library->record('cash_balance', $id, $account) ?? $this->library->add(new Record('cash_balance', $id, $account, [
             'available' => null,
             'customer' => $id,
             'settings' => ['reconciliation_mode' => 'automatic', 'using_merchant_default' => true],

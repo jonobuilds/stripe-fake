@@ -27,11 +27,11 @@ use Stripe\StripeObject;
 final class Story
 {
     /** What the fake says in its own words, or what only Stripe knows. */
-    private const OWN_WORDS = ['client_secret', 'fingerprint', 'hosted_invoice_url', 'invoice_pdf', 'invoice_prefix', 'message', 'number', 'pdf', 'receipt_url', 'url'];
+    private const OWN_WORDS = ['bank_name', 'client_secret', 'fingerprint', 'hosted_instructions_url', 'hosted_verification_url', 'hosted_invoice_url', 'invoice_pdf', 'invoice_prefix', 'message', 'number', 'pdf', 'receipt_url', 'url'];
 
     /** What depends on the settings of the account, on the clock of the test or on when Stripe gets round to it. */
     private const LEFT_OUT = [
-        'account_country', 'account_name', 'advice_code', 'authorization_code', 'available_on', 'balance_type', 'calculated_statement_descriptor', 'allowed_payment_method_types', 'amount_paid_off_stripe', 'doc_url', 'client_ip', 'size', 'exchange_rate', 'fee', 'fee_details', 'managed_payments', 'adaptive_pricing', 'branding_settings', 'net', 'network_transaction_id', 'outcome', 'network_decline_code', 'next_payment_attempt', 'payment_details',
+        'account_country', 'account_name', 'advice_code', 'authorization_code', 'available_on', 'balance_type', 'calculated_statement_descriptor', 'allowed_payment_method_types', 'amount_paid_off_stripe', 'doc_url', 'client_ip', 'size', 'exchange_rate', 'expected_debit_date', 'financial_addresses', 'fee', 'fee_details', 'managed_payments', 'adaptive_pricing', 'branding_settings', 'net', 'network_transaction_id', 'outcome', 'network_decline_code', 'next_payment_attempt', 'payment_details',
         'payment_method_configuration_details', 'payment_method_options', 'payment_method_type', 'reference', 'reference_status', 'payment_method_types', 'rendering', 'test_clock', 'use_stripe_sdk',
     ];
 
@@ -70,7 +70,7 @@ final class Story
     /** @return array<string, Closure(self): void> */
     public static function all(): array
     {
-        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...CreditStories::all(), ...QuoteStories::all(), ...ScheduleStories::all(), ...TierStories::all(), ...OtherStories::all()];
+        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...CreditStories::all(), ...QuoteStories::all(), ...ScheduleStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all()];
     }
 
     /** @return array<string, mixed> The whole story. */

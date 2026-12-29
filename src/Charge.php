@@ -38,9 +38,14 @@ final class Charge
 
     public readonly string $balanceTransaction;
 
-    private readonly int $amount;
+    private int $amount;
 
     private readonly PaymentMethod $card;
+
+    private readonly string $mandate;
+
+    /** Whether the application may still raise what the bank holds. @link https://docs.stripe.com/payments/incremental-authorization */
+    public readonly bool $mayIncrease;
 
     private readonly ?string $customer;
 
@@ -85,16 +90,17 @@ final class Charge
     private array $refunds = [];
 
     /**
-     * @param  array<string, string>|null  $failure  The error, when the bank turned it down.
+     * @param  array<string, string|null>|null  $failure  The error, when the bank turned it down.
      * @param  bool  $isDelayed  The money takes days to arrive.
      */
     public function __construct(
         public readonly PaymentIntent $payment,
         PaymentMethod $card,
-        private readonly ?array $failure = null,
+        private ?array $failure = null,
         private readonly bool $isDelayed = false,
     ) {
-        $this->id = Id::make('ch');
+        $this->id = Id::make($card->type() === PaymentTypes::CARD ? 'ch' : 'py');
+        $this->mandate = Id::make('mandate');
         $this->created = time();
         $this->balanceTransaction = Id::make('txn');
         $this->amount = $payment->amount;
@@ -106,6 +112,7 @@ final class Charge
         $this->metadata = $payment->metadata;
         $this->statementDescriptorSuffix = $payment->statementDescriptorSuffix;
         $this->transferGroup = $payment->transferGroup;
+        $this->mayIncrease = $payment->types->mayIncrease() && $payment->captureMethod === 'manual' && $failure === null && TestCards::mayIncrease($card);
         $this->isAvailable = $card->testCard === 'pm_card_bypassPending';
     }
 
@@ -122,6 +129,37 @@ final class Charge
     public function testCard(): string
     {
         return $this->card->testCard;
+    }
+
+    /** One of the types in PaymentTypes. */
+    public function type(): string
+    {
+        return $this->card->type();
+    }
+
+    /** The money of a bank payment is on its way until it is there, or until the payment is canceled. */
+    public function status(): string
+    {
+        return match (true) {
+            $this->failure !== null => 'failed',
+            $this->type() === PaymentTypes::CARD || $this->isCaptured() => 'succeeded',
+            default => $this->payment->status === 'canceled' ? 'failed' : 'pending',
+        };
+    }
+
+    public function raise(int $amount): void
+    {
+        $this->amount = $amount;
+    }
+
+    /**
+     * The money of a bank debit did not come.
+     *
+     * @param  array<string, string|null>|null  $failure
+     */
+    public function fail(?array $failure): void
+    {
+        $this->failure = $failure;
     }
 
     public function brand(): string
@@ -160,7 +198,7 @@ final class Charge
     {
         $hasFailedRefund = array_filter($this->refunds, fn (Refund $refund): bool => $refund->status === 'failed') !== [];
 
-        return ! $hasFailedRefund && (! $this->isDelayed || $this->payment->status === 'succeeded');
+        return ! $hasFailedRefund && (! $this->isDelayed || $this->type() !== PaymentTypes::CARD || $this->payment->status === 'succeeded');
     }
 
     /** @return array<string, mixed> */
@@ -168,6 +206,8 @@ final class Charge
     {
         $isCaptured = $this->isCaptured();
         $captured = $isCaptured ? $this->payment->amountReceived : 0;
+        $isByBank = $this->type() !== PaymentTypes::CARD;
+        $isPaid = $this->status() === 'succeeded';
         $returned = array_sum(array_map(fn (Refund $refund): int => $refund->amount, $this->refunds));
         $released = $this->released($version, $captured);
 
@@ -175,7 +215,7 @@ final class Charge
             'id' => $this->id,
             'object' => 'charge',
             'amount' => $this->amount,
-            'amount_captured' => $captured,
+            'amount_captured' => $isByBank ? $this->amount : $captured, // Also before the money comes, and when it does not. Checked in Stripe test mode on 2026-12-28.
             'amount_refunded' => $returned + $released,
             'application' => $this->payment->application(),
             'application_fee' => $this->fee?->id,
@@ -183,8 +223,8 @@ final class Charge
             'balance_transaction' => $isCaptured && ! $this->waitsForBalance() ? $this->balanceTransaction : null,
             'billing_details' => $this->card->billingDetails->toArray($version),
             // The real one starts with the name of your business.
-            'calculated_statement_descriptor' => substr('STRIPE-FAKE'.($this->statementDescriptorSuffix === null ? '' : "* {$this->statementDescriptorSuffix}"), 0, 22),
-            'captured' => $isCaptured,
+            'calculated_statement_descriptor' => $isByBank ? null : substr('STRIPE-FAKE'.($this->statementDescriptorSuffix === null ? '' : "* {$this->statementDescriptorSuffix}"), 0, 22),
+            'captured' => $isCaptured || $isByBank,
             'created' => $this->created,
             'currency' => $this->payment->currency,
             'customer' => $this->customer,
@@ -198,21 +238,28 @@ final class Charge
             'metadata' => (object) $this->metadata,
             'on_behalf_of' => $this->payment->terms->onBehalfOf,
             'outcome' => $this->outcome(),
-            'paid' => $this->failure === null,
+            'paid' => $isPaid,
             'payment_intent' => $this->payment->id,
             'payment_method' => $this->card->id,
-            'payment_method_details' => ['card' => $this->cardDetails(), 'type' => 'card'],
+            'payment_method_details' => [
+                $this->type() => match ($this->type()) {
+                    PaymentTypes::BANK_ACCOUNT => TestBankAccounts::charge($this->card, $this->mandate),
+                    PaymentTypes::CASH => new stdClass,
+                    default => $this->cardDetails(),
+                },
+                'type' => $this->type(),
+            ],
             'radar_options' => new stdClass,
             'receipt_email' => $this->receiptEmail,
             'receipt_number' => null,
-            'receipt_url' => $this->failure === null ? "https://pay.stripe.com/receipts/payment/{$this->id}" : null,
+            'receipt_url' => $isPaid ? "https://pay.stripe.com/receipts/payment/{$this->id}" : null,
             'refunded' => ($isCaptured && $returned === $captured) || $released === $this->amount,
             'review' => $this->payment->review,
             'shipping' => $this->shipping,
             'source_transfer' => null,
             'statement_descriptor' => null,
             'statement_descriptor_suffix' => $this->statementDescriptorSuffix,
-            'status' => $this->failure === null ? 'succeeded' : 'failed',
+            'status' => $this->status(),
             ...($this->transfer === null ? [] : ['transfer' => $this->transfer->id]),
             'transfer_data' => $this->payment->terms->destination === null ? null : ['amount' => $this->payment->terms->amount, 'destination' => $this->payment->terms->destination],
             'transfer_group' => $this->transferGroup,
@@ -227,7 +274,7 @@ final class Charge
      */
     private function released(ApiVersion $version, int $captured): int
     {
-        if ($this->hasFailed()) {
+        if ($this->hasFailed() || $this->type() !== PaymentTypes::CARD) {
             return 0;
         }
         $isOver = in_array($this->payment->status, ['succeeded', 'canceled'], true);
@@ -260,7 +307,7 @@ final class Charge
             'network_status' => $reason === null ? 'approved_by_network' : 'declined_by_network',
             'reason' => $reason,
             'risk_level' => 'normal',
-            'risk_score' => 20,
+            ...($this->type() === PaymentTypes::CASH ? [] : ['risk_score' => 20]),
             // Checked in Stripe test mode on 2026-12-28.
             'seller_message' => match ($reason) {
                 null => 'Payment complete.',
@@ -293,7 +340,7 @@ final class Charge
             'extended_authorization' => ['status' => 'disabled'],
             'fingerprint' => $this->card->fingerprint(),
             'funding' => $funding,
-            'incremental_authorization' => ['status' => 'unavailable'],
+            'incremental_authorization' => ['status' => $this->mayIncrease ? 'available' : 'unavailable'],
             'installments' => null,
             'last4' => $last4,
             'mandate' => null,

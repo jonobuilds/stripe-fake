@@ -614,7 +614,11 @@ final readonly class Subscriptions implements Endpoints
             throw StripeError::noSuchPaymentMethod($id, param: 'default_payment_method');
         }
 
-        return $card->customer === $customer->id ? $card : throw StripeError::defaultCardNotAttached($id);
+        if ($card->customer !== $customer->id) {
+            throw StripeError::defaultCardNotAttached($id);
+        }
+
+        return $card->type() === PaymentTypes::CARD ? $card : throw $params->unsupported("a subscription with a payment method of type {$card->type()}");
     }
 
     private function readSettings(Subscription $subscription, Parameters $params): void

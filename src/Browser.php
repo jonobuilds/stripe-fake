@@ -103,6 +103,10 @@ final readonly class Browser
         if ($payment->confirmationMethod === 'manual') {
             throw new StripeFakeException("A customer cannot pay {$this->id} in the browser because its confirmation_method is manual, so only a server can confirm it.");
         }
+        $type = $payment->types->of($this->payments->methodOf($payment));
+        if ($type !== PaymentTypes::CARD) {
+            throw new StripeFakeException("The payment {$this->id} is by {$type}, and browser() pays by card only. Confirm it through stripe-php, with a test account such as pm_usBankAccount_success.");
+        }
         $this->payments->useCard($payment);
 
         return $payment;
@@ -111,6 +115,10 @@ final readonly class Browser
     private function waitingForAuthentication(): PaymentIntent
     {
         $payment = $this->payment();
+        $type = $this->payments->methodOf($payment)?->type() ?? PaymentTypes::CARD;
+        if ($payment->status === 'requires_action' && $type !== PaymentTypes::CARD) {
+            throw new StripeFakeException("The payment {$this->id} is by {$type}, so it waits for money or microdeposits and not for authentication.");
+        }
 
         return $payment->status === 'requires_action'
             ? $payment

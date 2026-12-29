@@ -66,11 +66,32 @@ final class OpenApi
             }
         }
         $object = self::withoutLinked($object, $kind, $faults);
+        $object = self::withoutChaps($object);
         $schema = ($object['deleted'] ?? false) === true ? "deleted_{$kind}" : $kind;
 
         return isset(self::spec()->components->schemas[$schema])
             ? [...$faults, ...self::differences((string) json_encode($object), $schema)]
             : [...$faults, "{$schema} is not in the specification of this repository"];
+    }
+
+    /**
+     * Stripe names this network in every API version, but the specifications before 2026-07-29.dahlia do not list it. Checked in Stripe test
+     * mode on 2026-12-28.
+     *
+     * @param  array<array-key, mixed>  $values
+     * @return array<array-key, mixed>
+     */
+    private static function withoutChaps(array $values): array
+    {
+        foreach ($values as $name => $value) {
+            $values[$name] = match (true) {
+                ! is_array($value) => $value,
+                $name === 'supported_networks' && Version::isBefore('2026-07-29.dahlia') => array_values(array_diff($value, ['chaps'])),
+                default => self::withoutChaps($value),
+            };
+        }
+
+        return $values;
     }
 
     /**

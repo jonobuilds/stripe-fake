@@ -37,7 +37,7 @@ final readonly class Connect
         // "we cap the application fee at the captured amount"
         $fee = $terms->fee === null ? 0 : min($terms->fee, $amount);
         $isDirect = $terms->destination === null && $payment->account !== null;
-        $this->balance->add($charge->balanceTransaction, 'charge', $charge->id, $amount, $payment->currency, $charge->description, $payment->account, $charge->isAvailable, $isDirect ? $fee : 0);
+        $this->balance->add($charge->balanceTransaction, $charge->type() === PaymentTypes::CARD ? 'charge' : 'payment', $charge->id, $amount, $payment->currency, $charge->description, $payment->account, $charge->isAvailable, $isDirect ? $fee : 0);
         if ($isDirect && $fee > 0) {
             $charge->fee = $this->fees->take($fee, $payment->currency, (string) $payment->account, $charge->id, null, $charge->isAvailable);
         }

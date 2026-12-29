@@ -412,9 +412,11 @@ final readonly class Invoices implements Endpoints
         }
         $card = $this->vault->card($id);
 
-        return $card?->customer === $invoice->customer->id
-            ? $card
-            : throw StripeError::billingRule("The payment method {$id} is not attached to the customer of this invoice.", 'payment_method');
+        if ($card === null || $card->customer !== $invoice->customer->id) {
+            throw StripeError::billingRule("The payment method {$id} is not attached to the customer of this invoice.", 'payment_method');
+        }
+
+        return $card->type() === PaymentTypes::CARD ? $card : throw $params->unsupported("paying an invoice with a payment method of type {$card->type()}");
     }
 
     private function defaultCard(Invoice $invoice): ?PaymentMethod
@@ -449,7 +451,8 @@ final readonly class Invoices implements Endpoints
             if ($id !== null && $this->vault->card($id)?->customer !== $invoice->customer->id) {
                 throw $this->vault->card($id) === null ? StripeError::noSuchPaymentMethod($id, param: 'default_payment_method') : StripeError::defaultCardNotAttached($id);
             }
-            $invoice->defaultPaymentMethod = $id;
+            $type = $this->vault->card($id)?->type() ?? PaymentTypes::CARD;
+            $invoice->defaultPaymentMethod = $type === PaymentTypes::CARD ? $id : throw $params->unsupported("an invoice with a payment method of type {$type}");
         }
         $invoice->taxRates = $this->taxRates->read($params, 'default_tax_rates', $request->account(), $invoice->taxRates);
         if ($params->has('discounts')) {
