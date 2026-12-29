@@ -115,7 +115,7 @@ Bank accounts and transfers do not pay invoices or subscriptions in the fake, an
 $stripe->nextCapture()->isRejected();
 ```
 
-The authorisation has expired. No money is taken and the payment becomes `canceled`.
+The authorisation has expired. No money is taken, the payment becomes `canceled`, and `charge.expired` and `payment_intent.canceled` are sent.
 
 ### Refunds
 
@@ -237,7 +237,15 @@ $client->subscriptions->update($subscription->id, [
 
 `invoices->createPreview()`, or `invoices->upcoming()` before stripe-php 17, says beforehand what it will cost. With `pending_if_incomplete` a payment that fails leaves the old plan in place. The customer pays the invoice within 23 hours, or `expires()` gives the change up.
 
-Subscriptions can also be paused and resumed, end on a date, take discounts and tax rates, send their invoices by email, and follow a schedule.
+Subscriptions can also be paused and resumed, end on a date, take discounts and tax rates, send their invoices by email, and follow a schedule. Previews can show what the end of a subscription costs, with `cancel_at`, `cancel_at_period_end` or `cancel_now`.
+
+### Billing modes
+
+`billing_mode` is `classic` or `flexible`, for subscriptions, schedules, quotes, Checkout and previews. Without it, the default of your API version applies: `flexible` from 2025-09-30.clover, and `classic` before. The two modes prorate and bill in different ways, and so does the fake. `$client->subscriptions->migrate()` moves a subscription to `flexible`.
+
+### Laravel Cashier
+
+Cashier 16 works with the fake. Its subscriptions, single charges, invoices, Checkout sessions, the billing portal and webhooks were tried with Cashier 16.12 and stripe-php 21.3.3, and need nothing special. Two features are not supported: reporting usage, which Cashier sends to `/v2/billing/meter_events`, and `anchorBillingCycleOn()` in Checkout.
 
 ### Renewals and failed payments
 
@@ -263,9 +271,10 @@ $subscription->retries();                          // active again, if the card 
 | `stopsRetrying('canceled')` | the last retry fails. The settings of your Stripe account decide what follows, so the test names it | `canceled`, `unpaid` or `past_due` |
 | `trialEnds()` | Stripe charges the card, or does what `trial_settings` says without one | `active`, `past_due`, `paused` or `canceled` |
 | `trialWillEnd()` | the trial ends in three days. Returns the event | `trialing` |
+| `willRenew()` | Stripe announces the renewal, some days before it. Returns the event `invoice.upcoming` | the same |
 | `daysPass(10)` | some days of the current period go by | the same |
 | `expires()` | the first payment, or the one for a change of plan, was not made within 23 hours | `incomplete_expired`, or the same as before the change |
-| `ends()` | the period is over after `cancel_at_period_end`. Returns the event | `canceled` |
+| `ends()` | the period is over after `cancel_at_period_end`, or the day of `cancel_at` has come. What was used, and prorations that waited, are billed on a last invoice. Returns the event | `canceled` |
 
 The customer can also pay the open invoice, through your application or with `$stripe->browser($id)->pays()`. The subscription is `active` again once its latest invoice is paid.
 
@@ -284,7 +293,7 @@ $customer = $client->customers->create(['test_clock' => $clock->id]);
 $client->testHelpers->testClocks->advance($clock->id, ['frozen_time' => strtotime('+32 days')]);
 ```
 
-Unlike with `renews()`, the invoice of a renewal stays a draft for an hour, as at Stripe. The clock is `ready` when you next look at it. How often a declined card is tried again is a setting of your account, so the test stops at the last retry and asks you to decide with `stopsRetrying()`.
+Unlike with `renews()`, the invoice of a renewal stays a draft for an hour, as at Stripe. The clock is `ready` when you next look at it. `invoice.upcoming` is sent seven days before a renewal. How often a declined card is tried again is a setting of your account, so the test stops at the last retry and asks you to decide with `stopsRetrying()`.
 
 ### Paying by use
 
@@ -313,6 +322,25 @@ $stripe->checkout($session->id)->expires();                       // nobody paid
 
 $stripe->openPaymentLink($link->id)->completes();
 ```
+
+Before that, the customer can fill in the page:
+
+```php
+$stripe->checkout($session->id)->entersPromotionCode('SPRING25'); // needs allow_promotion_codes
+$stripe->checkout($session->id)->choosesShipping('Courier');      // the name or ID of a shipping option
+$stripe->checkout($session->id)->choosesAmount(2500);             // for a price with custom_unit_amount
+$stripe->checkout($session->id)->completes(details: [
+    'shipping' => ['name' => 'Alex', 'address' => ['line1' => '1 High Street', 'country' => 'GB']],
+]);
+```
+
+A code, an address or an amount that Stripe would refuse stops the test and says why.
+
+### Amounts and currencies
+
+Stripe refuses to charge less than a minimum, such as 30 pence, 50 US cents or 50 euro cents, and so does the fake: 400 `amount_too_small`. An invoice below it is not charged. Its amount goes onto the customer's balance, and the next invoice takes it.
+
+Prices, coupons and shipping rates can have `currency_options`. The `currency` of a Checkout session, a payment link, a subscription or a preview chooses among them. A subscription in Checkout is in the currency of its customer when they have one, and Stripe refuses prices without it. An invoice item takes its currency from the request, then from its invoice, then from its customer when the price has that currency.
 
 Portal sessions and configurations are created, but there is no page behind them. Make the change that the customer would make through stripe-php.
 
@@ -430,14 +458,14 @@ These events are built:
 | Object | Events |
 | --- | --- |
 | Payments | `payment_intent.*`: `created`, `succeeded`, `payment_failed`, `requires_action`, `processing`, `amount_capturable_updated`, `canceled` |
-| Charges | `charge.*`: `succeeded`, `failed`, `captured`, `updated`, `refunded` |
+| Charges | `charge.*`: `succeeded`, `failed`, `captured`, `updated`, `refunded`, `expired` |
 | Refunds | `refund.*`: `created`, `updated`, `failed`, and `charge.refund.updated` |
 | Disputes and fraud | `charge.dispute.*`: `created`, `updated`, `closed`, `funds_withdrawn`, `funds_reinstated`. `radar.early_fraud_warning.*`, `review.opened`, `review.closed` |
 | Setups and cards | `setup_intent.*`: `created`, `succeeded`, `setup_failed`, `requires_action`, `canceled`. `payment_method.*`: `attached`, `updated`, `detached` |
 | Customers | `customer.*`: `created`, `updated`, `deleted`. `customer.tax_id.*`, `customer.discount.*`, `customer_cash_balance_transaction.created`, `cash_balance.funds_available` |
 | Products | `product.*`, `price.*` and `plan.*`: `created`, `updated`, `deleted`. `coupon.*`, `promotion_code.*`, `tax_rate.*` |
 | Subscriptions | `customer.subscription.*`: `created`, `updated`, `deleted`, `paused`, `resumed`, `trial_will_end`, `pending_update_applied`, `pending_update_expired`. `subscription_schedule.*` |
-| Invoices | `invoice.*`: `created`, `finalized`, `updated`, `deleted`, `sent`, `paid`, `payment_succeeded`, `payment_failed`, `payment_action_required`, `voided`, `marked_uncollectible`. `invoiceitem.*`, `credit_note.*`, `quote.*` |
+| Invoices | `invoice.*`: `upcoming`, `created`, `finalized`, `updated`, `deleted`, `sent`, `paid`, `payment_succeeded`, `payment_failed`, `payment_action_required`, `voided`, `marked_uncollectible`. `invoiceitem.*`, `credit_note.*`, `quote.*` |
 | Checkout | `checkout.session.*`: `completed`, `expired`, `async_payment_succeeded`, `async_payment_failed`. `payment_link.*`, `billing_portal.*` |
 | Use and rights | `billing.meter.*`, `billing.credit_grant.*`, `billing.credit_balance_transaction.created`, `entitlements.active_entitlement_summary.updated` |
 | Accounts and money | `account.*`, `capability.updated`, `person.*`, `application_fee.*`, `transfer.*`, `payout.*`, `topup.*`, `balance.available` |
@@ -557,11 +585,11 @@ Planned outcomes are used in order. One that is never used fails the test.
 | | `entitlements/features` | create, retrieve, update, list | |
 | | `entitlements/active_entitlements` | retrieve, list | |
 | Products | `products` | create, retrieve, update, delete, list, search, `features` | |
-| | `prices` | create, retrieve, update, list, search | not in several currencies |
+| | `prices` | create, retrieve, update, list, search | `currency_options` can be added, and their amounts cannot change |
 | | `plans`, `coupons` | create, retrieve, update, delete, list | |
 | | `promotion_codes`, `shipping_rates`, `tax_rates` | create, retrieve, update, list | |
 | | `tax_codes` | retrieve, list | only the codes that are used most |
-| Billing | `subscriptions` | create, retrieve, update, delete, list, search, `discount`, `resume` | `delete` cancels it |
+| Billing | `subscriptions` | create, retrieve, update, delete, list, search, `discount`, `migrate`, `resume` | `delete` cancels it |
 | | `subscription_items` | create, retrieve, update, delete, list, `usage_record_summaries`, `usage_records` | usage is reported before stripe-php 17 |
 | | `subscription_schedules` | create, retrieve, update, list, `cancel`, `release` | |
 | | `invoices` | create, retrieve, update, delete, list, search, `upcoming`, `lines`, `create_preview`, `add_lines`, `attach_payment`, `finalize`, `mark_uncollectible`, `pay`, `remove_lines`, `send`, `update_lines`, `void` | |
@@ -638,8 +666,6 @@ The other 86 releases passed the full suite once, on 2026-12-29 with PHP 8.3, an
 
 What differs between API versions comes from Stripe's specification and changelog of each version. The answers of the versions in the table were also compared with Stripe test mode. Those of the 19 API versions in between were not.
 
-Subscriptions follow the default billing mode of the API version: `classic` before 2025-09-30.clover and `flexible` from then on. A test that asks for the other one stops.
-
 <!-- #endregion versions -->
 
 ## Where Stripe differs from its documentation
@@ -706,9 +732,15 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | A price billed by usage in a payment link | refused: 400 without a code |
 | Completing a Checkout Session that sells usage alone | from 2025-09-30.clover there is no invoice, and `payment_status` stays `unpaid` |
 | Backdating a subscription billed by usage, before 2025-09-30.clover | a meter counts from the earlier day, and usage records from the creation |
-| Changing the price or quantity of a proration | allowed before 2025-09-30.clover, and refused from then on because it is frozen |
+| Changing the price or quantity of a proration | allowed with the billing mode `classic`, and refused with `flexible` because it is frozen |
 | `discount` of an invoice or a subscription with several discounts | null, on the API versions that have the field |
 | Expanding `payments`, `confirmation_secret` or `amount_paid_off_stripe` of an invoice | works on every API version, also on those that came before the field |
+| `quantity` on a subscription itself | not documented, but it works for a subscription with one item and the billing mode `classic`. Laravel Cashier sends it |
+| `end_behavior` of a schedule | `none` and `renew` are in the specification, and Stripe refuses both: 400 without a code |
+| Updating a currency that a price already has, without `tax_behavior` | its `tax_behavior` becomes `unspecified` again |
+| Removing an item with usage records | refused without `clear_usage`, even when nothing was used |
+| Setting `cancel_at` before the end of a trial, with the billing mode `classic` | shortens the trial. Taking `cancel_at` away again does not bring the old end back |
+| The largest amount on one card | 999,999,999,999 for every card, although the documentation gives American Express less |
 | Percentages, such as `percent_off` | always with a decimal point: `10.0`, not `10` |
 | Releasing a schedule whose subscription has an end | `canceled_at` becomes the time of the release |
 | A status that does not exist, as a filter of a list | ignored |
@@ -726,7 +758,7 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | Raising an authorisation | it follows the documentation. Only Visa, Mastercard and American Express | the account used for the comparison may not do it. What Stripe refuses before it asks the bank was checked |
 | The API versions of the releases that GitHub Actions does not test | they follow Stripe's changelog and specifications | they were not compared with Stripe |
 | Bank transfers in other currencies than GBP, and bank holidays | they follow the documentation | not compared |
-| Capturing after the authorisation expired | 400 `charge_expired_for_capture`, with no `cancellation_reason` | `capture_charge_authorization_expired` is also documented. The error message says it is unconfirmed |
+| Capturing after the authorisation expired | 400 `charge_expired_for_capture`. The payment has the `cancellation_reason` `expired`, or `automatic` before 2025-03-31.basil | test mode cannot let an authorisation expire. `capture_charge_authorization_expired` is also documented. The error message says it is unconfirmed |
 | Failed authentication, or a payment that fails to settle | `last_payment_error` has the documented code and the type `invalid_request_error` | the type is not documented |
 | Changing other fields after a payment attempt, except the amount of an authorised or paid payment, which is an error | the test fails | the documentation does not say which fields can still change |
 | Refunding money again after its refund failed | the test fails | the documentation does not say whether that is possible |
@@ -739,11 +771,17 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | Events of browser payments and setups | their `request` is empty | Stripe.js makes a request of its own, which the fake does not have |
 | Subscribing in another currency right after a cancelled subscription was changed | allowed | newer API versions sometimes refuse it |
 | `next_payment_attempt` after a failed renewal | two days later | Stripe chooses the time of every retry |
-| `stopsRetrying('unpaid')` and `stopsRetrying('past_due')`, and the renewals of an unpaid subscription | they follow the documentation | the account used for the comparison cancels the subscription instead |
+| `stopsRetrying('unpaid')` and `stopsRetrying('past_due')`, and changes, renewals, payments and the end of an unpaid subscription | they follow the documentation | the account used for the comparison cancels the subscription instead |
 | Everything about connected accounts, application fees and transfers | it follows the documentation, and a new account needs what the example in the API reference needs | the account used for the comparison is not signed up for Connect |
 | Cancelling, reversing or failing a payout, and top-ups | they follow the documentation | not possible in the account used for the comparison |
 | Stripe Tax, reviews, webhook endpoints, domains, payment method configurations and balance settings | they follow the documentation | comparing them would have changed the settings of a real account |
-| Opening a payment link, and what a customer types into a Checkout page | the documented result | only a browser can do it |
+| Opening a payment link | the documented result | only a browser can do it |
+| What a customer types into a Checkout page | what Stripe answered to the page's own endpoint | Stripe does not document that endpoint |
+| The smallest amount of a charge | the documented minimum of the charge's own currency, and none for a currency without a figure | Stripe converts the amount to the currency in which your account is paid out, and checks it there. So it can accept 9 Mexican pesos that the fake refuses, or refuse what the fake accepts |
+| Capturing a payment several times (`request_multicapture`) | it follows the documentation, with one balance transaction for each capture | the account used for the comparison may not do it |
+| `invoice.upcoming` with a test clock | seven days before the renewal, which is what the account used for the comparison does | the number of days is a setting of your account |
+| The amount that Stripe suggests for a `custom_unit_amount` without a `preset` | 0, until your test calls `choosesAmount()` | Stripe shows an amount of its own |
+| Usage in the same minute as a change of the price | counts for the old price | Stripe counts by whole minutes, so it counts for the new price too |
 | A question of a bank that becomes a chargeback | a new status of the same dispute | not possible in test mode |
 | A SetupIntent with a confirmation token | the same as a payment | only payments were compared |
 | A card that is declined while a trial starts | the test fails | never seen in test mode |
@@ -758,31 +796,31 @@ What Stripe says about a declined card is word for word, for the decline codes t
 <!-- #region limits -->
 
 - **Retries.** stripe-php's own HTTP client makes them, and the fake replaces it. The fake makes one attempt and adds no automatic idempotency key. Each recorded request shows how many retries were configured.
-- Minimum and maximum amounts, multicapture and overcapture. Stripe carries an invoice below the minimum over to the next one, and the fake charges it.
+- Overcapture. With multicapture: API versions before 2025-03-31.basil, a part below the smallest charge, fees or transfers with several captures, and a partial refund that also takes back the fee or the transfer.
 - Card and account numbers, and payment methods other than cards, US bank accounts and bank transfers. For the others, use `staysProcessing()`.
-- Customer-chosen prices, and prices in several currencies. A quantity or a sum beyond 1,000,000,000,000 stops the test.
-- Another billing mode than the default of the API version, and itemised proration discounts.
-- The exact share of a first period before 2025-09-30.clover when a subscription starts on the 29th or 30th with `billing_cycle_anchor_config[day_of_month]=31`. Stripe counts a longer month there.
+- Checkout choosing a currency by where the customer is. Name it with `currency`.
+- A quantity beyond 1,000,000,000,000, a price that comes to more than 10,000,000,000,000, or a renewal that comes to more than 999,999,999,999. The test stops.
+- Itemised proration discounts.
+- The exact share of a first period with the billing mode `classic` when a subscription starts on the 29th or 30th with `billing_cycle_anchor_config[day_of_month]=31`. Stripe counts a longer month there.
 - Time that passes by itself. Nothing is renewed, tried again or expired until your test says so, with `subscription()`, `subscriptionSchedule()`, `checkout()` or a test clock.
 - Stripe's delays. Search, meters, entitlements, subscriptions and invoices are up to date at once.
 - Stripe's fees, which are 0, and currency conversion. Where Stripe uses the currency of your account, the fake uses `usd`.
 - Billing credits on an invoice. A test that would need them stops.
 - Automatic tax in Checkout, on invoices and on subscriptions. Tax rates work, and so does the Stripe Tax API.
-- Pages and files: hosted invoices, PDFs, the customer portal and the Checkout page have no address that opens. A customer cannot enter a promotion code in Checkout, and the shipping address does not reach the payment.
-- Resuming, changing the items of or collecting for a subscription that is `unpaid` or `incomplete`, and the `invoice.upcoming` event.
-- `end_behavior` other than `release` and `cancel` for schedules, trials in a later phase, and discounts on single lines of a quote.
+- Pages and files: hosted invoices, PDFs, the customer portal and the Checkout page have no address that opens.
+- Changing the items of a `paused` subscription, and charging at once for a change of an `unpaid` one.
+- In schedules: a trial right after another trial or together with `add_invoice_items`, and another trial for the phase that runs. Discounts on single lines of a quote.
+- `invoice.upcoming` before a new phase of a schedule. Nothing says so when a test clock passes that day.
+- A trial that ends without a card and with `missing_payment_method=cancel`, while invoice items wait. The test stops.
 - Checking the balance of a connected account before a transfer to it is reversed.
 - The `Stripe-Context` header.
 - Delivering webhooks, or sending them again when your application does not answer.
-- The refund that Stripe creates when an authorised payment is cancelled, and its events.
 - The `refund.updated` events that Stripe sends when it adds a reference number to a refund.
 - The `context` of an event. The `api_version` is that of stripe-php, while a real endpoint may be set to another.
 - Some details inside objects, such as the reference number in a refund's `destination_details`.
 - Streaming requests, which are refused.
 
 If a test fails for its own reason and also had a hidden Stripe problem, the problem is printed below the failure. Parallel runs do not show that note, so run the test on its own to see it.
-
-CASHIER
 
 Live keys are refused, and no full key is ever printed.
 
