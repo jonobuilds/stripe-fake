@@ -55,6 +55,9 @@ final class InvoiceItem
     /** @var list<string> Those that its amount counts already. */
     private array $countedDiscounts = [];
 
+    /** Whether it was made with the flexible billing mode, which leaves less of it to change. Checked in Stripe test mode on 2026-12-29. */
+    private bool $isFrozen = false;
+
     /** Whether it is the credit at the end of a subscription. */
     public bool $isLast = false;
 
@@ -93,6 +96,7 @@ final class InvoiceItem
         $proration->period = ['start' => $start, 'end' => $end];
         $proration->metadata = [];
         $proration->credits = $credits;
+        $proration->isFrozen = ! $subscription->isClassic();
         $proration->countedDiscounts = $subscription->isClassic() ? [] : array_column([...$subscription->discounts, ...$item->discounts], 'id');
         $proration->creditedItems = $credits?->creditedByItem();
 
@@ -160,7 +164,7 @@ final class InvoiceItem
             'unit_amount' => $this->isProration ? $this->amount : Price::whole($this->price->amount),
             'unit_amount_decimal' => $this->isProration ? (string) $this->amount : $this->price->amount,
             'customer_account' => null,
-            'frozen_fields' => $this->isProration ? ['pricing', 'quantity', 'discounts'] : [],
+            'frozen_fields' => $this->isFrozen ? ['pricing', 'quantity', 'discounts'] : [],
             'invoicing_rules' => [],
             ...($this->isProration ? ['net_amount' => $this->amount] : []),
             'parent' => $this->subscription === null || $this->isLast ? null : [
