@@ -1,0 +1,97 @@
+---
+description: Let days, months or a whole year go by in a test, so that renewals, retries, trials and expiries happen as they do at Stripe.
+---
+
+# Passing time
+
+## Introduction <Badge type="info" text="Since 0.12.0" />
+
+Stripe does a lot when nobody asks it to. It renews subscriptions, tries failed payments again, ends trials and lets Checkout pages expire. The `timePasses` method lets that time go by:
+
+```php
+$stripe->timePasses('1 month');
+
+expect($stripe)->toHaveCapturedTimes(2); // the first payment, and the renewal
+```
+
+Everything that is due happens in order, each at its own time, with the events that Stripe would send. Objects that your code makes afterwards are a month younger.
+
+Without this, no time passes in the fake and nothing happens by itself. To choose what happens to a single subscription, use the [`subscription` method](/guide/subscriptions#moving-through-time) instead.
+
+## Letting time pass
+
+Give a number and a unit: `seconds`, `minutes`, `hours`, `days`, `weeks`, `months` or `years`.
+
+```php
+$stripe->timePasses('2 hours');
+$stripe->timePasses('31 days');
+$stripe->timePasses('1 year');
+```
+
+The card of the customer decides how each renewal goes. To see one fail, give them a card that declines:
+
+```php
+$card = $client->paymentMethods->attach('pm_card_chargeCustomerFail', ['customer' => $customer->id]);
+$client->customers->update($customer->id, [
+    'invoice_settings' => ['default_payment_method' => $card->id],
+]);
+
+$stripe->timePasses('32 days');
+
+$client->subscriptions->retrieve($subscription->id)->status; // past_due
+```
+
+### The clock of your test
+
+Only the fake moves on. The clock of your application stays where it is, so move that too when your code compares dates. In Laravel:
+
+```php
+$this->travel(31)->days();
+$stripe->timePasses('31 days');
+```
+
+Webhooks that you sign with `signedWith` still carry the real time, so your application accepts them.
+
+## What happens by itself
+
+| What | When |
+| --- | --- |
+| A subscription renews, or ends if it was set to | at the end of its period. The card is charged an hour later |
+| `invoice.upcoming` | seven days before a renewal |
+| A trial ends | on its day. `customer.subscription.trial_will_end` comes three days before |
+| A failed renewal is tried again | every two days, four times |
+| A subscription that was never paid expires | after 23 hours |
+| A schedule starts, and its phases end | on their dates |
+| An invoice with `auto_advance` is collected | an hour after it was made |
+| A subscription with an unpaid invoice that was sent is `past_due` | on the due date |
+| A Checkout Session expires | at its `expires_at`, normally after 24 hours |
+| A payment that is on hold is cancelled | after seven days |
+| A quote is cancelled, and a [shared payment token](/guide/shared-payments) expires | at its `expires_at` |
+| A direct debit is paid or fails, as its [test account](/guide/payment-methods#direct-debits) says | after five days |
+| A dispute without an answer is lost | after its deadline |
+| Money becomes available, and payouts and top-ups arrive | on the date that they show |
+
+Whatever a customer or a bank decides is still up to your test, such as authenticating a payment. Customers with a [test clock](/guide/subscriptions#test-clocks) follow that clock only.
+
+### After the last retry
+
+When every retry has failed, the settings of your Stripe account decide what becomes of the subscription. The fake cancels it. If your account does something else, say so:
+
+```php
+$stripe->afterLastRetry('unpaid'); // or 'past_due'
+```
+
+This also applies to test clocks, which otherwise stop the test at that point.
+
+## Time that runs
+
+With `timeRuns`, time passes without another call. Give it the number of seconds that pass in one real second:
+
+```php
+$stripe->timeRuns();      // as at Stripe
+$stripe->timeRuns(86400); // a day every second
+
+$stripe->timeStops();     // nothing happens by itself any more
+```
+
+This is meant for the [local server](/guide/local-server#letting-time-run), where your application keeps running and receives the webhooks. In a PHP test nothing runs in the background, so the fake catches up at the next request, or when you look at its events or money. Use `timePasses` there, which gives the same result every time.

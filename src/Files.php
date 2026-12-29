@@ -46,9 +46,9 @@ final readonly class Files implements Endpoints
                 $this->library, $this->events, 'file_link', self::LINKS, 'link', 'link',
                 create: fn (array $given, RecordedRequest $request): array => $this->link($given, $request->account()),
                 update: function (array $given, Record $link): array {
-                    $time = ($given['expires_at'] ?? null) === 'now' ? time() : $given['expires_at'] ?? $link->values['expires_at'] ?? null;
+                    $time = ($given['expires_at'] ?? null) === 'now' ? Clock::now() : $given['expires_at'] ?? $link->values['expires_at'] ?? null;
                     $time = is_numeric($time) ? (int) $time : null;
-                    $isOver = $time !== null && $time <= time();
+                    $isOver = $time !== null && $time <= Clock::now();
 
                     return ['expires_at' => $time, 'expired' => $isOver, 'url' => $isOver ? null : $link->values['url'] ?? null] + Input::merge($link->values, $given);
                 },
@@ -66,7 +66,7 @@ final readonly class Files implements Endpoints
         $id = Id::make('file');
         $ending = strtolower(pathinfo($upload['name'], PATHINFO_EXTENSION));
         $file = $this->library->add(new Record('file', $id, $request->account(), [
-            'expires_at' => isset(self::DAYS_KEPT[$purpose]) ? time() + self::DAYS_KEPT[$purpose] * 86400 : null,
+            'expires_at' => isset(self::DAYS_KEPT[$purpose]) ? Clock::now() + self::DAYS_KEPT[$purpose] * 86400 : null,
             'filename' => $upload['name'],
             'links' => new Contents(fn (): array => array_filter($this->library->records('file_link', $request->account()), fn (Record $link): bool => $link->text('file') === $id), self::LINKS."?file={$id}", hasTotal: false),
             'purpose' => $purpose,
@@ -93,7 +93,7 @@ final readonly class Files implements Endpoints
         if ($this->library->record('file', $file, $account) === null) {
             throw StripeError::noSuch(400, 'file', $file, 'file');
         }
-        if (is_int($given['expires_at'] ?? null) && $given['expires_at'] <= time()) {
+        if (is_int($given['expires_at'] ?? null) && $given['expires_at'] <= Clock::now()) {
             throw StripeError::rule('expires_at has to be in the future.', 'expires_at');
         }
 

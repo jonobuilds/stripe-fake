@@ -29,6 +29,7 @@ final class Loop
     public function run(): void
     {
         while (true) {
+            $this->server->keepTime();
             // Only now, so that an application has its answer before the webhooks about it.
             foreach ($this->server->due() as $delivery) {
                 $this->courier->send($delivery);
@@ -40,7 +41,9 @@ final class Loop
             $readable = [$this->listener, ...($this->parent === null ? [] : [$this->parent]), ...array_values($this->connections), ...$this->courier->reading()];
             $writable = $this->courier->writing();
             $none = null;
-            $patience = $this->courier->patience();
+            $answering = $this->courier->patience();
+            $sleeping = $this->server->patience();
+            $patience = $answering === null && $sleeping === null ? null : min($answering ?? INF, $sleeping ?? INF, 3600.0);
             $seconds = $patience === null ? null : (int) $patience;
             if (@stream_select($readable, $writable, $none, $seconds, $patience === null ? null : (int) (($patience - (int) $patience) * 1_000_000) + 1000) === false) {
                 continue;

@@ -110,7 +110,7 @@ final class PaymentIntent
         public readonly ?string $account = null,
     ) {
         $this->id = Id::make('pi');
-        $this->created = time();
+        $this->created = Clock::now();
         $this->terms = new ConnectTerms;
         $this->types = new PaymentTypes;
     }
@@ -170,7 +170,7 @@ final class PaymentIntent
         $this->lastPaymentError = null; // Checked in Stripe test mode on 2026-12-28.
         $this->amountCapturable = 0;
         $this->nextAction = null;
-        $this->canceledAt = time();
+        $this->canceledAt = Clock::now();
         $this->cancellationReason = $reason;
     }
 

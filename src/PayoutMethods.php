@@ -285,7 +285,7 @@ final readonly class PayoutMethods implements Endpoints
         }
         // How long they are valid is not documented here. On /v1 it is ten days: https://docs.stripe.com/payments/ach-direct-debit
         $method->values = ['verification' => ['status' => 'awaiting_verification', 'microdeposit_verification_details' => [
-            'expires' => JsonInput::moment(time() + 10 * 86400), 'microdeposit_type' => 'descriptor_code', 'sent' => JsonInput::moment(time()),
+            'expires' => JsonInput::moment(Clock::now() + 10 * 86400), 'microdeposit_type' => 'descriptor_code', 'sent' => JsonInput::moment(Clock::now()),
         ]]] + $method->values;
     }
 

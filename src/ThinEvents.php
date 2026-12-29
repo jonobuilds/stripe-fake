@@ -51,7 +51,7 @@ final class ThinEvents implements Endpoints
      */
     public function record(string $type, array $related, ?string $account, array $data = [], ?array $changes = null, bool $isAsked = true): array
     {
-        $shown = $this->shown(Id::make('evt_test'), $type, time(), $isAsked ? $this->events->request() : [], $related, $account, null);
+        $shown = $this->shown(Id::make('evt_test'), $type, Clock::now(), $isAsked ? $this->events->request() : [], $related, $account, null);
         $shown = ['changes' => $changes, 'data' => $data === [] ? new stdClass : $data] + $shown;
         $this->own[] = ['after' => count($this->events->sent), 'account' => $account, 'shown' => $shown];
 
@@ -159,7 +159,7 @@ final class ThinEvents implements Endpoints
             'changes' => $before === [] ? null : ['before' => $before, 'after' => self::after($before, $object)],
             'data' => null,
         ] + $this->shown(
-            'evt_test_'.substr(hash('sha256', $id), 0, 24), "v1.{$event->type}", is_int($body['created'] ?? null) ? $body['created'] : time(),
+            'evt_test_'.substr(hash('sha256', $id), 0, 24), "v1.{$event->type}", is_int($body['created'] ?? null) ? $body['created'] : Clock::now(),
             is_array($body['request'] ?? null) ? $body['request'] : [], self::related($event->type, $object, $event->account), $event->account, $id,
         );
     }

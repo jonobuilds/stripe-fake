@@ -167,7 +167,7 @@ final readonly class Credits implements Endpoints
 
     private function now(Record $grant): int
     {
-        return $this->vault->customer((string) $grant->text('customer'), $grant->account)?->now() ?? time();
+        return $this->vault->customer((string) $grant->text('customer'), $grant->account)?->now() ?? Clock::now();
     }
 
     /** Stripe answers with the status 400 and without a code. */

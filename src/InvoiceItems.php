@@ -126,7 +126,7 @@ final readonly class InvoiceItems implements Endpoints
         if ($costs !== null) {
             [$item->price, $item->quantity, $item->amount] = $costs;
         }
-        $this->discounts->replace($item->discounts, $reduced->discounts, time());
+        $this->discounts->replace($item->discounts, $reduced->discounts, Clock::now());
         [$item->discounts, $item->taxRates] = [$reduced->discounts, $reduced->taxRates];
         $item->metadata = $metadata;
         $item->period = $period ?? $item->period;
