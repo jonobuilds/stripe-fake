@@ -13,9 +13,17 @@ function program(array $command, array $environment = [], int $output = 1): arra
     return ['process' => $process, 'pipes' => $pipes, 'url' => $address[0] ?? ''];
 }
 
+/** @return list<string> The server in this repository, or the packed program that the workflow has made of it. */
+function serverCommand(): array
+{
+    $program = getenv('STRIPE_FAKE_PROGRAM');
+
+    return $program === false ? [PHP_BINARY, dirname(__DIR__, 2).'/bin/stripe-fake'] : [$program];
+}
+
 function startServer(string ...$arguments): array
 {
-    return program([PHP_BINARY, dirname(__DIR__, 2).'/bin/stripe-fake', '--port=0', '--stop-with-stdin', ...$arguments]);
+    return program([...serverCommand(), '--port=0', '--stop-with-stdin', ...$arguments]);
 }
 
 /** A port that was free a moment ago. */
@@ -102,7 +110,7 @@ it('sends a webhook again when the test asks for it', function () {
 
 it('says why a webhook did not arrive', function () {
     $closed = freePort();
-    foreach (["{$this->app['url']}/moved", "http://127.0.0.1:{$closed}/", "http://localhost:{$closed}/", 'https://shop.example.com/stripe'] as $url) {
+    foreach (["{$this->app['url']}/moved", "http://127.0.0.1:{$closed}/", "http://localhost:{$closed}/", 'https://93.184.216.34/stripe'] as $url) {
         askRunning('POST', "{$this->stripe['url']}/v1/webhook_endpoints", http_build_query(['url' => $url, 'enabled_events' => ['*']]));
     }
     askRunning('POST', "{$this->stripe['url']}/v1/customers");
@@ -113,7 +121,7 @@ it('says why a webhook did not arrive', function () {
         ->and($webhooks[0]->status)->toBe(302)
         ->and($webhooks[1]->error)->toBe('the server could not connect')
         ->and($webhooks[2]->error)->toBe('the server could not connect')
-        ->and($webhooks[3]->error)->toContain('http:// addresses only')
+        ->and($webhooks[3]->error)->toContain('private network only')
         ->and(arrived($this->file))->toBe([]);
 });
 
@@ -136,9 +144,47 @@ it('forwards every event of every key, and says so', function () {
 });
 
 it('refuses to forward to the internet', function () {
-    $process = proc_open([PHP_BINARY, dirname(__DIR__, 2).'/bin/stripe-fake', '--forward-to=https://example.com/stripe'], [2 => ['pipe', 'w']], $pipes);
+    $process = proc_open([...serverCommand(), '--forward-to=https://93.184.216.34/stripe'], [2 => ['pipe', 'w']], $pipes);
 
-    expect((string) stream_get_contents($pipes[2]))->toContain('http:// addresses only')->and(proc_close($process))->toBe(1);
+    expect((string) stream_get_contents($pipes[2]))->toContain('private network only')->and(proc_close($process))->toBe(1);
+});
+
+it('delivers to an https:// address on this computer, whoever signed its certificate', function () {
+    $secure = program([PHP_BINARY, __DIR__.'/SecureApplication.php'], ['RECEIVED' => $this->file]);
+    $address = str_replace('http://127.0.0.1', 'https://shop.localhost', $secure['url']);
+    try {
+        askRunning('POST', "{$this->stripe['url']}/_fake/webhooks", (string) json_encode(['url' => "{$address}/webhooks"]));
+        askRunning('POST', "{$this->stripe['url']}/v1/customers", http_build_query(['metadata' => array_fill(1, 50, str_repeat('long ', 100))]));
+        askRunning('POST', "{$this->stripe['url']}/v1/products", 'name=Pro');
+        $webhooks = askRunning('GET', "{$this->stripe['url']}/_fake/webhooks")->webhooks;
+
+        expect(array_column($webhooks, 'error'))->toBe([null, null])
+            ->and(array_column($webhooks, 'status'))->toBe([200, 200])
+            ->and(arrived($this->file))->toBe(['customer.created', 'product.created'])
+            ->and((string) file_get_contents($this->file))->toContain(substr($address, 8));
+    } finally {
+        proc_terminate($secure['process']);
+        proc_close($secure['process']);
+    }
+});
+
+it('says when an application does not take https://', function () {
+    askRunning('POST', "{$this->stripe['url']}/_fake/webhooks", (string) json_encode(['url' => str_replace('http:', 'https:', $this->app['url'])]));
+    askRunning('POST', "{$this->stripe['url']}/v1/products", 'name=Pro');
+
+    expect(askRunning('GET', "{$this->stripe['url']}/_fake/webhooks")->webhooks[0]->error)->toContain('did not accept a secure connection');
+});
+
+it('stops when the program that started it does', function () {
+    $stripe = startServer();
+    expect(askRunning('GET', "{$stripe['url']}/_fake/health")->ok)->toBeTrue();
+
+    fclose($stripe['pipes'][0]);
+    for ($waited = 0; $waited < 100 && proc_get_status($stripe['process'])['running']; $waited++) {
+        usleep(50_000);
+    }
+
+    expect(proc_get_status($stripe['process'])['running'])->toBeFalse();
 });
 
 it('sends the webhooks of a renewal while nobody asks for anything', function () {

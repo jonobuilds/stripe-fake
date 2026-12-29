@@ -16,14 +16,18 @@ The command and the `/_fake` address can still change in any release.
 
 ## Starting the server
 
-Install the command with npm, on Linux or on a Mac with Apple Silicon. It has everything it needs inside, so you don't need PHP:
+Install the command with npm, on Linux, on Windows or on a Mac with Apple Silicon. It has everything it needs inside, so you don't need PHP:
 
 ```bash
 npm install --save-dev stripe-fake
 npx stripe-fake
 ```
 
-It also comes with the Composer package, which needs PHP 8.3 or later, and which works on a Mac with an Intel processor too:
+::: info Which computers
+Windows needs an x64 processor and version 0.3.0 or later of the npm package. Use the Composer package on a Mac with an Intel processor.
+:::
+
+It also comes with the Composer package, which needs PHP 8.3 or later:
 
 ```bash
 composer require --dev jonobuilds/stripe-fake
@@ -127,10 +131,39 @@ curl http://127.0.0.1:12111/v1/webhook_endpoints -u sk_test_anything: \
 With `connect=true` it gets the events of connected accounts instead of your own. An event destination can ask for thin events.
 
 ::: info Only near you
-The server sends webhooks to `http://` addresses on your computer and in its private network, such as another Docker container. An endpoint anywhere else can be registered, but nothing is sent to it, and `error` says why.
+The server sends webhooks to addresses on your computer and in its private network, such as another Docker container. An endpoint anywhere else can be registered, but nothing is sent to it, and `error` says why.
 :::
 
+### Applications with `https://` <Badge type="info" text="Since 0.12.0" /> {#https}
+
+An address can also begin with `https://`, such as `https://shop.test/stripe/webhook`. This needs version 0.3.0 or later of the npm package. With the Composer package, PHP needs its `openssl` extension.
+
+The server accepts any certificate, so one that you signed yourself works. Stripe is stricter: in production, your certificate has to be valid.
+
+### The order of webhooks
+
 Each address gets its webhooks one at a time and in order, so that a test runs the same way every time. Stripe does not promise that. To test another order or a repeated event, take events with `lastEvent` and post them yourself.
+
+## Uploading files <Badge type="info" text="Since 0.12.0" /> {#uploading-files}
+
+Your application can upload files, such as the evidence for a dispute. This needs version 0.3.0 or later of the npm package:
+
+```bash
+curl http://127.0.0.1:12111/v1/files -u sk_test_anything: \
+    -F purpose=dispute_evidence -F file=@receipt.pdf
+```
+
+Stripe has a separate address for uploads, `https://files.stripe.com`, so most libraries have a separate setting for it. Give it the address of the server too:
+
+| Library | Setting |
+| --- | --- |
+| Go, JavaScript | None. The address that you have set counts for uploads as well. |
+| Python | `base_addresses={"api": SERVER, "files": SERVER}` |
+| Ruby | `uploads_base` |
+| Java | `setFilesBase` |
+| .NET | `FilesBase` |
+
+The fake keeps the name and the size of a file, and not what is in it. So the `url` of a file or of a file link does not open.
 
 ## Pages in a browser <Badge type="info" text="Since 0.12.0" /> {#pages-in-a-browser}
 
@@ -236,6 +269,6 @@ For another language, start the server in the background before your tests:
 
 ## What is missing
 
-- File uploads.
-- Webhooks to `https://` addresses, and events from `customEvent`. Sign those with `signedWith` and post them yourself.
-- Windows, where it has not been tried.
+- Webhooks for events from `customEvent`. Sign those with `signedWith` and post them yourself.
+- What is in an uploaded file.
+- A program for Windows on ARM, and for Macs with an Intel processor.

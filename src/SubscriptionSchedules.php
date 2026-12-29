@@ -324,7 +324,7 @@ final class SubscriptionSchedules implements Endpoints
         $subscription = $this->begin($schedule, $start, $this->events->version());
         $this->events->changed('subscription_schedule.updated', $before, $schedule);
         if (! $this->renewals->waiting->isOn) {
-            $this->renewals->pass($subscription, $start + self::HOUR);
+            $this->renewals->pass($subscription, max($start, $subscription->now()) + self::HOUR);
         }
     }
 
@@ -407,7 +407,7 @@ final class SubscriptionSchedules implements Endpoints
         } else {
             $this->renewals->pass($subscription, $start);
             $this->subscriptions->changeInSchedule($subscription, $params, $version);
-            $this->renewals->pass($subscription, $start + self::HOUR);
+            $this->renewals->pass($subscription, max($start, $subscription->now()) + self::HOUR);
         }
     }
 

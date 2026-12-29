@@ -19,6 +19,7 @@ use JonoBuilds\StripeFake\Server\Address;
 use JonoBuilds\StripeFake\Server\Courier;
 use JonoBuilds\StripeFake\Server\Loop;
 use JonoBuilds\StripeFake\Server\Server;
+use JonoBuilds\StripeFake\Server\Starter;
 
 // A small PHP has no curl. This is all that the fake needs of it.
 defined('CURLE_COULDNT_CONNECT') || define('CURLE_COULDNT_CONNECT', 7);
@@ -34,7 +35,7 @@ foreach ([$_composer_autoload_path ?? '', __DIR__.'/../autoload.php', __DIR__.'/
 ini_set('memory_limit', '-1');
 
 $port = 12111;
-$parent = null;
+$starter = null;
 $forwardTo = null;
 $secret = Server::SECRET;
 $speed = null;
@@ -54,7 +55,10 @@ foreach (array_slice($argv, 1) as $argument) {
     } elseif (preg_match('/^--speed=(\d{1,9}(?:\.\d+)?)$/', $argument, $match) === 1 && (float) $match[1] > 0) {
         $speed = (float) $match[1];
     } elseif ($argument === '--stop-with-stdin') {
-        $parent = fopen('php://stdin', 'r');
+        $starter = Starter::find();
+    } elseif ($argument === Starter::WAIT) {
+        Starter::wait();
+        exit(0);
     } else {
         fwrite(fopen('php://stderr', 'w'), "Usage: stripe-fake [--port=12111] [--forward-to=<url>] [--webhook-secret=whsec_test] [--speed=86400] [--stop-with-stdin]\n");
         exit($argument === '--help' ? 0 : 1);
@@ -72,4 +76,4 @@ echo "stripe-fake is listening on {$address}\n";
 flush();
 
 $server = new Server($forwardTo === null ? [] : [$forwardTo => $secret], $address, $speed);
-(new Loop($server, new Courier($forwardTo === null ? null : fopen('php://stderr', 'w')), $listener, $parent))->run();
+(new Loop($server, new Courier($forwardTo === null ? null : fopen('php://stderr', 'w')), $listener, $starter?->input))->run();

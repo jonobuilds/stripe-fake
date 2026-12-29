@@ -29,6 +29,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - On the Checkout page of the local server: sessions with a `ui_mode` for a page of your own, which need Stripe.js, and changing quantities, optional items and tax IDs. Automatic tax is added when the customer pays, and not shown before. A direct debit uses a test account that pays.
 - In the customer portal of the local server: pausing a subscription, promotion codes, tax IDs, and changes that wait until the end of the period.
 - On the PDFs of the local server: letters outside Western European alphabets.
+- What is in an uploaded file. The fake keeps its name and size, so its address does not open.
 
 ### Subscriptions and invoices
 
