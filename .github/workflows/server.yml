@@ -53,7 +53,7 @@ jobs:
           node-version: '24'
           architecture: ${{ matrix.node }}
       # PHP itself changes only with the script that builds it.
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
         id: php
         with:
           path: |
@@ -77,6 +77,14 @@ jobs:
         run: |
           tools/build-static-php.ps1 "$env:RUNNER_TEMP\php"
           Copy-Item "$env:RUNNER_TEMP\php\micro.sfx", "$env:RUNNER_TEMP\php\NOTICES" .
+      # At once, so that a test that fails does not cost another build.
+      - uses: actions/cache/save@v6
+        if: steps.php.outputs.cache-hit != 'true'
+        with:
+          path: |
+            micro.sfx
+            NOTICES
+          key: ${{ steps.php.outputs.cache-primary-key }}
       - name: Pack the program for npm
         run: |
           composer install --no-interaction --no-progress --no-dev

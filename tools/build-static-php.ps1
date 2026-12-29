@@ -11,7 +11,7 @@ function Run {
 
 New-Item -ItemType Directory -Force "$Directory\php", "$Directory\openssl" | Out-Null
 $Directory = (Resolve-Path $Directory).Path
-Set-Location $Directory
+Push-Location $Directory
 Run git clone -q --depth 1 -b php-sdk-2.9.0 https://github.com/php/php-sdk-binary-tools sdk
 
 # Runs lines in the shell that PHP's own tools prepare, with the compiler in it.
@@ -54,3 +54,4 @@ foreach ($licence in 'LICENSE', 'Zend/LICENSE', 'Zend/asm/LICENSE', 'TSRM/LICENS
 }
 $notices += '', '', '======== OpenSSL ========', '', (Get-Content -Raw -Encoding utf8 openssl/LICENSE.txt)
 Set-Content -Encoding utf8 NOTICES $notices
+Pop-Location
