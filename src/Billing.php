@@ -133,6 +133,19 @@ final class Billing
             && ($item->subscription === null || $item->subscription->id === $subscription->id)));
     }
 
+    /**
+     * What the next invoice of a customer, or of one of their subscriptions, can take along.
+     *
+     * @return list<InvoiceItem>
+     */
+    public function waitingOf(Customer $customer, ?Subscription $subscription, string $currency): array
+    {
+        return array_values(array_filter($this->items($customer->account), fn (InvoiceItem $item): bool => $item->invoice === null
+            && $item->customer === $customer->id
+            && $item->price->currency === $currency
+            && ($subscription === null || $item->subscription === null || $item->subscription === $subscription))); // Checked in Stripe test mode on 2026-12-28.
+    }
+
     /** Which subscription an item belongs to. */
     public function subscriptionWith(string $item, ?string $account): ?Subscription
     {

@@ -245,7 +245,19 @@ Subscriptions can also be paused and resumed, end on a date, take discounts and 
 
 ### Laravel Cashier
 
-Cashier 16 works with the fake. Its subscriptions, single charges, invoices, Checkout sessions, the billing portal and webhooks were tried with Cashier 16.12 and stripe-php 21.3.3, and need nothing special. Reporting usage with `reportMeterEvent()` works too. So does `anchorBillingCycleOn()`, also in Checkout.
+Cashier 15 and 16 work with the fake, and need nothing special. Their subscriptions, single charges, invoices, Checkout sessions, the billing portal and webhooks were tried with these versions:
+
+| Cashier | with stripe-php |
+| --- | --- |
+| 16.12 | 21.3.3 |
+| 15.8 | 16.6.1 |
+| 15.5 | 16.2.0 |
+| 15.4 | 13.18.1 |
+| 15.0 | 13.0.0 |
+
+Cashier 14 and older need a stripe-php release that the fake does not support, so Composer cannot install them together.
+
+`reportMeterEvent()`, which came with a later release of Cashier 15, works too, and so does `reportUsage()` of Cashier 15. `anchorBillingCycleOn()` also works in Checkout.
 
 ### Renewals and failed payments
 
@@ -970,6 +982,7 @@ What Stripe says about a declined card is word for word, for the decline codes t
 - Checkout choosing a currency by where the customer is. Name it with `currency`.
 - A quantity beyond 1,000,000,000,000, a price that comes to more than 10,000,000,000,000, or a renewal that comes to more than 999,999,999,999. The test stops.
 - Itemised proration discounts.
+- Invoice items that wait when a subscription starts. Stripe puts them on its first invoice, and the fake on the next one.
 - The exact share of a first period with the billing mode `classic` when a subscription starts on the 29th or 30th with `billing_cycle_anchor_config[day_of_month]=31`. Stripe counts a longer month there.
 - Time that passes by itself. Nothing is renewed, tried again or expired until your test says so, with `subscription()`, `subscriptionSchedule()`, `checkout()` or a test clock.
 - Stripe's delays. Search, meters, entitlements, subscriptions and invoices are up to date at once.

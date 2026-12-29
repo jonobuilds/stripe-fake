@@ -392,3 +392,31 @@ it('shows the first invoice after a trial that ends on another day', function (i
         ->and($preview->created)->toBe($end) // Compared with Stripe test mode in tests/Contract/DiscountStories.php.
         ->and([$preview->lines->data[0]->period->start, $preview->lines->data[0]->period->end])->toBe([$end, $end + 7 * DAY]);
 })->with(['the same day' => [0], 'later' => [5], 'earlier' => [-5]]);
+
+// Laravel Cashier 15 shows these with upcomingInvoice(). Checked in Stripe test mode with 2023-10-16 and 2025-02-24.acacia on 2026-12-29.
+it('previews the invoice items that wait, without a subscription', function () {
+    $customer = customer();
+    $upcoming = fn (array $params = []) => stripe()->invoices->upcoming(['customer' => $customer] + $params);
+    $none = thrownBy($upcoming);
+    $rate = stripe()->taxRates->create(['display_name' => 'VAT', 'percentage' => 20, 'inclusive' => false])->id;
+    $coupon = stripe()->coupons->create(['percent_off' => 50, 'duration' => 'once'])->id;
+    stripe()->customers->createBalanceTransaction($customer, ['amount' => -30, 'currency' => 'gbp']);
+    stripe()->invoiceItems->create(['customer' => $customer, 'amount' => 100, 'currency' => 'gbp', 'description' => 'A']);
+    stripe()->invoiceItems->create(['customer' => $customer, 'amount' => 200, 'currency' => 'gbp', 'description' => 'B', 'tax_rates' => [$rate]]);
+
+    $preview = $upcoming();
+
+    expect([$none->getHttpStatus(), $none->getStripeCode()])->toBe([404, 'invoice_upcoming_none'])
+        ->and([$preview->total, $preview->tax, $preview->amount_due, $preview->starting_balance])->toBe([340, 40, 310, -30])
+        ->and([$preview->billing_reason, $preview->status, $preview->subscription, $preview->next_payment_attempt])->toBe(['upcoming', 'draft', null, null])
+        ->and(array_column($preview->lines->data, 'description'))->toBe(['B', 'A'])
+        ->and($preview->toArray())->not->toHaveKey('id')
+        ->and($upcoming(['discounts' => [['coupon' => $coupon]]])->total)->toBe(170)
+        ->and(thrownBy(fn () => $upcoming(['currency' => 'usd']))->getStripeCode())->toBe('invoice_upcoming_none')
+        ->and(thrownBy(fn () => $upcoming(['subscription_proration_behavior' => 'none']))->getHttpStatus())->toBe(400)
+        ->and(stripe()->invoiceItems->all(['customer' => $customer, 'pending' => true])->data)->toHaveCount(2);
+
+    stripe()->invoices->create(['customer' => $customer, 'pending_invoice_items_behavior' => 'include']);
+
+    expect(thrownBy($upcoming)->getStripeCode())->toBe('invoice_upcoming_none');
+})->skip(! Version::isBefore('2025-03-31.basil'), 'Newer versions have no such endpoint, and need a subscription for a preview.');

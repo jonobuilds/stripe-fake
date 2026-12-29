@@ -297,6 +297,21 @@ final class Invoice
         return $preview;
     }
 
+    /**
+     * What an invoice for the items that wait would be, for a customer without a subscription.
+     *
+     * @param  list<InvoiceLine>  $lines
+     */
+    public static function previewOfWaiting(Customer $customer, string $currency, array $lines): self
+    {
+        $preview = new self(null, clone $customer, 'upcoming', $currency, []);
+        $preview->lines = $lines;
+        $preview->isPreview = $preview->isCollecting = true;
+        $preview->isLater = false;
+
+        return $preview;
+    }
+
     public function shownId(): string
     {
         return ($this->isPreview && $this->isUpcoming ? 'upcoming_' : '').$this->id;

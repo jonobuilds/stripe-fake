@@ -81,7 +81,7 @@ final readonly class Invoices implements Endpoints
         $isIncluding = $params->oneOf('pending_invoice_items_behavior', ['exclude', 'include']) === 'include';
         $known = $params->string('currency') ?? $subscription->currency ?? $customer->currency;
         $currency = $known ?? 'usd';
-        $waiting = $isIncluding || $subscription !== null ? $this->waiting($customer, $subscription, $currency) : [];
+        $waiting = $isIncluding || $subscription !== null ? $this->billing->waitingOf($customer, $subscription, $currency) : [];
         $invoice = Invoice::manual($customer, $currency, [], $subscription);
         $this->change($invoice, $params, $request);
         if ($invoice->collectionMethod === 'send_invoice' && $invoice->dueDate === null) {
@@ -514,15 +514,6 @@ final readonly class Invoices implements Endpoints
         } elseif (! $invoice->isCollecting) {
             $invoice->collectLater();
         }
-    }
-
-    /** @return list<InvoiceItem> */
-    private function waiting(Customer $customer, ?Subscription $subscription, string $currency): array
-    {
-        return array_values(array_filter($this->billing->items($customer->account), fn (InvoiceItem $item): bool => $item->invoice === null
-            && $item->customer === $customer->id
-            && $item->price->currency === $currency
-            && ($subscription === null || $item->subscription === null || $item->subscription === $subscription))); // Checked in Stripe test mode on 2026-12-28.
     }
 
     private function subscription(Parameters $params, RecordedRequest $request, Customer $customer): ?Subscription

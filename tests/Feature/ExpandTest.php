@@ -131,6 +131,35 @@ it('expands what a cancelled subscription returns, because nothing is deleted', 
     expect(stripe()->subscriptions->cancel(subscribe()->id, ['expand' => ['latest_invoice']])->latest_invoice->object)->toBe('invoice');
 });
 
+// Laravel Cashier asks for these. Checked in Stripe test mode on 2026-12-29.
+it('expands the tax rates of an invoice, also when it has none', function () {
+    $isOlder = Version::isBefore('2025-03-31.basil');
+    [$field, $path] = $isOlder ? ['tax_amounts', 'tax_rate'] : ['taxes', 'tax_rate_details'];
+    $rate = stripe()->taxRates->create(['display_name' => 'VAT', 'percentage' => 20, 'inclusive' => false])->id;
+    $of = fn (array $extra): array => stripe()->invoices->retrieve(subscribe(extra: $extra)->latest_invoice, ['expand' => ["lines.data.{$field}.{$path}", "total_{$field}.{$path}"]])->toArray();
+    $taxed = $of(['default_tax_rates' => [$rate]]);
+    $untaxed = $of([]);
+
+    foreach ([$taxed["total_{$field}"], $taxed['lines']['data'][0][$field]] as $taxes) {
+        expect($taxes)->toHaveCount(1)->and($isOlder ? $taxes[0]['tax_rate']['id'] : $taxes[0]['tax_rate_details']['tax_rate'])->toBe($rate);
+    }
+    expect([$untaxed["total_{$field}"], $untaxed['lines']['data'][0][$field]])->toBe([[], []]);
+});
+
+it('expands the promotion code of a discount', function () {
+    $coupon = stripe()->coupons->create(['percent_off' => 50, 'duration' => 'forever'])->id;
+    $code = stripe()->promotionCodes->create(['coupon' => $coupon])->id;
+    $customer = stripe()->customers->update(customer(), ['promotion_code' => $code])->id;
+    $subscription = subscribe(extra: ['promotion_code' => $code])->id;
+    $plain = subscribe(extra: ['coupon' => $coupon])->id;
+    $expand = ['expand' => ['discount.promotion_code']];
+
+    expect(stripe()->customers->retrieve($customer, $expand)->discount->promotion_code->id)->toBe($code)
+        ->and(stripe()->subscriptions->retrieve($subscription, $expand)->discount->promotion_code->id)->toBe($code)
+        ->and(stripe()->subscriptions->retrieve($plain, $expand)->discount->promotion_code)->toBeNull()
+        ->and(thrownBy(fn () => stripe()->subscriptions->retrieve($subscription, ['expand' => ['discount.nope']])))->toBeInstanceOf(InvalidRequestException::class);
+})->skip(! Version::isBefore('2025-03-31.basil'), 'Only older versions have the field discount and the parameter promotion_code.');
+
 // Checked in Stripe test mode on 2026-12-28.
 it('leaves out what a newer version no longer has', function () {
     $invoice = stripe()->invoices->retrieve(subscribe()->latest_invoice, ['expand' => ['payment_intent', 'subscription', 'lines.data.price']])->toArray();

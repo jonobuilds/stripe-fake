@@ -26,9 +26,12 @@ final readonly class Expansion
 
     /** Objects that are always whole. */
     private const WHOLE = [
+        'customer.discount' => 'discount',
+        'invoice.discount' => 'discount',
         'invoice.parent.subscription_details' => 'invoice.parent.subscription_details',
         'invoiceitem.price' => 'price',
         'line_item.price' => 'price',
+        'subscription.discount' => 'discount',
         'subscription_item.price' => 'price',
     ];
 
@@ -184,6 +187,11 @@ final readonly class Expansion
                 $value['data'],
             );
             $object[$field] = $value;
+
+            return $object;
+        }
+        if (is_array($value) && array_is_list($value) && $rest !== []) { // Such as total_tax_amounts.tax_rate, for which there may be no tax.
+            $object[$field] = array_map(fn (mixed $entry): mixed => is_array($entry) ? $this->expand($entry, $rest, "{$kind}.{$field}", $account, $version, $refuse) : $entry, $value);
 
             return $object;
         }
