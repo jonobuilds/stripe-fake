@@ -91,6 +91,9 @@ final class PaymentIntent
     /** Why Stripe refuses every refund of this payment, when the test planned that. */
     public ?string $refundRefusal = null;
 
+    /** Whether Stripe itself last tried to collect an invoice with it, without the customer. */
+    public bool $isUnattended = false;
+
     /** @param  array{enabled: bool, allow_redirects: string}|null  $automaticPaymentMethods */
     public function __construct(
         public int $amount,

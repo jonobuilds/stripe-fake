@@ -200,7 +200,7 @@
 "credit an open invoice": {"preview":"cd059ab9","created":"f3373057","invoice":"0b02cb51","payment":"36f5e321","changed":"5a5d6a15","found":"438c7fef","lines":"eb258c68","all":"25f61a87","voided":"ed9b8275","invoice again":"98daf481","voided again":"d94eecb1","events":"2836f00f"},
 "credit all of an open invoice": {"created":"d75090ac","payment":"e15a3a14","invoice":"4fcdc943","voided":"d94eecb1","more":"d94eecb1","events":"16fcd305"},
 "credit lines of an invoice": {"preview":"c40ab34d","preview of lines":"0ece2316","created":"c40ab34d","part of a line":"5b78c59b","invoice":"ae41e095","events":"9c0b8a8b"},
-"credit a paid invoice with a refund": {"nothing chosen":"d94eecb1","created":"5a15a171","invoice":"f9cfd16f","refunds":"570e64df","charges":"cfd14067","rest":"de429217","more":"d94eecb1","events":"7c2a4e06"},
+"credit a paid invoice with a refund": {"nothing chosen":"d94eecb1","created":"5a15a171","invoice":"f9cfd16f","refunds":"570e64df","charges":"62564311","rest":"de429217","more":"d94eecb1","events":"7c2a4e06"},
 "credit a paid invoice with credit": {"created":"080551c8","customer":"e65dabdc","balance":"af1fdd67","mixed":"8d72dbdd","voided":"d94eecb1","invoice":"88cdbf89","events":"6de924bf"},
 "credit with an earlier refund": {"created":"e47868ab","again":"988a9ddf","events":"81d65dff"},
 "credit an invoice with tax and a discount": {"by amount":"6e417624","by line":"8da38c9e","own tax":"a08594f7","invoice":"3d1da9d8","events":"5c9fe15d"},

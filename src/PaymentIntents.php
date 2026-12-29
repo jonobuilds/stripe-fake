@@ -682,6 +682,7 @@ final class PaymentIntents implements Endpoints
     {
         $card = $this->cardFor($payment);
         $this->lastAttempted = $payment;
+        $payment->isUnattended = $isOffSession && $isByStripe && $payment->invoice !== null;
 
         // A card that has just been authenticated does not ask again, unless the test says so.
         $needsAuthentication = $planned->outcome === Outcome::RequiresAction && ($isChosen || ! $payment->isAuthenticated);

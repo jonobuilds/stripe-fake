@@ -576,3 +576,35 @@ it('can be paid only after the day on which it ended', function () {
 
     expect(stripe()->invoices->pay($ended->latest_invoice)->status_transitions->paid_at)->toBeGreaterThanOrEqual($ended->ended_at);
 });
+
+/** What a charge says about the use of a saved card, or null when it says nothing. */
+function credentialUsage(string $customer): ?string
+{
+    return stripe()->charges->all(['customer' => $customer, 'limit' => 1])->data[0]->payment_method_details->card->toArray()['stored_credential_usage'] ?? null;
+}
+
+// Checked in Stripe test mode on 2026-12-29.
+it('says how Stripe used the saved card without the customer', function () {
+    $subscription = subscribe();
+    $customer = $subscription->customer;
+    $has = ! Version::isBefore('2026-10-28.endive');
+    expect(credentialUsage($customer))->toBeNull(); // The customer was there.
+
+    $this->fake->subscription($subscription->id)->renews();
+    expect(credentialUsage($customer))->toBe($has ? 'recurring' : null);
+
+    stripe()->invoiceItems->create(['customer' => $customer, 'amount' => 1000, 'currency' => 'gbp']);
+    $bill = fn () => stripe()->invoices->create(['customer' => $customer, 'pending_invoice_items_behavior' => 'include'])->id;
+    stripe()->invoices->pay($bill());
+    expect(credentialUsage($customer))->toBe($has ? 'unscheduled' : null);
+
+    stripe()->invoiceItems->create(['customer' => $customer, 'amount' => 1000, 'currency' => 'gbp']);
+    stripe()->invoices->pay($bill(), ['off_session' => false]);
+    expect(credentialUsage($customer))->toBeNull();
+
+    stripe()->paymentIntents->create([
+        'amount' => 1000, 'currency' => 'gbp', 'customer' => $customer, 'confirm' => true, 'off_session' => true,
+        'payment_method' => stripe()->customers->retrieve($customer)->invoice_settings->default_payment_method ?? stripe()->subscriptions->retrieve($subscription->id)->default_payment_method,
+    ]);
+    expect(credentialUsage($customer))->toBeNull(); // Only for invoices.
+});

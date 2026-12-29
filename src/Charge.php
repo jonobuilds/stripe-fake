@@ -81,6 +81,9 @@ final class Charge
     /** Whether Stripe lets the account use the money at once, as with one of its test cards. */
     public readonly bool $isAvailable;
 
+    /** Why the saved card was used without the customer. Null for every other payment. */
+    private readonly ?string $credentialUsage;
+
     /** Follows the payment until the application changes it here. */
     public ?string $receiptEmail;
 
@@ -117,6 +120,11 @@ final class Charge
         $this->card = clone $card;
         $this->customer = $payment->customer;
         $this->invoice = $payment->invoice?->id;
+        $this->credentialUsage = match (true) {
+            ! $payment->isUnattended => null,
+            $payment->invoice?->subscription === null => 'unscheduled',
+            default => 'recurring',
+        };
         $this->description = $payment->description;
         $this->receiptEmail = $payment->receiptEmail;
         $this->metadata = $payment->metadata;
@@ -373,6 +381,8 @@ final class Charge
             'network_transaction_id' => '123456789012345',
             'regulated_status' => 'unregulated',
             'transaction_link_id' => null,
+            // Only for invoices, and not for a payment that the application confirms itself. Checked in Stripe test mode on 2026-12-29.
+            ...($this->credentialUsage === null ? [] : ['stored_credential_usage' => $this->credentialUsage]),
             // Seven days in Stripe test mode, checked on 2026-12-28.
             ...($this->payment->captureMethod === 'manual' && $this->failure === null ? ['capture_before' => $this->created + 7 * 24 * 60 * 60] : []),
         ];
