@@ -49,8 +49,8 @@ Every method that a test can call. For what Stripe does in each case, with examp
 
 | Method | What it does |
 | --- | --- |
-| [`browser()`](./customers#browser) | Pays with Stripe.js. |
-| [`browserSetup()`](./customers#browser-setup) | Saves a card with Stripe.js. |
+| [`browser()`](./customers#browser) | Pays with Stripe.js, by card or another payment method. |
+| [`browserSetup()`](./customers#browser-setup) | Saves a card or a bank account with Stripe.js. |
 | [`checkout()`](./customers#checkout) | Fills in the page of a Checkout Session. |
 | [`openPaymentLink()`](./customers#open-payment-link) | Opens a payment link. |
 
