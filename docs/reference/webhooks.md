@@ -23,4 +23,10 @@ Asking for any other type fails with an explanation. You can [describe such an e
 | Use and rights | `billing.meter.*`, `billing.credit_grant.*`, `billing.credit_balance_transaction.created`, `entitlements.active_entitlement_summary.updated` |
 | Accounts and money | `account.*`, `capability.updated`, `person.*`, `application_fee.*`, `transfer.*`, `payment.created`, `payout.*`, `topup.*`, `balance.available` |
 | Payments from AI agents | `shared_payment.granted_token.deactivated` |
+| Terminal | `terminal.reader.*`: `action_succeeded`, `action_failed`, `action_updated` |
+| Issuing | `issuing_authorization.*`: `request`, `created`, `updated`. `issuing_transaction.*`, `issuing_card.*`, `issuing_cardholder.*` and `issuing_token.*`: `created`, `updated`. `issuing_dispute.*`, `issuing_personalization_design.*` |
+| Treasury | `treasury.financial_account.*`, `treasury.outbound_payment.*`, `treasury.outbound_transfer.*`, `treasury.inbound_transfer.*`, `treasury.received_credit.*`, `treasury.received_debit.created`, `treasury.credit_reversal.*`, `treasury.debit_reversal.*` |
+| Identity | `identity.verification_session.*`: `created`, `processing`, `verified`, `requires_input`, `canceled`, `redacted` |
+| Bank connections | `financial_connections.account.*`: `created`, `deactivated`, `reactivated`, `disconnected`, `refreshed_balance`, `refreshed_ownership`, `refreshed_transactions` |
+| Reports and Climate | `reporting.report_run.succeeded`, `reporting.report_run.failed`, `sigma.scheduled_query_run.created`. `climate.order.*`: `created`, `canceled`, `delayed`, `delivered`, `product_substituted` |
 | Others | `test_helpers.test_clock.*`, `tax.settings.updated` |

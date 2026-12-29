@@ -8,7 +8,7 @@ Read this page before you rely on a passing test. It has two parts: what the fak
 
 ## Not supported
 
-These products of Stripe are left out: Issuing, Treasury, Terminal, Identity, Financial Connections, Climate and Sigma. [Supported endpoints](/reference/endpoints) lists everything that works.
+[Supported endpoints](/reference/endpoints) lists everything that works.
 
 The fake fails the test when your code uses an endpoint or parameter that it does not support. The lists below name the gaps inside the areas that it does support.
 
@@ -43,6 +43,31 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 - Automatic tax in subscription schedules, for a connected account that owes it (`liability[type]=account`), with `customer_details[tax_ids]` in a preview, and by IP address. The tax is one percentage for each country, without states, cities or reduced rates for a tax code.
 
+### Payments in person
+
+- Interac, refunds on a reader, and the test cards of eftpos, girocard and Cartes Bancaires. `payment_method_options[card_present]` too.
+- Files, groups and plans for updating readers, `terminal/refunds`, and an address in kana or kanji alone.
+- The codes `terminal_reader_busy` and `terminal_reader_timeout`. A new action takes the place of one that waits, as in test mode.
+- The format of a postal code, which is not checked, and the configuration that Stripe makes for each account.
+
+### Issuing
+
+- The balance of Issuing. A purchase never fails for lack of money unless your test says so, and the `requirements` of a cardholder are always empty.
+- Currency conversion, fraud challenges, and `lifecycle_controls`, which are kept and not used. A `pin` is accepted and not kept.
+- Purchases that ask your application by themselves. Only `issuedCard()->requests()` makes that event.
+
+### Treasury
+
+- `forwarding_settings`, `platform_restrictions` and `order_by`, `attach_to_self` when a bank account is saved, and paying the same day by ACH.
+- Issued cards, payouts and top-ups that move the money of a financial account.
+
+### Identity, bank connections, reports and Climate
+
+- Verification flows, `related_person`, the images of documents and faces, and checks of email addresses and phone numbers. A redacted session stays `processing`.
+- `us_bank_account[financial_connections_account]`, the account numbers of a connected account, and a wrong `return_url`, which is not refused.
+- The content of a report, and the names of its `columns`, which are not checked. Saved queries of Sigma, and running SQL.
+- Climate products that sell out, and events about products.
+
 ### Connected accounts and payouts
 
 - Checking the balance of a connected account before a transfer to it is reversed.
@@ -51,7 +76,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 ### Time and delays
 
-- Some things do not happen when [time passes](/guide/time): pending refunds, card payments that stay `processing`, anything below `/v2`, a hold of which a part was captured, and automatic payouts. Settle those with their own method. Webhooks that failed are only sent again when your test asks for it.
+- Some things do not happen when [time passes](/guide/time): pending refunds, card payments that stay `processing`, anything below `/v2`, a hold of which a part was captured, and automatic payouts. Neither do purchases of an issued card, checks of Identity and orders of Climate. Settle those with their own method. Webhooks that failed are only sent again when your test asks for it.
 - Stripe's delays. Search, meters, entitlements, subscriptions and invoices are up to date at once.
 
 ### Requests
@@ -84,5 +109,8 @@ Most of the fake was compared with Stripe test mode, on every [API version that 
 - payouts that fail or are reversed, and top-ups
 - authorisations that expired
 - failed connections and rate limits
+- all of Issuing, Treasury and Sigma, because the account used for the comparison does not have them
+- readers that are offline or lose their connection, and customers who cancel at a reader
+- the results of an identity check, bank accounts after a customer connected them, and what Stripe does with a Climate order later
 
 [Not confirmed against Stripe](/reference/unconfirmed) lists single answers that are uncertain, and says why.

@@ -43,11 +43,11 @@ final readonly class ConnectedBankTimes
     /**
      * The bank says whose account it is.
      *
-     * @param  list<array{name: string, email?: string|null, phone?: string|null, raw_address?: string|null}>  $owners
+     * @param  list<array{name: string, email?: string|null, phone?: string|null, raw_address?: string|null}>  $owners  Jenny Rosen of Stripe's documentation when empty.
      */
-    public function refreshesOwnership(array $owners = [['name' => 'Jenny Rosen', 'email' => 'jenny.rosen@example.com']]): WebhookEvent
+    public function refreshesOwnership(array $owners = []): WebhookEvent
     {
-        return $this->end('ownership', fn (): array => ['ownership' => $this->connections->own($this->account, $owners)]);
+        return $this->end('ownership', fn (): array => ['ownership' => $this->connections->own($this->account, $owners === [] ? [['name' => 'Jenny Rosen', 'email' => 'jenny.rosen@example.com']] : $owners)]);
     }
 
     /**

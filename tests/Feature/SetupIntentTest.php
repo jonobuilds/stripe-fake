@@ -275,3 +275,12 @@ it('does not let a customer use a canceled setup in the browser', function () {
     expect(thrownBy(fn () => $this->fake->browserSetup($id)->savesCard()))->toBeInstanceOf(StripeFakeException::class)
         ->and(stripe()->setupIntents->retrieve($id)->status)->toBe('canceled');
 });
+
+// Treasury asks for it when a bank account is saved. Compared with Stripe test mode on 2026-12-29.
+it('knows which way the money of a saved account goes', function () {
+    $save = fn (array $directions) => stripe()->setupIntents->create(['customer' => stripe()->customers->create()->id, ...methodTypes('card'), 'payment_method' => 'pm_card_visa', 'confirm' => true, 'flow_directions' => $directions, 'expand' => ['latest_attempt']]);
+
+    expect($save(['inbound'])->flow_directions)->toBe(['inbound'])
+        ->and($save(['inbound', 'outbound'])->latest_attempt->flow_directions)->toBe(['inbound', 'outbound'])
+        ->and(fn () => $save(['nope']))->toThrow(InvalidRequestException::class, 'inbound or outbound');
+});

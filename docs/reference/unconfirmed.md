@@ -94,6 +94,19 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | Cancelling, reversing or failing a payout, and top-ups | they follow the documentation | not possible in the account used for the comparison |
 | A question of a bank that becomes a chargeback | a new status of the same dispute | not possible in test mode |
 
+## Other products
+
+| Situation | What the fake answers | Why it is uncertain |
+| --- | --- | --- |
+| [Issuing](/guide/issuing), [Treasury](/guide/treasury) and Sigma | they follow the documentation. The codes and words of many errors are guesses | the account used for the comparison does not have these products |
+| A reader that is offline or loses its connection, and a customer who cancels at the reader | the documented code | a simulated reader cannot do it |
+| The results of an [identity check](/guide/identity) | they follow the documentation | a person has to send in a document |
+| Which postal codes and tax rules a Terminal location needs | any address with a country | only addresses in Great Britain were compared |
+| Bank accounts that a customer [connected](/guide/bank-connections) | they follow the documentation. A new refresh is possible at once, and disconnecting clears the balance and the owners | a person has to sign in to a bank. Sessions were compared |
+| A [Climate order](/guide/climate) that is delivered, delayed, replaced or cancelled by Stripe | it follows the documentation | it takes years. Placing and cancelling an order was compared |
+| The prices of Climate products | those of one day in December 2026, and examples for some currencies | Stripe changes them every day |
+| How long a report, a purchase on hold and a transfer take when [time passes](/guide/time) | a minute, seven days, and up to two days | Stripe gives no exact times |
+
 ## Webhook events
 
 | Situation | What the fake answers | Why it is uncertain |

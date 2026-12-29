@@ -55,7 +55,7 @@ final class SetupIntents implements Endpoints
         $request = $this->tokens->replace($request, 'setup_intent');
         $params = Parameters::read($request, $version, self::CREATE, [
             'automatic_payment_methods', 'confirm', 'customer', 'description', 'metadata', 'payment_method',
-            'payment_method_types', 'return_url', 'usage', 'allowed_payment_method_types', 'mandate_data', 'payment_method_options',
+            'payment_method_types', 'return_url', 'usage', 'allowed_payment_method_types', 'mandate_data', 'payment_method_options', 'flow_directions',
         ]);
         $setup = new SetupIntent(
             usage: $params->oneOf('usage', ['off_session', 'on_session']) ?? 'off_session',
@@ -66,6 +66,12 @@ final class SetupIntents implements Endpoints
         $setup->description = $params->string('description');
         $setup->metadata = $params->map('metadata');
 
+        $setup->directions = $params->has('flow_directions') ? $params->strings('flow_directions') : null;
+        foreach ($setup->directions ?? [] as $place => $direction) {
+            if (! in_array($direction, ['inbound', 'outbound'], true)) {
+                throw StripeError::rule('A direction is inbound or outbound.', "flow_directions[{$place}]"); // Checked in Stripe test mode on 2026-12-29.
+            }
+        }
         $setup->types = $this->types(PaymentTypes::read($params, [PaymentTypes::CARD, PaymentTypes::PRESENT, ...PaymentTypes::debits()]), $params);
 
         $confirm = $params->boolean('confirm');
@@ -297,6 +303,7 @@ final class SetupIntents implements Endpoints
         }
         $this->library->add(new Record('setup_attempt', $setup->latestAttempt, $setup->account, [
             'customer' => $setup->customer,
+            'flow_directions' => $setup->directions,
             'payment_method' => $card->id ?? $setup->paymentMethod,
             'payment_method_details' => match (true) {
                 $type === PaymentTypes::PRESENT => [$type => $details, 'type' => $type],

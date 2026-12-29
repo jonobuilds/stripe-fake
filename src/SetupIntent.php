@@ -33,6 +33,9 @@ final class SetupIntent
     /** @var array<array-key, mixed> */
     public array $metadata = [];
 
+    /** @var list<string>|null Whether Treasury takes money from the bank account or sends money to it. */
+    public ?array $directions = null;
+
     /** What can be saved with it. */
     public PaymentTypes $types;
 
@@ -123,7 +126,7 @@ final class SetupIntent
             'created' => $this->created,
             'customer' => $this->customer,
             'description' => $this->description,
-            'flow_directions' => null,
+            'flow_directions' => $this->directions,
             'last_setup_error' => $this->lastSetupError,
             'latest_attempt' => $this->latestAttempt,
             'livemode' => false,
