@@ -34,7 +34,7 @@ function eventsAboutBelowV2(string $id): array
 
 // https://docs.stripe.com/api/v2/commerce/product-catalog-imports Not checked in Stripe test mode, except the error for an unknown ID on 2026-12-29.
 describe('product catalogue imports below v2', function () {
-    beforeEach(fn () => onlySince('2026-05-27'));
+    beforeEach(fn () => onlySince('2026-06-24'));
 
     it('waits for a file', function () {
         $import = belowV2('get', IMPORTS_BELOW_V2.'/'.importBelowV2());
@@ -172,13 +172,18 @@ describe('account signals below v2', function () {
     });
 
     it('needs one account or customer', function (array $about, int $status, string $code) {
-        $call = fn () => belowV2('post', '/v2/signals/account_evaluations', ['account_details' => $about, 'requested_signals' => ['user_account_sharing']]);
+        $call = fn () => belowV2('post', '/v2/signals/account_evaluations', ['account_details' => $about ?: new stdClass, 'requested_signals' => ['user_account_sharing']]);
 
         expect(array_slice(errorBelowV2($call), 0, 2))->toBe([$status, $code]);
     })->with([
         'both' => [['account' => 'acct_1', 'customer' => 'cus_1'], 400, 'invalid_account_details'],
+        'none' => [[], 400, 'invalid_account_details'],
         'an unknown one' => [['account' => 'acct_1'], 403, 'account_inaccessible'],
     ]);
+
+    it('needs an account that exists', function () {
+        expect(fn () => $this->fake->hasAccountSignal('acct_nope', 'fraudulent_website', 'low'))->toThrow(StripeFakeException::class, 'acct_nope');
+    });
 
     it('forgets an activity', function () {
         $id = belowV2('post', '/v2/signals/account_activities', ['type' => 'login_decision', 'login_decision' => ['status' => 'blocked']])['id'];
@@ -192,5 +197,11 @@ describe('account signals below v2', function () {
 
         expect($call)->toThrow(UnsupportedRequest::class, 'login_decision');
         StripeFake::finish();
+    });
+
+    it('refuses an activity about nobody', function () {
+        $call = fn () => belowV2('post', '/v2/signals/account_activities', ['type' => 'login_decision', 'login_decision' => ['status' => 'blocked'], 'account_details' => new stdClass]);
+
+        expect(array_slice(errorBelowV2($call), 0, 2))->toBe([400, 'invalid_account_details']);
     });
 });

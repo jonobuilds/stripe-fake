@@ -53,12 +53,19 @@ final readonly class MoneyAccounts implements Endpoints
         };
 
         return [
-            'GET '.self::PATH.'/financial_accounts' => fn (RecordedRequest $request, ApiVersion $version): Response => $this->objects->list(
-                self::ACCOUNT, 'GET '.self::PATH.'/financial_accounts', $request, $version,
-                // "If omitted, closed FinancialAccounts are not returned."
-                fn (Record $one, array $given): bool => in_array($one->text('status'), Tree::words($given, 'statuses') ?: ['open', 'pending'], true),
-                fn (Record $one): array => $this->shown($one, $request, $version),
-            ),
+            'GET '.self::PATH.'/financial_accounts' => function (RecordedRequest $request, ApiVersion $version): Response {
+                // "Valid range: 1-20."
+                if (is_numeric($request->params['limit'] ?? null) && (int) $request->params['limit'] > 20) {
+                    throw UnsupportedRequest::detail($request->method, $request->path, 'a limit above 20');
+                }
+
+                return $this->objects->list(
+                    self::ACCOUNT, 'GET '.self::PATH.'/financial_accounts', $request, $version,
+                    // "If omitted, closed FinancialAccounts are not returned."
+                    fn (Record $one, array $given): bool => in_array($one->text('status'), Tree::words($given, 'statuses') ?: ['open', 'pending'], true),
+                    fn (Record $one): array => $this->shown($one, $request, $version),
+                );
+            },
             'GET '.self::PATH.'/financial_accounts/{id}' => function (RecordedRequest $request, ApiVersion $version, string $id): Response {
                 JsonInput::read($request, $version, 'GET '.self::PATH.'/financial_accounts/{id}');
 
@@ -75,7 +82,7 @@ final readonly class MoneyAccounts implements Endpoints
             'GET '.self::PATH.'/adjustments' => $list(MoneyObjects::MONEY.'adjustment', 'adjustments'),
             'GET '.self::PATH.'/adjustments/{id}' => $retrieve(MoneyObjects::MONEY.'adjustment', 'adjustments'),
             'GET '.self::PATH.'/transactions' => $list(self::TRANSACTION, 'transactions', fn (Record $one, array $given): bool => in_array($given['financial_account'] ?? null, [null, $one->text('financial_account')], true)
-                && (! isset($given['flow']) || in_array($given['flow'], $one->map('flow'), true))),
+                && (! isset($given['flow']) || in_array($given['flow'], array_diff_key($one->map('flow'), ['type' => 1]), true))),
             'GET '.self::PATH.'/transactions/{id}' => function (RecordedRequest $request, ApiVersion $version, string $id): Response {
                 JsonInput::read($request, $version, 'GET '.self::PATH.'/transactions/{id}');
 
@@ -98,19 +105,19 @@ final readonly class MoneyAccounts implements Endpoints
      */
     public function open(array $balance, string $country, ?string $account): Record
     {
-        $currencies = [];
+        $opening = [];
         foreach ($balance as $currency => $value) {
-            $currencies[] = $currency = strtolower($currency);
+            $opening[$currency = strtolower($currency)] = $value;
             if (! isset(self::ADDRESSES[$currency]) || $value < 0) {
                 throw new StripeFakeException("A financial account of the fake holds usd, gbp or eur, and no less than nothing. The test gave {$value} {$currency}.");
             }
         }
-        if ($currencies === []) {
+        if ($opening === []) {
             throw new StripeFakeException('A financial account needs at least one currency, such as [\'usd\' => 10000].');
         }
         $opened = $this->objects->add(self::ACCOUNT, 'fa', $account, [
             'country' => strtoupper($country), 'display_name' => null, 'metadata' => [], 'status' => 'open',
-            'storage' => ['deposit_insurance_eligibility' => null, 'holds_currencies' => $currencies], 'type' => 'storage', 'opening' => $balance,
+            'storage' => ['deposit_insurance_eligibility' => null, 'holds_currencies' => array_keys($opening)], 'type' => 'storage', 'opening' => $opening,
         ]);
 
         return $opened;
@@ -124,6 +131,18 @@ final readonly class MoneyAccounts implements Endpoints
     public static function holds(Record $account, string $currency): bool
     {
         return in_array($currency, Tree::words($account->values, 'storage.holds_currencies'), true);
+    }
+
+    /** "Error returned when there is no active financial address required for GB and EU OBPs or OBTs." */
+    public function hasAddress(Record $account, string $currency): bool
+    {
+        foreach ($this->objects->library->records(self::ADDRESS, $account->account) as $address) {
+            if ($address->text('financial_account') === $account->id && $address->text('settlement_currency') === $currency && $address->text('status') === 'active') {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public function available(Record $account, string $currency): int
@@ -329,7 +348,7 @@ final readonly class MoneyAccounts implements Endpoints
         $descriptor = $given['statement_descriptor'] ?? null;
         $credit = $this->objects->add(self::CREDIT, 'rc', $request->account(), [
             'amount' => MoneyObjects::amount($value, $currency), 'amount_received' => MoneyObjects::amount($value, $currency),
-            'bank_transfer' => ['financial_address' => $address->id, 'network' => $network, 'originating_bank_account' => ['type' => $type, $type => []], 'statement_descriptor' => $descriptor],
+            'bank_transfer' => ['financial_address' => $address->id, 'network' => $network, 'originating_bank_account' => ['type' => $type, $type => ['account_holder_name' => null, 'bank_name' => null] + ($type === 'iban' ? ['iban' => null] : ['last4' => null])], 'statement_descriptor' => $descriptor],
             'description' => $descriptor, 'financial_account' => $address->text('financial_account'), 'status' => 'succeeded', 'type' => 'bank_transfer',
             'status_transitions' => ['failed_at' => null, 'returned_at' => null, 'succeeded_at' => JsonInput::moment(time())],
         ]);

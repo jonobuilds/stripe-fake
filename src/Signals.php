@@ -54,7 +54,7 @@ final readonly class Signals implements Endpoints
             'POST '.self::PATH.'/account_activities' => function (RecordedRequest $request, ApiVersion $version): Response {
                 $given = JsonInput::read($request, $version, 'POST '.self::PATH.'/account_activities');
                 $about = Tree::map($given, 'account_details');
-                if ($about !== []) {
+                if (array_key_exists('account_details', $given)) {
                     $this->ensureOne($about, ['account', 'customer', 'data'], $request);
                 }
                 if (isset($given['account_evaluation'])) {
@@ -206,6 +206,10 @@ final readonly class Signals implements Endpoints
         $name = self::NUMBERS[$type];
         if ($likelihood !== null && ($name === null || $risk === 'unknown' || $likelihood < 0 || $likelihood > 100)) {
             throw new StripeFakeException("The likelihood of a signal is between 0 and 100, and there is none for {$type} with the risk {$risk}.");
+        }
+        $account = $about['account'] ?? null;
+        if (is_string($account) && $this->library->onAnyAccount(CoreAccounts::KIND, $account) === null) {
+            throw new StripeFakeException("There is no account {$account} below /v2.");
         }
         $signal = $this->add(self::SIGNAL, 'acctsig', $owner, [
             'account_details' => array_intersect_key($about, ['account' => 1, 'customer' => 1]) ?: null, 'account_evaluation' => $evaluation, 'type' => $type,

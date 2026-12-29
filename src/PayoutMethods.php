@@ -41,6 +41,9 @@ final readonly class PayoutMethods implements Endpoints
         '5555058260000100' => ['gbp', true], '4242424242424242' => ['usd', false], '5105105105105100' => ['usd', false],
     ];
 
+    /** Test accounts that Stripe blocks, or refuses for some payouts: https://docs.stripe.com/global-payouts/testing */
+    private const SPECIAL = ['000414141416', '000888888883', '006623456781', '00012330'];
+
     public function __construct(private MoneyObjects $objects) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -67,8 +70,11 @@ final readonly class PayoutMethods implements Endpoints
                     return new Response(200, $this->inVault($this->bankAccount($country, ['routing_number' => $given['routing_number'] ?? $given['sort_code'] ?? null] + $given, $request), $version));
                 },
                 "GET {$path}/{id}" => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->onVault($request, $version, "GET {$path}/{id}", $id, $country),
-                "POST {$path}/{id}/archive" => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->onVault($request, $version, "POST {$path}/{id}/archive", $id, $country, fn (Record $one) => $this->archive($one, true)),
-                "POST {$path}/{id}/unarchive" => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->onVault($request, $version, "POST {$path}/{id}/unarchive", $id, $country, fn (Record $one) => $this->archive($one, false)),
+                "POST {$path}/{id}/archive" => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->onVault($request, $version, "POST {$path}/{id}/archive", $id, $country, fn (Record $one) => $this->archive($one, true, $country === 'US' ? 'default_us_bank_account_cannot_be_archived' : 'default_gb_bank_account_cannot_be_archived')),
+                "POST {$path}/{id}/unarchive" => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->onVault($request, $version, "POST {$path}/{id}/unarchive", $id, $country, function (Record $one, array $given, RecordedRequest $request): void {
+                    $this->ensureRoom($one, $request);
+                    $this->archive($one, false);
+                }),
             ];
         }
         $us = 'POST '.self::VAULT.'/us_bank_accounts/{id}';
@@ -158,8 +164,13 @@ final readonly class PayoutMethods implements Endpoints
         if (! $isValid) {
             throw UnsupportedRequest::detail($request->method, $request->path, $country === 'US' ? 'a bank account in the US without an account number of 4 to 17 digits and a routing number of 9' : 'a bank account in Great Britain without an account number of 8 digits and a sort code of 6');
         }
-        $others = array_filter($this->objects->library->records(self::KIND, $request->account()), fn (Record $one): bool => $one->text('country') === $country && ! $one->is('archived'));
-        if (count($others) >= self::MOST) {
+        if (in_array($number, self::SPECIAL, true)) {
+            throw UnsupportedRequest::detail($request->method, $request->path, "the test account {$number}, which Stripe refuses for some payouts. Refuse the request in your test instead");
+        }
+        if ($this->count($country, $request) >= self::MOST) {
+            if (! str_starts_with($request->path, self::VAULT)) {
+                throw UnsupportedRequest::detail($request->method, $request->path, 'more than '.self::MOST.' bank accounts of a country for one recipient, because the documentation does not say how many payout methods Stripe allows');
+            }
             throw StripeError::documentedBelowV2($country === 'US' ? 'limit_us_bank_account' : 'limit_gb_bank_account', "The number of {$what} objects has exceeded the limit of ".self::MOST.'.', ['type' => 'quota_exceeded']);
         }
         $method = $this->objects->add(self::KIND, $name, $request->account(), [
@@ -169,6 +180,19 @@ final readonly class PayoutMethods implements Endpoints
         $this->objects->tell($method, 'created', self::PATH.'/payout_methods');
 
         return $method;
+    }
+
+    private function count(string $country, RecordedRequest $request): int
+    {
+        return count(array_filter($this->objects->library->records(self::KIND, $request->account()), fn (Record $one): bool => $one->text('country') === $country && ! $one->is('archived')));
+    }
+
+    private function ensureRoom(Record $method, RecordedRequest $request): void
+    {
+        $country = $method->text('country');
+        if ($country !== null && $method->is('archived') && $this->count($country, $request) >= self::MOST) {
+            throw UnsupportedRequest::detail($request->method, $request->path, 'unarchiving when there are '.self::MOST.' bank accounts already');
+        }
     }
 
     private function card(#[SensitiveParameter] mixed $data, RecordedRequest $request): Record
@@ -188,11 +212,11 @@ final readonly class PayoutMethods implements Endpoints
         return $method;
     }
 
-    private function archive(Record $method, bool $isArchived): void
+    private function archive(Record $method, bool $isArchived, string $code = 'default_payout_method_cannot_be_archived'): void
     {
         $account = $method->account === null ? null : $this->objects->library->onAnyAccount(CoreAccounts::KIND, $method->account);
         if ($isArchived && $account !== null && in_array($method->id, Tree::map($account->values, 'defaults.payout_methods'), true)) {
-            throw StripeError::documentedBelowV2('default_payout_method_cannot_be_archived', 'Returned when the PayoutMethod object is set as default_for_currency and cannot be archived.', ['type' => 'cannot_proceed']);
+            throw StripeError::documentedBelowV2($code, 'Returned when the PayoutMethod object is set as default_for_currency and cannot be archived.', ['type' => 'cannot_proceed']);
         }
         $method->values = ['archived' => $isArchived] + $method->values;
         $this->objects->tell($method, 'updated', self::PATH.'/payout_methods');
@@ -217,6 +241,9 @@ final readonly class PayoutMethods implements Endpoints
     {
         JsonInput::read($request, $version, $endpoint);
         $method = $this->objects->find(self::KIND, $id, $request->account());
+        if ($isArchived === false) {
+            $this->ensureRoom($method, $request);
+        }
         if ($isArchived !== null) {
             $this->archive($method, $isArchived);
         }

@@ -543,7 +543,7 @@ As at Stripe, most fields are null unless `include` names them, and an empty obj
 
 ### Payouts to other people
 
-From stripe-php 23.1, you can test Global Payouts, which send money from a financial account to people who need no Stripe Dashboard. You open a financial account in the Stripe Dashboard, so a test does it with `hasFinancialAccount()`:
+From stripe-php 22.1, you can test Global Payouts, which send money from a financial account to people who need no Stripe Dashboard. You open a financial account in the Stripe Dashboard, so a test does it with `hasFinancialAccount()`:
 
 ```php
 $from = $stripe->hasFinancialAccount(['usd' => 50000]);
@@ -698,7 +698,7 @@ Planned outcomes are used in order. One that is never used fails the test.
 | Accounts below `/v2` | `/v2/core/accounts` | create, retrieve, update, list, `close`, `reject`, `unreject` | from stripe-php 19.1, the last two from 24.0. No documents, test clocks, default payment methods, or accounts made with `/v1/accounts` |
 | | `/v2/core/accounts/{id}/persons` | create, retrieve, update, delete, list | no documents |
 | | `/v2/core/account_links`, `/v2/core/account_tokens`, `/v2/core/accounts/{id}/person_tokens` | create, and retrieve for tokens | |
-| Payouts below `/v2` | `/v2/money_management/financial_accounts`, `transactions` | retrieve, update, list | from stripe-php 23.1, like all of `/v2/money_management`. A test opens a financial account with `hasFinancialAccount()` |
+| Payouts below `/v2` | `/v2/money_management/financial_accounts`, `transactions` | retrieve, update, list | from stripe-php 22.1, like all of `/v2/money_management`. A test opens a financial account with `hasFinancialAccount()` |
 | | `/v2/money_management/financial_addresses` | create, retrieve, list, `credit` in test mode | |
 | | `/v2/money_management/transaction_entries`, `received_credits`, `adjustments` | retrieve, list | there are never adjustments |
 | | `/v2/money_management/outbound_payments` | create, retrieve, list, `cancel` | in the currency of the financial account. Bank accounts in the US and Great Britain, and Stripe's test cards |
@@ -891,7 +891,7 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | What Stripe asks for on an account below `/v2` | the list of an account in Great Britain | the list depends on the country and the capabilities |
 | The capabilities of an account below `/v2` that Stripe checks or has rejected, and what an account takes from an account token | they follow the documentation | not possible in the account used for the comparison |
 | An account that is only a recipient, and one whose losses are yours | the same as others | the account used for the comparison may not make them |
-| Payouts below `/v2`: balances, transactions, payout intents, checks of names, transfers in and the wording of their errors | they follow the documentation | a payout needs a bank account number, which the comparison may not send. Errors for unknown IDs, setup intents without a payout method, and what a recipient has to give Stripe were compared |
+| Payouts below `/v2`: balances, transactions, payout intents, checks of names, transfers in and the wording of their errors | they follow the documentation | a payout needs a bank account number, which the comparison may not send. A payout from outside the US needs a financial address, as documented for outbound payments. Errors for unknown IDs, setup intents without a payout method, and what a recipient has to give Stripe were compared |
 | Payouts by card, RTP and Fedwire to the US | allowed | Stripe allows them for a sender in the US, and the account used for the comparison is in Great Britain |
 | Catalogue imports, claimable sandboxes and account signals | they follow the documentation | only the errors for unknown IDs were compared |
 | `account.updated` and `capability.updated` for an account below `/v2` | sent only for `finishesOnboarding()` and `needsInformation()`, next to the events of `/v2` | not compared |
@@ -922,7 +922,7 @@ What Stripe says about a declined card is word for word, for the decline codes t
 
 - **Retries.** stripe-php's own HTTP client makes them, and the fake replaces it. The fake makes one attempt and adds no automatic idempotency key. Each recorded request shows how many retries were configured.
 - `request_log_url` in the errors below `/v2`. Stripe sends it, and the fake has no log to link to.
-- Payouts below `/v2` that change the currency, go to a bank account outside the US and Great Britain, or go to an account of your own. `estimated_fees`, `expected_arrival_date` and `receipt_url` are null. Stripe's test numbers for a failing payout do nothing: say what happens with `outboundPayment()` or `payoutIntent()`.
+- Payouts below `/v2` that change the currency, go to a bank account outside the US and Great Britain, or go to an account of your own. `estimated_fees`, `expected_arrival_date` and `receipt_url` are null. Stripe's test numbers for a payout that fails do nothing, and the ones that it blocks or refuses at once fail the test: say what happens with `outboundPayment()` or `payoutIntent()`.
 - Overcapture. With multicapture: API versions before 2025-03-31.basil, a part below the smallest charge, fees or transfers with several captures, and a partial refund that also takes back the fee or the transfer.
 - Card and account numbers, and payment methods other than cards, US bank accounts and bank transfers. For the others, use `staysProcessing()`.
 - Checkout choosing a currency by where the customer is. Name it with `currency`.

@@ -158,7 +158,8 @@ final readonly class RecordedRequest
     /** The connected account that the request was made for, or null for your own. */
     public function account(): ?string
     {
-        return $this->header('Stripe-Account') ?? ($this->takesContext() ? $this->header('Stripe-Context') : null);
+        // "The `Stripe-Context` header supersedes the `Stripe-Account` header." https://docs.stripe.com/context
+        return ($this->takesContext() ? $this->header('Stripe-Context') : null) ?? $this->header('Stripe-Account');
     }
 
     /**

@@ -107,6 +107,9 @@ final class OutboundPayments implements Endpoints
             throw StripeError::documentedBelowV2('account_not_configured_as_recipient', 'Error returned when the account is not configured as a recipient.');
         }
         $asked = Tree::get($given, 'to.currency');
+        if ($asked === null && Tree::get($given, 'to.payout_method') === null && count(array_filter(Tree::map($account->values, 'defaults.payout_methods'))) > 1) {
+            throw StripeError::documentedBelowV2('currency_required', 'Error returned when an OutboundPayment is created without a destination currency specified, no payout method is specified, and the recipient has more than one currency default pair set.');
+        }
         $method = $this->destination($account, Tree::get($given, 'to.payout_method'), is_string($asked) ? strtolower($asked) : $held);
         if (is_string($asked) && strtolower($asked) !== $method->text('currency')) {
             throw StripeError::documentedBelowV2('payout_method_unsupported_currency', 'Error returned when the payout method does not support the request\'s payout method currency.');
@@ -136,6 +139,7 @@ final class OutboundPayments implements Endpoints
             $method->is('archived') => ['payout_method_archived', 'Error returned when the payout method in the OutboundPayment/OutboundTransfer request is archived and invalid.'],
             $method->text('type') === 'card' && ! $method->is('is_debit') => ['card_payout_method_not_supported', 'Error returned when the provided Card payout method is not eligible for outbound payment or outbound transfer.'],
             $method->text('type') === 'card' && $method->number('exp_year') * 100 + $method->number('exp_month') < (int) gmdate('Ym') => ['payout_method_expired', 'Error returned when the provided payout method is expired.'],
+            self::isAbroad($account, $method) => ['invalid_payout_method_country', 'Error returned when the payout method country does not match the recipient account country.'],
             $method->text('country') === 'US' && $method->text('payments') !== 'eligible' => ['payout_method_disabled', 'Error returned when the payout method in the OutboundPayment/OutboundTransfer request is disabled and needs to be enabled via OutboundSetupIntent.'],
             default => null,
         };
@@ -143,30 +147,28 @@ final class OutboundPayments implements Endpoints
         return $error === null ? $method : throw StripeError::documentedBelowV2(...$error);
     }
 
+    private static function isAbroad(Record $account, Record $method): bool
+    {
+        return $method->text('type') === 'bank_account' && $method->text('country') !== Tree::get($account->values, 'identity.country');
+    }
+
     /** @param  array<array-key, mixed>  $options */
     private function ensureReachable(Record $account, Record $method, array $options, int $value, RecordedRequest $request): void
     {
         $asked = Tree::words($options, 'preferred_networks');
-        $active = $this->capabilities->active($account);
-        if ($method->text('type') === 'card') {
-            if ($options !== []) {
-                throw StripeError::documentedBelowV2('invalid_payout_method_options', 'Error returned when payout method options do not match the supplied payout method type.');
-            }
-            $open = in_array('cards', $active, true) ? ['cards' => self::MOST_ON_A_CARD] : [];
-        } else {
-            $networks = self::NETWORKS[(string) $method->text('country')] ?? [];
-            if (array_diff($asked, array_keys($networks)) !== []) {
-                throw StripeError::documentedBelowV2('network_not_supported_for_payout_method', 'Error returned when the requested networks are not supported for the provided payout method.');
-            }
-            if (Tree::map($options, 'preferred_network_options') !== [] && ! in_array('ach', $asked, true)) {
-                throw UnsupportedRequest::detail($request->method, $request->path, 'preferred_network_options without the network ach in preferred_networks');
-            }
-            $networks = $asked === [] ? $networks : array_intersect_key($networks, array_flip($asked));
-            // A wire needs its own routing number: https://docs.stripe.com/global-payouts/testing#test-bank-account-numbers
-            $networks = $method->text('fedwire_routing_number') === null ? array_diff_key($networks, ['fedwire' => 1]) : $networks;
-            $open = array_filter($networks, fn (string $name): bool => in_array("bank_accounts.{$name}", $active, true), ARRAY_FILTER_USE_KEY);
-            $open += in_array('bank_accounts.local', $active, true) && $asked === [] ? ['local' => 100_000_000] : [];
+        if ($method->text('type') === 'card' && $options !== []) {
+            throw StripeError::documentedBelowV2('invalid_payout_method_options', 'Error returned when payout method options do not match the supplied payout method type.');
         }
+        if (array_diff($asked, array_keys(self::NETWORKS[(string) $method->text('country')] ?? [])) !== []) {
+            throw StripeError::documentedBelowV2('network_not_supported_for_payout_method', 'Error returned when the requested networks are not supported for the provided payout method.');
+        }
+        if (Tree::map($options, 'preferred_network_options') !== [] && ! in_array('ach', $asked, true)) {
+            throw UnsupportedRequest::detail($request->method, $request->path, 'preferred_network_options without the network ach in preferred_networks');
+        }
+        if ($asked === ['fedwire'] && ! self::takesWires($method)) {
+            throw UnsupportedRequest::detail($request->method, $request->path, 'fedwire to a bank account that takes no wires. Stripe\'s test account 000123456789 with the routing number 110000000 does');
+        }
+        $open = $this->networks($account, $method, $asked);
         if ($open === []) {
             throw StripeError::documentedBelowV2('recipient_capability_not_active', 'The recipient has no active capability for this payout method.');
         }
@@ -175,6 +177,53 @@ final class OutboundPayments implements Endpoints
                 ? StripeError::documentedBelowV2('amount_too_large_for_payout_method', 'Error returned when the specified amount exceeds the payout method\'s amount limits.')
                 : StripeError::documentedBelowV2('amount_too_large_for_preferred_networks', 'Error returned when the amount is too large for the requested preferred_networks.');
         }
+    }
+
+    /**
+     * The networks that reach a payout method now, with the most that each takes.
+     *
+     * @param  list<string>  $asked
+     * @return array<string, int>
+     */
+    private function networks(Record $account, Record $method, array $asked): array
+    {
+        $active = $this->capabilities->active($account);
+        if ($method->text('type') === 'card') {
+            return in_array('cards', $active, true) ? ['cards' => self::MOST_ON_A_CARD] : [];
+        }
+        $open = [];
+        foreach (self::NETWORKS[(string) $method->text('country')] ?? [] as $name => $most) {
+            if (in_array("bank_accounts.{$name}", $active, true) && ($asked === [] || in_array($name, $asked, true)) && ($name !== 'fedwire' || self::takesWires($method))) {
+                $open[$name] = $most;
+            }
+        }
+
+        return $open + (in_array('bank_accounts.local', $active, true) && $asked === [] ? ['local' => 100_000_000] : []);
+    }
+
+    /** A wire needs a routing number for it, which the first of these test accounts has: https://docs.stripe.com/global-payouts/testing#test-bank-account-numbers */
+    private static function takesWires(Record $method): bool
+    {
+        return $method->text('fedwire_routing_number') !== null || [$method->text('routing_number'), $method->text('number')] === ['110000000', '000123456789'];
+    }
+
+    /**
+     * Why a payout that was fine when you asked for it cannot be made any more, as one of the reasons of a payout intent.
+     *
+     * @link https://docs.stripe.com/api/v2/money-management/payout-intents/object
+     *
+     * @param  list<string>  $asked
+     */
+    public function obstacle(string $recipient, Record $method, array $asked): ?string
+    {
+        $account = $this->objects->library->onAnyAccount(CoreAccounts::KIND, $recipient);
+
+        return match (true) {
+            $account === null || $account->is('closed') || ! PayoutCapabilities::isWanted($account) => 'account_not_configured_as_recipient',
+            $method->is('archived') => 'payout_method_invalid',
+            $this->networks($account, $method, $asked) === [] => 'recipient_capability_not_active',
+            default => null,
+        };
     }
 
     /**
@@ -192,6 +241,9 @@ final class OutboundPayments implements Endpoints
     {
         $given = JsonInput::read($request, $version, 'POST '.self::PATH);
         $plan = $this->plan($given, $request);
+        if ($plan['source']->text('country') !== 'US' && ! $this->money->hasAddress($plan['source'], $plan['currency'])) {
+            throw StripeError::documentedBelowV2('financial_address_creation_required', 'Error returned when there is no active financial address required for GB and EU OBPs or OBTs.');
+        }
         $check = $this->checked($given, $plan, $request);
         if ($this->money->available($plan['source'], $plan['currency']) < $plan['value']) {
             throw StripeError::documentedBelowV2('insufficient_funds', 'Error returned when the balance of provided financial account and balance type in the OutboundPayment/OutboundTransfer request does not have enough funds.', ['type' => 'insufficient_funds']);
@@ -370,6 +422,9 @@ final class OutboundPayments implements Endpoints
             throw StripeError::documentedBelowV2('recipient_verification_account_not_configured_as_recipient', 'Error returned when the recipient account in the RECVER request is not configured as a recipient.');
         }
         $method = $this->methods->known($id, $recipient) ?? throw StripeError::documentedBelowV2('recipient_verification_payout_method_not_found', 'Error returned when the payout method in the request cannot be identified.');
+        if (self::isAbroad($account, $method)) {
+            throw StripeError::documentedBelowV2('recipient_verification_invalid_payout_method_country', 'Error returned when the payout method country does not match the recipient account country.');
+        }
         if ($method->text('country') !== 'GB') {
             throw StripeError::documentedBelowV2('recipient_verification_invalid_payout_method_currency', 'Error returned when the country and currency of the payout method means it does not require recipient verification.');
         }
@@ -405,6 +460,14 @@ final class OutboundPayments implements Endpoints
         }
 
         return $check;
+    }
+
+    /** Whether a new check would match, without making one. */
+    public function isRightName(string $recipient, Record $method): bool
+    {
+        $account = $this->objects->library->onAnyAccount(CoreAccounts::KIND, $recipient);
+
+        return $account !== null && self::compare(...[...$this->holder($account), $method])[0] === 'match';
     }
 
     /** @return array{string, string} The legal name, and whether it is of a person or a business. */
@@ -446,7 +509,12 @@ final class OutboundPayments implements Endpoints
 
     public function knownCheck(?string $id, ?string $owner): ?Record
     {
-        return $id === null ? null : $this->objects->library->record(self::CHECK, $id, $owner);
+        $check = $id === null ? null : $this->objects->library->record(self::CHECK, $id, $owner);
+        if ($check !== null) {
+            $this->ensureCurrent($check);
+        }
+
+        return $check;
     }
 
     /** "Stripe uses the most recent CoP check for the recipient and payout method." */

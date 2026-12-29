@@ -66,11 +66,12 @@ final readonly class PayoutIntents implements Endpoints
         $given = JsonInput::read($request, $version, 'POST '.self::PATH);
         $plan = $this->payments->plan($given, $request);
         $this->ensureDate($given, $request);
+        $this->ensureSchedulable($given, $plan, $request->account());
         $intent = $this->objects->add(self::KIND, 'poi', $request->account(), [
             'confirmation_method' => $given['confirmation_method'] ?? 'automatic', 'metadata' => MoneyObjects::metadata($given), 'given' => $given, 'status' => 'pending',
             'status_transitions' => ['canceled_at' => null, 'posted_at' => null, 'processing_at' => null, 'requires_action_at' => null],
         ]);
-        $this->prepare($intent, $plan, $request);
+        $this->prepare($intent, $plan);
         $this->objects->tell($intent, 'created', self::PATH);
         $this->objects->tell($intent, (string) $intent->text('status'), self::PATH, isAsked: false);
 
@@ -82,7 +83,7 @@ final readonly class PayoutIntents implements Endpoints
      *
      * @param  array{value: int, currency: string, source: Record, recipient: string, method: Record, options: array<array-key, mixed>|null}  $plan
      */
-    private function prepare(Record $intent, array $plan, RecordedRequest $request): void
+    private function prepare(Record $intent, array $plan): void
     {
         $given = $intent->map('given');
         $check = null;
@@ -92,10 +93,6 @@ final readonly class PayoutIntents implements Endpoints
         }
         $isUnclear = $check?->text('status') === 'awaiting_acknowledgement';
         $isManual = $intent->text('confirmation_method') === 'manual';
-        if ($isUnclear && isset($given['schedule_options'])) {
-            $this->objects->library->forget($intent);
-            throw StripeError::documentedBelowV2('schedule_options_incompatible_with_confirmation_required', 'A payout that has to be confirmed cannot be scheduled.');
-        }
         $amount = MoneyObjects::amount($plan['value'], $plan['currency']);
         $intent->values = [
             'amount' => $amount, 'description' => $given['description'] ?? null,
@@ -108,6 +105,37 @@ final readonly class PayoutIntents implements Endpoints
         $isManual || $isUnclear
             ? $this->askFor($intent, ['confirm' => ['fields_to_review' => [...($isManual ? ['estimated_fees'] : []), ...($check !== null ? ['recipient_verification'] : [])], 'reason' => $isManual ? 'manually_requested' : 'automatically_required'], 'type' => 'confirm'])
             : $this->turn($intent, 'pending');
+    }
+
+    /**
+     * "You can't schedule a PayoutIntent that requires confirmation"
+     *
+     * @link https://docs.stripe.com/global-payouts/send-money
+     *
+     * @param  array<string, mixed>  $given
+     * @param  array{value: int, currency: string, source: Record, recipient: string, method: Record, options: array<array-key, mixed>|null}  $plan
+     */
+    private function ensureSchedulable(array $given, array $plan, ?string $owner): void
+    {
+        if (! isset($given['schedule_options']) || ! OutboundPayments::needsCheck($plan['source'], $plan['method'])) {
+            return;
+        }
+        $status = $this->payments->lastCheck($plan['recipient'], $plan['method'], $owner)?->text('status');
+        if ($status === 'awaiting_acknowledgement' || (! in_array($status, ['verified', 'acknowledged'], true) && ! $this->payments->isRightName($plan['recipient'], $plan['method']))) {
+            throw StripeError::documentedBelowV2('schedule_options_incompatible_with_confirmation_required', 'A payout that has to be confirmed cannot be scheduled.');
+        }
+    }
+
+    /**
+     * "If a scheduled payout fails, create a new PayoutIntent instead of retrying it." What Stripe answers to a retry is not documented.
+     *
+     * @link https://docs.stripe.com/global-payouts/send-money
+     */
+    private function ensureNotScheduled(Record $intent, RecordedRequest $request): void
+    {
+        if ($intent->map('schedule_options') !== [] && ($intent->map('next_action')['type'] ?? null) === 'handle_failure') {
+            throw UnsupportedRequest::detail($request->method, $request->path, 'trying a scheduled payout again. Create a new payout intent');
+        }
     }
 
     private function checkName(string $recipient, Record $method, ?string $owner): ?Record
@@ -168,6 +196,7 @@ final readonly class PayoutIntents implements Endpoints
         $given = JsonInput::read($request, $version, 'POST '.self::PATH.'/{id}');
         $intent = $this->objects->find(self::KIND, $id, $request->account());
         $this->ensureEditable($intent);
+        $this->ensureNotScheduled($intent, $request);
         if (Tree::nulls(array_diff_key($request->params, ['metadata' => 1])) !== []) {
             throw UnsupportedRequest::detail($request->method, $request->path, 'null for a field of a payout intent');
         }
@@ -176,10 +205,11 @@ final readonly class PayoutIntents implements Endpoints
         if (isset($given['schedule_options'])) {
             $this->ensureDate(['confirmation_method' => $intent->text('confirmation_method')] + $new, $request);
         }
+        $this->ensureSchedulable($new, $plan, $intent->account);
         $was = $intent->text('status');
         $intent->values = ['given' => $new, 'metadata' => MoneyObjects::metadata($given, $intent)] + $intent->values;
         if (isset($given['to'])) {
-            $this->prepare($intent, $plan, $request);
+            $this->prepare($intent, $plan);
         } else {
             $intent->values = array_intersect_key($new, ['description' => 1, 'recipient_notification' => 1, 'schedule_options' => 1, 'statement_descriptor' => 1]) + $intent->values;
         }
@@ -192,12 +222,16 @@ final readonly class PayoutIntents implements Endpoints
     }
 
     /** "Confirming moves the PayoutIntent to `pending`", and "also acknowledges the Confirmation of Payee result". */
-    private function confirm(Record $intent): void
+    private function confirm(Record $intent, RecordedRequest $request): void
     {
         if ($intent->text('status') !== 'requires_action') {
             throw StripeError::documentedBelowV2('payout_intent_not_confirmable', 'Error returned when a payout intent is not confirmable. A payout intent is only confirmable when it has status=requires_action.');
         }
+        $this->ensureNotScheduled($intent, $request);
         $check = $this->payments->knownCheck($intent->text('check'), $intent->account);
+        if ($check?->text('status') === 'expired') {
+            throw UnsupportedRequest::detail($request->method, $request->path, 'a payout whose recipient has another name since the check. Call refresh_recipient_verification first');
+        }
         if ($check?->text('status') === 'awaiting_acknowledgement') {
             $this->payments->acknowledge($check);
         }
@@ -267,8 +301,14 @@ final readonly class PayoutIntents implements Endpoints
         if ($source === null || $method === null || ! is_int($value)) {
             return;
         }
-        if ($this->money->available($source, $currency) < $value) {
-            $this->askFor($intent, ['handle_failure' => ['failure_message' => null, 'failure_reason' => 'insufficient_funds'], 'type' => 'handle_failure']);
+        // "you must complete a new check before your next payout", and what Stripe does with this one is not documented.
+        if ($this->payments->knownCheck($intent->text('check'), $intent->account)?->text('status') === 'expired') {
+            throw new StripeFakeException("The recipient of the payout intent {$intent->id} has another name since Stripe checked it. Call refresh_recipient_verification first.");
+        }
+        $obstacle = $this->payments->obstacle($this->text($intent, 'to.recipient'), $method, Tree::words($intent->values, 'to.payout_method_options.bank_account.preferred_networks'))
+            ?? ($this->money->available($source, $currency) < $value ? 'insufficient_funds' : null);
+        if ($obstacle !== null) {
+            $this->askFor($intent, ['handle_failure' => ['failure_message' => null, 'failure_reason' => $obstacle], 'type' => 'handle_failure']);
             $this->objects->tell($intent, 'requires_action', self::PATH, isAsked: false);
 
             return;
