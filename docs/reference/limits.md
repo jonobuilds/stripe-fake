@@ -25,7 +25,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 ### Checkout and pages
 
 - Checkout choosing a currency by where the customer is. Name it with `currency`.
-- Pages and files: hosted invoices, PDFs, the customer portal and the Checkout page have no address that opens.
+- Pages and files: hosted invoices, PDFs, the customer portal and the Checkout page have no address that opens. The fake keeps the name and size of an uploaded file, and not its content.
 
 ### Subscriptions and invoices
 

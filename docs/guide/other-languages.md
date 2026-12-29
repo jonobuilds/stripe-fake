@@ -8,13 +8,13 @@ description: Test Stripe code in Go, Rust, JavaScript, Python, Ruby and other la
 
 stripe-fake is written in PHP, but your application doesn't have to be. Run the fake as a [local server](/guide/local-server), and point the official Stripe library of your language at it. Your code stays the same, and only the address and the key change.
 
-The program from npm needs no PHP. Start it before your tests, on Linux or on a Mac with Apple Silicon:
+The program from npm needs no PHP. Start it before your tests, on Linux, macOS or Windows:
 
 ```bash
 npx stripe-fake
 ```
 
-For other computers, use the [Composer package](/guide/local-server#starting-the-server).
+[Starting the server](/guide/local-server#starting-the-server) says which computers it runs on, and how to use the Composer package instead.
 
 ::: warning Experimental
 The command and the `/_fake` address can still change in any release.
@@ -257,6 +257,10 @@ npx stripe-fake --forward-to=http://localhost:3000/stripe/webhook
 ```
 
 [Receiving webhooks](/guide/local-server#receiving-webhooks) shows how to do that for a single test, and how to wait until your application has handled them.
+
+## Uploading files
+
+Most libraries have a separate address for uploads. [Uploading files](/guide/local-server#uploading-files) shows how to set it.
 
 ## Any other language
 
