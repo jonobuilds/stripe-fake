@@ -71,8 +71,9 @@ if ($listener === false) {
     fwrite(fopen('php://stderr', 'w'), "Cannot listen on port {$port}: {$why}\n");
     exit(1);
 }
-echo 'stripe-fake is listening on http://'.stream_socket_get_name($listener, false)."\n";
+$address = 'http://'.stream_socket_get_name($listener, false);
+echo "stripe-fake is listening on {$address}\n";
 flush();
 
-$server = new Server($forwardTo === null ? [] : [$forwardTo => $secret], $speed);
+$server = new Server($forwardTo === null ? [] : [$forwardTo => $secret], $address, $speed);
 (new Loop($server, new Courier($forwardTo === null ? null : fopen('php://stderr', 'w')), $listener, $starter?->input))->run();

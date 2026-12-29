@@ -44,6 +44,7 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
         private readonly Events $events,
         private readonly OutcomeQueue $failures,
         private readonly Accounts $accounts,
+        private readonly PageAddresses $pages = new PageAddresses,
         private readonly IdempotencyKeys $idempotencyKeys = new IdempotencyKeys,
     ) {
         $routes = array_merge(...array_map(fn (Endpoints $some): array => $some->routes(), $endpoints));
@@ -88,7 +89,7 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
             }
 
             return [
-                json_encode($response->body === [] ? new stdClass : $response->body, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION),
+                $this->pages->in(json_encode($response->body === [] ? new stdClass : $response->body, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION)),
                 $response->status,
                 new CaseInsensitiveArray([
                     'Content-Type' => 'application/json',

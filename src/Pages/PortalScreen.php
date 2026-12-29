@@ -1,0 +1,693 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake\Pages;
+
+use JonoBuilds\StripeFake\ApiVersion;
+use JonoBuilds\StripeFake\BrowserSetup;
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\Inside;
+use JonoBuilds\StripeFake\Library;
+use JonoBuilds\StripeFake\Record;
+use JonoBuilds\StripeFake\Server\Answer;
+use JonoBuilds\StripeFake\SetupIntents;
+use JonoBuilds\StripeFake\StripeError;
+use JonoBuilds\StripeFake\Tree;
+
+/**
+ * The customer portal. Everything that a customer changes goes through Stripe's own endpoints, so it follows the same rules and sends the
+ * same events. What the portal does with them follows the documentation.
+ *
+ * @internal
+ *
+ * @link https://docs.stripe.com/customer-management
+ */
+final readonly class PortalScreen
+{
+    private const REASONS = [
+        'too_expensive' => 'It is too expensive', 'missing_features' => 'I need more features', 'switched_service' => 'I found another service', 'unused' => 'I do not use it enough',
+        'customer_service' => 'The customer service was not good enough', 'too_complex' => 'It is too hard to use', 'low_quality' => 'The quality was not good enough', 'other' => 'Another reason',
+    ];
+
+    public function __construct(private Library $library, private Inside $inside, private SetupIntents $setups) {}
+
+    /**
+     * @param  array<array-key, mixed>  $query
+     * @param  array<array-key, mixed>  $form
+     */
+    public function answer(Record $session, string $method, array $query, array $form): Answer
+    {
+        try {
+            return $method === 'POST' ? $this->act($session, $form) : $this->show($session, $query);
+        } catch (Refused|StripeFakeException|StripeError $problem) {
+            try {
+                return $this->show($session, $method === 'POST' ? $form : [], $problem->getMessage());
+            } catch (Refused $again) {
+                return Html::say('This cannot be done here', $again->getMessage(), $this->path($session).'?view=home', 'To the start of the portal');
+            }
+        }
+    }
+
+    /**
+     * The page on which a customer signs in. Stripe sends them an email with a link then.
+     *
+     * @link https://docs.stripe.com/customer-management/activate-no-code-customer-portal
+     *
+     * @param  array<array-key, mixed>  $form
+     */
+    public function signIn(Record $configuration, string $method, array $form): Answer
+    {
+        $problem = null;
+        if ($method === 'POST') {
+            $email = strtolower(Html::text($form, 'email'));
+            foreach (array_reverse(Tree::map($this->inside->call('GET /v1/customers', ['limit' => 100, 'email' => Html::text($form, 'email')], $configuration->account, ApiVersion::newest()), 'data')) as $customer) {
+                if ($email !== '' && strtolower(Html::text($customer, 'email')) === $email) {
+                    $session = $this->inside->call('POST /v1/billing_portal/sessions', ['customer' => Html::text($customer, 'id'), 'configuration' => $configuration->id], $configuration->account, ApiVersion::newest());
+
+                    return Html::go((string) parse_url(Html::text($session, 'url'), PHP_URL_PATH));
+                }
+            }
+            $problem = 'There is no customer with this email address.';
+        }
+
+        return Html::page('Sign in', '<div class="box"><h1>Manage your billing</h1><p>Stripe sends a link to this address. Here the portal opens at once.</p>'.Html::problem($problem)
+            .'<form method="post">'.Html::field('Email', 'email', Html::text($form, 'email'), ['type' => 'email']).'<button class="main wide">Sign in</button></form></div>', isNarrow: true);
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $query
+     */
+    private function show(Record $session, array $query, ?string $problem = null): Answer
+    {
+        $flow = $session->map('flow');
+        $type = Html::text($flow, 'type');
+        $view = Html::text($query, 'view');
+        if ($view === '') {
+            $view = ['payment_method_update' => 'card', 'subscription_cancel' => 'cancel', 'subscription_update' => 'update', 'subscription_update_confirm' => 'confirm', 'customer_update' => 'details', 'subscription_pause' => 'pause'][$type] ?? 'home';
+            $query['subscription'] = Html::text($flow, "{$type}.subscription");
+        }
+        if ($view === 'done') {
+            return $this->done($session);
+        }
+
+        return match ($view) {
+            'card' => $this->cardPage($session, $query, $problem),
+            'cancel' => $this->cancelPage($session, $this->subscription($session, $query), $problem),
+            'update' => $this->updatePage($session, $this->subscription($session, $query), $query, $problem),
+            'confirm' => $this->confirmPage($session, $this->subscription($session, $query), Html::text($query, 'price'), Html::text($query, 'quantity'), $problem),
+            'details' => $this->detailsPage($session, $query, $problem),
+            'pause' => throw new Refused('stripe-fake does not support pausing a subscription in the portal.'),
+            default => $this->home($session, $problem),
+        };
+    }
+
+    /** @param  array<array-key, mixed>  $form */
+    private function act(Record $session, array $form): Answer
+    {
+        $customer = $session->text('customer') ?? '';
+        $do = Html::text($form, 'do');
+        switch ($do) {
+            case 'card':
+                $this->ensureEnabled($session, 'payment_method_update');
+
+                return $this->saveCard($session, $form);
+            case 'approve':
+            case 'refuse':
+                return $this->afterApproval($session, $do === 'approve', $form);
+            case 'default':
+                $this->ensureEnabled($session, 'payment_method_update');
+                $this->ask($session, 'POST /v1/customers/{id}', ['invoice_settings' => ['default_payment_method' => Html::text($this->ownCard($session, $form), 'id')]], $customer);
+
+                return $this->home($session, notice: 'This is your default payment method now.');
+            case 'remove':
+                $this->ensureEnabled($session, 'payment_method_update');
+                $this->ask($session, 'POST /v1/payment_methods/{id}/detach', [], Html::text($this->ownCard($session, $form), 'id'));
+
+                return $this->home($session, notice: 'The payment method was removed.');
+            case 'use-default':
+                $this->ensureEnabled($session, 'payment_method_update');
+                $this->ask($session, 'POST /v1/subscriptions/{id}', ['default_payment_method' => ''], Html::text($this->subscription($session, $form), 'id'));
+
+                return $this->home($session, notice: 'This subscription uses your default payment method now.');
+            case 'details':
+                $this->ensureEnabled($session, 'customer_update');
+                $this->saveDetails($session, $form);
+
+                return $this->finish($session, 'customer_update', 'Your details were saved.');
+            case 'cancel':
+                return $this->cancel($session, $this->subscription($session, $form), $form);
+            case 'stay':
+                return $this->takeOffer($session, $this->subscription($session, $form));
+            case 'renew':
+                $this->ensureEnabled($session, 'subscription_cancel');
+                $this->ask($session, 'POST /v1/subscriptions/{id}', ['cancel_at_period_end' => 'false'], Html::text($this->subscription($session, $form), 'id'));
+
+                return $this->home($session, notice: 'Your subscription goes on.');
+            case 'review':
+                $this->ensureChanged($this->subscription($session, $form), $form);
+
+                return $this->confirmPage($session, $this->subscription($session, $form), Html::text($form, 'price'), Html::text($form, 'quantity'), null);
+            case 'confirm':
+                return $this->update($session, $this->subscription($session, $form), $form);
+            default:
+                return $this->home($session);
+        }
+    }
+
+    private function home(Record $session, ?string $problem = null, ?string $notice = null): Answer
+    {
+        $customer = $this->ask($session, 'GET /v1/customers/{id}', [], $session->text('customer') ?? '');
+        $cards = $this->cards($session);
+        $default = Html::text($customer, 'invoice_settings.default_payment_method');
+        $subscriptions = $this->subscriptions($session);
+        $written = $this->top($session).Html::problem($problem).($notice === null ? '' : '<p class="notice" role="status">'.Html::e($notice).'</p>').'<h2>Subscriptions</h2>';
+        foreach ($subscriptions as $subscription) {
+            $written .= $this->subscriptionBox($session, $subscription, $cards);
+        }
+        $written .= $subscriptions === [] ? '<p class="soft">There is no subscription.</p>' : '';
+        if ($this->isEnabled($session, 'payment_method_update')) {
+            $written .= '<h2>Payment methods</h2><div class="box">'.($cards === [] ? '<p class="soft">None is saved.</p>' : '<ul class="rows">');
+            foreach ($cards as $id => $card) {
+                $buttons = $id === $default ? '<span class="soft">Default</span>' : Html::button('Make default', 'default', ['card' => $id]);
+                $buttons .= $id === $default && $subscriptions !== [] ? '' : Html::button('Remove', 'remove', ['card' => $id]);
+                $written .= '<li class="row"><span>'.Html::e(self::cardName($card)).'</span><span class="actions">'.$buttons.'</span></li>';
+            }
+            $written .= ($cards === [] ? '' : '</ul>').'<a class="button" href="?view=card">Add a payment method</a></div>';
+        }
+        if ($this->isEnabled($session, 'customer_update')) {
+            $written .= '<h2>Billing details</h2><div class="box"><dl>';
+            foreach (['name' => 'Name', 'email' => 'Email', 'phone' => 'Phone'] as $field => $name) {
+                $written .= Html::text($customer, $field) === '' ? '' : Html::row($name, Html::text($customer, $field));
+            }
+            $address = implode(', ', array_filter(array_map(fn (string $line): string => Html::text($customer, "address.{$line}"), ['line1', 'line2', 'city', 'state', 'postal_code', 'country'])));
+            $written .= ($address === '' ? '' : Html::row('Address', $address)).'</dl><div class="actions"><a class="button" href="?view=details">Change details</a></div></div>';
+        }
+        if ($this->isEnabled($session, 'invoice_history')) {
+            $written .= $this->invoices($session);
+        }
+
+        return Html::page('Your billing', $written, isNarrow: true);
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $subscription
+     * @param  array<string, array<array-key, mixed>>  $cards
+     */
+    private function subscriptionBox(Record $session, array $subscription, array $cards): string
+    {
+        $id = Html::text($subscription, 'id');
+        $written = '<div class="box field">';
+        foreach (Tree::map($subscription, 'items.data') as $item) {
+            $written .= '<p class="total">'.Html::e($this->nameOf($session, $item)).'<br><span class="soft">'.Html::e($this->priceOf(is_array($item) ? Tree::get($item, 'price') : null, Html::number($item, 'quantity'))).'</span></p>';
+        }
+        $isEnding = Tree::get($subscription, 'cancel_at_period_end') === true || Html::number($subscription, 'cancel_at') > 0;
+        $end = Html::number($subscription, 'items.data.0.current_period_end');
+        $written .= '<p>'.Html::e(match (true) {
+            $isEnding => 'Ends on '.Html::date(Html::number($subscription, 'cancel_at') ?: $end),
+            Html::text($subscription, 'status') === 'trialing' => 'Free until '.Html::date(Html::number($subscription, 'trial_end')),
+            Html::text($subscription, 'status') === 'active' => 'Renews on '.Html::date($end),
+            default => 'Status: '.str_replace('_', ' ', Html::text($subscription, 'status')),
+        }).'</p>';
+        $own = Html::text($subscription, 'default_payment_method');
+        if ($own !== '' && isset($cards[$own]) && $this->isEnabled($session, 'payment_method_update')) {
+            $written .= '<p class="soft">Paid with '.Html::e(self::cardName($cards[$own])).', whatever your default payment method is.</p>';
+        }
+        $written .= '<div class="actions">';
+        if ($own !== '' && $this->isEnabled($session, 'payment_method_update')) {
+            $written .= Html::button('Use my default payment method', 'use-default', ['subscription' => $id]);
+        }
+        $canChange = Html::text($subscription, 'schedule') === '';
+        if ($this->isEnabled($session, 'subscription_update') && $canChange && ! $isEnding && count(Tree::map($subscription, 'items.data')) === 1) {
+            $written .= '<a class="button" href="?view=update&amp;subscription='.$id.'">Change plan</a>';
+        }
+        if ($this->isEnabled($session, 'subscription_cancel') && $canChange) {
+            $written .= $isEnding ? Html::button('Do not cancel', 'renew', ['subscription' => $id]) : '<a class="button" href="?view=cancel&amp;subscription='.$id.'">Cancel subscription</a>';
+        }
+
+        return "{$written}</div></div>";
+    }
+
+    private function invoices(Record $session): string
+    {
+        $written = '';
+        foreach (Tree::map($this->ask($session, 'GET /v1/invoices', ['customer' => $session->text('customer'), 'limit' => 100]), 'data') as $invoice) {
+            if (Html::text($invoice, 'hosted_invoice_url') !== '') {
+                $written .= '<li class="row"><a href="/i/'.Html::e(Html::text($invoice, 'id')).'">'.Html::e(Html::date(Html::number($invoice, 'created'))).'</a><span>'
+                    .Html::e(Html::money(Html::number($invoice, 'total'), Html::text($invoice, 'currency')).', '.Html::text($invoice, 'status')).'</span></li>';
+            }
+        }
+
+        return '<h2>Invoices</h2><div class="box">'.($written === '' ? '<p class="soft">There is none yet.</p>' : "<ul class=\"rows\">{$written}</ul>").'</div>';
+    }
+
+    /** @param  array<array-key, mixed>  $form */
+    private function cardPage(Record $session, array $form, ?string $problem): Answer
+    {
+        $this->ensureEnabled($session, 'payment_method_update');
+
+        return $this->form($session, 'Add a payment method', 'card', Html::problem($problem).'<div>'.Html::card($form).Html::field('Name on the card', 'name', Html::text($form, 'name'), [], false).'</div><p class="soft">It becomes your default payment method.</p>', 'Save');
+    }
+
+    /** @param  array<array-key, mixed>  $form */
+    private function saveCard(Record $session, array $form): Answer
+    {
+        $card = CardForm::read($form);
+        $setup = $this->ask($session, 'POST /v1/setup_intents', [
+            'customer' => $session->text('customer'), 'payment_method' => $card, 'automatic_payment_methods' => ['enabled' => 'true', 'allow_redirects' => 'never'], 'usage' => 'off_session', 'confirm' => 'true',
+        ]);
+        if (Html::text($setup, 'status') === 'requires_action') {
+            return CardForm::approve($card, 'To save it for later payments.', Html::hidden(['view' => 'card', 'setup' => Html::text($setup, 'id'), 'name' => Html::text($form, 'name')]));
+        }
+
+        return $this->useCard($session, $setup, Html::text($form, 'name'));
+    }
+
+    /** @param  array<array-key, mixed>  $form */
+    private function afterApproval(Record $session, bool $isApproved, array $form): Answer
+    {
+        $setup = $this->ask($session, 'GET /v1/setup_intents/{id}', [], Html::text($form, 'setup'));
+        if (Html::text($setup, 'customer') !== $session->text('customer')) {
+            throw new Refused('This card belongs to somebody else.');
+        }
+        $browser = new BrowserSetup($this->setups, Html::text($setup, 'id'));
+        if (! $isApproved) {
+            $browser->failsAuthentication();
+
+            throw new Refused('We could not authenticate your card. Try again, or use another one.');
+        }
+        $browser->completesAuthentication();
+
+        return $this->useCard($session, $setup, Html::text($form, 'name'));
+    }
+
+    /** @param  array<array-key, mixed>  $setup */
+    private function useCard(Record $session, array $setup, string $name): Answer
+    {
+        $card = Html::text($setup, 'payment_method');
+        if ($name !== '') {
+            $this->ask($session, 'POST /v1/payment_methods/{id}', ['billing_details' => ['name' => $name]], $card);
+        }
+        $this->ask($session, 'POST /v1/customers/{id}', ['invoice_settings' => ['default_payment_method' => $card]], $session->text('customer') ?? '');
+
+        return $this->finish($session, 'payment_method_update', 'Your payment method was saved.');
+    }
+
+    /** @param  array<array-key, mixed>  $form */
+    private function detailsPage(Record $session, array $form, ?string $problem): Answer
+    {
+        $this->ensureEnabled($session, 'customer_update');
+        $allowed = Tree::words($this->features($session), 'customer_update.allowed_updates');
+        $known = Html::text($form, 'do') === 'details' ? $form : $this->ask($session, 'GET /v1/customers/{id}', [], $session->text('customer') ?? '');
+        $written = Html::problem($problem);
+        foreach (['name' => 'Name', 'email' => 'Email', 'phone' => 'Phone'] as $field => $name) {
+            $written .= in_array($field, $allowed, true) ? Html::field($name, $field, Html::text($known, $field), $field === 'email' ? ['type' => 'email'] : [], $field === 'email') : '';
+        }
+        $written .= in_array('address', $allowed, true) ? '<h2>Billing address</h2>'.Html::address('address', Tree::map($known, 'address')) : '';
+        $written .= in_array('shipping', $allowed, true) ? '<h2>Delivery address</h2>'.Html::field('Name', 'shipping[name]', Html::text($known, 'shipping.name')).Html::address('shipping[address]', Tree::map($known, 'shipping.address')) : '';
+        $written .= in_array('tax_id', $allowed, true) ? '<p class="soft">stripe-fake does not support changing a tax ID here.</p>' : '';
+
+        return $this->form($session, 'Billing details', 'details', $written, 'Save');
+    }
+
+    /** @param  array<array-key, mixed>  $form */
+    private function saveDetails(Record $session, array $form): void
+    {
+        $new = array_intersect_key($form, array_flip(array_diff(Tree::words($this->features($session), 'customer_update.allowed_updates'), ['tax_id'])));
+        if ($new !== []) {
+            $this->ask($session, 'POST /v1/customers/{id}', Library::named($new), $session->text('customer') ?? '');
+        }
+    }
+
+    /** @param  array<array-key, mixed>  $subscription */
+    private function cancelPage(Record $session, array $subscription, ?string $problem): Answer
+    {
+        $this->ensureEnabled($session, 'subscription_cancel');
+        $features = Tree::map($this->features($session), 'subscription_cancel');
+        $isAtEnd = Html::text($features, 'mode') !== 'immediately';
+        $written = Html::problem($problem).'<p>'.Html::e($this->namesOf($session, $subscription)).'</p><p>'.($isAtEnd ? 'You can use it until '.Html::e(Html::date(Html::number($subscription, 'items.data.0.current_period_end'))).'.' : 'It ends at once.').'</p>';
+        if (Tree::get($features, 'cancellation_reason.enabled') === true) {
+            $written .= '<fieldset><legend>Why are you cancelling? <span class="soft">(optional)</span></legend>';
+            foreach (Tree::words($features, 'cancellation_reason.options') as $reason) {
+                $written .= '<label class="choice"><input type="radio" name="feedback" value="'.Html::e($reason).'"><span>'.Html::e(self::REASONS[$reason] ?? $reason).'</span></label>';
+            }
+            $written .= '</fieldset><div class="field"><label for="comment">Anything else? <span class="soft">(optional)</span></label><textarea id="comment" name="comment" rows="3"></textarea></div>';
+        }
+        $offer = $this->offer($session);
+
+        return $this->form($session, 'Cancel your subscription', 'cancel', Html::hidden(['subscription' => Html::text($subscription, 'id')]).$written
+            .($offer === null ? '' : '<p class="notice">Stay, and get '.Html::e($offer).'. <button name="do" value="stay">Keep my subscription</button></p>'), 'Cancel subscription');
+    }
+
+    /** What a flow offers to a customer who wants to cancel. */
+    private function offer(Record $session): ?string
+    {
+        $coupon = Html::text($session->map('flow'), 'subscription_cancel.retention.coupon_offer.coupon');
+        if ($coupon === '') {
+            return null;
+        }
+        $found = $this->ask($session, 'GET /v1/coupons/{id}', [], $coupon);
+
+        return Html::text($found, 'percent_off') !== '' ? Html::text($found, 'percent_off').'% off' : Html::money(Html::number($found, 'amount_off'), Html::text($found, 'currency')).' off';
+    }
+
+    /** @param  array<array-key, mixed>  $subscription */
+    private function takeOffer(Record $session, array $subscription): Answer
+    {
+        if ($this->offer($session) === null) {
+            throw new Refused('There is no offer.');
+        }
+        $this->ask($session, 'POST /v1/subscriptions/{id}', ['discounts' => [['coupon' => Html::text($session->map('flow'), 'subscription_cancel.retention.coupon_offer.coupon')]]], Html::text($subscription, 'id'));
+
+        return $this->finish($session, 'subscription_cancel', 'Your subscription goes on, for less.');
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $subscription
+     * @param  array<array-key, mixed>  $form
+     */
+    private function cancel(Record $session, array $subscription, array $form): Answer
+    {
+        $this->ensureEnabled($session, 'subscription_cancel');
+        $features = Tree::map($this->features($session), 'subscription_cancel');
+        $said = array_filter(['feedback' => Html::text($form, 'feedback'), 'comment' => Html::text($form, 'comment')], fn (string $text): bool => $text !== '');
+        $details = $said === [] ? [] : ['cancellation_details' => $said];
+        if (Html::text($features, 'mode') === 'immediately') {
+            $proration = Html::text($features, 'proration_behavior');
+            $this->ask($session, 'DELETE /v1/subscriptions/{id}', $details + ($proration === 'none' ? [] : ['prorate' => 'true', 'invoice_now' => $proration === 'always_invoice' ? 'true' : 'false']), Html::text($subscription, 'id'));
+        } else {
+            $this->ask($session, 'POST /v1/subscriptions/{id}', $details + ['cancel_at_period_end' => 'true'], Html::text($subscription, 'id'));
+        }
+
+        return $this->finish($session, 'subscription_cancel', 'Your subscription was cancelled.');
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $subscription
+     * @param  array<array-key, mixed>  $form
+     */
+    private function updatePage(Record $session, array $subscription, array $form, ?string $problem): Answer
+    {
+        $this->ensureEnabled($session, 'subscription_update');
+        $allowed = Tree::words($this->features($session), 'subscription_update.default_allowed_updates');
+        $now = Html::text($subscription, 'items.data.0.price.id');
+        $chosen = Html::text($form, 'price') === '' ? $now : Html::text($form, 'price');
+        $written = Html::problem($problem);
+        if (in_array('price', $allowed, true)) {
+            $written .= '<fieldset><legend>Choose a plan</legend>';
+            foreach ($this->offered($session) as $id => [$product, $price]) {
+                $written .= '<label class="choice"><input type="radio" name="price" value="'.Html::e($id).'"'.($id === $chosen ? ' checked' : '').'><span>'.Html::e($product).($id === $now ? ' <span class="soft">(current)</span>' : '').'</span><span>'.Html::e($this->priceOf($price, 1)).'</span></label>';
+            }
+            $written .= '</fieldset>';
+        }
+        $quantity = Html::text($form, 'quantity') === '' ? Html::text($subscription, 'items.data.0.quantity') : Html::text($form, 'quantity');
+        $written .= in_array('quantity', $allowed, true) ? Html::field('Quantity', 'quantity', $quantity, ['type' => 'number', 'min' => 1]) : '';
+
+        return $this->form($session, 'Change your plan', 'review', Html::hidden(['subscription' => Html::text($subscription, 'id')]).$written, 'Continue');
+    }
+
+    /**
+     * What the customer may choose.
+     *
+     * @return array<string, array{string, array<array-key, mixed>}> The name of the product and the price, by the ID of the price.
+     */
+    private function offered(Record $session): array
+    {
+        $offered = [];
+        foreach (Tree::map($this->features($session), 'subscription_update.products') as $product) {
+            foreach (Tree::words(is_array($product) ? $product : [], 'prices') as $id) {
+                $price = $this->ask($session, 'GET /v1/prices/{id}', [], $id);
+                if (Tree::get($price, 'active') === true) {
+                    $offered[$id] = [$this->product($session, Html::text($product, 'product')), $price];
+                }
+            }
+        }
+
+        return $offered;
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $subscription
+     * @param  array<array-key, mixed>  $form
+     */
+    private function ensureChanged(array $subscription, array $form): void
+    {
+        $price = Html::text($form, 'price');
+        $quantity = Html::text($form, 'quantity');
+        if (($price === '' || $price === Html::text($subscription, 'items.data.0.price.id')) && ($quantity === '' || $quantity === Html::text($subscription, 'items.data.0.quantity'))) {
+            throw new Refused('Choose something else than what you have now.');
+        }
+    }
+
+    /**
+     * What the customer agrees to, with what it costs.
+     *
+     * @param  array<array-key, mixed>  $subscription
+     */
+    private function confirmPage(Record $session, array $subscription, string $price, string $quantity, ?string $problem): Answer
+    {
+        $this->ensureEnabled($session, 'subscription_update');
+        $change = $this->change($session, $subscription, $price, $quantity);
+        $item = Tree::map($change, 'items.0');
+        $found = $this->ask($session, 'GET /v1/prices/{id}', [], Html::text($item, 'price'));
+        $written = Html::problem($problem).'<dl>'.Html::row('Now', $this->namesOf($session, $subscription).', '.$this->priceOf(Tree::get($subscription, 'items.data.0.price'), Html::number($subscription, 'items.data.0.quantity')))
+            .Html::row('From now on', $this->product($session, Html::text($found, 'product')).', '.$this->priceOf($found, Html::number($item, 'quantity')));
+        try {
+            $preview = $this->ask($session, 'POST /v1/invoices/create_preview', [
+                'customer' => $session->text('customer'), 'subscription' => Html::text($subscription, 'id'), 'subscription_details' => array_intersect_key($change, ['items' => 1, 'proration_behavior' => 1, 'billing_cycle_anchor' => 1, 'trial_end' => 1]),
+                ...(isset($change['discounts']) ? ['discounts' => $change['discounts']] : []),
+            ]);
+            $isNow = ($change['proration_behavior'] ?? null) === 'always_invoice' || isset($change['billing_cycle_anchor']) || isset($change['trial_end']);
+            $written .= Html::row($isNow ? 'To pay now' : 'Your next invoice', Html::money(Html::number($preview, 'amount_due'), Html::text($preview, 'currency')), true);
+        } catch (StripeFakeException|StripeError) {
+            // Without a sum, because the fake cannot preview this change.
+        }
+
+        return $this->form($session, 'Confirm the change', 'confirm', Html::hidden(['subscription' => Html::text($subscription, 'id'), 'price' => $price, 'quantity' => $quantity]).$written.'</dl>', 'Confirm');
+    }
+
+    /**
+     * What the change sends to Stripe.
+     *
+     * @param  array<array-key, mixed>  $subscription
+     * @return array<string, mixed>
+     */
+    private function change(Record $session, array $subscription, string $price, string $quantity): array
+    {
+        $features = Tree::map($this->features($session), 'subscription_update');
+        $flow = Tree::map($session->map('flow'), 'subscription_update_confirm');
+        $isFromFlow = $price === '' && $quantity === '' && Html::text($flow, 'subscription') === Html::text($subscription, 'id');
+        if (count(Tree::map($subscription, 'items.data')) !== 1) {
+            throw new Refused('The portal cannot change a subscription with several products.');
+        }
+        $old = Html::text($subscription, 'items.data.0.price.id');
+        if ($isFromFlow) {
+            [$price, $quantity] = [Html::text($flow, 'items.0.price'), Html::text($flow, 'items.0.quantity')];
+        }
+        $price = $price === '' ? $old : $price;
+        if ($price !== $old && ! isset($this->offered($session)[$price])) {
+            throw new Refused("The configuration of the portal does not offer the price {$price}.");
+        }
+        foreach (['price' => $price !== $old, 'quantity' => $quantity !== '' && $quantity !== Html::text($subscription, 'items.data.0.quantity')] as $what => $isChanged) {
+            if ($isChanged && ! $isFromFlow && ! in_array($what, Tree::words($features, 'default_allowed_updates'), true)) {
+                throw new Refused("The configuration of the portal does not let customers change the {$what}.");
+            }
+        }
+        if ($quantity !== '' && preg_match('/^[1-9]\d{0,8}$/', $quantity) !== 1) {
+            throw new Refused('Type a quantity of 1 or more.');
+        }
+        if (Tree::map($features, 'schedule_at_period_end.conditions') !== []) {
+            throw new Refused('stripe-fake does not support schedule_at_period_end of the portal, which makes some changes at the end of the period.');
+        }
+        $isTrial = Html::text($subscription, 'status') === 'trialing';
+        $count = $quantity === '' ? Html::text($subscription, 'items.data.0.quantity') : $quantity;
+
+        return [
+            'items' => [['id' => Html::text($subscription, 'items.data.0.id'), 'price' => $price, ...($count === '' ? [] : ['quantity' => $count])]],
+            'proration_behavior' => Html::text($features, 'proration_behavior') ?: 'none',
+            ...(Html::text($features, 'billing_cycle_anchor') === 'now' ? ['billing_cycle_anchor' => 'now'] : []),
+            ...($isTrial && Html::text($features, 'trial_update_behavior') !== 'continue_trial' ? ['trial_end' => 'now'] : []),
+            ...($isFromFlow && Tree::map($flow, 'discounts') !== [] ? ['discounts' => array_map(fn (mixed $one): array => array_filter(is_array($one) ? $one : []), Tree::map($flow, 'discounts'))] : []),
+        ];
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $subscription
+     * @param  array<array-key, mixed>  $form
+     */
+    private function update(Record $session, array $subscription, array $form): Answer
+    {
+        $this->ensureEnabled($session, 'subscription_update');
+        $this->ask($session, 'POST /v1/subscriptions/{id}', $this->change($session, $subscription, Html::text($form, 'price'), Html::text($form, 'quantity')), Html::text($subscription, 'id'));
+
+        return $this->finish($session, Html::text($session->map('flow'), 'type') === 'subscription_update' ? 'subscription_update' : 'subscription_update_confirm', 'Your subscription was changed.');
+    }
+
+    /** After what a flow was for, the customer goes where the application wants them. */
+    private function finish(Record $session, string $type, string $notice): Answer
+    {
+        $flow = $session->map('flow');
+        if (Html::text($flow, 'type') !== $type) {
+            return $this->home($session, notice: $notice);
+        }
+
+        return match (Html::text($flow, 'after_completion.type')) {
+            'redirect' => Html::go(Html::text($flow, 'after_completion.redirect.return_url')),
+            'portal_homepage' => Html::go($this->path($session).'?view=home'),
+            default => Html::go($this->path($session).'?view=done'),
+        };
+    }
+
+    private function done(Record $session): Answer
+    {
+        $own = Html::text($session->map('flow'), 'after_completion.hosted_confirmation.custom_message');
+
+        return Html::say('Done', $own === '' ? 'Your change was saved.' : $own, $this->returnTo($session), 'Go back');
+    }
+
+    private function form(Record $session, string $title, string $do, string $fields, string $button): Answer
+    {
+        $isFlow = Html::text($session->map('flow'), 'type') !== '';
+        $return = $this->returnTo($session);
+        $back = $isFlow ? ($return !== null && Html::opens($return) ? '<p><a href="'.Html::e($return).'">Back</a></p>' : '') : '<p><a href="?view=home">Back</a></p>';
+
+        return Html::page($title, "{$back}<div class=\"box\"><h1>".Html::e($title).'</h1><form method="post" action="'.$this->path($session).'">'.Html::hidden(['view' => $do === 'review' ? 'update' : $do])."{$fields}<button class=\"main wide\" name=\"do\" value=\"{$do}\">".Html::e($button).'</button></form></div>', isNarrow: true);
+    }
+
+    private function top(Record $session): string
+    {
+        $return = $this->returnTo($session);
+        $headline = Html::text($this->configuration($session)->map('business_profile'), 'headline');
+
+        return ($return !== null && Html::opens($return) ? '<p><a href="'.Html::e($return).'">Back</a></p>' : '').'<h1>'.Html::e($headline === '' ? 'Your billing' : $headline).'</h1>';
+    }
+
+    private function returnTo(Record $session): ?string
+    {
+        return $session->text('return_url') ?? $this->configuration($session)->text('default_return_url');
+    }
+
+    private function path(Record $session): string
+    {
+        return (string) parse_url($session->text('url') ?? '', PHP_URL_PATH);
+    }
+
+    private function configuration(Record $session): Record
+    {
+        return $this->library->record('billing_portal.configuration', $session->text('configuration') ?? '', $session->account) ?? throw new Refused('The configuration of this portal is gone.');
+    }
+
+    /** @return array<array-key, mixed> */
+    private function features(Record $session): array
+    {
+        $configuration = $this->configuration($session);
+
+        return Tree::set($configuration->map('features'), 'subscription_update.products', $configuration->values['features.subscription_update.products'] ?? []);
+    }
+
+    private function isEnabled(Record $session, string $feature): bool
+    {
+        return Tree::get($this->features($session), "{$feature}.enabled") === true;
+    }
+
+    private function ensureEnabled(Record $session, string $feature): void
+    {
+        if (! $this->isEnabled($session, $feature)) {
+            throw new Refused("The configuration of the portal does not have {$feature}. Turn it on with features[{$feature}][enabled] of /v1/billing_portal/configurations.");
+        }
+    }
+
+    /** @return list<array<array-key, mixed>> */
+    private function subscriptions(Record $session): array
+    {
+        return array_values(array_filter(
+            Tree::map($this->ask($session, 'GET /v1/subscriptions', ['customer' => $session->text('customer'), 'limit' => 100]), 'data'),
+            fn (mixed $one): bool => is_array($one) && ! in_array($one['status'] ?? '', ['incomplete', 'incomplete_expired', 'canceled'], true),
+        ));
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $given
+     * @return array<array-key, mixed>
+     */
+    private function subscription(Record $session, array $given): array
+    {
+        foreach ($this->subscriptions($session) as $one) {
+            if ($one['id'] === Html::text($given, 'subscription')) {
+                return $one;
+            }
+        }
+
+        throw new Refused('This customer has no such subscription, or it has ended.');
+    }
+
+    /** @return array<string, array<array-key, mixed>> By ID. */
+    private function cards(Record $session): array
+    {
+        $cards = [];
+        foreach (Tree::map($this->ask($session, 'GET /v1/customers/{id}/payment_methods', ['limit' => 100], $session->text('customer') ?? ''), 'data') as $card) {
+            $cards[Html::text($card, 'id')] = is_array($card) ? $card : [];
+        }
+
+        return $cards;
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $form
+     * @return array<array-key, mixed>
+     */
+    private function ownCard(Record $session, array $form): array
+    {
+        return $this->cards($session)[Html::text($form, 'card')] ?? throw new Refused('This customer has no such payment method.');
+    }
+
+    /** @param  array<array-key, mixed>  $card */
+    private static function cardName(array $card): string
+    {
+        $type = Html::text($card, 'type');
+        $last4 = Html::text($card, "{$type}.last4");
+        $name = $type === 'card' ? ucfirst(Html::text($card, 'card.brand')) : CardForm::nameOf($type);
+
+        return $name.($last4 === '' ? '' : " ending in {$last4}");
+    }
+
+    /** @param  array<array-key, mixed>  $subscription */
+    private function namesOf(Record $session, array $subscription): string
+    {
+        return implode(' and ', array_map(fn (mixed $item): string => $this->nameOf($session, $item), Tree::map($subscription, 'items.data')));
+    }
+
+    private function nameOf(Record $session, mixed $item): string
+    {
+        return $this->product($session, Html::text($item, 'price.product'));
+    }
+
+    private function product(Record $session, string $id): string
+    {
+        try {
+            return Html::text($this->ask($session, 'GET /v1/products/{id}', [], $id), 'name');
+        } catch (StripeError) {
+            return $id; // It was deleted.
+        }
+    }
+
+    private function priceOf(mixed $price, int $quantity): string
+    {
+        $currency = Html::text($price, 'currency');
+        $interval = Html::interval(is_array($price) ? $price['recurring'] ?? null : null);
+        if (Html::text($price, 'unit_amount') === '') {
+            return "Billed {$interval}";
+        }
+
+        return Html::money(Html::number($price, 'unit_amount') * max(1, $quantity), $currency)." {$interval}".($quantity > 1 ? " for {$quantity}" : '');
+    }
+
+    /**
+     * @param  array<string, mixed>  $params
+     * @return array<string, mixed>
+     */
+    private function ask(Record $session, string $endpoint, array $params = [], string $id = ''): array
+    {
+        return $this->inside->call($endpoint, $params, $session->account, ApiVersion::newest(), $id);
+    }
+}
