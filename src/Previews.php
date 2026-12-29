@@ -56,7 +56,8 @@ final readonly class Previews implements Endpoints
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
         $params = Parameters::read($request, $version, self::CREATE, ['automatic_tax', 'coupon', 'currency', 'customer', 'customer_details', 'discounts', 'subscription', 'subscription_details']);
-        if (! $params->has('subscription') && ! $params->has('subscription_details')) {
+        // Older API versions look for what waits, as the older endpoint does. Checked in Stripe test mode on 2026-12-29.
+        if (! $version->isBefore(ApiVersion::March2025) && ! $params->has('subscription') && ! $params->has('subscription_details')) {
             throw StripeError::billingRule('A preview needs a subscription, or the subscription_details[items] of a new one.');
         }
 
@@ -80,17 +81,21 @@ final readonly class Previews implements Endpoints
             throw StripeError::refusedValue('A preview takes a currency or a subscription, not both.', 'currency');
         }
         $subscription = $id === null ? null : $this->billing->subscription($id, $request->account()) ?? throw StripeError::noSuchSubscription($id, 'subscription');
+        $isWithout = false;
         if ($subscription === null && $customer !== null && ! $details->has("{$prefix}items")) {
-            $subscription = array_values($this->billing->running($customer->id))[0] ?? throw StripeError::nothingUpcoming();
+            $subscription = array_values($this->billing->running($customer->id))[0] ?? null;
+            $isWithout = $subscription === null;
         }
         if ($subscription !== null && $details->has("{$prefix}billing_mode")) {
             throw StripeError::billingRule('A preview of a subscription that exists uses the billing mode of that subscription.');
         }
         $customer ??= $subscription === null ? null : $this->vault->customer($subscription->customer, $request->account());
         $customer = $this->described($customer, $params, $request->account()) ?? throw StripeError::missingInvoiceCustomer();
-        $preview = $subscription === null
-            ? $this->ofNew($customer, $params, $details, $prefix, $version)
-            : $this->ofChange($this->reduced($subscription, $params, $details, $prefix, $version), $customer, $this->reader->change($subscription, $details, $version, $prefix), $subscription, $details, $prefix, $version);
+        $preview = match (true) {
+            $isWithout => $this->ofWaiting($customer, $params, $details, $prefix, $version),
+            $subscription === null => $this->ofNew($customer, $params, $details, $prefix, $version),
+            default => $this->ofChange($this->reduced($subscription, $params, $details, $prefix, $version), $customer, $this->reader->change($subscription, $details, $version, $prefix), $subscription, $details, $prefix, $version),
+        };
 
         $preview->isKept = $isKept;
         $body = $preview->toArray($version);
@@ -121,6 +126,32 @@ final readonly class Previews implements Endpoints
         $described->taxExempt = $details->oneOf('tax_exempt', ['exempt', 'none', 'reverse']) ?? $described->taxExempt;
 
         return $described;
+    }
+
+    /**
+     * Invoice items wait for the next invoice of a customer even when there is no subscription.
+     *
+     * Checked in Stripe test mode on 2026-12-29.
+     */
+    private function ofWaiting(Customer $customer, Parameters $params, Parameters $details, string $prefix, ApiVersion $version): Invoice
+    {
+        foreach (self::FOR_PREVIEW as $name) {
+            if ($details->has("{$prefix}{$name}")) {
+                throw StripeError::billingRule('A preview of a change needs a subscription, or the items of a new one.');
+            }
+        }
+        $currency = $params->string('currency') ?? $customer->currency;
+        $waiting = $currency === null ? [] : $this->billing->waitingOf($customer, null, $currency);
+        if ($currency === null || $waiting === []) {
+            throw StripeError::nothingUpcoming();
+        }
+        $preview = Invoice::previewOfWaiting($customer, $currency, PlanChanges::newestFirst($waiting));
+        $preview->discounts = $this->discounts->readFor($params, new Purchase($customer->id, $customer->account, $currency, null, $preview->created), $version, $preview->discounts);
+        $preview->automaticTax = $this->taxRates->automatic($params);
+        $preview->automaticTax?->ensureFits($waiting, []);
+        $preview->locate();
+
+        return $preview;
     }
 
     private function ofNew(Customer $customer, Parameters $params, Parameters $details, string $prefix, ApiVersion $version): Invoice

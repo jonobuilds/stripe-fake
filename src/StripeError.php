@@ -886,7 +886,7 @@ final class StripeError extends Exception
     /** @link https://docs.stripe.com/error-codes#invoice-upcoming-none */
     public static function nothingUpcoming(): self
     {
-        return self::invalidRequest(404, 'invoice_upcoming_none', 'This customer has no subscription that goes on, so there is no upcoming invoice.');
+        return self::invalidRequest(404, 'invoice_upcoming_none', 'This customer has no subscription that goes on and no invoice items that wait, so there is no upcoming invoice.');
     }
 
     /** @link https://docs.stripe.com/error-codes#invoice-not-editable */
