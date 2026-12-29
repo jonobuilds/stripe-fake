@@ -14,17 +14,16 @@ The command and the `/_fake` address can still change in any release.
 
 ## Starting the server
 
-With npm, you need no PHP. It runs on macOS and Linux:
+The command comes with the Composer package, so you need PHP 8.3 or later:
 
 ```bash
-npx stripe-fake
-```
-
-With Composer, it comes with the package:
-
-```bash
+composer require --dev jonobuilds/stripe-fake
 vendor/bin/stripe-fake
 ```
+
+::: info Without PHP
+An npm package for macOS and Linux that needs no PHP is ready in the repository, but is not published yet.
+:::
 
 The server listens on `http://127.0.0.1:12111`, which only your own computer can reach. `--port=8080` chooses another port, and `--port=0` any that is free. The first line of the output has the address.
 
@@ -66,10 +65,10 @@ Send a `DELETE` to `/_fake` with the key of the test. The server forgets that St
 
 ## Rust
 
-The `stripe-fake` crate starts the server for your tests, gives each a key, and checks for problems at the end. Install the command first, through npm or Composer:
+The `stripe-fake` crate starts the server for your tests, gives each a key, and checks for problems at the end. It is not on crates.io yet, so add it from the repository. Install the command through Composer first:
 
 ```bash
-cargo add --dev stripe-fake
+cargo add --dev stripe-fake --git https://github.com/jonobuilds/stripe-fake
 ```
 
 ```rust
@@ -91,18 +90,19 @@ In a Laravel Rust application with the community package [laravel-cashier](https
 Nothing has to be set up for the crate, apart from the command itself:
 
 ```yaml
-- run: npm install
+- run: composer install
 - run: cargo test
 ```
 
 For another language, start the server in the background before your tests:
 
 ```yaml
-- run: npx stripe-fake &
+- run: composer install
+- run: vendor/bin/stripe-fake &
 - run: go test ./...
 ```
 
 ## What is missing
 
 - File uploads.
-- Windows. Use the Composer package there.
+- Windows, where it has not been tried.
