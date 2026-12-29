@@ -21,7 +21,7 @@ final readonly class Periods
     public function lines(Subscription $subscription, ApiVersion $version): array
     {
         return $subscription->isPartial()
-            ? $this->parts($subscription, $subscription->periodStart, $subscription->periodEnd, $version)
+            ? [...$this->parts($subscription, $subscription->periodStart, $subscription->periodEnd, $version), ...$this->usage($subscription)]
             : $this->catalogue->invoiceLines($subscription);
     }
 
@@ -49,11 +49,26 @@ final readonly class Periods
             return $this->catalogue->invoiceLines($subscription);
         }
 
-        return $isProrated ? $this->parts($subscription, $subscription->startDate, $subscription->periodEnd, $version) : [];
+        return $isProrated ? [...$this->parts($subscription, $subscription->startDate, $subscription->periodEnd, $version), ...$this->usage($subscription)] : [];
     }
 
     /**
-     * Each item for a time that is not one full period. Newer API versions bill every period in it apart.
+     * What is billed by usage, which has no share of a period. It comes after the shares of the other items.
+     *
+     * Checked in Stripe test mode on 2026-12-29, on 2023-10-16 and 2025-08-27.basil.
+     *
+     * @return list<InvoiceLine>
+     */
+    private function usage(Subscription $subscription): array
+    {
+        return array_merge(...array_map(
+            fn (SubscriptionItem $item): array => $item->isMetered() ? $this->catalogue->usageLines($subscription, $item) : [],
+            $subscription->items,
+        ));
+    }
+
+    /**
+     * Each item that is not billed by usage, for a time that is not one full period. Newer API versions bill every period in it apart.
      *
      * @param  bool  $isMore  Whether the time before it was billed already.
      * @return list<InvoiceLine>
@@ -63,6 +78,9 @@ final readonly class Periods
         $off = $this->discountsOf($subscription);
         $lines = [];
         foreach ($subscription->items as $item) {
+            if ($item->isMetered()) {
+                continue;
+            }
             $parts = $subscription->partsOf($start, $end, $version->billsClassically());
             if ($version->billsClassically()) {
                 $amount = array_sum(array_map(fn (array $part): int => self::share($item->costs() - $off[$item->id], $part['end'] - $part['start'], $part['length']), $parts));
@@ -97,7 +115,7 @@ final readonly class Periods
         $sums = Sums::of($lines, $subscription->discounts, []);
         $off = [];
         foreach ($lines as $line) {
-            $off[$line->item->id] = $sums->off($line->id);
+            $off[$line->item->id] = ($off[$line->item->id] ?? 0) + $sums->off($line->id);
         }
 
         return $off;

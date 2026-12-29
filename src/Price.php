@@ -4,13 +4,17 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use LogicException;
 
 /** @internal */
 final class Price
 {
-    /** @link https://docs.stripe.com/api/prices/create "at most 12 decimal places" */
-    private const DECIMALS = 12;
+    /** Stripe takes "at most 12 decimal places". Two halves of them keep every product below what an integer holds. */
+    private const HALF_OF_DECIMALS = 6;
+
+    /** The largest quantity and the largest sum that can be counted without a float. */
+    private const MOST = 1_000_000_000_000;
 
     public readonly string $id;
 
@@ -32,13 +36,16 @@ final class Price
     public array $metadata = [];
 
     /**
-     * @param  string  $amount  In the smallest unit of the currency, with decimals when it has a fraction of one.
+     * @param  string|null  $amount  In the smallest unit of the currency, with decimals when it has a fraction of one. Null when the tiers say it.
      * @param  array{interval: string, interval_count: int}|null  $recurring  Null for a one-time price.
+     * @param  'graduated'|'volume'|null  $tiersMode
+     * @param  list<Tier>  $tiers
+     * @param  array{divide_by: int, round: string}|null  $transform  How a quantity becomes a number of packages.
      */
     public function __construct(
         public readonly string $product,
         public readonly string $currency,
-        public readonly string $amount,
+        public readonly ?string $amount,
         public readonly ?array $recurring,
         public string $taxBehaviour,
         public readonly ?string $account,
@@ -46,6 +53,9 @@ final class Price
         public readonly string $usageType = 'licensed',
         public readonly ?string $meter = null,
         public readonly ?string $aggregateUsage = null,
+        public readonly ?string $tiersMode = null,
+        public readonly array $tiers = [],
+        public readonly ?array $transform = null,
     ) {
         $this->id = $id ?? Id::make('price');
         $this->created = time();
@@ -109,13 +119,115 @@ final class Price
         return (int) gmmktime($hour, $minute, $second, $month, min($day, $lastDay), $year);
     }
 
-    /** What a number of these cost. A fraction of the smallest unit is rounded, and half of one goes up. Checked in Stripe test mode on 2026-12-28. */
+    /** @return 'per_unit'|'tiered' */
+    public function scheme(): string
+    {
+        return $this->tiers === [] ? 'per_unit' : 'tiered';
+    }
+
+    /** What a number of these cost. What is billed by usage costs nothing before it is used, and an invoice asks for its parts then. */
     public function total(int $quantity): int
     {
-        [$whole, $fraction] = explode('.', $this->amount) + [1 => ''];
-        $one = 10 ** self::DECIMALS;
+        return $this->isMetered() ? 0 : array_sum(array_column($this->parts($quantity), 'amount'));
+    }
 
-        return (int) $whole * $quantity + intdiv((int) str_pad($fraction, self::DECIMALS, '0') * $quantity + intdiv($one, 2), $one);
+    /**
+     * The lines that an invoice has for a quantity, each rounded for itself. Even a quantity of zero pays what the first tier costs once.
+     *
+     * Checked in Stripe test mode on 2026-12-28, on 2023-08-16, 2025-02-24.acacia, 2025-08-27.basil and 2026-12-16.endive.
+     *
+     * @link https://docs.stripe.com/subscriptions/pricing-models/tiered-pricing
+     *
+     * @return non-empty-list<PricePart>
+     */
+    public function parts(int $quantity): array
+    {
+        $parts = [];
+        foreach ($this->used($quantity) as $number => $units) {
+            $tier = $this->tiers[$number];
+            $name = 'tier '.($number + 1);
+            $parts[] = new PricePart($units, $tier->unit ?? '0', self::times($tier->unit ?? '0', $units), $name);
+            if ($tier->flat !== null) {
+                $parts[] = new PricePart(0, null, $tier->flat, "{$name}, flat amount");
+            }
+        }
+
+        return $parts === [] ? [new PricePart($quantity, $this->unit(), self::times($this->unit(), $this->packages($quantity)))] : $parts;
+    }
+
+    /** What one unit costs, which is that of the first tier before anything is used. */
+    public function unit(): string
+    {
+        return $this->amount ?? $this->tiers[0]->unit ?? '0';
+    }
+
+    /** Whether it costs more than the fake can count, and than Stripe has payments for. */
+    public function isTooMuch(int $quantity): bool
+    {
+        $sum = (float) $this->amount * $this->packages($quantity);
+        foreach ($this->used($quantity) as $number => $units) {
+            $sum += (float) $this->tiers[$number]->unit * $units + (float) $this->tiers[$number]->flat;
+        }
+
+        return $sum > 99_999_999;
+    }
+
+    /**
+     * How many units each tier has. With "volume", the tier of the whole quantity has them all.
+     *
+     * @link https://docs.stripe.com/api/prices/object#price_object-tiers_mode
+     *
+     * @return array<int, int> By the place of the tier. Empty without tiers.
+     */
+    private function used(int $quantity): array
+    {
+        $used = [];
+        $before = 0;
+        foreach ($this->tiers as $number => $tier) {
+            $isLast = $tier->upTo === null || $quantity <= $tier->upTo;
+            if ($this->tiersMode === 'graduated' || $isLast) {
+                $used[$number] = ($isLast ? $quantity : $tier->upTo) - ($this->tiersMode === 'graduated' ? $before : 0);
+            }
+            if ($isLast) {
+                break;
+            }
+            $before = $tier->upTo;
+        }
+
+        return $used;
+    }
+
+    /** @link https://docs.stripe.com/api/prices/object#price_object-transform_quantity */
+    private function packages(int $quantity): int
+    {
+        return $this->transform === null
+            ? $quantity
+            : intdiv($quantity + ($this->transform['round'] === 'up' ? $this->transform['divide_by'] - 1 : 0), $this->transform['divide_by']);
+    }
+
+    /**
+     * A fraction of the smallest unit is rounded, and half of one goes up. Checked in Stripe test mode on 2026-12-28.
+     *
+     * @link https://docs.stripe.com/api/prices/create#create_price-unit_amount_decimal
+     */
+    private static function times(string $amount, int $quantity): int
+    {
+        if ($quantity > self::MOST || (float) $amount * $quantity > self::MOST) {
+            throw new StripeFakeException("stripe-fake does not support {$quantity} units of a price at {$amount} each, because the sum is too large to count exactly.");
+        }
+        [$whole, $fraction] = explode('.', $amount) + [1 => ''];
+        [$high, $low] = str_split(str_pad($fraction, 2 * self::HALF_OF_DECIMALS, '0'), self::HALF_OF_DECIMALS);
+        $one = 10 ** self::HALF_OF_DECIMALS;
+        $lowest = (int) $low * $quantity;
+        $highest = (int) $high * $quantity + intdiv($lowest, $one);
+
+        return (int) $whole * $quantity + intdiv($highest, $one) + ($highest % $one >= intdiv($one, 2) ? 1 : 0);
+    }
+
+    /** An amount as a whole number. Null when it has a fraction of the smallest unit. */
+    public static function whole(?string $amount): ?int
+    {
+        return $amount === null || str_contains($amount, '.') ? null : (int) $amount;
     }
 
     /**
@@ -129,7 +241,7 @@ final class Price
             'id' => $this->id,
             'object' => 'price',
             'active' => $this->isActive,
-            'billing_scheme' => 'per_unit',
+            'billing_scheme' => $this->scheme(),
             'created' => $this->created,
             'currency' => $this->currency,
             'custom_unit_amount' => null,
@@ -140,11 +252,10 @@ final class Price
             'product' => $this->product,
             'recurring' => $this->recurring === null ? null : [...$this->recurring, 'usage_type' => $this->usageType, 'aggregate_usage' => $this->aggregateUsage, 'meter' => $this->meter],
             'tax_behavior' => $this->taxBehaviour,
-            'tiers_mode' => null,
-            'transform_quantity' => null,
+            'tiers_mode' => $this->tiersMode,
+            'transform_quantity' => $this->transform,
             'type' => $this->type(),
-            // Null when the amount has a fraction of the smallest unit.
-            'unit_amount' => str_contains($this->amount, '.') ? null : (int) $this->amount,
+            'unit_amount' => self::whole($this->amount),
             'unit_amount_decimal' => $this->amount,
         ], $version);
     }

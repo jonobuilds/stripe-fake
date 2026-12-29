@@ -212,9 +212,20 @@ final readonly class Expansion
     /** Whether a record does not have a field that a request names, which is no mistake. */
     private function isAbsent(string $kind, string $field, mixed $id, ?string $account, ApiVersion $version): bool
     {
+        if ($field === 'tiers') {
+            return $this->tiers($id, $account) === [];
+        }
         $record = is_string($id) ? $this->library->record($kind, $id, $account) : null;
 
         return $record !== null && Specification::has($kind, $field, $version) && ! isset($record->values[$field]);
+    }
+
+    /** @return list<Tier> */
+    private function tiers(mixed $price, ?string $account): array
+    {
+        $price = is_string($price) ? $this->library->find('price', $price, $account) : null;
+
+        return $price instanceof Price ? $price->tiers : [];
     }
 
     /**
@@ -241,6 +252,7 @@ final readonly class Expansion
                 'has_more' => false,
                 'url' => "/v1/customers/{$id}/tax_ids",
             ],
+            $name === 'price.tiers', $name === 'plan.tiers' => array_map(fn (Tier $tier): array => $tier->toArray(), $this->tiers($id, $account)),
             $name === 'charge.refunds' => $this->refunds($id, $account, $version),
             $name === 'invoice.payments' && $invoice !== null => $invoice->payments($version),
             // https://docs.stripe.com/changelog/dahlia/2026-05-27/invoice-object-amount-paid-off-stripe-property

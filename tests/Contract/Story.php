@@ -70,7 +70,7 @@ final class Story
     /** @return array<string, Closure(self): void> */
     public static function all(): array
     {
-        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...CreditStories::all(), ...QuoteStories::all(), ...ScheduleStories::all(), ...OtherStories::all()];
+        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...CreditStories::all(), ...QuoteStories::all(), ...ScheduleStories::all(), ...TierStories::all(), ...OtherStories::all()];
     }
 
     /** @return array<string, mixed> The whole story. */
@@ -308,7 +308,7 @@ final class Story
                 is_array($value) => $this->comparable($value),
                 is_int($value) && $value > 1_000_000_000 => 'hour '.(int) round(($value - $this->start) / 3600),
                 $name === 'description' && is_string($value) && str_starts_with($value, 'Chargeback ') => substr($value, 0, 21),
-                $name === 'description' && is_string($value) && preg_match('/^(\d+ × |Trial |Free trial |Unused time|Remaining time|Time on )/u', $value) === 1 => 'made by Stripe',
+                $name === 'description' && is_string($value) && preg_match('/^(\d+ × |Trial |Free trial |Unused time|Remaining time|Time on |.* \(tier \d)/iu', $value) === 1 => 'made by Stripe',
                 is_string($value) && preg_match('/^([a-z]+(?:_[a-z]+)*)_(?=[A-Za-z0-9]*[A-Z0-9])[A-Za-z0-9]{8,}$/', $value, $match) === 1 => "<{$match[1]}>",
                 is_string($value) && ($this->met[$value] ?? null) === 'coupon' => '<coupon>',
                 default => $value,

@@ -14,44 +14,56 @@ final class InvoiceLine
 {
     public readonly string $id;
 
-    /** @var array{start: int, end: int} The period that it pays for, which stays the same when the subscription goes on. */
-    private array $period = ['start' => 0, 'end' => 0];
-
-    private int $amount = 0;
-
-    private string $description = '';
-
-    private bool $isTrial = false;
-
-    /** @param  array{start: int, end: int}|null  $period */
+    /**
+     * @param  array{start: int, end: int}|null  $period  What it pays for, which stays the same when the subscription goes on. An invoice item has its own.
+     * @param  PricePart|null  $part  What it bills of the price. An invoice item bills the whole.
+     */
     private function __construct(
         public readonly InvoiceItem|SubscriptionItem $item,
         private readonly ?Subscription $subscription,
         public readonly string $product = '',
-        ?array $period = null,
+        private readonly ?array $period = null,
+        private readonly ?PricePart $part = null,
+        private readonly string $description = '',
         ?string $id = null,
     ) {
-        if ($item instanceof InvoiceItem) {
-            $this->id = $id ?? $item->lineId;
-
-            return;
-        }
-        assert($subscription !== null);
-        $this->id = Id::make('il');
-        $this->isTrial = $subscription->isTrialPeriod();
-        $this->period = $period ?? ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd];
-        $this->amount = $this->isTrial ? 0 : $item->costs();
-        $this->description = ($this->isTrial ? 'Trial of ' : '')."{$item->quantity} × {$product}"; // In the fake's own words.
+        $this->id = $id ?? ($item instanceof InvoiceItem ? $item->lineId : Id::make('il'));
     }
 
     /**
-     * What a subscription costs for a period.
+     * What a subscription costs for a period. A tiered price can have several lines.
      *
      * @param  array{start: int, end: int}|null  $period  The current one when null.
+     * @return non-empty-list<self>
      */
-    public static function ofPeriod(Subscription $subscription, SubscriptionItem $item, string $product, ?array $period = null): self
+    public static function ofPeriod(Subscription $subscription, SubscriptionItem $item, string $product, ?array $period = null): array
     {
-        return new self($item, $subscription, $product, $period);
+        $period ??= ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd];
+
+        return $subscription->isTrialPeriod()
+            ? [self::ofNothing($subscription, $item, $product, $period, isTrial: true)]
+            : array_map(fn (PricePart $part): self => new self($item, $subscription, $product, $period, $part, self::describe($part, $product)), $item->price->parts($item->quantity));
+    }
+
+    /**
+     * The one line of a trial, or of a first period that is billed by usage. Not even a tier with a flat amount costs anything then.
+     *
+     * Checked in Stripe test mode on 2026-12-28.
+     *
+     * @param  array{start: int, end: int}  $period
+     */
+    public static function ofNothing(Subscription $subscription, SubscriptionItem $item, string $product, array $period, bool $isTrial = false): self
+    {
+        $isTrial = $isTrial || $subscription->isTrialPeriod();
+        $part = new PricePart($item->quantity, $isTrial ? '0' : $item->price->unit(), 0);
+
+        return new self($item, $subscription, $product, $period, $part, ($isTrial ? 'Trial of ' : '').self::describe($part, $product));
+    }
+
+    /** In the fake's own words. */
+    private static function describe(PricePart $part, string $product): string
+    {
+        return ($part->unit === null ? '' : "{$part->quantity} × ").$product.($part->name === '' ? '' : " ({$part->name})");
     }
 
     /** @param  string|null  $id  Of the line that this one takes the place of. */
@@ -67,7 +79,18 @@ final class InvoiceLine
 
     public function amount(): int
     {
-        return $this->item instanceof InvoiceItem ? $this->item->amount : $this->amount;
+        return $this->part->amount ?? ($this->item instanceof InvoiceItem ? $this->item->amount : 0);
+    }
+
+    public function quantity(): int
+    {
+        return $this->part->quantity ?? $this->item->quantity;
+    }
+
+    /** What one unit costs, or one package. Null for what a tier costs once. */
+    public function unitAmount(): ?string
+    {
+        return $this->item instanceof InvoiceItem ? $this->item->unitAmount() : $this->part?->unit;
     }
 
     /** A discount takes nothing off what a change of a subscription costs, because that counts it already. */
@@ -79,7 +102,7 @@ final class InvoiceLine
     /** @return array{start: int, end: int} */
     public function period(): array
     {
-        return $this->item instanceof InvoiceItem ? $this->item->period : $this->period;
+        return $this->item instanceof InvoiceItem ? $this->item->period : $this->period ?? ['start' => 0, 'end' => 0];
     }
 
     /**
@@ -93,14 +116,11 @@ final class InvoiceLine
         $discounts = array_map(fn (array $one): array => ['amount' => $one['amount'], 'discount' => $one['discount']->id], $sums->discounts[$this->id]);
         $item = $this->item instanceof InvoiceItem ? $this->item : null;
         $ofSubscription = $item === null ? $this->item : $item->subscriptionItem;
-        $unitAmount = match (true) {
-            $item !== null => $item->unitAmount(),
-            $this->isTrial => '0',
-            default => $this->item->price->amount,
-        };
+        $unitAmount = $this->unitAmount();
         $isProration = $item !== null && $item->isProration;
         $credited = ['credited_items' => $item?->credits?->line()];
         $price = $this->item->price;
+        $quantity = $this->quantity();
 
         $line = Specification::only('line_item', [
             'id' => $invoice->isPreview ? 'il_tmp_'.substr($this->id, 3) : $this->id,
@@ -114,7 +134,7 @@ final class InvoiceLine
             'livemode' => false,
             'metadata' => (object) ($item === null ? $this->subscription->metadata ?? [] : $item->metadata), // What the subscription has now. See https://docs.stripe.com/api/invoice-line-item/object#invoice_line_item_object-metadata
             'period' => $this->period(),
-            'quantity' => $this->item->quantity,
+            'quantity' => $quantity,
             'amount_excluding_tax' => $withoutTax,
             ...($item === null ? [] : ['invoice_item' => $item->id]),
             'price' => $price->toArray($version),
@@ -126,8 +146,10 @@ final class InvoiceLine
             'tax_rates' => TaxRates::show($this->item->taxRates, $version),
             'type' => $item === null ? 'subscription' : 'invoiceitem',
             'unit_amount_excluding_tax' => match (true) {
-                $this->item->quantity === 0 => null,
-                $withoutTax !== $this->amount() => (string) Rounding::nearest($withoutTax / $this->item->quantity),
+                $quantity === 0 => null,
+                // Stripe takes the tax of one unit off what a whole package costs. Checked in Stripe test mode on 2026-12-28.
+                $withoutTax !== $this->amount() && $price->transform !== null && ! $isProration => (string) Rounding::nearest((float) $unitAmount - $sums->inside($this->id) / $quantity),
+                $withoutTax !== $this->amount() => (string) Rounding::nearest($withoutTax / $quantity),
                 default => $unitAmount,
             },
             'invoice' => match (true) {
@@ -161,7 +183,7 @@ final class InvoiceLine
                 'type' => 'price_details',
                 'unit_amount_decimal' => $isProration ? null : $unitAmount,
             ],
-            'quantity_decimal' => (string) $this->item->quantity,
+            'quantity_decimal' => (string) $quantity,
             'subtotal' => $withoutTax,
             'taxes' => self::taxes($sums->taxes[$this->id]),
         ], $version);

@@ -297,7 +297,7 @@ final readonly class PlanReader
         }
         $quantity = $this->count($given, 'quantity') ?? $default;
         // Beyond this the sum could be wrong, and Stripe has no payments of such a size.
-        if ($quantity > self::MOST_OF_ONE_PRICE || (float) $price->amount * $quantity > 99_999_999) {
+        if ($quantity > self::MOST_OF_ONE_PRICE || $price->isTooMuch($quantity)) {
             throw $given->unsupported('a subscription that costs so much');
         }
 

@@ -39,9 +39,9 @@ final readonly class Plans implements Endpoints
         return new Record('plan', $price->id, $price->account, [
             'active' => $price->isActive,
             'aggregate_usage' => $price->aggregateUsage,
-            'amount' => str_contains($price->amount, '.') ? null : (int) $price->amount,
+            'amount' => Price::whole($price->amount),
             'amount_decimal' => $price->amount,
-            'billing_scheme' => 'per_unit',
+            'billing_scheme' => $price->scheme(),
             'currency' => $price->currency,
             'interval' => $price->recurring['interval'] ?? 'month',
             'interval_count' => $price->recurring['interval_count'] ?? 1,
@@ -49,6 +49,9 @@ final readonly class Plans implements Endpoints
             'meter' => $price->meter,
             'nickname' => $price->nickname,
             'product' => $price->product,
+            'tiers' => array_map(fn (Tier $tier): array => $tier->toArray(), $price->tiers),
+            'tiers_mode' => $price->tiersMode,
+            'transform_usage' => $price->transform,
             'trial_period_days' => $price->trialDays,
             'usage_type' => $price->usageType,
         ], $price->created);
@@ -57,11 +60,6 @@ final readonly class Plans implements Endpoints
     private function create(RecordedRequest $request, ApiVersion $version): Response
     {
         $given = Input::read($request, $version, 'POST '.self::PATH);
-        foreach (['billing_scheme' => 'per_unit', 'tiers' => null, 'tiers_mode' => null, 'transform_usage' => null] as $name => $only) {
-            if (isset($given[$name]) && $given[$name] !== $only) {
-                throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter with that value");
-            }
-        }
         $product = $given['product'] ?? throw StripeError::missingParameter('product');
         $id = is_string($given['id'] ?? null) ? $given['id'] : null;
         if ($id !== null && $this->catalogue->price($id, $request->account()) !== null) {
@@ -76,6 +74,7 @@ final readonly class Plans implements Endpoints
         $price = $this->catalogue->newPrice(Parameters::of($request, [
             'currency' => $sent['currency'],
             'recurring' => array_intersect_key($sent, ['interval' => 1, 'interval_count' => 1, 'usage_type' => 1, 'meter' => 1, 'aggregate_usage' => 1]),
+            ...array_intersect_key($sent, ['billing_scheme' => 1, 'tiers' => 1, 'tiers_mode' => 1, 'transform_usage' => 1]),
             ...(isset($sent['amount']) ? ['unit_amount' => $sent['amount']] : []),
             ...(isset($sent['amount_decimal']) ? ['unit_amount_decimal' => $sent['amount_decimal']] : []),
         ]), $productId, $request->account(), $id ?? Id::make('plan'));

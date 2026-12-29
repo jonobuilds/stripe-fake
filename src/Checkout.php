@@ -577,7 +577,10 @@ final class Checkout implements Endpoints
             $this->start($session, $cart, $customer, $card);
         }
 
-        return ['subscription' => $cart->subscription?->id, 'invoice' => $cart->subscription?->latestInvoice?->id, 'payment_status' => 'paid'];
+        $invoice = $cart->subscription?->latestInvoice;
+
+        // Without an invoice, as for usage alone in newer API versions, it stays unpaid. Checked in Stripe test mode on 2026-12-29.
+        return ['subscription' => $cart->subscription?->id, 'invoice' => $invoice?->id, 'payment_status' => $invoice === null ? 'unpaid' : 'paid'];
     }
 
     /** In the older API version the subscription is there before the customer has paid. Checked in Stripe test mode on 2026-12-28. */
