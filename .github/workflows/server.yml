@@ -10,7 +10,8 @@ on:
       - 'rust/**'
       - 'src/**'
       - 'tools/build-npm.mjs'
-      - 'tools/build-static-php.sh'
+      - 'tools/build-static-php.*'
+      - 'tests/EndToEnd/**'
       - 'tools/pack-server.php'
 
 concurrency:
@@ -24,7 +25,10 @@ jobs:
   program:
     name: Program for ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -32,6 +36,9 @@ jobs:
           - { target: linux-x64, runner: ubuntu-24.04 }
           - { target: linux-arm64, runner: ubuntu-24.04-arm }
           - { target: darwin-arm64, runner: macos-15 }
+          # On Apple Silicon as well, through Rosetta, because runners with an Intel processor hardly ever start.
+          - { target: darwin-x64, runner: macos-15, node: x64, through: arch -x86_64 /bin/bash }
+          - { target: win32-x64, runner: windows-2022, script: tools/build-static-php.ps1 }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -44,6 +51,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
+          architecture: ${{ matrix.node }}
       # PHP itself changes only with the script that builds it.
       - uses: actions/cache@v6
         id: php
@@ -51,9 +59,9 @@ jobs:
           path: |
             micro.sfx
             NOTICES
-          key: static-php-${{ matrix.target }}-${{ hashFiles('tools/build-static-php.sh') }}
+          key: static-php-${{ matrix.target }}-${{ hashFiles(matrix.script || 'tools/build-static-php.sh') }}
       - name: Build a static PHP
-        if: steps.php.outputs.cache-hit != 'true'
+        if: steps.php.outputs.cache-hit != 'true' && runner.os != 'Windows'
         run: |
           if [ "$(uname)" = Darwin ]; then
             brew install --quiet autoconf bison re2c
@@ -61,8 +69,14 @@ jobs:
           else
             sudo apt-get update -q && sudo apt-get install -y -q autoconf bison re2c
           fi
-          tools/build-static-php.sh "$RUNNER_TEMP/php"
+          ${{ matrix.through }} tools/build-static-php.sh "$RUNNER_TEMP/php"
           cp "$RUNNER_TEMP/php/sapi/micro/micro.sfx" "$RUNNER_TEMP/php/NOTICES" .
+      - name: Build a static PHP for Windows
+        if: steps.php.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          tools/build-static-php.ps1 "$env:RUNNER_TEMP\php"
+          Copy-Item "$env:RUNNER_TEMP\php\micro.sfx", "$env:RUNNER_TEMP\php\NOTICES" .
       - name: Pack the program for npm
         run: |
           composer install --no-interaction --no-progress --no-dev
@@ -80,9 +94,13 @@ jobs:
           curl -sf -u sk_test_ci: http://127.0.0.1:12111/v1/payment_methods -d type=card -d 'card[token]=tok_visa' -d 'billing_details[email]=ada@example.com'
           curl -sf -u sk_test_ci: http://127.0.0.1:12111/v1/webhook_endpoints -d url=https://example.com/stripe -d 'enabled_events[]=*'
           kill %1
+      - name: Send webhooks from it, also to https://
+        run: |
+          composer install --no-interaction --no-progress
+          STRIPE_FAKE_PROGRAM=$(ls "$RUNNER_TEMP"/program/stripe-fake*) vendor/bin/pest tests/EndToEnd/WebhookDeliveryTest.php
       - name: Test the Rust package
         run: |
-          export PATH="$RUNNER_TEMP/project/node_modules/.bin:$PATH"
+          cd "$RUNNER_TEMP/project/node_modules/.bin" && export PATH="$PWD:$PATH" && cd -
           cargo test
         working-directory: rust/stripe-fake
       - name: Test a Laravel Rust application

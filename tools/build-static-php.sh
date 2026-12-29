@@ -1,11 +1,32 @@
 #!/usr/bin/env bash
 # Builds a static PHP that runs what is appended to it: <directory>/sapi/micro/micro.sfx.
-# Needs a C compiler, make, autoconf, bison and re2c. For Linux and macOS.
+# Needs a C compiler, make, perl, autoconf, bison and re2c. For Linux and macOS. build-static-php.ps1 is for Windows.
+# On a Mac with Apple Silicon, `arch -x86_64 /bin/bash tools/build-static-php.sh <directory>` builds it for Macs with an Intel processor.
 set -euo pipefail
 
 directory=${1:?Give the directory to build in.}
 mkdir -p "$directory"
 cd "$directory"
+directory=$PWD
+jobs=$(getconf _NPROCESSORS_ONLN)
+if [ "$(uname)" = Darwin ]; then
+    # The oldest macOS that it has to run on.
+    export MACOSX_DEPLOYMENT_TARGET=13.0
+    # Named, because a tool that is not for this processor would otherwise compile for its own.
+    export CC="cc -arch $(uname -m)"
+    system=darwin64-$(uname -m)-cc
+fi
+
+# For webhooks to https:// addresses. Without the parts that load files from the computer, because the program has to work on any.
+mkdir -p openssl
+curl -fsSL https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz | tar xz --strip-components 1 -C openssl
+(
+    cd openssl
+    ./Configure ${system:-} --prefix="$directory/libraries" --libdir=lib --openssldir=/nonexistent no-shared no-module no-dso no-engine no-tests no-apps no-docs no-legacy -Os
+    make -j"$jobs" > make.log 2>&1 || { tail -50 make.log; exit 1; }
+    make install_dev > /dev/null
+)
+
 curl -fsSL https://codeload.github.com/php/php-src/tar.gz/refs/tags/php-8.4.29 | tar xz --strip-components 1
 git clone -q https://github.com/static-php/phpmicro sapi/micro
 git -C sapi/micro checkout -q fb6d497b6f4cf138ee3851a30c905d64b7b19aed
@@ -16,8 +37,9 @@ for patch in cli_checks_84 cli_static_84; do
     patch -p1 < "sapi/micro/patches/$patch.patch"
 done
 ./buildconf --force
-./configure --disable-all --disable-cli --disable-cgi --disable-phpdbg --enable-micro=$kind --enable-phar --enable-mbstring --disable-mbregex --enable-ctype --enable-filter CFLAGS=-Os
-make -j"$(getconf _NPROCESSORS_ONLN)" micro
+./configure --disable-all --disable-cli --disable-cgi --disable-phpdbg --enable-micro=$kind --enable-phar --enable-mbstring --disable-mbregex --enable-ctype --enable-filter --with-openssl CFLAGS=-Os \
+    OPENSSL_CFLAGS="-I$directory/libraries/include" OPENSSL_LIBS="-L$directory/libraries/lib -lssl -lcrypto"
+make -j"$jobs" micro
 
 # What has to go with the program: the licences of everything inside it.
 {
@@ -28,6 +50,8 @@ make -j"$(getconf _NPROCESSORS_ONLN)" micro
         printf '\n\n======== PHP: %s ========\n\n' "$licence"
         cat "$licence"
     done
+    printf '\n\n======== OpenSSL ========\n\n'
+    cat openssl/LICENSE.txt
     if [ "$kind" = all-static ]; then
         printf '\n\n======== GNU C Library ========\n\n'
         cat /usr/share/doc/libc6/copyright /usr/share/common-licenses/LGPL-2.1

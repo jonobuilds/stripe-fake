@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use CURLFile;
+use JonoBuilds\StripeFake\Server\Upload;
 use SensitiveParameter;
 use stdClass;
 use Stripe\Stripe;
@@ -101,6 +102,12 @@ final readonly class RecordedRequest
     {
         $uploads = [];
         foreach ($params as $name => $value) {
+            if ($value instanceof Upload) {
+                $params[$name] = $value->name;
+                $uploads[(string) $name] = ['name' => $value->name, 'size' => $value->size];
+
+                continue;
+            }
             $path = match (true) {
                 $value instanceof CURLFile => $value->getFilename(),
                 is_resource($value) => stream_get_meta_data($value)['uri'] ?? '',
