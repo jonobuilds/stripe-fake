@@ -5,11 +5,12 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
+use stdClass;
 
 /**
  * What your platform keeps of the payments of connected accounts, and gives back.
  *
- * Follows Stripe's documentation. It was not compared with Stripe test mode, which needs an account that is signed up for Connect.
+ * Follows Stripe's documentation, and was compared with Stripe test mode on 2026-12-29, on 2026-12-16.endive.
  *
  * @internal
  *
@@ -58,12 +59,11 @@ final readonly class ApplicationFees implements Endpoints
             'refunds' => new Contents(
                 fn (): array => array_filter($this->library->records('fee_refund', null), fn (Record $refund): bool => $refund->text('fee') === $fee->id),
                 self::PATH."/{$fee->id}/refunds",
-                hasTotal: false,
             ),
         ];
         $this->library->add($fee);
-        $this->balance->add((string) $fee->text('balance_transaction'), 'application_fee', $fee->id, $amount, $currency, null, null, $isAvailable);
-        $this->events->record('application_fee.created', $fee);
+        $this->balance->add((string) $fee->text('balance_transaction'), 'application_fee', $fee->id, $amount, $currency, null, null, $isAvailable, reported: 'platform_earning');
+        $this->events->following(fn () => $this->events->record('application_fee.created', $fee, new stdClass));
 
         return $fee;
     }
@@ -109,17 +109,21 @@ final readonly class ApplicationFees implements Endpoints
         return new Response(200, $this->find($id, $request)->toArray($version));
     }
 
-    /** @link https://docs.stripe.com/api/fee_refunds/create */
+    /**
+     * After the whole fee was refunded, a refund without an amount is one of nothing. Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/api/fee_refunds/create
+     */
     private function createRefund(RecordedRequest $request, ApiVersion $version, string $id, string $endpoint): Response
     {
         $given = Input::read($request, $version, $endpoint);
         $fee = $this->find($id, $request);
         $left = $fee->number('amount') - $fee->number('amount_refunded');
         $amount = is_int($given['amount'] ?? null) ? $given['amount'] : $left;
-        if ($left === 0 || $amount > $left) {
-            throw StripeError::rule($left === 0 ? "The application fee {$id} was refunded already." : "Only {$left} of the application fee {$id} is left to refund.", $left === 0 ? null : 'amount');
+        if ($amount > $left) {
+            throw StripeError::rule($left === 0 ? "The application fee {$id} was refunded already." : "Only {$left} of the application fee {$id} is left to refund.", 'amount');
         }
-        if ($amount < 1) {
+        if (isset($given['amount']) && $amount < 1) {
             throw StripeError::notAnInteger('amount');
         }
         $refund = $this->giveBack($fee, $amount, is_array($given['metadata'] ?? null) ? $given['metadata'] : []);
@@ -133,17 +137,20 @@ final readonly class ApplicationFees implements Endpoints
         $currency = (string) $fee->text('currency');
         $refund = $this->library->add(new Record('fee_refund', Id::make('fr'), null, [
             'amount' => $amount,
-            'balance_transaction' => Id::make('txn'),
+            'balance_transaction' => $amount === 0 ? null : Id::make('txn'),
             'currency' => $currency,
             'fee' => $fee->id,
             'metadata' => Metadata::merge([], $metadata),
         ]));
-        $previous = ['amount_refunded' => $fee->number('amount_refunded')];
         $fee->values['amount_refunded'] = $fee->number('amount_refunded') + $amount;
         $fee->values['refunded'] = $fee->values['amount_refunded'] === $fee->number('amount');
-        $this->balance->add((string) $refund->text('balance_transaction'), 'application_fee_refund', $refund->id, -$amount, $currency, null, null, true);
-        $this->balance->add(Id::make('txn'), 'application_fee_refund', $refund->id, $amount, $currency, null, $fee->text('account'), true);
-        $this->events->record('application_fee.refunded', $fee, [...$previous, ...($fee->is('refunded') ? ['refunded' => false] : [])]);
+        if ($amount > 0) {
+            // Checked in Stripe test mode on 2026-12-29, on both accounts.
+            $charge = (string) $fee->text('charge');
+            $this->balance->add((string) $refund->text('balance_transaction'), 'application_fee_refund', $fee->id, -$amount, $currency, 'REFUND FOR APPLICATION FEE', null, true, reported: 'platform_earning_refund');
+            $this->balance->add(Id::make('txn'), 'adjustment', $charge, $amount, $currency, "Application fee refund for {$charge}", $fee->text('account'), true, reported: 'fee');
+        }
+        $this->events->record('application_fee.refunded', $fee); // Without previous_attributes, and also for a refund of nothing.
 
         return $refund;
     }

@@ -8,7 +8,7 @@ Read the [documentation](https://jonobuilds.github.io/stripe-fake/) for a guide,
 
 > **This does not replace a check in Stripe test mode before you release.** The fake follows Stripe's documentation. It is not Stripe.
 >
-> Most of it was compared with Stripe test mode on 28 December 2026, and the fake was then corrected to match: payments, refunds, cards, products, subscriptions, invoices, discounts, tax rates, Checkout, payment links, the customer portal, quotes, schedules, credit notes, disputes, usage and the webhook events. Accounts below `/v2` were compared on 29 December 2026. Accounts made with `/v1/accounts`, application fees, transfers, Stripe Tax, browser payments, the `processing` status, expired authorisations, failed connections and rate limits were not compared. See [what is not confirmed](#not-confirmed-against-stripe).
+> Most of it was compared with Stripe test mode on 28 December 2026, and the fake was then corrected to match: payments, refunds, cards, products, subscriptions, invoices, discounts, tax rates, Checkout, payment links, the customer portal, quotes, schedules, credit notes, disputes, usage and the webhook events. Accounts below `/v2`, application fees, transfers and their refunds were compared on 29 December 2026. Accounts made with `/v1/accounts`, Stripe Tax, browser payments, the `processing` status, expired authorisations, failed connections and rate limits were not compared. See [what is not confirmed](#not-confirmed-against-stripe).
 >
 > **Status: early.** Names and behaviour may still change before version 1.0. A stripe-php version is listed as supported only once the full suite passes on it in GitHub Actions.
 
@@ -497,7 +497,7 @@ These events are built:
 | Invoices | `invoice.*`: `upcoming`, `created`, `finalized`, `updated`, `deleted`, `sent`, `paid`, `payment_succeeded`, `payment_failed`, `payment_action_required`, `voided`, `marked_uncollectible`. `invoiceitem.*`, `credit_note.*`, `quote.*` |
 | Checkout | `checkout.session.*`: `completed`, `expired`, `async_payment_succeeded`, `async_payment_failed`. `payment_link.*`, `billing_portal.*` |
 | Use and rights | `billing.meter.*`, `billing.credit_grant.*`, `billing.credit_balance_transaction.created`, `entitlements.active_entitlement_summary.updated` |
-| Accounts and money | `account.*`, `capability.updated`, `person.*`, `application_fee.*`, `transfer.*`, `payout.*`, `topup.*`, `balance.available` |
+| Accounts and money | `account.*`, `capability.updated`, `person.*`, `application_fee.*`, `transfer.*`, `payment.created`, `payout.*`, `topup.*`, `balance.available` |
 | Others | `test_helpers.test_clock.*`, `tax.settings.updated` |
 
 Asking for any other type fails with an explanation. Describe the event yourself if you need one:
@@ -531,7 +531,9 @@ $stripe->connectedAccount($account->id)->disconnects();
 $stripe->connectAccount('acct_host', country: 'GB'); // ready at once, without a request
 ```
 
-Stripe refuses payments, card setups and transfers for an account that it still needs information about, and so does the fake. A destination needs the `transfers` capability. What an account can do once it is ready follows Stripe's documentation.
+Stripe refuses payments, card setups and transfers for an account that it still needs information about, and so does the fake. A destination needs the `transfers` capability.
+
+A payment with a destination ends in three objects: the payment, the transfer and, on the connected account, a payment of its own (`py_...`). Taking the transfer back gives that payment a refund (`pyr_...`), which `refunds->retrieve()` finds with `stripe_account`. Stripe sends `application_fee.created` after `payment_intent.succeeded`, and so does the fake. For an `automatic_async` payment, Stripe makes the transfer and the fee a moment after the payment. The fake then sends `transfer.created` after `payment_intent.succeeded` too, but shows `transfer` and `application_fee` on the charge at once, where Stripe leaves them empty at first. Let your application read them when the webhook arrives, or later.
 
 From stripe-php 19.1, `/v2/core/accounts` makes one account that can be a customer, take payments (`merchant`) and get transfers (`recipient`):
 
@@ -901,7 +903,11 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | Subscribing in another currency right after a cancelled subscription was changed | allowed | newer API versions sometimes refuse it |
 | `next_payment_attempt` after a failed renewal | two days later | Stripe chooses the time of every retry |
 | `stopsRetrying('unpaid')` and `stopsRetrying('past_due')`, and changes, renewals, payments and the end of an unpaid subscription | they follow the documentation | the account used for the comparison cancels the subscription instead |
-| Application fees, transfers and payments of a connected account that is ready, and accounts made with `/v1/accounts` | they follow the documentation, and a new account needs what the example in the API reference needs | a real account becomes ready only when a person fills in Stripe's page |
+| Accounts made with `/v1/accounts` | they follow the documentation, and a new account needs what the example in the API reference needs | the account used for the comparison can only make accounts below `/v2` |
+| Application fees and transfers of subscriptions, invoices, Checkout, payment links and quotes, and of several captures | they follow the documentation | only payments, transfers, reversals and refunds were compared |
+| `transfer_data[amount]` of a Checkout Session that ends up costing less | the customer's total is passed on | Stripe refuses it when the session is made, and does not say what happens later |
+| `transfer` and `application_fee` of an `automatic_async` charge | set as soon as the money is captured, without a `charge.updated` event | Stripe adds them a moment later, and then sends that event |
+| The `description` of an application fee in the balance | null | Stripe names your application and the connected account there |
 | What Stripe asks for on an account below `/v2` | the list of an account in Great Britain | the list depends on the country and the capabilities |
 | The capabilities of an account below `/v2` that Stripe checks or has rejected, and what an account takes from an account token | they follow the documentation | not possible in the account used for the comparison |
 | `subscription_data[invoice_settings][issuer]` with another account in Checkout | its invoices name that account | only compared with `type=self` and with an unknown account |

@@ -15,6 +15,9 @@ final class Record
 
     public readonly int $created;
 
+    /** Tells which of two in the same second came first. */
+    public readonly int $madeAt;
+
     public bool $isDeleted = false;
 
     /**
@@ -30,6 +33,7 @@ final class Record
     ) {
         $this->id = $id;
         $this->created = $created ?? time();
+        $this->madeAt = hrtime(true);
     }
 
     public function text(string $field): ?string

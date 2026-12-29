@@ -9,6 +9,9 @@ final class Refund
 {
     public readonly string $id;
 
+    /** Tells which of two in the same second came first. */
+    public readonly int $madeAt;
+
     public readonly int $created;
 
     public string $status = 'succeeded';
@@ -33,6 +36,7 @@ final class Refund
         public readonly bool $isRelease = false,
     ) {
         $this->id = Id::make('re');
+        $this->madeAt = hrtime(true);
         $this->created = time();
         $this->balanceTransaction = Id::make('txn');
     }

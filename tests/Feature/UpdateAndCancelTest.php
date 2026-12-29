@@ -156,3 +156,12 @@ it('stops waiting for authentication when the amount changes', function () {
         ->and($payment->next_action)->toBeNull()
         ->and(stripe()->paymentIntents->confirm($id)->status)->toBe('requires_action');
 });
+
+// Checked in Stripe test mode on 2026-12-29, on 2026-12-16.endive.
+it('forgets the last error of a payment when anything of it changes', function (array $change) {
+    $id = stripe()->paymentIntents->create(['amount' => 1000, 'currency' => 'gbp', 'automatic_payment_methods' => ['enabled' => true, 'allow_redirects' => 'never']])->id;
+    thrownBy(fn () => stripe()->paymentIntents->confirm($id, ['payment_method' => 'pm_card_visa_chargeDeclined']));
+
+    expect(stripe()->paymentIntents->retrieve($id)->last_payment_error->code)->toBe('card_declined')
+        ->and(stripe()->paymentIntents->update($id, $change)->last_payment_error)->toBeNull();
+})->with(['metadata' => [['metadata' => ['a' => 'b']]], 'description' => [['description' => 'x']], 'amount' => [['amount' => 1100]]]);

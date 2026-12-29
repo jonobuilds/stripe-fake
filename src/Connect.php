@@ -9,7 +9,7 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 /**
  * What the payments of a platform do with the money of connected accounts.
  *
- * Follows Stripe's documentation. It was not compared with Stripe test mode, which needs an account that is signed up for Connect.
+ * Follows Stripe's documentation, and was compared with Stripe test mode on 2026-12-29, on 2026-12-16.endive. Several captures were not.
  *
  * @internal
  *
@@ -52,10 +52,15 @@ final readonly class Connect
         if ($terms->destination === null) {
             return;
         }
-        $charge->transfer = $this->transfers->send(min($terms->amount ?? $amount, $amount), $payment->currency, $terms->destination, $payment->account, $charge, fee: $fee);
-        $this->events->record('transfer.created', $charge->transfer);
+        $transfer = $charge->transfer = $this->transfers->send(min($terms->amount ?? $amount, $amount), $payment->currency, $terms->destination, $payment->account, $charge, fee: $fee);
+        // Checked in Stripe test mode on 2026-12-29, for each capture method.
+        if ($payment->captureMethod === 'automatic_async') {
+            $this->events->following(fn () => $this->transfers->announce($transfer));
+        } else {
+            $this->transfers->announce($transfer);
+        }
         if ($fee > 0) {
-            $received = (string) $charge->transfer->text('destination_payment');
+            $received = (string) $transfer->text('destination_payment');
             $charge->fee = $this->fees->take($fee, $payment->currency, $terms->destination, $received, $charge->id, $charge->isAvailable);
             $shown = $this->library->record('received_payment', $received, $terms->destination)?->values['payment'] ?? null;
             if ($shown instanceof ReceivedPayment) {
