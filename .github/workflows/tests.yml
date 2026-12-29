@@ -72,16 +72,18 @@ jobs:
           composer require --no-interaction --no-update "stripe/stripe-php:${{ matrix.stripe }}"
           composer require --no-interaction --no-update --dev "pestphp/pest:^${{ matrix.pest }}.0"
           composer update --no-interaction --no-progress --prefer-dist
-      # The rest runs in an empty network namespace, so any request to Stripe fails.
+      # The rest runs in a network namespace that only has the computer itself, so any request to Stripe fails.
       - name: Check that the network is blocked
         run: |
-          if sudo unshare --net curl --silent --max-time 5 https://api.stripe.com; then
+          if sudo unshare --net sh -c 'ip link set lo up && exec "$@"' - curl --silent --max-time 5 https://api.stripe.com; then
             echo 'The network is not blocked.' && exit 1
           fi
       - name: Test without a network
-        run: sudo unshare --net sudo -u "$USER" env "PATH=$PATH" vendor/bin/pest
+        run: |
+          sudo unshare --net sh -c 'ip link set lo up && exec "$@"' - sudo -u "$USER" env "PATH=$PATH" vendor/bin/pest
       - name: Test in parallel without a network
-        run: sudo unshare --net sudo -u "$USER" env "PATH=$PATH" vendor/bin/pest --parallel
+        run: |
+          sudo unshare --net sh -c 'ip link set lo up && exec "$@"' - sudo -u "$USER" env "PATH=$PATH" vendor/bin/pest --parallel
 
   # The last release of every major version in between.
   releases:
@@ -111,10 +113,10 @@ jobs:
           composer require --no-interaction --no-update "stripe/stripe-php:${{ matrix.stripe }}"
           composer require --no-interaction --no-update --dev "pestphp/pest:^4.0"
           composer update --no-interaction --no-progress --prefer-dist
-      # The tests run in an empty network namespace, so any request to Stripe fails.
+      # The tests run in a network namespace that only has the computer itself, so any request to Stripe fails.
       - name: Test without a network
         run: |
-          if sudo unshare --net curl --silent --max-time 5 https://api.stripe.com; then
+          if sudo unshare --net sh -c 'ip link set lo up && exec "$@"' - curl --silent --max-time 5 https://api.stripe.com; then
             echo 'The network is not blocked.' && exit 1
           fi
-          sudo unshare --net sudo -u "$USER" env "PATH=$PATH" vendor/bin/pest --parallel
+          sudo unshare --net sh -c 'ip link set lo up && exec "$@"' - sudo -u "$USER" env "PATH=$PATH" vendor/bin/pest --parallel
