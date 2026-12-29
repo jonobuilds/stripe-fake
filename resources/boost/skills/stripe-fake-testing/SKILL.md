@@ -172,8 +172,8 @@ Create cards from test tokens such as `tok_visa`, or attach test cards such as `
 
 ## Laravel Cashier
 
-Cashier 16 works without any setup. Install the fake first, and create prices with `Cashier::stripe()`. `reportMeterEvent()` works, and the next `renews()` bills what was reported. `anchorBillingCycleOn()` in Checkout is not supported.
+Cashier 16 works without any setup. Install the fake first, and create prices with `Cashier::stripe()`. `reportMeterEvent()` works, and the next `renews()` bills what was reported. `anchorBillingCycleOn()` works too, also in Checkout.
 
 ## Not supported
 
-Issuing, Treasury, Terminal, Identity, sources, payment methods other than cards, US bank accounts (`us_bank_account`) and bank transfers (`customer_balance`), and automatic tax on invoices. `POST /v1/charges` refuses every source, as Stripe test mode does: create a PaymentIntent instead. Invoices and subscriptions are paid by card only. Every stripe-php release from 12.8.1 to 24.0.0 works. Check the README's list of supported endpoints before planning a test.
+Issuing, Treasury, Terminal, Identity, sources, payment methods other than cards, US bank accounts (`us_bank_account`) and bank transfers (`customer_balance`), and automatic tax on invoices. `POST /v1/charges` refuses every source, as Stripe test mode does: create a PaymentIntent instead. Invoices and subscriptions are paid by card only. Every stripe-php release from 12.8.1 to 24.0.0 works. All secret keys share the same fake data within a test. Check the README's list of supported endpoints before planning a test.

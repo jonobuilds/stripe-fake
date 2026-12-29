@@ -17,7 +17,7 @@ final class CheckoutStories
     /** @return array<string, Closure(Story): void> */
     public static function all(): array
     {
-        return [...self::payments(), ...self::others(), ...self::mistakes(), ...self::links(), ...self::portal()];
+        return [...self::payments(), ...self::others(), ...self::dated(), ...self::mistakes(), ...self::links(), ...self::portal()];
     }
 
     /** @return array<string, Closure(Story): void> */
@@ -188,6 +188,59 @@ final class CheckoutStories
                 $story->tell('unknown to expire', fn () => $sessions->expire('cs_test_doesNotExist'));
                 if (! Version::isBefore('2023-10-16')) {
                     $story->tell('not complete', fn () => $sessions->all(['customer' => $sessions->retrieve($id)->customer, 'status' => 'complete']));
+                }
+            },
+        ];
+    }
+
+    /** @return array<string, Closure(Story): void> A subscription that is billed on another day than the one on which the customer pays. */
+    private static function dated(): array
+    {
+        $subscribe = fn (Closure $params, ?int $later = null, string $card = 'visa'): Closure => function (Story $story) use ($params, $later, $card): void {
+            $sessions = $story->stripe->checkout->sessions;
+            $given = $params($story) + ['line_items' => [['price' => SubscriptionScenarios::price($story->stripe, ['unit_amount' => 3000]), 'quantity' => 2]]];
+            $given['subscription_data'] = array_filter($given['subscription_data'] + ['billing_cycle_anchor' => time() + 10 * 86400], fn (mixed $value): bool => $value !== null);
+            $id = $story->tell('created', fn () => $sessions->create(['mode' => 'subscription', 'customer' => $story->customer(null)] + $given + self::THANKS))->id;
+            $story->tell('lines', fn () => $sessions->allLineItems($id));
+            $story->completes($id, $card, later: $later);
+            if ($card !== 'visa') {
+                $story->completes($id);
+            }
+            $paid = $story->tell('paid', fn () => $story->soon(fn () => $sessions->retrieve($id, ['expand' => ['subscription', 'invoice']]), fn ($session): bool => $session->status === 'complete'));
+            $story->tell('next', fn () => $story->stripe->subscriptions->retrieve($paid->subscription->id, ['expand' => ['latest_invoice']]));
+        };
+        $free = ['proration_behavior' => 'none'];
+
+        return [
+            'checkout with a billing date' => $subscribe(fn (): array => ['subscription_data' => []]),
+            'checkout with a billing date after a decline' => $subscribe(fn (): array => ['subscription_data' => []], card: 'visa_chargeDeclined'),
+            'checkout with a billing date, a coupon and a tax' => $subscribe(fn (Story $story): array => ['subscription_data' => ['proration_behavior' => 'create_prorations', 'default_tax_rates' => [$story->taxRate()]], 'discounts' => [['coupon' => $story->coupon(['percent_off' => 33.3, 'duration' => 'once'])]]]),
+            'checkout with a billing date and a fee' => $subscribe(fn (Story $story): array => ['subscription_data' => [], 'line_items' => [['price' => SubscriptionScenarios::price($story->stripe, ['unit_amount' => 3000]), 'quantity' => 1], self::MUGS]]),
+            'checkout that is free until the billing date' => $subscribe(fn (): array => ['subscription_data' => $free, 'payment_method_collection' => 'if_required'], 6000),
+            'checkout that is free until the billing date, with a coupon' => $subscribe(fn (Story $story): array => ['subscription_data' => $free, 'discounts' => [['coupon' => $story->coupon(['amount_off' => 500, 'currency' => 'gbp', 'duration' => 'once'])]]], 5500),
+            ...(Version::isBefore('2023-10-16') ? [] : ['checkout with an issuer' => $subscribe(fn (): array => ['subscription_data' => ['billing_cycle_anchor' => null, 'invoice_settings' => ['issuer' => ['type' => 'self']]]])]),
+            ...(Version::isBefore('2025-06-30.basil') ? [] : ['checkout with a billing date in the other mode' => $subscribe(fn (Story $story): array => ['subscription_data' => ['billing_mode' => ['type' => Version::isBefore('2025-09-30.clover') ? 'flexible' : 'classic']], 'discounts' => [['coupon' => $story->coupon(['percent_off' => 33.3])]]])]),
+            ...(Version::isBefore('2026-06-24.dahlia') ? [] : ['checkout with a day of the month' => $subscribe(fn (): array => ['subscription_data' => ['billing_cycle_anchor' => null, 'billing_cycle_anchor_config' => ['day_of_month' => 15, 'hour' => 12, 'minute' => 0, 'second' => 0]]])]),
+            'mistakes with a billing date in checkout' => function (Story $story): void {
+                $price = SubscriptionScenarios::price($story->stripe);
+                $create = fn (array $data, array $more = []): Closure => fn () => $story->stripe->checkout->sessions->create($more + ['mode' => 'subscription', 'line_items' => [['price' => $price, 'quantity' => 1]], 'subscription_data' => $data] + self::THANKS);
+                $date = ['billing_cycle_anchor' => time() + 10 * 86400];
+                $story->tell('in the past', $create(['billing_cycle_anchor' => time() - 3600]));
+                $story->tell('too late', $create(['billing_cycle_anchor' => time() + 40 * 86400]));
+                $story->tell('with a trial', $create($date + ['trial_period_days' => 5]));
+                $story->tell('with the end of a trial', $create($date + ['trial_end' => time() + 5 * 86400]));
+                $story->tell('proration without a date', $create(['proration_behavior' => 'none']));
+                $story->tell('free with a fee', $create($date + ['proration_behavior' => 'none'], ['line_items' => [['price' => $price, 'quantity' => 1], self::MUGS]]));
+                $story->tell('with an amount off', $create($date, ['discounts' => [['coupon' => $story->coupon(['amount_off' => 500, 'currency' => 'gbp'])]]]));
+                $story->tell('another proration', $create($date + ['proration_behavior' => 'always_invoice']));
+                if (! Version::isBefore('2023-10-16')) {
+                    $story->tell('no account of the issuer', $create(['invoice_settings' => ['issuer' => ['type' => 'account']]]));
+                    $story->tell('an unknown issuer', $create(['invoice_settings' => ['issuer' => ['type' => 'account', 'account' => 'acct_1NoSuchAccount000']]]));
+                }
+                if (! Version::isBefore('2026-06-24.dahlia')) {
+                    $story->tell('two dates', $create($date + ['billing_cycle_anchor_config' => ['day_of_month' => 15]]));
+                    $story->tell('no such day', $create(['billing_cycle_anchor_config' => ['day_of_month' => 40]]));
+                    $story->tell('a day with a trial', $create(['billing_cycle_anchor_config' => ['day_of_month' => 15], 'trial_period_days' => 5]));
                 }
             },
         ];

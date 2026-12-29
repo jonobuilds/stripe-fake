@@ -31,8 +31,9 @@ final readonly class Sums
      * @param  list<InvoiceLine>  $lines  As the invoice shows them.
      * @param  list<Discount>  $discounts  Of the whole invoice.
      * @param  list<Record>  $rates  For the lines without tax rates of their own.
+     * @param  array<string, int>  $known  What the only discount takes off some lines, by line.
      */
-    public static function of(array $lines, array $discounts, array $rates): self
+    public static function of(array $lines, array $discounts, array $rates, array $known = []): self
     {
         $left = $off = $products = $ofItem = [];
         foreach ($lines as $line) {
@@ -49,9 +50,10 @@ final readonly class Sums
             foreach ($taken as $discount) {
                 $shares = [];
                 foreach ($from as $line) {
-                    $shares[$line->id] = $line->isDiscountable() && $discount->appliesTo($products[$line->id]) ? max(0, $left[$line->id]) : 0;
+                    $shares[$line->id] = ! isset($known[$line->id]) && $line->isDiscountable() && $discount->appliesTo($products[$line->id]) ? max(0, $left[$line->id]) : 0;
                 }
                 foreach (self::shared($discount->of(array_sum($shares), $from[0]->item->price->currency ?? ''), $shares) as $id => $amount) {
+                    $amount = $known[$id] ?? $amount;
                     $off[$id][] = ['discount' => $discount, 'amount' => $amount];
                     $left[$id] -= $amount;
                 }

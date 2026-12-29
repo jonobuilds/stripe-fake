@@ -13,7 +13,7 @@ Most of the fake was compared with Stripe test mode, on both API versions. These
 - payments and setups that the customer completes in the browser
 - payments that stay `processing`
 - refunds that fail later
-- connected accounts, application fees and transfers
+- connected accounts made with `/v1/accounts`, application fees and transfers. Accounts below `/v2` were compared
 - Stripe Tax, reviews, webhook endpoints, payment method domains and configurations, and balance settings
 - payouts that fail or are reversed, and top-ups
 - authorisations that expired

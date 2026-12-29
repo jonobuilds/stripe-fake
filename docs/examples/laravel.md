@@ -288,4 +288,4 @@ it('subscribes a customer', function () {
 
 `$priceId` is a price that the test created first, with `Cashier::stripe()->prices->create()`. Cashier learns of a renewal by webhook, so sign the event with `signedWith()` and send it to `/stripe/webhook`.
 
-Cashier 16 asks for the billing mode `classic`, which the fake supports. `reportMeterEvent()` works, and the next `renews()` bills what was reported. `anchorBillingCycleOn()` in Checkout is not supported.
+Cashier 16 asks for the billing mode `classic`, which the fake supports. `reportMeterEvent()` works, and the next `renews()` bills what was reported. `anchorBillingCycleOn()` works too, also in Checkout.

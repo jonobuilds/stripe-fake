@@ -34,7 +34,7 @@ final class Checkout implements Endpoints
     /** What the fake can pass on to the payment, the subscription and the setup. */
     private const PASSED_ON = [
         'payment_intent_data' => ['application_fee_amount', 'capture_method', 'description', 'metadata', 'on_behalf_of', 'receipt_email', 'setup_future_usage', 'shipping', 'statement_descriptor_suffix', 'transfer_data', 'transfer_group'],
-        'subscription_data' => ['application_fee_percent', 'billing_mode', 'default_tax_rates', 'description', 'metadata', 'on_behalf_of', 'transfer_data', 'trial_end', 'trial_period_days', 'trial_settings'],
+        'subscription_data' => ['application_fee_percent', 'billing_cycle_anchor', 'billing_cycle_anchor_config', 'billing_mode', 'default_tax_rates', 'description', 'invoice_settings', 'metadata', 'on_behalf_of', 'proration_behavior', 'transfer_data', 'trial_end', 'trial_period_days', 'trial_settings'],
         'setup_intent_data' => ['description', 'metadata'],
     ];
 
@@ -59,6 +59,7 @@ final class Checkout implements Endpoints
         private readonly Events $events,
         private readonly Inside $inside,
         private readonly Accounts $accounts,
+        private readonly CheckoutDates $dates,
     ) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -135,8 +136,13 @@ final class Checkout implements Endpoints
 
         ConnectTerms::read(Parameters::inside($request, 'payment_intent_data'), $this->accounts, $request->account());
         $this->sharedRevenue($given['subscription_data'] ?? null, $request->account());
-        BillingMode::read(Parameters::inside($request, 'subscription_data'), $version); // Refuses what the fake cannot do.
+        $billing = BillingMode::read(Parameters::inside($request, 'subscription_data'), $version); // Refuses what the fake cannot do.
+        $plan = Library::named(is_array($given['subscription_data'] ?? null) ? $given['subscription_data'] : []);
+        $this->dates->ensureFit($plan);
         $basket = $this->basket($given, $lines, $request, $known);
+        $this->dates->ensurePossible($basket, $plan, $known?->now() ?? time());
+        CheckoutDates::ensureFitsDiscounts($basket->discounts, $plan);
+        $basket = $this->dates->shorten($basket, $plan, $known?->now() ?? time(), $request->account(), $billing, $version);
         $shipping = $this->shipping->read($given['shipping_options'] ?? null, $request->account(), $basket->currency());
         $cart = new Cart($given, $basket->with($basket->discounts, $basket->rates, $shipping === [] ? 0 : ShippingRates::amount($shipping[0], $basket->currency())), $version);
         if ($cart->basket->custom() === null || $cart->basket->subtotal() > 0) { // The customer still has to choose what to pay.
@@ -412,6 +418,11 @@ final class Checkout implements Endpoints
             throw new StripeFakeException("The customer cannot use the promotion code {$code}: {$error->getMessage()}");
         }
         $basket = $cart->basket->with([$discount], $cart->basket->rates, $cart->basket->shipping);
+        try {
+            CheckoutDates::ensureFitsDiscounts([$discount], $cart->data('subscription_data'));
+        } catch (StripeError $error) {
+            throw new StripeFakeException("The customer cannot use the promotion code {$code}: {$error->getMessage()}");
+        }
         if (array_filter($basket->items(), fn (InvoiceItem $item): bool => $discount->appliesTo($item->price->product)) === []) {
             throw new StripeFakeException("The customer cannot use the promotion code {$code}: its coupon is for other products than those in the Checkout Session {$id}.");
         }
@@ -421,7 +432,7 @@ final class Checkout implements Endpoints
         if ($session->text('mode') === 'subscription' && self::startsUnpaid($cart) && $basket->total() > 0 && ChargeLimits::isTooSmall($basket->total(), $basket->currency())) {
             throw new StripeFakeException("stripe-fake does not support a promotion code that leaves so little to pay for the Checkout Session {$id} in this API version.");
         }
-        $cart->basket = $basket;
+        $cart->basket = $this->dates->shorten($basket, $cart->data('subscription_data'), $this->vault->customer($session->text('customer') ?? '', $session->account)?->now() ?? time(), $session->account, $cart->mode(), $cart->version);
         if ($session->text('mode') === 'subscription' && $cart->version->isBefore(ApiVersion::March2025)) {
             // The page shows what is left to pay, and the session only once it is paid. Checked in Stripe test mode on 2026-12-29.
             $session->values['discounts'] = [['coupon' => null, 'promotion_code' => $discount->code?->id]];
@@ -633,7 +644,7 @@ final class Checkout implements Endpoints
     {
         return match ($session->text('mode')) {
             'payment' => $cart->basket->total() > 0,
-            'subscription' => $cart->basket->total() > 0 || $session->text('payment_method_collection') === 'always',
+            'subscription' => $cart->basket->total() > 0 || $session->text('payment_method_collection') === 'always' || CheckoutDates::areFree($cart->data('subscription_data')),
             default => true,
         };
     }
@@ -816,7 +827,11 @@ final class Checkout implements Endpoints
         $invoice = $cart->subscription?->latestInvoice;
 
         // Without an invoice, as for usage alone in newer API versions, it stays unpaid. Checked in Stripe test mode on 2026-12-29.
-        return ['subscription' => $cart->subscription?->id, 'invoice' => $invoice?->id, 'payment_status' => $invoice === null ? 'unpaid' : 'paid'];
+        return ['subscription' => $cart->subscription?->id, 'invoice' => $invoice?->id, 'payment_status' => match (true) {
+            CheckoutDates::areFree($cart->data('subscription_data')) => 'no_payment_required',
+            $invoice === null => 'unpaid',
+            default => 'paid',
+        }];
     }
 
     /** In the older API version the subscription is there before the customer has paid. Checked in Stripe test mode on 2026-12-28. */
@@ -838,17 +853,18 @@ final class Checkout implements Endpoints
         $data = $cart->data('subscription_data');
         $days = $data['trial_period_days'] ?? null;
         $end = is_int($days) ? $customer->now() + $days * self::DAY : $data['trial_end'] ?? null;
-        $plans = $fees = [];
+        $fees = [];
         foreach ($this->itemsFor($cart, $customer) as $item) {
             if ($item->price->recurring === null) {
                 $fees[] = $item;
-            } else {
-                $plans[] = new SubscriptionItem($item->price, $item->quantity, [], taxRates: $item->taxRates);
             }
         }
+        $plans = $cart->basket->plans();
         assert($plans !== []);
         $subscription = new Subscription($customer->id, $cart->basket->currency(), $plans, $customer->now(), is_int($end) ? $end : null, $session->account, $cart->mode());
         $subscription->followClock($customer);
+        $this->dates->begin($subscription, $data, $cart->version);
+        $cart->basket = $this->dates->shorten($cart->basket, $data, $customer->now(), $session->account, $cart->mode(), $cart->version);
         $subscription->description = is_string($data['description'] ?? null) ? $data['description'] : null;
         $subscription->metadata = is_array($data['metadata'] ?? null) ? $data['metadata'] : [];
         $subscription->defaultPaymentMethod = $card?->id;
@@ -864,10 +880,10 @@ final class Checkout implements Endpoints
             $discount->isCountedSilently = true; // Checked in Stripe test mode on 2026-12-29.
         }
         $discounts = $subscription->discounts; // It loses those for one invoice.
-        foreach ($subscription->trialEnd === null || $cart->version->isBefore(ApiVersion::March2025) ? [] : $discounts as $discount) { // Newer API versions tell of it twice then, first without the subscription. Checked in test mode on 2026-12-29.
+        foreach (($subscription->trialEnd === null && ! CheckoutDates::areFree($data)) || $cart->version->isBefore(ApiVersion::March2025) ? [] : $discounts as $discount) { // Newer API versions tell of it twice then, first without the subscription. Checked in test mode on 2026-12-29.
             $this->events->record('customer.discount.created', $discount);
         }
-        $this->subscriptions->startInCheckout($subscription, $customer, $fees, self::startsUnpaid($cart), $cart->payment, $cart->version);
+        $this->subscriptions->startInCheckout($subscription, $customer, $fees, self::startsUnpaid($cart), $cart->payment, $cart->version, ! CheckoutDates::areFree($data));
         // Newer API versions name the page instead of the invoice then. Checked in Stripe test mode on 2026-12-29.
         foreach ($customer->balanceTransactions as $transaction) {
             if ($transaction->type === 'invoice_too_small' && $transaction->invoice !== null && $transaction->invoice === $subscription->latestInvoice?->id) {

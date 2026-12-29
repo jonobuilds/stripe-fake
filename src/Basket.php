@@ -18,10 +18,11 @@ final readonly class Basket
      * @param  list<Discount>  $discounts
      * @param  list<Record>  $rates  For the lines without tax rates of their own.
      * @param  array<string, array<string, mixed>>  $extras  What else a line shows, by line.
+     * @param  array<string, int>  $off  What the discount takes off the lines for a part of a period, by line.
      */
-    public function __construct(public array $lines, public array $discounts, public array $rates = [], private array $extras = [], public int $shipping = 0)
+    public function __construct(public array $lines, public array $discounts, public array $rates = [], private array $extras = [], public int $shipping = 0, private array $off = [])
     {
-        $this->sums = Sums::of($lines, $discounts, $rates);
+        $this->sums = Sums::of($lines, $discounts, $rates, $off);
     }
 
     /**
@@ -30,7 +31,7 @@ final readonly class Basket
      */
     public function with(array $discounts, array $rates, int $shipping): self
     {
-        return new self($this->lines, $discounts, $rates, $this->extras, $shipping);
+        return new self($this->lines, $discounts, $rates, $this->extras, $shipping, $this->off);
     }
 
     /**
@@ -67,6 +68,37 @@ final readonly class Basket
         }, $this->lines);
 
         return new self($lines, $this->discounts, $this->rates, $this->extras, $this->shipping);
+    }
+
+    /** @return list<SubscriptionItem> What is paid again and again. */
+    public function plans(): array
+    {
+        return array_values(array_map(
+            fn (InvoiceItem $item): SubscriptionItem => new SubscriptionItem($item->price, $item->quantity, [], taxRates: $item->taxRates),
+            array_filter($this->items(), fn (InvoiceItem $item): bool => $item->price->recurring !== null),
+        ));
+    }
+
+    /**
+     * The same with other amounts for what is paid again and again.
+     *
+     * @param  list<int>  $amounts  In the order of plans().
+     * @param  list<int>  $off  What the discount takes off each of them.
+     */
+    public function costingPlans(array $amounts, array $off): self
+    {
+        $lines = $offLines = [];
+        foreach ($this->lines as $line) {
+            if ($line->item instanceof InvoiceItem && $line->item->price->recurring !== null) {
+                $item = clone $line->item;
+                $item->amount = array_shift($amounts) ?? 0;
+                $line = InvoiceLine::ofItem($item, $line->id);
+                $offLines[$line->id] = array_shift($off) ?? 0;
+            }
+            $lines[] = $line;
+        }
+
+        return new self($lines, $this->discounts, $this->rates, $this->extras, $this->shipping, $offLines);
     }
 
     /**
