@@ -490,9 +490,6 @@ final class SubscriptionSchedules implements Endpoints
         } elseif (array_key_exists('coupon', $terms)) {
             $terms['coupon'] ??= '';
         }
-        if ($terms['default_payment_method'] === $subscription->defaultPaymentMethod) {
-            unset($terms['default_payment_method']);
-        }
         $end = $this->endsWith($schedule, $place) ? $phase['end_date'] : null;
         $cancels = $end === $subscription->cancelAt ? [] : ['cancel_at' => $end ?? ''];
 

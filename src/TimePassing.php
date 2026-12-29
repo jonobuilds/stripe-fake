@@ -106,7 +106,6 @@ final readonly class TimePassing
     private function warnOfTrialEnd(Subscription $subscription, int $time): void
     {
         $subscription->isTrialEndTold = true;
-        $subscription->moveTo($time);
         $this->events->record('customer.subscription.trial_will_end', $subscription);
     }
 

@@ -535,7 +535,6 @@ final class Checkout implements Endpoints
         $lines = array_map(fn (InvoiceItem $item): InvoiceLine => InvoiceLine::ofItem($item), $this->itemsFor($cart, $customer));
         $invoice = Invoice::manual($customer, $cart->basket->currency(), $lines, null);
         $invoice->discounts = $cart->basket->discounts;
-        $invoice->taxRates = $cart->basket->rates;
         $invoice->description = is_string($data['description'] ?? null) ? $data['description'] : null;
         $invoice->footer = is_string($data['footer'] ?? null) ? $data['footer'] : null;
         $invoice->metadata = is_array($data['metadata'] ?? null) ? $data['metadata'] : [];

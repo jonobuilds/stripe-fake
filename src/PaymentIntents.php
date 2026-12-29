@@ -552,9 +552,7 @@ final class PaymentIntents implements Endpoints
     {
         $this->ensureCard($card);
         $previousCharge = $payment->latestCharge;
-        $card->isUsed = true;
         $payment->paymentMethod = $card->id;
-        $payment->status = 'requires_confirmation';
         $planned = $chosen
             ?? TestCards::payment($card, isOffSession: true)
             ?? throw new StripeFakeException("Stripe does not document clearly how a renewal with {$card->testCard} ends here. Choose it with failsToRenew(), renewalRequiresAction() or retryFails(), or use another card.");

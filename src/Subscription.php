@@ -190,7 +190,6 @@ final class Subscription
         if ($isOlder && $start < $this->created) {
             $whole = clone $this; // The older API version counts from the first day.
             $whole->countsFrom = $start;
-            $whole->periods = 1;
 
             return $whole->partsOf($start, $end);
         }
@@ -266,7 +265,6 @@ final class Subscription
         $this->periodStart = $this->periodEnd;
         $this->periods++;
         $this->fitPeriod();
-        $this->moveTo($this->periodStart);
         if ($this->status === 'trialing') {
             $this->status = 'active';
         }
