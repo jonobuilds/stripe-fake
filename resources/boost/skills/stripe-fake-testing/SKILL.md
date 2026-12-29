@@ -93,6 +93,7 @@ $stripe->checkout($sessionId)->entersPromotionCode('SPRING25'); // before comple
 $stripe->checkout($sessionId)->choosesShipping('Courier');   // the name or ID of a shipping option
 $stripe->checkout($sessionId)->choosesAmount(2500);          // for a price with custom_unit_amount
 $stripe->openPaymentLink($linkId)->completes();
+$stripe->requiresShippingAddress();                          // completes() then fails without a shipping address that the page asks for
 $stripe->disputePayment($paymentId, 'product_not_received')->isLost(); // or isWon()
 $stripe->warnOfFraud($paymentId);
 $stripe->subscriptionSchedule($scheduleId)->phaseEnds();
@@ -156,7 +157,7 @@ $client->paymentIntents->retrieve($id, ['expand' => ['latest_charge']])->latest_
 
 Coupons, tax rates, one-off invoices, credit notes, quotes, usage and searching work in the same way. Search finds new objects at once.
 
-Create cards from test tokens such as `tok_visa`, or attach test cards such as `pm_card_visa`. Never use card numbers. Amounts have to reach Stripe's minimum, such as 30 for GBP and 50 for USD or EUR.
+Create cards from test tokens such as `tok_visa`, or attach test cards such as `pm_card_visa`. Never use card numbers. Amounts have to reach Stripe's minimum, such as 30 for GBP and 50 for USD or EUR. When the amount does not matter to the test, call `$stripe->acceptsSmallAmounts()`.
 
 ## Laravel Cashier
 

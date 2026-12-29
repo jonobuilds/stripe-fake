@@ -43,6 +43,9 @@ final class Checkout implements Endpoints
     /** @var array<string, Cart> By session. */
     private array $carts = [];
 
+    /** Whether a customer has to give a shipping address when the page asks for one. The endpoint behind Stripe's page does not insist. */
+    public bool $requiresAddress = false;
+
     public function __construct(
         private readonly Library $library,
         private readonly Vault $vault,
@@ -500,6 +503,10 @@ final class Checkout implements Endpoints
     private function sentTo(Record $session, array $details): ?array
     {
         if (! isset($details['shipping'])) {
+            if ($this->requiresAddress && $session->map('shipping_address_collection') !== []) {
+                throw new StripeFakeException("The page of the Checkout Session {$session->id} asks for a shipping address, so the customer cannot complete it without one. Give completes() the detail 'shipping'.");
+            }
+
             return null;
         }
         $given = is_array($details['shipping']) ? $details['shipping'] : [];

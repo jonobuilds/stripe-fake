@@ -336,9 +336,21 @@ $stripe->checkout($session->id)->completes(details: [
 
 A code, an address or an amount that Stripe would refuse stops the test and says why.
 
+When the page asks for a shipping address (`shipping_address_collection`) and the test gives none, `completes()` goes on without it. To make it fail the test instead:
+
+```php
+$stripe->requiresShippingAddress();
+```
+
 ### Amounts and currencies
 
 Stripe refuses to charge less than a minimum, such as 30 pence, 50 US cents or 50 euro cents, and so does the fake: 400 `amount_too_small`. An invoice below it is not charged. Its amount goes onto the customer's balance, and the next invoice takes it.
+
+When the amount does not matter to a test, turn the minimum off for the rest of it. Real Stripe still refuses these amounts:
+
+```php
+$stripe->acceptsSmallAmounts();
+```
 
 Prices, coupons and shipping rates can have `currency_options`. The `currency` of a Checkout session, a payment link, a subscription or a preview chooses among them. A subscription in Checkout is in the currency of its customer when they have one, and Stripe refuses prices without it. An invoice item takes its currency from the request, then from its invoice, then from its customer when the price has that currency.
 
@@ -778,7 +790,7 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | Stripe Tax, reviews, webhook endpoints, domains, payment method configurations and balance settings | they follow the documentation | comparing them would have changed the settings of a real account |
 | Opening a payment link | the documented result | only a browser can do it |
 | What a customer types into a Checkout page | what Stripe answered to the page's own endpoint | Stripe does not document that endpoint |
-| The smallest amount of a charge | the documented minimum of the charge's own currency, and none for a currency without a figure | Stripe converts the amount to the currency in which your account is paid out, and checks it there. So it can accept 9 Mexican pesos that the fake refuses, or refuse what the fake accepts |
+| The smallest amount of a charge | the documented minimum of the charge's own currency, and none for a currency without a figure | Stripe converts the amount to the currency in which your account is paid out, and checks it there. So it can accept 9 Mexican pesos that the fake refuses, or refuse what the fake accepts. `acceptsSmallAmounts()` turns the minimum off |
 | Capturing a payment several times (`request_multicapture`) | it follows the documentation, with one balance transaction for each capture | the account used for the comparison may not do it |
 | `invoice.upcoming` with a test clock | seven days before the renewal, which is what the account used for the comparison does | the number of days is a setting of your account |
 | The amount that Stripe suggests for a `custom_unit_amount` without a `preset` | 0, until your test calls `choosesAmount()` | Stripe shows an amount of its own |

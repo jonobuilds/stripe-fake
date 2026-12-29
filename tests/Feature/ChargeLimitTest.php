@@ -254,3 +254,32 @@ it('names a renewal that comes to more than Stripe charges', function () {
 
     expect(fn () => $this->fake->subscription($subscription->id)->trialEnds())->toThrow(StripeFakeException::class, 'more than Stripe charges');
 });
+
+it('accepts small amounts when the test says so', function () {
+    $create = fn (int $amount) => stripe()->paymentIntents->create(['amount' => $amount, 'currency' => 'gbp', 'payment_method' => 'pm_card_visa', 'confirm' => true, 'return_url' => 'https://shop.test']);
+    expect(refusalOf(fn () => $create(1))[0])->toBe('amount_too_small');
+
+    $this->fake->acceptsSmallAmounts();
+    expect($create(1)->amount_received)->toBe(1)
+        ->and(thrownBy(fn () => $create(0)))->toBeInstanceOf(InvalidRequestException::class)
+        ->and(refusalOf(fn () => $create(1_000_000_000_000))[0])->toBe('amount_too_large');
+
+    $page = stripe()->checkout->sessions->create(['mode' => 'payment', 'success_url' => 'https://shop.test', 'line_items' => [lineCosting(5)]]);
+    $this->fake->checkout($page->id)->completes();
+    expect(stripe()->checkout->sessions->retrieve($page->id)->payment_status)->toBe('paid');
+
+    $customer = customer();
+    stripe()->invoiceItems->create(['customer' => $customer, 'amount' => 5, 'currency' => 'gbp']);
+    $invoice = stripe()->invoices->create(['customer' => $customer, 'pending_invoice_items_behavior' => 'include']);
+    $paid = stripe()->invoices->pay($invoice->id, ['payment_method' => savedCard($customer)]);
+    expect($paid->amount_paid)->toBe(5)
+        ->and(stripe()->customers->retrieve($customer)->balance)->toBe(0); // It is charged, and not carried over.
+});
+
+it('refuses small amounts again in the next test', function () {
+    $this->fake->acceptsSmallAmounts();
+    StripeFake::finish();
+    StripeFake::install();
+
+    expect(refusalOf(fn () => stripe()->paymentIntents->create(['amount' => 1, 'currency' => 'gbp']))[0])->toBe('amount_too_small');
+});

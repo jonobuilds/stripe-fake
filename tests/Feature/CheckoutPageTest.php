@@ -383,3 +383,17 @@ it('counts no void invoice as a first payment', function (): void {
 
     expect(stripe()->checkout->sessions->retrieve($id)->amount_total)->toBe(2250);
 });
+
+it('completes without the shipping address that the page asks for, unless the test requires one', function (): void {
+    $this->fake->checkout(session(shipped())->id)->completes();
+
+    $this->fake->requiresShippingAddress();
+    $id = session(shipped())->id;
+    expect(fn () => $this->fake->checkout($id)->completes())->toThrow(StripeFakeException::class, 'asks for a shipping address')
+        ->and(stripe()->checkout->sessions->retrieve($id)->status)->toBe('open');
+
+    $this->fake->checkout($id)->completes(details: ['shipping' => alexAtHome()]);
+    $this->fake->checkout($other = session()->id)->completes(); // This page asks for none.
+    expect(stripe()->checkout->sessions->retrieve($id)->status)->toBe('complete')
+        ->and(stripe()->checkout->sessions->retrieve($other)->status)->toBe('complete');
+});

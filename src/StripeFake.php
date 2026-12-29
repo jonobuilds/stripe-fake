@@ -55,6 +55,7 @@ final class StripeFake
             throw LiveKeyRefused::key($key->redacted);
         }
 
+        ChargeLimits::acceptSmall(false);
         $previous = self::currentClient('httpClient', '_httpClient');
         $previousStreaming = self::currentClient('streamingHttpClient', '_streamingHttpClient');
 
@@ -395,6 +396,26 @@ final class StripeFake
     public function chargesTax(float $percentage, string $type = 'vat'): void
     {
         $this->tax->charge($percentage, $type);
+    }
+
+    /**
+     * Amounts below Stripe's minimum are charged from now on, for tests in which the amount does not matter. Stripe refuses them.
+     *
+     * @link https://docs.stripe.com/currencies#minimum-and-maximum-charge-amounts
+     */
+    public function acceptsSmallAmounts(): void
+    {
+        ChargeLimits::acceptSmall(true);
+    }
+
+    /**
+     * From now on completes() fails the test when the page asks for a shipping address and the test gives none.
+     *
+     * @link https://docs.stripe.com/payments/collect-addresses
+     */
+    public function requiresShippingAddress(): void
+    {
+        $this->checkout->requiresAddress = true;
     }
 
     /** What a customer does on the page of a Checkout Session, such as paying. */

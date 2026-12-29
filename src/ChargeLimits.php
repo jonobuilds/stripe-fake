@@ -49,17 +49,30 @@ final class ChargeLimits
     /** Those without a smaller unit. */
     private const WHOLE = ['bif', 'clp', 'djf', 'gnf', 'jpy', 'kmf', 'krw', 'mga', 'pyg', 'rwf', 'vnd', 'vuv', 'xaf', 'xof', 'xpf'];
 
+    /** Whether a test lets every amount through, however small. */
+    private static bool $acceptsSmall = false;
+
+    public static function acceptSmall(bool $accepts): void
+    {
+        self::$acceptsSmall = $accepts;
+    }
+
+    private static function smallest(string $currency): int
+    {
+        return self::$acceptsSmall ? 1 : self::SMALLEST[$currency] ?? 1;
+    }
+
     /** An amount of nothing is too small as well, but Stripe has other errors for it. */
     public static function isTooSmall(int $amount, string $currency): bool
     {
-        return $amount < (self::SMALLEST[$currency] ?? 1);
+        return $amount < self::smallest($currency);
     }
 
     /** Refuses what Stripe does not charge. */
     public static function ensure(int $amount, string $currency, ?string $param = null): void
     {
         if (self::isTooSmall($amount, $currency)) {
-            throw StripeError::outsideLimits('amount_too_small', 'Amount must be at least '.self::money(self::SMALLEST[$currency] ?? 1, $currency), $param);
+            throw StripeError::outsideLimits('amount_too_small', 'Amount must be at least '.self::money(self::smallest($currency), $currency), $param);
         }
         self::ensureNotTooLarge($amount, $currency);
     }
@@ -97,7 +110,7 @@ final class ChargeLimits
     public static function ensureTotal(int $amount, string $currency, bool $isPlan = false): void
     {
         if (! $isPlan && $amount > 0 && self::isTooSmall($amount, $currency)) {
-            throw StripeError::outsideLimits('amount_too_small', "The Checkout Session's total amount due must add up to at least ".self::money(self::SMALLEST[$currency] ?? 1, $currency));
+            throw StripeError::outsideLimits('amount_too_small', "The Checkout Session's total amount due must add up to at least ".self::money(self::smallest($currency), $currency));
         }
         if ($amount > self::LARGEST) {
             throw StripeError::refusedValue('No valid payment method types for this Checkout Session, because none can take so much.');
