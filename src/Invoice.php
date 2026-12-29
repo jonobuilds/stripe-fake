@@ -31,13 +31,6 @@ final class Invoice
     /** Stripe chooses the time of each retry. This is the fake's own: https://docs.stripe.com/billing/revenue-recovery/smart-retries */
     private const UNTIL_NEXT_ATTEMPT = 48 * self::HOUR;
 
-    /** @link https://docs.stripe.com/currencies#minimum-and-maximum-charge-amounts */
-    private const SMALLEST_CHARGE = [
-        'aed' => 200, 'aud' => 50, 'brl' => 50, 'cad' => 50, 'chf' => 50, 'czk' => 1500, 'dkk' => 250, 'eur' => 50, 'gbp' => 30, 'hkd' => 400,
-        'huf' => 17500, 'inr' => 50, 'jpy' => 50, 'mxn' => 1000, 'myr' => 200, 'nok' => 300, 'nzd' => 50, 'pln' => 200, 'ron' => 200, 'sek' => 300,
-        'sgd' => 50, 'thb' => 1000, 'usd' => 50,
-    ];
-
     /** @var 'draft'|'open'|'paid'|'uncollectible'|'void'|'deleted' */
     public string $status = 'draft';
 
@@ -381,6 +374,32 @@ final class Invoice
         }
     }
 
+    /** What the next invoice bills because this one is too small to charge. */
+    public function carriedOver(): int
+    {
+        return max(0, $this->settled['ending'] ?? 0);
+    }
+
+    /** Whether the sum is something, but too small to charge. */
+    public function isTooSmall(): bool
+    {
+        $sum = $this->total() + $this->startingBalance();
+
+        return $sum > 0 && ChargeLimits::isTooSmall($sum, $this->currency);
+    }
+
+    /** What is left after a credit note is too small to charge, so nobody has to pay it. */
+    public function leaveIfTooSmall(): int
+    {
+        $rest = $this->amountDue();
+        if ($this->settled === null || ! ChargeLimits::isTooSmall($rest, $this->currency)) {
+            return 0;
+        }
+        $this->settled['due'] -= $rest;
+
+        return $rest;
+    }
+
     /** Whether nothing was left to pay after its credit notes. */
     public function isCredited(): bool
     {
@@ -441,7 +460,7 @@ final class Invoice
     {
         $this->taxIdsThen = $this->taxIdsNow();
         $sum = $this->total() + $this->startingBalance();
-        $due = $sum < (self::SMALLEST_CHARGE[$this->currency] ?? 1) ? 0 : $sum;
+        $due = ChargeLimits::isTooSmall($sum, $this->currency) ? 0 : $sum;
         $this->settled = ['starting' => $this->startingBalance(), 'ending' => $sum - $due, 'due' => $due];
         $this->customerThen = $this->customerNow();
         $this->status = 'open';
@@ -451,12 +470,6 @@ final class Invoice
             $this->nextAttemptAt = null;
         }
         $this->subscription?->moveTo($this->finalizedAt);
-    }
-
-    /** Whether Stripe refuses to charge so little. */
-    public static function isTooSmall(int $amount, string $currency): bool
-    {
-        return $amount < (self::SMALLEST_CHARGE[$currency] ?? 1);
     }
 
     public function planNextAttempt(): void

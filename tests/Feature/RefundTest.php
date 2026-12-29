@@ -82,7 +82,7 @@ it('refuses to refund a payment that took no money', function (Closure $payment)
         ->and($this->fake->timesRefunded())->toBe(0);
 })->with([
     'authorised' => [fn () => authorised()],
-    'never confirmed' => [fn () => stripe()->paymentIntents->create(['amount' => 1, 'currency' => 'gbp'])->id],
+    'never confirmed' => [fn () => stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp'])->id],
     'canceled' => [fn () => stripe()->paymentIntents->cancel(authorised())->id],
 ]);
 

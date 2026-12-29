@@ -228,6 +228,7 @@ final readonly class InvoiceItems implements Endpoints
         return $price;
     }
 
+    /** An amount of 10,000,000,000.00 is still accepted, although nothing can charge it. Checked in Stripe test mode on 2026-12-29. */
     private function unitAmount(Parameters $params): string
     {
         $decimal = $params->string('unit_amount_decimal');
@@ -237,7 +238,7 @@ final readonly class InvoiceItems implements Endpoints
         $name = $params->has('amount') ? 'amount' : 'unit_amount';
         $amount = $params->string($name) ?? '0';
 
-        return preg_match('/^-?[0-9]{1,8}$/', $amount) === 1 ? (string) (int) $amount : throw StripeError::notAnInteger($name);
+        return preg_match('/^-?[0-9]{1,13}$/', $amount) === 1 ? (string) (int) $amount : throw StripeError::notAnInteger($name);
     }
 
     private function namedPrice(Parameters $params, ?string $account, ApiVersion $version): ?Price

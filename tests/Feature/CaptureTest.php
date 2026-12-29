@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use Stripe\Exception\InvalidRequestException;
 
@@ -129,14 +128,16 @@ it('keeps metadata keys that are numbers', function () {
     expect(stripe()->paymentIntents->capture($id, ['metadata' => ['7' => 'cup']])->metadata->toArray())->toBe([42 => 'mug', 7 => 'cup']);
 });
 
-it('stops the test when the application asks for multicapture', function () {
+it('explains that a payment takes one capture only', function () {
     $id = authorised();
 
-    $error = thrownBy(fn () => stripe()->paymentIntents->capture($id, ['amount_to_capture' => 10, 'final_capture' => false]));
-
-    expect($error)->toBeInstanceOf(UnsupportedRequest::class)
-        ->and($error->getMessage())->toContain('final_capture')
-        ->and(StripeFake::finish())->toHaveCount(1);
+    foreach ([true, false] as $isFinal) {
+        $error = thrownBy(fn () => stripe()->paymentIntents->capture($id, ['amount_to_capture' => 1000, 'final_capture' => $isFinal]));
+        expect($error)->toBeInstanceOf(InvalidRequestException::class)
+            ->and($error->getStripeCode())->toBeNull()
+            ->and($error->getError()->message)->toStartWith("The PaymentIntent doesn't support multi-capture.");
+    }
+    expect(stripe()->paymentIntents->retrieve($id)->status)->toBe('requires_capture');
 });
 
 it('lists every capture, including automatic ones', function () {

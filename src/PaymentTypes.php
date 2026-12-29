@@ -67,7 +67,14 @@ final readonly class PaymentTypes
         $given = $params->nested('payment_method_options', [self::CARD, self::BANK_ACCOUNT, self::CASH]);
         $wanted = $this->wanted;
         if ($given->has(self::CARD)) {
-            $wanted[self::CARD] = ['request_incremental_authorization' => $given->nested(self::CARD, ['request_incremental_authorization'])->oneOf('request_incremental_authorization', ['if_available', 'never'])];
+            $card = $given->nested(self::CARD, ['request_incremental_authorization', 'request_multicapture', 'request_overcapture']);
+            $wanted[self::CARD] = [];
+            foreach (['request_incremental_authorization', 'request_multicapture', 'request_overcapture'] as $name) {
+                $wanted[self::CARD][$name] = $card->oneOf($name, ['if_available', 'never']);
+            }
+            if ($wanted[self::CARD]['request_overcapture'] === 'if_available') { // How much more depends on the card, its country and what your business sells.
+                throw $params->unsupported('payment_method_options[card][request_overcapture]=if_available');
+            }
         }
         if ($given->has(self::BANK_ACCOUNT)) {
             $wanted[self::BANK_ACCOUNT] = ['verification_method' => $given->nested(self::BANK_ACCOUNT, ['verification_method'])->oneOf('verification_method', ['automatic', 'microdeposits'])];
@@ -94,6 +101,12 @@ final readonly class PaymentTypes
     public function mayIncrease(): bool
     {
         return ($this->wanted[self::CARD]['request_incremental_authorization'] ?? null) === 'if_available';
+    }
+
+    /** @link https://docs.stripe.com/payments/multicapture */
+    public function mayCaptureAgain(): bool
+    {
+        return ($this->wanted[self::CARD]['request_multicapture'] ?? null) === 'if_available';
     }
 
     /** The kind of bank transfer that can bring the money, or null when only the cash that is there can pay. */

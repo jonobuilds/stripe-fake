@@ -136,9 +136,7 @@ final class Checkout implements Endpoints
         $basket = $this->basket($given, $lines, $request);
         $shipping = $this->shipping->read($given['shipping_options'] ?? null, $request->account());
         $cart = new Cart($given, $basket->with($basket->discounts, $basket->rates, $shipping === [] ? 0 : ShippingRates::amount($shipping[0])), $version);
-        if ($mode === 'payment' && $cart->basket->total() > 0 && Invoice::isTooSmall($cart->basket->total(), $cart->basket->currency())) {
-            throw StripeError::rule('The total of a Checkout Session has to be large enough to charge.', code: 'amount_too_small');
-        }
+        ChargeLimits::ensureTotal($cart->basket->total(), $cart->basket->currency(), $mode === 'subscription');
         $setup = $mode !== 'setup' ? null : $this->inside->make('POST /v1/setup_intents', [
             ...($customer === null ? [] : ['customer' => $customer]),
             ...array_intersect_key($cart->data('setup_intent_data'), array_flip(self::PASSED_ON['setup_intent_data'])),
@@ -593,7 +591,8 @@ final class Checkout implements Endpoints
     {
         $subscription = $cart->subscription ?? $this->start($session, $cart, $customer, null);
 
-        return $subscription->latestInvoice->payment ?? throw new StripeFakeException("The subscription {$subscription->id} has no payment for the Checkout Session {$session->id}.");
+        // The page of Stripe test mode had an error of its own then, checked on 2026-12-29 with 2023-08-16.
+        return $subscription->latestInvoice->payment ?? throw new StripeFakeException("stripe-fake does not support completing the Checkout Session {$session->id} on this API version yet: the first invoice of its subscription is too small to charge.");
     }
 
     private function start(Record $session, Cart $cart, Customer $customer, ?PaymentMethod $card): Subscription
@@ -625,6 +624,12 @@ final class Checkout implements Endpoints
         }
         $discounts = $subscription->discounts; // It loses those for one invoice.
         $this->subscriptions->startInCheckout($subscription, $customer, $fees, self::startsUnpaid($cart), $cart->payment, $cart->version);
+        // Newer API versions name the page instead of the invoice then. Checked in Stripe test mode on 2026-12-29.
+        foreach ($customer->balanceTransactions as $transaction) {
+            if ($transaction->type === 'invoice_too_small' && $transaction->invoice !== null && $transaction->invoice === $subscription->latestInvoice?->id) {
+                $transaction->checkoutSession = $session->id;
+            }
+        }
         $cart->subscription = $subscription;
         $cart->basket = $cart->basket->with($discounts, $cart->basket->rates, 0);
         $this->showBasket($session, $cart);

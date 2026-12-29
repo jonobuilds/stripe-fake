@@ -1,0 +1,107 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+/**
+ * The smallest and the largest amount that Stripe charges.
+ *
+ * At Stripe the smallest one depends on the currency in which your account is paid out. The fake has no such currency, so it acts as if
+ * that is the currency of the charge, which is the figure that Stripe documents. Without a figure there is no smallest amount.
+ *
+ * The messages, codes and params come from Stripe test mode, checked on 2026-12-29.
+ *
+ * @internal
+ *
+ * @link https://docs.stripe.com/currencies#minimum-and-maximum-charge-amounts
+ */
+final class ChargeLimits
+{
+    /** By currency, in its smallest unit. */
+    private const SMALLEST = [
+        'aed' => 200, 'ars' => 50, 'aud' => 50, 'brl' => 50, 'cad' => 50, 'chf' => 50, 'cop' => 50, 'czk' => 1500, 'dkk' => 250, 'eur' => 50,
+        'gbp' => 30, 'hkd' => 400, 'huf' => 17500, 'idr' => 50, 'ils' => 50, 'inr' => 50, 'jpy' => 50, 'krw' => 50, 'mxn' => 1000, 'myr' => 200,
+        'nok' => 300, 'nzd' => 50, 'php' => 50, 'pln' => 200, 'ron' => 200, 'rub' => 50, 'sek' => 300, 'sgd' => 50, 'thb' => 1000, 'usd' => 50,
+        'zar' => 50,
+    ];
+
+    /** "12 digits for most card payments, for a maximum of 999,999,999,999 in minor units" */
+    private const LARGEST = 999_999_999_999;
+
+    /** How Stripe writes an amount in its errors, before the code of the currency. Checked in Stripe test mode on 2026-12-29. */
+    private const WRITTEN = [
+        'aed' => 'د.إ#', 'afn' => '# ؋', 'all' => '# L', 'amd' => '# դր.', 'ang' => 'ƒ#', 'aoa' => '# Kz', 'ars' => '$#', 'aud' => '$#', 'awg' => '# ƒ', 'azn' => '₼#', 'bam' => 'КМ#',
+        'bbd' => '# $', 'bdt' => '৳#', 'bgn' => '# лв', 'bif' => '# Fr', 'bmd' => '$#', 'bnd' => '$#', 'bob' => 'Bs.#', 'brl' => 'R$ #', 'bsd' => '$#', 'bwp' => 'P#', 'byn' => '# Br',
+        'bzd' => '$#', 'cad' => '$#', 'cdf' => '# Fr', 'chf' => 'CHF #', 'clp' => '$#', 'cny' => '¥#', 'cop' => '$#', 'crc' => '₡#', 'cve' => '# $', 'czk' => 'Kč#', 'djf' => '# Fdj',
+        'dkk' => '# kr', 'dop' => '$#', 'dzd' => '# د.ج', 'egp' => 'ج.م#', 'etb' => '# Br', 'eur' => '€#', 'fjd' => '# $', 'fkp' => '# £', 'gbp' => '£#', 'gel' => '# ლ', 'gip' => '£#',
+        'gmd' => '# D', 'gnf' => '# Fr', 'gtq' => 'Q#', 'gyd' => '# $', 'hkd' => '$#', 'hnl' => 'L#', 'hrk' => 'kn#', 'htg' => '# G', 'huf' => '# Ft', 'idr' => 'Rp#', 'ils' => '₪#',
+        'inr' => '₹#', 'isk' => 'kr#', 'jmd' => '$#', 'jpy' => '¥#', 'kes' => 'KSh#', 'kgs' => '# som', 'khr' => '# ៛', 'kmf' => '# Fr', 'krw' => '₩#', 'kyd' => '$#', 'kzt' => '# 〒',
+        'lak' => '# ₭', 'lbp' => 'ل.ل#', 'lkr' => '# ₨', 'lrd' => '# $', 'lsl' => '# L', 'mad' => '# د.م.', 'mdl' => '# L', 'mga' => 'Ar#', 'mkd' => '# ден', 'mmk' => '# K', 'mnt' => '# ₮',
+        'mop' => '# P', 'mur' => '₨#', 'mvr' => '#', 'mwk' => '# MK', 'mxn' => '$#', 'myr' => 'RM#', 'mzn' => 'MTn#', 'nad' => '# $', 'ngn' => '# ₦', 'nio' => '# C$', 'nok' => 'kr#',
+        'npr' => '₨#', 'nzd' => '$#', 'pab' => '# B/.', 'pen' => 'S/.#', 'pgk' => '# K', 'php' => '₱#', 'pkr' => '₨#', 'pln' => '# zł', 'pyg' => '₲#', 'qar' => '# ر.ق', 'ron' => 'Lei#',
+        'rsd' => 'РСД#', 'rub' => '# р.', 'rwf' => '# FRw', 'sar' => 'ر.س#', 'sbd' => '# $', 'scr' => '# ₨', 'sek' => '# kr', 'sgd' => '$#', 'shp' => '# £', 'sle' => 'Le#', 'sos' => '# Sh',
+        'srd' => '# $', 'std' => '# Db', 'szl' => 'L#', 'thb' => '฿#', 'tjs' => '# ЅМ', 'top' => 'T$#', 'try' => '# TL', 'ttd' => '# $', 'twd' => '$#', 'tzs' => 'Sh#', 'uah' => '# ₴',
+        'ugx' => '# USh', 'usd' => '$#', 'uyu' => '$#', 'uzs' => '# лв', 'vnd' => '₫#', 'vuv' => 'Vt#', 'wst' => '# T', 'xaf' => '# Fr', 'xcd' => '$#', 'xcg' => '# Cg', 'xof' => '# Fr',
+        'xpf' => '# Fr', 'yer' => '# ﷼', 'zar' => 'R#', 'zmw' => '# ZK',
+    ];
+
+    /** Those without a smaller unit. */
+    private const WHOLE = ['bif', 'clp', 'djf', 'gnf', 'jpy', 'kmf', 'krw', 'mga', 'pyg', 'rwf', 'vnd', 'vuv', 'xaf', 'xof', 'xpf'];
+
+    /** An amount of nothing is too small as well, but Stripe has other errors for it. */
+    public static function isTooSmall(int $amount, string $currency): bool
+    {
+        return $amount < (self::SMALLEST[$currency] ?? 1);
+    }
+
+    /** Refuses what Stripe does not charge. */
+    public static function ensure(int $amount, string $currency, ?string $param = null): void
+    {
+        if (self::isTooSmall($amount, $currency)) {
+            throw StripeError::outsideLimits('amount_too_small', 'Amount must be at least '.self::money(self::SMALLEST[$currency] ?? 1, $currency), $param);
+        }
+        self::ensureNotTooLarge($amount, $currency);
+    }
+
+    /** For an invoice, which can be too small to charge. */
+    public static function ensureNotTooLarge(int $amount, string $currency): void
+    {
+        if ($amount > self::LARGEST) {
+            throw StripeError::outsideLimits('amount_too_large', 'Amount must be no more than '.self::money(self::LARGEST, $currency), 'amount');
+        }
+    }
+
+    /**
+     * The total of a page in Checkout, which can also be nothing.
+     *
+     * @param  bool  $isPlan  Whether a subscription follows, whose invoice can be too small to charge.
+     */
+    public static function ensureTotal(int $amount, string $currency, bool $isPlan = false): void
+    {
+        if (! $isPlan && $amount > 0 && self::isTooSmall($amount, $currency)) {
+            throw StripeError::outsideLimits('amount_too_small', "The Checkout Session's total amount due must add up to at least ".self::money(self::SMALLEST[$currency] ?? 1, $currency));
+        }
+        if ($amount > self::LARGEST) {
+            throw StripeError::refusedValue('No valid payment method types for this Checkout Session, because none can take so much.');
+        }
+    }
+
+    /** That of a payment link, whose error about too little also names a Checkout Session. */
+    public static function ensureLink(int $amount, string $currency): void
+    {
+        if ($amount > self::LARGEST) {
+            throw StripeError::outsideLimits('amount_too_large', "The payment link's total amount due must be no more than ".self::money(self::LARGEST, $currency).'.');
+        }
+        self::ensureTotal($amount, $currency);
+    }
+
+    /** Such as "£0.30 GBP". Only the franc has its code in front of the amount. */
+    private static function money(int $amount, string $currency): string
+    {
+        $isWhole = in_array($currency, self::WHOLE, true);
+        $written = str_replace('#', number_format($isWhole ? $amount : $amount / 100, $isWhole ? 0 : 2), self::WRITTEN[$currency] ?? '#');
+
+        return $currency === 'chf' ? $written : $written.' '.strtoupper($currency);
+    }
+}

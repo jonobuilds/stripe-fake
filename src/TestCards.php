@@ -17,6 +17,9 @@ final class TestCards
     /** Its bank refuses to hold more than at first. */
     public const NEVER_INCREASED = 'pm_card_credit_disableEnterpriseCardFeatures';
 
+    /** "Visa test card that doesn't support multicapture" @link https://docs.stripe.com/payments/multicapture#test-your-integration */
+    public const ONLY_ONE_CAPTURE = 'pm_card_credit_disableEnterpriseCardFeatures';
+
     private const DECLINE_WHEN_ATTACHED = 'pm_card_chargeCustomerFail';
 
     private const AUTHENTICATE_UNLESS_SET_UP = 'pm_card_authenticationRequiredOnSetup';

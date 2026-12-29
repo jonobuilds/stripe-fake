@@ -47,6 +47,13 @@ final class Charge
     /** Whether the application may still raise what the bank holds. @link https://docs.stripe.com/payments/incremental-authorization */
     public readonly bool $mayIncrease;
 
+    /**
+     * Whether the application may capture several times. It was not compared with Stripe test mode, which needs an account with other prices.
+     *
+     * @link https://docs.stripe.com/payments/multicapture
+     */
+    public readonly bool $mayCaptureAgain;
+
     private readonly ?string $customer;
 
     private readonly ?string $invoice;
@@ -89,6 +96,9 @@ final class Charge
     /** @var list<Refund> */
     private array $refunds = [];
 
+    /** What Stripe made for the money that was held but never taken. */
+    public ?Refund $release = null;
+
     /**
      * @param  array<string, string|null>|null  $failure  The error, when the bank turned it down.
      * @param  bool  $isDelayed  The money takes days to arrive.
@@ -113,6 +123,7 @@ final class Charge
         $this->statementDescriptorSuffix = $payment->statementDescriptorSuffix;
         $this->transferGroup = $payment->transferGroup;
         $this->mayIncrease = $payment->types->mayIncrease() && $payment->captureMethod === 'manual' && $failure === null && TestCards::mayIncrease($card);
+        $this->mayCaptureAgain = $payment->types->mayCaptureAgain() && $failure === null && $card->type() === PaymentTypes::CARD && $card->testCard !== TestCards::ONLY_ONE_CAPTURE;
         $this->isAvailable = $card->testCard === 'pm_card_bypassPending';
     }
 
@@ -179,13 +190,19 @@ final class Charge
 
     public function isCaptured(): bool
     {
+        return $this->hasMoney() && $this->payment->status !== 'requires_capture';
+    }
+
+    /** With multicapture some of it can be taken while the rest is still on hold. */
+    private function hasMoney(): bool
+    {
         return ! $this->hasFailed() && $this->payment->amountReceived > 0;
     }
 
-    /** @return list<Refund> */
+    /** @return list<Refund> Oldest first. */
     public function refunds(): array
     {
-        return $this->refunds;
+        return $this->release === null ? $this->refunds : [$this->release, ...$this->refunds];
     }
 
     public function addRefund(Refund $refund): void
@@ -205,11 +222,11 @@ final class Charge
     public function toArray(ApiVersion $version): array
     {
         $isCaptured = $this->isCaptured();
-        $captured = $isCaptured ? $this->payment->amountReceived : 0;
+        $captured = $this->hasMoney() ? $this->payment->amountReceived : 0;
         $isByBank = $this->type() !== PaymentTypes::CARD;
         $isPaid = $this->status() === 'succeeded';
         $returned = array_sum(array_map(fn (Refund $refund): int => $refund->amount, $this->refunds));
-        $released = $this->released($version, $captured);
+        $released = $this->released($version);
 
         return Specification::only('charge', [
             'id' => $this->id,
@@ -220,7 +237,7 @@ final class Charge
             'application' => $this->payment->application(),
             'application_fee' => $this->fee?->id,
             'application_fee_amount' => $this->payment->terms->fee,
-            'balance_transaction' => $isCaptured && ! $this->waitsForBalance() ? $this->balanceTransaction : null,
+            'balance_transaction' => $this->hasMoney() && ! $this->waitsForBalance() ? $this->balanceTransaction : null,
             'billing_details' => $this->card->billingDetails->toArray($version),
             // The real one starts with the name of your business.
             'calculated_statement_descriptor' => $isByBank ? null : substr('STRIPE-FAKE'.($this->statementDescriptorSuffix === null ? '' : "* {$this->statementDescriptorSuffix}"), 0, 22),
@@ -272,14 +289,14 @@ final class Charge
      *
      * @link https://docs.stripe.com/changelog/basil/2025-03-31/remove-refund-from-partial-capture-and-payment-cancellation-flow
      */
-    private function released(ApiVersion $version, int $captured): int
+    public function released(ApiVersion $version): int
     {
         if ($this->hasFailed() || $this->type() !== PaymentTypes::CARD) {
             return 0;
         }
         $isOver = in_array($this->payment->status, ['succeeded', 'canceled'], true);
 
-        return $version->isBefore(ApiVersion::March2025) && $this->failure === null && $isOver ? $this->amount - $captured : 0;
+        return $version->isBefore(ApiVersion::March2025) && $this->failure === null && $isOver ? $this->amount - $this->payment->amountReceived : 0;
     }
 
     /**
@@ -344,7 +361,7 @@ final class Charge
             'installments' => null,
             'last4' => $last4,
             'mandate' => null,
-            'multicapture' => ['status' => 'unavailable'],
+            'multicapture' => ['status' => $this->mayCaptureAgain ? 'available' : 'unavailable'],
             'network' => $brand,
             'network_token' => ['used' => false],
             'overcapture' => ['maximum_amount_capturable' => $this->amount, 'status' => 'unavailable'],
