@@ -73,6 +73,9 @@ final readonly class BrowserSetup
         if (in_array($setup->status, ['succeeded', 'canceled'], true)) {
             throw new StripeFakeException("A customer cannot save a card with {$this->id} because its status is {$setup->status}.");
         }
+        if ($this->setups->typeOf($setup) !== PaymentTypes::CARD) {
+            throw new StripeFakeException("The setup {$this->id} is for {$this->setups->typeOf($setup)}, and browserSetup() saves cards only. Confirm it through stripe-php, with a test account such as pm_usBankAccount_success.");
+        }
         $this->setups->start($setup);
 
         return $setup;
@@ -81,6 +84,9 @@ final readonly class BrowserSetup
     private function waitingForAuthentication(): SetupIntent
     {
         $setup = $this->setup();
+        if ($setup->status === 'requires_action' && $this->setups->typeOf($setup) !== PaymentTypes::CARD) {
+            throw new StripeFakeException("The setup {$this->id} is for {$this->setups->typeOf($setup)}, so it waits for microdeposits and not for authentication.");
+        }
 
         return $setup->status === 'requires_action'
             ? $setup

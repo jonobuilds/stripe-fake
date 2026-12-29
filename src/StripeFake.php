@@ -70,7 +70,8 @@ final class StripeFake
         $payouts = new Payouts($library, $events, $balance);
         $topUps = new TopUps($library, $events, $balance);
         $tokens = new ConfirmationTokens($library, $vault);
-        $paymentIntents = new PaymentIntents($vault, $events, $billing, $connect, $tokens);
+        $cash = new CashBalances($library, $vault, $events);
+        $paymentIntents = new PaymentIntents($vault, $events, $billing, $connect, $tokens, $cash);
         $setupIntents = new SetupIntents($vault, $events, $billing, $library, $tokens);
         $disputes = new Disputes($library, $events, $balance, $paymentIntents);
         $events->afterPayment = $disputes->follow(...);
@@ -113,7 +114,7 @@ final class StripeFake
         $endpoints = [
             $paymentIntents,
             $refunds,
-            new Customers($vault, $events, $billing, $discounts, $library, $taxIds),
+            new Customers($vault, $events, $billing, $discounts, $library, $taxIds, $cash),
             $taxIds,
             new EventEndpoints($library, $events),
             new Files($library, $events),
@@ -133,7 +134,11 @@ final class StripeFake
             new InvoiceLineChanges($billing, $invoiceItems, $paymentIntents, $events),
             $credits,
             $entitlements,
-            new CashBalances($library, $vault, $events),
+            $cash,
+            new BankTransfers($cash, $paymentIntents, $events),
+            new Microdeposits($paymentIntents, $setupIntents, $vault),
+            new IncrementalAuthorization($paymentIntents, $events),
+            new DirectCharges($library, $vault),
             new BrowserKeys($library, $vault),
             $tokens,
             $tax,

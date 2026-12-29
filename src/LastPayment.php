@@ -25,9 +25,9 @@ final readonly class LastPayment
     {
         $payment = $this->processing();
         $this->payments->take($payment);
-        $this->events->charge($payment);
+        $this->events->payment($payment);
 
-        return $this->events->record('payment_intent.succeeded', $payment);
+        return $this->events->last('payment_intent.succeeded');
     }
 
     /**
@@ -40,13 +40,28 @@ final readonly class LastPayment
     public function failsToSettle(): WebhookEvent
     {
         $payment = $this->processing();
-        $payment->fail([
-            'type' => 'invalid_request_error',
-            'code' => 'payment_intent_payment_attempt_failed',
-            'message' => 'The payment attempt failed.',
-        ]);
+        if ($payment->latestCharge?->type() === PaymentTypes::BANK_ACCOUNT) {
+            // As with pm_usBankAccount_insufficientFunds. Checked in Stripe test mode on 2026-12-28.
+            $error = [
+                'type' => 'card_error',
+                'code' => 'insufficient_funds',
+                'decline_code' => 'generic_decline',
+                'message' => 'The bank account does not have enough money.',
+                'network_decline_code' => 'R01',
+                'payment_method_type' => PaymentTypes::BANK_ACCOUNT,
+            ];
+            $payment->latestCharge->fail($error);
+            $payment->fail($error);
+        } else {
+            $payment->fail([
+                'type' => 'invalid_request_error',
+                'code' => 'payment_intent_payment_attempt_failed',
+                'message' => 'The payment attempt failed.',
+            ]);
+        }
+        $this->events->payment($payment);
 
-        return $this->events->record('payment_intent.payment_failed', $payment);
+        return $this->events->last('payment_intent.payment_failed');
     }
 
     private function processing(): PaymentIntent

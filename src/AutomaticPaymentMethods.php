@@ -20,11 +20,7 @@ final class AutomaticPaymentMethods
      */
     public static function from(Parameters $params): ?array
     {
-        if ($params->has('payment_method_types')) {
-            if ($params->map('payment_method_types') !== ['card']) {
-                throw $params->unsupported('payment_method_types other than card');
-            }
-
+        if (PaymentTypes::parameter($params) !== null) {
             return null;
         }
 

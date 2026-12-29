@@ -84,6 +84,9 @@ final readonly class Disputes implements Endpoints
         if ($charge === null || ! $charge->isCaptured()) {
             throw new StripeFakeException("{$id} is not a payment or charge in this test that has taken money.");
         }
+        if ($charge->type() !== PaymentTypes::CARD) {
+            throw new StripeFakeException("The payment {$id} is by {$charge->type()}. The fake has disputes, warnings and reviews for cards only.");
+        }
 
         return $charge;
     }

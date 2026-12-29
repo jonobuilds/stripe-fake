@@ -67,6 +67,18 @@ final class PaymentIntent
     /** Whether, and for what, the card is saved when the payment succeeds. */
     public ?string $setupFutureUsage = null;
 
+    /** What it can be paid with. */
+    public PaymentTypes $types;
+
+    /** What has come for it from the cash of the customer so far. */
+    public int $amountFunded = 0;
+
+    /** How often the application asked for a higher authorisation. */
+    public int $increases = 0;
+
+    /** How often the wrong microdeposits were given. */
+    public int $wrongMicrodeposits = 0;
+
     /** The invoice that it pays. */
     public ?Invoice $invoice = null;
 
@@ -85,6 +97,7 @@ final class PaymentIntent
         $this->id = Id::make('pi');
         $this->created = time();
         $this->terms = new ConnectTerms;
+        $this->types = new PaymentTypes;
     }
 
     /** The application that made it: your platform, when that acts for a connected account. */
@@ -156,14 +169,16 @@ final class PaymentIntent
     /**
      * @link https://docs.stripe.com/payments/paymentintents/lifecycle Back to requires_payment_method.
      *
-     * @param  array<string, string>  $error
+     * @param  array<string, string|null>  $error
      */
     public function decline(array $error, PaymentMethod $card, bool $isAskedByBank = false): void
     {
         // When Stripe itself asks for authentication there is no charge, and the one of an earlier attempt stays. Checked in Stripe test mode on 2026-12-28.
         if ($error['code'] !== 'authentication_required' || $isAskedByBank) {
             $this->addCharge(new Charge($this, $card, $error));
-            $error['charge'] = $this->latestCharge->id;
+            if ($card->type() === PaymentTypes::CARD) {
+                $error['charge'] = $this->latestCharge->id; // Not for a bank account. Checked in Stripe test mode on 2026-12-28.
+            }
         }
         $this->fail($error);
     }
@@ -175,7 +190,7 @@ final class PaymentIntent
         $this->nextAction = null;
     }
 
-    /** @param  array<string, string>  $error */
+    /** @param  array<string, string|null>  $error */
     public function fail(array $error): void
     {
         $this->status = 'requires_payment_method';
@@ -190,6 +205,27 @@ final class PaymentIntent
         $this->status = 'requires_action';
         $this->lastPaymentError = null; // Checked in Stripe test mode on 2026-12-28.
         $this->nextAction = NextAction::authenticate($this->id, $returnUrl);
+    }
+
+    /** @param  array<string, mixed>  $nextAction  How the customer sends the money, or proves that a bank account is theirs. */
+    public function waitForBank(array $nextAction): void
+    {
+        $this->status = 'requires_action';
+        $this->lastPaymentError = null;
+        $this->nextAction = $nextAction;
+    }
+
+    /** Whether it waits for this step of the customer. */
+    public function waitsFor(string $action): bool
+    {
+        return $this->status === 'requires_action' && ($this->nextAction['type'] ?? null) === $action;
+    }
+
+    /** @link https://docs.stripe.com/payments/incremental-authorization */
+    public function raise(int $amount): void
+    {
+        $this->amount = $this->amountCapturable = $amount;
+        $this->latestCharge?->raise($amount);
     }
 
     /** The customer can still pay with the card that needed them. */
@@ -214,6 +250,7 @@ final class PaymentIntent
         return Specification::only('payment_intent', [
             'id' => $this->id,
             'object' => 'payment_intent',
+            'allowed_payment_method_types' => $this->types->namedBy === null ? null : $this->types->types,
             'amount' => $this->amount,
             'amount_capturable' => $this->amountCapturable,
             'amount_details' => [...$this->amountDetails, 'tip' => new stdClass],
@@ -238,8 +275,8 @@ final class PaymentIntent
             'on_behalf_of' => $this->terms->onBehalfOf,
             'payment_method' => $this->paymentMethod,
             'payment_method_configuration_details' => null,
-            'payment_method_options' => new stdClass,
-            'payment_method_types' => ['card'],
+            'payment_method_options' => $this->types->options(),
+            'payment_method_types' => $this->types->types,
             'processing' => null,
             'receipt_email' => $this->receiptEmail,
             'review' => $this->review,

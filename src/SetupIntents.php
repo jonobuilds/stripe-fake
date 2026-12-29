@@ -6,6 +6,7 @@ namespace JonoBuilds\StripeFake;
 
 use Closure;
 use LogicException;
+use stdClass;
 
 /**
  * The SetupIntent endpoints and the rules that Stripe documents for them.
@@ -53,7 +54,7 @@ final class SetupIntents implements Endpoints
         $request = $this->tokens->replace($request, 'setup_intent');
         $params = Parameters::read($request, $version, self::CREATE, [
             'automatic_payment_methods', 'confirm', 'customer', 'description', 'metadata', 'payment_method',
-            'payment_method_types', 'return_url', 'usage',
+            'payment_method_types', 'return_url', 'usage', 'allowed_payment_method_types', 'mandate_data', 'payment_method_options',
         ]);
         $setup = new SetupIntent(
             usage: $params->oneOf('usage', ['off_session', 'on_session']) ?? 'off_session',
@@ -64,7 +65,12 @@ final class SetupIntents implements Endpoints
         $setup->description = $params->string('description');
         $setup->metadata = $params->map('metadata');
 
+        $setup->types = $this->types(PaymentTypes::read($params, [PaymentTypes::CARD, PaymentTypes::BANK_ACCOUNT]), $params);
+
         $confirm = $params->boolean('confirm');
+        if (! $confirm && $params->has('mandate_data')) {
+            throw $params->unsupported('mandate_data without confirm=true');
+        }
         if (! $confirm && $params->has('return_url')) {
             throw StripeError::setupReturnUrlWithoutConfirm();
         }
@@ -104,7 +110,7 @@ final class SetupIntents implements Endpoints
     {
         $sent = $request;
         $request = $this->tokens->replace($request, 'setup_intent');
-        $params = Parameters::read($request, $version, self::CONFIRM, ['payment_method', 'return_url']);
+        $params = Parameters::read($request, $version, self::CONFIRM, ['mandate_data', 'payment_method', 'payment_method_options', 'return_url']);
         $setup = $this->find($id, $request);
 
         if ($setup->status === 'requires_action') {
@@ -125,7 +131,9 @@ final class SetupIntents implements Endpoints
             throw StripeError::unexpectedSetupState($setup, $version, 'This SetupIntent cannot be confirmed because it has no payment method.');
         }
         AutomaticPaymentMethods::ensureReturnUrl($setup->automaticPaymentMethods, $params);
+        $types = $this->types($setup->types->with($params), $params);
         $this->usePaymentMethod($setup, $params);
+        $setup->types = $types;
         $this->tokens->wasUsed($sent, 'setup_intent', $setup->id);
 
         return $this->attempt($setup, $params, $version);
@@ -152,7 +160,7 @@ final class SetupIntents implements Endpoints
             $given = $params->string('payment_method');
             $card = $given === null || $given === '' || $given === $setup->paymentMethod
                 ? $setup->paymentMethod
-                : $this->vault->useCard($given, $customer, $setup->account, $params)->id;
+                : $this->use($given, $setup, $customer, $params);
         } catch (StripeError $error) {
             throw $error->about($setup, $version);
         }
@@ -212,6 +220,9 @@ final class SetupIntents implements Endpoints
             return [$setup, false];
         }
 
+        if ($card->type() !== PaymentTypes::CARD) {
+            throw $params->unsupported("a subscription with a payment method of type {$card->type()}");
+        }
         $setup->paymentMethod = $card->id;
         $planned = $this->outcomes->take() ?? TestCards::setup($card);
         if ($planned->code !== null) {
@@ -269,17 +280,23 @@ final class SetupIntents implements Endpoints
         if ($setup->latestAttempt === null) {
             return;
         }
+        $type = $card?->type() ?? PaymentTypes::CARD;
         $isFailed = $status === 'failed'; // Stripe test mode then says nothing about the card. Checked on 2026-12-28.
-        $details = $card === null || $isFailed ? [] : $card->inSetupAttempt($setup->hadSavedCard ? 'unchecked' : 'pass');
+        $details = $card === null || $isFailed || $type !== PaymentTypes::CARD ? [] : $card->inSetupAttempt($setup->hadSavedCard ? 'unchecked' : 'pass');
         $this->library->add(new Record('setup_attempt', $setup->latestAttempt, $setup->account, [
             'customer' => $setup->customer,
             'payment_method' => $card->id ?? $setup->paymentMethod,
-            'payment_method_details' => ['card' => $details + array_fill_keys(['brand', 'checks', 'country', 'exp_month', 'exp_year', 'fingerprint', 'funding', 'last4', 'network', 'three_d_secure', 'wallet'], null), 'type' => 'card'],
+            'payment_method_details' => $type === PaymentTypes::BANK_ACCOUNT ? [$type => new stdClass, 'type' => $type] : ['card' => $details + array_fill_keys(['brand', 'checks', 'country', 'exp_month', 'exp_year', 'fingerprint', 'funding', 'last4', 'network', 'three_d_secure', 'wallet'], null), 'type' => 'card'],
             'setup_error' => $isFailed ? $setup->lastSetupError : null,
             'setup_intent' => $setup->id,
             'status' => $status,
             'usage' => $setup->usage,
         ]));
+    }
+
+    public function typeOf(SetupIntent $setup): string
+    {
+        return $setup->types->of($this->vault->card($setup->paymentMethod));
     }
 
     /** The customer chose a card in the browser. */
@@ -308,6 +325,9 @@ final class SetupIntents implements Endpoints
         // A new card can still be set up for a deleted customer. Checked in Stripe test mode on 2026-12-28.
         if ($card->isDetached || $card->isOrphaned) {
             throw StripeError::detachedCardInSetup($setup, $version);
+        }
+        if ($card->type() === PaymentTypes::BANK_ACCOUNT) {
+            return $this->attemptWithBank($setup, $card, $params, $version, $isNew);
         }
         $planned = $this->outcomes->take() ?? TestCards::setup($card);
 
@@ -339,6 +359,57 @@ final class SetupIntents implements Endpoints
         return new Response(200, $setup->toArray($version), isLost: $planned->outcome === Outcome::SucceedsButLosesResponse);
     }
 
+    /**
+     * Checked in Stripe test mode on 2026-12-28.
+     *
+     * @link https://docs.stripe.com/payments/ach-direct-debit/set-up-payment
+     */
+    private function attemptWithBank(SetupIntent $setup, PaymentMethod $account, Parameters $params, ApiVersion $version, bool $isNew): Response
+    {
+        if ($this->outcomes->take() !== null) {
+            throw $params->unsupported('nextSetup() with a bank account');
+        }
+        $setup->start();
+        if (! $params->has('mandate_data')) {
+            $refused = StripeError::missingParameter('mandate_data');
+            $setup->fail(['code' => 'parameter_missing', 'message' => 'mandate_data is missing.', 'param' => 'mandate_data', 'type' => 'invalid_request_error']);
+            if ($isNew) {
+                $this->events->record('setup_intent.created', $setup);
+            }
+            $this->announce($setup);
+
+            throw $refused->about($setup, $version);
+        }
+        $setup->mandate = Id::make('mandate');
+        if (TestBankAccounts::isUnverified($account->testCard) && ! $account->isVerified) {
+            $setup->waitForMicrodeposits();
+        } else {
+            $this->succeed($setup);
+        }
+        if ($isNew) {
+            $this->events->record('setup_intent.created', $setup);
+        }
+        $this->announce($setup);
+
+        return new Response(200, $setup->toArray($version));
+    }
+
+    /** Only the card and bank options of a payment have a meaning here that the fake knows. */
+    private function types(PaymentTypes $types, Parameters $params): PaymentTypes
+    {
+        return $types->mayIncrease() ? throw $params->unsupported('request_incremental_authorization in a setup') : $types;
+    }
+
+    private function use(string $id, SetupIntent $setup, ?string $customer, Parameters $params): string
+    {
+        $method = $this->vault->find($id, $setup->account, $params);
+        if (! $setup->types->accepts($method)) {
+            throw StripeError::refusedValue("The payment method is of type {$method->type()}, but this setup takes ".implode(', ', $setup->types->types).' only.');
+        }
+
+        return $this->vault->useCard($method->id, $customer, $setup->account, $params)->id;
+    }
+
     private function usePaymentMethod(SetupIntent $setup, Parameters $params): void
     {
         $given = $params->string('payment_method');
@@ -346,9 +417,12 @@ final class SetupIntents implements Endpoints
             return;
         }
         if ($given !== $setup->paymentMethod) {
-            $setup->paymentMethod = $this->vault->useCard($given, $setup->customer, $setup->account, $params)->id;
+            $setup->paymentMethod = $this->use($given, $setup, $setup->customer, $params);
         }
         $setup->status = 'requires_confirmation';
+        if ($params->has('mandate_data')) {
+            Mandate::read($params, $this->vault->card($setup->paymentMethod)?->type());
+        }
     }
 
     private function find(string $id, RecordedRequest $request): SetupIntent

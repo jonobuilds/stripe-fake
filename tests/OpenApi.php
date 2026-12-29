@@ -66,6 +66,10 @@ final class OpenApi
             }
         }
         $object = self::withoutLinked($object, $kind, $faults);
+        // Stripe names this network in every API version, but the older specifications do not list it. Checked in Stripe test mode on 2026-12-28.
+        array_walk_recursive($object, function (mixed &$value): void {
+            $value = $value === 'chaps' ? 'bacs' : $value;
+        });
         $schema = ($object['deleted'] ?? false) === true ? "deleted_{$kind}" : $kind;
 
         return isset(self::spec()->components->schemas[$schema])
