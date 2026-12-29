@@ -230,6 +230,9 @@ final readonly class SubscriptionTimes
         if ($invoice?->payment?->status === 'requires_action') {
             throw new StripeFakeException("The latest invoice of the subscription {$this->id} waits for the customer to authenticate, and Stripe does not try again. Use browser() with its payment.");
         }
+        if ($invoice?->isAwaited === true) {
+            throw new StripeFakeException("The money for the latest invoice of the subscription {$this->id} is on its way. Use lastPayment()->settles() or lastPayment()->failsToSettle() first.");
+        }
         if ($invoice === null || $invoice->status !== 'open' || $invoice->nextAttemptAt === null) {
             throw new StripeFakeException("The subscription {$this->id} has nothing to try again: Stripe plans no other attempt for its latest invoice. Its status is {$subscription->status}.");
         }

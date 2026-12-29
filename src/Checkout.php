@@ -43,6 +43,9 @@ final class Checkout implements Endpoints
     /** @var array<string, Cart> By session. */
     private array $carts = [];
 
+    /** @var array<string, Record> The sessions whose money is on its way, by payment. */
+    private array $awaited = [];
+
     /** Whether a customer has to give a shipping address when the page asks for one. The endpoint behind Stripe's page does not insist. */
     public bool $requiresAddress = false;
 
@@ -582,10 +585,8 @@ final class Checkout implements Endpoints
     {
         $session = $this->open($id);
         $cart = $this->carts[$id];
-        if ($card !== null && (! TestCards::isKnown($card) || TestCards::decline($card) !== null)) {
-            throw new StripeFakeException(TestCards::isKnown($card)
-                ? "Banks always decline {$card}. Use declines() for that, or complete the session with another card."
-                : "completes() takes the name of a test card, such as pm_card_visa, not '{$card}'.");
+        if ($card !== null) {
+            $this->ensureOffered($card, $session, $cart);
         }
         if ($card === null && $this->needsCard($session, $cart)) {
             throw new StripeFakeException("The Checkout Session {$id} asks for a card, so the customer cannot complete it without one.");
@@ -627,6 +628,72 @@ final class Checkout implements Endpoints
             'custom_fields' => self::filledIn($session->map('custom_fields'), is_array($details['custom_fields'] ?? null) ? $details['custom_fields'] : []),
         ] + $session->values;
         $this->events->record('checkout.session.completed', $session);
+        $invoice = $cart->subscription?->latestInvoice;
+        if ($invoice?->isAwaited === true && ! $invoice->isAttempted) { // Checked in Stripe test mode on 2026-12-29.
+            $before = clone $invoice;
+            $invoice->isAttempted = true;
+            $this->events->changed('invoice.updated', $before, $invoice);
+        }
+    }
+
+    /** Whether the page has this way to pay. When the session names no types, the fake cannot know which ones the account has, and takes every one. */
+    private function ensureOffered(string $name, Record $session, Cart $cart): void
+    {
+        $isAccount = TestBankAccounts::isKnown($name);
+        if (TestCards::isKnown($name) && ! $isAccount) {
+            $type = PaymentTypes::CARD;
+            if (TestCards::decline($name) !== null) {
+                throw new StripeFakeException("Banks always decline {$name}. Use declines() for that, or complete the session with another card.");
+            }
+        } elseif ($isAccount || RedirectMethods::isKnown($name)) {
+            $type = $isAccount ? TestBankAccounts::type($name) : $name;
+        } else {
+            throw new StripeFakeException("completes() takes the name of a test card, such as pm_card_visa, of a test bank account, such as pm_bacsDebit_success, or a type such as klarna, not '{$name}'.");
+        }
+        $named = $cart->given['payment_method_types'] ?? $cart->given['allowed_payment_method_types'] ?? null;
+        if (is_array($named) && ! in_array($type, $named, true)) {
+            throw new StripeFakeException("The page of the Checkout Session {$session->id} does not have the payment method type {$type}. It has ".implode(', ', array_filter($named, is_string(...))).'.');
+        }
+        if ($type === PaymentTypes::CARD) {
+            return;
+        }
+        $mode = $session->text('mode');
+        $isInvoiced = ($cart->data('invoice_creation')['enabled'] ?? false) === true;
+        $problem = match (true) {
+            $isAccount && TestBankAccounts::isUnverified($name) => 'an account that waits for microdeposits',
+            ! $isAccount && $mode !== 'payment' => "mode={$mode}",
+            ! $isAccount && isset($cart->data('payment_intent_data')['setup_future_usage']) => 'setup_future_usage',
+            $isAccount && $isInvoiced => 'invoice_creation',
+            default => null,
+        };
+        if ($problem !== null) {
+            throw new StripeFakeException("stripe-fake does not support completing a Checkout Session by {$type} with {$problem}.");
+        }
+        if ($mode !== 'setup') {
+            try {
+                PaymentTypes::ensureTakes($type, $cart->basket->currency(), ($cart->data('payment_intent_data')['capture_method'] ?? null) === 'manual' ? 'manual' : 'automatic');
+            } catch (StripeError $error) {
+                throw new StripeFakeException("The page of the Checkout Session {$session->id} does not have the payment method type {$type}. {$error->getMessage()}");
+            }
+        }
+    }
+
+    /**
+     * Days later the money of a bank debit has arrived, or not. Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/payments/checkout/fulfill-orders#delayed-notification
+     */
+    public function paymentEnded(PaymentIntent $payment): void
+    {
+        $session = $this->awaited[$payment->id] ?? null;
+        if ($session === null) {
+            return;
+        }
+        unset($this->awaited[$payment->id]);
+        if ($payment->status === 'succeeded') {
+            $session->values = ['payment_status' => 'paid'] + $session->values;
+        }
+        $this->events->record('checkout.session.async_payment_'.($payment->status === 'succeeded' ? 'succeeded' : 'failed'), $session);
     }
 
     /** @return array<string, mixed> Older API versions have it in a field of its own. */
@@ -775,8 +842,12 @@ final class Checkout implements Endpoints
             $payment->shipping = $cart->sentTo === null ? $payment->shipping : ShippingDetails::entered($cart->sentTo);
         }
         $payment->paymentMethod = $card->id;
-        $this->payments->succeed($payment);
-        $this->payments->announce($payment);
+        $payment->types = $payment->types->including($card->type());
+        if (RedirectMethods::isKnown($card->type())) { // Until the customer comes back, it waits for them. Checked in Stripe test mode on 2026-12-29.
+            $payment->requireAction('https://checkout.stripe.com');
+            $this->payments->announce($payment);
+        }
+        $this->charge($payment, $card, $session);
         if ($invoice !== null) {
             $payment->invoice = $invoice;
             $invoice->payment = $payment;
@@ -787,6 +858,18 @@ final class Checkout implements Endpoints
         }
 
         return ['payment_intent' => $payment->id, 'payment_status' => $payment->status === 'succeeded' ? 'paid' : 'unpaid', 'invoice' => $invoice?->id];
+    }
+
+    /** By card and on another page the money is there at once, and from a bank account it takes days. */
+    private function charge(PaymentIntent $payment, PaymentMethod $method, Record $session): void
+    {
+        if (PaymentTypes::isDebit($method->type())) {
+            $this->payments->debit($payment, $method);
+            $this->awaited[$payment->id] = $session;
+        } else {
+            $this->payments->succeed($payment);
+        }
+        $this->payments->announce($payment);
     }
 
     private function newPayment(Record $session, Cart $cart, ?string $customer): PaymentIntent
@@ -868,19 +951,23 @@ final class Checkout implements Endpoints
         }
         if (self::startsUnpaid($cart)) {
             $payment = $this->unpaidStart($session, $cart, $customer);
-            $payment->paymentMethod = $card?->id;
-            $this->payments->succeed($payment);
-            $this->payments->announce($payment);
+            if ($card !== null) {
+                $this->payments->useForInvoice($payment, $card);
+                $this->charge($payment, $card, $session);
+            }
         } else {
             $this->start($session, $cart, $customer, $card);
         }
 
         $invoice = $cart->subscription?->latestInvoice;
+        if ($invoice?->isAwaited === true && $invoice->payment !== null) {
+            $this->awaited[$invoice->payment->id] = $session;
+        }
 
         // Without an invoice, as for usage alone in newer API versions, it stays unpaid. Checked in Stripe test mode on 2026-12-29.
         return ['subscription' => $cart->subscription?->id, 'invoice' => $invoice?->id, 'payment_status' => match (true) {
             CheckoutDates::areFree($cart->data('subscription_data')) => 'no_payment_required',
-            $invoice === null => 'unpaid',
+            $invoice === null, $invoice->isAwaited => 'unpaid',
             default => 'paid',
         }];
     }
@@ -952,6 +1039,11 @@ final class Checkout implements Endpoints
     /** @return array<string, mixed> */
     private function save(Record $session, Cart $cart, ?PaymentMethod $card): array
     {
+        if ($card !== null && PaymentTypes::isDebit($card->type())) { // The page asks for the mandate itself.
+            $this->setups->saveAccount($session->text('setup_intent') ?? '', $card);
+
+            return [];
+        }
         $this->setups->outcomes->instead(new PlannedOutcome(Outcome::Succeeds), fn (): array => $this->inside->call(
             'POST /v1/setup_intents/{id}/confirm', ['payment_method' => $card->id ?? '', 'return_url' => 'https://checkout.stripe.com'], $session->account, $cart->version, $session->text('setup_intent') ?? '',
         ));

@@ -266,6 +266,19 @@ final class Billing
         if ($payment->status === 'succeeded') {
             $invoice->pay();
             $this->settled($invoice, $before);
+        } elseif ($payment->status === 'processing') {
+            $invoice->await();
+            $this->startWithDebit($invoice);
+            if ($invoice->isWaitingInCheckout) { // Stripe tells of it in two steps then. Checked in Stripe test mode on 2026-12-29.
+                $count = $invoice->attemptCount;
+                $invoice->attemptCount = $before->attemptCount;
+                $this->events->changed('invoice.updated', $before, $invoice);
+                $before = clone $invoice;
+                $invoice->attemptCount = $count;
+            }
+            $this->events->changed('invoice.updated', $before, $invoice);
+        } elseif ($payment->status === 'requires_payment_method' && $invoice->isAwaited) {
+            $this->debitFailed($invoice, $before);
         } elseif ($payment->status === 'requires_payment_method') {
             $invoice->fail();
             $this->events->record('invoice.payment_failed', $invoice);
@@ -276,6 +289,51 @@ final class Billing
             }
         } elseif ($payment->status === 'requires_action') {
             $this->waitForCustomer($invoice, $before);
+        }
+    }
+
+    /** A subscription does not wait for the money of a bank debit. Checked in Stripe test mode on 2026-12-29. */
+    private function startWithDebit(Invoice $invoice): void
+    {
+        $subscription = $invoice->subscription;
+        if ($subscription?->status !== 'incomplete' || $subscription->latestInvoice !== $invoice) {
+            return;
+        }
+        $previous = clone $subscription;
+        $subscription->status = 'active';
+        $this->keepCard($subscription, $invoice->payment);
+        $this->events->changed('customer.subscription.updated', $previous, $subscription);
+    }
+
+    /**
+     * The money of a bank debit did not come, days after the invoice was due. Stripe tries again when it collects the invoice by itself.
+     * Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/bacs-debit
+     */
+    private function debitFailed(Invoice $invoice, Invoice $before): void
+    {
+        $invoice->fail();
+        $invoice->attemptCount = $before->attemptCount; // It counted when the debit began.
+        $subscription = $invoice->subscription;
+        if ($subscription?->status === 'active') {
+            $previous = clone $subscription;
+            $subscription->status = 'past_due';
+            $this->events->changed('customer.subscription.updated', $previous, $subscription);
+        }
+        $this->markDelinquent($invoice, true);
+        if ($invoice->isCollecting) {
+            $invoice->planNextAttempt();
+        }
+        $this->events->changed('invoice.updated', $before, $invoice);
+        $this->events->record('invoice.payment_failed', $invoice);
+    }
+
+    /** Nothing else can happen to an invoice while the money for it is on its way. Checked in Stripe test mode on 2026-12-29. */
+    public static function ensureNotAwaited(Invoice $invoice, ?string $param = null): void
+    {
+        if ($invoice->isAwaited) {
+            throw StripeError::billingRule("The invoice {$invoice->id} has a payment that is still processing. Wait until that has succeeded or failed.", $param);
         }
     }
 
@@ -519,7 +577,7 @@ final class Billing
     public function stopCollecting(Subscription $subscription, ?array $invoices = null): void
     {
         foreach ($invoices ?? $this->invoices as $invoice) {
-            if ($invoice->subscription === $subscription && ($invoice->status === 'open' || ($invoice->isDraft() && $invoice->isCollecting && ! $invoice->isSent()))) {
+            if ($invoice->subscription === $subscription && ! $invoice->isAwaited && ($invoice->status === 'open' || ($invoice->isDraft() && $invoice->isCollecting && ! $invoice->isSent()))) {
                 $before = clone $invoice;
                 $invoice->stopCollecting();
                 $this->events->afterwards(fn () => $this->events->changed('invoice.updated', $before, $invoice));

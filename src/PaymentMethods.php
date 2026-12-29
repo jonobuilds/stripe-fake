@@ -49,9 +49,12 @@ final readonly class PaymentMethods implements Endpoints
     {
         $params = Parameters::read($request, $version, self::CREATE, ['billing_details', 'card', 'customer', 'metadata', 'type']);
         $params->required('type');
-        $params->oneOf('type', ['card']);
+        $type = $params->oneOf('type', [PaymentTypes::CARD, ...RedirectMethods::types()]) ?? PaymentTypes::CARD;
         if ($params->has('customer')) {
             throw StripeError::customerOfNewCard();
+        }
+        if ($type !== PaymentTypes::CARD) {
+            return new Response(200, $this->makeRedirect($type, $request, $params, $version)->toArray($version));
         }
         if (! $params->has('card')) {
             throw StripeError::missingParameter('card');
@@ -69,6 +72,18 @@ final readonly class PaymentMethods implements Endpoints
         $card->metadata = Metadata::merge([], $metadata);
 
         return new Response(200, $card->toArray($version));
+    }
+
+    /** A payment method that has no details of its own before the customer uses it. */
+    private function makeRedirect(string $type, RecordedRequest $request, Parameters $params, ApiVersion $version): PaymentMethod
+    {
+        if ($params->has('card')) {
+            throw $params->unsupported("the card parameter for a payment method of type {$type}");
+        }
+        $method = $this->vault->makeRedirect($type, $request->account(), $params, $version);
+        $method->metadata = Metadata::merge([], $params->map('metadata'));
+
+        return $method;
     }
 
     /** @link https://docs.stripe.com/api/payment_methods/update */
@@ -161,7 +176,7 @@ final readonly class PaymentMethods implements Endpoints
 
     private function cardsOf(string $customer, RecordedRequest $request, Parameters $params, ApiVersion $version): Response
     {
-        $type = $params->oneOf('type', [PaymentTypes::CARD, PaymentTypes::BANK_ACCOUNT]);
+        $type = $params->oneOf('type', array_values(array_diff(PaymentTypes::known(), [PaymentTypes::CASH])));
 
         return Page::of(
             $this->vault->cards($request->account()),

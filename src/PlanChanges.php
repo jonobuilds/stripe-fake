@@ -409,6 +409,11 @@ final readonly class PlanChanges
             $invoice->pay();
         } else {
             $card = $this->vault->card($subscription->defaultPaymentMethod ?? $customer->defaultPaymentMethod);
+            if ($card !== null && PaymentTypes::isDebit($card->type()) && $change->payment === 'pending_if_incomplete') {
+                $undo();
+
+                throw StripeError::billingRule("payment_behavior=pending_if_incomplete does not work with a payment method of type {$card->type()}."); // Checked in Stripe test mode on 2026-12-29.
+            }
             $payment = $this->payments->forInvoice($invoice, $card, $change->isOffSession);
             if ($card === null && $change->payment !== 'default_incomplete') {
                 // Stripe test mode keeps this payment, but not its invoice. Checked on 2026-12-28.
@@ -427,7 +432,7 @@ final readonly class PlanChanges
 
                     return $isLost;
                 }
-                if ($payment->status !== 'succeeded' && $change->payment === 'error_if_incomplete') {
+                if (! in_array($payment->status, ['processing', 'succeeded'], true) && $change->payment === 'error_if_incomplete') {
                     $error = StripeError::firstPaymentFailed($payment, $card, $version);
                     $payment->invoice = null;
                     $payment->cancel('failed_invoice');
@@ -508,8 +513,12 @@ final readonly class PlanChanges
         }
         if ($invoice->status === 'paid' || $invoice->isDraft()) {
             $subscription->status = $subscription->status === 'past_due' && ! $invoice->isDraft() ? 'active' : $subscription->status;
-        } else {
+        } elseif ($status !== 'processing' || $change->payment !== 'error_if_incomplete') { // Checked in Stripe test mode on 2026-12-29.
             $subscription->status = 'past_due';
+        }
+        if ($status === 'processing') {
+            $invoice->isCollecting = true;
+            $invoice->await();
         }
         if ($needsCustomer) {
             $invoice->isCollecting = $invoice->isAttempted = true;

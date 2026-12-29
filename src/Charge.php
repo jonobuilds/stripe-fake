@@ -38,6 +38,9 @@ final class Charge
 
     public readonly string $balanceTransaction;
 
+    /** What takes the money of a bank debit back when it did not come. */
+    public ?string $failureBalanceTransaction = null;
+
     private int $amount;
 
     private readonly PaymentMethod $card;
@@ -166,12 +169,18 @@ final class Charge
         return $this->card->type();
     }
 
+    /** Whether the money comes from a bank by itself, and is not taken at once. */
+    private function isDelivered(): bool
+    {
+        return PaymentTypes::isDebit($this->type()) || $this->type() === PaymentTypes::CASH;
+    }
+
     /** The money of a bank payment is on its way until it is there, or until the payment is canceled. */
     public function status(): string
     {
         return match (true) {
             $this->failure !== null => 'failed',
-            $this->type() === PaymentTypes::CARD || $this->isCaptured() => 'succeeded',
+            ! $this->isDelivered() || $this->isCaptured() => 'succeeded',
             default => $this->payment->status === 'canceled' ? 'failed' : 'pending',
         };
     }
@@ -241,7 +250,7 @@ final class Charge
     {
         $isCaptured = $this->isCaptured();
         $captured = $this->hasMoney() ? $this->payment->amountReceived : 0;
-        $isByBank = $this->type() !== PaymentTypes::CARD;
+        $isByBank = $this->isDelivered();
         $isPaid = $this->status() === 'succeeded';
         $returned = array_sum(array_map(fn (Refund $refund): int => $refund->amount, $this->refunds));
         $released = $this->released($version);
@@ -255,17 +264,17 @@ final class Charge
             'application' => $this->payment->application(),
             'application_fee' => $this->fee?->id,
             'application_fee_amount' => $this->payment->terms->fee,
-            'balance_transaction' => $this->hasMoney() && ! $this->waitsForBalance() ? $this->balanceTransaction : null,
+            'balance_transaction' => $this->failureBalanceTransaction !== null || ($this->hasMoney() && ! $this->waitsForBalance()) ? $this->balanceTransaction : null,
             'billing_details' => $this->card->billingDetails->toArray($version),
             // The real one starts with the name of your business.
-            'calculated_statement_descriptor' => $isByBank ? null : substr('STRIPE-FAKE'.($this->statementDescriptorSuffix === null ? '' : "* {$this->statementDescriptorSuffix}"), 0, 22),
+            'calculated_statement_descriptor' => $this->type() !== PaymentTypes::CARD ? null : substr('STRIPE-FAKE'.($this->statementDescriptorSuffix === null ? '' : "* {$this->statementDescriptorSuffix}"), 0, 22),
             'captured' => $isCaptured || $isByBank,
             'created' => $this->created,
             'currency' => $this->payment->currency,
             'customer' => $this->customer,
             'description' => $this->description,
             'disputed' => $this->isDisputed,
-            'failure_balance_transaction' => null,
+            'failure_balance_transaction' => $this->failureBalanceTransaction,
             'failure_code' => $this->failure['code'] ?? null,
             'failure_message' => $this->failure['message'] ?? null,
             'fraud_details' => (object) $this->fraudDetails,
@@ -277,9 +286,10 @@ final class Charge
             'payment_intent' => $this->payment->id,
             'payment_method' => $this->card->id,
             'payment_method_details' => [
-                $this->type() => match ($this->type()) {
-                    PaymentTypes::BANK_ACCOUNT => TestBankAccounts::charge($this->card, $this->mandate),
-                    PaymentTypes::CASH => new stdClass,
+                $this->type() => match (true) {
+                    PaymentTypes::isDebit($this->type()) => TestBankAccounts::charge($this->card, $this->mandate, $this->created, $isCaptured || $this->failureBalanceTransaction !== null),
+                    $this->type() === PaymentTypes::CASH => new stdClass,
+                    RedirectMethods::isKnown($this->type()) => RedirectMethods::charge($this->card, substr(hash('sha256', $this->id), 0, 32), ! $this->hasFailed(), $isCaptured),
                     default => $this->cardDetails(),
                 },
                 'type' => $this->type(),
@@ -325,7 +335,7 @@ final class Charge
      */
     private function waitsForBalance(): bool
     {
-        return $this->payment->captureMethod === 'automatic_async' && $this->refunds === [];
+        return ! PaymentTypes::isDebit($this->type()) && $this->payment->captureMethod === 'automatic_async' && $this->refunds === [];
     }
 
     /**
@@ -336,13 +346,18 @@ final class Charge
     private function outcome(): array
     {
         $reason = $this->failure === null ? null : $this->failure['decline_code'] ?? $this->failure['code'];
-        [$advice, $networkAdvice, $networkDecline] = self::ADVICE[$reason ?? ''] ?? [null, null, null];
+        [$advice, $networkAdvice, $networkDecline] = match (true) {
+            $this->type() === PaymentTypes::CARD => self::ADVICE[$reason ?? ''] ?? [null, null, null],
+            // Checked in Stripe test mode on 2026-12-29.
+            RedirectMethods::isKnown($this->type()) => [null, null, $reason === null ? null : ''],
+            default => [null, null, $this->failure['network_decline_code'] ?? null],
+        };
 
         return [
             'network_status' => $reason === null ? 'approved_by_network' : 'declined_by_network',
             'reason' => $reason,
             'risk_level' => 'normal',
-            ...($this->type() === PaymentTypes::CASH ? [] : ['risk_score' => 20]),
+            ...(in_array($this->type(), [PaymentTypes::CARD, PaymentTypes::BANK_ACCOUNT, PaymentTypes::SEPA], true) ? ['risk_score' => 20] : []),
             // Checked in Stripe test mode on 2026-12-28.
             'seller_message' => match ($reason) {
                 null => 'Payment complete.',

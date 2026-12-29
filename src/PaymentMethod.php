@@ -29,6 +29,9 @@ final class PaymentMethod
     /** The microdeposits to a bank account were confirmed. */
     public bool $isVerified = false;
 
+    /** The customer approved a payment with it on the page of the provider. */
+    public bool $isApproved = false;
+
     /** Its customer was deleted. It still names that customer, but it can only be detached. */
     public bool $isOrphaned = false;
 
@@ -49,7 +52,7 @@ final class PaymentMethod
         public readonly ?string $account,
         ?BillingDetails $billingDetails = null,
     ) {
-        $this->billingDetails = $billingDetails ?? ($this->type() === PaymentTypes::BANK_ACCOUNT ? TestBankAccounts::billingDetails($testCard) : new BillingDetails);
+        $this->billingDetails = $billingDetails ?? (PaymentTypes::isDebit($this->type()) ? TestBankAccounts::billingDetails($testCard) : new BillingDetails);
         $this->id = Id::make('pm');
         $this->created = time();
         $this->expiryYear = (int) date('Y', $this->created) + 1;
@@ -59,8 +62,8 @@ final class PaymentMethod
     public function type(): string
     {
         return match (true) {
-            TestBankAccounts::isKnown($this->testCard) => PaymentTypes::BANK_ACCOUNT,
-            $this->testCard === PaymentTypes::CASH => PaymentTypes::CASH,
+            TestBankAccounts::isKnown($this->testCard) => TestBankAccounts::type($this->testCard),
+            $this->testCard === PaymentTypes::CASH, RedirectMethods::isKnown($this->testCard) => $this->testCard,
             default => PaymentTypes::CARD,
         };
     }
@@ -139,9 +142,10 @@ final class PaymentMethod
             'id' => $this->id,
             'object' => 'payment_method',
             'billing_details' => $this->billingDetails->toArray($version),
-            $this->type() => match ($this->type()) {
-                PaymentTypes::BANK_ACCOUNT => TestBankAccounts::method($this),
-                PaymentTypes::CASH => new stdClass,
+            $this->type() => match (true) {
+                PaymentTypes::isDebit($this->type()) => TestBankAccounts::method($this),
+                $this->type() === PaymentTypes::CASH => new stdClass,
+                RedirectMethods::isKnown($this->type()) => RedirectMethods::method($this),
                 default => $this->card(),
             },
             'created' => $this->created,

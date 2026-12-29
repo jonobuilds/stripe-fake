@@ -18,6 +18,7 @@ use Stripe\Event;
 use Stripe\Exception\ApiErrorException;
 use Stripe\Exception\CardException;
 use Stripe\Exception\InvalidRequestException;
+use Stripe\Exception\RateLimitException;
 use Stripe\SearchResult;
 use Stripe\StripeClient;
 use Stripe\StripeObject;
@@ -73,7 +74,7 @@ final class Story
     /** @return array<string, Closure(self): void> */
     public static function all(): array
     {
-        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...CreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...AutomaticTaxStories::all()];
+        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...CreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...DebitStories::all(), ...AutomaticTaxStories::all()];
     }
 
     /** @return array<string, mixed> The whole story. */
@@ -189,6 +190,38 @@ final class Story
         } catch (CardException) {
             // The page shows the error, and the customer can try again.
         }
+    }
+
+    /** The customer chooses a bank debit on the page of Checkout. */
+    public function completesFromBank(string $session, string $account, ?int $total): void
+    {
+        if ($this->fake !== null) {
+            $this->fake->checkout($session)->completes($account, ['name' => 'Sam', 'email' => 'sam@example.com', 'address' => ['city' => 'city', 'country' => 'GB', 'line1' => 'Test line1', 'postal_code' => 'AB12 3CD']]);
+
+            return;
+        }
+        $params = ['payment_method' => $this->stripe->paymentMethods->retrieve($account)->id, 'return_url' => 'https://example.com'] + ($total === null ? [] : ['expected_amount' => $total]);
+        for ($tries = 0; $tries < 5 && $this->stripe->checkout->sessions->retrieve($session)->status === 'open'; $tries++) {
+            try {
+                $this->stripe->request('post', "/v1/payment_pages/{$session}/confirm", $params, []);
+            } catch (RateLimitException) { // Another part of Stripe has the subscription, and the page tries again.
+                sleep(3);
+            }
+        }
+    }
+
+    /** Whether the money of a bank debit came. In Stripe test mode that takes some seconds. */
+    public function bankAnswers(string $payment, bool $pays = true): void
+    {
+        if ($this->fake !== null) {
+            $pays ? $this->fake->lastPayment($payment)->settles() : $this->fake->lastPayment($payment)->failsToSettle();
+
+            return;
+        }
+        for ($tries = 0; $tries < 60 && $this->stripe->paymentIntents->retrieve($payment)->status === 'processing'; $tries++) {
+            sleep(2);
+        }
+        sleep(3); // Until the invoice and the subscription have followed.
     }
 
     /**
@@ -352,6 +385,7 @@ final class Story
             $seen[$name] = match (true) {
                 is_array($value) => $this->comparable($value),
                 is_int($value) && $value > 1_000_000_000 => 'hour '.(int) round(($value - $this->start) / 3600),
+                $name === 'payment_reference' && is_string($value), $name === 'failure_message' && is_string($value) && isset($values['failure_balance_transaction']) => 'string',
                 $name === 'description' && is_string($value) && str_starts_with($value, 'Chargeback ') => substr($value, 0, 21),
                 $name === 'description' && is_string($value) && preg_match('/^(\d+ × |Trial |Free trial |Unused time|Remaining time|Time on |.* \(tier \d)/iu', $value) === 1 => 'made by Stripe',
                 is_string($value) && preg_match('/^([a-z]+(?:_[a-z]+)*)_(?=[A-Za-z0-9]*[A-Z0-9])[A-Za-z0-9]{8,}$/', $value, $match) === 1 => "<{$match[1]}>",
