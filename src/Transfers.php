@@ -10,7 +10,7 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 /**
  * Money that your platform sends to connected accounts, and takes back.
  *
- * Follows Stripe's documentation. It was not compared with Stripe test mode, which needs an account that is signed up for Connect.
+ * Follows Stripe's documentation, and was compared with Stripe test mode on 2026-12-29, on 2026-12-16.endive.
  *
  * @internal
  *
@@ -66,16 +66,16 @@ final readonly class Transfers implements Endpoints
                 $this->library->records('transfer', $request->account()),
             ));
             if ($currency !== $charge->payment->currency) {
-                throw StripeError::rule("The currency of the transfer has to be the one of its charge, {$charge->payment->currency}.", 'currency');
+                throw StripeError::rule("The currency of the transfer has to be the one of its charge, {$charge->payment->currency}.", 'source_transaction');
             }
             $amount ??= $charge->payment->amountReceived - $sent;
             if ($amount < 1 || $sent + $amount > $charge->payment->amountReceived) {
-                throw StripeError::rule("The transfers of a charge cannot be more than its amount. Of {$charge->id}, ".($charge->payment->amountReceived - $sent).' is left.', 'amount');
+                throw StripeError::rule("The transfers of a charge cannot be more than its amount. Of {$charge->id}, ".($charge->payment->amountReceived - $sent).' is left.', 'source_transaction');
             }
         }
         $transfer = $this->send($amount, $currency, $destination, $request->account(), $charge, $text('transfer_group'));
         $transfer->values = [...$transfer->values, 'description' => $text('description'), 'metadata' => Metadata::merge([], is_array($given['metadata'] ?? null) ? $given['metadata'] : []), 'source_type' => $text('source_type') ?? 'card'];
-        $this->events->record('transfer.created', $transfer);
+        $this->announce($transfer);
 
         return new Response(200, $transfer->toArray($version));
     }
@@ -104,7 +104,13 @@ final readonly class Transfers implements Endpoints
     public function send(int $amount, string $currency, string $destination, ?string $account, ?Charge $charge, ?string $group = null, int $fee = 0): Record
     {
         if ($charge !== null) {
-            $group ??= $charge->group();
+            // Only a group that Stripe makes up is also that of the payment. Checked in Stripe test mode on 2026-12-29.
+            if ($group === null) {
+                $group = $charge->group();
+                $charge->payment->transferGroup ??= $group;
+            } else {
+                $charge->joins($group);
+            }
         }
         $isAvailable = $charge === null || $charge->isAvailable;
         $transfer = new Record('transfer', Id::make('tr'), $account);
@@ -132,6 +138,23 @@ final readonly class Transfers implements Endpoints
         $this->balance->add($payment->balanceTransaction, 'payment', $payment->id, $amount, $currency, null, $destination, $isAvailable, $fee);
 
         return $transfer;
+    }
+
+    /** The connected account hears of its payment as well. Checked in Stripe test mode on 2026-12-29. */
+    public function announce(Record $transfer): void
+    {
+        $this->events->record('transfer.created', $transfer);
+        $payment = $this->payment($transfer);
+        if ($payment !== null) {
+            $this->events->record('payment.created', $payment);
+        }
+    }
+
+    private function payment(Record $transfer): ?ReceivedPayment
+    {
+        $payment = $this->library->record('received_payment', (string) $transfer->text('destination_payment'), $transfer->text('destination'))?->values['payment'] ?? null;
+
+        return $payment instanceof ReceivedPayment ? $payment : null;
     }
 
     /** @return array<string, ReceivedPayment> What the transfers to a connected account look like to it, by ID, oldest first. */
@@ -174,7 +197,7 @@ final readonly class Transfers implements Endpoints
         $left = $transfer->number('amount') - $transfer->number('amount_reversed');
         $amount = is_int($given['amount'] ?? null) ? $given['amount'] : $left;
         if ($left === 0 || $amount > $left) {
-            throw StripeError::rule($left === 0 ? "The transfer {$id} was reversed already." : "Only {$left} of the transfer {$id} is left to reverse.", $left === 0 ? null : 'amount');
+            throw StripeError::rule($left === 0 ? "The transfer {$id} was reversed already." : "Only {$left} of the transfer {$id} is left to reverse.");
         }
         if ($amount < 1) {
             throw StripeError::notAnInteger('amount');
@@ -182,10 +205,9 @@ final readonly class Transfers implements Endpoints
         $reversal = $this->reverse($transfer, $amount, null, is_array($given['metadata'] ?? null) ? $given['metadata'] : []);
         if (($given['refund_application_fee'] ?? false) === true) {
             $fee = $this->fees->ofCharge((string) $transfer->text('destination_payment'));
-            if ($fee === null) {
-                throw StripeError::rule("The transfer {$id} has no application fee to refund.", 'refund_application_fee');
+            if ($fee !== null) { // Without a fee Stripe only reverses the transfer. Checked in Stripe test mode on 2026-12-29.
+                $this->fees->refundPart($fee, $amount, $transfer->number('amount'), $transfer->is('reversed'));
             }
-            $this->fees->refundPart($fee, $amount, $transfer->number('amount'), $transfer->is('reversed'));
         }
 
         return new Response(200, $reversal->toArray($version));
@@ -198,8 +220,8 @@ final readonly class Transfers implements Endpoints
      */
     public function reverse(Record $transfer, int $amount, ?Refund $refund, array $metadata = []): Record
     {
-        $payment = $this->library->record('received_payment', (string) $transfer->text('destination_payment'), $transfer->text('destination'))?->values['payment'] ?? null;
-        $before = clone $transfer;
+        $payment = $this->payment($transfer);
+        $before = $transfer->toArray($this->events->version());
         $reversal = $this->library->add(new Record('transfer_reversal', Id::make('trr'), $transfer->account, [
             'amount' => $amount,
             'balance_transaction' => Id::make('txn'),
@@ -211,13 +233,30 @@ final readonly class Transfers implements Endpoints
         ]));
         $transfer->values['amount_reversed'] = $transfer->number('amount_reversed') + $amount;
         $transfer->values['reversed'] = $transfer->values['amount_reversed'] === $transfer->number('amount');
-        if ($payment instanceof ReceivedPayment) {
+        if ($payment !== null) {
             $payment->returned += $amount;
         }
         $currency = (string) $transfer->text('currency');
-        $this->balance->add((string) $reversal->text('balance_transaction'), 'transfer_refund', $reversal->id, $amount, $currency, null, $transfer->account, true);
-        $this->balance->add(Id::make('txn'), 'payment_refund', (string) $reversal->text('destination_payment_refund'), -$amount, $currency, null, $transfer->text('destination'), true);
-        $previous = ['amount_reversed' => $before->values['amount_reversed'], ...($transfer->is('reversed') ? ['reversed' => false] : [])];
+        // Checked in Stripe test mode on 2026-12-29, on both accounts.
+        $description = $transfer->text('description');
+        $this->balance->add((string) $reversal->text('balance_transaction'), 'transfer_refund', $transfer->id, $amount, $currency, 'REFUND FOR TRANSFER'.($description === null ? '' : " ({$description})"), $transfer->account, true, reported: 'transfer_reversal');
+        $returned = $this->library->add(new Record('refund', (string) $reversal->text('destination_payment_refund'), $transfer->text('destination'), [
+            'amount' => $amount,
+            'balance_transaction' => Id::make('txn'),
+            'charge' => $transfer->text('destination_payment'),
+            'currency' => $currency,
+            'metadata' => [],
+            'source_transfer_reversal' => $reversal->id,
+            'status' => 'succeeded',
+            'transfer_reversal' => $reversal->id,
+        ]));
+        $this->balance->add((string) $returned->text('balance_transaction'), 'payment_refund', $returned->id, -$amount, $currency, 'REFUND FOR PAYMENT', $returned->account, true, reported: 'refund');
+        $list = is_array($before['reversals'] ?? null) ? $before['reversals'] : [];
+        $previous = [
+            'amount_reversed' => $before['amount_reversed'],
+            'reversals' => array_intersect_key($list, ['data' => 1, 'total_count' => 1]),
+            ...($transfer->is('reversed') ? ['reversed' => false] : []),
+        ];
         $this->events->record('transfer.reversed', $transfer, $previous);
 
         return $reversal;

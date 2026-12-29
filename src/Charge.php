@@ -130,6 +130,9 @@ final class Charge
         $this->metadata = $payment->metadata;
         $this->statementDescriptorSuffix = $payment->statementDescriptorSuffix;
         $this->transferGroup = $payment->transferGroup;
+        if ($payment->terms->destination !== null) {
+            $this->group(); // Also when the bank declines it. Checked in Stripe test mode on 2026-12-29.
+        }
         $this->shipping = $payment->shipping;
         $this->mayIncrease = $payment->types->mayIncrease() && $payment->captureMethod === 'manual' && $failure === null && TestCards::mayIncrease($card);
         $this->mayCaptureAgain = $payment->types->mayCaptureAgain() && $failure === null && $card->type() === PaymentTypes::CARD && $card->testCard !== TestCards::ONLY_ONE_CAPTURE;
@@ -144,6 +147,12 @@ final class Charge
     public function group(): string
     {
         return $this->transferGroup ??= "group_{$this->payment->id}";
+    }
+
+    /** The group that a transfer from this charge names. */
+    public function joins(string $group): void
+    {
+        $this->transferGroup ??= $group;
     }
 
     public function testCard(): string

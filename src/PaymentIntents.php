@@ -94,7 +94,7 @@ final class PaymentIntents implements Endpoints
         $payment->receiptEmail = $params->string('receipt_email');
         $payment->statementDescriptorSuffix = $params->string('statement_descriptor_suffix');
         $payment->transferGroup = $params->string('transfer_group');
-        $payment->terms = $this->terms($payment, $params);
+        $payment->terms = $this->terms($payment, $params)->ensureWithin($amount);
         $payment->shipping = ShippingDetails::read($params);
 
         $payment->customer = $this->vault->customerFrom($params, $payment->account);
@@ -219,7 +219,8 @@ final class PaymentIntents implements Endpoints
         $receiptEmail = $params->string('receipt_email') ?? $payment->receiptEmail;
         $descriptorSuffix = $params->string('statement_descriptor_suffix') ?? $payment->statementDescriptorSuffix;
         $transferGroup = $params->string('transfer_group') ?? $payment->transferGroup;
-        $terms = $this->terms($payment, $params);
+        ConnectTerms::ensureChangeable($params, $payment->terms);
+        $terms = $this->terms($payment, $params)->ensureWithin($amount);
         $metadata = $params->metadata();
         $shipping = ShippingDetails::read($params, $payment->shipping, canGo: true);
         $usage = $this->futureUsage($params) ?? $payment->setupFutureUsage;
@@ -265,6 +266,7 @@ final class PaymentIntents implements Endpoints
         $payment->terms = $terms;
         $payment->shipping = $shipping;
         $payment->mergeMetadata($metadata);
+        $payment->lastPaymentError = null; // Whatever changes. Checked in Stripe test mode on 2026-12-29.
 
         return new Response(200, $payment->toArray($version));
     }
@@ -404,6 +406,7 @@ final class PaymentIntents implements Endpoints
         $this->vault->ensureUsable($payment->paymentMethod);
         $this->ensureCardFeatures($payment);
         $payment->authorise($this->cardFor($payment));
+        $this->group($payment);
         $this->saveCard($payment);
         if ($payment->captureMethod !== 'manual') {
             $this->take($payment);
@@ -794,6 +797,14 @@ final class PaymentIntents implements Endpoints
         return $this->vault->card($payment->paymentMethod) ?? throw new LogicException('A payment was attempted without a card.');
     }
 
+    /** A payment with a destination has a group from the moment that its money is held or taken. Checked in Stripe test mode on 2026-12-29. */
+    private function group(PaymentIntent $payment): void
+    {
+        if ($payment->terms->destination !== null) {
+            $payment->transferGroup ??= $payment->latestCharge?->group();
+        }
+    }
+
     /** @param  int|null  $amount  The full amount when null. */
     public function take(PaymentIntent $payment, ?int $amount = null): void
     {
@@ -802,6 +813,7 @@ final class PaymentIntents implements Endpoints
         $this->captured[] = new Capture($payment->id, $amount, $payment->currency, $payment->account);
         $charge = $payment->latestCharge;
         if ($charge !== null) {
+            $this->group($payment);
             $this->connect->pass($payment, $charge, $amount, $this->release($payment));
         }
     }

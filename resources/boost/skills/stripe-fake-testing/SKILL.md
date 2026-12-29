@@ -99,6 +99,7 @@ $stripe->warnOfFraud($paymentId);
 $stripe->subscriptionSchedule($scheduleId)->phaseEnds();
 $stripe->connectedAccount($accountId)->finishesOnboarding(); // or needsInformation() or disconnects(). Also for accounts of /v2/core/accounts
 // Until then, payments on the account and transfers to it are refused, as at Stripe. connectAccount() makes one that is ready.
+// Stripe adds transfer and application_fee to a charge a moment after the payment. Read them in the webhook, not right after confirming.
 $from = $stripe->hasFinancialAccount(['usd' => 50000]);      // for payouts of /v2/money_management. Returns its ID
 $stripe->payoutIntent($payoutIntentId)->posts();             // or starts(), fails() or isReturned()
 $stripe->outboundPayment($outboundPaymentId)->posts();       // or isReviewed(), fails() or isReturned()

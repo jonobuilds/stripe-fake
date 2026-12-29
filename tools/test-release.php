@@ -55,7 +55,7 @@ foreach ($wanted as $file) {
     }
 }
 // The documentation is part of the suite, but not what is installed or built there.
-foreach (glob("{$project}/docs/{*.md,*/*.md}", GLOB_BRACE) ?: [] as $page) {
+foreach (glob("{$project}/docs/{*.md,*/*.md,reference/api/*.md,.vitepress/config.mts}", GLOB_BRACE) ?: [] as $page) {
     $to = $copy.substr($page, strlen($project));
     is_dir(dirname($to)) || mkdir(dirname($to), recursive: true);
     copy($page, $to);
