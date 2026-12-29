@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Tax\Calculation;
 
 beforeEach(function () {
@@ -57,7 +58,7 @@ it('keeps tax settings and registrations', function () {
         ->and(stripe()->tax->registrations->all(['status' => 'active'])->data)->toHaveCount(1)
         ->and($settings->defaults->tax_behavior)->toBe('exclusive')
         ->and(stripe()->tax->settings->retrieve()->head_office->address->country)->toBe('GB');
-})->skip(onStripePhp12(...), 'They are newer than this version.');
+})->skip(! Version::has('Tax\Registration'), 'They are newer than this version.');
 
 // https://docs.stripe.com/tax/tax-codes Checked in Stripe test mode on 2026-12-28.
 it('knows tax codes', function () {

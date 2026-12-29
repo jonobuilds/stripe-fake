@@ -113,7 +113,9 @@ final readonly class Invoices implements Endpoints
     {
         Parameters::refuseAll($request);
 
-        return new Response(200, $this->find($id, $request)->toArray($version));
+        $preview = $this->billing->preview($id, $request->account());
+
+        return new Response(200, $preview?->body($request, $version) ?? $this->find($id, $request)->toArray($version));
     }
 
     /** @link https://docs.stripe.com/api/invoices/update */
@@ -123,7 +125,7 @@ final readonly class Invoices implements Endpoints
             'application_fee_amount', 'auto_advance', 'collection_method', 'days_until_due', 'default_payment_method', 'default_tax_rates', 'description', 'discounts', 'due_date', 'footer', 'metadata',
             'on_behalf_of', 'statement_descriptor', 'transfer_data',
         ]);
-        $invoice = $this->find($id, $request);
+        $invoice = $this->real($id, $request);
         // Checked in Stripe test mode on 2026-12-28.
         $changeable = ['default_payment_method', 'metadata', 'statement_descriptor', 'auto_advance', 'expand', ...(in_array($invoice->status, ['paid', 'void'], true) ? [] : ['description', 'footer'])];
         foreach (array_diff(array_map(strval(...), array_keys($request->params)), $changeable) as $name) {
@@ -147,6 +149,12 @@ final readonly class Invoices implements Endpoints
     public function delete(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
         Parameters::refuseAll($request);
+        $preview = $this->billing->preview($id, $request->account());
+        if ($preview !== null) {
+            $this->billing->removePreview($preview); // Checked in Stripe test mode on 2026-12-29.
+
+            return new Response(200, ['id' => $id, 'object' => 'invoice', 'deleted' => true]);
+        }
         $invoice = $this->find($id, $request);
         if (! $invoice->isDraft()) {
             throw StripeError::billingRule('This invoice is final, so it cannot be deleted. Void it instead.');
@@ -163,7 +171,7 @@ final readonly class Invoices implements Endpoints
     public function finalize(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
         $params = Parameters::read($request, $version, self::FINALIZE, ['auto_advance']);
-        $invoice = $this->find($id, $request);
+        $invoice = $this->real($id, $request);
         if (! $invoice->isDraft()) {
             throw StripeError::billingRule('This invoice is not a draft, so it is final already.');
         }
@@ -176,7 +184,7 @@ final readonly class Invoices implements Endpoints
     public function send(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
         Parameters::refuseAll($request);
-        $invoice = $this->find($id, $request);
+        $invoice = $this->real($id, $request, 'invoice');
         if ($invoice->collectionMethod !== 'send_invoice') {
             throw StripeError::billingRule('Only an invoice with collection_method=send_invoice can be sent.');
         }
@@ -195,7 +203,7 @@ final readonly class Invoices implements Endpoints
     public function void(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
         Parameters::refuseAll($request);
-        $invoice = $this->find($id, $request);
+        $invoice = $this->real($id, $request, null);
         if ($invoice->status === 'paid') {
             throw StripeError::billingRule('This invoice is paid, so it cannot become void.');
         }
@@ -211,7 +219,7 @@ final readonly class Invoices implements Endpoints
     public function markUncollectible(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
         Parameters::refuseAll($request);
-        $invoice = $this->find($id, $request);
+        $invoice = $this->real($id, $request, null);
         if ($invoice->status !== 'open') {
             throw StripeError::billingRule("Only an open invoice can become uncollectible. This one is {$invoice->status}.");
         }
@@ -226,7 +234,7 @@ final readonly class Invoices implements Endpoints
     public function pay(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
         $params = Parameters::read($request, $version, self::PAY, ['off_session', 'paid_out_of_band', 'payment_method']);
-        $invoice = $this->find($id, $request);
+        $invoice = $this->real($id, $request);
         if ($invoice->status === 'paid' || $invoice->status === 'void') {
             throw StripeError::billingRule("This invoice is {$invoice->status}, so it cannot be paid.");
         }
@@ -286,6 +294,10 @@ final readonly class Invoices implements Endpoints
     public function lines(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
         $params = Parameters::read($request, $version, self::LINES, Page::PARAMETERS);
+        $preview = $this->billing->preview($id, $request->account());
+        if ($preview !== null) {
+            return KeptPreview::page($preview->lines($request, $version), $params, $request->path);
+        }
         $invoice = $this->find($id, $request);
         $sums = $invoice->sums();
 
@@ -322,6 +334,7 @@ final readonly class Invoices implements Endpoints
 
     private function fixAmounts(Invoice $invoice): void
     {
+        ChargeLimits::ensureInvoice($invoice->amountDue(), $invoice->currency);
         if ($invoice->reason !== 'manual') {
             $invoice->nextAttemptAt = null; // It does not wait for its hour.
         }
@@ -363,6 +376,7 @@ final readonly class Invoices implements Endpoints
         }
         $invoice->fail();
         $this->announceFailure($invoice, $before);
+        $this->billing->markDelinquent($invoice, true);
 
         throw StripeError::invoiceDeclined($payment, $card, $version);
     }
@@ -412,9 +426,11 @@ final readonly class Invoices implements Endpoints
         }
         $card = $this->vault->card($id);
 
-        return $card?->customer === $invoice->customer->id
-            ? $card
-            : throw StripeError::billingRule("The payment method {$id} is not attached to the customer of this invoice.", 'payment_method');
+        if ($card === null || $card->customer !== $invoice->customer->id) {
+            throw StripeError::billingRule("The payment method {$id} is not attached to the customer of this invoice.", 'payment_method');
+        }
+
+        return $card->type() === PaymentTypes::CARD ? $card : throw $params->unsupported("paying an invoice with a payment method of type {$card->type()}");
     }
 
     private function defaultCard(Invoice $invoice): ?PaymentMethod
@@ -449,7 +465,8 @@ final readonly class Invoices implements Endpoints
             if ($id !== null && $this->vault->card($id)?->customer !== $invoice->customer->id) {
                 throw $this->vault->card($id) === null ? StripeError::noSuchPaymentMethod($id, param: 'default_payment_method') : StripeError::defaultCardNotAttached($id);
             }
-            $invoice->defaultPaymentMethod = $id;
+            $type = $this->vault->card($id)?->type() ?? PaymentTypes::CARD;
+            $invoice->defaultPaymentMethod = $type === PaymentTypes::CARD ? $id : throw $params->unsupported("an invoice with a payment method of type {$type}");
         }
         $invoice->taxRates = $this->taxRates->read($params, 'default_tax_rates', $request->account(), $invoice->taxRates);
         if ($params->has('discounts')) {
@@ -491,6 +508,12 @@ final readonly class Invoices implements Endpoints
         $subscription = $this->billing->subscription($id, $request->account());
 
         return $subscription?->customer === $customer->id ? $subscription : throw StripeError::noSuchSubscription($id, 'subscription');
+    }
+
+    /** An invoice that is not a preview. Stripe names another param at each endpoint. */
+    private function real(string $id, RecordedRequest $request, ?string $param = 'id'): Invoice
+    {
+        return str_starts_with($id, 'upcoming_in_') ? throw StripeError::previewIsFixed($param) : $this->find($id, $request);
     }
 
     private function find(string $id, RecordedRequest $request): Invoice

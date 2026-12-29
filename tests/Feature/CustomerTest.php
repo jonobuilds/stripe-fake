@@ -38,7 +38,7 @@ it('remembers that a customer was deleted, along with their cards', function () 
     foreach ([
         fn () => stripe()->customers->update($id, ['name' => 'x']),
         fn () => stripe()->customers->delete($id),
-        fn () => stripe()->paymentIntents->create(['amount' => 1, 'currency' => 'gbp', 'customer' => $id]),
+        fn () => stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp', 'customer' => $id]),
         fn () => stripe()->setupIntents->create(['customer' => $id]),
         fn () => stripe()->paymentMethods->attach('pm_card_visa', ['customer' => $id]),
     ] as $call) {
@@ -57,7 +57,7 @@ it('attaches a card to a customer and takes it off again', function () {
         ->and(stripe()->paymentMethods->retrieve($card->id)->customer)->toBe($id)
         ->and($card->detach()->customer)->toBeNull();
 
-    expect(thrownBy(fn () => stripe()->paymentIntents->create(['amount' => 1, 'currency' => 'gbp', 'payment_method' => $card->id])))->toBeInstanceOf(InvalidRequestException::class);
+    expect(thrownBy(fn () => stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp', 'payment_method' => $card->id])))->toBeInstanceOf(InvalidRequestException::class);
 
     // https://docs.stripe.com/api/payment_methods/detach "can no longer be used for payments or re-attached"
     expect(thrownBy(fn () => stripe()->paymentMethods->attach($card->id, ['customer' => $id])))->toBeInstanceOf(InvalidRequestException::class)
@@ -100,7 +100,7 @@ it('answers unknown IDs as Stripe does', function (Closure $call) {
     'customer' => [fn () => stripe()->customers->retrieve('cus_nope')],
     'payment method' => [fn () => stripe()->paymentMethods->retrieve('pm_nope')],
     'customer of a card' => [fn () => stripe()->paymentMethods->attach('pm_card_visa', ['customer' => 'cus_nope'])],
-    'customer of a payment' => [fn () => stripe()->paymentIntents->create(['amount' => 1, 'currency' => 'gbp', 'customer' => 'cus_nope'])],
+    'customer of a payment' => [fn () => stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp', 'customer' => 'cus_nope'])],
 ]);
 
 it('keeps customers and cards on their own account', function () {
@@ -192,7 +192,7 @@ it('refuses requests with the details that Stripe gives', function (Closure $cal
     'card used before' => [fn () => stripe()->paymentIntents->create(confirmed(stripe()->paymentIntents->create(confirmed())->payment_method)), 400, null, null],
     'saving a card off session' => [fn () => stripe()->paymentIntents->create(confirmed(extra: ['customer' => customer(), 'off_session' => true, 'setup_future_usage' => 'off_session'])), 400, null, null],
     'another customer for the same payment' => [function () {
-        $payment = stripe()->paymentIntents->create(['amount' => 1, 'currency' => 'gbp', 'customer' => customer()])->id;
+        $payment = stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp', 'customer' => customer()])->id;
         stripe()->paymentIntents->update($payment, ['customer' => customer()]);
     }, 400, 'payment_intent_unexpected_state', null],
 ]);

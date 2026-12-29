@@ -48,6 +48,30 @@ final class StripeError extends Exception
         ], headers: ['Stripe-Rate-Limited-Reason' => 'global-rate']);
     }
 
+    /**
+     * Every error below /v2. It has no type.
+     *
+     * @param  array<string, mixed>  $more
+     */
+    public static function belowV2(int $status, string $code, string $message, array $more = []): self
+    {
+        return new self($status, ['code' => $code, 'message' => $message] + $more);
+    }
+
+    /**
+     * What is wrong with the parameters of an endpoint below /v2. Checked in Stripe test mode on 2026-12-29.
+     *
+     * @param  non-empty-array<string, string>  $problems  By field.
+     */
+    public static function invalidFields(array $problems): self
+    {
+        $each = array_map(fn (string $field, string $why): string => "'{$field}: {$why}'", array_keys($problems), $problems);
+
+        return self::belowV2(400, 'invalid_fields', 'Some fields in the request were invalid: '.implode('; ', $each), [
+            'invalid_fields' => array_map(fn (string $field, string $why): array => ['field' => $field, 'message' => $why], array_keys($problems), $problems),
+        ]);
+    }
+
     /** @link https://docs.stripe.com/error-codes#parameter-missing */
     public static function missingParameter(string $name): self
     {
@@ -369,6 +393,32 @@ final class StripeError extends Exception
             ->about($payment, $version)->stored(ErrorStorage::Saved);
     }
 
+    /**
+     * The code, the message and whether there is a param come from Stripe test mode, checked on 2026-12-29. The same idempotency key gives
+     * the error again.
+     *
+     * @link https://docs.stripe.com/error-codes#amount-too-small
+     * @link https://docs.stripe.com/error-codes#amount-too-large
+     *
+     * @param  'amount_too_large'|'amount_too_small'  $code
+     */
+    public static function outsideLimits(string $code, string $message, ?string $param = null): self
+    {
+        return self::invalidRequest(400, $code, $message, $param)->stored(ErrorStorage::Saved);
+    }
+
+    /** What Stripe says about a payment of 0. Checked in Stripe test mode on 2026-12-29. */
+    public static function nothingToPay(): self
+    {
+        return self::invalidRequest(400, 'parameter_invalid_integer', 'The amount must be greater than or equal to the minimum charge amount allowed for your account and the currency set (https://docs.stripe.com/currencies#minimum-and-maximum-charge-amounts).  If you want to save a Payment Method for future use without an immediate payment, use a Setup Intent instead: https://docs.stripe.com/payments/setup-intents', 'amount');
+    }
+
+    /** The message comes from Stripe test mode, checked on 2026-12-29. */
+    public static function onlyOneCapture(PaymentIntent $payment, ApiVersion $version): self
+    {
+        return self::invalidRequest(400, null, "The PaymentIntent doesn't support multi-capture. When capturing this PaymentIntent, you can't pass the `final_capture` parameter.")->about($payment, $version);
+    }
+
     /** The codes and params differ by kind of mistake in Stripe test mode, checked on 2026-12-28. */
     public static function badCaptureAmount(string $given, PaymentIntent $payment, ApiVersion $version): self
     {
@@ -619,10 +669,49 @@ final class StripeError extends Exception
             ->stored(ErrorStorage::Undocumented);
     }
 
+    /** Neither a code nor a param. Checked in Stripe test mode on 2026-12-28. */
+    public static function directChargesEnded(string $instead): self
+    {
+        return self::refusedValue("Stripe no longer makes charges from card tokens. {$instead}")->stored(ErrorStorage::Saved);
+    }
+
+    /** Also when the customer has a default payment method. Checked in Stripe test mode on 2026-12-28. */
+    public static function noCardToChargeDirectly(): self
+    {
+        return (new self(402, ['type' => 'card_error', 'code' => 'missing', 'message' => 'This customer has no card that a charge could use.', 'param' => 'card']))->stored(ErrorStorage::Undocumented);
+    }
+
+    /** The code is not resource_missing here. Checked in Stripe test mode on 2026-12-28. */
+    public static function noSuchSource(string $id): self
+    {
+        return self::invalidRequest(404, 'missing', "This customer has no source '{$id}'.", 'source')->stored(ErrorStorage::Undocumented);
+    }
+
+    /**
+     * The bank does not hold more. The payment keeps what it had.
+     *
+     * @link https://docs.stripe.com/payments/incremental-authorization#increment-authorization
+     */
+    public static function increaseDeclined(PaymentIntent $payment, ApiVersion $version): self
+    {
+        return (new self(402, CardDecline::error('generic_decline') + ['charge' => $payment->latestCharge?->id]))->about($payment, $version)->stored(ErrorStorage::Saved);
+    }
+
     /** A rule about a subscription and what exists around it. Stripe test mode sends no code, checked on 2026-12-28. */
     public static function billingRule(string $message, ?string $param = null): self
     {
         return self::invalidRequest(400, null, $message, $param)->stored(ErrorStorage::Undocumented);
+    }
+
+    /**
+     * Before the first payment, a subscription only takes changes that cost nothing. Stripe test mode names neither a code nor a param,
+     * checked on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/overview#subscription-statuses
+     */
+    public static function firstPaymentIsOpen(): self
+    {
+        return self::billingRule('The first payment of this subscription is still open, so no change can make an invoice or an invoice item for it. Change the items with proration_behavior=none, or wait until it is paid.');
     }
 
     /** The code comes from Stripe test mode, checked on 2026-12-28. */
@@ -672,6 +761,12 @@ final class StripeError extends Exception
     public static function missingInvoiceCustomer(): self
     {
         return self::invalidRequest(400, 'parameter_missing', 'An invoice, and an item of one, needs a customer.');
+    }
+
+    /** Even for an ID that no preview has. Checked in Stripe test mode on 2026-12-29. */
+    public static function previewIsFixed(?string $param): self
+    {
+        return self::invalidRequest(400, null, 'This invoice is a preview, so nothing can be done with it but read it.', $param)->stored(ErrorStorage::Undocumented);
     }
 
     /** @link https://docs.stripe.com/error-codes#invoice-upcoming-none */

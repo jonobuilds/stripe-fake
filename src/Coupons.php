@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
+use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 
 /**
  * Coupons, promotion codes and tax rates. What they change on an invoice is in Discounts and Taxes.
@@ -29,7 +30,7 @@ final readonly class Coupons implements Endpoints
         $all = ['created', 'updated', 'deleted'];
 
         return [
-            ...(new Resource($this->library, $this->events, 'coupon', '/v1/coupons', null, 'coupon', $this->coupon(...), announced: $all))->routes(),
+            ...(new Resource($this->library, $this->events, 'coupon', '/v1/coupons', null, 'coupon', $this->coupon(...), $this->changeCoupon(...), announced: $all))->routes(),
             ...(new Resource(
                 $this->library, $this->events, 'promotion_code', '/v1/promotion_codes', 'promo', 'promotion_code', $this->code(...), $this->changeCode(...),
                 filters: ['active' => 'active', 'code' => '', 'coupon' => '', 'customer' => 'customer'], announced: $all, isListed: $this->isListed(...),
@@ -60,11 +61,17 @@ final readonly class Coupons implements Endpoints
                 throw StripeError::notAnInteger($name);
             }
         }
+        if ($percent !== null && isset($given['currency_options'])) {
+            throw $refuse('A coupon with percent_off takes no currency_options.', 'currency_options');
+        }
         if ($percent !== null && $percent > 100) {
             throw StripeError::notAnInteger('percent_off');
         }
         if ($percent !== null && $percent <= 0) {
             throw $refuse('percent_off must be more than 0.', 'percent_off');
+        }
+        if (is_numeric($percent)) {
+            $given['percent_off'] = (float) $percent; // Stripe always sends a fraction, such as 25.0. Checked in test mode on 2026-12-28.
         }
         if ($amount !== null && ! isset($given['currency'])) {
             throw $refuse('A coupon with amount_off needs a currency.', 'currency');
@@ -90,10 +97,28 @@ final readonly class Coupons implements Endpoints
         }
         if (is_string($given['currency'] ?? null)) {
             $given['currency'] = strtolower($given['currency']);
-            $given['currency_options'] = [$given['currency'] => ['amount_off' => $amount]] + (is_array($given['currency_options'] ?? null) ? $given['currency_options'] : []);
+            $given['currency_options'] = CurrencyOptions::added($given, $given['currency'], [$given['currency'] => ['amount_off' => $amount]], 'currency_options', 'amount_off');
         }
 
         return $given + ['duration' => $duration, 'metadata' => [], 'times_redeemed' => 0, 'valid' => true];
+    }
+
+    /**
+     * An update can only add currencies.
+     *
+     * @link https://docs.stripe.com/api/coupons/update
+     *
+     * @param  array<string, mixed>  $given
+     * @return array<string, mixed>
+     */
+    private function changeCoupon(array $given, Record $coupon): array
+    {
+        if (isset($given['currency_options'])) {
+            $known = array_filter(Library::named($coupon->map('currency_options')), is_array(...));
+            $given['currency_options'] = CurrencyOptions::added($given, (string) $coupon->text('currency'), $known, 'currency_options', 'amount_off');
+        }
+
+        return Input::merge($coupon->values, $given);
     }
 
     /**
@@ -104,7 +129,7 @@ final readonly class Coupons implements Endpoints
      */
     private function code(array $given, RecordedRequest $request, ApiVersion $version): array
     {
-        $isOlder = $version === ApiVersion::August2023;
+        $isOlder = $version->isBefore(ApiVersion::September2025);
         $promotion = is_array($given['promotion'] ?? null) ? $given['promotion'] : [];
         $named = $isOlder ? $given['coupon'] ?? null : $promotion['coupon'] ?? throw StripeError::missingParameter('promotion[coupon]');
         $coupon = is_string($named) ? $this->library->record('coupon', $named, $request->account()) : null;
@@ -129,12 +154,19 @@ final readonly class Coupons implements Endpoints
         if (isset($limits['minimum_amount']) !== isset($limits['minimum_amount_currency'])) {
             throw StripeError::refusedValue('minimum_amount and minimum_amount_currency need each other.', isset($limits['minimum_amount']) ? 'minimum_amount_currency' : 'minimum_amount');
         }
+        $minimum = $limits['minimum_amount_currency'] ?? null;
+        if (isset($limits['currency_options']) && ! is_string($minimum)) {
+            throw UnsupportedRequest::detail($request->method, $request->path, 'restrictions[currency_options] without a minimum_amount');
+        }
+        $options = is_string($minimum) ? CurrencyOptions::added($limits, $minimum, [$minimum => ['minimum_amount' => $limits['minimum_amount']]], 'restrictions[currency_options]', 'minimum_amount') : null;
+        unset($limits['currency_options']);
         $this->refuseSecond($code, $request->account());
 
         return [
             'code' => $code,
             'coupon' => $coupon,
             'promotion' => ['coupon' => $coupon->id, 'type' => 'coupon'],
+            'restrictions.currency_options' => $options,
             'restrictions' => $limits + ['first_time_transaction' => false, 'minimum_amount' => null, 'minimum_amount_currency' => null],
         ] + $given + ['active' => true, 'metadata' => [], 'times_redeemed' => 0];
     }
@@ -150,6 +182,14 @@ final readonly class Coupons implements Endpoints
         if (($given['active'] ?? false) === true && ! $code->is('active')) {
             $this->refuseSecond((string) $code->text('code'), $code->account);
         }
+
+        $limits = is_array($given['restrictions'] ?? null) ? $given['restrictions'] : [];
+        if (isset($limits['currency_options'])) {
+            $known = array_filter(Library::named($code->map('restrictions.currency_options')), is_array(...));
+            $own = $code->map('restrictions')['minimum_amount_currency'] ?? null;
+            $given['restrictions.currency_options'] = CurrencyOptions::added($limits, is_string($own) ? $own : '', $known, 'restrictions[currency_options]', 'minimum_amount');
+        }
+        unset($given['restrictions']);
 
         return Input::merge($code->values, $given);
     }
@@ -189,6 +229,6 @@ final readonly class Coupons implements Endpoints
             throw StripeError::refusedValue('percentage must be from 0 to 100, with at most four decimal places.', 'percentage');
         }
 
-        return $given + ['active' => true, 'effective_percentage' => $percentage, 'metadata' => [], 'rate_type' => 'percentage'];
+        return ['percentage' => (float) $percentage] + $given + ['active' => true, 'effective_percentage' => (float) $percentage, 'metadata' => [], 'rate_type' => 'percentage'];
     }
 }

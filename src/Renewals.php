@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use LogicException;
 
 /**
@@ -26,6 +27,7 @@ final readonly class Renewals
         private SetupIntents $setups,
         private Events $events,
         private Discounts $discounts,
+        private Catalogue $catalogue,
         public Waiting $waiting = new Waiting,
     ) {}
 
@@ -38,16 +40,34 @@ final readonly class Renewals
     /** What the customer has to pay for the next period. */
     public function amount(Subscription $subscription): int
     {
+        return $this->upcoming($subscription)->amountDue();
+    }
+
+    /** The invoice for the next period, as it would be now. */
+    private function upcoming(Subscription $subscription): Invoice
+    {
         $next = clone $subscription;
         $next->startNextPeriod();
 
-        return Invoice::preview($next, $this->customer($subscription), 'upcoming', $this->lines($next), ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd], isLater: true)->amountDue();
+        return Invoice::preview($next, $this->customer($subscription), 'upcoming', $this->lines($next), ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd], isLater: true);
+    }
+
+    /**
+     * Tells that a renewal comes. The invoice in this event has no ID, because it does not exist yet.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/webhooks
+     *
+     * @return WebhookEvent invoice.upcoming
+     */
+    public function announce(Subscription $subscription): WebhookEvent
+    {
+        return $this->events->record('invoice.upcoming', $this->upcoming($subscription));
     }
 
     /** @return list<InvoiceLine> The current period, and what waited for this invoice. */
     public function lines(Subscription $subscription): array
     {
-        return [...PlanChanges::newestFirst($this->billing->waitingFor($subscription), $this->events->version() === ApiVersion::August2023), ...$this->periods->lines($subscription, $this->events->version())];
+        return [...PlanChanges::newestFirst($this->billing->waitingFor($subscription), $subscription->isClassic()), ...$this->periods->lines($subscription, $this->events->version())];
     }
 
     /**
@@ -173,13 +193,59 @@ final readonly class Renewals
         }
     }
 
+    /**
+     * The last period of a subscription is over. What was used in it, and what waited for the next invoice, comes on a last one, which
+     * Stripe collects an hour later.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/cancel#handle-invoice-items-when-canceling-subscriptions
+     *
+     * @return WebhookEvent customer.subscription.deleted
+     */
+    public function end(Subscription $subscription): WebhookEvent
+    {
+        $this->pass($subscription, $subscription->periodEnd - 1);
+        $customer = $this->customer($subscription);
+        $wasTrial = $subscription->status === 'trialing';
+        // As for a renewal, see renew(). Checked in Stripe test mode on 2026-12-29 for each way to pause the collection.
+        $isCollected = $subscription->status !== 'unpaid' && ($subscription->pausedCollection['behavior'] ?? null) !== 'keep_as_draft';
+        $event = $this->billing->endWithPeriod($subscription);
+        $waiting = $this->billing->waitingFor($subscription);
+        foreach ($waiting as $item) {
+            $item->isLast = true;
+            $item->isLeftOver = true;
+        }
+        // What was used in a trial costs nothing, and Stripe makes no invoice for it. Checked in Stripe test mode on 2026-12-29.
+        $usage = $wasTrial ? [] : $this->catalogue->lastUsage($subscription, $subscription->periodEnd);
+        $lines = [...PlanChanges::newestFirst($waiting, $subscription->isClassic()), ...$usage];
+        if ($lines === []) {
+            return $event;
+        }
+        $invoice = Invoice::ofChange($subscription, $customer, 'subscription_cycle', $lines);
+        $subscription->latestInvoice = $invoice;
+        $this->billing->addInvoice($invoice);
+        if ($isCollected) {
+            $invoice->collectLater();
+        }
+        $this->events->record('invoice.created', $invoice);
+        $this->discounts->use($invoice);
+        if ($this->waiting->isOn || ! $isCollected) {
+            return $event; // Time goes on, and pass() comes to it. Or it stays a draft.
+        }
+        $invoice->isSent() || $subscription->pausedCollection !== null ? $this->finish($invoice, $customer) : $this->collect($subscription, $invoice, $customer, null);
+
+        return $event;
+    }
+
     /** @link https://docs.stripe.com/billing/subscriptions/trials */
     public function endTrial(Subscription $subscription): void
     {
         $withoutCard = $this->card($subscription) === null ? $subscription->whenTrialEndsWithoutCard : null;
         $isSent = $subscription->collectionMethod === 'send_invoice';
+        if ($withoutCard === 'cancel' && ! $isSent && ! $subscription->endsWithPeriod() && $this->billing->waitingFor($subscription) !== []) {
+            throw new StripeFakeException("The subscription {$subscription->id} is cancelled because its trial ends without a payment method, while invoice items wait. Stripe then bills those on an invoice of their own, which stripe-fake does not support.");
+        }
         if ($subscription->endsWithPeriod() || ($withoutCard === 'cancel' && ! $isSent)) {
-            $this->billing->endWithPeriod($subscription);
+            $this->end($subscription);
         } elseif ($withoutCard === 'pause' && ! $isSent) {
             $before = clone $subscription;
             $subscription->pause();
@@ -306,16 +372,19 @@ final readonly class Renewals
 
     private function becomePastDue(Subscription $subscription): void
     {
+        if ($subscription->hasEnded()) {
+            return;
+        }
         $before = clone $subscription;
         $subscription->status = 'past_due';
         $this->events->changed('customer.subscription.updated', $before, $subscription);
     }
 
-    /** A payment takes over from a setup that was left open. Only the older API version gives that setup up. Checked in Stripe test mode on 2026-12-28. */
+    /** A payment takes over from a setup that was left open. Only the classic billing mode gives that setup up. Checked in Stripe test mode on 2026-12-28. */
     private function giveUpSetup(Subscription $subscription): void
     {
         $setup = $subscription->pendingSetup;
-        if ($setup !== null && $this->events->version() === ApiVersion::August2023) {
+        if ($setup !== null && $subscription->isClassic()) {
             $subscription->pendingSetup = null; // Without an event about the subscription.
             $this->setups->giveUp($setup, 'abandoned');
         }

@@ -24,12 +24,15 @@ final class Meters implements Endpoints
 
     private const ADJUSTMENTS = '/v1/billing/meter_event_adjustments';
 
-    private const DAYS_BACK = 35;
+    public const DAYS_BACK = 35;
 
-    private const MINUTES_AHEAD = 5;
+    public const MINUTES_AHEAD = 5;
 
     /** @var array<string, array{meter: string, customer: string, value: float, at: int}> By identifier. */
     private array $reported = [];
+
+    /** @var array<string, true> Identifiers of events that were taken back, which Stripe goes on knowing. */
+    private array $takenBack = [];
 
     public function __construct(private readonly Library $library, private readonly Events $events, private readonly Billing $billing, private readonly Usage $usage) {}
 
@@ -114,22 +117,48 @@ final class Meters implements Endpoints
             throw StripeError::rule('The timestamp of a meter event cannot be in the future.');
         }
         $identifier = is_string($given['identifier'] ?? null) ? $given['identifier'] : bin2hex(random_bytes(16));
-        if (isset($this->reported[$identifier])) {
-            throw StripeError::rule("There is a meter event with the identifier {$identifier} already.");
+        // Checked in Stripe test mode on 2026-12-29, for an event that was taken back.
+        if ($this->isReported($request->account(), $identifier) || $this->isTakenBack($request->account(), $identifier)) {
+            throw StripeError::rule("An event already exists with identifier {$identifier}.");
         }
-        $this->reported[$identifier] = ['meter' => $meter->id, 'customer' => $customer, 'value' => (float) $value, 'at' => $time];
-        foreach ($this->billing->running($customer) as $subscription) {
-            foreach ($subscription->items as $item) {
-                if ($item->price->meter === $meter->id) {
-                    // A subscription that has renewed in this test is ahead of the clock, and what is used now is used in its current period.
-                    $this->usage->add($item, (float) $value, $subscription->now() - ($now - $time), $identifier);
-                }
-            }
-        }
+        $this->count($meter, $request->account(), $customer, (float) $value, $time, $now, $identifier);
 
         return new Response(200, Specification::complete('billing.meter_event', [
             'object' => 'billing.meter_event', 'created' => time(), 'event_name' => $name, 'identifier' => $identifier, 'payload' => $payload, 'timestamp' => $time,
         ], $version));
+    }
+
+    /** @param  int  $now  What time it is for the customer. */
+    public function count(Record $meter, ?string $account, string $customer, float $value, int $time, int $now, string $identifier): void
+    {
+        $identifier = self::within($account, $identifier);
+        $this->reported[$identifier] = ['meter' => $meter->id, 'customer' => $customer, 'value' => $value, 'at' => $time];
+        foreach ($this->billing->running($customer) as $subscription) {
+            foreach ($subscription->items as $item) {
+                if ($item->price->meter === $meter->id) {
+                    // A subscription that has renewed in this test is ahead of the clock, and what is used now is used in its current period.
+                    $this->usage->add($item, $value, $subscription->now() - ($now - $time), $identifier);
+                }
+            }
+        }
+    }
+
+    public function isReported(?string $account, string $identifier): bool
+    {
+        return isset($this->reported[self::within($account, $identifier)]);
+    }
+
+    public function isTakenBack(?string $account, string $identifier): bool
+    {
+        return isset($this->takenBack[self::within($account, $identifier)]);
+    }
+
+    public function takeBack(?string $account, string $identifier): void
+    {
+        $identifier = self::within($account, $identifier);
+        $this->takenBack[$identifier] = true;
+        unset($this->reported[$identifier]);
+        $this->usage->forget($identifier);
     }
 
     /** @link https://docs.stripe.com/api/billing/meter-event-adjustment/create */
@@ -138,11 +167,10 @@ final class Meters implements Endpoints
         $given = Input::read($request, $version, 'POST '.self::ADJUSTMENTS);
         $cancel = is_array($given['cancel'] ?? null) ? $given['cancel'] : [];
         $identifier = is_string($cancel['identifier'] ?? null) ? $cancel['identifier'] : throw StripeError::missingParameter('cancel[identifier]');
-        if (! isset($this->reported[$identifier])) {
+        if (! $this->isReported($request->account(), $identifier)) {
             throw StripeError::rule("There is no meter event with the identifier {$identifier}.");
         }
-        unset($this->reported[$identifier]);
-        $this->usage->forget($identifier);
+        $this->takeBack($request->account(), $identifier);
 
         return new Response(200, Specification::complete('billing.meter_event_adjustment', [...$given, 'object' => 'billing.meter_event_adjustment', 'status' => 'complete'], $version));
     }
@@ -154,8 +182,9 @@ final class Meters implements Endpoints
         $meter = $this->find($id, $request);
         $start = is_int($given['start_time'] ?? null) ? $given['start_time'] : 0;
         $end = is_int($given['end_time'] ?? null) ? $given['end_time'] : 0;
-        if ($start % 60 !== 0 || $end % 60 !== 0 || $end <= $start) {
-            throw StripeError::rule('start_time and end_time have to be whole minutes, one after the other.');
+        // The documentation asks for whole minutes, but Stripe takes others too. Checked in Stripe test mode with three API versions on 2026-12-29.
+        if ($end <= $start) {
+            throw StripeError::rule('end_time has to be later than start_time.', 'end_time');
         }
         $window = match ($given['value_grouping_window'] ?? null) {
             'day' => 86400,
@@ -188,8 +217,14 @@ final class Meters implements Endpoints
         return Page::inOrder($all, fn (): bool => true, fn (Record $summary): array => $summary->toArray($version), Parameters::ofPage($request), $request->path, fn (string $unknown, string $name): StripeError => StripeError::noSuch(400, 'summary', $unknown, $name));
     }
 
+    /** Every account has its own identifiers. */
+    private static function within(?string $account, string $identifier): string
+    {
+        return "{$account}/{$identifier}";
+    }
+
     /** The active one that events with this name go to. */
-    private function named(mixed $event, ?string $account): ?Record
+    public function named(mixed $event, ?string $account): ?Record
     {
         foreach ($this->library->records('billing.meter', $account) as $meter) {
             if ($meter->text('event_name') === $event && $meter->text('status') === 'active') {

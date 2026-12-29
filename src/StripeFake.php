@@ -55,6 +55,7 @@ final class StripeFake
             throw LiveKeyRefused::key($key->redacted);
         }
 
+        ChargeLimits::acceptSmall(false);
         $previous = self::currentClient('httpClient', '_httpClient');
         $previousStreaming = self::currentClient('streamingHttpClient', '_streamingHttpClient');
 
@@ -70,13 +71,15 @@ final class StripeFake
         $payouts = new Payouts($library, $events, $balance);
         $topUps = new TopUps($library, $events, $balance);
         $tokens = new ConfirmationTokens($library, $vault);
-        $paymentIntents = new PaymentIntents($vault, $events, $billing, $connect, $tokens);
+        $cash = new CashBalances($library, $vault, $events);
+        $paymentIntents = new PaymentIntents($vault, $events, $billing, $connect, $tokens, $cash);
         $setupIntents = new SetupIntents($vault, $events, $billing, $library, $tokens);
         $disputes = new Disputes($library, $events, $balance, $paymentIntents);
         $events->afterPayment = $disputes->follow(...);
         $refunds = new Refunds($paymentIntents, $events, $balance, $connect, $disputes);
         $credits = new Credits($library, $events, $vault);
         $usage = new Usage($events, $credits);
+        $meters = new Meters($library, $events, $billing, $usage);
         $catalogue = new Catalogue($library, $usage);
         $entitlements = new Entitlements($library, $events, $catalogue, $billing);
         $events->afterSubscription = $entitlements->follow(...);
@@ -101,26 +104,28 @@ final class StripeFake
         $library->shelve('setup_intent', $setupIntents->all(...));
         $library->shelve('subscription', $billing->subscriptions(...));
         $requestFailures = new OutcomeQueue;
-        $subscriptions = new Subscriptions($vault, $catalogue, $billing, $paymentIntents, $setupIntents, $events, $planReader, $planChanges, $periods, new SubscriptionTerms($planReader, $accounts), new Pauses($vault, $catalogue, $periods, $billing, $paymentIntents, $setupIntents, $events), $discounts, $taxRates);
+        $terms = new SubscriptionTerms($planReader, $accounts);
+        $subscriptions = new Subscriptions($vault, $catalogue, $billing, $paymentIntents, $setupIntents, $events, $planReader, $planChanges, $periods, $terms, new Pauses($vault, $catalogue, $periods, $billing, $paymentIntents, $setupIntents, $events), $discounts, $taxRates);
         $inside = new Inside;
         $basketReader = new BasketReader($library, $catalogue);
         $shippingRates = new ShippingRates($library, $events);
         $checkout = new Checkout($library, $vault, $billing, $paymentIntents, $setupIntents, $subscriptions, $basketReader, $discounts, $shippingRates, $events, $inside, $accounts);
         $paymentLinks = new PaymentLinks($library, $events, $basketReader, $shippingRates, $checkout);
-        $renewals = new Renewals($vault, $periods, $billing, $paymentIntents, $setupIntents, $events, $discounts);
+        $renewals = new Renewals($vault, $periods, $billing, $paymentIntents, $setupIntents, $events, $discounts, $catalogue);
         $schedules = new SubscriptionSchedules($library, $vault, $catalogue, $billing, $subscriptions, $renewals, $taxRates, $events);
         $invoiceItems = new InvoiceItems($vault, $catalogue, $billing, $planReader, $events, $discounts, $taxRates);
         $endpoints = [
             $paymentIntents,
             $refunds,
-            new Customers($vault, $events, $billing, $discounts, $library, $taxIds),
+            new Customers($vault, $events, $billing, $discounts, $library, $taxIds, $cash),
             $taxIds,
             new EventEndpoints($library, $events),
             new Files($library, $events),
             new ValueLists($library, $events),
             new Plans($catalogue, $events),
             new UsageRecords($billing, $usage),
-            new Meters($library, $events, $billing, $usage),
+            $meters,
+            new MeterEvents($meters, $library),
             new TestClocks($library, $events, $vault, $billing, new TimePassing($library, $billing, $renewals, $schedules, $events)),
             new PaymentMethods($vault, $events, $billing),
             $setupIntents,
@@ -133,13 +138,17 @@ final class StripeFake
             new InvoiceLineChanges($billing, $invoiceItems, $paymentIntents, $events),
             $credits,
             $entitlements,
-            new CashBalances($library, $vault, $events),
+            $cash,
+            new BankTransfers($cash, $paymentIntents, $events),
+            new Microdeposits($paymentIntents, $setupIntents, $vault),
+            new IncrementalAuthorization($paymentIntents, $events),
+            new DirectCharges($library, $vault),
             new BrowserKeys($library, $vault),
             $tokens,
             $tax,
             new TaxCodes,
             new Settings($library, $events),
-            new Previews($vault, $catalogue, $billing, $planReader, $planChanges, $periods, $discounts, $taxRates),
+            new Previews($vault, $catalogue, $billing, $planReader, $planChanges, $periods, $discounts, $taxRates, $terms),
             new CustomerBalanceTransactions($vault, $events),
             $balance,
             $accounts,
@@ -389,6 +398,26 @@ final class StripeFake
     public function chargesTax(float $percentage, string $type = 'vat'): void
     {
         $this->tax->charge($percentage, $type);
+    }
+
+    /**
+     * Amounts below Stripe's minimum are charged from now on, for tests in which the amount does not matter. Stripe refuses them.
+     *
+     * @link https://docs.stripe.com/currencies#minimum-and-maximum-charge-amounts
+     */
+    public function acceptsSmallAmounts(): void
+    {
+        ChargeLimits::acceptSmall(true);
+    }
+
+    /**
+     * From now on completes() fails the test when the page asks for a shipping address and the test gives none.
+     *
+     * @link https://docs.stripe.com/payments/collect-addresses
+     */
+    public function requiresShippingAddress(): void
+    {
+        $this->checkout->requiresAddress = true;
     }
 
     /** What a customer does on the page of a Checkout Session, such as paying. */

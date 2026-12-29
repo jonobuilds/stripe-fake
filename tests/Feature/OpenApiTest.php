@@ -3,9 +3,10 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\ApiVersion;
-use JonoBuilds\StripeFake\Expansion;
+use JonoBuilds\StripeFake\Specification;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\OpenApi;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\ApiErrorException;
 
 /** @return array<string, array{string, callable(): mixed}> */
@@ -27,14 +28,14 @@ function responses(): array
 
             return stripe()->paymentIntents->retrieve($error->getError()->payment_intent->id);
         }],
-        'captured in part' => ['payment_intent', fn () => stripe()->paymentIntents->capture(authorised(), ['amount_to_capture' => 1])],
+        'captured in part' => ['payment_intent', fn () => stripe()->paymentIntents->capture(authorised(), ['amount_to_capture' => 100])],
         'captured too much' => ['error', fn () => stripe()->paymentIntents->capture(authorised(), ['amount_to_capture' => 10001])],
         'capture refused' => ['error', function () {
             test()->fake->nextCapture()->isRejected();
 
             return stripe()->paymentIntents->capture(authorised());
         }],
-        'updated' => ['payment_intent', fn () => stripe()->paymentIntents->update($new()->id, ['amount' => 5, 'receipt_email' => ''])],
+        'updated' => ['payment_intent', fn () => stripe()->paymentIntents->update($new()->id, ['amount' => 500, 'receipt_email' => ''])],
         'canceled' => ['payment_intent', fn () => stripe()->paymentIntents->cancel($new()->id, ['cancellation_reason' => 'duplicate'])],
         'processing' => ['payment_intent', function () use ($new) {
             test()->fake->nextConfirmation()->staysProcessing();
@@ -176,7 +177,7 @@ it('describes the parts of an invoice and a subscription in the shape that the O
 
     expect(OpenApi::differences(json_encode($subscription['items']['data'][0]), 'subscription_item'))->toBe([])
         ->and(OpenApi::differences(json_encode($subscription['latest_invoice']['lines']['data'][0]), 'line_item'))->toBe([]);
-    if (! onStripePhp12()) {
+    if (! Version::isBefore('2025-03-31.basil')) {
         $payments = json_decode(rawBody(fn () => stripe()->invoices->retrieve($subscription['latest_invoice']['id'], ['expand' => ['payments']])), true)['payments'];
         expect(OpenApi::differences(json_encode($payments['data'][0]), 'invoice_payment'))->toBe([]);
     }
@@ -256,30 +257,28 @@ it('would notice a response with the wrong shape', function (callable $damage, s
     'invented field' => [fn (array $body) => ['paid' => true] + $body, 'payment_intent.paid is not in the specification'],
 ]);
 
+/** The API versions whose specification is in this repository, which are those that GitHub Actions tests. */
+function describedVersions(): array
+{
+    return array_values(array_filter(ApiVersion::cases(), fn (ApiVersion $version): bool => is_file(dirname(__DIR__)."/Fixtures/openapi/{$version->value}.json")));
+}
+
 it('knows the parameters of every API version it supports', function (ApiVersion $version) {
     foreach (OpenApi::parameters($version->value) as $endpoint => $expected) {
-        $known = $version->parameters($endpoint);
-        sort($known);
-        expect($known)->toBe($expected);
+        expect(Specification::names($endpoint, $version))->toBe($expected);
     }
-})->with(ApiVersion::cases());
+})->with(describedVersions(...));
 
-it('knows what every object of every API version can expand', function () {
-    $all = [];
-    foreach (ApiVersion::cases() as $version) {
-        foreach (OpenApi::expandable($version->value) as $object => $fields) {
-            $all[$object] = ($all[$object] ?? []) + $fields;
+it('knows what every object of every API version can expand', function (ApiVersion $version) {
+    foreach (OpenApi::expandable($version->value) as $object => $fields) {
+        $known = Specification::links($object, $version) ?? [];
+        foreach ($fields as $field => $linked) {
+            expect($known)->toHaveKey($field)
+                ->and($linked === null ? $known[$field] : explode('|', (string) $known[$field])[0])->toBe($linked);
         }
     }
+})->with(describedVersions(...));
 
-    foreach ($all as $object => $fields) {
-        ksort($fields);
-        $links = array_filter($fields, is_string(...));
-        if (! isset(Expansion::LINKS[$object])) {
-            continue; // Kept as a record, with what the specification says about it.
-        }
-        expect(Expansion::LINKS[$object])->toBe($links)
-            ->and(Expansion::OTHERS[$object])->toBe(array_keys(array_diff_key($fields, $links)));
-    }
-    expect(array_diff(array_keys(Expansion::OTHERS), array_keys($all)))->toBe([]);
+it('knows the API version of the stripe-php release in use', function () {
+    expect(ApiVersion::tryFrom(Stripe\Util\ApiVersion::CURRENT))->not->toBeNull();
 });

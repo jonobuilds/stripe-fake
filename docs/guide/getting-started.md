@@ -8,7 +8,7 @@ stripe-fake answers every request that the official `stripe/stripe-php` library 
 
 ## Install
 
-You need PHP 8.3 or later, and stripe-php 12.8.1 or 24.0.0.
+You need PHP 8.3 or later, and any stripe-php release from 12.8.1 to 24.0.0.
 
 ```bash
 composer require --dev jonobuilds/stripe-fake

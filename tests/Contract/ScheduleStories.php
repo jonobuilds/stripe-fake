@@ -6,8 +6,8 @@ namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
 use JonoBuilds\StripeFake\ScheduleTimes;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\SubscriptionSchedule;
-use Stripe\Util\ApiVersion;
 
 /** Stories about subscription schedules, which change a subscription as time passes. */
 final class ScheduleStories
@@ -76,7 +76,7 @@ final class ScheduleStories
                 $schedule = $story->tell('created', fn () => $stripe->subscriptionSchedules->create(['from_subscription' => $subscription]));
                 $story->tell('created again', fn () => $stripe->subscriptionSchedules->create(['from_subscription' => $subscription]));
                 $first = $schedule->phases[0];
-                $discount = self::isOld() ? ['coupon' => $coupon] : ['discounts' => [['coupon' => $coupon]]];
+                $discount = Version::isBefore('2025-03-31.basil') ? ['coupon' => $coupon] : ['discounts' => [['coupon' => $coupon]]];
                 $story->tell('changed', fn () => $stripe->subscriptionSchedules->update($schedule->id, ['end_behavior' => 'release', 'phases' => [
                     ['items' => [['price' => $price, 'quantity' => 1]], 'start_date' => $first->start_date, 'end_date' => $first->end_date],
                     self::phase($dearer, ['proration_behavior' => 'none'] + $discount),
@@ -111,6 +111,12 @@ final class ScheduleStories
                 $story->phaseEnds($id, fn (ScheduleTimes $times) => $times->phaseEnds());
                 self::look($story, 'second', $id);
             },
+            'schedule a trial after a month' => self::laterTrial([[]], ['trial' => true, 'duration' => 7]),
+            'schedule a trial of a dearer plan' => self::laterTrial([[]], ['trial' => true, 'duration' => 7], amount: 4000),
+            'schedule a trial within the month' => self::laterTrial([['duration' => 12]], ['trial' => true, 'duration' => 7]),
+            'schedule a trial that ends the plan' => self::laterTrial([[]], ['trial' => true, 'duration' => 7], ends: true),
+            'schedule half a trial later' => self::laterTrial([[]], ['part' => 10, 'duration' => 40]),
+            'schedule half a trial first' => self::laterTrial([], ['part' => 10, 'duration' => 40]),
             'schedule with settings' => function (Story $story): void {
                 $stripe = $story->stripe;
                 $customer = $story->customer(null);
@@ -143,7 +149,7 @@ final class ScheduleStories
                 $yearly = SubscriptionScenarios::price($stripe, ['unit_amount' => 9000, 'recurring' => ['interval' => 'year']]);
                 $id = $story->tell('created', fn () => $stripe->subscriptionSchedules->create(['customer' => $customer, 'start_date' => 'now', 'phases' => [
                     self::phase(SubscriptionScenarios::price($stripe)),
-                    ['items' => [['price' => $yearly]]] + (self::isOld() ? ['iterations' => 1] : ['duration' => ['interval' => 'year', 'interval_count' => 1]]),
+                    ['items' => [['price' => $yearly]]] + (Version::isBefore('2025-07-30.basil') ? ['iterations' => 1] : ['duration' => ['interval' => 'year', 'interval_count' => 1]]),
                 ]]))->id;
                 $story->phaseEnds($id, fn (ScheduleTimes $times) => $times->phaseEnds());
                 self::look($story, 'second', $id);
@@ -152,7 +158,7 @@ final class ScheduleStories
                 $stripe = $story->stripe;
                 $customer = $story->customer(hasClock: true);
                 $id = $story->tell('created', fn () => $stripe->subscriptionSchedules->create(['customer' => $customer, 'start_date' => 'now', 'end_behavior' => 'cancel', 'phases' => [
-                    self::isOld() ? ['iterations' => 2] + self::phase(SubscriptionScenarios::price($stripe)) : ['duration' => ['interval' => 'month', 'interval_count' => 2]] + self::phase(SubscriptionScenarios::price($stripe)),
+                    Version::isBefore('2025-07-30.basil') ? ['iterations' => 2] + self::phase(SubscriptionScenarios::price($stripe)) : ['duration' => ['interval' => 'month', 'interval_count' => 2]] + self::phase(SubscriptionScenarios::price($stripe)),
                 ]]))->id;
                 self::look($story, 'first', $id);
                 $story->periodEnds((string) $stripe->subscriptionSchedules->retrieve($id)->subscription, fn ($times) => $times->renews());
@@ -256,7 +262,41 @@ final class ScheduleStories
         $item = ['price' => $price, 'quantity' => $extra['quantity'] ?? 1];
         unset($extra['quantity']);
 
-        return ['items' => [$item]] + $extra + (self::isOld() ? ['iterations' => 1] : ['duration' => ['interval' => 'month', 'interval_count' => 1]]);
+        return ['items' => [$item]] + $extra + (Version::isBefore('2025-07-30.basil') ? ['iterations' => 1] : ['duration' => ['interval' => 'month', 'interval_count' => 1]]);
+    }
+
+    /**
+     * A trial in a phase, which another phase or the end of the plan follows.
+     *
+     * @param  list<array<string, int>>  $first  The phases before it, of so many days or else a month.
+     * @param  array<string, int|bool>  $trial  How many days it takes, and for how many of them it is a trial.
+     */
+    private static function laterTrial(array $first, array $trial, int $amount = 1000, bool $ends = false): Closure
+    {
+        return function (Story $story) use ($first, $trial, $amount, $ends): void {
+            $customer = $story->customer(hasClock: true);
+            $price = SubscriptionScenarios::price($story->stripe);
+            $item = ['items' => [['price' => $price]]];
+            $start = $story->isReal() ? $story->start : time();
+            $phases = [];
+            foreach ($first as $phase) {
+                $end = isset($phase['duration']) ? $start + $phase['duration'] * 86400 : (int) strtotime('+1 month', $start);
+                $phases[] = $item + ['end_date' => $end];
+                $start = $end;
+            }
+            $item = $amount === 1000 ? $item : ['items' => [['price' => SubscriptionScenarios::price($story->stripe, ['unit_amount' => $amount])]]];
+            $end = $start + $trial['duration'] * 86400;
+            $phases[] = $item + ['end_date' => $end] + (isset($trial['part']) ? ['trial_end' => $start + $trial['part'] * 86400] : ['trial' => true]);
+            if (! $ends) {
+                $phases[] = $item + ['end_date' => $end + 40 * 86400];
+            }
+            $id = $story->tell('created', fn () => $story->stripe->subscriptionSchedules->create(['end_behavior' => $ends ? 'cancel' : 'release', 'customer' => $customer, 'start_date' => 'now', 'phases' => $phases]))->id;
+            self::look($story, 'first', $id);
+            foreach ($first === [] ? ['second'] : ['trial', 'after it'] as $step) {
+                $story->phaseEnds($id, fn (ScheduleTimes $times) => $times->phaseEnds());
+                self::look($story, $step, $id);
+            }
+        };
     }
 
     /** The schedule and its subscription. */
@@ -273,10 +313,5 @@ final class ScheduleStories
     private static function waitUntilNothingIsCollected(Story $story, string $subscription): void
     {
         $story->soon(fn () => $story->stripe->invoices->all(['subscription' => $subscription])->data[0], fn ($invoice): bool => $invoice->auto_advance === false);
-    }
-
-    private static function isOld(): bool
-    {
-        return ApiVersion::CURRENT === '2023-08-16';
     }
 }

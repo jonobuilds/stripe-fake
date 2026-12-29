@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Invoice;
 
 beforeEach(function () {
@@ -18,7 +19,7 @@ function coupon(array $params): string
 /** How each API version gives a subscription a coupon or a promotion code. */
 function reduced(string $id, string $kind = 'coupon'): array
 {
-    return onStripePhp12() ? [$kind => $id] : ['discounts' => [[$kind => $id]]];
+    return Version::isBefore('2025-03-31.basil') ? [$kind => $id] : ['discounts' => [[$kind => $id]]];
 }
 
 /** @return list<int> What the first discount takes off each line. */
@@ -46,13 +47,13 @@ it('takes a coupon off as many invoices as it lasts', function (array $coupon, a
 
 it('says who uses a coupon and how often it was used', function () {
     $coupon = coupon(['percent_off' => 25]);
-    $code = stripe()->promotionCodes->create((onStripePhp12() ? ['coupon' => $coupon] : ['promotion' => ['type' => 'coupon', 'coupon' => $coupon]]) + ['code' => 'SPRING']);
+    $code = stripe()->promotionCodes->create((Version::isBefore('2025-09-30.clover') ? ['coupon' => $coupon] : ['promotion' => ['type' => 'coupon', 'coupon' => $coupon]]) + ['code' => 'SPRING']);
     $subscription = subscribe(extra: reduced($code->id, 'promotion_code'));
 
     expect(stripe()->coupons->retrieve($coupon)->times_redeemed)->toBe(1)
         ->and(stripe()->promotionCodes->retrieve($code->id)->times_redeemed)->toBe(1);
-    $discount = stripe()->subscriptions->retrieve($subscription->id, ['expand' => [onStripePhp12() ? 'discount' : 'discounts']]);
-    $discount = onStripePhp12() ? $discount->discount : $discount->discounts[0];
+    $discount = stripe()->subscriptions->retrieve($subscription->id, ['expand' => [Version::isBefore('2025-03-31.basil') ? 'discount' : 'discounts']]);
+    $discount = Version::isBefore('2025-03-31.basil') ? $discount->discount : $discount->discounts[0];
     expect([$discount->customer, $discount->subscription, $discount->promotion_code])->toBe([$subscription->customer, $subscription->id, $code->id])
         ->and(contentOf('customer.discount.created')->id)->toBe($discount->id);
 
@@ -126,7 +127,7 @@ it('refuses a coupon that cannot be used, and changes nothing', function (Closur
     expect([$error->getHttpStatus(), $error->getError()->param])->toBe([400, $param])
         ->and(stripe()->subscriptions->retrieve($subscription->id)->description)->toBeNull();
 })->with([
-    'unknown' => [fn () => reduced('nope'), onStripePhp12() ? 'coupon' : 'discounts[0][coupon]'],
+    'unknown' => [fn () => reduced('nope'), Version::isBefore('2025-03-31.basil') ? 'coupon' : 'discounts[0][coupon]'],
     'used up' => [function () {
         subscribe(extra: reduced($coupon = coupon(['percent_off' => 10, 'max_redemptions' => 1])));
 
@@ -134,3 +135,73 @@ it('refuses a coupon that cannot be used, and changes nothing', function (Closur
     }, 'discounts'],
     'in another currency' => [fn () => reduced(coupon(['amount_off' => 10, 'currency' => 'usd'])), 'coupon'],
 ]);
+
+// https://docs.stripe.com/api/customers/create#create_customer-coupon in the API reference of 2025-02-24.acacia and before
+it('uses a coupon as soon as a new customer has it', function () {
+    $coupon = coupon(['percent_off' => 25]);
+    $customer = null;
+    $events = listenTo(function () use ($coupon, &$customer) {
+        $customer = stripe()->customers->create(['coupon' => $coupon]);
+    });
+
+    expect($events)->toContain('customer.created', 'customer.discount.created')
+        ->and(contentOf('customer.discount.created')->id)->toBe($customer->discount->id)
+        ->and(stripe()->coupons->retrieve($coupon)->times_redeemed)->toBe(1);
+})->skip(! Version::isBefore('2025-03-31.basil'), 'Newer API versions give a customer no coupon.');
+
+it('takes the coupon of a subscription away with an empty one', function () {
+    $subscription = subscribe(extra: ['coupon' => coupon(['percent_off' => 25])]);
+    expect($subscription->discount->coupon->percent_off)->toEqual(25);
+
+    $events = listenTo(fn () => stripe()->subscriptions->update($subscription->id, ['coupon' => '']));
+
+    expect(again($subscription)->discount)->toBeNull()
+        ->and($events)->toContain('customer.discount.deleted');
+})->skip(! Version::isBefore('2025-03-31.basil'), 'Newer API versions take a list of discounts.');
+
+// "When a subscription uses a coupon with duration=once, the coupon is considered used after the invoice finalizes and is removed from the subscription's discounts"
+// https://docs.stripe.com/billing/subscriptions/coupons#coupon-duration
+it('uses up a coupon for one invoice when an invoice of your own is final', function () {
+    $name = Version::isBefore('2025-03-31.basil') ? 'discount' : 'discounts';
+    $subscription = subscribe();
+    stripe()->subscriptions->update($subscription->id, reduced(coupon(['percent_off' => 50, 'duration' => 'once'])));
+    $invoice = stripe()->invoices->create(['customer' => $subscription->customer, 'subscription' => $subscription->id])->id;
+    stripe()->invoiceItems->create(['customer' => $subscription->customer, 'invoice' => $invoice, 'currency' => 'gbp', 'amount' => 1000]);
+    expect(again($subscription)->toArray()[$name])->not->toBeEmpty();
+
+    $events = listenTo(fn () => expect(stripe()->invoices->finalizeInvoice($invoice)->total)->toBe(500));
+
+    expect(again($subscription)->toArray()[$name])->toBeEmpty()
+        ->and($events)->toContain('customer.discount.deleted');
+});
+
+// The end of a discount says when it was taken away, or when its months are over. Checked in Stripe test mode on 2026-12-28.
+it('says when a discount has ended', function () {
+    $taken = subscribe(extra: reduced(coupon(['percent_off' => 25])));
+    $this->fake->subscription($taken->id)->daysPass(3);
+    stripe()->subscriptions->deleteDiscount($taken->id);
+    expect(contentOf('customer.discount.deleted')->end)->toBeGreaterThanOrEqual(periodOf($taken)[0] + 3 * DAY);
+
+    $over = subscribe(extra: reduced(coupon(['percent_off' => 25, 'duration' => 'repeating', 'duration_in_months' => 1])));
+    $end = contentOf('customer.discount.created')->end;
+    $this->fake->subscription($over->id)->renews();
+    expect(contentOf('customer.discount.deleted')->end)->toBe($end)->not->toBeNull();
+});
+
+// Checked in Stripe test mode on 2026-12-29.
+it('names the one discount of an invoice, and none of several', function () {
+    $invoice = fn (int $coupons) => stripe()->invoices->create(['customer' => customer(), 'discounts' => array_map(fn () => ['coupon' => coupon(['percent_off' => 10])], range(1, $coupons))]);
+
+    expect($invoice(1)->discount->coupon->percent_off)->toBe(10.0)
+        ->and($invoice(2)->discount)->toBeNull();
+})->skip(fn () => ! Version::isBefore('2025-03-31.basil'), 'Newer API versions only have the list of discounts.');
+
+// Checked in Stripe test mode on 2026-12-28: the answers have 10.0, not 10.
+it('gives percentages with a decimal point, as Stripe does', function () {
+    $rate = stripe()->taxRates->create(['display_name' => 'VAT', 'percentage' => 20, 'inclusive' => false]);
+    $coupon = stripe()->coupons->create(['percent_off' => 10, 'duration' => 'forever']);
+
+    expect($rate->percentage)->toBe(20.0)
+        ->and($coupon->percent_off)->toBe(10.0)
+        ->and($rate->getLastResponse()->body)->toContain('20.0');
+});

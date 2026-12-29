@@ -96,7 +96,7 @@ final class Customer
     /**
      * @link https://docs.stripe.com/billing/customer/balance
      *
-     * @param  'adjustment'|'applied_to_invoice'|'credit_note'|'unapplied_from_invoice'  $type
+     * @param  'adjustment'|'applied_to_invoice'|'credit_note'|'invoice_too_small'|'unapplied_from_invoice'  $type
      */
     public function addToBalance(int $amount, string $currency, string $type, ?Invoice $invoice = null): CustomerBalanceTransaction
     {
@@ -133,7 +133,7 @@ final class Customer
             return ['id' => $this->id, 'object' => 'customer', 'deleted' => true];
         }
 
-        return [
+        return Specification::only('customer', [
             'id' => $this->id,
             'object' => 'customer',
             'address' => $this->address,
@@ -160,7 +160,7 @@ final class Customer
             'shipping' => $this->shipping,
             'tax_exempt' => $this->taxExempt,
             'test_clock' => $this->clock?->id,
-            ...$version->ownCustomerFields(),
-        ];
+            'customer_account' => null,
+        ], $version);
     }
 }

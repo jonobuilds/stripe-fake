@@ -14,6 +14,12 @@ final class TestCards
     /** Stripe makes its refunds pending at first. */
     public const PENDING_REFUND = 'pm_card_pendingRefund';
 
+    /** Its bank refuses to hold more than at first. */
+    public const NEVER_INCREASED = 'pm_card_credit_disableEnterpriseCardFeatures';
+
+    /** "Visa test card that doesn't support multicapture" @link https://docs.stripe.com/payments/multicapture#test-your-integration */
+    public const ONLY_ONE_CAPTURE = 'pm_card_credit_disableEnterpriseCardFeatures';
+
     private const DECLINE_WHEN_ATTACHED = 'pm_card_chargeCustomerFail';
 
     private const AUTHENTICATE_UNLESS_SET_UP = 'pm_card_authenticationRequiredOnSetup';
@@ -43,6 +49,9 @@ final class TestCards
         self::PENDING_REFUND => ['visa', '7726', 'credit', 'US'],
         'pm_card_refundFail' => ['visa', '5126', 'credit', 'US'],
         'pm_card_bypassPending' => ['visa', '0077', 'credit', 'US'], // Its money is available at once.
+        // They answer to a higher authorisation: https://docs.stripe.com/payments/incremental-authorization#test-your-integration
+        'pm_card_debit_incrementalAuthAuthorized' => ['visa', '0063', 'credit', 'US'],
+        self::NEVER_INCREASED => ['visa', '0076', 'credit', 'US'],
         // What these do comes after the payment, in Disputes.
         'pm_card_createDispute' => ['visa', '0259', 'credit', 'US'],
         'pm_card_createDisputeProductNotReceived' => ['visa', '2685', 'credit', 'US'],
@@ -95,6 +104,16 @@ final class TestCards
     public static function details(string $name): array
     {
         return self::CARDS[$name];
+    }
+
+    /**
+     * Whether every kind of business can raise an authorisation on its brand.
+     *
+     * @link https://docs.stripe.com/payments/incremental-authorization#availability
+     */
+    public static function mayIncrease(PaymentMethod $card): bool
+    {
+        return $card->type() === PaymentTypes::CARD && in_array(self::details($card->testCard)[0], ['amex', 'mastercard', 'visa'], true);
     }
 
     /** The code with which a card is always declined, or null. */

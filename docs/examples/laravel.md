@@ -272,4 +272,20 @@ php artisan boost:update
 
 ## Laravel Cashier
 
-Cashier 16 needs stripe-php 17.4 to 21. The fake supports 12.8.1 and 24.0.0, so the two cannot be installed together yet.
+[Cashier](https://laravel.com/docs/billing) makes its own `StripeClient`, so there is nothing to set up. Install the fake at the start of the test and use Cashier as your application does:
+
+```php
+it('subscribes a customer', function () {
+    $stripe = StripeFake::install();
+
+    $user->newSubscription('default', $priceId)->create('pm_card_visa');
+
+    expect($user->subscribed())->toBeTrue();
+
+    $stripe->subscription($user->subscription()->stripe_id)->failsToRenew();
+});
+```
+
+`$priceId` is a price that the test created first, with `Cashier::stripe()->prices->create()`. Cashier learns of a renewal by webhook, so sign the event with `signedWith()` and send it to `/stripe/webhook`.
+
+Cashier 16 asks for the billing mode `classic`, which the fake supports. `reportMeterEvent()` works, and the next `renews()` bills what was reported. `anchorBillingCycleOn()` in Checkout is not supported.

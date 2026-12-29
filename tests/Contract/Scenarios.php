@@ -413,6 +413,8 @@ final class Scenarios
                 'code' => $error?->code,
                 'decline code' => $error?->decline_code,
                 'param' => $error?->param,
+                // A customer may read what is said about their card. Most other messages are the fake's own.
+                'message' => $error?->type === 'card_error' && $error?->decline_code !== null ? $error->message : null,
                 'has charge' => isset($error?->charge),
                 'replayed' => $e->getHttpHeaders()['Idempotent-Replayed'] ?? null,
                 'payment' => $payment instanceof PaymentIntent ? self::payment($payment) : null,

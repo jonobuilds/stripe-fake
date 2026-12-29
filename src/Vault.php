@@ -86,10 +86,10 @@ final class Vault
      */
     public function find(string $id, ?string $account, Parameters $params, bool $isInPath = false): PaymentMethod
     {
-        if (TestCards::isKnown($id)) {
+        if (TestCards::isKnown($id) || TestBankAccounts::isKnown($id)) {
             return $this->makeCard($id, $account);
         }
-        if (str_starts_with($id, 'pm_card_') || ! str_starts_with($id, 'pm_')) {
+        if (preg_match('/^pm_(?!card_|usBankAccount_)/', $id) !== 1) {
             throw $params->unsupported("the payment method '{$id}'");
         }
         $card = $this->card($id);
@@ -146,11 +146,17 @@ final class Vault
         if ($card->isDetached) {
             throw StripeError::detachedCard($card->id);
         }
+        if ($card->type() === PaymentTypes::CASH) {
+            throw $params->unsupported('attaching a payment method for customer_balance');
+        }
         if ($card->customer === $customer) {
             return; // Nothing changes. Checked in Stripe test mode on 2026-12-28.
         }
         if ($card->customer !== null) {
             throw StripeError::cardOfAnotherCustomer($card->id);
+        }
+        if ($card->isUnverified()) {
+            throw StripeError::refusedValue('A bank account has to be verified before it can be attached to a customer.'); // Checked in Stripe test mode on 2026-12-29.
         }
         // After a setup it is allowed: https://docs.stripe.com/payments/paymentintents/lifecycle
         if ($card->setUpFor === null) {

@@ -8,14 +8,62 @@ declare(strict_types=1);
  *
  * Also writes src/endpoint-parameters.php, the parameter names that the fake itself uses.
  *
- * Run it by hand: php tools/build-openapi-fixtures.php
- * It needs the network, unless you name a folder with both specifications, each called after its version. The test suite never runs it.
+ * Run it by hand: php -d memory_limit=-1 tools/build-openapi-fixtures.php
+ * It needs the network, unless you name a folder with every specification, each called after its version. The test suite never runs it.
  */
 
+/*
+ * The specification of every API version that a supported stripe-php release sends, by its tag in stripe/openapi.
+ *
+ * Each release names its tag in the file OPENAPI_VERSION. That is the one used, from the last release with an API version, unless the
+ * specification of that tag still describes an older API version. Then it is the last tag that describes the right one.
+ */
 $sources = [
-    '2023-08-16' => 'https://raw.githubusercontent.com/stripe/openapi/v602/openapi/spec3.json',
-    '2026-12-16.endive' => 'https://raw.githubusercontent.com/stripe/openapi/v2608/latest/openapi.spec3.json',
+    '2023-08-16' => 'v602',
+    '2023-10-16' => 'v938',
+    '2024-04-10' => 'v1077',
+    '2024-06-20' => 'v1267',
+    '2024-09-30.acacia' => 'v1268',
+    '2024-10-28.acacia' => 'v1319',
+    '2024-11-20.acacia' => 'v1347',
+    '2024-12-18.acacia' => 'v1412',
+    '2025-01-27.acacia' => 'v1455',
+    '2025-02-24.acacia' => 'v1505',
+    '2025-03-31.basil' => 'v1642',
+    '2025-04-30.basil' => 'v1719',
+    '2025-05-28.basil' => 'v1773',
+    '2025-06-30.basil' => 'v1819',
+    '2025-07-30.basil' => 'v1868',
+    '2025-08-27.basil' => 'v1932',
+    '2025-09-30.clover' => 'v2028',
+    '2025-10-29.clover' => 'v2111',
+    '2025-11-17.clover' => 'v2124',
+    '2025-12-15.clover' => 'v2152',
+    '2026-01-28.clover' => 'v2160',
+    '2026-02-25.clover' => 'v2207',
+    '2026-03-25.dahlia' => 'v2253',
+    '2026-04-22.dahlia' => 'v2277',
+    '2026-05-27.dahlia' => 'v2329',
+    '2026-06-24.dahlia' => 'v2349',
+    '2026-07-29.dahlia' => 'v2467',
+    '2026-08-26.dahlia' => 'v2524',
+    '2026-09-30.endive' => 'v2526',
+    '2026-10-28.endive' => 'v2602',
+    '2026-11-18.endive' => 'v2604',
+    '2026-12-16.endive' => 'v2608',
 ];
+// Only for these is a copy of the specification kept: the versions that GitHub Actions tests. Name others after --fixtures=
+$fixtures = ['2023-08-16', '2023-10-16', '2024-04-10', '2024-06-20', '2025-02-24.acacia', '2025-08-27.basil', '2025-10-29.clover', '2026-02-25.clover', '2026-06-24.dahlia', '2026-08-26.dahlia', '2026-10-28.endive', '2026-11-18.endive', '2026-12-16.endive'];
+$folder = null;
+$isOnlyFixtures = false;
+foreach (array_slice($argv, 1) as $argument) {
+    if (str_starts_with($argument, '--fixtures=')) {
+        $fixtures = explode(',', substr($argument, 11));
+        $isOnlyFixtures = true; // The files in src/ stay as they are.
+    } else {
+        $folder = $argument;
+    }
+}
 $endpoints = [
     '/v1/payment_intents',
     '/v1/payment_intents/{intent}',
@@ -71,19 +119,20 @@ $recordPaths = ['/v1/balance', '/v1/balance_transactions', '/v1/setup_attempts',
     '/v1/webhook_endpoints', '/v1/files', '/v1/file_links', '/v1/tax_ids', '/v1/customers/{customer}/tax_ids', '/v1/plans', '/v1/billing/meters', '/v1/billing/meter_events',
     '/v1/billing/meter_event_adjustments', '/v1/billing/credit_grants', '/v1/entitlements', '/v1/products/{product}/features', '/v1/reviews', '/v1/radar', '/v1/test_helpers/test_clocks',
     '/v1/payment_method_domains', '/v1/payment_method_configurations', '/v1/mandates', '/v1/confirmation_tokens', '/v1/customer_sessions', '/v1/customers/{customer}/cash_balance', '/v1/tax',
-    '/v1/invoice_payments', '/v1/subscriptions/{subscription}/resume', '/v1/customers/{customer}/discount', '/v1/subscriptions/{subscription_exposed_id}/discount', '/v1/apple_pay/domains',
+    '/v1/invoice_payments', '/v1/subscriptions/{subscription}/resume', '/v1/subscriptions/{subscription}/migrate', '/v1/customers/{customer}/discount', '/v1/subscriptions/{subscription_exposed_id}/discount', '/v1/apple_pay/domains',
     '/v1/payment_intents', '/v1/setup_intents', '/v1/refunds', '/v1/customers', '/v1/products/search', '/v1/prices/search', '/v1/subscriptions/search', '/v1/invoices/search', '/v1/country_specs', '/v1/tokens',
     '/v1/subscription_items/{subscription_item}/usage_records', '/v1/subscription_items/{subscription_item}/usage_record_summaries', '/v1/invoice_rendering_templates', '/v1/linked_accounts',
     '/v1/billing/credit_balance_summary', '/v1/billing/credit_balance_transactions', '/v1/billing/alerts', '/v1/customers/{customer}/cash_balance_transactions', '/v1/test_helpers/customers', '/v1/customers/{customer}/funding_instructions',
     '/v1/tax_codes', '/v1/balance_settings', '/v1/apps/secrets', '/v1/ephemeral_keys', '/v1/test_helpers/refunds', '/v1/test_helpers/confirmation_tokens', '/v1/invoices/{invoice}/add_lines', '/v1/invoices/{invoice}/update_lines',
-    '/v1/invoices/{invoice}/remove_lines', '/v1/invoices/{invoice}/lines', '/v1/invoices/{invoice}/attach_payment', '/v1/invoices/upcoming/lines'];
+    '/v2/billing', '/v1/invoices/{invoice}/remove_lines', '/v1/invoices/{invoice}/lines', '/v1/invoices/{invoice}/attach_payment', '/v1/invoices/upcoming/lines'];
 $recordObjects = ['invoice_payment', 'balance', 'balance_transaction', 'setup_attempt', 'coupon', 'promotion_code', 'tax_rate', 'discount', 'checkout.session', 'item', 'payment_link', 'billing_portal.configuration', 'billing_portal.session',
     'shipping_rate', 'subscription_schedule', 'credit_note', 'credit_note_line_item', 'quote', 'account', 'account_link', 'login_link', 'account_session', 'person', 'capability', 'bank_account', 'card', 'transfer', 'transfer_reversal',
     'application_fee', 'fee_refund', 'payout', 'topup', 'dispute', 'webhook_endpoint', 'file', 'file_link', 'tax_id', 'plan', 'billing.meter', 'billing.meter_event', 'billing.meter_event_adjustment', 'billing.meter_event_summary',
     'billing.credit_grant', 'entitlements.feature', 'entitlements.active_entitlement', 'product_feature', 'review', 'radar.value_list', 'radar.value_list_item', 'radar.early_fraud_warning', 'test_helpers.test_clock',
     'payment_method_domain', 'payment_method_configuration', 'mandate', 'confirmation_token', 'customer_session', 'cash_balance', 'tax.settings', 'tax.registration', 'tax.calculation', 'tax.calculation_line_item', 'tax.transaction',
     'apple_pay_domain', 'country_spec', 'token', 'usage_record', 'usage_record_summary', 'invoice_rendering_template', 'billing.credit_balance_summary', 'billing.credit_balance_transaction', 'billing.alert',
-    'customer_cash_balance_transaction', 'funding_instructions', 'tax_code', 'balance_settings', 'apps.secret', 'ephemeral_key', 'tax.transaction_line_item', 'tax.location', 'tax.association'];
+    'customer_cash_balance_transaction', 'funding_instructions', 'tax_code', 'balance_settings', 'apps.secret', 'ephemeral_key', 'tax.transaction_line_item', 'tax.location', 'tax.association',
+    'v2.billing.meter_event', 'v2.billing.meter_event_adjustment', 'v2.billing.meter_event_session'];
 $objects = array_values(array_unique([...$objects, ...$recordObjects]));
 
 // An expandable field is only a string ID unless the request expands it, so drop the expanded branches.
@@ -118,6 +167,9 @@ function followed(array $schema, array $spec): array
     return $schema;
 }
 
+/** The first tag that has the specification in the folder latest. */
+const FIRST_IN_LATEST = 2158;
+
 /**
  * The fields of an object. Each has a letter: n for one that can be null, a for a list, m for a map such as metadata, r for one that always has a
  * value, o for one that can be missing. Fields of an object inside follow the letter.
@@ -150,7 +202,7 @@ function fields(array $schema, array $spec, array $inside = []): array
     return $fields;
 }
 
-/** What a parameter takes: s for text, i for a whole number, d for a number, b for true or false, one of several words, x for anything else, or a list of what is inside. */
+/** What a parameter takes: s for text, t for a moment as text, i for a whole number, d for a number, b for true or false, one of several words, x for anything else, or a list of what is inside. */
 function parameter(array $schema, array $spec, int $depth = 0): array|string
 {
     $options = $schema['anyOf'] ?? [$schema];
@@ -177,6 +229,10 @@ function parameter(array $schema, array $spec, int $depth = 0): array|string
     }
     if (isset($schema['enum'])) {
         return 'e'.$empty.':'.implode('|', array_filter($schema['enum'], fn (string $word): bool => $word !== ''));
+    }
+
+    if (($schema['format'] ?? null) === 'date-time') {
+        return 't'.$empty; // Only below /v2.
     }
 
     return ['integer' => 'i', 'number' => 'd', 'boolean' => 'b', 'string' => ($schema['format'] ?? null) === 'decimal' ? 'd' : 's'][$type].$empty;
@@ -241,9 +297,14 @@ function nestedLinks(string $path, array $schema, array $spec, int $depth = 0): 
 
 $allFields = $allLinks = $allRecordParameters = [];
 $allParameters = [];
-foreach ($sources as $version => $url) {
-    $spec = json_decode((string) file_get_contents(isset($argv[1]) ? "{$argv[1]}/{$version}.json" : $url), true, 512, JSON_THROW_ON_ERROR);
-    if ($spec['info']['version'] !== $version) {
+foreach ($isOnlyFixtures ? array_intersect_key($sources, array_flip($fixtures)) : $sources as $version => $tag) {
+    // Newer tags have the specification in another folder.
+    $path = (int) substr($tag, 1) >= FIRST_IN_LATEST ? 'latest/openapi.spec3.json' : 'openapi/spec3.json';
+    $url = "https://raw.githubusercontent.com/stripe/openapi/{$tag}/{$path}";
+    $spec = json_decode((string) file_get_contents($folder === null ? $url : "{$folder}/{$version}.json"), true, 512, JSON_THROW_ON_ERROR);
+    // An invoice only has this when a request expands it: https://docs.stripe.com/changelog/dahlia/2026-05-27/invoice-object-amount-paid-off-stripe-property
+    $spec['components']['schemas']['invoice']['required'] = array_values(array_diff($spec['components']['schemas']['invoice']['required'] ?? [], ['amount_paid_off_stripe']));
+    if ($spec['info']['version'] < $version) {
         fwrite(STDERR, "{$url} describes {$spec['info']['version']}, not {$version}\n");
         exit(1);
     }
@@ -306,7 +367,7 @@ foreach ($sources as $version => $url) {
         ksort($expandable[$object]);
     }
 
-    foreach ($recordObjects as $object) {
+    foreach ($objects as $object) {
         if (isset($spec['components']['schemas'][$object])) {
             $allFields[$object][$version] = fields($spec['components']['schemas'][$object], $spec);
             $allLinks[$object][$version] = $everyLink[$object] ?? [];
@@ -323,11 +384,19 @@ foreach ($sources as $version => $url) {
             $query = array_filter($operation['parameters'] ?? [], fn (array $parameter): bool => $parameter['in'] === 'query');
             $body['properties'] = array_diff_key(($body['properties'] ?? []) + array_column($query, 'schema', 'name'), ['expand' => 1]);
             $body['required'] = [...$body['required'] ?? [], ...array_column(array_filter($query, fn (array $parameter): bool => $parameter['required'] ?? false), 'name')];
+            if ($path === '/v1/billing/meter_events') {
+                // The specification of 2023-10-16 asks for the timestamp too, but Stripe does not. Checked in Stripe test mode on 2026-12-28.
+                $body['required'] = array_values(array_diff($body['required'], ['timestamp']));
+            }
+            if ($path === '/v1/entitlements/features' && $method === 'get') {
+                // The specification of 2023-10-16 leaves it out, but Stripe takes it. Checked in Stripe test mode on 2026-12-29.
+                $body['properties'] += ['lookup_key' => ['type' => 'string']];
+            }
             $allRecordParameters[strtoupper($method).' '.preg_replace('/\{[^}]+\}/', '{id}', $path)][$version] = parameters($body, $spec) + answered($operation, $spec);
         }
     }
 
-    file_put_contents(__DIR__."/../tests/Fixtures/openapi/{$version}.json", json_encode([
+    in_array($version, $fixtures, true) && file_put_contents(__DIR__."/../tests/Fixtures/openapi/{$version}.json", json_encode([
         'openapi' => '3.0.0',
         'info' => ['title' => 'Trimmed from '.$url, 'version' => $version],
         'paths' => new stdClass,
@@ -338,30 +407,9 @@ foreach ($sources as $version => $url) {
     echo "{$version}: ".count($schemas)." schemas\n";
 }
 
-$quoted = fn (array $names): string => implode(', ', array_map(fn (string $name): string => "'{$name}'", $names));
-$code = '';
-foreach (array_unique(array_merge(...array_map(array_keys(...), array_values($allParameters)))) as $endpoint) {
-    $lines = '';
-    $both = array_values(array_intersect(...array_map(fn (array $parameters): array => $parameters[$endpoint] ?? [], array_values($allParameters))));
-    foreach ($allParameters as $version => $parameters) {
-        $lines .= "        '{$version}' => [".$quoted(array_diff($parameters[$endpoint] ?? [], $both))."],\n";
-    }
-    $code .= "    '{$endpoint}' => [\n        'both' => [".$quoted($both)."],\n{$lines}    ],\n";
+if ($isOnlyFixtures) {
+    exit(0);
 }
-file_put_contents(__DIR__.'/../src/endpoint-parameters.php', <<<PHP
-<?php
-
-declare(strict_types=1);
-
-/*
- * The parameters that every endpoint takes, from Stripe's OpenAPI specification.
- * Written by tools/build-openapi-fixtures.php, so do not change it by hand.
- */
-
-return [
-{$code}];
-
-PHP);
 
 /** As PHP code, on as few lines as is still easy to compare. */
 function code(mixed $value): string
@@ -373,14 +421,79 @@ function code(mixed $value): string
 
     return '['.implode(', ', array_map(fn (int|string $key, mixed $entry): string => ($isList ? '' : var_export($key, true).' => ').code($entry), array_keys($value), $value)).']';
 }
+
+/**
+ * What something is from each API version on: a version is only named when it brought a change. Null is for one that does not have it.
+ *
+ * @param  array<string, mixed>  $of  By API version.
+ * @param  list<string>  $versions
+ * @return array<string, mixed>
+ */
+function changes(array $of, array $versions): array
+{
+    $changes = [];
+    $last = null;
+    foreach ($versions as $version) {
+        $now = $of[$version] ?? null;
+        if ($now !== $last) {
+            $changes[$version] = $now;
+        }
+        $last = $now;
+    }
+
+    return $changes;
+}
+
+/**
+ * The same for every part on its own, because a version changes few of them. The part without a name is whether there is anything at all.
+ *
+ * @param  array<string, array<string, mixed>>  $of  By API version.
+ * @param  list<string>  $versions
+ * @return array<string, array<string, mixed>>
+ */
+function changesOfParts(array $of, array $versions): array
+{
+    $parts = ['' => changes(array_map(fn (): bool => true, $of), $versions)];
+    foreach (array_keys(array_merge(...array_values($of))) as $name) {
+        // Null means something in object-links.php, so it is written as false there.
+        $parts[$name] = changes(array_map(fn (array $values): mixed => array_key_exists($name, $values) ? $values[$name] ?? false : null, $of), $versions);
+    }
+
+    return $parts;
+}
+
 $versions = array_keys($sources);
-$written = ['object-fields.php' => [$allFields, 'The fields of the objects that the fake keeps as records'], 'object-links.php' => [$allLinks, 'What such an object can expand'], 'record-parameters.php' => [$allRecordParameters, 'What their endpoints take']];
+
+// The specification has /v2 since 2026-01-28.clover, but stripe-php since 16.0.0, with the same parameters and fields for these. Checked in its
+// 16.0.0, 17.6.1 and 19.0.0: https://github.com/stripe/stripe-php/tree/v16.0.0/lib/Service/V2/Billing
+const V2_BILLING_SINCE = '2024-09-30.acacia';
+const V2_SPECIFIED_SINCE = '2026-01-28.clover';
+foreach (array_filter($versions, fn (string $version): bool => $version >= V2_BILLING_SINCE && $version < V2_SPECIFIED_SINCE) as $version) {
+    foreach (array_filter(array_keys($allFields), fn (string $object): bool => str_starts_with($object, 'v2.billing.')) as $object) {
+        $allFields[$object][$version] = $allFields[$object][V2_SPECIFIED_SINCE];
+        $allLinks[$object][$version] = $allLinks[$object][V2_SPECIFIED_SINCE];
+    }
+    foreach (array_filter(array_keys($allRecordParameters), fn (string $endpoint): bool => str_contains($endpoint, ' /v2/billing/')) as $endpoint) {
+        $allRecordParameters[$endpoint][$version] = $allRecordParameters[$endpoint][V2_SPECIFIED_SINCE];
+    }
+}
+$byEndpoint = [];
+foreach ($allParameters as $version => $parameters) {
+    foreach ($parameters as $endpoint => $names) {
+        $byEndpoint[$endpoint][$version] = array_fill_keys($names, true);
+    }
+}
+$written = [
+    'endpoint-parameters.php' => [$byEndpoint, 'The names of the parameters that every endpoint takes'],
+    'object-fields.php' => [$allFields, 'The fields of the objects that the fake returns'],
+    'object-links.php' => [$allLinks, 'What such an object can expand'],
+    'record-parameters.php' => [$allRecordParameters, 'What the endpoints of records take'],
+];
 foreach ($written as $file => [$all, $about]) {
     ksort($all);
     $code = '';
     foreach ($all as $name => $of) {
-        $isSame = count($of) === count($versions) && count(array_unique(array_map(serialize(...), $of))) === 1;
-        $code .= "    '{$name}' => ".($isSame ? "['both' => ".code(reset($of)).']' : code($of)).",\n";
+        $code .= "    '{$name}' => ".code(changesOfParts($of, $versions)).",\n";
     }
     file_put_contents(__DIR__."/../src/{$file}", <<<PHP
 <?php
@@ -389,6 +502,8 @@ declare(strict_types=1);
 
 /*
  * {$about}, from Stripe's OpenAPI specification.
+ * Each part says what holds from an API version on, until the next version in it. Null means that such a version does not have it.
+ * The part without a name is whether there is anything at all.
  * Written by tools/build-openapi-fixtures.php, so do not change it by hand.
  */
 

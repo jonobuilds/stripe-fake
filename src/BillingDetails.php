@@ -45,7 +45,7 @@ final readonly class BillingDetails
         return [
             'address' => $this->address + array_fill_keys(self::ADDRESS, null),
             ...$this->contact + array_fill_keys(self::CONTACT, null),
-            ...$version->ownBillingDetails(),
+            'tax_id' => null,
         ];
     }
 

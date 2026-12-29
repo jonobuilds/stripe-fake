@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\ApiResource;
 use Stripe\StripeClient;
-use Stripe\Util\ApiVersion;
 
 /** Stories about lists and searches. */
 final class ListStories
@@ -66,7 +66,7 @@ final class ListStories
             },
             'payments of an invoice' => function (Story $story): void {
                 $stripe = $story->stripe;
-                if (ApiVersion::CURRENT === '2023-08-16') {
+                if (Version::isBefore('2025-03-31.basil')) {
                     return;
                 }
                 $customer = $story->customer();

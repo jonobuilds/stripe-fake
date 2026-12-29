@@ -33,6 +33,15 @@ final class SetupIntent
     /** @var array<array-key, mixed> */
     public array $metadata = [];
 
+    /** What can be saved with it. */
+    public PaymentTypes $types;
+
+    /** How often the wrong microdeposits were given. */
+    public int $wrongMicrodeposits = 0;
+
+    /** What the customer agreed to, when a bank account is saved. */
+    public ?string $mandate = null;
+
     /** The subscription that needs this card. */
     public ?Subscription $subscription = null;
 
@@ -45,6 +54,14 @@ final class SetupIntent
     ) {
         $this->id = Id::make('seti');
         $this->created = time();
+        $this->types = new PaymentTypes;
+    }
+
+    public function waitForMicrodeposits(): void
+    {
+        $this->status = 'requires_action';
+        $this->nextAction = NextAction::verify($this->id);
+        $this->wrongMicrodeposits = 0; // Each bank account gets microdeposits of its own. Checked in Stripe test mode on 2026-12-29.
     }
 
     public function start(): void
@@ -95,9 +112,10 @@ final class SetupIntent
      */
     public function toArray(ApiVersion $version): array
     {
-        return [
+        return Specification::only('setup_intent', [
             'id' => $this->id,
             'object' => 'setup_intent',
+            'allowed_payment_method_types' => $this->types->namedBy === null ? null : $this->types->types,
             'application' => null,
             'automatic_payment_methods' => $this->automaticPaymentMethods,
             'cancellation_reason' => $this->cancellationReason,
@@ -109,18 +127,17 @@ final class SetupIntent
             'last_setup_error' => $this->lastSetupError,
             'latest_attempt' => $this->latestAttempt,
             'livemode' => false,
-            'mandate' => null,
+            'mandate' => $this->mandate,
             'metadata' => (object) $this->metadata,
             'next_action' => $this->nextAction,
             'on_behalf_of' => null,
             'payment_method' => $this->paymentMethod,
             'payment_method_configuration_details' => null,
-            'payment_method_options' => ['card' => ['mandate_options' => null, 'network' => null, 'request_three_d_secure' => 'automatic']],
-            'payment_method_types' => ['card'],
+            'payment_method_options' => $this->types->options(isSetup: true),
+            'payment_method_types' => $this->types->types,
             'single_use_mandate' => null,
             'status' => $this->status,
             'usage' => $this->usage,
-            ...array_fill_keys($version->ownSetupIntentFields(), null),
-        ];
+        ], $version);
     }
 }

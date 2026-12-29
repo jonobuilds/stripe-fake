@@ -6,8 +6,8 @@ namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
 use JonoBuilds\StripeFake\SubscriptionTimes;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Subscription;
-use Stripe\Util\ApiVersion;
 
 /** Stories about subscriptions that pause, that end on a date, that send invoices and that choose the day of their billing. */
 final class PauseStories
@@ -81,7 +81,7 @@ final class PauseStories
                 if ($card !== null) {
                     $story->chooseCard($card);
                 }
-                $anchor = $how === [] ? [] : ['billing_cycle_anchor' => self::isOld() ? $how[0] : ['type' => $how[0]], 'proration_behavior' => $how[1]];
+                $anchor = $how === [] ? [] : ['billing_cycle_anchor' => Version::isBefore('2026-09-30.endive') ? $how[0] : ['type' => $how[0]], 'proration_behavior' => $how[1]];
                 $story->tell('resumed', fn () => $stripe->subscriptions->resume($id, $anchor));
                 PlanStories::look($story, 'after that', $id);
                 $setup = $stripe->subscriptions->retrieve($id)->pending_setup_intent;
@@ -127,7 +127,7 @@ final class PauseStories
             'begin in the past and bill on another day' => ['backdate_start_date' => -10, 'billing_cycle_anchor' => 5],
             'bill on another day with two of them' => ['billing_cycle_anchor' => 10, 'quantity' => 2],
             'bill on another day with a coupon' => ['billing_cycle_anchor' => 10, 'coupon' => 50],
-        ] + (self::isOld() ? [] : ['bill on the first of the month' => ['billing_cycle_anchor_config' => ['day_of_month' => 1]], 'bill on a day and time' => ['billing_cycle_anchor_config' => ['day_of_month' => 31, 'hour' => (int) gmdate('G', time()), 'minute' => (int) gmdate('i', time()), 'second' => 0]]]) as $name => $params) {
+        ] + (Version::isBefore('2023-10-16') ? [] : ['bill on the first of the month' => ['billing_cycle_anchor_config' => ['day_of_month' => 1]], 'bill on a day and time' => ['billing_cycle_anchor_config' => ['day_of_month' => 31, 'hour' => (int) gmdate('G', time()), 'minute' => (int) gmdate('i', time()), 'second' => 0]]]) as $name => $params) {
             $stories[$name] = function (Story $story) use ($params): void {
                 $stripe = $story->stripe;
                 $customer = $story->customer(hasClock: true);
@@ -135,7 +135,7 @@ final class PauseStories
                 if (isset($params['coupon'])) {
                     $coupon = $story->coupon(['percent_off' => 50]);
                     $params['discounts'] = [['coupon' => $coupon]];
-                    if (self::isOld()) {
+                    if (Version::isBefore('2025-03-31.basil')) {
                         $params['coupon'] = $coupon;
                         unset($params['discounts']);
                     } else {
@@ -266,10 +266,5 @@ final class PauseStories
             $story->daysPass(10, $subscription->id);
             $then($story, $subscription);
         };
-    }
-
-    private static function isOld(): bool
-    {
-        return ApiVersion::CURRENT === '2023-08-16';
     }
 }

@@ -39,6 +39,9 @@ final readonly class ConfirmationTokens implements Endpoints
         }
         $name = is_string($given['payment_method'] ?? null) ? $given['payment_method'] : throw StripeError::missingParameter('payment_method');
         $card = $this->vault->find($name, $request->account(), Parameters::ofPage($request));
+        if ($card->type() !== PaymentTypes::CARD) {
+            throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, "a payment method of type {$card->type()}");
+        }
         $token = $this->library->add(new Record('confirmation_token', Id::make('ctoken'), $request->account(), [
             'expires_at' => time() + self::HOURS * 3600,
             'payment_intent' => null,

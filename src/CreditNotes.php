@@ -175,10 +175,10 @@ final readonly class CreditNotes implements Endpoints
             'status' => 'issued',
             'subtotal' => $sums['subtotal'],
             'subtotal_excluding_tax' => $sums['subtotal'] - $sums['inside'],
-            'tax_amounts' => InvoiceLine::taxes($taxes, ApiVersion::August2023),
+            'tax_amounts' => InvoiceLine::taxAmounts($taxes),
             'total' => $total,
             'total_excluding_tax' => $total - $sums['tax'],
-            'total_taxes' => InvoiceLine::taxes($taxes, ApiVersion::December2026),
+            'total_taxes' => InvoiceLine::taxes($taxes),
             'type' => $isPaid ? 'post_payment' : 'pre_payment',
         ], $invoice->now());
     }
@@ -278,9 +278,16 @@ final readonly class CreditNotes implements Endpoints
             if (($line['type'] ?? '') === 'invoice_line_item') {
                 $id = is_string($line['invoice_line_item'] ?? null) ? $line['invoice_line_item'] : '';
                 $own = $ofInvoice[$id] ?? throw StripeError::billingRule("The invoice has no line '{$id}'.");
-                $of = max(1, $own->item->quantity);
+                if ($quantity !== null && $own->quantity() === 0) {
+                    throw StripeError::billingRule("{$param} has no quantity on the invoice. Credit an amount.");
+                }
+                $of = max(1, $own->quantity());
                 $amount = is_int($line['amount'] ?? null) ? $line['amount'] : ($quantity === null ? null : Rounding::nearest($own->amount() * $quantity / $of));
-                $unit = $quantity === null ? null : Rounding::nearest($own->amount() / $of);
+                $unit = match (true) {
+                    $quantity === null => null,
+                    $own->item->price->transform !== null => $own->unitAmount(), // Of a package. Checked in Stripe test mode on 2026-12-28.
+                    default => Rounding::nearest($own->amount() / $of),
+                };
                 $rates ??= array_column($sums->taxes[$id], 'rate');
             } else {
                 $unit = $line['unit_amount'] ?? $line['unit_amount_decimal'] ?? throw StripeError::refusedValue("{$param} needs a unit_amount.", "{$param}[unit_amount]");
@@ -309,9 +316,9 @@ final readonly class CreditNotes implements Endpoints
                 ...($own === null ? [] : ['invoice_line_item' => $own->id]),
                 'pretax_credit_amounts' => array_map(fn (array $one): array => $one + ['type' => 'discount'], $off),
                 'quantity' => $quantity,
-                'tax_amounts' => InvoiceLine::taxes($taxes, ApiVersion::August2023),
+                'tax_amounts' => InvoiceLine::taxAmounts($taxes),
                 'tax_rates' => $rates ?? [],
-                'taxes' => InvoiceLine::taxes($taxes, ApiVersion::December2026),
+                'taxes' => InvoiceLine::taxes($taxes),
                 'type' => $own === null ? 'custom_line_item' : 'invoice_line_item',
                 'unit_amount' => is_numeric($unit) && (int) $unit == $unit ? (int) $unit : null,
                 'unit_amount_decimal' => is_numeric($unit) ? (string) $unit : null,

@@ -13,8 +13,6 @@ namespace JonoBuilds\StripeFake;
  */
 final readonly class PlanReader
 {
-    private const MOST_OF_ONE_PRICE = 999_999;
-
     private const PRORATIONS = ['always_invoice', 'create_prorations', 'none'];
 
     private const PAYMENTS = ['allow_incomplete', 'default_incomplete', 'error_if_incomplete', 'pending_if_incomplete'];
@@ -24,15 +22,16 @@ final readonly class PlanReader
     /**
      * The items of a new subscription.
      *
+     * @param  string|null  $currency  Of all prices. Null when the request itself names it, or for that of the first price.
      * @return non-empty-list<SubscriptionItem>
      */
-    public function newItems(Parameters $params, Customer $customer, int $now, ApiVersion $version, string $name = 'items'): array
+    public function newItems(Parameters $params, Customer $customer, int $now, BillingMode $mode, string $name = 'items', ?string $currency = null): array
     {
         if ($params->isEmpty($name)) {
             throw StripeError::emptyParameter($name);
         }
         $account = $customer->account;
-        $currency = $params->string('currency');
+        $currency ??= $params->string('currency');
         $currency = $currency === null ? null : strtolower($currency);
         $items = [];
         foreach ($params->each($name, ['discounts', 'metadata', 'plan', 'price', 'price_data', 'quantity', 'tax_rates']) as $given) {
@@ -41,7 +40,7 @@ final readonly class PlanReader
             $quantity = $this->quantity($given, $price, 1);
             $discounts = $this->discounts->read($given, new Purchase($customer->id, $account, $currency, $price->total($quantity), $now));
             $items[] = new SubscriptionItem($price, $quantity, Metadata::merge([], $given->metadata()), $now, discounts: $discounts, taxRates: $this->taxRates->read($given, 'tax_rates', $account));
-            $this->ensureFit($items, $params, $version);
+            $this->ensureFit($items, $params, $mode);
         }
 
         return $items === [] ? throw StripeError::missingParameter($name) : $items;
@@ -65,6 +64,10 @@ final readonly class PlanReader
             if ($price->recurring !== null) {
                 throw StripeError::refusedValue("The price {$price->id} is recurring. add_invoice_items takes prices for one payment.", $given->name('price'));
             }
+            if ($price->custom !== null) {
+                throw $given->unsupported("the price {$price->id}, whose amount the customer chooses,");
+            }
+            $price = $price->in($subscription->currency) ?? $price;
             $quantity = $this->count($given, 'quantity') ?? 1;
             $fees[] = $fee = new InvoiceItem($subscription->customer, $price, $quantity, $price->total($quantity), $subscription->account, $subscription->now());
             $fee->description = $this->catalogue->nameOf($price);
@@ -88,9 +91,14 @@ final readonly class PlanReader
             throw StripeError::emptyParameter($params->name("{$prefix}items"));
         }
         $items = $subscription->items;
-        foreach ($params->each("{$prefix}items", ['deleted', 'discounts', 'id', 'metadata', 'plan', 'price', 'price_data', 'quantity', 'tax_rates']) as $given) {
+        foreach ($params->each("{$prefix}items", ['clear_usage', 'deleted', 'discounts', 'id', 'metadata', 'plan', 'price', 'price_data', 'quantity', 'tax_rates']) as $given) {
             $id = $given->string('id');
             $isRemoved = $given->boolean('deleted');
+            if ($given->boolean('clear_usage')) {
+                $this->clearUsage($subscription, $isRemoved ? $id : null);
+            } elseif ($isRemoved) {
+                $this->ensureCleared($subscription, $id);
+            }
             if ($id === null) {
                 $items[] = $this->added($subscription, $given);
 
@@ -108,6 +116,45 @@ final readonly class PlanReader
         }
 
         return $this->withOptions($subscription, array_values($items), $params, $version, $prefix);
+    }
+
+    /**
+     * With the classic billing mode, the usage of an item that is taken away is not billed, with or without clear_usage.
+     *
+     * Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/api/subscriptions/update#update_subscription-items-clear_usage
+     *
+     * @param  string|null  $id  The item that is taken away. Null when it stays.
+     */
+    public function clearUsage(Subscription $subscription, ?string $id): void
+    {
+        if (! $subscription->isClassic()) {
+            throw StripeError::billingRule('With the flexible billing mode, clear_usage is not supported.');
+        }
+        foreach ($subscription->items as $item) {
+            if ($item->id === $id && $item->isMetered()) {
+                return;
+            }
+        }
+
+        throw StripeError::billingRule('clear_usage is for an item with a metered price that is taken away.');
+    }
+
+    /**
+     * An item with usage records needs clear_usage, even when nothing was used. One with a meter does not.
+     *
+     * Checked in Stripe test mode on 2026-12-29, on 2024-06-20.
+     *
+     * @link https://docs.stripe.com/api/subscription_items/delete?api-version=2024-06-20#delete_subscription_item-clear_usage
+     */
+    public function ensureCleared(Subscription $subscription, ?string $id): void
+    {
+        foreach ($subscription->items as $item) {
+            if ($item->id === $id && $item->isMetered() && $item->price->meter === null) {
+                throw StripeError::billingRule("The item {$id} has a metered price, so taking it away also needs clear_usage=true.");
+            }
+        }
     }
 
     /** The item that a request of its own describes. */
@@ -129,13 +176,25 @@ final readonly class PlanReader
     {
         $price = $given->has('price') || $given->has('plan') || $given->has('price_data') ? $this->price($given, $subscription->account, $subscription->currency, $item->price) : $item->price;
 
+        $this->ensureSameRecords($item, $price);
         $quantity = $this->quantity($given, $price, $price === $item->price ? $item->quantity : 1);
 
-        return $item->changedTo(
+        $changed = $item->changedTo(
             $price, $quantity, Metadata::merge($item->metadata, $given->metadata()),
             $this->discounts->read($given, $this->purchase($subscription, $price, $quantity), $item->discounts),
             $this->taxRates->read($given, 'tax_rates', $subscription->account, $item->taxRates),
         );
+
+        return $price === $item->price ? $changed : $this->catalogue->withUsageFromNow($subscription, $changed);
+    }
+
+    /** A price with usage records and one without them do not take each other's place. Checked in Stripe test mode on 2026-12-29, on 2024-06-20. */
+    private function ensureSameRecords(SubscriptionItem $item, Price $price): void
+    {
+        $metered = $price->isMetered() ? $price : $item->price;
+        if ($price->isMetered() !== $item->isMetered() && $metered->meter === null) {
+            throw StripeError::billingRule("The item {$item->id} cannot change between a price that is billed by usage and one that is not. Take it away and add another one.");
+        }
     }
 
     private function purchase(Subscription $subscription, Price $price, int $quantity): Purchase
@@ -149,7 +208,7 @@ final readonly class PlanReader
         if ($items === []) {
             throw StripeError::billingRule('A subscription needs at least one item. Cancel the subscription to end it.');
         }
-        $this->ensureFit($items, $params, $version);
+        $this->ensureFit($items, $params, $subscription->mode);
 
         $proration = $params->string("{$prefix}proration_behavior") ?? 'create_prorations';
         if (! in_array($proration, self::PRORATIONS, true)) {
@@ -202,7 +261,7 @@ final readonly class PlanReader
         if (! $params->has($name)) {
             return false;
         }
-        if ($version === ApiVersion::August2023) {
+        if ($version->isBefore(ApiVersion::September2026)) {
             $value = $params->string($name);
         } else {
             $value = $params->isPlain($name)
@@ -233,11 +292,18 @@ final readonly class PlanReader
         if ($end <= $subscription->now()) {
             throw StripeError::refusedValue('trial_end has to be in the future.', $params->name($name));
         }
-        if (! $isInTrial) {
-            throw $params->unsupported('starting a trial in a subscription that has none');
+        if ($subscription->status === 'incomplete') {
+            throw StripeError::firstPaymentIsOpen();
+        }
+        if (! $isInTrial && $subscription->status !== 'active') {
+            throw $params->unsupported("starting a trial in a subscription that is {$subscription->status}");
         }
 
-        return [$end === $subscription->trialEnd ? null : $end, false];
+        if (! $isInTrial && array_filter($subscription->items, fn (SubscriptionItem $item): bool => $item->isMetered()) !== []) {
+            throw $params->unsupported('starting a trial in a subscription with metered prices');
+        }
+
+        return [$isInTrial && $end === $subscription->trialEnd ? null : $end, false];
     }
 
     /** @param  Price|null  $current  One that the item has already, which may have been archived since. */
@@ -253,8 +319,9 @@ final readonly class PlanReader
             $id = $given->string($named) ?? throw StripeError::refusedValue('Every item of a subscription needs a price.');
             $price = $this->catalogue->price($id, $account) ?? throw StripeError::noSuchPrice($id, $param);
         }
-        if ($price === $current) {
-            return $price;
+        $chosen = $currency === null ? $price : $price->in($currency) ?? $price;
+        if ($chosen === $current) {
+            return $chosen;
         }
         if ($price->recurring === null) {
             throw StripeError::refusedValue("The price {$id} is for one payment. A subscription takes recurring prices.", $param);
@@ -265,15 +332,15 @@ final readonly class PlanReader
         if ($this->catalogue->product($price->product, $account)?->isActive === false) {
             throw StripeError::billingRule("The product {$price->product} is not active, so its prices cannot be used for a new subscription.");
         }
-        if ($currency !== null && $price->currency !== $currency) {
-            throw StripeError::refusedValue("The price {$id} is in {$price->currency}, not in {$currency}.", $param);
+        if ($currency !== null && $chosen->currency !== $currency) {
+            throw StripeError::refusedValue("The price {$id} is in {$price->currency}, and has no option for {$currency}.", $param);
         }
 
-        return $price;
+        return $chosen;
     }
 
     /** @param  list<SubscriptionItem>  $items */
-    private function ensureFit(array $items, Parameters $params, ApiVersion $version): void
+    private function ensureFit(array $items, Parameters $params, BillingMode $mode): void
     {
         foreach ($items as $position => $item) {
             foreach (array_slice($items, 0, $position) as $other) {
@@ -281,7 +348,7 @@ final readonly class PlanReader
                     throw StripeError::refusedValue("The price {$item->price->id} is in this subscription twice. Use quantity instead.", 'plan');
                 }
                 if ($other->price->recurring !== $item->price->recurring) {
-                    throw $version === ApiVersion::August2023
+                    throw $mode === BillingMode::Classic
                         ? StripeError::refusedValue('All prices of a subscription need the same interval and interval_count.')
                         : $params->unsupported('prices with different intervals in one subscription');
                 }
@@ -296,8 +363,7 @@ final readonly class PlanReader
             return $given->has('quantity') ? throw StripeError::refusedValue('A price that is billed by usage takes no quantity.', $given->name('quantity')) : 0;
         }
         $quantity = $this->count($given, 'quantity') ?? $default;
-        // Beyond this the sum could be wrong, and Stripe has no payments of such a size.
-        if ($quantity > self::MOST_OF_ONE_PRICE || (float) $price->amount * $quantity > 99_999_999) {
+        if ($price->isTooMuch($quantity)) {
             throw $given->unsupported('a subscription that costs so much');
         }
 

@@ -13,7 +13,7 @@ use Stripe\Util\Util;
 final readonly class RecordedRequest
 {
     /**
-     * @param  array<array-key, mixed>  $params  Decoded from the form encoding, so scalars are strings as they are on the wire.
+     * @param  array<array-key, mixed>  $params  Decoded from the form encoding, so scalars are strings as they are on the wire. Below /v2, a POST is JSON and keeps its types.
      * @param  array<string, string>  $headers
      * @param  array<string, array{name: string, size: int}>  $uploads  The files that were uploaded, by parameter.
      */
@@ -53,21 +53,31 @@ final readonly class RecordedRequest
         $key = self::find($named, 'Idempotency-Key');
         $retries = $maxNetworkRetries ?? Stripe::getMaxNetworkRetries();
 
+        // Before 22.1.0, stripe-php only looked at the setting for every client: https://github.com/stripe/stripe-php/blob/master/CHANGELOG.md
+        $looksAtClient = version_compare(Stripe::VERSION, '22.1.0', '>=');
+
         [$params, $uploads] = self::uploads($params);
 
         // stripe-php's own encoder decides what reaches the wire, so 10.5 arrives here as "10.5" and is judged as Stripe would judge it.
         parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
         $wire = Util::objectsToIds($params, false);
-        parse_str(is_array($wire) ? Util::encodeParameters($wire) : '', $form);
+        $path = (string) parse_url($url, PHP_URL_PATH);
+        if ($method === 'POST' && str_starts_with($path, '/v2/')) {
+            // Null unsets something there: https://docs.stripe.com/api-v2-overview
+            // What cannot be JSON, such as text that is not UTF-8, leaves stripe-php's request without a body.
+            $form = json_decode((string) json_encode(Util::objectsToIds($params, true)), true);
+        } else {
+            parse_str(is_array($wire) ? Util::encodeParameters($wire) : '', $form);
+        }
 
         return new self(
             method: $method,
-            path: (string) parse_url($url, PHP_URL_PATH),
-            params: array_replace($query, $form),
+            path: $path,
+            params: array_replace($query, is_array($form) ? $form : []),
             headers: $named,
             idempotencyKey: $key,
             configuredRetries: $retries,
-            wouldHaveAutomaticIdempotencyKey: $method === 'POST' && $key === null && $retries > 0,
+            wouldHaveAutomaticIdempotencyKey: $method === 'POST' && $key === null && ($looksAtClient ? /** @phpstan-ignore ternary.alwaysTrue */ $retries : Stripe::getMaxNetworkRetries()) > 0,
             uploads: $uploads,
         );
     }

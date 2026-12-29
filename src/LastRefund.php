@@ -25,7 +25,7 @@ final readonly class LastRefund
     /**
      * The bank sends the money back, even if the refund had succeeded. The customer has not been refunded.
      *
-     * @return WebhookEvent refund.failed, or charge.refund.updated on API version 2023-08-16.
+     * @return WebhookEvent refund.failed, or charge.refund.updated before API version 2024-10-28.acacia.
      */
     public function fails(string $reason = 'unknown'): WebhookEvent
     {
@@ -39,7 +39,7 @@ final readonly class LastRefund
     /**
      * A pending refund goes through.
      *
-     * @return WebhookEvent refund.updated, or charge.refund.updated on API version 2023-08-16.
+     * @return WebhookEvent refund.updated, or charge.refund.updated before API version 2024-10-28.acacia.
      */
     public function succeeds(): WebhookEvent
     {

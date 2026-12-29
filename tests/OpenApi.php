@@ -7,6 +7,8 @@ namespace JonoBuilds\StripeFake\Tests;
 use cebe\openapi\Reader;
 use cebe\openapi\spec\OpenApi as Spec;
 use cebe\openapi\spec\Schema;
+use JonoBuilds\StripeFake\ApiVersion as FakeVersion;
+use JonoBuilds\StripeFake\Specification;
 use League\OpenAPIValidation\Schema\Exception\SchemaMismatch;
 use League\OpenAPIValidation\Schema\SchemaValidator;
 use Stripe\Util\ApiVersion;
@@ -14,6 +16,9 @@ use Stripe\Util\ApiVersion;
 /** Checks a raw response against Stripe's specification for the API version in use. */
 final class OpenApi
 {
+    /** What Stripe shows although its specification does not have it, by object. */
+    private const UNDOCUMENTED = ['subscription' => ['quantity']];
+
     private static ?Spec $spec = null;
 
     /** @return list<string> The differences found. Empty when the response matches. */
@@ -25,7 +30,7 @@ final class OpenApi
 
         $differences = array_map(
             fn (string $field): string => "{$schemaName}.{$field} is not in the specification",
-            array_values(array_diff(array_keys($body), array_keys($schema->properties))),
+            array_values(array_diff(array_keys($body), array_keys($schema->properties), self::UNDOCUMENTED[$schemaName] ?? [])),
         );
 
         try {
@@ -64,11 +69,32 @@ final class OpenApi
             }
         }
         $object = self::withoutLinked($object, $kind, $faults);
+        $object = self::withoutChaps($object);
         $schema = ($object['deleted'] ?? false) === true ? "deleted_{$kind}" : $kind;
 
         return isset(self::spec()->components->schemas[$schema])
             ? [...$faults, ...self::differences((string) json_encode($object), $schema)]
             : [...$faults, "{$schema} is not in the specification of this repository"];
+    }
+
+    /**
+     * Stripe names this network in every API version, but the specifications before 2026-07-29.dahlia do not list it. Checked in Stripe test
+     * mode on 2026-12-28.
+     *
+     * @param  array<array-key, mixed>  $values
+     * @return array<array-key, mixed>
+     */
+    private static function withoutChaps(array $values): array
+    {
+        foreach ($values as $name => $value) {
+            $values[$name] = match (true) {
+                ! is_array($value) => $value,
+                $name === 'supported_networks' && Version::isBefore('2026-07-29.dahlia') => array_values(array_diff($value, ['chaps'])),
+                default => self::withoutChaps($value),
+            };
+        }
+
+        return $values;
     }
 
     /**
@@ -80,9 +106,7 @@ final class OpenApi
      */
     private static function withoutLinked(array $values, string $path, array &$faults): array
     {
-        static $all = null;
-        $all ??= require __DIR__.'/../src/object-links.php';
-        $links = $all[$path]['both'] ?? $all[$path][ApiVersion::CURRENT] ?? [];
+        $links = Specification::links($path, FakeVersion::from(ApiVersion::CURRENT)) ?? [];
         foreach ($values as $name => $value) {
             if (! is_array($value) || (isset($value['object'], $value['id']) && ! is_string($links[$name] ?? null))) {
                 continue;
@@ -122,6 +146,9 @@ final class OpenApi
                 return self::documented($value, $option);
             }
         }
+        // An expanded object, of which the specification in this repository has only the ID.
+        $own = self::spec()->components->schemas[(string) (is_string($value['object'] ?? null) ? $value['object'] : '')] ?? null;
+        $schema = $schema->properties === [] && $own instanceof Schema ? $own : $schema;
         $known = $schema->properties === [] ? [] : array_intersect_key($value, $schema->properties);
         foreach ($known as $name => $part) {
             $known[$name] = self::documented($part, $schema->properties[$name]);

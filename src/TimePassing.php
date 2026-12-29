@@ -20,6 +20,14 @@ final readonly class TimePassing
 
     private const DAYS_BEFORE_TRIAL_ENDS = 3;
 
+    /**
+     * A setting of the account, "Upcoming renewal events", whose standard value Stripe does not document. It was this in Stripe test mode
+     * on 2026-12-29, where a renewal within that time of the last one was not announced at all.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/webhooks
+     */
+    private const DAYS_BEFORE_RENEWAL = 7;
+
     /** After this many the settings of the account decide. */
     private const MOST_ATTEMPTS = 4;
 
@@ -50,12 +58,37 @@ final readonly class TimePassing
             }
         }
         foreach ($this->billing->running($customer->id) as $subscription) {
+            $all[] = $this->announcement($subscription);
             $all[] = $this->next($subscription);
+        }
+        foreach ($this->billing->subscriptions($customer->account) as $subscription) {
+            $last = $subscription->latestInvoice;
+            if ($subscription->customer === $customer->id && $subscription->hasEnded() && $last?->isDraft() === true && $last->isCollecting && $last->nextAttemptAt !== null) {
+                $all[] = [$last->nextAttemptAt, fn () => $this->renewals->pass($subscription, (int) $last->nextAttemptAt)];
+            }
         }
         $all = array_filter($all, fn (?array $one): bool => $one !== null && $one[0] <= $until);
         usort($all, fn (array $one, array $other): int => $one[0] <=> $other[0]);
 
         return $all[0] ?? null;
+    }
+
+    /** @return array{int, Closure(): mixed}|null When Stripe tells that the subscription is going to renew. */
+    private function announcement(Subscription $subscription): ?array
+    {
+        $time = $subscription->periodEnd - self::DAYS_BEFORE_RENEWAL * self::DAY;
+        $renews = in_array($subscription->status, ['active', 'past_due', 'trialing'], true) && ! $subscription->endsWithPeriod() && $subscription->collectionMethod === 'charge_automatically'
+            && ($subscription->phaseEnd === null || $subscription->phaseEnd > $subscription->periodEnd); // Stripe also announces the first invoice of a new phase, which the fake cannot show yet.
+        // A trial of exactly that long is announced as it begins, and a period of that length is not. Checked in Stripe test mode on 2026-12-29.
+        $isInTime = $subscription->status === 'trialing'
+            ? $time >= max($subscription->periodStart, $subscription->now()) && $subscription->announcedEnd !== $subscription->periodEnd
+            : $time > max($subscription->periodStart, $subscription->now());
+
+        return ! $renews || ! $isInTime ? null : [$time, function () use ($subscription, $time): void {
+            $this->renewals->pass($subscription, $time);
+            $subscription->announcedEnd = $subscription->periodEnd;
+            $this->renewals->announce($subscription);
+        }];
     }
 
     /** @return array{int, Closure(): mixed}|null */
@@ -90,7 +123,7 @@ final readonly class TimePassing
 
         return [$subscription->periodEnd, fn () => match (true) {
             $subscription->status === 'trialing' => $this->renewals->endTrial($subscription),
-            $subscription->endsWithPeriod() => $this->billing->endWithPeriod($subscription),
+            $subscription->endsWithPeriod() => $this->renewals->end($subscription),
             default => $this->renewals->renew($subscription),
         }];
     }
@@ -106,7 +139,6 @@ final readonly class TimePassing
     private function warnOfTrialEnd(Subscription $subscription, int $time): void
     {
         $subscription->isTrialEndTold = true;
-        $subscription->moveTo($time);
         $this->events->record('customer.subscription.trial_will_end', $subscription);
     }
 

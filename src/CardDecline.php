@@ -34,12 +34,28 @@ final class CardDecline
     private const OWN_CODE = [
         'expired_card' => ['code' => 'expired_card', 'decline_code' => 'expired_card', 'param' => 'exp_month', 'message' => 'Your card has expired.'],
         'incorrect_cvc' => ['code' => 'incorrect_cvc', 'decline_code' => 'incorrect_cvc', 'param' => 'cvc', 'message' => "Your card's security code is incorrect."],
-        'processing_error' => ['code' => 'processing_error', 'decline_code' => 'processing_error', 'message' => 'An error occurred while processing your card.'],
+        'processing_error' => [
+            'code' => 'processing_error',
+            'decline_code' => 'processing_error',
+            'message' => "The card couldn't be processed. Try the payment again. If it still fails, contact your card issuer.",
+        ],
         'authentication_required' => [
             'code' => 'authentication_required',
             'decline_code' => 'authentication_required',
-            'message' => 'Your card was declined. This transaction requires authentication.',
+            'message' => 'This payment requires authentication. If the customer is off session, ask them to return to your application and complete the payment.',
         ],
+    ];
+
+    /**
+     * What Stripe says to the customer after a decline with the code card_declined, when it is more than that the card was declined.
+     * Checked in Stripe test mode on 2026-12-28 with 2023-08-16 and 2026-12-16.endive, as were the messages above. Only the codes that
+     * have a test card could be checked: generic_decline, lost_card, stolen_card and fraudulent say no more than that.
+     *
+     * @link https://docs.stripe.com/testing#declined-payments
+     */
+    private const MESSAGES = [
+        'card_velocity_exceeded' => "Your card's balance, credit limit, or transaction amount limit was exceeded. Contact your card issuer.",
+        'insufficient_funds' => 'Your card has insufficient funds. Use a different payment method to complete this purchase.',
     ];
 
     public static function ensureSupported(string $declineCode): void
@@ -58,7 +74,7 @@ final class CardDecline
         return ['type' => 'card_error'] + (self::OWN_CODE[$declineCode] ?? [
             'code' => 'card_declined',
             'decline_code' => $declineCode,
-            'message' => 'Your card was declined.',
+            'message' => self::MESSAGES[$declineCode] ?? 'Your card was declined.',
         ]);
     }
 }

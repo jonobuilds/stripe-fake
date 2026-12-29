@@ -46,18 +46,40 @@ final class Discounts
     }
 
     /**
-     * What a subscription or customer gets. The older API version takes one coupon or promotion code by itself.
+     * The one of a code that a customer types, whatever the size of its letters.
+     *
+     * The rules were checked on Checkout pages in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/payments/checkout/discounts#promotion-codes
+     */
+    public function typed(string $typed, Purchase $purchase): Discount
+    {
+        $found = null;
+        foreach ($this->library->records('promotion_code', $purchase->account) as $code) {
+            if (strcasecmp((string) $code->text('code'), $typed) === 0 && ($found === null || ! $found->is('active'))) {
+                $found = $code;
+            }
+        }
+
+        return $this->ofCode($found ?? throw StripeError::rule("There is no promotion code '{$typed}'. It takes the code itself, and not the ID.", 'promotion_code'), $purchase);
+    }
+
+    /**
+     * What a subscription or customer gets. Before 2025-03-31.basil it can also be one coupon or promotion code by itself.
+     *
+     * @link https://docs.stripe.com/changelog/basil/2025-03-31/deprecate-singular-coupon-promotion-code
      *
      * @param  list<Discount>  $current
      * @return list<Discount>
      */
     public function readFor(Parameters $params, Purchase $purchase, ApiVersion $version, array $current = []): array
     {
-        if ($version !== ApiVersion::August2023) {
-            return $this->read($params, $purchase, $current);
+        $isSingle = $params->has('coupon') || $params->has('promotion_code');
+        if ($isSingle && ($params->has('discounts') || count($current) > 1)) {
+            throw $params->unsupported('coupon or promotion_code together with more discounts');
         }
-        if (! $params->has('coupon') && ! $params->has('promotion_code')) {
-            return $current;
+        if (! $isSingle) {
+            return $this->read($params, $purchase, $current);
         }
         $discount = $this->one($params, $purchase);
 
@@ -115,7 +137,7 @@ final class Discounts
         $discount->isCounted = true;
         $this->count($discount->coupon, 'coupon.updated', 'valid');
         if ($discount->code !== null) {
-            $this->count($discount->code, 'promotion_code.updated', 'active');
+            $this->count($discount->code, 'promotion_code.updated', 'active', $discount->isCountedSilently);
         }
     }
 
@@ -196,13 +218,18 @@ final class Discounts
     }
 
     /** @param  'active'|'valid'  $field  What it no longer is after its last use. */
-    private function count(Record $record, string $event, string $field): void
+    private function count(Record $record, string $event, string $field, bool $isSilent = false): void
     {
         $before = clone $record;
         $record->values['times_redeemed'] = $record->number('times_redeemed') + 1;
         $most = $record->number('max_redemptions');
         if ($most > 0 && $record->number('times_redeemed') >= $most) {
             $record->values[$field] = false;
+        }
+        if ($isSilent) {
+            $this->events->record($event, $record);
+
+            return;
         }
         // Stripe sends nothing about a coupon that can still be used.
         if ($record->kind !== 'coupon' || $record->values[$field] !== $before->values[$field]) {
@@ -220,11 +247,8 @@ final class Discounts
         $id = $given->string('promotion_code');
         if ($id !== null && $id !== '') {
             $code = $this->library->record('promotion_code', $id, $purchase->account) ?? throw StripeError::noSuch(400, 'promotion code', $id, $given->name('promotion_code'));
-            $this->ensureCanUse($code, $purchase);
-            $coupon = $code->values['coupon'];
-            assert($coupon instanceof Record);
 
-            return $this->made($coupon, $code, $purchase);
+            return $this->ofCode($code, $purchase);
         }
         $id = $given->string('coupon');
         if ($id === null || $id === '') {
@@ -234,13 +258,28 @@ final class Discounts
         return $this->made($this->library->record('coupon', $id, $purchase->account) ?? throw StripeError::noSuch(400, 'coupon', $id, $given->name('coupon')), null, $purchase);
     }
 
+    /** Whether something can still have a discount that it was promised. */
+    public function ensureStillValid(Discount $discount, Purchase $purchase): void
+    {
+        $discount->code === null ? $this->made($discount->coupon, null, $purchase) : $this->ofCode($discount->code, $purchase);
+    }
+
+    private function ofCode(Record $code, Purchase $purchase): Discount
+    {
+        $this->ensureCanUse($code, $purchase);
+        $coupon = $code->values['coupon'];
+        assert($coupon instanceof Record);
+
+        return $this->made($coupon, $code, $purchase);
+    }
+
     private function made(Record $coupon, ?Record $code, Purchase $purchase): Discount
     {
         if (! $coupon->is('valid') || ($coupon->number('redeem_by') !== 0 && $coupon->number('redeem_by') <= $purchase->now)) {
             throw StripeError::rule("The coupon {$coupon->id} can no longer be used.", 'discounts');
         }
         $currency = $coupon->text('currency');
-        if ($currency !== null && $purchase->currency !== null && $currency !== $purchase->currency) {
+        if ($currency !== null && $purchase->currency !== null && Discount::amountOff($coupon, $purchase->currency) === null) {
             throw StripeError::rule("The coupon {$coupon->id} is in {$currency}, not in {$purchase->currency}.", 'coupon');
         }
 
@@ -258,7 +297,8 @@ final class Discounts
         if ($code->text('customer') !== null && $code->text('customer') !== $purchase->customer) {
             throw $refuse('is for another customer');
         }
-        if (is_int($limits['minimum_amount'] ?? null) && $purchase->amount !== null && ($purchase->amount < $limits['minimum_amount'] || $purchase->currency !== $limits['minimum_amount_currency'])) {
+        $least = $code->map('restrictions.currency_options')[$purchase->currency ?? ''] ?? null;
+        if (is_int($limits['minimum_amount'] ?? null) && $purchase->amount !== null && (! is_array($least) || $purchase->amount < $least['minimum_amount'])) {
             throw $refuse('needs a larger amount');
         }
         if (($limits['first_time_transaction'] ?? false) === true && $this->hasPaid($purchase)) {
@@ -266,8 +306,19 @@ final class Discounts
         }
     }
 
+    /**
+     * "First-time" means neither a payment nor an invoice that is not void. In Checkout even a draft and that of a trial
+     * count, checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/coupons#restrictions
+     */
     private function hasPaid(Purchase $purchase): bool
     {
+        foreach ($purchase->isInCheckout ? $this->library->all('invoice', $purchase->account) : [] as $invoice) {
+            if ($invoice instanceof Invoice && $invoice->customer->id === $purchase->customer && $invoice->status !== 'void') {
+                return true;
+            }
+        }
         foreach ($this->library->all('payment_intent', $purchase->account) as $payment) {
             if ($payment instanceof PaymentIntent && $payment->customer === $purchase->customer && $payment->status === 'succeeded') {
                 return true;

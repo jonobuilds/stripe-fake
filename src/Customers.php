@@ -21,7 +21,7 @@ final readonly class Customers implements Endpoints
 
     private const MODELLED = ['balance', 'address', 'coupon', 'description', 'email', 'invoice_settings', 'metadata', 'name', 'phone', 'preferred_locales', 'promotion_code', 'shipping', 'tax_exempt'];
 
-    public function __construct(private Vault $vault, private Events $events, private Billing $billing, private Discounts $discounts, private Library $library, private TaxIds $taxIds) {}
+    public function __construct(private Vault $vault, private Events $events, private Billing $billing, private Discounts $discounts, private Library $library, private TaxIds $taxIds, private CashBalances $cash) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -37,7 +37,7 @@ final readonly class Customers implements Endpoints
     /** @link https://docs.stripe.com/api/customers/create */
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::CREATE, [...self::MODELLED, 'payment_method', 'tax_id_data', 'test_clock']);
+        $params = Parameters::read($request, $version, self::CREATE, [...self::MODELLED, 'cash_balance', 'payment_method', 'tax_id_data', 'test_clock']);
         $customer = new Customer($request->account(), TestClocks::named($params->string('test_clock'), $this->library, $params, $request->account()));
         $customer->taxIds = fn (): array => $this->taxIds->of($customer->id, $customer->account);
         $given = $params->string('payment_method');
@@ -47,12 +47,14 @@ final readonly class Customers implements Endpoints
             $this->vault->attach($card, $customer->id, $params);
             $attached = [$given => $card->id];
         }
+        $mode = $this->reconciliationMode($params);
         $this->change($customer, $params, $version, $attached);
         $taxIds = array_map(
             fn (Parameters $given): Record => $this->taxIds->draw($given->required('type'), $given->required('value'), $customer->id, $customer->account, param: 'tax_id_data[0][value]'),
             $params->has('tax_id_data') ? $params->each('tax_id_data', ['type', 'value']) : [],
         );
         $this->vault->addCustomer($customer);
+        $this->cash->reconcile($customer->id, $customer->account, $mode);
         $this->events->record('customer.created', $customer);
         foreach ($taxIds as $taxId) {
             $this->taxIds->announce('created', $this->library->add($taxId));
@@ -74,10 +76,12 @@ final readonly class Customers implements Endpoints
     /** @link https://docs.stripe.com/api/customers/update */
     public function update(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::UPDATE, self::MODELLED);
+        $params = Parameters::read($request, $version, self::UPDATE, [...self::MODELLED, 'cash_balance']);
         $customer = $this->existing($id, $request);
         $before = clone $customer;
+        $mode = $this->reconciliationMode($params);
         $this->change($customer, $params, $version);
+        $this->cash->reconcile($customer->id, $customer->account, $mode);
         $this->discounts->replace($before->discounts(), $customer->discounts(), time(), isSwapped: true);
         $before->discount = $customer->discount; // That has events of its own. Checked in Stripe test mode on 2026-12-28.
         $this->events->changed('customer.updated', $before, $customer);
@@ -90,11 +94,20 @@ final readonly class Customers implements Endpoints
     {
         Parameters::refuseAll($request);
         $customer = $this->existing($id, $request, statusWhenDeleted: 404);
+        if ($this->cash->hasMoney($id, $customer->account)) {
+            throw StripeError::refusedValue('This customer still has cash with Stripe, so it cannot be deleted. Refund it or use it first.'); // Checked in Stripe test mode on 2026-12-28.
+        }
         $this->events->record('customer.deleted', $customer); // Stripe describes it as it was.
         $this->vault->delete($customer);
         $this->billing->customerDeleted($customer);
 
         return new Response(200, $customer->toArray($version));
+    }
+
+    /** @link https://docs.stripe.com/api/customers/create#create_customer-cash_balance */
+    private function reconciliationMode(Parameters $params): ?string
+    {
+        return $params->nested('cash_balance', ['settings'])->nested('settings', ['reconciliation_mode'])->oneOf('reconciliation_mode', ['automatic', 'manual', 'merchant_default']);
     }
 
     /** @param  int  $statusWhenDeleted  Stripe test mode answers 404 to a second delete and 400 to an update. Checked on 2026-12-28. */
@@ -113,7 +126,7 @@ final readonly class Customers implements Endpoints
     private function change(Customer $customer, Parameters $params, ApiVersion $version, array $attached = []): void
     {
         $current = $customer->discounts();
-        $discounts = $version === ApiVersion::August2023 ? $this->discounts->readFor($params, new Purchase($customer->id, $customer->account, $customer->currency, null, time()), $version, $current) : $current;
+        $discounts = $version->isBefore(ApiVersion::March2025) ? $this->discounts->readFor($params, new Purchase($customer->id, $customer->account, $customer->currency, null, time()), $version, $current) : $current;
         $address = $params->has('address') ? $this->address($params) : $customer->address;
         $shipping = $this->shipping($customer, $params);
         $default = $this->defaultPaymentMethod($customer, $params, $attached);
@@ -199,6 +212,9 @@ final readonly class Customers implements Endpoints
         $card = is_string($given) ? $this->vault->card($attached[$given] ?? $given) : null;
         if ($card === null) {
             throw $params->unsupported('invoice_settings[default_payment_method] with anything but the ID of an existing card');
+        }
+        if ($card->type() !== PaymentTypes::CARD) {
+            throw $params->unsupported("a default payment method of type {$card->type()}, because the fake pays invoices by card only,");
         }
         if ($card->customer !== $customer->id) {
             throw $card->customer === null ? StripeError::defaultCardNotAttached($card->id) : StripeError::cardOfAnotherCustomer($card->id, 'payment_method');

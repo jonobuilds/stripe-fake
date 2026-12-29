@@ -61,17 +61,38 @@ final class PaymentIntent
 
     public ?string $customer = null;
 
+    /** @var array<string, mixed>|null Where it is sent. */
+    public ?array $shipping = null;
+
     /** @var array<string, mixed> What Checkout knows about the shipping and the tax in it. */
     public array $amountDetails = [];
 
     /** Whether, and for what, the card is saved when the payment succeeds. */
     public ?string $setupFutureUsage = null;
 
+    /** What it can be paid with. */
+    public PaymentTypes $types;
+
+    /** What has come for it from the cash of the customer so far. */
+    public int $amountFunded = 0;
+
+    /** How many captures took a part of it. */
+    public int $captures = 0;
+
+    /** How often the application asked for a higher authorisation. */
+    public int $increases = 0;
+
+    /** How often the wrong microdeposits were given. */
+    public int $wrongMicrodeposits = 0;
+
     /** The invoice that it pays. */
     public ?Invoice $invoice = null;
 
     /** Why Stripe refuses every refund of this payment, when the test planned that. */
     public ?string $refundRefusal = null;
+
+    /** Whether Stripe itself last tried to collect an invoice with it, without the customer. */
+    public bool $isUnattended = false;
 
     /** @param  array{enabled: bool, allow_redirects: string}|null  $automaticPaymentMethods */
     public function __construct(
@@ -85,6 +106,7 @@ final class PaymentIntent
         $this->id = Id::make('pi');
         $this->created = time();
         $this->terms = new ConnectTerms;
+        $this->types = new PaymentTypes;
     }
 
     /** The application that made it: your platform, when that acts for a connected account. */
@@ -116,15 +138,23 @@ final class PaymentIntent
         $this->amountReceived = $amount;
     }
 
+    /** @link https://docs.stripe.com/payments/multicapture The rest stays on hold. */
+    public function capturePart(int $amount): void
+    {
+        $this->captures++;
+        $this->amountReceived += $amount;
+        $this->amountCapturable -= $amount;
+    }
+
     /**
-     * The funds are released and the payment is canceled. The documentation does not name the
-     * cancellation_reason that goes with this, so it stays null.
+     * The funds are released and the payment is canceled.
      *
      * @link https://docs.stripe.com/payments/place-a-hold-on-a-payment-method
+     * @link https://docs.stripe.com/changelog/basil/2025-03-31/remove-refund-from-partial-capture-and-payment-cancellation-flow "expired" replaces "automatic"
      */
-    public function expireAuthorisation(): void
+    public function expireAuthorisation(ApiVersion $version): void
     {
-        $this->cancel(null);
+        $this->cancel($version->isBefore(ApiVersion::March2025) ? 'automatic' : 'expired');
     }
 
     /** @link https://docs.stripe.com/api/payment_intents/cancel */
@@ -156,14 +186,16 @@ final class PaymentIntent
     /**
      * @link https://docs.stripe.com/payments/paymentintents/lifecycle Back to requires_payment_method.
      *
-     * @param  array<string, string>  $error
+     * @param  array<string, string|null>  $error
      */
     public function decline(array $error, PaymentMethod $card, bool $isAskedByBank = false): void
     {
         // When Stripe itself asks for authentication there is no charge, and the one of an earlier attempt stays. Checked in Stripe test mode on 2026-12-28.
         if ($error['code'] !== 'authentication_required' || $isAskedByBank) {
             $this->addCharge(new Charge($this, $card, $error));
-            $error['charge'] = $this->latestCharge->id;
+            if ($card->type() === PaymentTypes::CARD) {
+                $error['charge'] = $this->latestCharge->id; // Not for a bank account. Checked in Stripe test mode on 2026-12-28.
+            }
         }
         $this->fail($error);
     }
@@ -175,7 +207,7 @@ final class PaymentIntent
         $this->nextAction = null;
     }
 
-    /** @param  array<string, string>  $error */
+    /** @param  array<string, string|null>  $error */
     public function fail(array $error): void
     {
         $this->status = 'requires_payment_method';
@@ -190,6 +222,28 @@ final class PaymentIntent
         $this->status = 'requires_action';
         $this->lastPaymentError = null; // Checked in Stripe test mode on 2026-12-28.
         $this->nextAction = NextAction::authenticate($this->id, $returnUrl);
+    }
+
+    /** @param  array<string, mixed>  $nextAction  How the customer sends the money, or proves that a bank account is theirs. */
+    public function waitForBank(array $nextAction): void
+    {
+        $this->status = 'requires_action';
+        $this->lastPaymentError = null;
+        $this->nextAction = $nextAction;
+        $this->wrongMicrodeposits = 0; // Each bank account gets microdeposits of its own. Checked in Stripe test mode on 2026-12-29.
+    }
+
+    /** Whether it waits for this step of the customer. */
+    public function waitsFor(string $action): bool
+    {
+        return $this->status === 'requires_action' && ($this->nextAction['type'] ?? null) === $action;
+    }
+
+    /** @link https://docs.stripe.com/payments/incremental-authorization */
+    public function raise(int $amount): void
+    {
+        $this->amount = $this->amountCapturable = $amount;
+        $this->latestCharge?->raise($amount);
     }
 
     /** The customer can still pay with the card that needed them. */
@@ -211,9 +265,10 @@ final class PaymentIntent
      */
     public function toArray(ApiVersion $version): array
     {
-        return [
+        return Specification::only('payment_intent', [
             'id' => $this->id,
             'object' => 'payment_intent',
+            'allowed_payment_method_types' => $this->types->namedBy === null ? null : $this->types->types,
             'amount' => $this->amount,
             'amount_capturable' => $this->amountCapturable,
             'amount_details' => [...$this->amountDetails, 'tip' => new stdClass],
@@ -238,20 +293,19 @@ final class PaymentIntent
             'on_behalf_of' => $this->terms->onBehalfOf,
             'payment_method' => $this->paymentMethod,
             'payment_method_configuration_details' => null,
-            'payment_method_options' => new stdClass,
-            'payment_method_types' => ['card'],
+            'payment_method_options' => $this->types->options(),
+            'payment_method_types' => $this->types->types,
             'processing' => null,
             'receipt_email' => $this->receiptEmail,
             'review' => $this->review,
             'setup_future_usage' => $this->setupFutureUsage,
-            'shipping' => null,
+            'shipping' => $this->shipping,
             'statement_descriptor' => $this->statementDescriptor,
             'statement_descriptor_suffix' => $this->statementDescriptorSuffix,
             'status' => $this->status,
             'transfer_data' => $this->terms->transferData(),
             'transfer_group' => $this->transferGroup,
-            ...array_fill_keys($version->ownPaymentIntentFields(), null),
-            ...($version === ApiVersion::August2023 ? ['invoice' => $this->invoice?->id] : []),
-        ];
+            'invoice' => $this->invoice?->id,
+        ], $version);
     }
 }

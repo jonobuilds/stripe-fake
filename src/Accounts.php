@@ -441,10 +441,15 @@ final class Accounts implements Endpoints
         $given = Input::read($request, $version, 'POST '.self::PATH.'/{id}/reject');
         $account = $this->find($id, $request);
         $reason = is_string($given['reason'] ?? null) ? $given['reason'] : 'other';
+        $isOlder = $version->isBefore(ApiVersion::September2026);
+        // https://docs.stripe.com/changelog/dahlia/2026-07-29/reject-connected-accounts-with-non-zero-balances
+        if ($version->isBefore(ApiVersion::July2026) && array_sum(array_map(fn (Record $one): int => is_int($one->values['net'] ?? null) ? $one->values['net'] : 0, $this->library->records('balance_transaction', $id))) !== 0) {
+            throw UnsupportedRequest::detail($request->method, $request->path, 'rejecting an account that has a balance, which is an error before API version 2026-07-29.dahlia,');
+        }
         $isStillPaid = ($given['payouts_action'] ?? 'pause') === 'none';
-        $this->follow($account, function () use ($account, $reason, $isStillPaid): void {
+        $this->follow($account, function () use ($account, $reason, $isStillPaid, $isOlder): void {
             $account->values['is_still_paid'] = $isStillPaid;
-            $account->values['is_rejected'] = 'rejected.'.match (true) {
+            $account->values['is_rejected'] = ($isOlder ? 'rejected.' : 'rejected.platform_').match (true) {
                 str_starts_with($reason, 'fraud') => 'fraud',
                 $reason === 'terms_of_service' => 'terms_of_service',
                 default => 'other',

@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Dispute;
 use Stripe\StripeClient;
-use Stripe\Util\ApiVersion;
 
 /** Stories about disputes, usage, credits and the smaller things that an application asks Stripe for. */
 final class OtherStories
@@ -182,6 +182,7 @@ final class OtherStories
                 $story->tell('money in', fn () => $story->stripe->testHelpers->customers->fundCashBalance($customer, ['amount' => 5000, 'currency' => 'gbp']));
                 $story->tell('filled', fn () => $story->soon(fn () => $of->retrieveCashBalance($customer), fn ($now): bool => $now->available !== null));
                 $story->tell('movements', fn () => $of->allCashBalanceTransactions($customer));
+                $story->remove(fn () => PaymentStories::spend($story, $customer, 5000));
             },
             'events' => function (Story $story): void {
                 $customer = $story->customer(null);
@@ -284,7 +285,7 @@ final class OtherStories
                 $story->tell('balance', fn () => $billing->creditBalanceSummary->retrieve(['customer' => $customer, 'filter' => ['type' => 'applicability_scope', 'applicability_scope' => ['price_type' => 'metered']]]));
                 $story->tell('movements', fn () => $billing->creditBalanceTransactions->all(['customer' => $customer]));
                 $story->tell('ended', fn () => $billing->creditGrants->expire($first->id));
-                $second = $story->tell('second', fn () => $billing->creditGrants->create(['category' => 'paid', 'effective_at' => time() + 86400, 'priority' => 10] + $given));
+                $second = $story->tell('second', fn () => $billing->creditGrants->create(['category' => 'paid', 'effective_at' => time() + 86400] + (Version::isBefore('2025-02-24.acacia') ? [] : ['priority' => 10]) + $given));
                 $story->tell('taken back', fn () => $billing->creditGrants->voidGrant($second->id));
                 $story->tell('all', fn () => $billing->creditGrants->all(['customer' => $customer]));
                 $story->tell('no money', fn () => $billing->creditGrants->create(['amount' => ['type' => 'monetary', 'monetary' => ['currency' => 'gbp', 'value' => 0]]] + $given));
@@ -314,7 +315,7 @@ final class OtherStories
             },
             'tokens for the browser' => function (Story $story): void {
                 $customer = $story->customer();
-                $story->tell('session', fn () => $story->stripe->customerSessions->create(['customer' => $customer, 'components' => ['payment_element' => ['enabled' => true, 'features' => ['payment_method_redisplay' => 'enabled']]]]));
+                $story->tell('session', fn () => $story->stripe->customerSessions->create(['customer' => $customer, 'components' => Version::isBefore('2024-06-20') ? ['buy_button' => ['enabled' => true]] : ['payment_element' => ['enabled' => true, 'features' => ['payment_method_redisplay' => 'enabled']]]]));
                 $story->tell('session for nothing', fn () => $story->stripe->customerSessions->create(['customer' => $customer, 'components' => []]));
                 $token = $story->tell('confirmation token', fn () => $story->stripe->testHelpers->confirmationTokens->create(['payment_method' => 'pm_card_visa', 'return_url' => 'https://example.com', 'setup_future_usage' => 'off_session']));
                 $story->tell('found', fn () => $story->stripe->confirmationTokens->retrieve($token->id));
@@ -339,7 +340,15 @@ final class OtherStories
             },
         ];
 
-        return $stories + (ApiVersion::CURRENT === '2023-08-16' ? $older : $newer);
+        $needs = [
+            'meter and what it counts' => Version::has('Billing\\Meter'),
+            'credits of a customer' => Version::has('Billing\\CreditGrant'),
+            'what a customer is entitled to' => Version::has('Entitlements\\Feature'),
+            'tokens for the browser' => Version::has('ConfirmationToken') && Version::has('CustomerSession'),
+            'lines of a draft' => Version::has('Invoice', 'attachPayment'),
+        ];
+
+        return $stories + (Version::isBefore('2025-03-31.basil') ? $older : []) + array_filter($newer, fn (string $name): bool => $needs[$name], ARRAY_FILTER_USE_KEY);
     }
 
     /** @return array<string, mixed> */

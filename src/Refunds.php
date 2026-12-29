@@ -30,7 +30,9 @@ final class Refunds implements Endpoints
         private readonly Connect $connect,
         private readonly Disputes $disputes,
         public readonly OutcomeQueue $outcomes = new OutcomeQueue,
-    ) {}
+    ) {
+        $payments->afterRelease = fn (Refund $refund): Refund => $this->refunds[$refund->id] = $refund;
+    }
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -58,13 +60,17 @@ final class Refunds implements Endpoints
         $amount = $given === null ? null : $params->amount('amount', $given);
 
         $payment = $this->payment($params, $request);
+        $type = $payment->latestCharge?->type() ?? PaymentTypes::CARD;
+        if ($type !== PaymentTypes::CARD) {
+            throw $params->unsupported("a refund of a payment by {$type}, which takes days,");
+        }
         $amount = $this->refundable($payment, $amount, $params);
 
         $isReversing = $params->boolean('reverse_transfer');
         $isRefundingFee = $params->boolean('refund_application_fee');
         if ($payment->latestCharge !== null) {
             $this->disputes->ensureRefundable($payment->latestCharge);
-            Connect::ensureRefundable($payment->latestCharge, $isReversing, $isRefundingFee);
+            Connect::ensureRefundable($payment->latestCharge, $amount, $isReversing, $isRefundingFee);
         }
 
         $planned = $this->outcomes->take();
@@ -85,8 +91,7 @@ final class Refunds implements Endpoints
             $isLast = $this->total($payment, isFailed: false) === $payment->amountReceived;
             $this->connect->giveBack($refund, $charge, $payment->amountReceived, $isLast, $isReversing, $isRefundingFee);
             $this->events->charge($payment);
-            $about = $charge->description === null ? '' : " ({$charge->description})";
-            $this->balance->add($refund->balanceTransaction, 'refund', $refund->id, -$amount, $payment->currency, "REFUND FOR CHARGE{$about}", $payment->account, $charge->isAvailable);
+            $this->balance->add($refund->balanceTransaction, 'refund', $refund->id, -$amount, $payment->currency, $refund->about(), $payment->account, $charge->isAvailable);
         }
         $this->events->refundCreated($refund);
         if ($charge !== null) {
@@ -144,7 +149,9 @@ final class Refunds implements Endpoints
 
     public function last(): ?Refund
     {
-        return $this->refunds === [] ? null : $this->refunds[array_key_last($this->refunds)];
+        $made = $this->made();
+
+        return $made === [] ? null : $made[array_key_last($made)];
     }
 
     /** @return list<RefundRecord> */
@@ -157,7 +164,13 @@ final class Refunds implements Endpoints
             $refund->payment->currency,
             $refund->status,
             $refund->payment->account,
-        ), $this->refunds));
+        ), $this->made()));
+    }
+
+    /** @return array<string, Refund> Without those that Stripe made by itself. */
+    private function made(): array
+    {
+        return array_filter($this->refunds, fn (Refund $refund): bool => ! $refund->isRelease);
     }
 
     /** @link https://docs.stripe.com/refunds A PaymentIntent and its charge name the same money. */
@@ -186,7 +199,7 @@ final class Refunds implements Endpoints
         if ($payment->status === 'processing') {
             throw $params->unsupported('refunding a processing payment, which depends on the payment method,');
         }
-        if ($payment->status !== 'succeeded') {
+        if ($payment->status !== 'succeeded' && $payment->amountReceived === 0) { // With multicapture a part can come back before the rest is captured.
             throw StripeError::nothingToRefund($payment);
         }
         if ($payment->refundRefusal !== null) {
@@ -214,7 +227,7 @@ final class Refunds implements Endpoints
     {
         return array_sum(array_map(
             fn (Refund $refund): int => $refund->payment === $payment && ($refund->status === 'failed') === $isFailed ? $refund->amount : 0,
-            $this->refunds,
+            $this->made(),
         ));
     }
 

@@ -20,26 +20,29 @@ final readonly class BasketReader
     /**
      * @param  array<array-key, mixed>  $given  What Input has read.
      * @param  bool  $isTrial  Whether plans cost nothing yet.
-     * @param  int  $quantity  Of a line that names none. Checkout refuses that.
      * @param  array{}|null  $metadata  What a line without metadata shows.
      * @param  array<int, string>  $ids  Of the lines that were there before, by place.
+     * @param  string|null  $wanted  The currency of everything. Null for that of the prices.
      */
-    public function read(array $given, ?string $account, bool $isTrial = false, int $quantity = 0, ?array $metadata = [], array $ids = []): Basket
+    public function read(array $given, ?string $account, bool $isTrial = false, BasketKind $for = BasketKind::Checkout, ?array $metadata = [], array $ids = [], ?string $wanted = null): Basket
     {
         $lines = $extras = [];
         $currency = null;
         foreach (array_values($given) as $place => $one) {
             $one = is_array($one) ? $one : [];
             $price = $this->price($one, $account, $place);
+            if ($wanted !== null) {
+                $price = $price->in($wanted) ?? throw StripeError::refusedValue("The price {$price->id} is in {$price->currency}, and has no option for {$wanted}.", "line_items[{$place}]".(isset($one['price']) ? '[price]' : '[price_data]'));
+            }
             if ($currency !== null && $price->currency !== $currency) {
                 throw StripeError::refusedValue("All prices need the same currency. {$price->id} is in {$price->currency}, not in {$currency}.", "line_items[{$place}]");
             }
             $currency = $price->currency;
-            $count = is_int($one['quantity'] ?? null) ? $one['quantity'] : $quantity;
-            if ($count < 1) {
-                throw StripeError::refusedValue('This line needs a quantity.', "line_items[{$place}]");
+            if ($price->custom !== null) {
+                self::ensureChoosable($given, $for);
             }
-            $item = new InvoiceItem('', $price, $count, $isTrial && $price->recurring !== null ? 0 : $price->total($count), $account);
+            $count = $this->quantity(is_int($one['quantity'] ?? null) ? $one['quantity'] : null, $price, $for, "line_items[{$place}]");
+            $item = new InvoiceItem('', $price, $count, $isTrial && $price->recurring !== null ? 0 : $price->custom['preset'] ?? $price->total($count), $account);
             $item->description = $this->catalogue->nameOf($price);
             $item->taxRates = $this->rates($one['tax_rates'] ?? null, $account, "line_items[{$place}][tax_rates]");
             $lines[] = $line = InvoiceLine::ofItem($item, $ids[$place] ?? null);
@@ -51,6 +54,84 @@ final readonly class BasketReader
         }
 
         return new Basket($lines, [], extras: $extras);
+    }
+
+    /**
+     * A price that the customer chooses is the only thing that they buy.
+     *
+     * Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/payments/checkout/pay-what-you-want
+     *
+     * @param  array<array-key, mixed>  $given
+     */
+    private static function ensureChoosable(array $given, BasketKind $for): void
+    {
+        $line = array_values($given)[0] ?? null;
+        $error = match (true) {
+            $for === BasketKind::Quote => StripeError::refusedValue('A quote takes no price whose amount the customer chooses.'),
+            count($given) > 1 => StripeError::refusedValue('A price whose amount the customer chooses has to be the only line.', 'line_items'),
+            is_array($line) && ($line['quantity'] ?? 1) !== 1 => StripeError::refusedValue('A price whose amount the customer chooses takes a quantity of 1.', $for === BasketKind::PaymentLink ? 'line_items[0][quantity]' : 'line_items[0].quantity'),
+            is_array($line) && isset($line['adjustable_quantity']) => StripeError::refusedValue('A price whose amount the customer chooses takes no adjustable_quantity.', 'line_items[0].adjustable_quantity'),
+            default => null,
+        };
+        if ($error !== null) {
+            throw $error;
+        }
+    }
+
+    /**
+     * How many a line has. A price that is billed by usage takes no quantity, not even zero.
+     *
+     * Checked in Stripe test mode on 2026-12-29, on 2023-10-16, 2025-08-27.basil and 2026-12-16.endive.
+     *
+     * @param  int|null  $sent  Null when the line names none.
+     */
+    private function quantity(?int $sent, Price $price, BasketKind $for, string $line): int
+    {
+        if ($for === BasketKind::Quote) {
+            return match (true) {
+                $sent !== null && $sent < 0 => throw StripeError::refusedValue('A quantity cannot be negative.', "{$line}[quantity]"),
+                $sent !== null && $price->isMetered() => throw self::takesNoQuantity($line),
+                default => $sent ?? 1, // Also of a price that is billed by usage.
+            };
+        }
+        if ($sent === null) {
+            return match (true) {
+                $for === BasketKind::PaymentLink => throw StripeError::missingParameter("{$line}[quantity]"),
+                $price->isMetered() => 0,
+                default => throw StripeError::refusedValue('This line needs a quantity.', $line),
+            };
+        }
+
+        return match (true) {
+            $sent < 1 => throw StripeError::notAnInteger("{$line}[quantity]"),
+            // A payment link does not sell such a price at all.
+            $price->isMetered() => throw self::takesNoQuantity($for === BasketKind::PaymentLink ? "{$line}[price]" : $line),
+            default => $sent,
+        };
+    }
+
+    private static function takesNoQuantity(string $param): StripeError
+    {
+        return StripeError::refusedValue('A price that is billed by usage takes no quantity, and a payment link cannot sell one.', $param);
+    }
+
+    /**
+     * Whether a line can be in a currency. One without a price that exists has an error of its own later.
+     *
+     * @param  array<array-key, mixed>  $line
+     */
+    public function isSoldIn(array $line, string $currency, ?string $account): bool
+    {
+        if (is_string($line['price'] ?? null)) {
+            $price = $this->catalogue->price($line['price'], $account);
+
+            return $price === null || $price->in($currency) !== null;
+        }
+        $given = is_array($line['price_data'] ?? null) ? $line['price_data']['currency'] ?? null : null;
+
+        return ! is_string($given) || strtolower($given) === $currency;
     }
 
     /** @param  array<array-key, mixed>  $given */

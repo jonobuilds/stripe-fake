@@ -45,7 +45,7 @@ final class ReceivedPayment
         $empty = array_fill_keys([
             'customer', 'description', 'failure_balance_transaction', 'failure_code', 'failure_message', 'on_behalf_of', 'outcome', 'payment_intent',
             'payment_method', 'receipt_email', 'receipt_number', 'receipt_url', 'review', 'shipping', 'statement_descriptor', 'statement_descriptor_suffix',
-            'transfer_data', 'transfer_group', 'calculated_statement_descriptor', ...($version === ApiVersion::August2023 ? ['invoice'] : []),
+            'transfer_data', 'transfer_group', 'calculated_statement_descriptor', ...($version->isBefore(ApiVersion::March2025) ? ['invoice'] : []),
         ], null);
 
         return [

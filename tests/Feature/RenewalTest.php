@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Event;
 use Stripe\Exception\CardException;
 use Stripe\Invoice;
@@ -359,7 +360,7 @@ it('does what the subscription says when a trial ends without a card', function 
     ['cancel', 'canceled', ['customer.subscription.deleted']],
     ['pause', 'paused', ['customer.subscription.updated', 'customer.subscription.paused']],
     ['create_invoice', 'past_due', [
-        'invoice.created', 'customer.subscription.updated', ...(onStripePhp12() ? ['setup_intent.canceled'] : []), 'payment_intent.created', 'invoice.finalized', 'invoice.updated',
+        'invoice.created', 'customer.subscription.updated', ...(Version::isBefore('2025-09-30.clover') ? ['setup_intent.canceled'] : []), 'payment_intent.created', 'invoice.finalized', 'invoice.updated',
         'customer.updated', 'customer.subscription.updated', 'invoice.updated', 'invoice.payment_failed',
     ]],
 ]);
@@ -370,8 +371,8 @@ it('gives up a setup that was left open once a payment is due', function () {
     $this->fake->subscription($subscription->id)->trialEnds();
 
     // Only the older version of the API does so.
-    expect(stripe()->setupIntents->retrieve($subscription->pending_setup_intent)->status)->toBe(onStripePhp12() ? 'canceled' : 'requires_confirmation')
-        ->and(again($subscription)->pending_setup_intent)->toBe(onStripePhp12() ? null : $subscription->pending_setup_intent)
+    expect(stripe()->setupIntents->retrieve($subscription->pending_setup_intent)->status)->toBe(Version::isBefore('2025-09-30.clover') ? 'canceled' : 'requires_confirmation')
+        ->and(again($subscription)->pending_setup_intent)->toBe(Version::isBefore('2025-09-30.clover') ? null : $subscription->pending_setup_intent)
         ->and(again($subscription)->status)->toBe('active');
 });
 
@@ -539,3 +540,71 @@ it('says why a subscription cannot do that', function (Closure $call, string $re
     }, 'is unpaid'],
     'decline with an unknown code' => [fn (StripeFake $fake) => $fake->subscription(subscribe()->id)->failsToRenew('nope'), 'nope'],
 ]);
+
+// https://docs.stripe.com/billing/subscriptions/coupons#coupon-duration "considered used after the invoice finalizes and is removed from the subscription's discounts"
+it('uses up a coupon for one invoice that came after the first one', function () {
+    $subscription = subscribe();
+    $coupon = stripe()->coupons->create(['percent_off' => 25, 'duration' => 'once'])->id;
+    stripe()->subscriptions->update($subscription->id, Version::isBefore('2025-03-31.basil') ? ['coupon' => $coupon] : ['discounts' => [['coupon' => $coupon]]]);
+    $totals = [];
+    foreach ([1, 2] as $month) {
+        $events[$month] = listenTo(fn () => $this->fake->subscription($subscription->id)->renews());
+        $totals[] = invoiceOf(again($subscription))->total;
+    }
+
+    expect($totals)->toBe([750, 1000])
+        ->and($events[1])->toContain('customer.discount.deleted')
+        ->and($events[2])->not->toContain('customer.discount.deleted');
+});
+
+// https://docs.stripe.com/billing/revenue-recovery/smart-retries "After the final payment attempt, Stripe makes no further payment attempts."
+it('plans no other attempt once the last one has failed', function () {
+    $subscription = pastDue();
+    expect(contentOf('invoice.updated')->next_payment_attempt)->not->toBeNull();
+    $this->fake->subscription($subscription->id)->stopsRetrying('unpaid');
+
+    expect(contentOf('invoice.payment_failed')->next_payment_attempt)->toBeNull();
+});
+
+// https://docs.stripe.com/api/invoices/object#invoice_object-status_transitions-paid_at
+it('can be paid only after the day on which it ended', function () {
+    $subscription = pastDue();
+    stripe()->subscriptions->update($subscription->id, ['cancel_at_period_end' => true]);
+    $this->fake->subscription($subscription->id)->ends();
+    $ended = again($subscription);
+    changeCard($ended, 'pm_card_visa');
+
+    expect(stripe()->invoices->pay($ended->latest_invoice)->status_transitions->paid_at)->toBeGreaterThanOrEqual($ended->ended_at);
+});
+
+/** What a charge says about the use of a saved card, or null when it says nothing. */
+function credentialUsage(string $customer): ?string
+{
+    return stripe()->charges->all(['customer' => $customer, 'limit' => 1])->data[0]->payment_method_details->card->toArray()['stored_credential_usage'] ?? null;
+}
+
+// Checked in Stripe test mode on 2026-12-29.
+it('says how Stripe used the saved card without the customer', function () {
+    $subscription = subscribe();
+    $customer = $subscription->customer;
+    $has = ! Version::isBefore('2026-10-28.endive');
+    expect(credentialUsage($customer))->toBeNull(); // The customer was there.
+
+    $this->fake->subscription($subscription->id)->renews();
+    expect(credentialUsage($customer))->toBe($has ? 'recurring' : null);
+
+    stripe()->invoiceItems->create(['customer' => $customer, 'amount' => 1000, 'currency' => 'gbp']);
+    $bill = fn () => stripe()->invoices->create(['customer' => $customer, 'pending_invoice_items_behavior' => 'include'])->id;
+    stripe()->invoices->pay($bill());
+    expect(credentialUsage($customer))->toBe($has ? 'unscheduled' : null);
+
+    stripe()->invoiceItems->create(['customer' => $customer, 'amount' => 1000, 'currency' => 'gbp']);
+    stripe()->invoices->pay($bill(), ['off_session' => false]);
+    expect(credentialUsage($customer))->toBeNull();
+
+    stripe()->paymentIntents->create([
+        'amount' => 1000, 'currency' => 'gbp', 'customer' => $customer, 'confirm' => true, 'off_session' => true,
+        'payment_method' => stripe()->customers->retrieve($customer)->invoice_settings->default_payment_method ?? stripe()->subscriptions->retrieve($subscription->id)->default_payment_method,
+    ]);
+    expect(credentialUsage($customer))->toBeNull(); // Only for invoices.
+});

@@ -79,16 +79,21 @@ $subscription->trialEnds();                        // charges the card, or follo
 $subscription->daysPass(10);                       // time goes by within the period, for proration
 $subscription->expires();                          // the first payment, or the one for a change of plan, was never made
 $subscription->trialWillEnd();                     // returns customer.subscription.trial_will_end
-$subscription->ends();                             // returns customer.subscription.deleted, after cancel_at_period_end
+$subscription->willRenew();                        // returns invoice.upcoming, which Stripe sends some days before
+$subscription->ends();                             // returns customer.subscription.deleted, after cancel_at_period_end or cancel_at
 ```
 
-Test clocks work as well: create one with `testHelpers->testClocks`, create the customer on it, and `advance()` it.
+Test clocks work as well: create one with `testHelpers->testClocks`, create the customer on it, and `advance()` it. It sends `invoice.upcoming` seven days before a renewal.
 
 These act for the customer on Stripe's pages, for the bank and for Stripe:
 
 ```php
 $stripe->checkout($sessionId)->completes();                  // or declines('insufficient_funds') or expires()
+$stripe->checkout($sessionId)->entersPromotionCode('SPRING25'); // before completes(), with allow_promotion_codes
+$stripe->checkout($sessionId)->choosesShipping('Courier');   // the name or ID of a shipping option
+$stripe->checkout($sessionId)->choosesAmount(2500);          // for a price with custom_unit_amount
 $stripe->openPaymentLink($linkId)->completes();
+$stripe->requiresShippingAddress();                          // completes() then fails without a shipping address that the page asks for
 $stripe->disputePayment($paymentId, 'product_not_received')->isLost(); // or isWon()
 $stripe->warnOfFraud($paymentId);
 $stripe->subscriptionSchedule($scheduleId)->phaseEnds();
@@ -152,8 +157,12 @@ $client->paymentIntents->retrieve($id, ['expand' => ['latest_charge']])->latest_
 
 Coupons, tax rates, one-off invoices, credit notes, quotes, usage and searching work in the same way. Search finds new objects at once.
 
-Create cards from test tokens such as `tok_visa`, or attach test cards such as `pm_card_visa`. Never use card numbers.
+Create cards from test tokens such as `tok_visa`, or attach test cards such as `pm_card_visa`. Never use card numbers. Amounts have to reach Stripe's minimum, such as 30 for GBP and 50 for USD or EUR. When the amount does not matter to the test, call `$stripe->acceptsSmallAmounts()`.
+
+## Laravel Cashier
+
+Cashier 16 works without any setup. Install the fake first, and create prices with `Cashier::stripe()`. `reportMeterEvent()` works, and the next `renews()` bills what was reported. `anchorBillingCycleOn()` in Checkout is not supported.
 
 ## Not supported
 
-Issuing, Treasury, Terminal, Identity, sources, `POST /v1/charges`, tiered prices, payment methods other than cards, and automatic tax on invoices. Laravel Cashier 16 needs a version of stripe-php that the fake does not support. Check the README's list of supported endpoints before planning a test.
+Issuing, Treasury, Terminal, Identity, sources, payment methods other than cards, US bank accounts (`us_bank_account`) and bank transfers (`customer_balance`), and automatic tax on invoices. `POST /v1/charges` refuses every source, as Stripe test mode does: create a PaymentIntent instead. Invoices and subscriptions are paid by card only. Every stripe-php release from 12.8.1 to 24.0.0 works. Check the README's list of supported endpoints before planning a test.

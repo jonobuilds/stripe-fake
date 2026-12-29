@@ -8,6 +8,7 @@ declare(strict_types=1);
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\PermissionException;
 use Stripe\PaymentIntent;
 use Stripe\StripeObject;
@@ -240,6 +241,34 @@ describe('a transfer', function () {
             ->and(balanceOf($seller))->toBe([0, 0]);
     });
 
+    // https://docs.stripe.com/api/transfer_reversals/create#create_transfer_reversal-refund_application_fee "an amount proportional to the amount of the transfer reversed"
+    it('gives back the fee of the payment that it came from', function () {
+        $seller = $this->fake->connectAccount()->id;
+        $fees = $transfers = [];
+        foreach ([100, 300] as $fee) {
+            $charge = shared(['application_fee_amount' => $fee, 'transfer_data' => ['destination' => $seller]])->latest_charge;
+            [$fees[], $transfers[]] = [$charge->application_fee, $charge->transfer];
+        }
+        $refunded = fn (): array => array_map(fn (string $fee): int => stripe()->applicationFees->retrieve($fee)->amount_refunded, $fees);
+
+        stripe()->transfers->createReversal($transfers[1], ['amount' => 5000, 'refund_application_fee' => true]);
+        expect($refunded())->toBe([0, 150]);
+
+        stripe()->transfers->createReversal($transfers[0], ['refund_application_fee' => true]);
+        expect($refunded())->toBe([100, 150]);
+    });
+
+    it('gives back every penny of a fee that does not divide evenly', function () {
+        $charge = shared(['application_fee_amount' => 100, 'transfer_data' => ['destination' => $this->fake->connectAccount()->id]])->latest_charge;
+        $refunded = [];
+        foreach ([3333, 3333, 3334] as $amount) {
+            stripe()->transfers->createReversal($charge->transfer, ['amount' => $amount, 'refund_application_fee' => true]);
+            $refunded[] = stripe()->applicationFees->retrieve($charge->application_fee)->amount_refunded;
+        }
+
+        expect($refunded)->toBe([33, 66, 100]);
+    });
+
     it('is a payment on the connected account', function () {
         $seller = ['stripe_account' => $this->fake->connectAccount()->id];
         shared([]);
@@ -443,7 +472,7 @@ describe('an account', function () {
             ->and($updated->business_profile->name)->toBe('Mugs')
             ->and($updated->metadata->toArray())->toBe(['shop' => '7'])
             ->and(stripe()->accounts->all()->data)->toHaveCount(1)
-            ->and(stripe()->accounts->reject($id, ['reason' => onStripePhp12() ? 'fraud' : 'fraud_other'])->requirements->disabled_reason)->toBe('rejected.fraud')
+            ->and(stripe()->accounts->reject($id, ['reason' => Version::isBefore('2026-09-30.endive') ? 'fraud' : 'fraud_other'])->requirements->disabled_reason)->toBe(Version::isBefore('2026-09-30.endive') ? 'rejected.fraud' : 'rejected.platform_fraud')
             ->and(stripe()->accounts->retrieve($id)->payouts_enabled)->toBeFalse()
             ->and(stripe()->accounts->delete($id)->deleted)->toBeTrue()
             ->and(thrownBy(fn () => stripe()->accounts->retrieve($id)))->toBeInstanceOf(PermissionException::class);
@@ -468,6 +497,31 @@ describe('an account', function () {
             ->and(stripe()->accounts->deletePerson($id, $person->id)->deleted)->toBeTrue()
             ->and(stripe()->accounts->createLoginLink($id)->url)->toStartWith('https://connect.stripe.com/express/')
             ->and(stripe()->accountSessions->create(['account' => $id, 'components' => ['account_onboarding' => ['enabled' => true]]])->components->account_onboarding->enabled)->toBeTrue();
+    });
+
+    // https://docs.stripe.com/api/accounts/object#account_object-requirements-currently_due
+    it('needs a bank account again when its only one is deleted', function () {
+        $id = stripe()->accounts->create(['country' => 'GB', 'type' => 'custom'])->id;
+        $needed = fn (): array => stripe()->accounts->retrieve($id)->requirements->currently_due;
+        // It is in dollars, and the account is paid out in pounds. The last one in that currency could not be deleted.
+        $bank = stripe()->accounts->createExternalAccount($id, ['external_account' => 'btok_us_verified'])->id;
+        expect($needed())->not->toContain('external_account');
+
+        stripe()->accounts->deleteExternalAccount($id, $bank);
+
+        expect($needed())->toContain('external_account');
+    });
+
+    // https://docs.stripe.com/api/persons/update
+    it('no longer needs what its representative has given', function () {
+        $id = stripe()->accounts->create(['country' => 'US', 'type' => 'custom'])->id;
+        $person = stripe()->accounts->createPerson($id, ['first_name' => 'Jane', 'relationship' => ['representative' => true]])->id;
+        $needed = fn (): array => stripe()->accounts->retrieve($id)->requirements->currently_due;
+        expect($needed())->toContain('representative.last_name')->not->toContain('representative.first_name');
+
+        stripe()->accounts->updatePerson($id, $person, ['last_name' => 'Diaz']);
+
+        expect($needed())->not->toContain('representative.last_name');
     });
 
     it('stops working for you when its owner disconnects it', function () {

@@ -55,8 +55,17 @@ final class InvoiceItem
     /** @var list<string> Those that its amount counts already. */
     private array $countedDiscounts = [];
 
-    /** Whether it is the credit at the end of a subscription. */
+    /** Whether it was made with the flexible billing mode, which leaves less of it to change. Checked in Stripe test mode on 2026-12-29. */
+    private bool $isFrozen = false;
+
+    /** Whether it still waited when its subscription ended with a credit, or with its period. */
     public bool $isLast = false;
+
+    /**
+     * Whether it waited until its subscription ended. Its line then names the subscription item no more, and in the classic billing mode
+     * the subscription neither. Checked in Stripe test mode on 2026-12-29.
+     */
+    public bool $isLeftOver = false;
 
     /** @var array<string, mixed>|null */
     private ?array $creditedItems = null;
@@ -93,10 +102,20 @@ final class InvoiceItem
         $proration->period = ['start' => $start, 'end' => $end];
         $proration->metadata = [];
         $proration->credits = $credits;
-        $proration->countedDiscounts = array_column([...$subscription->discounts, ...$item->discounts], 'id');
+        $proration->isFrozen = ! $subscription->isClassic();
+        $proration->countedDiscounts = $subscription->isClassic() ? [] : array_column([...$subscription->discounts, ...$item->discounts], 'id');
         $proration->creditedItems = $credits?->creditedByItem();
 
         return $proration;
+    }
+
+    /**
+     * Whether Stripe shows more about a proration. The classic billing mode does so for what it gives back only, without naming a discount,
+     * and nothing does at the end of a subscription. After a migration it does for older ones too. Checked in Stripe test mode on 2026-12-29.
+     */
+    private function isExplained(): bool
+    {
+        return $this->isProration && ! $this->isLast && ($this->credits !== null || $this->subscription?->isClassic() === false);
     }
 
     /** Whether it can still change, because its invoice is not final. */
@@ -106,8 +125,11 @@ final class InvoiceItem
     }
 
     /** What one of them costs, in the smallest unit of the currency. */
-    public function unitAmount(): string
+    public function unitAmount(): ?string
     {
+        if ($this->price->custom !== null) {
+            return (string) $this->amount;
+        }
         if (! $this->isProration) {
             return $this->price->amount;
         }
@@ -125,11 +147,8 @@ final class InvoiceItem
         if ($this->isDeleted) {
             return ['id' => $this->id, 'object' => 'invoiceitem', 'deleted' => true];
         }
-        $isOlder = $version === ApiVersion::August2023;
-        // Stripe test mode shows more of what it prorates itself, but not at the end of a subscription. Checked on 2026-12-28.
-        $isExplained = $this->isProration && ! $this->isLast;
 
-        return [
+        return Specification::only('invoiceitem', [
             'id' => $this->id,
             'object' => 'invoiceitem',
             'amount' => $this->amount,
@@ -147,33 +166,30 @@ final class InvoiceItem
             'quantity' => $this->quantity,
             'tax_rates' => TaxRates::show($this->taxRates, $version),
             'test_clock' => $this->clock,
-            ...($isOlder ? [
-                'price' => $this->price->toArray($version),
-                'subscription' => $this->isLast ? null : $this->subscription?->id,
-                ...($this->subscriptionItem === null || $this->isLast ? [] : ['subscription_item' => $this->subscriptionItem->id]),
-                // For a proration Stripe test mode shows the whole amount here. Checked on 2026-12-28.
-                'unit_amount' => $this->isProration ? $this->amount : (str_contains($this->price->amount, '.') ? null : (int) $this->price->amount),
-                'unit_amount_decimal' => $this->isProration ? (string) $this->amount : $this->price->amount,
-            ] : [
-                'customer_account' => null,
-                'frozen_fields' => $this->isProration ? ['pricing', 'quantity', 'discounts'] : [],
-                'invoicing_rules' => [],
-                ...($this->isProration ? ['net_amount' => $this->amount] : []),
-                'parent' => $this->subscription === null || $this->isLast ? null : [
-                    'subscription_details' => [
-                        'subscription' => $this->subscription->id,
-                        ...($this->subscriptionItem === null ? [] : ['subscription_item' => $this->subscriptionItem->id]),
-                    ],
-                    'type' => 'subscription_details',
+            'price' => $this->price->toArray($version),
+            'subscription' => $this->isLast ? null : $this->subscription?->id,
+            ...($this->subscriptionItem === null || $this->isLast ? [] : ['subscription_item' => $this->subscriptionItem->id]),
+            // For a proration Stripe test mode shows the whole amount here. Checked on 2026-12-28.
+            'unit_amount' => $this->isProration ? $this->amount : Price::whole($this->price->amount),
+            'unit_amount_decimal' => $this->isProration ? (string) $this->amount : $this->price->amount,
+            'customer_account' => null,
+            'frozen_fields' => $this->isFrozen ? ['pricing', 'quantity', 'discounts'] : [],
+            'invoicing_rules' => [],
+            ...($this->isProration ? ['net_amount' => $this->amount] : []),
+            'parent' => $this->subscription === null || $this->isLast ? null : [
+                'subscription_details' => [
+                    'subscription' => $this->subscription->id,
+                    ...($this->subscriptionItem === null ? [] : ['subscription_item' => $this->subscriptionItem->id]),
                 ],
-                'pricing' => [
-                    'price_details' => ['price' => $this->price->id, 'product' => $this->price->product],
-                    'type' => 'price_details',
-                    'unit_amount_decimal' => $this->isProration ? null : $this->price->amount,
-                ],
-                ...($isExplained ? ['proration_details' => ['credited_items' => $this->creditedItems, 'discount_amounts' => array_map(fn (string $discount): array => ['amount' => 0, 'discount' => $discount], $this->countedDiscounts)]] : []),
-                'quantity_decimal' => (string) $this->quantity,
-            ]),
-        ];
+                'type' => 'subscription_details',
+            ],
+            'pricing' => [
+                'price_details' => ['price' => $this->price->id, 'product' => $this->price->product],
+                'type' => 'price_details',
+                'unit_amount_decimal' => $this->isProration ? null : $this->price->amount,
+            ],
+            ...($this->isExplained() ? ['proration_details' => ['credited_items' => $this->creditedItems, 'discount_amounts' => array_map(fn (string $discount): array => ['amount' => 0, 'discount' => $discount], $this->countedDiscounts)]] : []),
+            'quantity_decimal' => (string) $this->quantity,
+        ], $version);
     }
 }

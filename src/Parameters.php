@@ -16,16 +16,22 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
  */
 final readonly class Parameters
 {
+    /** What Stripe takes for a price of its own only. Checked in Stripe test mode on 2026-12-28. */
+    private const NOT_IN_PRICE_DATA = ['billing_scheme', 'tiers', 'tiers_mode', 'transform_quantity'];
+
     /**
      * @param  array<array-key, mixed>  $values
      * @param  string|null  $parent  The parameter that holds these values, when they are nested in one.
      */
     private function __construct(private RecordedRequest $request, private array $values, private ?string $parent = null) {}
 
-    /** @param  list<string>  $modelled */
-    public static function read(RecordedRequest $request, ApiVersion $version, string $endpoint, array $modelled): self
+    /**
+     * @param  list<string>  $modelled
+     * @param  list<string>  $undocumented  What Stripe takes although its specification does not have it.
+     */
+    public static function read(RecordedRequest $request, ApiVersion $version, string $endpoint, array $modelled, array $undocumented = []): self
     {
-        $known = $version->parameters($endpoint);
+        $known = [...Specification::names($endpoint, $version), ...$undocumented];
 
         foreach (array_keys($request->params) as $name) {
             $name = (string) $name;
@@ -78,9 +84,9 @@ final readonly class Parameters
     /**
      * The values inside one parameter, such as recurring[interval].
      *
-     * @param  list<string>  $modelled
+     * @param  list<string>|null  $modelled  Null when ensureOnly() says what Stripe takes.
      */
-    public function nested(string $name, array $modelled): self
+    public function nested(string $name, ?array $modelled): self
     {
         return new self($this->request, $this->map($name, $modelled), $this->name($name));
     }
@@ -88,15 +94,27 @@ final readonly class Parameters
     /**
      * The entries of a list of objects, such as items[0][price].
      *
-     * @param  list<string>  $modelled
+     * @param  list<string>|null  $modelled  Null when ensureOnly() says what Stripe takes.
      * @return list<self>
      */
-    public function each(string $name, array $modelled): array
+    public function each(string $name, ?array $modelled = null): array
     {
         $entries = $this->map($name);
         $list = new self($this->request, $entries, $this->name($name));
 
         return array_map(fn (int|string $key): self => $list->nested((string) $key, $modelled), array_keys($entries));
+    }
+
+    /**
+     * Refuses what Stripe does not take here.
+     *
+     * @param  list<string>  $names
+     */
+    public function ensureOnly(array $names): void
+    {
+        foreach (array_keys($this->values) as $name) {
+            in_array($name, $names, true) || throw StripeError::unknownParameter($this->name((string) $name));
+        }
     }
 
     /** The full name of a parameter, as Stripe's errors give it. */
@@ -218,6 +236,9 @@ final readonly class Parameters
             throw $this->unsupported("a plain value for {$this->name($name)}");
         }
         foreach (array_keys($value) as $key) {
+            if ($modelled !== null && str_ends_with($name, 'price_data') && in_array($key, self::NOT_IN_PRICE_DATA, true)) {
+                throw StripeError::unknownParameter("{$this->name($name)}[{$key}]");
+            }
             if ($modelled !== null && ! in_array($key, $modelled, true)) {
                 throw $this->unsupported("{$this->name($name)}[{$key}]");
             }

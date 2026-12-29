@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use stdClass;
+
 /** @internal */
 final class PaymentMethod
 {
@@ -24,6 +26,9 @@ final class PaymentMethod
     /** Stripe test mode checks the security code when the card is attached, pays or is set up. Checked on 2026-12-28. */
     public bool $isChecked = false;
 
+    /** The microdeposits to a bank account were confirmed. */
+    public bool $isVerified = false;
+
     /** Its customer was deleted. It still names that customer, but it can only be detached. */
     public bool $isOrphaned = false;
 
@@ -34,17 +39,36 @@ final class PaymentMethod
 
     public int $expiryYear;
 
+    public BillingDetails $billingDetails;
+
     /** @var array<array-key, mixed> */
     public array $metadata = [];
 
     public function __construct(
         public readonly string $testCard,
         public readonly ?string $account,
-        public BillingDetails $billingDetails = new BillingDetails,
+        ?BillingDetails $billingDetails = null,
     ) {
+        $this->billingDetails = $billingDetails ?? ($this->type() === PaymentTypes::BANK_ACCOUNT ? TestBankAccounts::billingDetails($testCard) : new BillingDetails);
         $this->id = Id::make('pm');
         $this->created = time();
         $this->expiryYear = (int) date('Y', $this->created) + 1;
+    }
+
+    /** One of the types in PaymentTypes. */
+    public function type(): string
+    {
+        return match (true) {
+            TestBankAccounts::isKnown($this->testCard) => PaymentTypes::BANK_ACCOUNT,
+            $this->testCard === PaymentTypes::CASH => PaymentTypes::CASH,
+            default => PaymentTypes::CARD,
+        };
+    }
+
+    /** Whether nobody has shown yet that this bank account is theirs. */
+    public function isUnverified(): bool
+    {
+        return TestBankAccounts::isUnverified($this->testCard) && ! $this->isVerified;
     }
 
     /** @link https://docs.stripe.com/api/payment_methods/detach It is permanent. */
@@ -99,34 +123,47 @@ final class PaymentMethod
      */
     public function toArray(ApiVersion $version): array
     {
-        [$brand, $last4, $funding, $country] = TestCards::details($this->testCard);
-        $check = $this->isChecked ? 'pass' : 'unchecked';
-
-        return [
+        return Specification::only('payment_method', [
             'id' => $this->id,
             'object' => 'payment_method',
             'billing_details' => $this->billingDetails->toArray($version),
-            'card' => [
-                'brand' => $brand,
-                'checks' => [...$this->billingDetails->checks($check), 'cvc_check' => $check],
-                'country' => $country,
-                'exp_month' => $this->expiryMonth,
-                'exp_year' => $this->expiryYear,
-                'fingerprint' => $this->fingerprint(),
-                'funding' => $funding,
-                'generated_from' => null,
-                'last4' => $last4,
-                'networks' => ['available' => [$brand], 'preferred' => null],
-                'three_d_secure_usage' => ['supported' => true],
-                'wallet' => null,
-                ...$version->ownCardFields($brand),
-            ],
+            $this->type() => match ($this->type()) {
+                PaymentTypes::BANK_ACCOUNT => TestBankAccounts::method($this),
+                PaymentTypes::CASH => new stdClass,
+                default => $this->card(),
+            },
             'created' => $this->created,
             'customer' => $this->customer,
             'livemode' => false,
             'metadata' => (object) $this->metadata,
-            'type' => 'card',
-            ...$version->ownPaymentMethodFields(),
+            'type' => $this->type(),
+            'allow_redisplay' => 'unspecified',
+            'customer_account' => null,
+        ], $version);
+    }
+
+    /** @return array<string, mixed> */
+    private function card(): array
+    {
+        [$brand, $last4, $funding, $country] = TestCards::details($this->testCard);
+        $check = $this->isChecked ? 'pass' : 'unchecked';
+
+        return [
+            'brand' => $brand,
+            'checks' => [...$this->billingDetails->checks($check), 'cvc_check' => $check],
+            'country' => $country,
+            'exp_month' => $this->expiryMonth,
+            'exp_year' => $this->expiryYear,
+            'fingerprint' => $this->fingerprint(),
+            'funding' => $funding,
+            'generated_from' => null,
+            'last4' => $last4,
+            'networks' => ['available' => [$brand], 'preferred' => null],
+            'three_d_secure_usage' => ['supported' => true],
+            'wallet' => null,
+            // The specification names three brands differently here.
+            'display_brand' => ['amex' => 'american_express', 'diners' => 'diners_club', 'unionpay' => 'union_pay'][$brand] ?? $brand,
+            'regulated_status' => 'unregulated',
         ];
     }
 }

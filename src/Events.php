@@ -26,10 +26,10 @@ final class Events
         'cash_balance.funds_available', 'customer_cash_balance_transaction.created', 'customer.tax_id.created', 'customer.tax_id.deleted', 'entitlements.active_entitlement_summary.updated', 'plan.created', 'plan.deleted', 'plan.updated', 'price.deleted',
         'tax.settings.updated', 'test_helpers.test_clock.advancing', 'test_helpers.test_clock.created', 'test_helpers.test_clock.deleted', 'test_helpers.test_clock.ready',
         'coupon.created', 'coupon.deleted', 'coupon.updated', 'customer.discount.created', 'customer.discount.deleted', 'customer.discount.updated', 'promotion_code.created', 'promotion_code.updated', 'tax_rate.created', 'tax_rate.updated',
-        'charge.captured', 'charge.failed', 'charge.refund.updated', 'charge.refunded', 'charge.succeeded', 'charge.updated', 'customer.created', 'customer.deleted', 'customer.subscription.created', 'customer.subscription.deleted',
+        'charge.captured', 'charge.expired', 'charge.failed', 'charge.pending', 'charge.refund.updated', 'charge.refunded', 'charge.succeeded', 'charge.updated', 'customer.created', 'customer.deleted', 'customer.subscription.created', 'customer.subscription.deleted',
         'customer.subscription.paused', 'customer.subscription.trial_will_end', 'customer.subscription.updated', 'customer.updated', 'invoice.created', 'invoice.deleted', 'invoice.finalized',
-        'invoice.marked_uncollectible', 'invoice.paid', 'invoice.payment_action_required', 'invoice.payment_failed', 'invoice.payment_succeeded', 'invoice.sent', 'invoice.updated', 'invoice.voided', 'invoiceitem.created', 'invoiceitem.deleted',
-        'payment_intent.amount_capturable_updated', 'payment_intent.canceled', 'payment_intent.created', 'payment_intent.payment_failed',
+        'invoice.marked_uncollectible', 'invoice.paid', 'invoice.payment_action_required', 'invoice.payment_failed', 'invoice.payment_succeeded', 'invoice.sent', 'invoice.upcoming', 'invoice.updated', 'invoice.voided', 'invoiceitem.created', 'invoiceitem.deleted',
+        'payment_intent.amount_capturable_updated', 'payment_intent.canceled', 'payment_intent.created', 'payment_intent.partially_funded', 'payment_intent.payment_failed',
         'payment_intent.processing', 'payment_intent.requires_action', 'payment_intent.succeeded', 'payment_method.attached',
         'payment_method.detached', 'payment_method.updated', 'price.created', 'price.updated', 'product.created', 'product.deleted', 'product.updated',
         'refund.created', 'refund.failed', 'refund.updated', 'setup_intent.canceled', 'setup_intent.created', 'setup_intent.requires_action',
@@ -114,14 +114,24 @@ final class Events
             'requires_confirmation' => null, // The server still has to confirm it, and nothing is sent.
             default => $payment->status,
         };
-        $this->charge($payment);
+        $isByCard = ($payment->latestCharge?->type() ?? PaymentTypes::CARD) === PaymentTypes::CARD;
+        if ($isByCard) {
+            $this->charge($payment);
+        }
         if ($name !== null) {
             $this->record("payment_intent.{$name}", $payment);
         }
+        if (! $isByCard && $payment->status !== 'canceled') { // Stripe then only sends the event of the payment. Checked in Stripe test mode on 2026-12-28.
+            $this->charge($payment);
+        }
     }
 
-    /** What has happened to the last charge of a payment since its last event. Nothing is known about one whose money is on its way. */
-    public function charge(PaymentIntent $payment, ?Charge $charge = null): void
+    /**
+     * What has happened to the last charge of a payment since its last event. Nothing is known about a card whose money is on its way.
+     *
+     * @param  bool  $isSilent  Whether only the payment has an event about it.
+     */
+    public function charge(PaymentIntent $payment, ?Charge $charge = null, bool $isSilent = false): void
     {
         $charge ??= $payment->latestCharge;
         if ($charge === null || ! $charge->isKnown()) {
@@ -129,15 +139,16 @@ final class Events
         }
         $shown = $this->decoded($charge);
         $previous = $charge->announced === null ? [] : $this->difference($charge->announced, $shown);
+        $isNews = $charge->announced === null || ($charge->announced['status'] ?? null) === 'pending';
         $type = match (true) {
-            $charge->announced === null => $charge->hasFailed() ? 'charge.failed' : 'charge.succeeded',
+            $isNews && ($previous !== [] || $charge->announced === null) => "charge.{$charge->status()}",
             isset($previous['captured']) => 'charge.captured',
             isset($previous['amount_refunded']) => 'charge.refunded',
             $previous !== [] => 'charge.updated',
             default => null,
         };
-        if ($type !== null) {
-            $this->record($type, $charge, $charge->announced === null ? null : $previous);
+        if ($type !== null && ! $isSilent) {
+            $this->record($type, $charge, $isNews ? null : $previous);
         }
         $charge->announced = $shown;
     }
@@ -303,7 +314,7 @@ final class Events
             'pending_webhooks' => 1, // The delivery to your application, which has not answered yet.
             'request' => $this->request,
             'type' => $type,
-        ], JSON_THROW_ON_ERROR), $account);
+        ], JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION), $account);
     }
 
     /**
@@ -313,7 +324,7 @@ final class Events
      */
     private function sendsRefundEvents(): bool
     {
-        return $this->version() !== ApiVersion::August2023;
+        return ! $this->version()->isBefore(ApiVersion::October2024);
     }
 
     /** Whether there has been a request, which decides the API version of the events. */
@@ -336,7 +347,7 @@ final class Events
     /** @return array<array-key, mixed> */
     private function decoded(Customer|Refund|PaymentMethod|Product|Price|Subscription|Invoice|Charge|Discount|Record $object): array
     {
-        $decoded = json_decode(json_encode($object->toArray($this->version()), JSON_THROW_ON_ERROR), true, flags: JSON_THROW_ON_ERROR);
+        $decoded = json_decode(json_encode($object->toArray($this->version()), JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION), true, flags: JSON_THROW_ON_ERROR);
 
         return is_array($decoded) ? $decoded : [];
     }

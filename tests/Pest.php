@@ -2,8 +2,13 @@
 
 declare(strict_types=1);
 
+use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
+use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use JonoBuilds\StripeFake\WebhookEvent;
 use Stripe\ApiRequestor;
+use Stripe\Billing\Meter;
+use Stripe\Checkout\Session;
 use Stripe\Event;
 use Stripe\Invoice;
 use Stripe\PaymentIntent;
@@ -49,11 +54,6 @@ function confirmed(string $paymentMethod = 'pm_card_visa', array $extra = []): a
         'confirm' => true,
         'payment_method' => $paymentMethod,
     ] + (isset($extra['return_url']) ? [] : ['automatic_payment_methods' => ['enabled' => true, 'allow_redirects' => 'never']]);
-}
-
-function onStripePhp12(): bool
-{
-    return version_compare(Stripe\Stripe::VERSION, '13.0.0', '<');
 }
 
 /** The ID of a payment that is authorised and waiting to be captured. */
@@ -118,7 +118,7 @@ function invoiceOf(Subscription $subscription): Invoice
 /** @return array{int, int} When the current period starts and ends. */
 function periodOf(Subscription $subscription): array
 {
-    $holder = onStripePhp12() ? $subscription : $subscription->items->data[0];
+    $holder = Version::isBefore('2025-03-31.basil') ? $subscription : $subscription->items->data[0];
 
     return [$holder->current_period_start, $holder->current_period_end];
 }
@@ -126,9 +126,9 @@ function periodOf(Subscription $subscription): array
 /** The payment of the latest invoice. Newer API versions name it in a list. */
 function paymentOf(Subscription $subscription): PaymentIntent
 {
-    $invoice = stripe()->invoices->retrieve($subscription->latest_invoice, ['expand' => [onStripePhp12() ? 'payment_intent' : 'payments']]);
+    $invoice = stripe()->invoices->retrieve($subscription->latest_invoice, ['expand' => [Version::isBefore('2025-03-31.basil') ? 'payment_intent' : 'payments']]);
 
-    return onStripePhp12() ? $invoice->payment_intent : stripe()->paymentIntents->retrieve($invoice->payments->data[0]->payment->payment_intent);
+    return Version::isBefore('2025-03-31.basil') ? $invoice->payment_intent : stripe()->paymentIntents->retrieve($invoice->payments->data[0]->payment->payment_intent);
 }
 
 /** @return list<string> The types of the events since a request, in order. */
@@ -162,6 +162,16 @@ function weekly(int $amount = 1000): string
 function changeCard(Subscription $subscription, string $card): void
 {
     stripe()->customers->update($subscription->customer, ['invoice_settings' => ['default_payment_method' => savedCard($subscription->customer, $card)]]);
+}
+
+/** Whether the fake says that it does not support a request, and names what it does not know. */
+function saysUnsupported(string $named, Closure ...$calls): void
+{
+    $errors = array_map(thrownBy(...), $calls);
+    StripeFake::finish();
+    foreach ($errors as $error) {
+        expect($error)->toBeInstanceOf(UnsupportedRequest::class)->and($error->getMessage())->toContain($named);
+    }
 }
 
 /** What happens, and which events that sends. */
@@ -198,4 +208,41 @@ function invoiced(array $amounts, array $extra = [], array $ofItems = []): Invoi
     }
 
     return stripe()->invoices->create(['customer' => $customer, 'pending_invoice_items_behavior' => 'include'] + $extra);
+}
+
+/** @param  array<string, mixed>  $extra */
+function session(array $extra = []): Session
+{
+    return stripe()->checkout->sessions->create(array_filter($extra + [
+        'mode' => 'payment',
+        'success_url' => 'https://shop.test/thanks',
+        'line_items' => [['price_data' => ['currency' => 'gbp', 'unit_amount' => 1500, 'product_data' => ['name' => 'Mug']], 'quantity' => 2]],
+    ], fn (mixed $value): bool => $value !== null));
+}
+
+/** @return array<string, mixed> */
+function forPlan(): array
+{
+    $price = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 1200, 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => 'Pro']]);
+
+    return ['mode' => 'subscription', 'line_items' => [['price' => $price->id, 'quantity' => 1]]];
+}
+
+/** @return array{string, string} A subscription that is paid by use, and its item. Older API versions take usage records. */
+function metered(array $recurring = [], array $price = []): array
+{
+    $id = stripe()->prices->create($price + ['currency' => 'gbp', 'unit_amount' => 10, 'recurring' => ['interval' => 'month', 'usage_type' => 'metered', ...$recurring], 'product_data' => ['name' => 'Calls']])->id;
+    $subscription = stripe()->subscriptions->create(['customer' => member(), 'items' => [['price' => $id]]]);
+
+    return [$subscription->id, $subscription->items->data[0]->id];
+}
+
+function meter(string $formula = 'sum'): Meter
+{
+    return stripe()->billing->meters->create(['display_name' => 'Calls', 'event_name' => 'calls', 'default_aggregation' => ['formula' => $formula]]);
+}
+
+function used(string $customer, int $value, array $more = []): void
+{
+    stripe()->billing->meterEvents->create(['event_name' => 'calls', 'payload' => ['stripe_customer_id' => $customer, 'value' => (string) $value], ...$more]);
 }

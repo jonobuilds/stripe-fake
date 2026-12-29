@@ -23,6 +23,9 @@ final class Discount
 
     public ?string $invoice = null;
 
+    /** Only of a payment. Checked in Stripe test mode on 2026-12-29. */
+    public ?string $checkoutSession = null;
+
     public ?string $invoiceItem = null;
 
     /** Whether Stripe has counted it. A preview uses discounts that nobody gets. */
@@ -33,6 +36,9 @@ final class Discount
 
     /** Whether a quote has already counted it as a use of its coupon. */
     public bool $isCounted = false;
+
+    /** Whether the event about its promotion code does not say what changed. */
+    public bool $isCountedSilently = false;
 
     public bool $isDeleted = false;
 
@@ -79,32 +85,49 @@ final class Discount
     }
 
     /** What it takes off a sum, which is never more than that. */
-    public function of(int $sum): int
+    public function of(int $sum, string $currency): int
     {
         $percent = $this->coupon->values['percent_off'] ?? null;
 
-        return is_numeric($percent) ? Rounding::nearest($sum * $percent / 100) : min($sum, $this->coupon->number('amount_off'));
+        return is_numeric($percent) ? Rounding::nearest($sum * $percent / 100) : min($sum, self::amountOff($this->coupon, $currency) ?? 0);
+    }
+
+    /**
+     * What a coupon takes off in one currency, or null when it is not for that currency.
+     *
+     * @link https://docs.stripe.com/api/coupons/object#coupon_object-currency_options
+     */
+    public static function amountOff(Record $coupon, string $currency): ?int
+    {
+        $option = $coupon->map('currency_options')[$currency] ?? null;
+        $amount = is_array($option) ? $option['amount_off'] ?? null : null;
+
+        return is_int($amount) ? $amount : ($coupon->text('currency') === $currency ? $coupon->number('amount_off') : null);
     }
 
     /** @return array<string, mixed> */
     public function toArray(ApiVersion $version): array
     {
-        return [
+        $discount = Specification::only('discount', [
             'id' => $this->id,
             'object' => 'discount',
-            'checkout_session' => null,
+            'checkout_session' => $this->checkoutSession,
             'customer' => $this->isEstimate ? null : $this->customer,
-            ...($this->isDeleted ? ['deleted' => true] : ['end' => $this->end]),
+            'end' => $this->end,
             'invoice' => $this->invoice,
             'invoice_item' => $this->invoiceItem,
             'promotion_code' => $this->code?->id,
             'start' => $this->start,
             'subscription' => $this->subscription,
-            ...($version === ApiVersion::August2023 ? ['coupon' => $this->coupon->toArray($version)] : [
-                'customer_account' => null,
-                'source' => ['coupon' => $this->coupon->id, 'type' => 'coupon'],
-                'subscription_item' => $this->subscriptionItem,
-            ]),
-        ];
+            'coupon' => $this->coupon->toArray($version),
+            'customer_account' => null,
+            'source' => ['coupon' => $this->coupon->id, 'type' => 'coupon'],
+            'subscription_item' => $this->subscriptionItem,
+        ], $version);
+
+        // A deleted one says so in the place of its end.
+        return $this->isDeleted
+            ? array_combine(array_map(fn (string $name): string => $name === 'end' ? 'deleted' : $name, array_keys($discount)), array_replace($discount, ['end' => true]))
+            : $discount;
     }
 }

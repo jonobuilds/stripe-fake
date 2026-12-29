@@ -114,7 +114,7 @@ final readonly class InvoiceLineChanges implements Endpoints
 
             return;
         }
-        $hasPrice = isset($line['pricing']) || isset($line['price_data']);
+        $hasPrice = isset($line['price']) || isset($line['pricing']) || isset($line['price_data']);
         $this->items->create($request->through('POST', '/v1/invoiceitems', ['customer' => $invoice->customer->id, 'invoice' => $invoice->id, ...($hasPrice ? [] : ['currency' => $invoice->currency]), ...$line]), $version);
     }
 

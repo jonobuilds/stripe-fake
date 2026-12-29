@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Invoice;
-use Stripe\Util\ApiVersion;
 
 /** Stories about credit notes, which take something off an invoice. */
 final class CreditStories
@@ -70,7 +70,7 @@ final class CreditStories
             }),
             'credit with an earlier refund' => self::story([1000], true, function (Story $story, Invoice $invoice) {
                 $refund = $story->stripe->refunds->create(['payment_intent' => SubscriptionScenarios::paymentOf($story->stripe, $invoice), 'amount' => 250])->id;
-                $given = ApiVersion::CURRENT === '2023-08-16' ? ['refund' => $refund] : ['refunds' => [['refund' => $refund, 'amount_refunded' => 250]]];
+                $given = Version::isBefore('2025-03-31.basil') ? ['refund' => $refund] : ['refunds' => [['refund' => $refund, 'amount_refunded' => 250]]];
                 $story->tell('created', fn () => $story->stripe->creditNotes->create(['invoice' => $invoice->id, 'amount' => 250] + $given));
                 $story->tell('again', fn () => $story->stripe->creditNotes->create(['invoice' => $invoice->id, 'amount' => 250] + $given));
             }),

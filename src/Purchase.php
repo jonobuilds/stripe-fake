@@ -11,7 +11,7 @@ namespace JonoBuilds\StripeFake;
  */
 final readonly class Purchase
 {
-    public function __construct(public string $customer, public ?string $account, public ?string $currency, public ?int $amount, public int $now) {}
+    public function __construct(public string $customer, public ?string $account, public ?string $currency, public ?int $amount, public int $now, public bool $isInCheckout = false) {}
 
     public static function of(Subscription $subscription): self
     {

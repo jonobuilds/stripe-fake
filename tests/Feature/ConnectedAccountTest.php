@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
+use Stripe\BaseStripeClient;
 use Stripe\StripeClient;
 
 beforeEach(function () {
@@ -87,4 +88,4 @@ it('stops the test for what it does not model', function (array $config, string 
         ->and(StripeFake::finish())->toHaveCount(1)->{0}->toContain($names);
 })->with(fn () => [
     'not an account ID' => [['stripe_account' => 'shop'], 'Stripe-Account'],
-] + (onStripePhp12() ? [] : ['context' => [['stripe_context' => 'acct_1'], 'Stripe-Context']]));
+] + (! str_contains((string) file_get_contents((string) (new ReflectionClass(BaseStripeClient::class))->getFileName()), 'stripe_context') ? [] : ['context' => [['stripe_context' => 'acct_1'], 'Stripe-Context']]));

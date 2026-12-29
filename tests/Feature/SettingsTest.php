@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 
 beforeEach(function () {
     $this->fake = StripeFake::install();
@@ -26,7 +27,7 @@ it('keeps the secrets of an app', function () {
 it('keeps alerts about usage', function () {
     $meter = stripe()->billing->meters->create(['display_name' => 'Calls', 'event_name' => 'calls', 'default_aggregation' => ['formula' => 'sum']])->id;
     $of = stripe()->billing->alerts;
-    $alert = $of->create(['alert_type' => 'usage_threshold', 'title' => 'Many calls', 'usage_threshold' => ['gte' => 100, 'meter' => $meter, 'recurrence' => 'one_time']]);
+    $alert = $of->create(['alert_type' => 'usage_threshold', 'title' => 'Many calls', Version::isBefore('2024-09-30.acacia') ? 'usage_threshold_config' : 'usage_threshold' => ['gte' => 100, 'meter' => $meter, 'recurrence' => 'one_time']]);
 
     expect($alert->status)->toBe('active')
         ->and($of->deactivate($alert->id)->status)->toBe('inactive')
@@ -35,7 +36,7 @@ it('keeps alerts about usage', function () {
         ->and($of->all(['meter' => 'mtr_other'])->data)->toBe([])
         ->and($of->archive($alert->id)->status)->toBe('archived')
         ->and(thrownBy(fn () => $of->retrieve($alert->id))->getHttpStatus())->toBe(404);
-})->skip(onStripePhp12(...), 'Alerts are newer than this version.');
+})->skip(! Version::has('Billing\Alert'), 'Alerts are newer than this version.');
 
 // https://docs.stripe.com/api/payment_method_domains
 it('registers a domain for wallets', function () {
@@ -74,10 +75,10 @@ it('changes when money is paid out', function () {
         ->and($payments->payouts->statement_descriptor)->toBe('SHOP')
         ->and($payments->settlement_timing->delay_days)->toBe(7)
         ->and($payments->debit_negative_balances)->toBeTrue();
-})->skip(onStripePhp12(...), 'Balance settings are newer than this version.');
+})->skip(! Version::has('BalanceSettings'), 'Balance settings are newer than this version.');
 
 // Checked in Stripe test mode on 2026-12-28.
 it('has no templates for invoices', function () {
     expect(stripe()->invoiceRenderingTemplates->all()->data)->toBe([])
         ->and(thrownBy(fn () => stripe()->invoiceRenderingTemplates->retrieve('inrtem_nope'))->getStripeParam())->toBe('template');
-})->skip(onStripePhp12(...), 'Templates are newer than this version.');
+})->skip(! Version::has('InvoiceRenderingTemplate'), 'Templates are newer than this version.');

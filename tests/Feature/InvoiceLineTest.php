@@ -3,10 +3,11 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 
 beforeEach(function () {
     $this->fake = StripeFake::install();
-})->skip(onStripePhp12(...), 'These endpoints are newer than this version.');
+})->skip(! Version::has('Invoice', 'addLines'), 'These endpoints are newer than this version.');
 
 /** The ID of a draft with a mug for 10.00 GBP and a spoon for 3.00 GBP. */
 function draftWithLines(): string
@@ -78,4 +79,4 @@ it('pays an invoice with a payment that was made before', function () {
     expect($invoice->status)->toBe('open')
         ->and($paid->status)->toBe('paid')
         ->and(stripe()->invoicePayments->all(['invoice' => $id, 'status' => 'paid'])->data[0]->payment->payment_intent)->toBe($payment);
-});
+})->skip(! Version::has('Invoice', 'attachPayment'), 'This endpoint is newer than this version.');

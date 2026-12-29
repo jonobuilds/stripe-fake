@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
+use JonoBuilds\StripeFake\CheckoutPage;
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\OpenApi;
+use JonoBuilds\StripeFake\Tests\Version;
 use JonoBuilds\StripeFake\WebhookEvent;
 use RuntimeException;
 use Stripe\ApiResource;
@@ -14,10 +17,10 @@ use Stripe\Collection;
 use Stripe\Event;
 use Stripe\Exception\ApiErrorException;
 use Stripe\Exception\CardException;
+use Stripe\Exception\InvalidRequestException;
 use Stripe\SearchResult;
 use Stripe\StripeClient;
 use Stripe\StripeObject;
-use Stripe\Util\ApiVersion;
 
 /**
  * Steps that an application takes, with the whole of every answer. The fake and Stripe have to tell the same story.
@@ -27,21 +30,21 @@ use Stripe\Util\ApiVersion;
 final class Story
 {
     /** What the fake says in its own words, or what only Stripe knows. */
-    private const OWN_WORDS = ['client_secret', 'fingerprint', 'hosted_invoice_url', 'invoice_pdf', 'invoice_prefix', 'message', 'number', 'pdf', 'receipt_url', 'url'];
+    private const OWN_WORDS = ['bank_name', 'client_secret', 'fingerprint', 'hosted_instructions_url', 'hosted_verification_url', 'hosted_invoice_url', 'invoice_pdf', 'invoice_prefix', 'message', 'number', 'pdf', 'receipt_url', 'url'];
 
     /** What depends on the settings of the account, on the clock of the test or on when Stripe gets round to it. */
     private const LEFT_OUT = [
-        'account_country', 'account_name', 'advice_code', 'authorization_code', 'available_on', 'balance_type', 'calculated_statement_descriptor', 'allowed_payment_method_types', 'amount_paid_off_stripe', 'doc_url', 'client_ip', 'size', 'exchange_rate', 'fee', 'fee_details', 'managed_payments', 'adaptive_pricing', 'branding_settings', 'net', 'network_transaction_id', 'outcome', 'network_decline_code', 'next_payment_attempt', 'payment_details',
+        'account_country', 'account_name', 'advice_code', 'authorization_code', 'available_on', 'balance_type', 'calculated_statement_descriptor', 'allowed_payment_method_types', 'amount_paid_off_stripe', 'doc_url', 'client_ip', 'size', 'exchange_rate', 'expected_debit_date', 'financial_addresses', 'fee', 'fee_details', 'managed_payments', 'adaptive_pricing', 'branding_settings', 'net', 'network_transaction_id', 'outcome', 'network_decline_code', 'next_payment_attempt', 'payment_details',
         'payment_method_configuration_details', 'payment_method_options', 'payment_method_type', 'reference', 'reference_status', 'payment_method_types', 'rendering', 'test_clock', 'use_stripe_sdk',
     ];
 
     /** Stripe writes its events in the version of the account, which names these in another way. */
     private const NAMED_OTHERWISE = ['amount_paid', 'amount_remaining', 'automatically_finalizes_at', 'charge', 'coupon', 'current_period_end', 'current_period_start', 'discount', 'discounts', 'items', 'paid_out_of_band', 'payment_intent', 'source', 'starting_balance', 'status_details', 'tax', 'total_pretax_credit_amounts', 'total_tax_amounts', 'total_taxes'];
 
-    /** Stripe sends these by itself some days before, which the fake does not do. */
+    /** Stripe sends these by itself some days before, which the fake only does with a test clock of its own. */
     private const EARLY = ['customer.subscription.trial_will_end', 'invoice.upcoming'];
 
-    private readonly int $start;
+    public readonly int $start;
 
     private ?string $clock = null;
 
@@ -70,7 +73,7 @@ final class Story
     /** @return array<string, Closure(self): void> */
     public static function all(): array
     {
-        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...CreditStories::all(), ...QuoteStories::all(), ...ScheduleStories::all(), ...OtherStories::all()];
+        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...CreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all()];
     }
 
     /** @return array<string, mixed> The whole story. */
@@ -159,23 +162,50 @@ final class Story
      * The customer fills in the page of Checkout. Stripe's own command line tool does it like this in test mode, and only the error is kept.
      *
      * @param  string|null  $card  A test token without "tok_". Null when nothing has to be paid.
+     * @param  array<string, mixed>|null  $shipping
      */
-    public function completes(string $session, ?string $card = 'visa'): void
+    public function completes(string $session, ?string $card = 'visa', ?array $shipping = null): void
     {
         $details = ['name' => 'Sam', 'email' => 'sam@example.com', 'address' => ['country' => 'GB', 'postal_code' => 'LS1 1AA']];
         if ($this->fake !== null) {
             $page = $this->fake->checkout($session);
-            $card !== null && str_contains($card, 'Declined') ? $page->declines() : $page->completes($card === null ? null : "pm_card_{$card}", $details);
+            $card !== null && str_contains($card, 'Declined') ? $page->declines() : $page->completes($card === null ? null : "pm_card_{$card}", $details + ($shipping === null ? [] : ['shipping' => $shipping]));
 
             return;
         }
         $params = $card === null ? ['customer_data' => ['email' => $details['email'], 'name' => $details['name']]] : ['payment_method' => $this->stripe->paymentMethods->create(['type' => 'card', 'card' => ['token' => "tok_{$card}"], 'billing_details' => $details])->id];
+        $params += $shipping === null ? [] : ['shipping' => $shipping];
         $total = $this->stripe->checkout->sessions->retrieve($session)->amount_total;
+        if ($total !== null) { // With a promotion code only the page itself knows it in older API versions.
+            $summary = $this->stripe->request('get', "/v1/payment_pages/{$session}", [], [])->toArray()['total_summary'] ?? null;
+            $total = is_array($summary) ? $summary['due'] ?? $total : $total;
+        }
         try {
             $this->stripe->request('post', "/v1/payment_pages/{$session}/confirm", $params + ($total === null ? [] : ['expected_amount' => $total]), []);
         } catch (CardException) {
             // The page shows the error, and the customer can try again.
         }
+    }
+
+    /**
+     * The customer changes something on the page of Checkout before they pay, as the page itself does it. Kept is whether it was possible.
+     *
+     * @param  array<string, string|array<string, int|string>>  $change  Such as a promotion_code.
+     * @param  Closure(CheckoutPage): void  $inTheFake
+     */
+    public function changesPage(string $step, string $session, array $change, Closure $inTheFake): void
+    {
+        try {
+            $this->fake === null ? $this->stripe->request('post', "/v1/payment_pages/{$session}", $change, []) : $inTheFake($this->fake->checkout($session));
+            $this->told[$step] = 'done';
+        } catch (InvalidRequestException|StripeFakeException) {
+            $this->told[$step] = 'refused';
+        }
+    }
+
+    public function entersCode(string $step, string $session, string $code): void
+    {
+        $this->changesPage($step, $session, ['promotion_code' => $code], fn (CheckoutPage $page) => $page->entersPromotionCode($code));
     }
 
     public function chooseCard(string $card): string
@@ -308,7 +338,7 @@ final class Story
                 is_array($value) => $this->comparable($value),
                 is_int($value) && $value > 1_000_000_000 => 'hour '.(int) round(($value - $this->start) / 3600),
                 $name === 'description' && is_string($value) && str_starts_with($value, 'Chargeback ') => substr($value, 0, 21),
-                $name === 'description' && is_string($value) && preg_match('/^(\d+ × |Trial |Free trial |Unused time|Remaining time|Time on )/u', $value) === 1 => 'made by Stripe',
+                $name === 'description' && is_string($value) && preg_match('/^(\d+ × |Trial |Free trial |Unused time|Remaining time|Time on |.* \(tier \d)/iu', $value) === 1 => 'made by Stripe',
                 is_string($value) && preg_match('/^([a-z]+(?:_[a-z]+)*)_(?=[A-Za-z0-9]*[A-Z0-9])[A-Za-z0-9]{8,}$/', $value, $match) === 1 => "<{$match[1]}>",
                 is_string($value) && ($this->met[$value] ?? null) === 'coupon' => '<coupon>',
                 default => $value,
@@ -367,15 +397,17 @@ final class Story
         $found = [];
         foreach ($events as $event) {
             $object = $event->data->object;
-            $isMet = ($this->customer !== '' && ($object->customer ?? null) === $this->customer) || $object->id === $this->customer || isset($this->met[$object->id]);
+            // Stripe writes events for its newest API version, in which a refund names its customer.
+            $isNamed = $object->object !== 'refund' || ! Version::isBefore('2026-07-29.dahlia');
+            $isMet = ($this->customer !== '' && ($object->customer ?? null) === $this->customer && $isNamed) || $object->id === $this->customer || isset($this->met[$object->id]);
             $isLeftOut = str_starts_with($event->type, 'charge.') && (! $this->followsCharges || ($event->request?->id === null && ! str_starts_with($event->type, 'charge.dispute.')));
             // The older version of the API has no events about refunds, and the newer one adds the reference later.
-            $isLeftOut = $isLeftOut || $event->type === 'refund.updated' || ($event->type === 'refund.created' && ApiVersion::CURRENT === '2023-08-16');
+            $isLeftOut = $isLeftOut || $event->type === 'refund.updated' || ($event->type === 'refund.created' && Version::isBefore('2024-10-28.acacia'));
             if (! $isMet || $isLeftOut || in_array($event->type, self::EARLY, true)) {
                 continue;
             }
             $seen = Scenarios::event($event);
-            $seen[2] = array_values(array_diff($seen[2], ['amount_paid_off_stripe', 'plan', 'quantity', 'receipt_url', 'rendering', 'starting_balance'], ApiVersion::CURRENT === '2023-08-16' ? self::NAMED_OTHERWISE : []));
+            $seen[2] = array_values(array_diff($seen[2], ['amount_paid_off_stripe', 'plan', 'quantity', 'receipt_url', 'rendering', 'starting_balance'], Version::isBefore('2026-12-16.endive') ? self::NAMED_OTHERWISE : []));
             // Stripe is sometimes so quick that the invoice is paid already when it says that it is finalised.
             $found[] = in_array($event->type, ['invoice.created', 'invoice.finalized'], true) ? [$event->type, null, $seen[2]] : $seen;
         }

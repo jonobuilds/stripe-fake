@@ -45,7 +45,7 @@ final class Product
      */
     public function toArray(ApiVersion $version): array
     {
-        return [
+        return Specification::only('product', [
             'id' => $this->id,
             'object' => 'product',
             'active' => $this->isActive,
@@ -63,7 +63,9 @@ final class Product
             'unit_label' => $this->unitLabel,
             'updated' => $this->updated,
             'url' => $this->url,
-            ...$version->ownProductFields(),
-        ];
+            'features' => [],
+            'marketing_features' => [],
+            'tax_details' => null,
+        ], $version);
     }
 }

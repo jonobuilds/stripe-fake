@@ -101,6 +101,7 @@ final readonly class CustomerPortal implements Endpoints
             $features['subscription_cancel']['cancellation_reason'] = $reason + self::FEATURES['subscription_cancel']['cancellation_reason'];
         }
         $new['features'] = $features;
+        $new['features.subscription_update.products'] = is_array($features['subscription_update'] ?? null) ? $features['subscription_update']['products'] ?? null : null; // Only shown when expanded.
         if (is_array($given['login_page'] ?? null)) {
             $isOn = ($given['login_page']['enabled'] ?? false) === true;
             $new['login_page'] = ['enabled' => $isOn, 'url' => $isOn ? 'https://billing.stripe.com/p/login/test_'.bin2hex(random_bytes(9)) : null];

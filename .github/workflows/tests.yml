@@ -82,3 +82,39 @@ jobs:
         run: sudo unshare --net sudo -u "$USER" env "PATH=$PATH" vendor/bin/pest
       - name: Test in parallel without a network
         run: sudo unshare --net sudo -u "$USER" env "PATH=$PATH" vendor/bin/pest --parallel
+
+  # The last release of every major version in between.
+  releases:
+    name: stripe-php ${{ matrix.stripe }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        stripe: ['13.18.1', '14.10.1', '15.10.1', '16.6.1', '17.6.1', '18.2.1', '19.4.2', '20.3.2', '21.3.3', '22.1.0', '23.1.0']
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+          tools: composer:v2
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/composer/files
+          key: composer-${{ matrix.stripe }}-8.4-${{ hashFiles('composer.json') }}
+          restore-keys: composer-
+      - name: Install
+        run: |
+          composer require --no-interaction --no-update "stripe/stripe-php:${{ matrix.stripe }}"
+          composer require --no-interaction --no-update --dev "pestphp/pest:^4.0"
+          composer update --no-interaction --no-progress --prefer-dist
+      # The tests run in an empty network namespace, so any request to Stripe fails.
+      - name: Test without a network
+        run: |
+          if sudo unshare --net curl --silent --max-time 5 https://api.stripe.com; then
+            echo 'The network is not blocked.' && exit 1
+          fi
+          sudo unshare --net sudo -u "$USER" env "PATH=$PATH" vendor/bin/pest --parallel

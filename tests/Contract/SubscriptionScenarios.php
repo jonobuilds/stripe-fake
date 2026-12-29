@@ -5,11 +5,11 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use JonoBuilds\StripeFake\Tests\OpenApi;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Invoice;
 use Stripe\StripeClient;
 use Stripe\StripeObject;
 use Stripe\Subscription;
-use Stripe\Util\ApiVersion;
 
 /** The scenarios about subscriptions and their first invoice. Each one deletes its customers, so nothing goes on being billed. */
 final class SubscriptionScenarios
@@ -91,9 +91,9 @@ final class SubscriptionScenarios
                     'subscription' => self::each($kind, [
                         'customer', 'customer.subscriptions', 'default_payment_method', 'items', 'items.data', 'items.data.price', 'items.data.price.product', 'items.data.nonsense', 'items.nonsense', 'latest_invoice',
                         'latest_invoice.customer', 'latest_invoice.lines', 'latest_invoice.payment_intent', 'latest_invoice.payment_intent.payment_method', 'latest_invoice.payment_intent.latest_charge.customer', 'latest_invoice.nonsense', 'latest_invoice.lines.data.price',
-                        'latest_invoice.lines.data.price.product', 'pending_setup_intent', 'nonsense', ...(self::isOlder() ? ['latest_invoice.subscription', 'latest_invoice.charge'] : ['latest_invoice.confirmation_secret', 'latest_invoice.payments', 'latest_invoice.payments.data.payment', 'latest_invoice.payments.data.payment.payment_intent', 'latest_invoice.parent.subscription_details.subscription']),
+                        'latest_invoice.lines.data.price.product', 'pending_setup_intent', 'nonsense', ...(Version::isBefore('2025-03-31.basil') ? ['latest_invoice.subscription', 'latest_invoice.charge'] : ['latest_invoice.confirmation_secret', 'latest_invoice.payments', 'latest_invoice.payments.data.payment', 'latest_invoice.payments.data.payment.payment_intent', 'latest_invoice.parent.subscription_details.subscription']),
                     ]),
-                    'invoice' => self::each($kindOfInvoice, ['lines.data.price.product', ...(self::isOlder() ? ['payment_intent.invoice'] : ['payments.data.payment.payment_intent', 'confirmation_secret'])]),
+                    'invoice' => self::each($kindOfInvoice, ['lines.data.price.product', ...(Version::isBefore('2025-03-31.basil') ? ['payment_intent.invoice'] : ['payments.data.payment.payment_intent', 'confirmation_secret'])]),
                     'list' => self::kind($stripe->subscriptions->all(['customer' => $customer, 'expand' => ['data.latest_invoice', 'data.default_payment_method']])->data[0], 'latest_invoice'),
                     'canceled' => self::kind($stripe->subscriptions->cancel($id, ['expand' => ['latest_invoice.customer']]), 'latest_invoice.customer'),
                     'none left' => count($stripe->customers->retrieve($customer, ['expand' => ['subscriptions']])->subscriptions->data ?? []),
@@ -257,7 +257,7 @@ final class SubscriptionScenarios
                     'no items' => $try(['customer' => $customer]),
                     'second currency' => $try(['customer' => $customer, 'items' => [['price' => self::price($stripe, ['currency' => 'usd'])]]]),
                     'customer' => $stripe->customers->retrieve($customer)->currency,
-                    ...(self::isOlder() ? ['two intervals' => $try(['customer' => $customer, 'items' => [['price' => $price], ['price' => self::price($stripe, ['recurring' => ['interval' => 'year']])]]])] : []),
+                    ...(Version::isBefore('2025-09-30.clover') ? ['two intervals' => $try(['customer' => $customer, 'items' => [['price' => $price], ['price' => self::price($stripe, ['recurring' => ['interval' => 'year']])]]])] : []),
                 ];
             }),
             'subscribe with a given card' => fn (StripeClient $stripe) => self::for($stripe, null, function (string $customer) use ($stripe) {
@@ -520,9 +520,9 @@ final class SubscriptionScenarios
 
     public static function paymentOf(StripeClient $stripe, string|Invoice $invoice): ?string
     {
-        $invoice = $stripe->invoices->retrieve(is_string($invoice) ? $invoice : (string) $invoice->id, ['expand' => self::isOlder() ? [] : ['payments']])->toArray();
+        $invoice = $stripe->invoices->retrieve(is_string($invoice) ? $invoice : (string) $invoice->id, ['expand' => Version::isBefore('2025-03-31.basil') ? [] : ['payments']])->toArray();
 
-        return self::isOlder() ? $invoice['payment_intent'] : $invoice['payments']['data'][0]['payment']['payment_intent'] ?? null;
+        return Version::isBefore('2025-03-31.basil') ? $invoice['payment_intent'] : $invoice['payments']['data'][0]['payment']['payment_intent'] ?? null;
     }
 
     /** @return array<string, mixed> The documented part of an object, without IDs. Times count from its start. */
@@ -592,10 +592,5 @@ final class SubscriptionScenarios
         }
 
         return ['kind' => is_string($value) ? 'id' : ($value === null ? null : $value['object'] ?? 'plain')];
-    }
-
-    private static function isOlder(): bool
-    {
-        return ApiVersion::CURRENT === '2023-08-16';
     }
 }

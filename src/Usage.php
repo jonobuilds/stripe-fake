@@ -17,17 +17,28 @@ use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
  */
 final class Usage
 {
-    /** The older API version leaves five minutes at the end of a period to the next one, and newer versions a second. */
-    private const OLDER_MARGIN = 300;
+    /** Usage records leave five minutes at the end of a period to the next one. Checked in Stripe test mode on 2026-12-28. */
+    private const MARGIN_OF_RECORDS = 300;
 
-    /** @var array<string, list<array{at: int, value: float, id: string|null}>> By the ID of the subscription item. */
+    /** @var array<string, list<array{at: int, value: float, id: string|null, number: int}>> By the ID of the subscription item. */
     private array $used = [];
+
+    private int $reports = 0;
 
     public function __construct(private readonly Events $events, private readonly Credits $credits) {}
 
     public function add(SubscriptionItem $item, float $value, int $at, ?string $id = null): void
     {
-        $this->used[$item->id][] = ['at' => $at, 'value' => $value, 'id' => $id];
+        $this->used[$item->id][] = ['at' => $at, 'value' => $value, 'id' => $id, 'number' => ++$this->reports];
+    }
+
+    /**
+     * From now on, a meter counts for the new price of an item. Stripe begins with the minute of the change, so that what was used in that
+     * minute counts for the new price too. Here only what is reported after the change does. Checked in Stripe test mode on 2026-12-29.
+     */
+    public function startAgain(SubscriptionItem $item, int $now): SubscriptionItem
+    {
+        return $item->countedFrom($this->reports, intdiv($now, 60) * 60);
     }
 
     /** What was used at one moment is this much, whatever was reported before. */
@@ -55,45 +66,75 @@ final class Usage
         unset($this->used[$item]);
     }
 
-    /** The line for what was used, before the current period of a subscription. Null when there was no period yet. */
-    public function line(Subscription $subscription, SubscriptionItem $item, string $product): ?InvoiceLine
+    /** @return list<InvoiceLine> What was used before the current period of a subscription. None when there was no period yet. */
+    public function lines(Subscription $subscription, SubscriptionItem $item, string $product): array
     {
-        if ($this->isOlder() && ! $subscription->hasBegun) {
-            return $this->describe($subscription, $item, $product, $subscription->periodStart, $subscription->periodEnd - self::OLDER_MARGIN, 0);
+        if ($subscription->isClassic() && ! $subscription->hasBegun) {
+            return [InvoiceLine::ofNothing($subscription, $item->used(0), $product, ['start' => self::firstStart($subscription, $item), 'end' => self::edge($item, $subscription->periodEnd)])];
         }
 
-        return $subscription->hasBegun ? $this->until($subscription, $item, $product, $subscription->previousStart(), $subscription->periodStart) : null;
+        return $subscription->hasBegun ? $this->until($subscription, $item, $product, $subscription->previousStart(), $subscription->periodStart) : [];
     }
 
-    /** The line for the current period of a subscription that ends now. */
-    public function lastLine(Subscription $subscription, SubscriptionItem $item, string $product): InvoiceLine
+    /** @return list<InvoiceLine> What was used in the current period of a subscription that ends then. */
+    public function lastLines(Subscription $subscription, SubscriptionItem $item, string $product, int $end): array
     {
-        return $this->until($subscription, $item, $product, $subscription->periodStart, $subscription->now(), isEnd: true);
+        return $this->until($subscription, $item, $product, $subscription->periodStart, $end, isEnd: true);
     }
 
-    private function until(Subscription $subscription, SubscriptionItem $item, string $product, int $from, int $to, bool $isEnd = false): InvoiceLine
+    /**
+     * What was used of an item that the flexible billing mode takes away, or that gets another price. Without any use it is there too, with what the first tier costs once.
+     *
+     * Checked in Stripe test mode on 2026-12-29, on 2025-06-30.basil, also with tiers and packages.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/billing-mode/compare "An invoice item is generated for unbilled usage"
+     */
+    public function ofRemoved(Subscription $subscription, SubscriptionItem $item, string $product): InvoiceItem
     {
-        $margin = $this->isOlder() ? self::OLDER_MARGIN : 1;
-        // The first period of all has no margin before it in the older version.
-        $start = $this->isOlder() && $from <= $subscription->startDate ? $from : $from - $margin;
-        $end = $isEnd ? $to : $to - $margin;
+        $lines = $this->lastLines($subscription, $item, $product, $subscription->now());
+        ['start' => $start, 'end' => $end] = $lines[0]->period();
+        $used = $this->total($item, $start, $end + 1);
+        $description = ($used > 0 ? "{$used} × " : '').$product.' from '.gmdate('d M Y', $start).' until '.gmdate('d M Y', $end);
+
+        return InvoiceItem::proration($subscription, $item, $item->price, $used, array_sum(array_map(fn (InvoiceLine $line): int => $line->amount(), $lines)), $description, $start, $end, null);
+    }
+
+    /** @return list<InvoiceLine> */
+    private function until(Subscription $subscription, SubscriptionItem $item, string $product, int $from, int $to, bool $isEnd = false): array
+    {
+        // With the classic billing mode, the first period of all has no edge.
+        $start = $subscription->isClassic() && $from <= $subscription->created ? self::firstStart($subscription, $item) : self::edge($item, $from);
+        $end = $isEnd ? ($item->price->meter === null ? $to : self::edge($item, $to + 59)) : self::edge($item, $to);
         $isFree = $subscription->trialEnd !== null && $to <= $subscription->trialEnd;
         if (! $isFree && $this->total($item, $start, $end) > 0 && $this->credits->has($subscription->customer, $subscription->account)) {
             throw new StripeFakeException("Stripe would take the billing credits of {$subscription->customer} off this invoice, which the fake does not do yet. Test metered use and credits apart.");
         }
 
-        return $this->describe($subscription, $item, $product, $start, $end, $isFree ? 0 : $this->total($item, $start, $isEnd ? $end + 1 : $end));
+        $period = ['start' => $start, 'end' => $end];
+
+        // Even a tiered price costs nothing in a trial. Checked with test clocks on 2026-12-28.
+        return $isFree
+            ? [InvoiceLine::ofNothing($subscription, $item->used(0), $product, $period, isTrial: true)]
+            : InvoiceLine::ofPeriod($subscription, $item->used($this->total($item, $start, $isEnd ? $end + 1 : $end)), $product, $period);
     }
 
-    private function describe(Subscription $subscription, SubscriptionItem $item, string $product, int $start, int $end, int $quantity): InvoiceLine
+    /**
+     * With the classic billing mode, usage records count from when the subscription was made, and a meter from when it began.
+     *
+     * Checked in Stripe test mode on 2026-12-29, on 2023-10-16, 2025-02-24.acacia and 2025-08-27.basil.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/backdating
+     */
+    private static function firstStart(Subscription $subscription, SubscriptionItem $item): int
     {
-        return InvoiceLine::ofPeriod($subscription, $item->used($quantity), $product, ['start' => $start, 'end' => $end]);
+        return $item->price->meter === null ? $subscription->created : $subscription->startDate;
     }
 
     /** What counts between two moments, the first one with it. */
     public function total(SubscriptionItem $item, int $from, int $to): int
     {
-        $all = $this->used[$item->id] ?? [];
+        $since = $item->price->meter === null ? null : $item->countsFrom;
+        $all = array_filter($this->used[$item->id] ?? [], fn (array $one): bool => $since === null || ($one['number'] > $since['number'] && $one['at'] >= $since['time']));
         usort($all, fn (array $one, array $other): int => $one['at'] <=> $other['at']);
         $before = array_column(array_filter($all, fn (array $one): bool => $one['at'] < $to), 'value');
         $values = array_column(array_filter($all, fn (array $one): bool => $one['at'] >= $from && $one['at'] < $to), 'value');
@@ -107,8 +148,21 @@ final class Usage
         });
     }
 
-    public function isOlder(): bool
+    /** @link https://docs.stripe.com/changelog/basil/2025-03-31/deprecate-legacy-usage-based-billing */
+    public function hasRecords(): bool
     {
-        return $this->events->version() === ApiVersion::August2023;
+        return $this->events->version()->isBefore(ApiVersion::March2025);
+    }
+
+    /**
+     * Where the usage of one period stops and that of the next one starts. A meter counts whole minutes.
+     *
+     * Checked with test clocks on 2026-12-28, on 2023-10-16, 2025-08-27.basil and 2025-09-30.clover.
+     *
+     * @link https://docs.stripe.com/api/billing/meter-event-summary/list
+     */
+    private static function edge(SubscriptionItem $item, int $at): int
+    {
+        return $item->price->meter === null ? $at - self::MARGIN_OF_RECORDS : intdiv($at, 60) * 60;
     }
 }

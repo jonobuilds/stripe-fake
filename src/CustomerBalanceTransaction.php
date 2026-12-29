@@ -21,10 +21,13 @@ final class CustomerBalanceTransaction
 
     public ?string $creditNote = null;
 
+    /** The page in Checkout that started the subscription of its invoice. */
+    public ?string $checkoutSession = null;
+
     /** @var array<array-key, mixed> */
     public array $metadata = [];
 
-    /** @param  'adjustment'|'applied_to_invoice'|'credit_note'|'unapplied_from_invoice'  $type */
+    /** @param  'adjustment'|'applied_to_invoice'|'credit_note'|'invoice_too_small'|'unapplied_from_invoice'  $type */
     public function __construct(
         public readonly string $customer,
         public readonly string $type,
@@ -45,7 +48,7 @@ final class CustomerBalanceTransaction
      */
     public function toArray(ApiVersion $version): array
     {
-        return [
+        return Specification::only('customer_balance_transaction', [
             'id' => $this->id,
             'object' => 'customer_balance_transaction',
             'amount' => $this->amount,
@@ -55,11 +58,12 @@ final class CustomerBalanceTransaction
             'customer' => $this->customer,
             'description' => $this->description,
             'ending_balance' => $this->endingBalance,
-            'invoice' => $this->invoice,
+            'invoice' => $this->checkoutSession === null ? $this->invoice : null,
             'livemode' => false,
             'metadata' => (object) $this->metadata,
             'type' => $this->type,
-            ...($version === ApiVersion::August2023 ? [] : ['checkout_session' => null, 'customer_account' => null]),
-        ];
+            'checkout_session' => $this->checkoutSession,
+            'customer_account' => null,
+        ], $version);
     }
 }

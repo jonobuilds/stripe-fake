@@ -26,6 +26,9 @@ final class Billing
     /** @var array<string, Invoice> */
     private array $invoices = [];
 
+    /** @var array<string, KeptPreview> By ID. */
+    private array $previews = [];
+
     /** @var array<string, InvoiceItem> */
     private array $items = [];
 
@@ -91,6 +94,23 @@ final class Billing
         $this->events->record('invoice.deleted', $whole);
     }
 
+    public function keepPreview(KeptPreview $preview): void
+    {
+        $this->previews[$preview->id] = $preview;
+    }
+
+    public function preview(string $id, ?string $account): ?KeptPreview
+    {
+        $preview = $this->previews[$id] ?? null;
+
+        return $preview?->account === $account ? $preview : null;
+    }
+
+    public function removePreview(KeptPreview $preview): void
+    {
+        unset($this->previews[$preview->id]);
+    }
+
     public function item(string $id, ?string $account): ?InvoiceItem
     {
         $item = $this->items[$id] ?? null;
@@ -134,21 +154,38 @@ final class Billing
     }
 
     /**
-     * What an invoice uses or leaves of the balance of the customer.
+     * What an invoice uses of the balance of the customer. An invoice that is too small to charge uses all of it, and leaves the sum for the next
+     * one. The transactions come from Stripe test mode, checked on 2026-12-29.
      *
      * @link https://docs.stripe.com/billing/customer/balance
+     * @link https://docs.stripe.com/api/customer_balance_transactions/object#customer_balance_transaction_object-type
      */
     public function applyBalance(Invoice $invoice): void
     {
-        $this->moveBalance($invoice, $invoice->balanceChange(), 'applied_to_invoice');
+        $left = $invoice->carriedOver();
+        $used = $invoice->balanceChange() - $left;
+        if ($left === 0 || $invoice->reason === 'manual' || $invoice->subscription?->isClassic() !== false) {
+            $this->moveBalance($invoice, ['applied_to_invoice' => $used, 'invoice_too_small' => $left]);
+
+            return;
+        }
+        // With the flexible billing mode, an invoice that is made at once has a single transaction, and Stripe sends its event twice.
+        if ($invoice->reason === 'subscription_cycle') {
+            $this->moveBalance($invoice, ['invoice_too_small' => $left, 'applied_to_invoice' => $used]);
+        } else {
+            $this->moveBalance($invoice, ['invoice_too_small' => $left + $used], isToldTwice: ! $invoice->isPaidInCheckout);
+        }
     }
 
-    /** @param  'applied_to_invoice'|'unapplied_from_invoice'  $type */
-    private function moveBalance(Invoice $invoice, int $amount, string $type): void
+    /** @param  array<'applied_to_invoice'|'invoice_too_small'|'unapplied_from_invoice', int>  $amounts  By type. */
+    private function moveBalance(Invoice $invoice, array $amounts, bool $isToldTwice = false): void
     {
-        if ($amount !== 0) {
-            $before = clone $invoice->customer;
+        $before = clone $invoice->customer;
+        foreach (array_filter($amounts) as $type => $amount) {
             $invoice->customer->addToBalance($amount, $invoice->currency, $type, $invoice);
+        }
+        $this->events->changed('customer.updated', $before, $invoice->customer);
+        if ($isToldTwice) {
             $this->events->changed('customer.updated', $before, $invoice->customer);
         }
     }
@@ -256,13 +293,15 @@ final class Billing
     }
 
     /**
-     * A credit note changes what is left to pay. When that is nothing, the invoice is paid.
+     * A credit note changes what is left to pay. When that is nothing, the invoice is paid. So it is when the rest is too small to charge,
+     * which is carried over then. Checked in Stripe test mode on 2026-12-29.
      *
      * @link https://docs.stripe.com/invoicing/integration/programmatic-credit-notes
      */
     public function credit(Invoice $invoice, int $amount, Invoice $before): void
     {
         $invoice->credit($amount);
+        $rest = $invoice->status === 'open' ? $invoice->leaveIfTooSmall() : 0;
         if ($invoice->status !== 'open' || $invoice->amountDue() > 0) {
             $this->events->changed('invoice.updated', $before, $invoice);
 
@@ -271,6 +310,7 @@ final class Billing
         $invoice->pay();
         $this->settled($invoice, $before);
         $this->cancelPayment($invoice);
+        $this->moveBalance($invoice, ['invoice_too_small' => $rest]);
     }
 
     public function creditCustomer(Invoice $invoice, int $amount, string $note): CustomerBalanceTransaction
@@ -293,9 +333,12 @@ final class Billing
         if ($subscription->goal !== null && $invoice->status !== 'paid') {
             return; // It can still be paid. Checked in Stripe test mode on 2026-12-28.
         }
-        if ($subscription->latestInvoice === $invoice && $subscription->pendingUpdate !== null) {
+        $isLatest = $subscription->latestInvoice === $invoice || ($subscription->status === 'unpaid' && $this->since($invoice) === []);
+        if ($isLatest && $subscription->pendingUpdate !== null) {
             $this->goOn($subscription, $invoice);
-        } elseif ($subscription->latestInvoice === $invoice && ! $subscription->hasEnded()) {
+        } elseif ($isLatest && $subscription->status === 'unpaid' && $invoice->status === 'void' && $this->isStillUnpaid($invoice)) {
+            return;
+        } elseif ($isLatest && ! $subscription->hasEnded()) {
             $previous = clone $subscription;
             $subscription->status = in_array($subscription->status, ['incomplete', 'past_due', 'unpaid'], true) ? 'active' : $subscription->status;
             if ($invoice->status === 'paid') {
@@ -304,6 +347,37 @@ final class Billing
             $this->events->changed('customer.subscription.updated', $previous, $subscription);
         }
         $this->markDelinquent($invoice, false);
+    }
+
+    /** @return list<Invoice> Those that the same subscription got after this one, without the voided ones. */
+    private function since(Invoice $invoice): array
+    {
+        $all = array_values(array_filter($this->invoices, fn (Invoice $one): bool => $one->subscription === $invoice->subscription));
+
+        return array_values(array_filter(array_slice($all, (int) array_search($invoice, $all, true) + 1), fn (Invoice $one): bool => $one->status !== 'void'));
+    }
+
+    /**
+     * Whether an older invoice decides that a subscription stays unpaid when its latest one is voided. The first one from there back that
+     * is paid or given up makes it active, and one that Stripe has stopped trying does not. No account with that setting was at hand.
+     *
+     * @link https://docs.stripe.com/billing/invoices/subscription#void-the-most-recent-invoice-of-a-subscription
+     */
+    private function isStillUnpaid(Invoice $voided): bool
+    {
+        foreach (array_reverse($this->invoices) as $invoice) {
+            if ($invoice->subscription !== $voided->subscription) {
+                continue;
+            }
+            if ($invoice->status === 'open' && $invoice->attemptCount > 0 && $invoice->nextAttemptAt === null) {
+                return true;
+            }
+            if (in_array($invoice->status, ['paid', 'uncollectible'], true)) {
+                return false;
+            }
+        }
+
+        return false;
     }
 
     /** What a paused subscription waited for is paid. The event about that still says trialing. Checked in Stripe test mode on 2026-12-28. */
@@ -366,7 +440,7 @@ final class Billing
             $this->bringBack($invoice);
         }
         $this->cancelPayment($invoice);
-        $this->moveBalance($invoice, -$invoice->balanceChange(), 'unapplied_from_invoice');
+        $this->moveBalance($invoice, ['unapplied_from_invoice' => -$invoice->balanceChange()]);
     }
 
     /** @link https://docs.stripe.com/api/invoices/mark_uncollectible */
@@ -520,7 +594,7 @@ final class Billing
         $this->events->changed('invoice.updated', $before, $invoice);
         $this->events->record('invoice.voided', $invoice);
         $this->cancelPayment($invoice);
-        $this->moveBalance($invoice, -$invoice->balanceChange(), 'unapplied_from_invoice');
+        $this->moveBalance($invoice, ['unapplied_from_invoice' => -$invoice->balanceChange()]);
     }
 
     private function cancelPayment(Invoice $invoice): void

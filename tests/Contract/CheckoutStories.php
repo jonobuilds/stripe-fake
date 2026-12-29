@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
-use Stripe\Util\ApiVersion;
+use JonoBuilds\StripeFake\Tests\Version;
 
 /** Stories about Checkout, payment links, shipping rates and the customer portal. */
 final class CheckoutStories
@@ -145,7 +145,7 @@ final class CheckoutStories
             },
             'checkout to save a card without a customer' => function (Story $story): void {
                 $sessions = $story->stripe->checkout->sessions;
-                $id = $story->tell('created', fn () => $sessions->create(['mode' => 'setup'] + (ApiVersion::CURRENT === '2023-08-16' ? ['payment_method_types' => ['card']] : ['currency' => 'gbp']) + self::THANKS))->id;
+                $id = $story->tell('created', fn () => $sessions->create(['mode' => 'setup'] + (Version::isBefore('2026-09-30.endive') ? ['payment_method_types' => ['card']] : ['currency' => 'gbp']) + self::THANKS))->id;
                 $story->completes($id);
                 $story->tell('saved', fn () => $sessions->retrieve($id, ['expand' => ['setup_intent']]));
             },
@@ -173,20 +173,20 @@ final class CheckoutStories
                 $story->tell('created', fn () => $story->stripe->checkout->sessions->create(['mode' => 'payment', 'line_items' => [self::MUGS], 'payment_method_types' => ['card']] + self::THANKS));
             },
             'checkout inside a page' => function (Story $story): void {
-                $isOlder = ApiVersion::CURRENT === '2023-08-16';
+                $isOlder = Version::isBefore('2026-03-25.dahlia');
                 $story->tell('created', fn () => $story->stripe->checkout->sessions->create(['mode' => 'payment', 'line_items' => [self::MUGS], 'ui_mode' => $isOlder ? 'embedded' : 'embedded_page', 'return_url' => 'https://shop.test/back']));
             },
             'expire a checkout' => function (Story $story): void {
                 $sessions = $story->stripe->checkout->sessions;
                 $id = $sessions->create(['mode' => 'payment', 'line_items' => [self::MUGS], 'customer' => $story->customer(null), 'metadata' => ['a' => 'b']] + self::THANKS)->id;
-                if (ApiVersion::CURRENT !== '2023-08-16') {
-                    $story->tell('changed', fn () => $sessions->update($id, ['metadata' => ['c' => 'd']]));
+                if (! Version::isBefore('2024-06-20')) { // The first releases with this API version have no method for it yet.
+                    $story->tell('changed', fn () => $story->stripe->request('post', "/v1/checkout/sessions/{$id}", ['metadata' => ['c' => 'd']], []));
                 }
                 $story->tell('expired', fn () => $sessions->expire($id));
                 $story->tell('again', fn () => $sessions->expire($id));
                 $story->tell('unknown', fn () => $sessions->retrieve('cs_test_doesNotExist'));
                 $story->tell('unknown to expire', fn () => $sessions->expire('cs_test_doesNotExist'));
-                if (ApiVersion::CURRENT !== '2023-08-16') {
+                if (! Version::isBefore('2023-10-16')) {
                     $story->tell('not complete', fn () => $sessions->all(['customer' => $sessions->retrieve($id)->customer, 'status' => 'complete']));
                 }
             },
@@ -270,7 +270,7 @@ final class CheckoutStories
             $story->tell('for a card', fn () => $portal->sessions->create(['customer' => $customer, 'configuration' => $id, 'flow_data' => ['type' => 'payment_method_update']]));
             $story->tell('unknown customer', fn () => $portal->sessions->create(['customer' => 'cus_doesNotExist', 'configuration' => $id]));
             $story->tell('unknown settings', fn () => $portal->sessions->create(['customer' => $customer, 'configuration' => 'bpc_doesNotExist']));
-            if (ApiVersion::CURRENT !== '2023-08-16') {
+            if (! Version::isBefore('2025-12-15.clover')) {
                 $story->tell('without a customer', fn () => $portal->sessions->create(['configuration' => $id]));
             }
             $story->tell('unknown', fn () => $portal->configurations->retrieve('bpc_doesNotExist'));

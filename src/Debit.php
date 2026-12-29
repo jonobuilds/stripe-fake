@@ -16,6 +16,7 @@ final readonly class Debit
     /**
      * @param  array{start: int, end: int}  $period  The time that it pays for.
      * @param  int  $length  How long the period would be if it was billed whole.
+     * @param  InvoiceItem|non-empty-list<InvoiceLine>  $source  A tiered price can have several lines.
      * @param  string|null  $invoice  The invoice of the line. An invoice item knows its own.
      * @param  int  $off  What discounts took off the whole period, which nobody gets back.
      */
@@ -25,7 +26,7 @@ final readonly class Debit
         public string $product,
         public array $period,
         public int $length,
-        private InvoiceItem|InvoiceLine $source,
+        private InvoiceItem|array $source,
         private ?string $invoice = null,
         public int $off = 0,
     ) {}
@@ -33,6 +34,11 @@ final readonly class Debit
     public function until(int $end): self
     {
         return new self($this->price, $this->quantity, $this->product, ['start' => $this->period['start'], 'end' => min($end, $this->period['end'])], $this->length, $this->source, $this->invoice, $this->off);
+    }
+
+    public function isFor(InvoiceItem $item): bool
+    {
+        return $this->source === $item;
     }
 
     /**
@@ -44,7 +50,7 @@ final readonly class Debit
     {
         $line = $this->line();
 
-        return $line === null
+        return $line === null && $this->source instanceof InvoiceItem
             ? ['invoice_item' => $this->source->id, 'type' => 'invoice_item']
             : ['invoice_line_item_details' => $line, 'type' => 'invoice_line_items'];
     }
@@ -56,8 +62,8 @@ final readonly class Debit
      */
     public function line(): ?array
     {
-        if ($this->source instanceof InvoiceLine) {
-            return ['invoice' => (string) $this->invoice, 'invoice_line_items' => [$this->source->id]];
+        if (is_array($this->source)) {
+            return ['invoice' => (string) $this->invoice, 'invoice_line_items' => array_column($this->source, 'id')];
         }
 
         return $this->source->invoice === null ? null : ['invoice' => $this->source->invoice->id, 'invoice_line_items' => [$this->source->lineId]];

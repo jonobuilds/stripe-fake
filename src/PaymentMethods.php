@@ -79,6 +79,9 @@ final readonly class PaymentMethods implements Endpoints
         if ($card->customer === null) {
             throw StripeError::cardNotSaved($id);
         }
+        if ($card->type() !== PaymentTypes::CARD && $params->has('card')) {
+            throw $params->unsupported("the card parameter for a payment method of type {$card->type()}");
+        }
         // Everything is read before anything changes, so that a refused update leaves the card as it was.
         [$month, $year] = $this->expiry($card, $params->nested('card', ['exp_month', 'exp_year']));
         $billingDetails = $card->billingDetails->with($params);
@@ -158,11 +161,11 @@ final readonly class PaymentMethods implements Endpoints
 
     private function cardsOf(string $customer, RecordedRequest $request, Parameters $params, ApiVersion $version): Response
     {
-        $params->oneOf('type', ['card']);
+        $type = $params->oneOf('type', [PaymentTypes::CARD, PaymentTypes::BANK_ACCOUNT]);
 
         return Page::of(
             $this->vault->cards($request->account()),
-            fn (PaymentMethod $card): bool => $card->customer === $customer,
+            fn (PaymentMethod $card): bool => $card->customer === $customer && ($type === null || $card->type() === $type),
             $params,
             $request->path,
             StripeError::noSuchCardInList(...),

@@ -6,6 +6,7 @@ namespace JonoBuilds\StripeFake;
 
 use Closure;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use LogicException;
 
 /**
@@ -25,11 +26,17 @@ final class PaymentIntents implements Endpoints
 
     private const CAPTURE = 'POST /v1/payment_intents/{intent}/capture';
 
+    /** How often a part can be captured before the last time. @link https://docs.stripe.com/payments/multicapture#capture-the-paymentintent */
+    private const CAPTURES = 50;
+
     /** @var list<Capture> */
     public array $captured = [];
 
     /** The payment that a customer or the application last tried to make. */
     public ?PaymentIntent $lastAttempted = null;
+
+    /** @var (Closure(Refund): Refund)|null Keeps the refund that Stripe made by itself. */
+    public ?Closure $afterRelease = null;
 
     /** @var array<string, PaymentIntent> */
     private array $payments = [];
@@ -40,6 +47,7 @@ final class PaymentIntents implements Endpoints
         private readonly Billing $billing,
         private readonly Connect $connect,
         private readonly ConfirmationTokens $tokens,
+        private readonly CashBalances $cash,
         public readonly OutcomeQueue $confirmations = new OutcomeQueue,
         public readonly OutcomeQueue $captures = new OutcomeQueue,
     ) {}
@@ -51,7 +59,6 @@ final class PaymentIntents implements Endpoints
             'POST /v1/payment_intents' => fn (RecordedRequest $request, ApiVersion $version): Response => $this->create($request, $version),
             'GET /v1/payment_intents/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->retrieve($request, $id, $version),
             'POST /v1/payment_intents/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->update($request, $id, $version),
-            'POST /v1/payment_intents/{id}/cancel' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->cancel($request, $id, $version),
             'POST /v1/payment_intents/{id}/confirm' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->confirm($request, $id, $version),
             'POST /v1/payment_intents/{id}/capture' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->capture($request, $id, $version),
         ];
@@ -67,9 +74,11 @@ final class PaymentIntents implements Endpoints
             'metadata', 'payment_method_types', 'receipt_email', 'statement_descriptor_suffix', 'transfer_group',
             'confirm', 'off_session', 'payment_method', 'return_url', 'customer', 'setup_future_usage',
             'application_fee_amount', 'on_behalf_of', 'transfer_data',
+            'allowed_payment_method_types', 'mandate_data', 'payment_method_data', 'payment_method_options', 'shipping',
         ]);
 
-        $amount = $params->amount('amount', $params->required('amount'));
+        $amount = $params->required('amount');
+        $amount = $amount === '0' ? throw StripeError::nothingToPay() : $params->amount('amount', $amount);
         $currency = $this->currency($params, $params->required('currency'));
 
         $payment = new PaymentIntent(
@@ -86,12 +95,19 @@ final class PaymentIntents implements Endpoints
         $payment->statementDescriptorSuffix = $params->string('statement_descriptor_suffix');
         $payment->transferGroup = $params->string('transfer_group');
         $payment->terms = $this->terms($payment, $params);
+        $payment->shipping = ShippingDetails::read($params);
 
         $payment->customer = $this->vault->customerFrom($params, $payment->account);
         $payment->setupFutureUsage = $this->futureUsage($params);
+        $payment->types = PaymentTypes::read($params, [PaymentTypes::CARD, PaymentTypes::BANK_ACCOUNT, PaymentTypes::CASH]);
+        $payment->types->ensureFor($params, $currency, $payment->captureMethod, $payment->customer);
 
         $confirm = $params->boolean('confirm');
-        foreach ($confirm ? [] : ['off_session', 'return_url'] as $name) {
+        if ($confirm) {
+            $this->ensureReturnUrl($payment, $params);
+        }
+        $this->ensureChargeable($amount, $currency, $params, $request->account());
+        foreach ($confirm ? [] : ['mandate_data', 'off_session', 'return_url'] as $name) {
             if ($params->has($name)) {
                 throw StripeError::onlyWhenConfirming($name);
             }
@@ -99,13 +115,10 @@ final class PaymentIntents implements Endpoints
         if (! $confirm && isset($sent->params['confirmation_token'])) {
             throw StripeError::onlyWhenConfirming('confirmation_token');
         }
-        if ($confirm && ! $params->has('payment_method')) {
+        if ($confirm && ! $params->has('payment_method') && ! $params->has('payment_method_data')) {
             throw $params->unsupported('confirm=true without a payment_method');
         }
 
-        if ($confirm) {
-            $this->ensureReturnUrl($payment, $params);
-        }
         $new = clone $payment;
         $this->usePaymentMethod($payment, $params);
         $this->payments[$payment->id] = $payment;
@@ -121,7 +134,7 @@ final class PaymentIntents implements Endpoints
     {
         $sent = $request;
         $request = $this->tokens->replace($request, 'payment_intent');
-        $params = Parameters::read($request, $version, self::CONFIRM, ['off_session', 'payment_method', 'return_url', 'setup_future_usage']);
+        $params = Parameters::read($request, $version, self::CONFIRM, ['mandate_data', 'off_session', 'payment_method', 'payment_method_data', 'payment_method_options', 'return_url', 'setup_future_usage', 'shipping']);
         $payment = $this->find($id, $request);
 
         // https://docs.stripe.com/payments/paymentintents/lifecycle
@@ -131,17 +144,20 @@ final class PaymentIntents implements Endpoints
                 return new Response(200, $payment->toArray($version));
             }
             // Another card starts the payment again. Checked in Stripe test mode on 2026-12-28.
-            if (! $params->has('payment_method') || $payment->confirmationMethod !== 'automatic') {
+            if (! $params->has('payment_method') || $payment->confirmationMethod !== 'automatic' || $this->cardFor($payment)->type() !== PaymentTypes::CARD) {
                 throw $params->unsupported('confirming again with changes while the payment waits for authentication');
             }
         } elseif (! in_array($payment->status, ['requires_payment_method', 'requires_confirmation'], true)) {
             throw StripeError::unexpectedState($payment, $version, "This PaymentIntent cannot be confirmed because its status is {$payment->status}.");
         }
-        if ($payment->paymentMethod === null && ! $params->has('payment_method')) {
+        if ($payment->paymentMethod === null && ! $params->has('payment_method') && ! $params->has('payment_method_data')) {
             throw StripeError::unexpectedState($payment, $version, 'This PaymentIntent cannot be confirmed because it has no payment method.');
         }
 
         $this->ensureReturnUrl($payment, $params);
+        $types = $payment->types->with($params);
+        $types->ensureFor($params, $payment->currency, $payment->captureMethod, $payment->customer);
+        $shipping = ShippingDetails::read($params, $payment->shipping);
         $usage = $this->futureUsage($params) ?? $payment->setupFutureUsage;
         if ($usage !== null && $params->boolean('off_session')) {
             throw StripeError::futureUsageOffSession()->about($payment, $version); // Checked in Stripe test mode on 2026-12-28.
@@ -156,6 +172,8 @@ final class PaymentIntents implements Endpoints
             throw $error->about($payment, $version);
         }
         $payment->setupFutureUsage = $usage;
+        $payment->types = $types;
+        $payment->shipping = $shipping;
         $this->tokens->wasUsed($sent, 'payment_intent', $payment->id);
 
         return $this->attempt($payment, $params, $version);
@@ -167,7 +185,7 @@ final class PaymentIntents implements Endpoints
         $params = Parameters::read($request, $version, self::UPDATE, [
             'amount', 'currency', 'capture_method', 'description', 'metadata', 'payment_method',
             'receipt_email', 'statement_descriptor_suffix', 'transfer_group', 'customer', 'setup_future_usage',
-            'application_fee_amount', 'transfer_data',
+            'application_fee_amount', 'transfer_data', 'payment_method_options', 'shipping',
         ]);
         $payment = $this->find($id, $request);
 
@@ -182,7 +200,7 @@ final class PaymentIntents implements Endpoints
             if (in_array($payment->status, ['requires_capture', 'succeeded'], true) && $params->has('amount')) {
                 throw StripeError::unexpectedState($payment, $version, 'The amount cannot change because the payment is already authorised.', 'amount');
             }
-            $changeable = ['metadata', 'description', ...($payment->status === 'requires_action' ? ['amount'] : [])];
+            $changeable = ['metadata', 'description', ...($payment->status === 'requires_action' && $this->cardFor($payment)->type() === PaymentTypes::CARD ? ['amount'] : [])];
             foreach (array_diff(array_keys($request->params), $changeable) as $name) {
                 throw $params->unsupported("changing {$name} while the status is {$payment->status}, which Stripe does not document,");
             }
@@ -190,7 +208,11 @@ final class PaymentIntents implements Endpoints
 
         // Everything is read before anything changes, so that a refused update leaves the payment as it was.
         $amount = $params->string('amount');
-        $amount = $amount === null ? $payment->amount : $params->amount('amount', $amount);
+        $amount = match ($amount) {
+            null => $payment->amount,
+            '0' => throw StripeError::nothingToPay()->about($payment, $version),
+            default => $params->amount('amount', $amount),
+        };
         $currency = $this->currency($params, $params->string('currency') ?? $payment->currency);
         $captureMethod = $params->oneOf('capture_method', ['automatic', 'automatic_async', 'manual']) ?? $payment->captureMethod;
         $description = $params->string('description') ?? $payment->description;
@@ -199,11 +221,17 @@ final class PaymentIntents implements Endpoints
         $transferGroup = $params->string('transfer_group') ?? $payment->transferGroup;
         $terms = $this->terms($payment, $params);
         $metadata = $params->metadata();
+        $shipping = ShippingDetails::read($params, $payment->shipping, canGo: true);
         $usage = $this->futureUsage($params) ?? $payment->setupFutureUsage;
         $customer = $this->vault->customerFrom($params, $payment->account) ?? $payment->customer;
         if ($payment->customer !== null && $customer !== $payment->customer) {
             throw StripeError::unexpectedState($payment, $version, 'The customer of a PaymentIntent cannot change once it is set.');
         }
+        if ($params->has('amount') || $params->has('currency')) {
+            $this->ensureChargeable($amount, $currency, $params, $payment->account, fn (StripeError $error): StripeError => $error->about($payment, $version));
+        }
+        $types = $payment->types->with($params);
+        $types->ensureFor($params, $currency, $captureMethod, $customer);
         $previousCustomer = $payment->customer;
         $payment->customer = $customer;
 
@@ -223,6 +251,7 @@ final class PaymentIntents implements Endpoints
         if ($payment->status === 'requires_action' && $params->has('amount')) {
             $payment->stopWaiting();
         }
+        $payment->types = $types;
         $payment->amount = $amount;
         $payment->currency = $currency;
         $payment->captureMethod = $captureMethod;
@@ -234,13 +263,18 @@ final class PaymentIntents implements Endpoints
         $payment->statementDescriptorSuffix = $descriptorSuffix;
         $payment->transferGroup = $transferGroup;
         $payment->terms = $terms;
+        $payment->shipping = $shipping;
         $payment->mergeMetadata($metadata);
 
         return new Response(200, $payment->toArray($version));
     }
 
-    /** @link https://docs.stripe.com/api/payment_intents/cancel */
-    public function cancel(RecordedRequest $request, string $id, ApiVersion $version): Response
+    /**
+     * @link https://docs.stripe.com/api/payment_intents/cancel
+     *
+     * @param  Closure(PaymentIntent): void  $use  Gives the cash that comes back to the payment that waits for it.
+     */
+    public function cancel(RecordedRequest $request, string $id, ApiVersion $version, Closure $use): Response
     {
         $params = Parameters::read($request, $version, self::CANCEL, ['cancellation_reason']);
         $reason = $params->oneOf('cancellation_reason', ['abandoned', 'duplicate', 'fraudulent', 'requested_by_customer']);
@@ -249,14 +283,31 @@ final class PaymentIntents implements Endpoints
         if ($payment->invoice !== null) {
             throw StripeError::paymentOfInvoice('This PaymentIntent cannot be canceled because it pays an invoice. Cancel the subscription instead.')->about($payment, $version);
         }
-        if ($payment->status === 'processing') {
+        if ($payment->status === 'processing' && $this->cardFor($payment)->type() === PaymentTypes::CARD) {
             throw $params->unsupported('cancelling a processing payment, which depends on the payment method,');
         }
         if (in_array($payment->status, ['succeeded', 'canceled'], true)) {
             throw StripeError::unexpectedState($payment, $version, "This PaymentIntent cannot be canceled because its status is {$payment->status}.");
         }
+        if ($payment->amountReceived > 0) {
+            throw $params->unsupported('cancelling a payment after a part of it was captured');
+        }
+        $funded = $payment->amountFunded;
+        if ($funded > 0) {
+            $this->cash->apply($payment, -$funded);
+            $payment->amountFunded = 0;
+        }
         $payment->cancel($reason);
+        $this->release($payment);
         $this->events->payment($payment);
+        if ($funded > 0) {
+            $this->events->afterwards(function () use ($payment, $use): void {
+                $use($payment);
+                if ($this->cash->available($payment) > 0) {
+                    $this->cash->announce((string) $payment->customer, $payment->account);
+                }
+            });
+        }
 
         return new Response(200, $payment->toArray($version));
     }
@@ -316,6 +367,11 @@ final class PaymentIntents implements Endpoints
         return $this->payments[$id] ?? null;
     }
 
+    public function methodOf(PaymentIntent $payment): ?PaymentMethod
+    {
+        return $this->vault->card($payment->paymentMethod);
+    }
+
     /** The name of the test card that a payment uses. */
     public function cardOf(PaymentIntent $payment): string
     {
@@ -346,6 +402,7 @@ final class PaymentIntents implements Endpoints
             throw new StripeFakeException("The customer {$payment->customer} was deleted, so this payment cannot succeed.");
         }
         $this->vault->ensureUsable($payment->paymentMethod);
+        $this->ensureCardFeatures($payment);
         $payment->authorise($this->cardFor($payment));
         $this->saveCard($payment);
         if ($payment->captureMethod !== 'manual') {
@@ -353,9 +410,34 @@ final class PaymentIntents implements Endpoints
         }
     }
 
+    /** Whether the server or the customer in the browser confirms it. @link https://docs.stripe.com/payments/incremental-authorization#availability */
+    private function ensureCardFeatures(PaymentIntent $payment): void
+    {
+        $card = $this->cardFor($payment);
+        if ($card->type() === PaymentTypes::CARD && $payment->types->mayIncrease() && ($payment->captureMethod !== 'manual' || ! TestCards::mayIncrease($card))) {
+            throw new UnsupportedRequest('stripe-fake does not support payment_method_options[card][request_incremental_authorization] '.($payment->captureMethod === 'manual'
+                ? 'with '.TestCards::details($card->testCard)[0].', which only some businesses can use.'
+                : 'without capture_method=manual.'));
+        }
+        if (! $payment->types->mayCaptureAgain() || $card->type() !== PaymentTypes::CARD) {
+            return;
+        }
+        $brand = TestCards::details($card->testCard)[0];
+        $problem = match (true) {
+            $payment->captureMethod !== 'manual' => 'without capture_method=manual',
+            in_array($brand, ['jcb', 'unionpay'], true) => "with {$brand}, which depends on your country",
+            $this->events->version()->isBefore(ApiVersion::March2025) => 'before API version 2025-03-31.basil, where Stripe also makes a refund for what is left',
+            default => null,
+        };
+        if ($problem !== null) {
+            throw new UnsupportedRequest("stripe-fake does not support payment_method_options[card][request_multicapture] {$problem}.");
+        }
+    }
+
     /** The customer has confirmed, but the money takes days to arrive. */
     public function process(PaymentIntent $payment): void
     {
+        $this->ensureCardFeatures($payment);
         $payment->process($this->cardFor($payment));
         $this->saveCard($payment);
     }
@@ -371,7 +453,7 @@ final class PaymentIntents implements Endpoints
     /** @link https://docs.stripe.com/api/payment_intents/capture */
     public function capture(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::CAPTURE, ['amount_to_capture', 'application_fee_amount', 'metadata', 'transfer_data']);
+        $params = Parameters::read($request, $version, self::CAPTURE, ['amount_to_capture', 'application_fee_amount', 'final_capture', 'metadata', 'transfer_data']);
         $given = $params->string('amount_to_capture');
         $metadata = $params->map('metadata');
         $payment = $this->find($id, $request);
@@ -381,30 +463,105 @@ final class PaymentIntents implements Endpoints
                 ? StripeError::alreadyCaptured($payment, $version)
                 : StripeError::unexpectedState($payment, $version, "This PaymentIntent cannot be captured because its status is {$payment->status}.");
         }
-        if ($given !== null && ! Parameters::isAmount($given)) {
+        $isOneOfSeveral = $payment->latestCharge?->mayCaptureAgain === true;
+        if ($params->has('final_capture') && ! $isOneOfSeveral) {
+            throw StripeError::onlyOneCapture($payment, $version);
+        }
+        $isFinal = ! $params->has('final_capture') || $params->boolean('final_capture');
+        // "If you performed at least one capture and want to release the remaining uncaptured funds, set the amount to 0"
+        $releasesTheRest = $given === '0' && $isFinal && $payment->amountReceived > 0;
+        if ($given !== null && ! $releasesTheRest && ! Parameters::isAmount($given)) {
             throw StripeError::badCaptureAmount($given, $payment, $version);
         }
         $amount = $given === null ? $payment->amountCapturable : (int) $given;
         if ($amount > $payment->amountCapturable) {
             throw StripeError::captureTooLarge($amount, $payment, $version);
         }
+        if ($isOneOfSeveral && ! $releasesTheRest && (! $isFinal || $payment->amountReceived > 0) && ChargeLimits::isTooSmall($amount, $payment->currency)) {
+            throw $params->unsupported("a part of {$amount} {$payment->currency}, because Stripe does not document whether its smallest charge also limits each of several captures,");
+        }
+        if (! $releasesTheRest) {
+            $this->ensureChargeable($amount, $payment->currency, $params, $payment->account, fn (StripeError $error): StripeError => $error->about($payment, $version));
+        }
 
         $terms = $this->terms($payment, $params);
+        if ($isOneOfSeveral) {
+            $this->ensureCaptureAgain($payment, $amount, $isFinal, $terms, $params);
+        }
 
         $planned = $this->captures->take();
         if ($planned?->outcome === Outcome::IsRejected) {
-            $payment->expireAuthorisation();
-            $this->events->payment($payment);
+            if ($payment->amountReceived > 0) {
+                throw $params->unsupported('an authorisation that expires after a part of it was captured');
+            }
+            $this->events->afterwards(fn () => $this->expire($payment, $version)); // It expired by itself, before this request.
 
             throw StripeError::authorisationExpired($payment, $version);
         }
 
         $payment->mergeMetadata($metadata);
         $payment->terms = $terms;
-        $this->take($payment, $amount);
-        $this->events->payment($payment);
+        if ($isOneOfSeveral) {
+            $this->takePart($payment, $amount, $isFinal);
+        } else {
+            $this->take($payment, $amount);
+            $this->events->payment($payment);
+        }
 
         return new Response(200, $payment->toArray($version), isLost: $planned?->outcome === Outcome::SucceedsButLosesResponse);
+    }
+
+    /**
+     * Nobody took the money in time. Follows the documentation, because it cannot happen in test mode. In which order the events come is not documented.
+     *
+     * @link https://docs.stripe.com/changelog/basil/2025-03-31/remove-refund-from-partial-capture-and-payment-cancellation-flow
+     */
+    private function expire(PaymentIntent $payment, ApiVersion $version): void
+    {
+        $payment->expireAuthorisation($version);
+        $this->release($payment);
+        if ($payment->latestCharge !== null) {
+            $this->events->record('charge.expired', $payment->latestCharge); // "Occurs whenever an uncaptured charge expires."
+        }
+        $this->events->payment($payment);
+    }
+
+    /** What the documentation of multicapture does not describe. */
+    private function ensureCaptureAgain(PaymentIntent $payment, int $amount, bool $isFinal, ConnectTerms $terms, Parameters $params): void
+    {
+        $problem = match (true) {
+            (! $isFinal || $payment->amountReceived > 0) && ($terms->fee !== null || $terms->destination !== null) => 'several captures of a payment with application_fee_amount or transfer_data',
+            ! $isFinal && $amount === $payment->amountCapturable => 'final_capture=false when nothing is left to capture',
+            ! $isFinal && $payment->captures >= self::CAPTURES => 'more than '.self::CAPTURES.' captures with final_capture=false',
+            default => null,
+        };
+        if ($problem !== null) {
+            throw $params->unsupported($problem);
+        }
+    }
+
+    /**
+     * One of several captures. Follows the documentation. It was not compared with Stripe test mode, which needs an account with other prices.
+     *
+     * @link https://docs.stripe.com/payments/multicapture
+     */
+    private function takePart(PaymentIntent $payment, int $amount, bool $isFinal): void
+    {
+        $charge = $payment->latestCharge;
+        $before = $payment->amountCapturable;
+        if ($amount > 0 && $charge !== null) {
+            $payment->capturePart($amount);
+            $this->captured[] = new Capture($payment->id, $amount, $payment->currency, $payment->account);
+            $this->connect->pass($payment, $charge, $amount, isAnother: $payment->captures > 1);
+            $this->events->charge($payment); // "We send a charge.updated webhook each time you capture a payment."
+        }
+        if ($isFinal) {
+            $payment->capture($payment->amountReceived);
+        }
+        $this->events->record('payment_intent.amount_capturable_updated', $payment, ['amount_capturable' => $before]); // "on every capture"
+        if ($isFinal) {
+            $this->events->payment($payment);
+        }
     }
 
     /** @link https://docs.stripe.com/payments/paymentintents/lifecycle */
@@ -456,6 +613,7 @@ final class PaymentIntents implements Endpoints
             $this->events->record('payment_intent.created', $payment);
         }
         if ($card !== null) {
+            $this->ensureCard($card);
             $card->isUsed = true;
             $payment->paymentMethod = $card->id;
             $payment->status = 'requires_confirmation';
@@ -474,6 +632,14 @@ final class PaymentIntents implements Endpoints
     {
         $card = $this->cardFor($payment);
         $chosen = $this->confirmations->take();
+        if ($card->type() !== PaymentTypes::CARD) {
+            if ($chosen !== null) {
+                throw $params->unsupported("nextConfirmation() with a payment by {$card->type()}");
+            }
+            $card->type() === PaymentTypes::CASH ? $this->askForTransfer($payment, $params) : $this->debit($payment, $card);
+
+            return false;
+        }
         $planned = $chosen
             ?? TestCards::payment($card, $isOffSession)
             ?? throw $params->unsupported("paying with {$card->testCard} in this way, which Stripe does not document clearly,");
@@ -496,10 +662,9 @@ final class PaymentIntents implements Endpoints
      */
     public function collect(PaymentIntent $payment, PaymentMethod $card, ?PlannedOutcome $chosen): bool
     {
+        $this->ensureCard($card);
         $previousCharge = $payment->latestCharge;
-        $card->isUsed = true;
         $payment->paymentMethod = $card->id;
-        $payment->status = 'requires_confirmation';
         $planned = $chosen
             ?? TestCards::payment($card, isOffSession: true)
             ?? throw new StripeFakeException("Stripe does not document clearly how a renewal with {$card->testCard} ends here. Choose it with failsToRenew(), renewalRequiresAction() or retryFails(), or use another card.");
@@ -517,6 +682,7 @@ final class PaymentIntents implements Endpoints
     {
         $card = $this->cardFor($payment);
         $this->lastAttempted = $payment;
+        $payment->isUnattended = $isOffSession && $isByStripe && $payment->invoice !== null;
 
         // A card that has just been authenticated does not ask again, unless the test says so.
         $needsAuthentication = $planned->outcome === Outcome::RequiresAction && ($isChosen || ! $payment->isAuthenticated);
@@ -541,6 +707,76 @@ final class PaymentIntents implements Endpoints
         }
     }
 
+    private function ensureCard(PaymentMethod $card): void
+    {
+        if ($card->type() !== PaymentTypes::CARD) {
+            throw new StripeFakeException("{$card->id} is a payment method of type {$card->type()}. The fake pays invoices and subscriptions by card only.");
+        }
+    }
+
+    /**
+     * A bank account that nobody has verified yet waits for microdeposits, and the money of another one takes days.
+     *
+     * @link https://docs.stripe.com/payments/ach-direct-debit/accept-a-payment
+     */
+    private function debit(PaymentIntent $payment, PaymentMethod $account): void
+    {
+        $this->lastAttempted = $payment;
+        if ($account->isUnverified()) {
+            $payment->waitForBank(NextAction::verify($payment->id));
+        } else {
+            $this->process($payment);
+        }
+    }
+
+    /**
+     * The cash that is there pays first, and the customer sends the rest. Checked in Stripe test mode on 2026-12-28.
+     *
+     * @link https://docs.stripe.com/payments/bank-transfers/accept-a-payment
+     */
+    private function askForTransfer(PaymentIntent $payment, Parameters $params): void
+    {
+        foreach (['off_session', 'setup_future_usage'] as $name) {
+            if ($params->has($name) || ($name === 'setup_future_usage' && $payment->setupFutureUsage !== null)) {
+                throw $params->unsupported("{$name} with customer_balance");
+            }
+        }
+        $isAutomatic = $this->cash->isAutomatic((string) $payment->customer, $payment->account);
+        $available = $isAutomatic ? $this->cash->available($payment) : 0;
+        if ($payment->types->transferType() === null) {
+            if (! $isAutomatic) {
+                throw $params->unsupported('customer_balance without a bank transfer for a customer whose reconciliation_mode is manual');
+            }
+            if ($available < $payment->amount) {
+                $payment->fail([
+                    'type' => 'card_error',
+                    'code' => '',
+                    'decline_code' => 'payment_intent_customer_balance_insufficient_funds',
+                    'message' => 'The customer does not have enough cash with Stripe. Use another amount, or set the funding_type of customer_balance.',
+                ]);
+
+                return;
+            }
+        }
+        $this->lastAttempted = $payment;
+        $payment->waitForBank($this->cash->instructions($payment));
+        if ($available > 0) {
+            $this->useCash($payment, min($available, $payment->amount));
+        }
+    }
+
+    /** The payment gets cash of its customer, and goes through once that is all of it. */
+    public function useCash(PaymentIntent $payment, int $amount): void
+    {
+        $this->cash->apply($payment, $amount);
+        $payment->amountFunded += $amount;
+        if ($payment->amountFunded === $payment->amount) {
+            $this->succeed($payment);
+        } else {
+            $payment->waitForBank($this->cash->instructions($payment));
+        }
+    }
+
     private function cardFor(PaymentIntent $payment): PaymentMethod
     {
         return $this->vault->card($payment->paymentMethod) ?? throw new LogicException('A payment was attempted without a card.');
@@ -554,11 +790,35 @@ final class PaymentIntents implements Endpoints
         $this->captured[] = new Capture($payment->id, $amount, $payment->currency, $payment->account);
         $charge = $payment->latestCharge;
         if ($charge !== null) {
-            $this->connect->pass($payment, $charge, $amount);
+            $this->connect->pass($payment, $charge, $amount, $this->release($payment));
         }
     }
 
-    private function terms(PaymentIntent $payment, Parameters $params): ConnectTerms
+    /**
+     * Before 2025-03-31.basil, Stripe makes a refund for the money that was held but never taken. Only the one of a canceled payment has events
+     * of its own. Checked in Stripe test mode on 2026-12-29 with 2023-10-16, 2024-09-30.acacia and 2025-02-24.acacia.
+     *
+     * @link https://docs.stripe.com/changelog/basil/2025-03-31/remove-refund-from-partial-capture-and-payment-cancellation-flow
+     */
+    private function release(PaymentIntent $payment): ?Refund
+    {
+        $charge = $payment->latestCharge;
+        $amount = $charge?->released($this->events->version()) ?? 0;
+        if ($charge === null || $amount === 0) {
+            return null;
+        }
+        $charge->release = new Refund($payment, $amount, null, [], isRelease: true);
+        if ($this->afterRelease !== null) {
+            ($this->afterRelease)($charge->release);
+        }
+        if ($payment->status === 'canceled') {
+            $this->events->refundCreated($charge->release);
+        }
+
+        return $charge->release;
+    }
+
+    public function terms(PaymentIntent $payment, Parameters $params): ConnectTerms
     {
         return ConnectTerms::read($params, $this->connect->accounts, $payment->account, $payment->terms);
     }
@@ -590,17 +850,42 @@ final class PaymentIntents implements Endpoints
     private function usePaymentMethod(PaymentIntent $payment, Parameters $params): void
     {
         $given = $params->string('payment_method');
+        if ($params->has('payment_method_data')) {
+            $data = $params->nested('payment_method_data', ['type']);
+            $data->required('type');
+            $given = $given === null ? $data->oneOf('type', [PaymentTypes::CASH]) : throw $params->unsupported('payment_method_data together with payment_method');
+        }
         if ($given === null) {
+            $this->checkMandate($payment->paymentMethod, $params);
+
             return;
         }
 
         if ($given !== $payment->paymentMethod) {
-            $given = $this->vault->useCard($given, $payment->customer, $payment->account, $params, isPayment: true)->id;
+            $method = $given === PaymentTypes::CASH ? $this->vault->makeCard($given, $payment->account) : $this->vault->find($given, $payment->account, $params);
+            if ($payment->invoice !== null && $method->type() !== PaymentTypes::CARD) {
+                throw $params->unsupported("paying an invoice with a payment method of type {$method->type()}");
+            }
+            if (! $payment->types->accepts($method)) {
+                throw StripeError::refusedValue("The payment method is of type {$method->type()}, but this payment takes ".implode(', ', $payment->types->types).' only.'); // Checked in Stripe test mode on 2026-12-28.
+            }
+            if ($method->type() !== PaymentTypes::CARD && $payment->captureMethod === 'manual') {
+                throw StripeError::refusedValue("The payment method type {$method->type()} does not take capture_method=manual.");
+            }
+            $given = $this->vault->useCard($method->id, $payment->customer, $payment->account, $params, isPayment: true)->id;
             $payment->isAuthenticated = false;
         }
+        $this->checkMandate($given, $params);
 
         $payment->paymentMethod = $given;
         $payment->status = 'requires_confirmation';
+    }
+
+    private function checkMandate(?string $method, Parameters $params): void
+    {
+        if ($params->has('mandate_data')) {
+            Mandate::read($params, $this->vault->card($method)?->type());
+        }
     }
 
     private function ensureReturnUrl(PaymentIntent $payment, Parameters $params): void
@@ -610,14 +895,40 @@ final class PaymentIntents implements Endpoints
         }
     }
 
-    /** @link https://docs.stripe.com/currencies Lowercase three-letter codes. */
-    private function currency(Parameters $params, string $currency): string
+    /**
+     * Stripe test mode also takes capitals, checked on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/currencies Lowercase three-letter codes.
+     */
+    private function currency(Parameters $params, string $given): string
     {
+        $currency = strtolower($given);
         if (preg_match('/^[a-z]{3}$/', $currency) !== 1) {
-            throw $params->unsupported("the currency '{$currency}' (Stripe documents lowercase three-letter codes)");
+            throw $params->unsupported("the currency '{$given}' (Stripe documents three-letter codes)");
         }
 
         return $currency;
+    }
+
+    /**
+     * Refuses an amount that Stripe does not charge.
+     *
+     * @link https://docs.stripe.com/currencies#minimum-and-maximum-charge-amounts
+     *
+     * @param  (Closure(StripeError): StripeError)|null  $describe  Adds the payment to the error, when there is one already.
+     */
+    private function ensureChargeable(int $amount, string $currency, Parameters $params, ?string $account, ?Closure $describe = null): void
+    {
+        try {
+            ChargeLimits::ensure($amount, $currency);
+        } catch (StripeError $error) {
+            $card = $params->string('payment_method');
+            if ($card !== null && $card !== '') {
+                $this->vault->find($card, $account, $params); // Stripe looks for the card first. Checked in Stripe test mode on 2026-12-29.
+            }
+
+            throw $describe === null ? $error : $describe($error);
+        }
     }
 
     private function find(string $id, RecordedRequest $request): PaymentIntent

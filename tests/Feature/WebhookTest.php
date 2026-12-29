@@ -5,6 +5,7 @@ declare(strict_types=1);
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\OpenApi;
+use JonoBuilds\StripeFake\Tests\Version;
 use JonoBuilds\StripeFake\WebhookEvent;
 use Stripe\Event;
 use Stripe\Exception\SignatureVerificationException;
@@ -149,7 +150,7 @@ it('sends the events of a payment', function (callable $act, array $types) {
         $id = authorised();
         $fake->nextCapture()->isRejected();
         thrownBy(fn () => stripe()->paymentIntents->capture($id));
-    }, ['payment_intent.created', 'charge.succeeded', 'payment_intent.amount_capturable_updated', ...(onStripePhp12() ? ['charge.refunded'] : []), 'payment_intent.canceled']],
+    }, ['payment_intent.created', 'charge.succeeded', 'payment_intent.amount_capturable_updated', ...(Version::isBefore('2025-03-31.basil') && ! Version::isBefore('2024-10-28.acacia') ? ['refund.created'] : []), 'charge.expired', ...(Version::isBefore('2025-03-31.basil') ? ['charge.refunded'] : []), 'payment_intent.canceled']],
     'card detached before it was confirmed' => [function () {
         $card = savedCard($customer = customer());
         $id = stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp', 'customer' => $customer, 'payment_method' => $card])->id;
@@ -279,7 +280,7 @@ it('sends no event when an update changes nothing', function () {
     stripe()->customers->update(customer(), ['email' => 'sam@shop.test']);
     stripe()->refunds->update(stripe()->refunds->create(['payment_intent' => paid(), 'metadata' => ['a' => 'b']])->id, ['metadata' => ['a' => 'b']]);
 
-    expect(eventTypes())->toBe(['customer.created', 'payment_intent.created', 'charge.succeeded', 'payment_intent.succeeded', 'charge.refunded', ...(onStripePhp12() ? [] : ['refund.created'])]);
+    expect(eventTypes())->toBe(['customer.created', 'payment_intent.created', 'charge.succeeded', 'payment_intent.succeeded', 'charge.refunded', ...(Version::isBefore('2024-10-28.acacia') ? [] : ['refund.created'])]);
 });
 
 it('describes a deleted customer as it was', function () {
@@ -295,7 +296,7 @@ it('sends the events of a refund', function (callable $act, array $types) {
     $before = count($this->fake->events());
     $act($this->fake, $id);
 
-    expect(array_slice(eventTypes(), $before))->toBe(onStripePhp12() ? array_values(array_filter($types, fn (string $type) => str_starts_with($type, 'charge.'))) : $types);
+    expect(array_slice(eventTypes(), $before))->toBe(Version::isBefore('2024-10-28.acacia') ? array_values(array_filter($types, fn (string $type) => str_starts_with($type, 'charge.'))) : $types);
 })->with([
     'refunded' => [fn (StripeFake $fake, string $id) => stripe()->refunds->create(['payment_intent' => $id]), ['charge.refunded', 'refund.created']],
     'metadata changed' => [fn (StripeFake $fake, string $id) => stripe()->refunds->update(stripe()->refunds->create(['payment_intent' => $id])->id, ['metadata' => ['a' => 'b']]), ['charge.refunded', 'refund.created', 'refund.updated', 'charge.refund.updated']],
@@ -314,7 +315,7 @@ it('returns the event of a refund that fails later', function () {
     $refund = stripe()->refunds->create(['payment_intent' => paid()]);
     $event = received($this->fake->lastRefund()->fails('lost_or_stolen_card'));
 
-    expect($event->type)->toBe(onStripePhp12() ? 'charge.refund.updated' : 'refund.failed')
+    expect($event->type)->toBe(Version::isBefore('2024-10-28.acacia') ? 'charge.refund.updated' : 'refund.failed')
         ->and($event->data->object)->toBeInstanceOf(Refund::class)
         ->and($event->data->object->id)->toBe($refund->id)
         ->and($event->data->object->status)->toBe('failed')
@@ -326,8 +327,8 @@ it('returns the event of a pending refund that goes through', function () {
     stripe()->refunds->create(['payment_intent' => paid('pm_card_pendingRefund')]);
     $event = received($this->fake->lastRefund()->succeeds());
 
-    expect($event->type)->toBe(onStripePhp12() ? 'charge.refund.updated' : 'refund.updated')
-        ->and($event->data->previous_attributes->toArray())->toEqual(['status' => 'pending'] + (onStripePhp12() ? [] : ['pending_reason' => 'insufficient_funds']));
+    expect($event->type)->toBe(Version::isBefore('2024-10-28.acacia') ? 'charge.refund.updated' : 'refund.updated')
+        ->and($event->data->previous_attributes->toArray())->toEqual(['status' => 'pending'] + (Version::isBefore('2025-04-30.basil') ? [] : ['pending_reason' => 'insufficient_funds']));
 });
 
 // https://docs.stripe.com/api/events/object#event_object-account

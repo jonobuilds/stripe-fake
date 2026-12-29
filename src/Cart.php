@@ -16,11 +16,20 @@ final class Cart
 
     public ?Subscription $subscription = null;
 
+    /** @var array{name: string, address: array<string, string>}|null Where the customer wants it sent. */
+    public ?array $sentTo = null;
+
     /**
      * @param  array<string, mixed>  $given  The parameters that made the session.
      * @param  ApiVersion  $version  Of the request that made it.
      */
     public function __construct(public readonly array $given, public Basket $basket, public readonly ApiVersion $version) {}
+
+    /** The billing mode of the subscription that it starts. */
+    public function mode(): BillingMode
+    {
+        return BillingMode::shown($this->data('subscription_data')) ?? BillingMode::usual($this->version);
+    }
 
     /** @return array<string, mixed> */
     public function data(string $name): array

@@ -34,27 +34,27 @@ final readonly class Sums
      */
     public static function of(array $lines, array $discounts, array $rates): self
     {
-        $left = $off = $products = [];
+        $left = $off = $products = $ofItem = [];
         foreach ($lines as $line) {
             $left[$line->id] = $line->amount();
             $off[$line->id] = [];
             $products[$line->id] = $line->item->price->product;
-            foreach ($line->item->discounts as $discount) {
-                $amount = $line->isDiscountable() && $left[$line->id] > 0 && $discount->appliesTo($products[$line->id]) ? $discount->of($left[$line->id]) : 0;
-                $off[$line->id][] = ['discount' => $discount, 'amount' => $amount];
-                $left[$line->id] -= $amount;
-            }
+            $ofItem[$line->item->id][] = $line;
         }
-        $subtotal = array_sum($left);
-
-        foreach ($discounts as $discount) {
-            $shares = [];
-            foreach ($lines as $line) {
-                $shares[$line->id] = $line->isDiscountable() && $discount->appliesTo($products[$line->id]) ? max(0, $left[$line->id]) : 0;
-            }
-            foreach (self::shared($discount->of(array_sum($shares)), $shares) as $id => $amount) {
-                $off[$id][] = ['discount' => $discount, 'amount' => $amount];
-                $left[$id] -= $amount;
+        // The lines of a tiered price share the discounts of their item. Checked in Stripe test mode on 2026-12-28.
+        $groups = array_map(fn (array $own): array => [$own[0]->item->discounts, $own], array_values($ofItem));
+        $subtotal = 0;
+        foreach ([...$groups, [$discounts, $lines]] as $place => [$taken, $from]) {
+            $subtotal = $place === count($groups) ? array_sum($left) : 0; // After the discounts of the items.
+            foreach ($taken as $discount) {
+                $shares = [];
+                foreach ($from as $line) {
+                    $shares[$line->id] = $line->isDiscountable() && $discount->appliesTo($products[$line->id]) ? max(0, $left[$line->id]) : 0;
+                }
+                foreach (self::shared($discount->of(array_sum($shares), $from[0]->item->price->currency ?? ''), $shares) as $id => $amount) {
+                    $off[$id][] = ['discount' => $discount, 'amount' => $amount];
+                    $left[$id] -= $amount;
+                }
             }
         }
 
@@ -138,12 +138,28 @@ final readonly class Sums
         $parts = [];
         foreach ($shares as $id => $share) {
             $until += $share;
-            $next = $all === 0 ? 0 : intdiv($sum * $until, $all);
+            $next = $all === 0 ? 0 : self::portion($sum, $until, $all);
             $parts[$id] = $share === 0 ? 0 : $next - $given;
             $given = $next;
         }
 
         return $parts;
+    }
+
+    /** $sum * $until / $all, rounded down. The product of two large sums is more than an integer holds. */
+    private static function portion(int $sum, int $until, int $all): int
+    {
+        if ($sum === 0 || $until <= intdiv(PHP_INT_MAX, $sum)) {
+            return intdiv($sum * $until, $all);
+        }
+        $whole = $rest = 0;
+        foreach (str_split(decbin($sum)) as $bit) {
+            $rest = 2 * $rest + ($bit === '1' ? $until : 0);
+            $whole = 2 * $whole + intdiv($rest, $all);
+            $rest %= $all;
+        }
+
+        return $whole;
     }
 
     /**

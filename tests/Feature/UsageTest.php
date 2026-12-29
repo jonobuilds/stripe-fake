@@ -4,30 +4,11 @@ declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
-use Stripe\Billing\Meter;
+use JonoBuilds\StripeFake\Tests\Version;
 
 beforeEach(function () {
     $this->fake = StripeFake::install();
 });
-
-/** @return array{string, string} A subscription that is paid by use, and its item. Older API versions take usage records. */
-function metered(array $recurring = [], array $price = []): array
-{
-    $id = stripe()->prices->create($price + ['currency' => 'gbp', 'unit_amount' => 10, 'recurring' => ['interval' => 'month', 'usage_type' => 'metered', ...$recurring], 'product_data' => ['name' => 'Calls']])->id;
-    $subscription = stripe()->subscriptions->create(['customer' => member(), 'items' => [['price' => $id]]]);
-
-    return [$subscription->id, $subscription->items->data[0]->id];
-}
-
-function meter(string $formula = 'sum'): Meter
-{
-    return stripe()->billing->meters->create(['display_name' => 'Calls', 'event_name' => 'calls', 'default_aggregation' => ['formula' => $formula]]);
-}
-
-function used(string $customer, int $value, array $more = []): void
-{
-    stripe()->billing->meterEvents->create(['event_name' => 'calls', 'payload' => ['stripe_customer_id' => $customer, 'value' => (string) $value], ...$more]);
-}
 
 // https://docs.stripe.com/billing/subscriptions/usage-based Checked in Stripe test mode on 2026-12-28.
 describe('meters', function () {
@@ -35,7 +16,8 @@ describe('meters', function () {
         [$id] = metered(['meter' => meter()->id]);
         $subscription = stripe()->subscriptions->retrieve($id);
 
-        expect($subscription->latest_invoice)->toBeNull();
+        // The classic billing mode begins with a line of 0. Checked in Stripe test mode on 2026-12-28.
+        expect($subscription->latest_invoice === null)->toBe(! Version::isBefore('2025-09-30.clover'));
 
         used($subscription->customer, 25);
         used($subscription->customer, 7);
@@ -53,7 +35,7 @@ describe('meters', function () {
         $this->fake->subscription($id)->renews();
 
         expect(stripe()->invoices->all(['subscription' => $id])->data[0]->total)->toBe($total);
-    })->with(['sum' => ['sum', 320], 'count' => ['count', 20], 'last' => ['last', 70]]);
+    })->with(['sum' => ['sum', 320], 'count' => ['count', 20]] + (Version::isBefore('2025-03-31.basil') ? [] : ['last' => ['last', 70]]));
 
     it('takes back what was sent by mistake', function () {
         $meter = meter();
@@ -67,6 +49,22 @@ describe('meters', function () {
         stripe()->billing->meterEventAdjustments->create(['event_name' => 'calls', 'type' => 'cancel', 'cancel' => ['identifier' => 'call_1']]);
 
         expect($sum())->toEqual(25);
+    });
+
+    // https://docs.stripe.com/api/billing/meter-event-summary/list#list_billing_meter_event_summary-value_grouping_window "If not specified, a single event summary would be returned for the specified time range."
+    it('sums the whole time that is asked for, or each hour of it', function () {
+        $id = meter()->id;
+        $customer = customer();
+        $start = intdiv(time(), HOUR) * HOUR - 5 * HOUR;
+        used($customer, 25, ['timestamp' => $start + 60]);
+        used($customer, 7, ['timestamp' => $start + 3 * HOUR]);
+        $summaries = fn (array $more = []): array => array_map(
+            fn ($one): array => [$one->start_time, $one->end_time, (int) $one->aggregated_value],
+            stripe()->billing->meters->allEventSummaries($id, $more + ['customer' => $customer, 'start_time' => $start, 'end_time' => $start + 4 * HOUR])->data,
+        );
+
+        expect($summaries())->toBe([[$start, $start + 4 * HOUR, 32]])
+            ->and($summaries(['value_grouping_window' => 'hour']))->toEqualCanonicalizing([[$start, $start + HOUR, 25], [$start + 3 * HOUR, $start + 4 * HOUR, 7]]);
     });
 
     it('refuses events that Stripe refuses', function (Closure $send) {
@@ -99,8 +97,8 @@ describe('meters', function () {
 
     it('needs a meter for a price that is paid by use', function () {
         expect(thrownBy(fn () => metered())->getHttpStatus())->toBe(400);
-    });
-})->skip(onStripePhp12(...), 'Meters are newer than this version.');
+    })->skip(Version::isBefore('2025-03-31.basil'), 'It can have usage records instead.');
+})->skip(! Version::has('Billing\Meter'), 'Meters are newer than this version.');
 
 // https://docs.stripe.com/api/usage_records Checked in Stripe test mode on 2026-12-28.
 describe('usage records', function () {
@@ -131,7 +129,7 @@ describe('usage records', function () {
         expect(thrownBy(fn () => stripe()->subscriptionItems->createUsageRecord($item, ['quantity' => 1, 'timestamp' => time() + DAY]))->getStripeParam())->toBe('timestamp')
             ->and(thrownBy(fn () => stripe()->subscriptionItems->createUsageRecord(subscribe()->items->data[0]->id, ['quantity' => 1]))->getHttpStatus())->toBe(400);
     });
-})->skip(fn () => ! onStripePhp12(), 'Newer versions have meters instead.');
+})->skip(! Version::isBefore('2025-03-31.basil'), 'Newer versions have meters instead.');
 
 // https://docs.stripe.com/billing/subscriptions/usage-based/billing-credits Checked in Stripe test mode on 2026-12-28.
 describe('credits', function () {
@@ -174,4 +172,4 @@ describe('credits', function () {
         expect(fn () => $this->fake->subscription($id)->renews())->toThrow(StripeFakeException::class, 'credit');
         StripeFake::finish();
     });
-})->skip(onStripePhp12(...), 'Credits are newer than this version.');
+})->skip(! Version::has('Billing\CreditGrant'), 'Credits are newer than this version.');

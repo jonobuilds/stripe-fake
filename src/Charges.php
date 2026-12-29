@@ -8,7 +8,7 @@ use Closure;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 
 /**
- * The charges that payments make. Stripe no longer lets an application make one without a payment.
+ * The charges that payments make. DirectCharges says what comes of one without a payment.
  *
  * @internal
  *
