@@ -96,18 +96,58 @@ $stripe->lastPayment()->failsToSettle();
 
 The money counts as captured only once it settles. `lastPayment()` is the payment attempted last.
 
-### Bank accounts and bank transfers
+### Direct debits: Bacs, SEPA and US bank accounts
 
-`pm_usBankAccount_success` pays from a US bank account, and `pm_usBankAccount_failMicrodeposits` first asks the customer to confirm two small amounts:
+Pay with one of Stripe's [test accounts](https://docs.stripe.com/payments/bacs-debit/accept-a-payment#test-integration), such as `pm_bacsDebit_success`, `pm_sepaDebit_success_de` or `pm_usBankAccount_success`. The payment is `processing` at once, and the money comes days later:
+
+```php
+$payment = $client->paymentIntents->create([
+    'amount' => 2000, 'currency' => 'gbp', 'confirm' => true,
+    'payment_method' => 'pm_bacsDebit_success', 'payment_method_types' => ['bacs_debit'],
+]);
+
+$stripe->lastPayment()->settles();       // or failsToSettle(), with the reason of an account such as pm_bacsDebit_insufficientFunds
+```
+
+They pay invoices and subscriptions too. As at Stripe, a subscription is `active` while its first payment is on its way and its invoice is `open`. When the money does not come, it is `past_due`:
+
+```php
+$client->customers->update($customer->id, ['invoice_settings' => ['default_payment_method' => $account->id]]);
+$subscription = $client->subscriptions->create(['customer' => $customer->id, 'items' => [['price' => $price->id]]]);
+
+$stripe->lastPayment()->failsToSettle(); // past_due, and Stripe sends invoice.payment_failed
+```
+
+With several payments on their way, name the one you mean: `lastPayment($payment->id)`. In the browser, `browser($id)->staysProcessing('pm_bacsDebit_success')` pays from an account and `browserSetup($id)->savesBankAccount('pm_bacsDebit_success')` saves it. Bacs needs one of these or Checkout to save an account, because only a page of Stripe can ask for the mandate.
+
+`pm_usBankAccount_failMicrodeposits` first asks the customer to confirm two small amounts:
 
 ```php
 $client->paymentIntents->verifyMicrodeposits($id, ['amounts' => [32, 45]]); // or ['descriptor_code' => 'SM11AA']
 $stripe->lastPayment()->settles();                                          // the money arrives some days later
 ```
 
+### Klarna, iDEAL and others that open another page
+
+`amazon_pay`, `bancontact`, `eps`, `ideal`, `klarna`, `p24`, `pay_by_bank`, `paypal`, `revolut_pay` and `twint` send the customer to a page of the provider. The payment waits with `requires_action`, and `next_action` has the address:
+
+```php
+$payment = $client->paymentIntents->create([
+    'amount' => 2000, 'currency' => 'gbp', 'confirm' => true, 'return_url' => 'https://example.com/thanks',
+    'payment_method_data' => ['type' => 'klarna'], 'payment_method_types' => ['klarna'],
+]);
+
+$stripe->browser($payment->id)->completesAuthentication(); // the customer approves the payment there
+$stripe->browser($payment->id)->failsAuthentication();     // or not
+```
+
+When the page of your application confirms the payment, `browser($id)->pays('klarna')` does all of it. From API version 2026-09-30.endive on, `payment_method_types` is called `allowed_payment_method_types`.
+
+### Bank transfers
+
 A payment with `customer_balance` waits for a bank transfer. `testHelpers->customers->fundCashBalance()` is the transfer, and Stripe uses the money for the payment that waits. A customer whose `reconciliation_mode` is `manual` keeps it until you call `paymentIntents->applyCustomerBalance()`. When several payments wait for money that a cancelled payment gives back, the fake does not choose one, and the test stops.
 
-Bank accounts and transfers do not pay invoices or subscriptions in the fake, and their payments cannot be refunded or disputed. A bank account has to be verified before it can be attached to a customer.
+Bank transfers do not pay invoices or subscriptions in the fake, and cannot be refunded. A US bank account that waits for microdeposits has to be verified before it can be attached to a customer or pay an invoice.
 
 ### A refused capture
 
@@ -167,6 +207,7 @@ When the customer saves the card in the browser, your code learns of it by looki
 
 ```php
 $stripe->browserSetup($id)->savesCard();
+$stripe->browserSetup($id)->savesBankAccount('pm_bacsDebit_success');
 $stripe->browserSetup($id)->declines('insufficient_funds');
 $stripe->browserSetup($id)->leaves();                  // during authentication: requires_action
 $stripe->browserSetup($id)->completesAuthentication(); // after requires_action
@@ -319,6 +360,8 @@ Your code creates the session, and the test acts for the customer on Stripe's pa
 ```php
 $stripe->checkout($session->id)->completes();                     // pays, subscribes or saves the card
 $stripe->checkout($session->id)->completes('pm_card_mastercard');
+$stripe->checkout($session->id)->completes('klarna');               // or another type that opens a page
+$stripe->checkout($session->id)->completes('pm_bacsDebit_success'); // complete but unpaid, until lastPayment()->settles()
 $stripe->checkout($session->id)->declines('insufficient_funds');  // the page stays open
 $stripe->checkout($session->id)->expires();                       // nobody paid in time
 
@@ -683,7 +726,7 @@ Planned outcomes are used in order. One that is never used fails the test.
 
 | Area | Paths below `/v1` | What works | Notes |
 | --- | --- | --- | --- |
-| Payments | `payment_intents` | create, retrieve, update, list, search, `apply_customer_balance`, `cancel`, `capture`, `confirm`, `increment_authorization`, `verify_microdeposits` | cards, US bank accounts and bank transfers (`customer_balance`). After an attempt, only `metadata` and `description` change |
+| Payments | `payment_intents` | create, retrieve, update, list, search, `apply_customer_balance`, `cancel`, `capture`, `confirm`, `increment_authorization`, `verify_microdeposits` | cards, direct debits (`bacs_debit`, `sepa_debit`, `us_bank_account`), bank transfers (`customer_balance`), and types that open another page, such as `klarna`. After an attempt, only `metadata` and `description` change |
 | | `charges` | create, retrieve, update, list, search, `refunds`, `capture` | payments make them. `create` is always an error, because Stripe no longer takes cards for it |
 | | `refunds` | create, retrieve, update, list, `cancel` | `cancel` is always an error, because Stripe cancels card refunds only in the Dashboard |
 | | `disputes` | retrieve, update, list, `close` | |
@@ -693,7 +736,7 @@ Planned outcomes are used in order. One that is never used fails the test.
 | | `balance_settings` | retrieve, update | |
 | | `payouts` | create, retrieve, update, list, `cancel`, `reverse` | |
 | | `topups` | create, retrieve, update, list, `cancel` | |
-| Cards | `payment_methods` | create, retrieve, update, list, `attach`, `detach` | cards from test tokens, and two US bank accounts |
+| Cards | `payment_methods` | create, retrieve, update, list, `attach`, `detach` | cards from test tokens, Stripe's test accounts for direct debits, and types that open another page |
 | | `setup_intents` | create, retrieve, update, list, `cancel`, `confirm`, `verify_microdeposits` | |
 | | `setup_attempts` | list | |
 | | `payment_method_configurations` | create, retrieve, update, list | |
@@ -877,6 +920,7 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | Backdating a subscription billed by usage, before 2025-09-30.clover | a meter counts from the earlier day, and usage records from the creation |
 | Changing the price or quantity of a proration | allowed with the billing mode `classic`, and refused with `flexible` because it is frozen |
 | `discount` of an invoice or a subscription with several discounts | null, on the API versions that have the field |
+| `latest_charge` of a payment by Bacs, in the answer that begins it | the charge. Stripe adds it a moment later, and answers null at first |
 | Expanding `payments`, `confirmation_secret` or `amount_paid_off_stripe` of an invoice | works on every API version, also on those that came before the field |
 | `quantity` on a subscription itself | not documented, but it works for a subscription with one item and the billing mode `classic`. Laravel Cashier sends it |
 | `end_behavior` of a schedule | `none` and `renew` are in the specification, and Stripe refuses both: 400 without a code |
@@ -905,6 +949,8 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | --- | --- | --- |
 | Raising an authorisation | it follows the documentation. Only Visa, Mastercard and American Express | the account used for the comparison may not do it. What Stripe refuses before it asks the bank was checked |
 | The API versions of the releases that GitHub Actions does not test | they follow Stripe's changelog and specifications | they were not compared with Stripe |
+| Payments by Klarna, Pay by Bank and TWINT that the customer approved or turned down | they follow the documentation and the other types that open a page | their test pages could not be completed for the comparison, or the account does not have them. What happens until the customer goes there was compared for Klarna |
+| A default bank account that cannot pay in the currency of an invoice | the test fails | not compared |
 | Bank transfers in other currencies than GBP, and bank holidays | they follow the documentation | not compared |
 | Capturing after the authorisation expired | 400 `charge_expired_for_capture`. The payment has the `cancellation_reason` `expired`, or `automatic` before 2025-03-31.basil | test mode cannot let an authorisation expire. `capture_charge_authorization_expired` is also documented. The error message says it is unconfirmed |
 | Failed authentication, or a payment that fails to settle | `last_payment_error` has the documented code and the type `invalid_request_error` | the type is not documented |
@@ -966,7 +1012,8 @@ What Stripe says about a declined card is word for word, for the decline codes t
 - `request_log_url` in the errors below `/v2`. Stripe sends it, and the fake has no log to link to.
 - Payouts below `/v2` that change the currency, go to a bank account outside the US and Great Britain, or go to an account of your own. `estimated_fees`, `expected_arrival_date` and `receipt_url` are null. Stripe's test numbers for a payout that fails do nothing, and the ones that it blocks or refuses at once fail the test: say what happens with `outboundPayment()` or `payoutIntent()`.
 - Overcapture. With multicapture: API versions before 2025-03-31.basil, a part below the smallest charge, fees or transfers with several captures, and a partial refund that also takes back the fee or the transfer.
-- Card and account numbers, and payment methods other than cards, US bank accounts and bank transfers. For the others, use `staysProcessing()`.
+- Card and account numbers, and payment methods other than cards, direct debits, bank transfers and the types [above](#klarna-ideal-and-others-that-open-another-page), such as `afterpay_clearpay`, `alipay`, `au_becs_debit`, `acss_debit`, `cashapp` and `link`. For the others, use `staysProcessing()`.
+- Saving Klarna, PayPal and the other types that open a page for later payments, or billing a subscription with them. Disputes about direct debits, refunds of a payment that is still `processing`, and Stripe's test accounts that exceed a limit.
 - Checkout choosing a currency by where the customer is. Name it with `currency`.
 - A quantity beyond 1,000,000,000,000, a price that comes to more than 10,000,000,000,000, or a renewal that comes to more than 999,999,999,999. The test stops.
 - Itemised proration discounts.

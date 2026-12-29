@@ -80,6 +80,26 @@ final class Vault
     }
 
     /**
+     * A payment method for which the customer goes to another page.
+     *
+     * @param  Parameters  $params  Which can have billing_details.
+     */
+    public function makeRedirect(string $type, ?string $account, Parameters $params, ApiVersion $version): PaymentMethod
+    {
+        if (! Specification::has('payment_method', $type, $version)) {
+            throw $params->unsupported("the payment method type {$type}, which this API version does not know,");
+        }
+        $details = (new BillingDetails)->with($params);
+        if ($type === 'p24' && $details->email() === null) {
+            throw StripeError::missingParameter($params->nested('billing_details', null)->name('email')); // Checked in Stripe test mode on 2026-12-29.
+        }
+        $method = $this->makeCard($type, $account);
+        $method->billingDetails = $details;
+
+        return $method;
+    }
+
+    /**
      * The card with this ID. The name of a test card, such as pm_card_visa, makes a new one.
      *
      * @link https://docs.stripe.com/testing
@@ -89,7 +109,7 @@ final class Vault
         if (TestCards::isKnown($id) || TestBankAccounts::isKnown($id)) {
             return $this->makeCard($id, $account);
         }
-        if (preg_match('/^pm_(?!card_|usBankAccount_)/', $id) !== 1) {
+        if (preg_match('/^pm_(?!card_|usBankAccount_|bacsDebit_|sepaDebit_)/', $id) !== 1) {
             throw $params->unsupported("the payment method '{$id}'");
         }
         $card = $this->card($id);
@@ -148,6 +168,9 @@ final class Vault
         }
         if ($card->type() === PaymentTypes::CASH) {
             throw $params->unsupported('attaching a payment method for customer_balance');
+        }
+        if (RedirectMethods::isKnown($card->type())) {
+            throw $params->unsupported("attaching a payment method of type {$card->type()}");
         }
         if ($card->customer === $customer) {
             return; // Nothing changes. Checked in Stripe test mode on 2026-12-28.

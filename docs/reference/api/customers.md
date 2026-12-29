@@ -18,7 +18,9 @@ The IDs work whichever account they belong to. A method that does not fit the st
 public function browser(string $paymentIntent): Browser
 ```
 
-What the customer does with a payment through Stripe.js. `$paymentIntent` is the ID of the payment. `Browser` has the six methods below, and works for cards only.
+What the customer does with a payment through Stripe.js. `$paymentIntent` is the ID of the payment. `Browser` has the six methods below. The customer pays by card, unless the payment has another payment method already or you name one.
+
+The names of other payment methods are new in 0.9.0.
 
 ```php
 $stripe->browser($paymentId)->pays();
@@ -27,10 +29,16 @@ $stripe->browser($paymentId)->pays();
 ### pays() {#browser-pays}
 
 ```php
-public function pays(): void
+public function pays(?string $method = null): void
 ```
 
 The payment goes through, including any authentication. With manual capture the money is only held.
+
+`$method` is the name of a [test card](https://docs.stripe.com/testing#cards), or a type that opens another page: `amazon_pay`, `bancontact`, `eps`, `ideal`, `klarna`, `p24`, `pay_by_bank`, `paypal`, `revolut_pay` or `twint`. When null, the customer pays with what the payment has, or else with a Visa card.
+
+```php
+$stripe->browser($paymentId)->pays('klarna');
+```
 
 ### declines() {#browser-declines}
 
@@ -43,18 +51,20 @@ The bank declines the card. The payment goes back to `requires_payment_method`, 
 ### leaves() {#browser-leaves}
 
 ```php
-public function leaves(): void
+public function leaves(?string $method = null): void
 ```
 
-The bank asks for authentication, and the customer closes the page. The payment stays at `requires_action`.
+The bank asks for authentication, and the customer closes the page. The payment stays at `requires_action`. `$method` is the same as for [`pays()`](#browser-pays).
 
 ### staysProcessing() {#browser-stays-processing}
 
 ```php
-public function staysProcessing(): void
+public function staysProcessing(?string $account = null): void
 ```
 
-The customer pays by a method that takes days, and the status is `processing`. Finish the payment with [`lastPayment()`](./later#last-payment). Manual capture and the payments of subscriptions are not supported.
+The customer pays by a method that takes days, such as a direct debit, and the status is `processing`. Finish the payment with [`lastPayment()`](./later#last-payment). Manual capture is not supported.
+
+`$account` is one of Stripe's test accounts, such as `pm_bacsDebit_success`, `pm_sepaDebit_success_de` or `pm_usBankAccount_success`. When null, it is one that fits a payment which takes a single kind of direct debit, or else a card.
 
 ### completesAuthentication() {#browser-completes-authentication}
 
@@ -80,7 +90,7 @@ The customer fails the authentication of a payment at `requires_action`. The pay
 public function browserSetup(string $setupIntent): BrowserSetup
 ```
 
-What the customer does to save a card through Stripe.js. `$setupIntent` is the ID of the SetupIntent. `BrowserSetup` has the five methods below, and works for cards only.
+What the customer does to save a card through Stripe.js. `$setupIntent` is the ID of the SetupIntent. `BrowserSetup` has the six methods below.
 
 ### savesCard() {#browser-setup-saves-card}
 
@@ -89,6 +99,14 @@ public function savesCard(): void
 ```
 
 The card is saved, including any authentication.
+
+### savesBankAccount() <Badge type="info" text="Since 0.9.0" /> {#browser-setup-saves-bank-account}
+
+```php
+public function savesBankAccount(string $account): void
+```
+
+The customer enters a bank account and agrees to the mandate for direct debits. `$account` is one of Stripe's test accounts, such as `pm_bacsDebit_success`. For Bacs only a page of Stripe can do this, so your server cannot confirm such a setup itself.
 
 ### declines() {#browser-setup-declines}
 
@@ -187,7 +205,7 @@ The customer fills in the page and pays, starts the subscription or saves the ca
 
 | Parameter | Meaning |
 | --- | --- |
-| `$card` | The name of a [test card](https://docs.stripe.com/testing#cards). Null when the page asks for none, such as for a free trial with `payment_method_collection=if_required`. |
+| `$card` | The name of a [test card](https://docs.stripe.com/testing#cards), or from 0.9.0 on a test account such as `pm_bacsDebit_success`, or a type that opens another page, such as `klarna`. The page has to offer it. Null when the page asks for none, such as for a free trial with `payment_method_collection=if_required`. |
 | `$details` | What the customer fills in, all optional. See below. |
 
 | Key of `$details` | Meaning |
@@ -206,6 +224,8 @@ $stripe->checkout($session->id)->completes('pm_card_mastercard', [
 ```
 
 A test card that banks always decline **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception). Use `declines()` instead.
+
+By direct debit the session is `complete` but `unpaid`. [`lastPayment()`](./later#last-payment) then sends `checkout.session.async_payment_succeeded` or `checkout.session.async_payment_failed`.
 
 ### declines() <Badge type="info" text="Since 0.5.0" /> {#checkout-declines}
 

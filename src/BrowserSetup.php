@@ -25,6 +25,22 @@ final readonly class BrowserSetup
         $this->setups->announce($setup);
     }
 
+    /**
+     * The customer gives a bank account and agrees to its debits, as with the Payment Element.
+     *
+     * @param  string  $account  The name of a test account: pm_bacsDebit_success, pm_sepaDebit_success_de or pm_usBankAccount_success.
+     */
+    public function savesBankAccount(string $account): void
+    {
+        if (! TestBankAccounts::isKnown($account) || TestBankAccounts::isUnverified($account)) {
+            throw new StripeFakeException("'{$account}' is no bank account that browserSetup() can save. Use one such as ".implode(', ', TestBankAccounts::SUCCESS).'.');
+        }
+        $setup = $this->start($account);
+        $setup->mandate = Id::make('mandate');
+        $this->setups->succeed($setup);
+        $this->setups->announce($setup);
+    }
+
     /** @link https://docs.stripe.com/declines/codes */
     public function declines(string $declineCode = 'generic_decline'): void
     {
@@ -64,7 +80,7 @@ final readonly class BrowserSetup
         $this->setups->announce($setup);
     }
 
-    private function start(): SetupIntent
+    private function start(?string $account = null): SetupIntent
     {
         $setup = $this->setup();
         if ($setup->status === 'requires_action') {
@@ -73,10 +89,14 @@ final readonly class BrowserSetup
         if (in_array($setup->status, ['succeeded', 'canceled'], true)) {
             throw new StripeFakeException("A customer cannot save a card with {$this->id} because its status is {$setup->status}.");
         }
-        if ($this->setups->typeOf($setup) !== PaymentTypes::CARD) {
-            throw new StripeFakeException("The setup {$this->id} is for {$this->setups->typeOf($setup)}, and browserSetup() saves cards only. Confirm it through stripe-php, with a test account such as pm_usBankAccount_success.");
+        if ($account === null && $this->setups->typeOf($setup) !== PaymentTypes::CARD) {
+            throw new StripeFakeException("The setup {$this->id} is for {$this->setups->typeOf($setup)}. Use savesBankAccount(), with a test account such as pm_bacsDebit_success.");
         }
-        $this->setups->start($setup);
+        try {
+            $this->setups->start($setup, $account);
+        } catch (StripeError $error) {
+            throw new StripeFakeException("The customer cannot save {$account} with {$this->id}. {$error->getMessage()}", previous: $error);
+        }
 
         return $setup;
     }

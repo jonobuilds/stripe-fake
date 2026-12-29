@@ -55,7 +55,8 @@ final readonly class CheckoutPage
     /**
      * The customer fills in the page and pays, starts the subscription or saves the card. Authentication succeeds.
      *
-     * @param  string|null  $card  The name of a test card, or null when the page asks for none, such as for a free trial with
+     * @param  string|null  $card  The name of a test card or of a test bank account, such as pm_bacsDebit_success, a type that opens another page,
+     *                             such as klarna, or null when the page asks for none, such as for a free trial with
      *                             payment_method_collection=if_required.
      * @param  array{email?: string, name?: string, phone?: string, address?: array<string, string>, shipping?: array{name?: string, address: array<string, string>}, custom_fields?: array<string, string>}  $details  What they fill in.
      *                                                                                                                                                                                                                  Only a session with shipping_address_collection takes the shipping address.

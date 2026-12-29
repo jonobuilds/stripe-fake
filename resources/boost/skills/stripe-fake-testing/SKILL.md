@@ -59,9 +59,12 @@ The application makes no request for these, so it learns the result by retrievin
 $stripe->browser($paymentIntentId)->pays();
 $stripe->browser($paymentIntentId)->completesAuthentication();
 $stripe->browser($paymentIntentId)->failsAuthentication();
+$stripe->browser($paymentIntentId)->pays('klarna');               // or another type that opens a page: ideal, paypal, bancontact
+$stripe->browser($paymentIntentId)->staysProcessing('pm_bacsDebit_success');
 $stripe->browserSetup($setupIntentId)->savesCard();
+$stripe->browserSetup($setupIntentId)->savesBankAccount('pm_bacsDebit_success');
 $stripe->lastPayment()->settles();
-$stripe->lastPayment()->failsToSettle();
+$stripe->lastPayment()->failsToSettle();                          // lastPayment($paymentIntentId) when several are processing
 $stripe->lastRefund()->fails('lost_or_stolen_card');
 ```
 
@@ -89,6 +92,7 @@ These act for the customer on Stripe's pages, for the bank and for Stripe:
 
 ```php
 $stripe->checkout($sessionId)->completes();                  // or declines('insufficient_funds') or expires()
+$stripe->checkout($sessionId)->completes('pm_bacsDebit_success'); // or 'klarna'. A debit is unpaid until lastPayment()->settles()
 $stripe->checkout($sessionId)->entersPromotionCode('SPRING25'); // before completes(), with allow_promotion_codes
 $stripe->checkout($sessionId)->choosesShipping('Courier');   // the name or ID of a shipping option
 $stripe->checkout($sessionId)->choosesAmount(2500);          // for a price with custom_unit_amount
@@ -179,4 +183,4 @@ Cashier 16 works without any setup. Install the fake first, and create prices wi
 
 ## Not supported
 
-Issuing, Treasury, Terminal, Identity, sources, payment methods other than cards, US bank accounts (`us_bank_account`) and bank transfers (`customer_balance`), and automatic tax in subscription schedules. `POST /v1/charges` refuses every source, as Stripe test mode does: create a PaymentIntent instead. Invoices and subscriptions are paid by card only. Every stripe-php release from 12.8.1 to 24.0.0 works. All secret keys share the same fake data within a test. Check the README's list of supported endpoints before planning a test.
+Issuing, Treasury, Terminal, Identity, sources, payment methods other than cards, direct debits (`bacs_debit`, `sepa_debit`, `us_bank_account`), bank transfers (`customer_balance`) and `amazon_pay`, `bancontact`, `eps`, `ideal`, `klarna`, `p24`, `pay_by_bank`, `paypal`, `revolut_pay` and `twint`, and automatic tax in subscription schedules. `POST /v1/charges` refuses every source, as Stripe test mode does: create a PaymentIntent instead. Invoices and subscriptions are paid by card or direct debit. A direct debit is `processing` until `lastPayment()->settles()`, and a subscription is `active` meanwhile. Every stripe-php release from 12.8.1 to 24.0.0 works. All secret keys share the same fake data within a test. Check the README's list of supported endpoints before planning a test.

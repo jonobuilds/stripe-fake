@@ -39,6 +39,11 @@ final readonly class BillingDetails
         return new self($this->merge($this->contact, self::CONTACT, $given), $address);
     }
 
+    public function email(): ?string
+    {
+        return ($this->contact['email'] ?? '') === '' ? null : $this->contact['email'];
+    }
+
     /** @return array<string, string> */
     public function address(): array
     {

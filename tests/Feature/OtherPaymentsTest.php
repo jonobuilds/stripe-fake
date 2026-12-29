@@ -7,7 +7,6 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Time;
 use JonoBuilds\StripeFake\Tests\Version;
-use Stripe\Exception\ApiErrorException;
 use Stripe\Exception\CardException;
 use Stripe\PaymentIntent;
 use Stripe\SetupIntent;
@@ -15,12 +14,6 @@ use Stripe\SetupIntent;
 beforeEach(function () {
     $this->fake = StripeFake::install();
 });
-
-/** The parameter that names what a payment can be made with. */
-function methodTypes(string ...$types): array
-{
-    return [Version::isBefore('2026-09-30.endive') ? 'payment_method_types' : 'allowed_payment_method_types' => $types];
-}
 
 const BY_TRANSFER = ['payment_method_options' => ['customer_balance' => ['funding_type' => 'bank_transfer', 'bank_transfer' => ['type' => 'gb_bank_transfer']]]];
 
@@ -48,25 +41,11 @@ function cashOf(string $customer): int
     return stripe()->customers->retrieveCashBalance($customer)->available?->gbp ?? 0;
 }
 
-/** A payment of 20.00 USD from a bank account. */
-function byBankAccount(string $account = 'pm_usBankAccount_failMicrodeposits', array $extra = []): PaymentIntent
-{
-    return stripe()->paymentIntents->create($extra + ['amount' => 2000, 'currency' => 'usd', 'confirm' => true, 'payment_method' => $account] + methodTypes('us_bank_account'));
-}
-
 const AGREED = ['mandate_data' => ['customer_acceptance' => ['type' => 'offline']]];
 
 function savedBankAccount(string $account = 'pm_usBankAccount_failMicrodeposits', array $extra = []): SetupIntent
 {
     return stripe()->setupIntents->create($extra + ['confirm' => true, 'payment_method' => $account] + AGREED + methodTypes('us_bank_account'));
-}
-
-/** @return array{int|null, string|null, string|null} */
-function refusal(Closure $call): array
-{
-    $error = thrownBy($call);
-
-    return $error instanceof ApiErrorException ? [$error->getHttpStatus(), $error->getStripeCode(), $error->getStripeParam()] : throw $error;
 }
 
 // The documentation still shows it, but Stripe test mode refused every source on every API version, checked on 2026-12-28.
@@ -378,9 +357,9 @@ it('names what it does not do with bank payments', function (Closure $call, stri
     expect($error)->toBeInstanceOf(StripeFakeException::class)->and($error->getMessage())->toContain($named);
     StripeFake::finish();
 })->with([
-    'another test account' => [fn () => byBankAccount('pm_usBankAccount_accountClosed'), 'pm_usBankAccount_accountClosed'],
+    'another test account' => [fn () => byBankAccount('pm_usBankAccount_exceedsWeeklyLimit'), 'pm_usBankAccount_exceedsWeeklyLimit'],
     'an account number' => [fn () => stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'usd', 'payment_method_data' => ['type' => 'us_bank_account']] + methodTypes('us_bank_account')), 'payment_method_data[type]'],
-    'another type' => [fn () => stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'eur'] + methodTypes('sepa_debit')), 'sepa_debit'],
+    'another type' => [fn () => stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'aud'] + methodTypes('au_becs_debit')), 'au_becs_debit'],
     'a mandate for a card' => [fn () => stripe()->paymentIntents->create(confirmed(extra: AGREED)), 'mandate_data'],
     'a refund of a bank transfer' => [function () {
         $payment = byBankTransfer($customer = customer());
@@ -402,16 +381,6 @@ it('names what it does not do with bank payments', function (Closure $call, stri
     }, 'nextSetup()'],
     'a card in the browser' => [fn () => test()->fake->browser(stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'usd'] + methodTypes('us_bank_account'))->id)->pays(), 'us_bank_account'],
     'authentication of a transfer' => [fn () => test()->fake->browser(byBankTransfer(customer())->id)->completesAuthentication(), 'customer_balance'],
-    'a subscription' => [function () {
-        $customer = customer();
-        $account = stripe()->paymentMethods->attach('pm_usBankAccount_success', ['customer' => $customer])->id;
-        stripe()->subscriptions->create(['customer' => $customer, 'default_payment_method' => $account, 'items' => [['price' => weekly()]]]);
-    }, 'us_bank_account'],
-    'a default of a customer' => [function () {
-        $customer = customer();
-        $account = stripe()->paymentMethods->attach('pm_usBankAccount_success', ['customer' => $customer])->id;
-        stripe()->customers->update($customer, ['invoice_settings' => ['default_payment_method' => $account]]);
-    }, 'us_bank_account'],
     'two payments that wait' => [function () {
         byBankTransfer($customer = customer());
         byBankTransfer($customer);
@@ -428,54 +397,6 @@ function stillNeeded(string $payment): ?int
 {
     return stripe()->paymentIntents->retrieve($payment)->next_action?->display_bank_transfer_instructions->amount_remaining;
 }
-
-function verifiedBankAccount(string $customer): string
-{
-    return stripe()->paymentMethods->attach('pm_usBankAccount_success', ['customer' => $customer])->id;
-}
-
-// Everything here about payments and invoices ended in a decline that Stripe would not give.
-it('says that it does not pay invoices from a bank account', function (Closure $call) {
-    $customer = customer();
-    $account = verifiedBankAccount($customer);
-    stripe()->invoiceItems->create(['customer' => $customer, 'amount' => 1000, 'currency' => 'usd']);
-    $invoice = stripe()->invoices->create(['customer' => $customer, 'currency' => 'usd', 'pending_invoice_items_behavior' => 'include']);
-    $payment = function () use ($invoice): string {
-        stripe()->invoices->finalizeInvoice($invoice->id);
-
-        return stripe()->paymentIntents->all(['customer' => $invoice->customer])->data[0]->id;
-    };
-
-    expect(thrownBy(fn () => $call($account, $invoice->id, $payment)))->toBeInstanceOf(UnsupportedRequest::class)
-        ->and(StripeFake::finish())->toHaveCount(1)->{0}->toContain('us_bank_account');
-})->with([
-    'a draft' => [fn (string $account, string $invoice) => stripe()->invoices->pay($invoice, ['payment_method' => $account])],
-    'a final invoice' => [function (string $account, string $invoice, Closure $payment) {
-        $payment();
-        stripe()->invoices->pay($invoice, ['payment_method' => $account]);
-    }],
-    'its default' => [fn (string $account, string $invoice) => stripe()->invoices->update($invoice, ['default_payment_method' => $account])],
-    'confirming its payment' => [fn (string $account, string $invoice, Closure $payment) => stripe()->paymentIntents->confirm($payment(), ['payment_method' => $account])],
-    'changing its payment' => [fn (string $account, string $invoice, Closure $payment) => stripe()->paymentIntents->update($payment(), ['payment_method' => $account])],
-]);
-
-it('says that it does not bill subscriptions to a bank account', function (Closure $call) {
-    expect(thrownBy($call))->toBeInstanceOf(UnsupportedRequest::class)
-        ->and(StripeFake::finish())->toHaveCount(1)->{0}->toContain('us_bank_account');
-})->with([
-    'after a trial' => [function () {
-        $customer = customer();
-        stripe()->subscriptions->create(['customer' => $customer, 'default_payment_method' => verifiedBankAccount($customer), 'trial_period_days' => 7, 'items' => [['price' => weekly()]]]);
-    }],
-    'from now on' => [function () {
-        $subscription = subscribe();
-        stripe()->subscriptions->update($subscription->id, ['default_payment_method' => verifiedBankAccount($subscription->customer)]);
-    }],
-    'saved for later' => [function () {
-        $setup = subscribe(null, ['trial_period_days' => 7, 'payment_behavior' => 'default_incomplete', 'payment_settings' => ['save_default_payment_method' => 'on_subscription']])->pending_setup_intent;
-        stripe()->setupIntents->confirm($setup, ['payment_method' => 'pm_usBankAccount_success'] + AGREED);
-    }],
-]);
 
 // https://docs.stripe.com/payments/customer-balance/reconciliation#automatic-cash-reconciliation
 it('gives the cash of a canceled payment to the next one that waits', function () {

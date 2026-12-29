@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use stdClass;
+
 /** @internal */
 final class Refund
 {
@@ -15,6 +17,12 @@ final class Refund
     public readonly int $created;
 
     public string $status = 'succeeded';
+
+    /** Where the money of a refund went, by the type of the payment. */
+    private const DESTINATIONS = [
+        PaymentTypes::BACS => 'gb_bank_transfer', PaymentTypes::BANK_ACCOUNT => 'us_bank_transfer', PaymentTypes::SEPA => 'eu_bank_transfer',
+        'bancontact' => 'eu_bank_transfer', 'p24' => 'p24',
+    ];
 
     public readonly string $balanceTransaction;
 
@@ -35,10 +43,15 @@ final class Refund
         public array $metadata,
         public readonly bool $isRelease = false,
     ) {
-        $this->id = Id::make('re');
+        $this->id = Id::make($this->isByCard() ? 're' : 'pyr');
         $this->madeAt = hrtime(true);
         $this->created = time();
         $this->balanceTransaction = Id::make('txn');
+    }
+
+    public function isByCard(): bool
+    {
+        return ($this->payment->latestCharge?->type() ?? PaymentTypes::CARD) === PaymentTypes::CARD;
     }
 
     /** What the balance of the account says about it. */
@@ -80,13 +93,36 @@ final class Refund
             'transfer_reversal' => $this->transferReversal,
             ...($this->failure ?? []),
             // Stripe test mode gives this reason for its pending test card, checked on 2026-12-28.
-            ...($this->status === 'pending' ? ['pending_reason' => 'insufficient_funds'] : []),
+            ...($this->status === 'pending' ? ['pending_reason' => $this->isByCard() ? 'insufficient_funds' : 'processing'] : []),
             'application' => $this->payment->application(),
-            'customer' => $this->payment->customer,
+            // Only the refund of a card names them. Checked in Stripe test mode on 2026-12-29.
+            'customer' => $this->isByCard() ? $this->payment->customer : null,
             'customer_account' => null,
-            // Stripe adds the reference later. Checked in Stripe test mode on 2026-12-29 for the money that it releases.
-            'destination_details' => $this->isRelease ? ['card' => ['type' => 'pending'], 'type' => 'card'] : ['card' => ['reference_status' => 'pending', 'reference_type' => 'acquirer_reference_number', 'type' => 'refund'], 'type' => 'card'],
-            'payment_method' => $this->payment->paymentMethod,
+            ...(($destination = $this->destination()) === null ? [] : ['destination_details' => $destination]),
+            'payment_method' => $this->isByCard() ? $this->payment->paymentMethod : null,
         ], $version);
+    }
+
+    /**
+     * Stripe adds the reference later. Checked in Stripe test mode on 2026-12-29 for the money that it releases, and for refunds of payments that
+     * are not by card. That of iDEAL has none, and those of Klarna, Pay by Bank and TWINT were not compared.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function destination(): ?array
+    {
+        $type = $this->payment->latestCharge?->type() ?? PaymentTypes::CARD;
+        $sent = ['reference' => $this->status === 'succeeded' ? strtoupper(substr(hash('sha256', $this->id), 0, 7)) : null, 'reference_status' => $this->status === 'succeeded' ? 'available' : 'pending'];
+
+        return match (true) {
+            $this->isRelease => ['card' => ['type' => 'pending'], 'type' => 'card'],
+            $this->isByCard() => ['card' => ['reference_status' => 'pending', 'reference_type' => 'acquirer_reference_number', 'type' => 'refund'], 'type' => 'card'],
+            $type === 'paypal' => ['paypal' => ['network_decline_code' => null, ...$sent], 'type' => 'paypal'],
+            $this->status !== 'succeeded' => null,
+            isset(self::DESTINATIONS[$type]) => [self::DESTINATIONS[$type] => $sent, 'type' => self::DESTINATIONS[$type]],
+            in_array($type, ['amazon_pay', 'eps'], true) => [$type => new stdClass, 'type' => $type],
+            $type === 'revolut_pay' => ['revolut' => new stdClass, 'type' => 'revolut'],
+            default => null,
+        };
     }
 }

@@ -71,6 +71,18 @@ final readonly class Connect
     }
 
     /**
+     * The money of a bank debit was in the balance already, and goes back. Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/reports/balance-transaction-types
+     */
+    public function takeBack(PaymentIntent $payment, Charge $charge): void
+    {
+        $this->balance->add($charge->balanceTransaction, 'payment', $charge->id, $payment->amount, $payment->currency, $charge->description, $payment->account);
+        $charge->failureBalanceTransaction = Id::make('txn');
+        $this->balance->add($charge->failureBalanceTransaction, 'payment_failure_refund', $charge->id, -$payment->amount, $payment->currency, "Funds reversed due to payment {$charge->id} failed", $payment->account, reported: 'charge_failure');
+    }
+
+    /**
      * What a refund may ask for. The first two errors come from Stripe test mode, checked on 2026-12-28.
      *
      * @link https://docs.stripe.com/connect/destination-charges#issue-refunds

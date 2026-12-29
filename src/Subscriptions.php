@@ -123,7 +123,7 @@ final readonly class Subscriptions implements Endpoints
         $subscription->followClock($customer);
         $subscription->description = $this->description($params, $params->notEmpty('description'));
         $subscription->metadata = Metadata::merge([], $params->map('metadata'));
-        $subscription->defaultPaymentMethod = $this->card($params, $params->notEmpty('default_payment_method'), $customer)?->id;
+        $subscription->defaultPaymentMethod = $this->card($params, $params->notEmpty('default_payment_method'), $customer, $currency)?->id;
         $this->readSettings($subscription, $params);
         $this->terms->begin($subscription, $params);
         $this->terms->collection($subscription, $params);
@@ -172,6 +172,7 @@ final readonly class Subscriptions implements Endpoints
         $invoice = $this->firstInvoice($subscription, $customer, $fees, $isProrated, $version);
         if ($invoice !== null) { // The flexible billing mode makes none for usage alone.
             $invoice->isPaidInCheckout = ! $isUnpaid;
+            $invoice->isWaitingInCheckout = $isUnpaid;
         }
         $params = Parameters::ofPage(RecordedRequest::fromStripePhp('POST', '/v1/checkout/sessions', [], [], 0));
         $isCharged = $invoice !== null && $invoice->total() > 0 && ! $invoice->isTooSmall();
@@ -379,7 +380,7 @@ final readonly class Subscriptions implements Endpoints
         if ($params->has('default_payment_method')) {
             $given = $params->string('default_payment_method');
             $owner = $this->vault->customer($subscription->customer, $subscription->account);
-            $newCard = $given === '' || $owner === null ? null : $this->card($params, $given, $owner)?->id;
+            $newCard = $given === '' || $owner === null ? null : $this->card($params, $given, $owner, $subscription->currency)?->id;
         }
 
         $before = clone $subscription;
@@ -545,6 +546,15 @@ final readonly class Subscriptions implements Endpoints
 
             return new Response(200, $subscription->toArray($version), isLost: $isLost);
         }
+        if ($payment->status === 'processing') { // It begins before the money is there. Checked in Stripe test mode on 2026-12-29.
+            $invoice->isCollecting = ! $invoice->isPaidInCheckout; // Checkout leaves the rest to you.
+            $invoice->await();
+            $subscription->status = $subscription->trialEnd === null ? 'active' : 'trialing';
+            $this->billing->keepCard($subscription, $payment);
+            $this->announceStart($subscription, $invoice, $customer);
+
+            return new Response(200, $subscription->toArray($version));
+        }
         if ($behaviour === 'error_if_incomplete') {
             $error = StripeError::firstPaymentFailed($payment, $card, $version);
             $payment->invoice = null;
@@ -588,7 +598,7 @@ final readonly class Subscriptions implements Endpoints
         $isLost = false;
         if ($isCardNeeded || $card !== null) {
             [$setup, $isLost] = $this->setups->forSubscription($subscription, $card, $behaviour !== 'default_incomplete', $params);
-            $subscription->pendingSetup = $setup->status === 'succeeded' ? null : $setup;
+            $subscription->pendingSetup = $setup?->status === 'succeeded' ? null : $setup;
         }
         $subscription->status = $subscription->trialEnd === null ? 'active' : 'trialing';
         $invoice?->finalize($customer->nextInvoiceNumber());
@@ -613,7 +623,7 @@ final readonly class Subscriptions implements Endpoints
         }
         $this->discounts->use($invoice);
         $this->discounts->useAtStart($invoice, $subscription);
-        if ($invoice->isCollecting && ! $invoice->isDraft()) {
+        if ($invoice->isCollecting && ! $invoice->isDraft() && ! $invoice->isAwaited) {
             $this->events->record('invoice.payment_failed', $invoice);
         }
         if ($invoice->isCollecting && $invoice->payment?->status === 'requires_action') {
@@ -659,7 +669,7 @@ final readonly class Subscriptions implements Endpoints
         $subscription->defaultPaymentMethod = $newCard;
         $card = $this->vault->card($newCard ?? $this->vault->customer($subscription->customer, $subscription->account)?->defaultPaymentMethod);
         [$setup, $isLost] = $this->setups->forSubscription($subscription, $card, true, $params);
-        if ($setup->status !== 'succeeded') {
+        if ($setup !== null && $setup->status !== 'succeeded') {
             $subscription->pendingSetup = $setup;
         }
 
@@ -716,7 +726,7 @@ final readonly class Subscriptions implements Endpoints
     }
 
     /** The card has to be attached to the customer already. */
-    private function card(Parameters $params, ?string $id, Customer $customer): ?PaymentMethod
+    private function card(Parameters $params, ?string $id, Customer $customer, string $currency): ?PaymentMethod
     {
         if ($id === null) {
             return null;
@@ -730,7 +740,14 @@ final readonly class Subscriptions implements Endpoints
             throw StripeError::defaultCardNotAttached($id);
         }
 
-        return $card->type() === PaymentTypes::CARD ? $card : throw $params->unsupported("a subscription with a payment method of type {$card->type()}");
+        PaymentIntents::ensurePaysInvoices($card, $params);
+        try {
+            PaymentTypes::ensureTakes($card->type(), $currency, 'automatic');
+        } catch (StripeError $error) {
+            throw StripeError::refusedValue($error->getMessage(), 'default_payment_method'); // Checked in Stripe test mode on 2026-12-29.
+        }
+
+        return $card;
     }
 
     private function readSettings(Subscription $subscription, Parameters $params): void
@@ -745,7 +762,14 @@ final readonly class Subscriptions implements Endpoints
             $subscription->paymentMethodTypes = null;
         } elseif ($settings->has('payment_method_types')) {
             $types = $settings->strings('payment_method_types');
-            $subscription->paymentMethodTypes = $types === ['card'] ? $types : throw $params->unsupported('payment_settings[payment_method_types] with anything but card');
+            foreach (array_diff($types, [PaymentTypes::CARD, ...PaymentTypes::debits()]) as $type) {
+                throw $params->unsupported("payment_settings[payment_method_types][]={$type}");
+            }
+            $subscription->paymentMethodTypes = $types;
+        }
+        $type = $this->vault->card($subscription->defaultPaymentMethod)?->type();
+        if ($type !== null && $subscription->paymentMethodTypes !== null && ! in_array($type, $subscription->paymentMethodTypes, true)) {
+            throw StripeError::refusedValue("The default payment method is of type {$type}, which payment_settings[payment_method_types] does not have.", 'default_payment_method'); // Checked in Stripe test mode on 2026-12-29.
         }
 
         $end = $params->nested('trial_settings', ['end_behavior'])->nested('end_behavior', ['missing_payment_method']);
