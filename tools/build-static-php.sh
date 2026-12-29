@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds a static PHP that runs what is appended to it: <directory>/sapi/micro/micro.sfx.
 # Needs a C compiler, make, perl, autoconf, bison and re2c. For Linux and macOS. build-static-php.ps1 is for Windows.
-# On a Mac with Apple Silicon, `arch -x86_64 /bin/bash tools/build-static-php.sh <directory>` builds it for Macs with an Intel processor.
+# On a Mac with Apple Silicon, x86_64 as the second argument builds it for Macs with an Intel processor. That needs Rosetta.
 set -euo pipefail
 
 directory=${1:?Give the directory to build in.}
@@ -12,9 +12,11 @@ jobs=$(getconf _NPROCESSORS_ONLN)
 if [ "$(uname)" = Darwin ]; then
     # The oldest macOS that it has to run on.
     export MACOSX_DEPLOYMENT_TARGET=13.0
-    # Named, because a tool that is not for this processor would otherwise compile for its own.
-    export CC="cc -arch $(uname -m)"
-    system=darwin64-$(uname -m)-cc
+    processor=${2:-$(uname -m)}
+    export CC="cc -arch $processor"
+    system=darwin64-$processor-cc
+    # Not --host, with which configure would guess what it can also try out.
+    build=--build=${processor/arm64/aarch64}-apple-darwin$(uname -r)
 fi
 
 # For webhooks to https:// addresses. Without the parts that load files from the computer, because the program has to work on any.
@@ -37,9 +39,13 @@ for patch in cli_checks_84 cli_static_84; do
     patch -p1 < "sapi/micro/patches/$patch.patch"
 done
 ./buildconf --force
-./configure --disable-all --disable-cli --disable-cgi --disable-phpdbg --enable-micro=$kind --enable-phar --enable-mbstring --disable-mbregex --enable-ctype --enable-filter --with-openssl CFLAGS=-Os \
+./configure ${build:-} --disable-all --disable-cli --disable-cgi --disable-phpdbg --enable-micro=$kind --enable-phar --enable-mbstring --disable-mbregex --enable-ctype --enable-filter --with-openssl CFLAGS=-Os \
     OPENSSL_CFLAGS="-I$directory/libraries/include" OPENSSL_LIBS="-L$directory/libraries/lib -lssl -lcrypto"
 make -j"$jobs" micro
+if [ "$(uname)" = Darwin ]; then
+    echo 'Functions that an older macOS may not have:'
+    nm -mu sapi/micro/micro.sfx | grep weak || echo none
+fi
 
 # What has to go with the program: the licences of everything inside it.
 {

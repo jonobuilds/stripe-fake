@@ -37,7 +37,7 @@ jobs:
           - { target: linux-arm64, runner: ubuntu-24.04-arm }
           - { target: darwin-arm64, runner: macos-15 }
           # On Apple Silicon as well, through Rosetta, because runners with an Intel processor hardly ever start.
-          - { target: darwin-x64, runner: macos-15, node: x64, through: arch -x86_64 /bin/bash }
+          - { target: darwin-x64, runner: macos-15, node: x64, processor: x86_64 }
           - { target: win32-x64, runner: windows-2022, script: tools/build-static-php.ps1 }
     steps:
       - uses: actions/checkout@v7
@@ -69,7 +69,7 @@ jobs:
           else
             sudo apt-get update -q && sudo apt-get install -y -q autoconf bison re2c
           fi
-          ${{ matrix.through }} tools/build-static-php.sh "$RUNNER_TEMP/php"
+          tools/build-static-php.sh "$RUNNER_TEMP/php" ${{ matrix.processor }}
           cp "$RUNNER_TEMP/php/sapi/micro/micro.sfx" "$RUNNER_TEMP/php/NOTICES" .
       - name: Build a static PHP for Windows
         if: steps.php.outputs.cache-hit != 'true' && runner.os == 'Windows'
