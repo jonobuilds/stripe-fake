@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 
 /**
@@ -41,9 +42,13 @@ final class CoreAccounts implements Endpoints
 
     private readonly AccountTokens $tokens;
 
+    private readonly PayoutCapabilities $payouts;
+
     public function __construct(private readonly Library $library, private readonly Events $events, private readonly ThinEvents $thinEvents, private readonly Accounts $accounts)
     {
         $this->tokens = new AccountTokens($library);
+        $this->payouts = new PayoutCapabilities($library);
+        $accounts->approve = $this->approve(...);
         $this->persons = new CorePersons($library, $thinEvents, $this, $this->tokens);
         $accounts->watch(function (Record $changed, Closure $change): void {
             $account = $this->library->onAnyAccount(self::KIND, $changed->id);
@@ -219,6 +224,7 @@ final class CoreAccounts implements Endpoints
             $new = Tree::set($new, 'identity.country', strtoupper($country));
         }
         $this->ensureValid($new, $given, $request);
+        $this->ensureOwnMethods($account, $given);
         $account->values = Library::named($new);
         if ($person !== []) {
             $this->persons->represent($account, $person);
@@ -261,6 +267,7 @@ final class CoreAccounts implements Endpoints
         $applied = Tree::map($account, 'applied_configurations');
         $isMerchant = in_array('merchant', $applied, true);
         $isPaid = in_array('stripe_balance.stripe_transfers', Tree::map($account, 'wanted.recipient'), true);
+        $this->ensureOnlyPayouts($account, $given, $request);
         $when = 'when the account is configured as a merchant or a recipient with the stripe_balance.stripe_transfers capability.';
         $missing = [];
         foreach ($isMerchant || $isPaid ? ['dashboard', 'defaults.responsibilities.losses_collector', 'defaults.responsibilities.fees_collector'] : [] as $path) {
@@ -295,6 +302,49 @@ final class CoreAccounts implements Endpoints
     }
 
     /**
+     * An account that gets payouts can be nothing else. The messages come from Stripe test mode, checked on 2026-12-29.
+     *
+     * @param  array<array-key, mixed>  $account
+     * @param  array<array-key, mixed>  $given
+     */
+    private function ensureOnlyPayouts(array $account, array $given, RecordedRequest $request): void
+    {
+        $wanted = Tree::words($account, 'wanted.recipient');
+        $payouts = array_filter($wanted, PayoutCapabilities::isOne(...));
+        foreach ($payouts as $capability) {
+            if (! PayoutCapabilities::isKnown($capability)) {
+                throw UnsupportedRequest::detail($request->method, $request->path, "the capability {$capability}");
+            }
+        }
+        $problems = [];
+        if ($payouts !== [] && count($payouts) < count($wanted)) {
+            $why = 'A v2 account with Global Payouts capabilities may not have any other capabilities or configurations at this time.';
+            $problems = array_fill_keys(array_map(fn (string $name): string => "configuration.recipient.capabilities.{$name}", [...$payouts, 'stripe_balance']), $why);
+        }
+        foreach ($payouts === [] ? [] : array_diff(Tree::words($account, 'applied_configurations'), ['recipient']) as $name) {
+            $problems["configuration.{$name}"] = 'You must use the latest preview API version to add other capabilities or configurations to a v2 account with Global Payouts capabilities';
+        }
+        if ($problems !== []) {
+            throw StripeError::invalidFields($problems);
+        }
+    }
+
+    /**
+     * The payout methods that payouts go to when a request names none. The error comes from Stripe test mode, checked on 2026-12-29.
+     *
+     * @param  array<array-key, mixed>  $given
+     */
+    private function ensureOwnMethods(Record $account, array $given): void
+    {
+        foreach (array_filter(Tree::map($given, 'defaults.payout_methods'), fn (mixed $id): bool => $id !== null) as $currency => $id) {
+            $method = $this->library->record(PayoutMethods::KIND, is_string($id) ? $id : '', $account->id);
+            if ($method === null || $method->is('archived') || $method->text('currency') !== $currency) {
+                throw StripeError::invalidFields(['defaults.payout_methods' => 'Invalid payout method ID.']);
+            }
+        }
+    }
+
+    /**
      * Who asks the owner for information.
      *
      * @link https://docs.stripe.com/connect/accounts-v2/connected-account-configuration
@@ -314,9 +364,30 @@ final class CoreAccounts implements Endpoints
         return Tree::words($account->values, 'applied_configurations');
     }
 
+    /** Stripe has checked an account that you only send payouts to: https://docs.stripe.com/global-payouts/recipient-creation#confirm-recipient-is-enabled */
+    private function approve(string $id): bool
+    {
+        $account = $this->library->onAnyAccount(self::KIND, $id);
+        if ($account === null || ! PayoutCapabilities::isWanted($account)) {
+            return false;
+        }
+        $missing = array_column(array_filter($this->payouts->requirements($account), fn (array $entry): bool => $entry['awaiting_action_from'] === 'user'), 'description');
+        if ($missing !== []) {
+            throw new StripeFakeException("The account {$id} gets payouts, and has not given Stripe ".implode(', ', array_filter($missing, is_string(...))).'. Update it first.');
+        }
+        $this->follow($account, function () use ($account): void {
+            $account->values = ['is_checked' => true] + $account->values;
+        }, false);
+
+        return true;
+    }
+
     /** What /v1 knows of an account that takes payments or that you pay. Checked in Stripe test mode on 2026-12-29. */
     private function sync(Record $account): void
     {
+        if (PayoutCapabilities::isWanted($account)) {
+            return;
+        }
         $values = $account->values;
         $known = $this->library->onAnyAccount('account', $account->id);
         if ($known === null && array_intersect(['merchant', 'recipient'], self::applied($account)) === []) {
@@ -601,7 +672,7 @@ final class CoreAccounts implements Endpoints
         foreach (self::SECTIONS as $section) {
             $parts[$section] = in_array($section, $include, true) ? $parts[$section] : null;
         }
-        $shown = new Record(self::KIND, $account->id, null, ['rejection' => $account->values['rejection'] ?? null] + $parts + array_diff_key($values, ['wanted' => 1]));
+        $shown = new Record(self::KIND, $account->id, null, ['rejection' => $account->values['rejection'] ?? null] + $parts + array_diff_key($values, ['wanted' => 1, 'is_checked' => 1]));
 
         return $shown->toArray($version);
     }
@@ -616,6 +687,12 @@ final class CoreAccounts implements Endpoints
         $capabilities = [];
         $wanted = Tree::words($account->values, "wanted.{$name}");
         // Stripe adds payouts to an account that has money.
+        if ($name === 'recipient' && PayoutCapabilities::isWanted($account)) {
+            foreach ($wanted as $capability) {
+                $capabilities = Tree::set($capabilities, $capability, $this->payouts->status($account, $capability));
+            }
+            $wanted = [];
+        }
         foreach ($wanted === [] || $name === 'customer' ? [] : [...$wanted, 'stripe_balance.payouts'] as $capability) {
             $capabilities = Tree::set($capabilities, $capability, $this->status($known, $capability === 'stripe_balance.payouts' ? 'payouts_enabled' : 'charges_enabled'));
         }
@@ -686,7 +763,7 @@ final class CoreAccounts implements Endpoints
     /** @return array<string, mixed> */
     private function requirements(Record $account, ?Record $known): array
     {
-        $entries = [];
+        $entries = $this->payouts->requirements($account);
         $deadline = ['status' => 'past_due'];
         foreach (array_filter(is_array($due = $known?->map('requirements')['currently_due'] ?? null) ? $due : [], is_string(...)) as $name) {
             $restricted = [];

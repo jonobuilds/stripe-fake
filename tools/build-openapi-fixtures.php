@@ -124,7 +124,8 @@ $recordPaths = ['/v1/balance', '/v1/balance_transactions', '/v1/setup_attempts',
     '/v1/subscription_items/{subscription_item}/usage_records', '/v1/subscription_items/{subscription_item}/usage_record_summaries', '/v1/invoice_rendering_templates', '/v1/linked_accounts',
     '/v1/billing/credit_balance_summary', '/v1/billing/credit_balance_transactions', '/v1/billing/alerts', '/v1/customers/{customer}/cash_balance_transactions', '/v1/test_helpers/customers', '/v1/customers/{customer}/funding_instructions',
     '/v1/tax_codes', '/v1/balance_settings', '/v1/apps/secrets', '/v1/ephemeral_keys', '/v1/test_helpers/refunds', '/v1/test_helpers/confirmation_tokens', '/v1/invoices/{invoice}/add_lines', '/v1/invoices/{invoice}/update_lines',
-    '/v2/billing', '/v2/core/event_destinations', '/v2/core/events', '/v2/core/accounts', '/v2/core/account_links', '/v2/core/account_tokens', '/v1/invoices/{invoice}/remove_lines', '/v1/invoices/{invoice}/lines', '/v1/invoices/{invoice}/attach_payment', '/v1/invoices/upcoming/lines'];
+    '/v2/billing', '/v2/core/event_destinations', '/v2/core/events', '/v2/core/accounts', '/v2/core/account_links', '/v2/core/account_tokens', '/v2/core/vault',
+    '/v2/core/claimable_sandboxes', '/v2/money_management', '/v2/test_helpers/money_management', '/v2/commerce', '/v2/signals', '/v1/invoices/{invoice}/remove_lines', '/v1/invoices/{invoice}/lines', '/v1/invoices/{invoice}/attach_payment', '/v1/invoices/upcoming/lines'];
 $recordObjects = ['invoice_payment', 'balance', 'balance_transaction', 'setup_attempt', 'coupon', 'promotion_code', 'tax_rate', 'discount', 'checkout.session', 'item', 'payment_link', 'billing_portal.configuration', 'billing_portal.session',
     'shipping_rate', 'subscription_schedule', 'credit_note', 'credit_note_line_item', 'quote', 'account', 'account_link', 'login_link', 'account_session', 'person', 'capability', 'bank_account', 'card', 'transfer', 'transfer_reversal',
     'application_fee', 'fee_refund', 'payout', 'topup', 'dispute', 'webhook_endpoint', 'file', 'file_link', 'tax_id', 'plan', 'billing.meter', 'billing.meter_event', 'billing.meter_event_adjustment', 'billing.meter_event_summary',
@@ -133,7 +134,10 @@ $recordObjects = ['invoice_payment', 'balance', 'balance_transaction', 'setup_at
     'apple_pay_domain', 'country_spec', 'token', 'usage_record', 'usage_record_summary', 'invoice_rendering_template', 'billing.credit_balance_summary', 'billing.credit_balance_transaction', 'billing.alert',
     'customer_cash_balance_transaction', 'funding_instructions', 'tax_code', 'balance_settings', 'apps.secret', 'ephemeral_key', 'tax.transaction_line_item', 'tax.location', 'tax.association',
     'v2.billing.meter_event', 'v2.billing.meter_event_adjustment', 'v2.billing.meter_event_session', 'v2.core.event_destination',
-    'v2.core.account', 'v2.core.account_person', 'v2.core.account_link', 'v2.core.account_token', 'v2.core.account_person_token'];
+    'v2.core.account', 'v2.core.account_person', 'v2.core.account_link', 'v2.core.account_token', 'v2.core.account_person_token',
+    'v2.core.vault.gb_bank_account', 'v2.core.vault.us_bank_account', 'v2.core.claimable_sandbox', 'v2.commerce.product_catalog_import', 'v2.signals.account_signal', 'v2.signals.account_evaluation', 'v2.signals.account_activity',
+    ...array_map(fn (string $name): string => "v2.money_management.{$name}", ['adjustment', 'financial_account', 'financial_address', 'financial_address_credit_simulation', 'inbound_transfer', 'outbound_payment',
+        'outbound_setup_intent', 'payout_intent', 'payout_method', 'payout_methods_bank_account_spec', 'received_credit', 'recipient_verification', 'transaction', 'transaction_entry'])];
 $objects = array_values(array_unique([...$objects, ...$recordObjects]));
 
 // An expandable field is only a string ID unless the request expands it, so drop the expanded branches.

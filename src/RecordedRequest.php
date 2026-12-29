@@ -158,7 +158,17 @@ final readonly class RecordedRequest
     /** The connected account that the request was made for, or null for your own. */
     public function account(): ?string
     {
-        return $this->header('Stripe-Account');
+        return $this->header('Stripe-Account') ?? ($this->takesContext() ? $this->header('Stripe-Context') : null);
+    }
+
+    /**
+     * Whether Stripe-Context names the account that a request is for.
+     *
+     * @link https://docs.stripe.com/context
+     */
+    public function takesContext(): bool
+    {
+        return preg_match('#^/v2/(money_management|test_helpers/money_management|core/vault)/#', $this->path) === 1;
     }
 
     /** @param  array<string, string>  $headers */

@@ -16,6 +16,7 @@ use Stripe\PaymentIntent;
 use Stripe\StripeClient;
 use Stripe\StripeObject;
 use Stripe\Subscription;
+use Stripe\Util\ApiVersion;
 
 require_once __DIR__.'/Time.php';
 
@@ -273,4 +274,47 @@ function thinEvents(string $query = ''): array
 function firstThinEvent(callable $isIt): array
 {
     return array_values(array_filter(thinEvents('?limit=100')['data'], $isIt))[0];
+}
+
+/** @return array{int, string|null, string} */
+function errorBelowV2(Closure $call): array
+{
+    $error = thrownBy($call);
+    expect($error)->toBeInstanceOf(ApiErrorException::class);
+    $body = $error->getJsonBody()['error'];
+
+    return [$error->getHttpStatus(), $body['code'] ?? null, $body['message']];
+}
+
+function neededBelowV2(array $account): array
+{
+    return array_column($account['requirements']['entries'], 'description');
+}
+
+const ALL_OF_ACCOUNT = ['configuration.customer', 'configuration.merchant', 'configuration.recipient', 'defaults', 'future_requirements', 'identity', 'requirements'];
+
+/** What a business in Great Britain that takes card payments and gets transfers sends. */
+function businessBelowV2(array $more = []): array
+{
+    return array_replace_recursive([
+        'contact_email' => 'sam@example.com', 'display_name' => 'Books', 'dashboard' => 'none', 'identity' => ['country' => 'gb'],
+        'defaults' => ['responsibilities' => ['fees_collector' => 'application', 'losses_collector' => 'stripe']],
+        'configuration' => [
+            'merchant' => ['capabilities' => ['card_payments' => ['requested' => true]]],
+            'recipient' => ['capabilities' => ['stripe_balance' => ['stripe_transfers' => ['requested' => true]]]],
+        ],
+    ], $more);
+}
+
+function accountBelowV2(array $more = [], array $include = ALL_OF_ACCOUNT): array
+{
+    return belowV2('post', '/v2/core/accounts', [...businessBelowV2($more), 'include' => $include]);
+}
+
+/** Skips a test on the versions of Stripe before this one. */
+function onlySince(string $version): void
+{
+    if ($version > ApiVersion::CURRENT) {
+        test()->markTestSkipped("Stripe has this since {$version}.");
+    }
 }

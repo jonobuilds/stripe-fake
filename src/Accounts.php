@@ -60,6 +60,9 @@ final class Accounts implements Endpoints
     /** @var (Closure(Record): void)|null */
     private ?Closure $gone = null;
 
+    /** @var Closure(string): bool|null Whether an account only gets payouts, which has then been checked. */
+    public ?Closure $approve = null;
+
     private readonly ExternalAccounts $banks;
 
     private readonly Persons $persons;
@@ -153,6 +156,21 @@ final class Accounts implements Endpoints
         return $this->library->onAnyAccount('account', $id)?->is('charges_enabled') === false;
     }
 
+    /** Stripe has checked an account below /v2 that you only send payouts to. False for any other account. */
+    public function approveRecipient(string $id): bool
+    {
+        return $this->approve !== null && ($this->approve)($id);
+    }
+
+    /** An account below /v2 whose payout methods a request is about. */
+    public function ensureOpen(string $id): void
+    {
+        $account = $this->library->onAnyAccount(CoreAccounts::KIND, $id);
+        if ($account === null ? $this->library->onAnyAccount('account', $id) === null : $account->is('closed')) {
+            throw StripeError::forbiddenBelowV2($id);
+        }
+    }
+
     /** An account that is closed, or only a customer, makes no requests. Checked in Stripe test mode on 2026-12-29. */
     public function ensureUsable(string $id): void
     {
@@ -166,7 +184,7 @@ final class Accounts implements Endpoints
     {
         $account = $this->library->onAnyAccount('account', $id);
         $belowV2 = $this->library->onAnyAccount(CoreAccounts::KIND, $id);
-        if ($belowV2 !== null && ! $belowV2->is('closed') && array_intersect(['merchant', 'recipient'], CoreAccounts::applied($belowV2)) === []) {
+        if ($belowV2 !== null && ! $belowV2->is('closed') && (PayoutCapabilities::isWanted($belowV2) || array_intersect(['merchant', 'recipient'], CoreAccounts::applied($belowV2)) === [])) {
             throw StripeError::missingConfiguration();
         }
 

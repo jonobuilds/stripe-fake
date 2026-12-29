@@ -127,7 +127,12 @@ final readonly class CorePersons
 
     public function representative(Record $account): ?Record
     {
-        foreach ($this->library->records(self::KIND, $account->id) as $person) {
+        return self::representativeOf($this->library, $account);
+    }
+
+    public static function representativeOf(Library $library, Record $account): ?Record
+    {
+        foreach ($library->records(self::KIND, $account->id) as $person) {
             if (($person->map('relationship')['representative'] ?? null) === true) {
                 return $person;
             }

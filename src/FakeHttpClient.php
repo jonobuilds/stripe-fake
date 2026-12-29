@@ -161,15 +161,15 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
         // The endpoints that can expand what they return never see this parameter.
         $endpoint = $this->endpoint(Expansion::isOffered($request) && ! $isBelowV2 ? $request->without('expand') : $request) ?? throw UnsupportedRequest::endpoint($request->method, $request->path);
 
-        if ($request->header('Stripe-Context') !== null) {
+        if ($request->header('Stripe-Context') !== null && ! $request->takesContext()) {
             throw UnsupportedRequest::detail($request->method, $request->path, 'the Stripe-Context header');
         }
         // https://docs.stripe.com/connect/authentication "which begins with the prefix acct_"
         if ($request->account() !== null && preg_match('/^acct_[A-Za-z0-9]+$/', $request->account()) !== 1) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'a Stripe-Account header that is not an account ID');
+            throw UnsupportedRequest::detail($request->method, $request->path, 'a Stripe-Account or Stripe-Context header that is not an account ID');
         }
         if ($request->account() !== null) {
-            $this->accounts->ensureUsable($request->account());
+            $request->takesContext() ? $this->accounts->ensureOpen($request->account()) : $this->accounts->ensureUsable($request->account());
         }
 
         $sent = (string) $request->header('Stripe-Version');

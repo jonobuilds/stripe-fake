@@ -91,6 +91,28 @@ final class StripeError extends Exception
         return self::belowV2(400, $code, $message, ['user_message' => $message] + $more);
     }
 
+    /**
+     * An error that Stripe documents by its code, with the status 400. What it says is not documented, so the message is the description of the code.
+     *
+     * @param  array<string, mixed>  $more
+     */
+    public static function documentedBelowV2(string $code, string $message, array $more = []): self
+    {
+        return self::belowV2(400, $code, $message, $more);
+    }
+
+    /** An ID that is no object of the account. Checked in Stripe test mode on 2026-12-29 for a payout method. */
+    public static function resourceNotFound(): self
+    {
+        return self::belowV2(404, 'not_found', 'Resource not found');
+    }
+
+    /** What only an account that you pay can have. Checked in Stripe test mode on 2026-12-29. */
+    public static function onlyForConnectedAccounts(): self
+    {
+        return self::belowV2(403, 'forbidden', 'You cannot use this method on your own account: you may only use it on connected accounts.');
+    }
+
     /** Below /v2. It has no code. Checked in Stripe test mode on 2026-12-29. */
     public static function representativeNeeded(): self
     {

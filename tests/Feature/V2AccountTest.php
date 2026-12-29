@@ -6,11 +6,8 @@ use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
-use Stripe\Exception\ApiErrorException;
 use Stripe\Service\V2\Core\AccountService;
 use Stripe\Stripe;
-
-const ALL_OF_ACCOUNT = ['configuration.customer', 'configuration.merchant', 'configuration.recipient', 'defaults', 'future_requirements', 'identity', 'requirements'];
 
 beforeEach(function () {
     if (! class_exists(AccountService::class)) {
@@ -18,39 +15,6 @@ beforeEach(function () {
     }
     $this->fake = StripeFake::install();
 });
-
-/** What a business in Great Britain that takes card payments and gets transfers sends. */
-function businessBelowV2(array $more = []): array
-{
-    return array_replace_recursive([
-        'contact_email' => 'sam@example.com', 'display_name' => 'Books', 'dashboard' => 'none', 'identity' => ['country' => 'gb'],
-        'defaults' => ['responsibilities' => ['fees_collector' => 'application', 'losses_collector' => 'stripe']],
-        'configuration' => [
-            'merchant' => ['capabilities' => ['card_payments' => ['requested' => true]]],
-            'recipient' => ['capabilities' => ['stripe_balance' => ['stripe_transfers' => ['requested' => true]]]],
-        ],
-    ], $more);
-}
-
-function accountBelowV2(array $more = [], array $include = ALL_OF_ACCOUNT): array
-{
-    return belowV2('post', '/v2/core/accounts', [...businessBelowV2($more), 'include' => $include]);
-}
-
-/** @return array{int, string|null, string} */
-function errorBelowV2(Closure $call): array
-{
-    $error = thrownBy($call);
-    expect($error)->toBeInstanceOf(ApiErrorException::class);
-    $body = $error->getJsonBody()['error'];
-
-    return [$error->getHttpStatus(), $body['code'] ?? null, $body['message']];
-}
-
-function neededBelowV2(array $account): array
-{
-    return array_column($account['requirements']['entries'], 'description');
-}
 
 // https://docs.stripe.com/api/v2/core/accounts Every answer was checked in Stripe test mode on 2026-12-29, unless a test says otherwise.
 describe('accounts below v2', function () {

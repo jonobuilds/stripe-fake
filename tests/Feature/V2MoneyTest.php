@@ -1,0 +1,466 @@
+<?php
+
+declare(strict_types=1);
+
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
+use JonoBuilds\StripeFake\StripeFake;
+
+const MONEY_BELOW_V2 = '/v2/money_management';
+
+beforeEach(function () {
+    onlySince('2026-11-18');
+    $this->fake = StripeFake::install();
+});
+
+/** Somebody that you send payouts to. */
+function payoutRecipient(string $country = 'us', array $capabilities = ['bank_accounts' => ['ach' => ['requested' => true]]], array $identity = []): array
+{
+    $address = $country === 'us' ? ['address' => ['country' => 'us', 'city' => 'Brothers', 'line1' => '27 Fredrick Ave', 'postal_code' => '97712', 'state' => 'OR']] : [];
+
+    return belowV2('post', '/v2/core/accounts', [
+        'contact_email' => 'jenny@example.com', 'include' => ['configuration.recipient', 'identity', 'requirements'],
+        'identity' => $identity + ['country' => $country, 'entity_type' => 'individual', 'individual' => ['given_name' => 'Jenny', 'surname' => 'Rosen'] + $address],
+        'configuration' => ['recipient' => ['capabilities' => $capabilities]],
+    ]);
+}
+
+function payoutMethodOf(string $recipient, array $data = ['type' => 'bank_account', 'bank_account' => ['country' => 'US', 'currency' => 'usd', 'account_number' => '000123456789', 'routing_number' => '110000000']]): string
+{
+    return belowV2('post', MONEY_BELOW_V2.'/outbound_setup_intents', ['payout_method_data' => $data], ['stripe_context' => $recipient])['payout_method']['id'];
+}
+
+/** @return array{string, string} The recipient, who can be paid, and the payout method. */
+function readyRecipient(StripeFake $fake): array
+{
+    $recipient = payoutRecipient()['id'];
+    $fake->connectedAccount($recipient)->finishesOnboarding();
+
+    return [$recipient, payoutMethodOf($recipient)];
+}
+
+/** @return array{string, string} */
+function britishRecipient(string $number = '00012345', array $identity = []): array
+{
+    $recipient = payoutRecipient('gb', ['bank_accounts' => ['fps' => ['requested' => true]]], $identity)['id'];
+
+    return [$recipient, payoutMethodOf($recipient, ['type' => 'bank_account', 'bank_account' => ['country' => 'GB', 'currency' => 'gbp', 'account_number' => $number, 'routing_number' => '108800']])];
+}
+
+function payoutOf(string $from, string $recipient, ?string $method, int $value = 1000, string $currency = 'usd', array $more = []): array
+{
+    return $more + [
+        'amount' => ['value' => $value, 'currency' => $currency], 'from' => ['financial_account' => $from, 'currency' => $currency],
+        'to' => array_filter(['recipient' => $recipient, 'payout_method' => $method, 'currency' => $currency]),
+    ];
+}
+
+/** @return array<string, int> */
+function partsOfBalance(string $id, string $currency = 'usd'): array
+{
+    return array_map(fn (array $part): int => $part[$currency]['value'], belowV2('get', MONEY_BELOW_V2."/financial_accounts/{$id}")['balance']);
+}
+
+/** @return list<string> */
+function moneyEvents(string $about): array
+{
+    return array_reverse(array_values(array_map(
+        fn (array $event): string => preg_replace('/^v2\.money_management\./', '', $event['type']),
+        array_filter(thinEvents('?limit=100')['data'], fn (array $event): bool => ($event['related_object']['id'] ?? null) === $about),
+    )));
+}
+
+/** @return array{int, string|null} */
+function moneyError(Closure $call): array
+{
+    return array_slice(errorBelowV2($call), 0, 2);
+}
+
+// https://docs.stripe.com/global-payouts/recipient-creation Checked in Stripe test mode on 2026-12-29, except that a check ends.
+describe('recipients of payouts below v2', function () {
+    it('asks for what is missing', function (string $country, array $identity, array $needed, string $status) {
+        $account = payoutRecipient($country, ['bank_accounts' => [$country === 'gb' ? 'fps' : 'ach' => ['requested' => true]]], $identity);
+
+        expect(neededBelowV2($account))->toEqualCanonicalizing($needed)
+            ->and($account['configuration']['recipient']['capabilities']['bank_accounts'][$country === 'gb' ? 'fps' : 'ach']['status'])->toBe($status);
+    })->with([
+        'nothing known' => ['gb', ['country' => 'gb', 'entity_type' => null, 'individual' => null], ['identity.entity_type'], 'restricted'],
+        'a person without a name' => ['gb', ['country' => 'gb', 'entity_type' => 'individual', 'individual' => ['email' => 'sam@example.com']], ['identity.individual.given_name', 'identity.individual.surname'], 'restricted'],
+        'a company without a name' => ['gb', ['country' => 'gb', 'entity_type' => 'company', 'individual' => null], ['identity.business_details.registered_name'], 'restricted'],
+        'a person in Great Britain' => ['gb', [], [], 'active'],
+        'a person in the US' => ['us', [], ['recipient.recipient_verification'], 'pending'],
+        'a person in the US without an address' => ['us', ['country' => 'us', 'entity_type' => 'individual', 'individual' => ['given_name' => 'Jenny', 'surname' => 'Rosen']], [
+            'identity.individual.address.city', 'identity.individual.address.line1', 'identity.individual.address.postal_code', 'identity.individual.address.state', 'recipient.recipient_verification',
+        ], 'restricted'],
+    ]);
+
+    it('becomes active after the check', function () {
+        $recipient = payoutRecipient()['id'];
+        $this->fake->connectedAccount($recipient)->finishesOnboarding();
+        $account = belowV2('get', "/v2/core/accounts/{$recipient}?include[0]=configuration.recipient&include[1]=requirements");
+
+        expect($account['configuration']['recipient']['capabilities']['bank_accounts']['ach'])->toMatchArray(['status' => 'active', 'status_details' => []])
+            ->and(neededBelowV2($account))->toBe([]);
+    });
+
+    it('cannot get another capability', function () {
+        $call = fn () => payoutRecipient('gb', ['bank_accounts' => ['fps' => ['requested' => true]], 'stripe_balance' => ['stripe_transfers' => ['requested' => true]]]);
+
+        expect(moneyError($call))->toBe([400, 'invalid_fields']);
+    });
+
+    it('says where a network does not work', function () {
+        expect(payoutRecipient('gb', ['bank_accounts' => ['ach' => ['requested' => true]]])['configuration']['recipient']['capabilities']['bank_accounts']['ach'])
+            ->toMatchArray(['status' => 'unsupported', 'status_details' => [['code' => 'unsupported_country', 'resolution' => 'no_resolution']]]);
+    });
+
+    it('is not an account of v1', function () {
+        $recipient = payoutRecipient()['id'];
+
+        expect(errorBelowV2(fn () => stripe()->accounts->retrieve($recipient))[1])->toBe('v2_account_missing_configuration');
+    });
+
+    it('keeps its payout methods to itself', function () {
+        [$recipient, $method] = britishRecipient();
+
+        expect(belowV2('get', MONEY_BELOW_V2.'/payout_methods', null, ['stripe_context' => $recipient])['data'])->toHaveCount(1)
+            ->and(belowV2('get', MONEY_BELOW_V2.'/payout_methods')['data'])->toBe([])
+            ->and(moneyError(fn () => belowV2('get', MONEY_BELOW_V2."/payout_methods/{$method}"))[0])->toBeGreaterThanOrEqual(400);
+    });
+
+    it('has a payout method for each currency by default', function () {
+        [$recipient, $method] = britishRecipient();
+        $set = fn (string $id) => belowV2('post', "/v2/core/accounts/{$recipient}", ['defaults' => ['payout_methods' => ['gbp' => $id]], 'include' => ['defaults']]);
+
+        expect(errorBelowV2(fn () => $set('gbba_test_none')))->toBe([400, 'invalid_fields', "Some fields in the request were invalid: 'defaults.payout_methods: Invalid payout method ID.'"])
+            ->and($set($method)['defaults']['payout_methods'])->toBe(['gbp' => $method])
+            ->and(moneyError(fn () => belowV2('post', MONEY_BELOW_V2."/payout_methods/{$method}/archive", null, ['stripe_context' => $recipient])))->toBe([400, 'default_payout_method_cannot_be_archived']);
+    });
+
+    it('is gone once it is closed', function () {
+        [$recipient] = britishRecipient();
+        belowV2('post', "/v2/core/accounts/{$recipient}/close", ['applied_configurations' => ['recipient']]);
+
+        expect(moneyError(fn () => belowV2('get', MONEY_BELOW_V2.'/payout_methods', null, ['stripe_context' => $recipient])))->toBe([403, 'forbidden']);
+    });
+});
+
+// https://docs.stripe.com/global-payouts/manage-payouts The balances follow its table of transaction entries. Not checked in Stripe test mode.
+describe('outbound payments below v2', function () {
+    it('takes the money at once', function () {
+        [$recipient, $method] = readyRecipient($this->fake);
+        $from = $this->fake->hasFinancialAccount(['usd' => 5000]);
+        $payment = belowV2('post', MONEY_BELOW_V2.'/outbound_payments', payoutOf($from, $recipient, $method, more: ['metadata' => ['order' => '1']]));
+
+        expect($payment)->toMatchArray([
+            'amount' => ['value' => 1000, 'currency' => 'usd'], 'status' => 'processing', 'cancelable' => true, 'statement_descriptor' => 'STRIPE', 'metadata' => ['order' => '1'],
+            'recipient_notification' => ['setting' => 'configured'], 'from' => ['debited' => ['value' => 1000, 'currency' => 'usd'], 'financial_account' => $from],
+        ])->and($payment['id'])->toStartWith('obp_test_')
+            ->and($payment['to'])->toMatchArray(['credited' => ['value' => 1000, 'currency' => 'usd'], 'payout_method' => $method, 'recipient' => $recipient])
+            ->and(partsOfBalance($from))->toBe(['available' => 4000, 'inbound_pending' => 0, 'outbound_pending' => 1000]);
+    });
+
+    it('ends as the bank decides', function (Closure $end, string $status, ?array $details, array $balance, array $events) {
+        [$recipient, $method] = readyRecipient($this->fake);
+        $from = $this->fake->hasFinancialAccount(['usd' => 5000]);
+        $id = belowV2('post', MONEY_BELOW_V2.'/outbound_payments', payoutOf($from, $recipient, $method))['id'];
+        $end($this->fake->outboundPayment($id), $id);
+        $payment = belowV2('get', MONEY_BELOW_V2."/outbound_payments/{$id}");
+
+        expect($payment['status'])->toBe($status)
+            ->and($payment['cancelable'])->toBe($status === 'processing')
+            ->and($payment['status_details'] === null ? null : array_filter($payment['status_details']))->toBe($details)
+            ->and(partsOfBalance($from))->toBe(array_combine(['available', 'inbound_pending', 'outbound_pending'], $balance))
+            ->and(moneyEvents($id))->toBe(array_map(fn (string $event): string => "outbound_payment.{$event}", ['created', ...$events]));
+    })->with([
+        'reviewed' => [fn ($payment) => $payment->isReviewed(), 'processing', ['processing' => ['reason' => 'under_review']], [4000, 0, 1000], ['under_review']],
+        'posted' => [fn ($payment) => $payment->posts(), 'posted', null, [4000, 0, 0], ['posted']],
+        'failed' => [fn ($payment) => $payment->fails(), 'failed', ['failed' => ['reason' => 'payout_method_declined']], [5000, 0, 0], ['failed']],
+        'cancelled' => [fn ($payment, $id) => belowV2('post', MONEY_BELOW_V2."/outbound_payments/{$id}/cancel"), 'canceled', null, [5000, 0, 0], ['canceled']],
+        'returned' => [function ($payment) {
+            $payment->posts();
+            $payment->isReturned('payout_method_closed');
+        }, 'returned', ['returned' => ['reason' => 'payout_method_closed']], [5000, 0, 0], ['posted', 'returned']],
+    ]);
+
+    it('has a transaction for the payout and one for its return', function () {
+        [$recipient, $method] = readyRecipient($this->fake);
+        $from = $this->fake->hasFinancialAccount(['usd' => 5000]);
+        $id = belowV2('post', MONEY_BELOW_V2.'/outbound_payments', payoutOf($from, $recipient, $method))['id'];
+        $this->fake->outboundPayment($id)->posts();
+        $this->fake->outboundPayment($id)->isReturned();
+        [$return, $payment] = belowV2('get', MONEY_BELOW_V2."/transactions?flow={$id}")['data'];
+        $entries = belowV2('get', MONEY_BELOW_V2."/transaction_entries?transaction={$payment['id']}")['data'];
+
+        expect([$payment['category'], $payment['status'], $payment['amount']['value']])->toBe(['outbound_payment', 'posted', -1000])
+            ->and([$return['category'], $return['status'], $return['amount']['value']])->toBe(['outbound_payment_reversal', 'posted', 1000])
+            ->and($entries)->toHaveCount(2);
+    });
+
+    it('is refused', function (Closure $change, string $code) {
+        [$recipient, $method] = readyRecipient($this->fake);
+        $from = $this->fake->hasFinancialAccount(['usd' => 5000]);
+        $call = fn () => belowV2('post', MONEY_BELOW_V2.'/outbound_payments', $change(payoutOf($from, $recipient, $method)));
+
+        expect(moneyError($call))->toBe([400, $code])->and(partsOfBalance($from)['available'])->toBe(5000);
+    })->with([
+        'too little money' => [fn ($given) => ['amount' => ['value' => 5001, 'currency' => 'usd']] + $given, 'insufficient_funds'],
+        'no such financial account' => [fn ($given) => ['from' => ['financial_account' => 'fa_test_none', 'currency' => 'usd']] + $given, 'invalid_fields'],
+        'no such recipient' => [fn ($given) => ['to' => ['recipient' => 'acct_none']] + $given, 'to_recipient_not_found'],
+        'no such payout method' => [fn ($given) => array_replace_recursive($given, ['to' => ['payout_method' => 'usba_test_none']]), 'payout_method_invalid'],
+        'no default' => [fn ($given) => ['to' => ['recipient' => $given['to']['recipient']]] + $given, 'default_payout_method_config_not_found'],
+        'a network of another country' => [fn ($given) => array_replace_recursive($given, ['to' => ['payout_method_options' => ['bank_account' => ['preferred_networks' => ['fps']]]]]), 'network_not_supported_for_payout_method'],
+        'a network that was not asked for' => [fn ($given) => array_replace_recursive($given, ['to' => ['payout_method_options' => ['bank_account' => ['preferred_networks' => ['rtp']]]]]), 'recipient_capability_not_active'],
+        'an amount above the limit' => [fn ($given) => ['amount' => ['value' => 100_000_001, 'currency' => 'usd']] + $given, 'amount_too_large_for_payout_method'],
+    ]);
+
+    it('needs an active capability', function () {
+        $recipient = payoutRecipient()['id'];
+        $from = $this->fake->hasFinancialAccount(['usd' => 5000]);
+        $call = fn () => belowV2('post', MONEY_BELOW_V2.'/outbound_payments', payoutOf($from, $recipient, payoutMethodOf($recipient)));
+
+        expect(moneyError($call))->toBe([400, 'recipient_capability_not_active']);
+    });
+
+    it('is cancelled once, and not after it was posted', function () {
+        [$recipient, $method] = readyRecipient($this->fake);
+        $from = $this->fake->hasFinancialAccount(['usd' => 5000]);
+        $make = fn (): string => belowV2('post', MONEY_BELOW_V2.'/outbound_payments', payoutOf($from, $recipient, $method))['id'];
+        $cancel = fn (string $id) => belowV2('post', MONEY_BELOW_V2."/outbound_payments/{$id}/cancel");
+        [$cancelled, $posted] = [$make(), $make()];
+        $cancel($cancelled);
+        $this->fake->outboundPayment($posted)->posts();
+
+        expect(moneyError(fn () => $cancel($cancelled)))->toBe([400, 'outbound_payment_already_canceled'])
+            ->and(moneyError(fn () => $cancel($posted)))->toBe([400, 'outbound_payment_not_cancelable'])
+            ->and(fn () => $this->fake->outboundPayment($posted)->fails())->toThrow(StripeFakeException::class)
+            ->and(fn () => $this->fake->outboundPayment($posted)->isReturned('nonsense'))->toThrow(StripeFakeException::class, 'nonsense');
+    });
+
+    it('goes to a debit card', function () {
+        onlySince('2026-12-16');
+        $recipient = payoutRecipient('us', ['cards' => ['requested' => true]])['id'];
+        $this->fake->connectedAccount($recipient)->finishesOnboarding();
+        $debit = payoutMethodOf($recipient, ['type' => 'card', 'card' => ['number' => '4000056655665556', 'exp_month' => '12', 'exp_year' => '2040', 'currency' => 'usd']]);
+        $credit = payoutMethodOf($recipient, ['type' => 'card', 'card' => ['number' => '4242424242424242', 'exp_month' => '12', 'exp_year' => '2040', 'currency' => 'usd']]);
+        $from = $this->fake->hasFinancialAccount(['usd' => 2_000_000]);
+        $pay = fn (string $card, int $value) => belowV2('post', MONEY_BELOW_V2.'/outbound_payments', payoutOf($from, $recipient, $card, $value));
+
+        expect($pay($debit, 999_900)['tracking_details'])->toMatchArray(['type' => 'card', 'status' => 'pending'])
+            ->and(moneyError(fn () => $pay($debit, 999_901)))->toBe([400, 'amount_too_large_for_payout_method'])
+            ->and(moneyError(fn () => $pay($credit, 100)))->toBe([400, 'card_payout_method_not_supported']);
+    });
+
+    it('refuses to change the currency', function () {
+        [$recipient, $method] = readyRecipient($this->fake);
+        $from = $this->fake->hasFinancialAccount(['gbp' => 5000], 'GB');
+        $call = fn () => belowV2('post', MONEY_BELOW_V2.'/outbound_payments', payoutOf($from, $recipient, $method, currency: 'gbp', more: ['to' => ['recipient' => $recipient, 'payout_method' => $method]]));
+
+        expect($call)->toThrow(UnsupportedRequest::class, 'changes the currency');
+        StripeFake::finish();
+    });
+});
+
+// https://docs.stripe.com/global-payouts/testing#test-confirmation-of-payee Not checked in Stripe test mode, which needs a bank account number.
+describe('the check of a name below v2', function () {
+    it('answers as the test numbers say', function (string $number, array $names, string $result, ?string $matched) {
+        [$recipient, $method] = britishRecipient($number, $names === [] ? [] : ['country' => 'gb', ...$names]);
+        $check = belowV2('post', MONEY_BELOW_V2.'/recipient_verifications', ['recipient' => $recipient, 'payout_method' => $method]);
+
+        expect($check)->toMatchArray(['match_result' => $result, 'status' => $result === 'match' ? 'verified' : 'awaiting_acknowledgement', 'recipient' => $recipient, 'payout_method' => $method])
+            ->and($check['match_result_details']['matched_name'])->toBe($matched);
+    })->with([
+        'the right name' => ['00012345', [], 'match', 'Jenny Rosen'],
+        'a similar name' => ['00012345', ['entity_type' => 'individual', 'individual' => ['given_name' => 'Jennifer', 'surname' => 'Rosen']], 'close_match', 'Jenny Rosen'],
+        'the right name of a business' => ['00012345', ['entity_type' => 'company', 'business_details' => ['registered_name' => 'Best Cookie Co']], 'match', 'Best Cookie Co'],
+        'a business with the name of a person' => ['00012345', ['entity_type' => 'company', 'business_details' => ['registered_name' => 'Jenny Rosen']], 'close_match', 'Jenny Rosen'],
+        'another name' => ['00012345', ['entity_type' => 'individual', 'individual' => ['given_name' => 'Sam', 'surname' => 'Smith']], 'no_match', null],
+        'a bank that does not answer' => ['90012345', [], 'unavailable', null],
+        'another number' => ['12345678', [], 'match', 'Jenny Rosen'],
+    ]);
+
+    it('comes before a payout', function () {
+        [$recipient, $method] = britishRecipient();
+        $from = $this->fake->hasFinancialAccount(['gbp' => 5000], 'GB');
+        $pay = fn (array $more = []) => belowV2('post', MONEY_BELOW_V2.'/outbound_payments', payoutOf($from, $recipient, $method, currency: 'gbp', more: $more));
+
+        expect(moneyError(fn () => $pay()))->toBe([400, 'outbound_payment_recipient_verification_missing']);
+
+        $check = belowV2('post', '/v2/test_helpers/money_management/recipient_verifications', ['recipient' => $recipient, 'payout_method' => $method, 'match_result' => 'close_match']);
+        expect($check['match_result_details']['matched_name'])->toBe('Jenny Rosen close_match')
+            ->and(moneyError(fn () => $pay(['recipient_verification' => $check['id']])))->toBe([400, 'outbound_payment_recipient_verification_awaiting_acknowledgement']);
+
+        $acknowledge = fn () => belowV2('post', MONEY_BELOW_V2."/recipient_verifications/{$check['id']}/acknowledge");
+        expect($acknowledge()['status'])->toBe('acknowledged')
+            ->and(moneyError($acknowledge))->toBe([400, 'recipient_verification_not_acknowledgable'])
+            ->and($pay(['recipient_verification' => $check['id']]))->toMatchArray(['status' => 'processing', 'recipient_verification' => $check['id']]);
+    });
+
+    it('expires when the name changes', function () {
+        [$recipient, $method] = britishRecipient();
+        $check = belowV2('post', MONEY_BELOW_V2.'/recipient_verifications', ['recipient' => $recipient, 'payout_method' => $method])['id'];
+        belowV2('post', "/v2/core/accounts/{$recipient}", ['identity' => ['individual' => ['given_name' => 'Jen']]]);
+        $from = $this->fake->hasFinancialAccount(['gbp' => 5000], 'GB');
+
+        expect(belowV2('get', MONEY_BELOW_V2."/recipient_verifications/{$check}")['status'])->toBe('expired')
+            ->and(moneyError(fn () => belowV2('post', MONEY_BELOW_V2.'/outbound_payments', payoutOf($from, $recipient, $method, currency: 'gbp'))))->toBe([400, 'outbound_payment_recipient_verification_expired']);
+    });
+});
+
+// https://docs.stripe.com/global-payouts/send-money#submit-a-payout-with-payoutintents Not checked in Stripe test mode.
+describe('payout intents below v2', function () {
+    it('goes from pending to posted', function () {
+        [$recipient, $method] = readyRecipient($this->fake);
+        $from = $this->fake->hasFinancialAccount(['usd' => 5000]);
+        $intent = belowV2('post', MONEY_BELOW_V2.'/payout_intents', payoutOf($from, $recipient, $method));
+        expect($intent['status'])->toBe('pending')->and($intent['id'])->toStartWith('poi_test_')->and(partsOfBalance($from)['available'])->toBe(5000);
+
+        $this->fake->payoutIntent($intent['id'])->starts();
+        $intent = belowV2('get', MONEY_BELOW_V2."/payout_intents/{$intent['id']}");
+        expect($intent['status'])->toBe('processing')->and(partsOfBalance($from)['available'])->toBe(4000)
+            ->and(belowV2('get', MONEY_BELOW_V2."/outbound_payments/{$intent['latest_payout']['outbound_payment']}"))->toMatchArray(['payout_intent' => $intent['id'], 'status' => 'processing']);
+
+        $this->fake->payoutIntent($intent['id'])->posts();
+        expect(belowV2('get', MONEY_BELOW_V2."/payout_intents/{$intent['id']}")['status'])->toBe('posted')
+            ->and(moneyEvents($intent['id']))->toBe(['payout_intent.created', 'payout_intent.pending', 'payout_intent.processing', 'payout_intent.posted']);
+    });
+
+    it('is tried again after a failure', function () {
+        [$recipient, $method] = readyRecipient($this->fake);
+        $from = $this->fake->hasFinancialAccount(['usd' => 5000]);
+        $id = belowV2('post', MONEY_BELOW_V2.'/payout_intents', payoutOf($from, $recipient, $method))['id'];
+        $this->fake->payoutIntent($id)->fails('payout_method_does_not_exist');
+        $intent = belowV2('get', MONEY_BELOW_V2."/payout_intents/{$id}");
+
+        expect($intent['status'])->toBe('requires_action')
+            ->and($intent['next_action'])->toMatchArray(['type' => 'handle_failure'])
+            ->and($intent['next_action']['handle_failure']['failure_reason'])->toBe('payout_method_does_not_exist')
+            ->and(partsOfBalance($from)['available'])->toBe(5000);
+
+        $other = payoutMethodOf($recipient);
+        $intent = belowV2('post', MONEY_BELOW_V2."/payout_intents/{$id}", ['to' => ['payout_method' => $other]]);
+        expect($intent)->toMatchArray(['status' => 'pending', 'next_action' => null])->and($intent['to']['payout_method'])->toBe($other);
+        $this->fake->payoutIntent($id)->posts();
+        expect(belowV2('get', MONEY_BELOW_V2.'/outbound_payments')['data'])->toHaveCount(2);
+    });
+
+    it('needs the money when it starts', function () {
+        [$recipient, $method] = readyRecipient($this->fake);
+        $from = $this->fake->hasFinancialAccount(['usd' => 500]);
+        $id = belowV2('post', MONEY_BELOW_V2.'/payout_intents', payoutOf($from, $recipient, $method))['id'];
+        $this->fake->payoutIntent($id)->starts();
+
+        expect(belowV2('get', MONEY_BELOW_V2."/payout_intents/{$id}")['next_action']['handle_failure']['failure_reason'])->toBe('insufficient_funds');
+    });
+
+    it('waits for you to confirm', function () {
+        [$recipient, $method] = readyRecipient($this->fake);
+        $from = $this->fake->hasFinancialAccount(['usd' => 5000]);
+        $intent = belowV2('post', MONEY_BELOW_V2.'/payout_intents', payoutOf($from, $recipient, $method, more: ['confirmation_method' => 'manual']));
+        expect($intent['status'])->toBe('requires_action')->and($intent['next_action']['confirm'])->toBe(['fields_to_review' => ['estimated_fees'], 'reason' => 'manually_requested'])
+            ->and(fn () => $this->fake->payoutIntent($intent['id'])->starts())->toThrow(StripeFakeException::class);
+
+        $confirm = fn () => belowV2('post', MONEY_BELOW_V2."/payout_intents/{$intent['id']}/confirm");
+        expect($confirm()['status'])->toBe('pending')->and(moneyError($confirm))->toBe([400, 'payout_intent_not_confirmable']);
+    });
+
+    it('checks the name itself', function () {
+        [$recipient, $method] = britishRecipient('00012345', ['country' => 'gb', 'entity_type' => 'individual', 'individual' => ['given_name' => 'Jennifer', 'surname' => 'Rosen']]);
+        $from = $this->fake->hasFinancialAccount(['gbp' => 5000], 'GB');
+        $intent = belowV2('post', MONEY_BELOW_V2.'/payout_intents', payoutOf($from, $recipient, $method, currency: 'gbp'));
+
+        expect($intent['next_action']['confirm'])->toBe(['fields_to_review' => ['recipient_verification'], 'reason' => 'automatically_required'])
+            ->and($intent['recipient_verification']['match_result'])->toBe('close_match')
+            ->and(belowV2('post', MONEY_BELOW_V2."/payout_intents/{$intent['id']}/confirm")['status'])->toBe('pending');
+        $this->fake->payoutIntent($intent['id'])->posts();
+        expect(partsOfBalance($from, 'gbp')['available'])->toBe(4000);
+    });
+
+    it('is cancelled', function () {
+        [$recipient, $method] = readyRecipient($this->fake);
+        $from = $this->fake->hasFinancialAccount(['usd' => 5000]);
+        $id = belowV2('post', MONEY_BELOW_V2.'/payout_intents', payoutOf($from, $recipient, $method))['id'];
+        $this->fake->payoutIntent($id)->starts();
+        $cancel = fn () => belowV2('post', MONEY_BELOW_V2."/payout_intents/{$id}/cancel");
+
+        expect($cancel()['status'])->toBe('canceled')->and(partsOfBalance($from)['available'])->toBe(5000)
+            ->and(moneyError($cancel))->toBe([400, 'payout_intent_not_cancelable'])
+            ->and(moneyError(fn () => belowV2('post', MONEY_BELOW_V2."/payout_intents/{$id}", ['description' => 'x'])))->toBe([400, 'payout_intent_cannot_be_modified']);
+    });
+
+    it('refuses a date', function (Closure $date, array $more, string $code) {
+        [$recipient, $method] = readyRecipient($this->fake);
+        $from = $this->fake->hasFinancialAccount(['usd' => 5000]);
+        $call = fn () => belowV2('post', MONEY_BELOW_V2.'/payout_intents', payoutOf($from, $recipient, $method, more: ['schedule_options' => ['execute_on' => $date()]] + $more));
+
+        expect(moneyError($call))->toBe([400, $code]);
+    })->with([
+        'today' => [fn () => gmdate('Y-m-d'), [], 'payout_intent_scheduled_date_too_soon'],
+        'after 180 days' => [fn () => gmdate('Y-m-d', time() + 182 * 86400), [], 'payout_intent_scheduled_date_exceed_maximum'],
+        'with a confirmation' => [fn () => gmdate('Y-m-d', time() + 5 * 86400), ['confirmation_method' => 'manual'], 'manual_confirmation_not_supported_with_schedule_options'],
+    ]);
+});
+
+// https://docs.stripe.com/treasury/add-funds Not checked in Stripe test mode.
+describe('money into a financial account below v2', function () {
+    it('comes from your own bank account', function (Closure $end, array $history, array $balance) {
+        $to = $this->fake->hasFinancialAccount(['usd' => 0]);
+        $bank = belowV2('post', '/v2/core/vault/us_bank_accounts', ['account_number' => '000123456789', 'routing_number' => '110000000', 'currency' => 'usd'])['id'];
+        $make = fn () => belowV2('post', MONEY_BELOW_V2.'/inbound_transfers', ['amount' => ['value' => 700, 'currency' => 'usd'], 'from' => ['payment_method' => $bank, 'currency' => 'usd'], 'to' => ['financial_account' => $to, 'currency' => 'usd']]);
+        expect(moneyError($make))->toBe([400, 'inbound_transfer_from_payment_method_unverified']);
+
+        belowV2('post', "/v2/core/vault/us_bank_accounts/{$bank}/send_microdeposits");
+        belowV2('post', "/v2/core/vault/us_bank_accounts/{$bank}/confirm_microdeposits", ['descriptor_code' => 'SM11AA']);
+        $id = $make()['id'];
+        expect(partsOfBalance($to))->toBe(['available' => 0, 'inbound_pending' => 700, 'outbound_pending' => 0]);
+        $end($this->fake->inboundTransfer($id));
+
+        expect(array_column(belowV2('get', MONEY_BELOW_V2."/inbound_transfers/{$id}")['transfer_history'], 'type'))->toBe(array_map(fn (string $step): string => "bank_debit_{$step}", ['queued', 'processing', ...$history]))
+            ->and(partsOfBalance($to))->toBe(array_combine(['available', 'inbound_pending', 'outbound_pending'], $balance));
+    })->with([
+        'paid' => [fn ($transfer) => $transfer->succeeds(), ['succeeded'], [700, 0, 0]],
+        'not paid' => [fn ($transfer) => $transfer->fails(), ['failed'], [0, 0, 0]],
+        'taken back' => [function ($transfer) {
+            $transfer->succeeds();
+            $transfer->isReturned();
+        }, ['succeeded', 'returned'], [0, 0, 0]],
+    ]);
+
+    it('comes from somebody else', function () {
+        $to = $this->fake->hasFinancialAccount(['usd' => 100]);
+        $address = belowV2('post', MONEY_BELOW_V2.'/financial_addresses', ['financial_account' => $to, 'type' => 'bank_account', 'bank_account' => ['currency' => 'usd', 'country' => 'us']]);
+        belowV2('post', "/v2/money_management/test_helpers/financial_addresses/{$address['id']}/credit", ['amount' => ['value' => 900, 'currency' => 'usd'], 'network' => 'ach']);
+
+        expect(partsOfBalance($to)['available'])->toBe(1000)
+            ->and(belowV2('get', MONEY_BELOW_V2.'/received_credits')['data'][0])->toMatchArray(['financial_account' => $to, 'status' => 'succeeded', 'amount' => ['value' => 900, 'currency' => 'usd']]);
+    });
+});
+
+it('pays somebody with the services of stripe-php', function () {
+    $from = $this->fake->hasFinancialAccount(['usd' => 50000]);
+    $recipient = stripe()->v2->core->accounts->create([
+        'contact_email' => 'jenny@example.com',
+        'identity' => ['country' => 'us', 'entity_type' => 'individual', 'individual' => [
+            'given_name' => 'Jenny', 'surname' => 'Rosen',
+            'address' => ['country' => 'us', 'line1' => '27 Fredrick Ave', 'city' => 'Brothers', 'state' => 'OR', 'postal_code' => '97712'],
+        ]],
+        'configuration' => ['recipient' => ['capabilities' => ['bank_accounts' => ['ach' => ['requested' => true]]]]],
+    ]);
+    $this->fake->connectedAccount($recipient->id)->finishesOnboarding();
+    $money = stripe()->v2->moneyManagement;
+    $setup = $money->outboundSetupIntents->create([
+        'payout_method_data' => ['type' => 'bank_account', 'bank_account' => ['country' => 'US', 'currency' => 'usd', 'account_number' => '000123456789', 'routing_number' => '110000000']],
+    ], ['stripe_context' => $recipient->id]);
+    $payout = $money->payoutIntents->create([
+        'amount' => ['value' => 1000, 'currency' => 'usd'],
+        'from' => ['financial_account' => $from, 'currency' => 'usd'],
+        'to' => ['recipient' => $recipient->id, 'payout_method' => $setup->payout_method->id, 'currency' => 'usd'],
+    ]);
+    $this->fake->payoutIntent($payout->id)->starts();
+    $this->fake->payoutIntent($payout->id)->posts();
+    $this->fake->payoutIntent($payout->id)->isReturned();
+
+    expect($money->payoutIntents->retrieve($payout->id)->status)->toBe('requires_action')
+        ->and($money->financialAccounts->retrieve($from)->balance->available->usd->value)->toBe(50000)
+        ->and($this->fake->lastEvent('v2.money_management.payout_intent.requires_action')->type)->toBe('v2.money_management.payout_intent.requires_action');
+});
