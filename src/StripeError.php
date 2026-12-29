@@ -389,6 +389,12 @@ final class StripeError extends Exception
         return self::invalidRequest(400, 'parameter_invalid_integer', 'The amount must be greater than or equal to the minimum charge amount allowed for your account and the currency set (https://docs.stripe.com/currencies#minimum-and-maximum-charge-amounts).  If you want to save a Payment Method for future use without an immediate payment, use a Setup Intent instead: https://docs.stripe.com/payments/setup-intents', 'amount');
     }
 
+    /** The message comes from Stripe test mode, checked on 2026-12-29. */
+    public static function onlyOneCapture(PaymentIntent $payment, ApiVersion $version): self
+    {
+        return self::invalidRequest(400, null, "The PaymentIntent doesn't support multi-capture. When capturing this PaymentIntent, you can't pass the `final_capture` parameter.")->about($payment, $version);
+    }
+
     /** The codes and params differ by kind of mistake in Stripe test mode, checked on 2026-12-28. */
     public static function badCaptureAmount(string $given, PaymentIntent $payment, ApiVersion $version): self
     {

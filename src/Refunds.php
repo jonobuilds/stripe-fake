@@ -199,7 +199,7 @@ final class Refunds implements Endpoints
         if ($payment->status === 'processing') {
             throw $params->unsupported('refunding a processing payment, which depends on the payment method,');
         }
-        if ($payment->status !== 'succeeded') {
+        if ($payment->status !== 'succeeded' && $payment->amountReceived === 0) { // With multicapture a part can come back before the rest is captured.
             throw StripeError::nothingToRefund($payment);
         }
         if ($payment->refundRefusal !== null) {

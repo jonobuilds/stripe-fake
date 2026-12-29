@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
+use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 
 /**
  * Money that your platform sends to connected accounts, and takes back.
@@ -89,6 +90,7 @@ final readonly class Transfers implements Endpoints
 
         return match (true) {
             ! $charge instanceof Charge => throw StripeError::noSuch(400, 'charge', $id, 'source_transaction'),
+            $charge->mayCaptureAgain => throw UnsupportedRequest::detail('POST', '/v1/transfers', 'a source_transaction that was paid with multicapture'), // "aren't supported"
             ! $charge->isCaptured() => throw StripeError::rule("The charge {$id} has no money to transfer, because it was not captured.", 'source_transaction'),
             default => $charge,
         };

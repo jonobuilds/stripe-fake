@@ -73,6 +73,9 @@ final class PaymentIntent
     /** What has come for it from the cash of the customer so far. */
     public int $amountFunded = 0;
 
+    /** How many captures took a part of it. */
+    public int $captures = 0;
+
     /** How often the application asked for a higher authorisation. */
     public int $increases = 0;
 
@@ -127,6 +130,14 @@ final class PaymentIntent
         $this->status = 'succeeded';
         $this->amountCapturable = 0;
         $this->amountReceived = $amount;
+    }
+
+    /** @link https://docs.stripe.com/payments/multicapture The rest stays on hold. */
+    public function capturePart(int $amount): void
+    {
+        $this->captures++;
+        $this->amountReceived += $amount;
+        $this->amountCapturable -= $amount;
     }
 
     /**
