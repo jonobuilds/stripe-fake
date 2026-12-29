@@ -20,13 +20,14 @@ final readonly class AutomaticTax
     /**
      * @param  array{country: string, state: string|null, source: string}|null  $place  Null when Stripe cannot tell where the customer is.
      * @param  string  $exempt  The tax_exempt of the customer.
+     * @param  bool  $hasCountry  Whether Stripe at least knows the country.
      */
-    public function __construct(private Tax $tax, private ?array $place = null, private string $exempt = 'none') {}
+    public function __construct(private Tax $tax, private ?array $place = null, private string $exempt = 'none', private bool $hasCountry = false) {}
 
     /** @param  string|null  $card  What pays for it. The default card of the customer when null. */
     public function at(Customer $customer, ?string $card = null): self
     {
-        return new self($this->tax, $this->tax->locate($customer, $card), $customer->taxExempt);
+        return new self($this->tax, $this->tax->locate($customer, $card), $customer->taxExempt, $this->tax->hasCountry($customer, $card));
     }
 
     /**
@@ -121,13 +122,14 @@ final readonly class AutomaticTax
      * How an object shows whether it is on. An API version takes from this what it has.
      *
      * @param  string|null  $stoppedFor  Why Stripe switched it off by itself.
+     * @param  bool  $isEmpty  Whether there is nothing to tax yet, for which Stripe needs only the country. Checked in Stripe test mode on 2026-12-29.
      * @return array{enabled: bool, status: string|null, disabled_reason: string|null, liability: array{type: string}|null, provider: string|null}
      */
-    public static function show(?self $tax, ?string $stoppedFor = null): array
+    public static function show(?self $tax, ?string $stoppedFor = null, bool $isEmpty = false): array
     {
         return [
             'enabled' => $tax !== null,
-            'status' => $tax === null ? null : ($tax->isLocated() ? 'complete' : 'requires_location_inputs'),
+            'status' => $tax === null ? null : ($tax->isLocated() || ($isEmpty && $tax->hasCountry) ? 'complete' : 'requires_location_inputs'),
             'disabled_reason' => $tax === null ? $stoppedFor : null,
             'liability' => $tax === null ? null : ['type' => 'self'],
             'provider' => $tax === null ? null : 'stripe',

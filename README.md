@@ -8,7 +8,7 @@ Read the [documentation](https://jonobuilds.github.io/stripe-fake/) for a guide,
 
 > **This does not replace a check in Stripe test mode before you release.** The fake follows Stripe's documentation. It is not Stripe.
 >
-> Most of it was compared with Stripe test mode on 28 December 2026, and the fake was then corrected to match: payments, refunds, cards, products, subscriptions, invoices, discounts, tax rates, Checkout, payment links, the customer portal, quotes, schedules, credit notes, disputes, usage and the webhook events. Accounts below `/v2`, application fees, transfers and their refunds were compared on 29 December 2026. Accounts made with `/v1/accounts`, Stripe Tax, browser payments, the `processing` status, expired authorisations, failed connections and rate limits were not compared. See [what is not confirmed](#not-confirmed-against-stripe).
+> Most of it was compared with Stripe test mode on 28 December 2026, and the fake was then corrected to match: payments, refunds, cards, products, subscriptions, invoices, discounts, tax rates, Checkout, payment links, the customer portal, quotes, schedules, credit notes, disputes, usage and the webhook events. Automatic tax, accounts below `/v2`, application fees, transfers and their refunds were compared on 29 December 2026. Accounts made with `/v1/accounts`, the rest of Stripe Tax, browser payments, the `processing` status, expired authorisations, failed connections and rate limits were not compared. See [what is not confirmed](#not-confirmed-against-stripe).
 >
 > **Status: early.** Names and behaviour may still change before version 1.0. A stripe-php version is listed as supported only once the full suite passes on it in GitHub Actions.
 
@@ -397,7 +397,7 @@ $stripe->openReview($payment->id);  // review.opened
 
 The test cards for disputes work as well, such as `pm_card_createDispute`, and so does the evidence `winning_evidence` and `losing_evidence`. Fetch the dispute of such a payment with `disputes->all()`, and pass its ID to `$stripe->dispute()` to decide it yourself.
 
-### Balance, payouts and tax
+### Balance and payouts
 
 Money that a payment takes is `pending` at first. The fake charges no Stripe fees, so the whole amount arrives.
 
@@ -405,11 +405,28 @@ Money that a payment takes is `pending` at first. The fake charges no Stripe fee
 $stripe->fundsBecomeAvailable();
 $stripe->payout($payout->id)->arrives(); // or fails('account_closed')
 $stripe->topUp($topUp->id)->succeeds();  // or fails()
-
-$stripe->chargesTax(20); // what tax->calculations will answer
 ```
 
-Tax rates that you create yourself need no planning.
+### Automatic tax
+
+`automatic_tax` works on invoices, subscriptions, Checkout Sessions, payment links, quotes and invoice previews. The fake knows no tax rates, so say first what Stripe charges:
+
+```php
+$stripe->chargesTax(20);                  // everywhere
+$stripe->chargesTax(20, country: 'GB');   // or only there, and nothing in countries that you do not name
+
+$invoice = $client->invoices->create(['customer' => $customer->id, 'automatic_tax' => ['enabled' => true]]);
+```
+
+As at Stripe, the tax depends on where the customer is: their shipping address, else their billing address, else their card. In the United States an address needs a postal code. Without a place, an invoice stays a draft (`requires_location_inputs`), and a subscription is refused with `customer_tax_location_invalid`. A renewal without a place is billed without tax, and switches automatic tax off.
+
+Prices need a `tax_behavior`, or the tax settings a default. A Checkout page asks for the address, so give it one:
+
+```php
+$stripe->checkout($session->id)->completes(details: ['address' => ['country' => 'GB', 'postal_code' => 'LS1 1AA']]);
+```
+
+`chargesTax()` also says what `tax->calculations` answers. Tax rates that you create yourself need no planning.
 
 ### Expanding objects
 
@@ -917,7 +934,11 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | Catalogue imports, claimable sandboxes and account signals | they follow the documentation | only the errors for unknown IDs were compared |
 | `account.updated` and `capability.updated` for an account below `/v2` | sent only for `finishesOnboarding()` and `needsInformation()`, next to the events of `/v2` | not compared |
 | Cancelling, reversing or failing a payout, and top-ups | they follow the documentation | not possible in the account used for the comparison |
-| Stripe Tax, reviews, webhook endpoints, domains, payment method configurations and balance settings | they follow the documentation | comparing them would have changed the settings of a real account |
+| The line that takes what rounding leaves with automatic tax, when several have the same tax | the first ones | Stripe test mode did not always choose the same one |
+| `percentage` of the tax rate that Stripe makes for a country in which you collect no tax | 0 | Stripe knows the rate there, and the fake does not. The tax is 0 in both |
+| Automatic tax outside Great Britain and Germany, on several levels such as a state and a city, and with other percentages than 20 | one tax for the country, with the same rounding | the account used for the comparison collects tax in Great Britain only |
+| Automatic tax without a tax code on the product | it is taxed | Stripe refuses it when the tax settings have no default tax code either |
+| The Stripe Tax API, reviews, webhook endpoints, domains, payment method configurations and balance settings | they follow the documentation | comparing them would have changed the settings of a real account |
 | Opening a payment link | the documented result | only a browser can do it |
 | What a customer types into a Checkout page | what Stripe answered to the page's own endpoint | Stripe does not document that endpoint |
 | The smallest amount of a charge | the documented minimum of the charge's own currency, and none for a currency without a figure | Stripe converts the amount to the currency in which your account is paid out, and checks it there. So it can accept 9 Mexican pesos that the fake refuses, or refuse what the fake accepts. `acceptsSmallAmounts()` turns the minimum off |
@@ -954,7 +975,7 @@ What Stripe says about a declined card is word for word, for the decline codes t
 - Stripe's delays. Search, meters, entitlements, subscriptions and invoices are up to date at once.
 - Stripe's fees, which are 0, and currency conversion. Where Stripe uses the currency of your account, the fake uses `usd`.
 - Billing credits on an invoice. A test that would need them stops.
-- Automatic tax in Checkout, on invoices and on subscriptions. Tax rates work, and so does the Stripe Tax API.
+- Automatic tax in subscription schedules, for a connected account that owes it (`liability[type]=account`), with `customer_details[tax_ids]` in a preview, and by IP address. The tax is one percentage for each country, without states, cities or reduced rates for a tax code.
 - Pages and files: hosted invoices, PDFs, the customer portal and the Checkout page have no address that opens.
 - Changing the items of a `paused` subscription, and charging at once for a change of an `unpaid` one.
 - In schedules: a trial right after another trial, a trial together with `add_invoice_items` in any phase but the first, and another trial for the phase that runs. Discounts on single lines of a quote.
@@ -1005,7 +1026,9 @@ composer test:contract
 
 Events are read from Stripe's Events API, so no public webhook address is needed. A key with restricted access also needs to be able to read events.
 
-They do not check connected accounts, which were compared by hand below `/v2`, nor Stripe Tax, webhook endpoints, a refund that fails later, browser payments, the `processing` status, an expired authorisation, which takes days, a failed connection or a rate limit.
+The stories about automatic tax are skipped unless the account has Stripe Tax with a registration in the United Kingdom only.
+
+They do not check connected accounts, which were compared by hand below `/v2`, nor the Stripe Tax API, webhook endpoints, a refund that fails later, browser payments, the `processing` status, an expired authorisation, which takes days, a failed connection or a rate limit.
 
 ## Licence
 

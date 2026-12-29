@@ -211,9 +211,9 @@ final readonly class Sums
     }
 
     /**
-     * How Stripe Tax rounds. The tax on what is paid and that on what is given back are each rounded as a whole. When their lines come to
-     * more or less than that, those with the most tax give or take one unit each. Of lines with the same tax, Stripe test mode takes
-     * another one each time, and the fake the first ones.
+     * How Stripe Tax rounds. The tax on what is paid and that on what is given back are each rounded as a whole. A half on a line goes down
+     * when that whole is rounded down, and up otherwise. When the lines then come to more or less than the whole, those with the most tax
+     * give or take one unit each. Of lines with the same tax, Stripe does not say which ones do.
      *
      * Read from invoices with several lines in Stripe test mode on 2026-12-29.
      *
@@ -224,37 +224,40 @@ final readonly class Sums
      */
     private static function rounded(array $lines): array
     {
-        $groups = $taxes = $extra = [];
+        $groups = $taxes = [];
         foreach ($lines as $id => $line) {
-            $isTaxed = $line['reason'] === 'standard_rated';
-            $isInclusive = $line['rate']->is('inclusive');
-            $taxable = ! $isTaxed ? 0 : ($isInclusive ? self::divided($line['amount'] * self::PARTS, self::PARTS + self::parts($line['rate'])) : $line['amount']);
-            $tax = ! $isTaxed ? 0 : ($isInclusive ? $line['amount'] - $taxable : self::divided($line['amount'] * self::parts($line['rate']), self::PARTS));
-            $taxes[$id] = [['rate' => $line['rate'], 'amount' => $tax, 'taxable' => $taxable, 'reason' => $line['reason']]];
-            if ($isTaxed) {
-                $groups[$line['rate']->id.($line['amount'] < 0 ? '-' : '+')][$id] = $tax;
+            $taxes[$id] = [['rate' => $line['rate'], 'amount' => 0, 'taxable' => 0, 'reason' => $line['reason']]];
+            if ($line['reason'] === 'standard_rated') {
+                $groups[$line['rate']->id.($line['amount'] < 0 ? '-' : '+')][$id] = $line['amount'];
             }
         }
-        foreach ($groups as $group) {
-            $rate = $lines[array_key_first($group)]['rate'];
-            $sum = array_sum(array_map(fn (string $id): int => $lines[$id]['amount'], array_keys($group)));
-            $difference = self::divided($sum * self::parts($rate), self::PARTS + ($rate->is('inclusive') ? self::parts($rate) : 0)) - array_sum($group);
+        foreach ($groups as $amounts) {
+            $rate = $lines[array_key_first($amounts)]['rate'];
+            $parts = self::parts($rate);
+            $whole = self::PARTS + ($rate->is('inclusive') ? $parts : 0);
+            $sum = abs(array_sum($amounts)) * $parts;
+            $isDown = $sum % $whole !== 0 && 2 * ($sum % $whole) < $whole;
+            $group = array_map(fn (int $amount): int => self::divided($amount * $parts, $whole, $isDown), $amounts);
+            $difference = self::divided(array_sum($amounts) * $parts, $whole) - array_sum($group);
             uasort($group, fn (int $one, int $other): int => abs($other) <=> abs($one));
-            foreach (array_slice(array_keys($group), 0, abs($difference)) as $id) {
-                $extra[$id] = $difference <=> 0;
+            $place = 0;
+            foreach ($group as $id => $tax) {
+                $taxes[$id] = [[
+                    'rate' => $rate,
+                    'amount' => $tax + ($place++ < abs($difference) ? $difference <=> 0 : 0),
+                    'taxable' => $rate->is('inclusive') ? self::divided($amounts[$id] * self::PARTS, $whole) : $amounts[$id],
+                    'reason' => 'standard_rated',
+                ]];
             }
-        }
-        foreach ($taxes as $id => $tax) {
-            $taxes[$id] = [['amount' => $tax[0]['amount'] + ($extra[$id] ?? 0)] + $tax[0]];
         }
 
         return $taxes;
     }
 
-    /** The nearest whole number, and a half goes away from zero. */
-    private static function divided(int $sum, int $by): int
+    /** The nearest whole number. A half goes away from zero, or towards it. */
+    private static function divided(int $sum, int $by, bool $isHalfDown = false): int
     {
-        return ($sum < 0 ? -1 : 1) * intdiv(2 * abs($sum) + $by, 2 * $by);
+        return ($sum < 0 ? -1 : 1) * intdiv(2 * abs($sum) + $by - ($isHalfDown ? 1 : 0), 2 * $by);
     }
 
     private static function parts(Record $rate): int

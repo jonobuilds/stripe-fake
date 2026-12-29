@@ -712,7 +712,7 @@ final class Invoice
             'attempt_count' => $this->attemptCount,
             'attempted' => $this->isAttempted,
             'auto_advance' => $this->isCollecting && ($this->isLater || $this->isLast),
-            'automatic_tax' => AutomaticTax::show($this->automaticTax, $this->taxStoppedFor),
+            'automatic_tax' => AutomaticTax::show($this->automaticTax, $this->taxStoppedFor, $this->lines === []),
             'billing_reason' => $this->reason,
             'collection_method' => $this->collectionMethod,
             'created' => $this->created,

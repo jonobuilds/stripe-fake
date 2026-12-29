@@ -98,6 +98,13 @@ final class Tax implements Endpoints
         return $found;
     }
 
+    public function hasCountry(Customer $customer, ?string $card = null): bool
+    {
+        $addresses = [$customer->shipping['address'] ?? null, $customer->address, $this->vault->card($card ?? $customer->defaultPaymentMethod)?->place()];
+
+        return array_filter($addresses, fn (mixed $address): bool => is_array($address) && is_string($address['country'] ?? null)) !== [];
+    }
+
     /** @return array{country: string, state: string|null, source: string}|null Null when the address does not say enough. */
     public function place(mixed $address, string $source): ?array
     {

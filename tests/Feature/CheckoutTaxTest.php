@@ -192,5 +192,5 @@ it('previews the tax', function () {
 });
 
 it('refuses automatic tax in a schedule, by name', function () {
-    saysUnsupported('automatic_tax', fn () => stripe()->subscriptionSchedules->create(['customer' => shopper(), 'start_date' => 'now', 'phases' => [['automatic_tax' => ['enabled' => true], 'items' => [['price' => behavingPrice(plan: true)]], 'duration' => ['interval' => 'month', 'interval_count' => 1]]]]));
+    saysUnsupported('automatic_tax', fn () => stripe()->subscriptionSchedules->create(['customer' => shopper(), 'start_date' => 'now', 'phases' => [['automatic_tax' => ['enabled' => true], 'items' => [['price' => behavingPrice(plan: true)]], 'end_date' => time() + 30 * DAY]]]));
 });

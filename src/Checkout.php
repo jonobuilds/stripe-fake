@@ -243,8 +243,11 @@ final class Checkout implements Endpoints
         if ($tax === null) {
             return;
         }
-        if (! $tax->isLocated()) {
-            $exempt = $this->vault->customer($session->text('customer') ?? '', $session->account)->taxExempt ?? 'none';
+        $customer = $this->vault->customer($session->text('customer') ?? '', $session->account);
+        if ($tax->isLocated()) {
+            $cart->taxedAt = $customer?->address; // Checked in Stripe test mode on 2026-12-29.
+        } else {
+            $exempt = $customer->taxExempt ?? 'none';
             $tax = $tax->entered($cart->sentTo['address'] ?? null, is_array($details['address'] ?? null) ? $details['address'] : null, $exempt);
         }
         if (! $tax->isLocated()) {
@@ -616,6 +619,7 @@ final class Checkout implements Endpoints
                 ...$billing->toArray($cart->version),
                 // Nobody asks for an address then. Checked in Stripe test mode on 2026-12-28.
                 ...($card === null || $session->text('mode') === 'setup' ? ['address' => null] : []),
+                ...($cart->taxedAt === null ? [] : ['address' => $cart->taxedAt]),
                 'tax_exempt' => $session->text('mode') === 'setup' ? null : $customer->taxExempt ?? 'none',
                 'tax_ids' => [],
             ],
@@ -836,7 +840,7 @@ final class Checkout implements Endpoints
         $invoice->automaticTax = $cart->basket->automaticTax;
         $invoice->shippingDetails = $cart->sentTo === null ? null : array_diff_key(ShippingDetails::entered($cart->sentTo), ['carrier' => 1, 'tracking_number' => 1]);
         $invoice->finalize($customer->nextInvoiceNumber());
-        $address = $billing->toArray($cart->version)['address'];
+        $address = $cart->taxedAt ?? $billing->toArray($cart->version)['address'];
         $invoice->billTo(is_array($address) ? $address : null);
         $this->billing->addInvoice($invoice);
 

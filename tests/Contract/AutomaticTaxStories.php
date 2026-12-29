@@ -28,9 +28,9 @@ final class AutomaticTaxStories
     /** Whether an account can tell these stories. */
     public static function canBeTold(StripeClient $stripe): bool
     {
-        $countries = array_column($stripe->tax->registrations->all(['status' => 'active', 'limit' => 100])->toArray()['data'], 'country');
+        $ask = fn (string $path, array $params = []): array => $stripe->request('get', "/v1/tax/{$path}", $params, [])->toArray(); // Older releases have no method for it.
 
-        return $stripe->tax->settings->retrieve()->status === 'active' && $countries === ['GB'];
+        return $ask('settings')['status'] === 'active' && array_column($ask('registrations', ['status' => 'active', 'limit' => 100])['data'], 'country') === ['GB'];
     }
 
     /** @return array<string, Closure(Story): void> */
@@ -56,7 +56,7 @@ final class AutomaticTaxStories
             },
             'invoice with automatic tax inside the price' => function (Story $story): void {
                 $customer = self::customer($story);
-                $id = self::invoice($story, $customer, [1500, 999, 700], 'inclusive', DiscountStories::with($story->coupon(['percent_off' => 25])));
+                $id = self::invoice($story, $customer, [1500, 999, 700], 'inclusive', ['discounts' => [['coupon' => $story->coupon(['percent_off' => 25])]]]);
                 $story->tell('final', fn () => $story->stripe->invoices->finalizeInvoice($id));
             },
             'invoice with automatic tax and no address' => function (Story $story): void {
@@ -81,7 +81,7 @@ final class AutomaticTaxStories
                 $customer = self::customer($story);
                 $rate = $story->taxRate();
                 $price = self::price($story);
-                $silent = SubscriptionScenarios::price($stripe);
+                $silent = self::price($story, ['tax_behavior' => 'unspecified']);
                 $story->tell('invoice with rates', fn () => $stripe->invoices->create(self::ON + ['customer' => $customer, 'default_tax_rates' => [$rate]]));
                 $story->tell('subscription with rates', fn () => $stripe->subscriptions->create(self::ON + ['customer' => $customer, 'items' => [['price' => $price]], 'default_tax_rates' => [$rate]]));
                 $story->tell('item with rates', fn () => $stripe->subscriptions->create(self::ON + ['customer' => $customer, 'items' => [['price' => $price, 'tax_rates' => [$rate]]]]));
@@ -137,7 +137,7 @@ final class AutomaticTaxStories
                 $id = $story->tell('created', fn () => $sessions->create(self::page($story) + ['customer' => $customer, 'invoice_creation' => ['enabled' => true], 'shipping_options' => [$post(300, 'exclusive')]]))->id;
                 $story->tell('in parts', fn () => $sessions->retrieve($id, ['expand' => ['total_details.breakdown', 'line_items.data.taxes', 'shipping_cost.taxes']]));
                 $story->completes($id);
-                $story->tell('paid', fn () => $sessions->retrieve($id, ['expand' => ['payment_intent', 'invoice']]));
+                $story->tell('paid', fn () => $story->soon(fn () => $sessions->retrieve($id, ['expand' => ['payment_intent', 'invoice']]), fn ($session): bool => $session->invoice !== null));
                 $story->tell('inside the price', fn () => $sessions->create(self::page($story) + ['customer' => $customer, 'shipping_options' => [$post(300, 'inclusive')]]));
             },
             'checkout that asks where to tax' => function (Story $story): void {
@@ -203,7 +203,10 @@ final class AutomaticTaxStories
     /** @param  array<string, mixed>  $params */
     private static function price(Story $story, array $params = []): string
     {
-        return SubscriptionScenarios::price($story->stripe, $params + ['tax_behavior' => 'exclusive']);
+        $price = SubscriptionScenarios::price($story->stripe, $params + ['tax_behavior' => 'exclusive', 'product_data' => ['name' => CatalogueScenarios::NAME, 'tax_code' => 'txcd_10000000']]);
+        $story->remove(fn () => $story->stripe->prices->update($price, ['active' => false]));
+
+        return $price;
     }
 
     /** @return array<string, mixed> */

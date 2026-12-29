@@ -92,6 +92,9 @@ it('rounds the tax on the whole invoice', function (array $amounts, string $beha
     expect($found)->toBe($taxes)->and(taxesOf($invoice)[0][0])->toBe(array_sum($taxes));
 })->with([
     'on top' => [[332, 332, 332], 'exclusive', [66, 66, 67]],
+    'a half that goes up' => [[1500, 999, 700, 999], 'inclusive', [249, 167, 117, 167]],
+    'a half that goes down' => [[1500, 999, 700], 'inclusive', [250, 166, 117]],
+    'halves in two lines' => [[6000, 9, 15, 20], 'inclusive', [1001, 1, 2, 3]],
     'with something given back' => [[1000, -332, 333], 'exclusive', [200, -66, 67]],
 ]);
 
