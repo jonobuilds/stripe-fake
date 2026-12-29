@@ -44,7 +44,7 @@ final class Story
     /** Stripe sends these by itself some days before, which the fake only does with a test clock of its own. */
     private const EARLY = ['customer.subscription.trial_will_end', 'invoice.upcoming'];
 
-    private readonly int $start;
+    public readonly int $start;
 
     private ?string $clock = null;
 

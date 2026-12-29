@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Time;
 use JonoBuilds\StripeFake\Tests\Version;
@@ -44,6 +45,13 @@ function seen(SubscriptionSchedule $schedule): SubscriptionSchedule
 function under(SubscriptionSchedule $schedule): Subscription
 {
     return stripe()->subscriptions->retrieve($schedule->subscription);
+}
+
+function oneMonthAfter(int $start): int
+{
+    $month = gmmktime(0, 0, 0, (int) gmdate('n', $start) + 1, 1, (int) gmdate('Y', $start));
+
+    return $month + (min((int) gmdate('j', $start), (int) gmdate('t', $month)) - 1) * DAY + $start % DAY;
 }
 
 it('goes from one price to the next, and then lets the subscription go', function () {
@@ -92,6 +100,74 @@ it('starts on a later day', function () {
     expect($subscription->start_date)->toBe($start)
         ->and(invoiceOf($subscription)->status)->toBe('paid');
 });
+
+// Compared with Stripe test mode on 2026-12-29, in tests/Contract/ScheduleStories.php.
+it('gives a trial in a later phase, and bills after it', function (int $ofTrial, int $ofPhase) {
+    $price = monthly(1000);
+    $end = oneMonthAfter($start = time()) + $ofPhase * DAY;
+    $schedule = scheduled([['end_date' => oneMonthAfter($start)] + ['items' => [['price' => $price]]], ['items' => [['price' => $price]], 'end_date' => $end, 'trial_end' => oneMonthAfter($start) + $ofTrial * DAY], phase($price)]);
+
+    $this->fake->subscriptionSchedule($schedule->id)->phaseEnds();
+
+    $subscription = under($schedule);
+    expect([$subscription->status, $subscription->trial_end])->toBe(['trialing', oneMonthAfter($start) + $ofTrial * DAY])
+        ->and(invoiceOf($subscription)->total)->toBe(0)
+        ->and(seen($schedule)->phases[1]->trial_end)->toBe($subscription->trial_end);
+
+    $this->fake->subscriptionSchedule($schedule->id)->phaseEnds();
+
+    expect(under($schedule)->status)->toBe('active')
+        ->and(stripe()->invoices->all(['subscription' => $schedule->subscription])->data)->not->toBeEmpty()
+        ->and(array_sum(array_column(stripe()->invoices->all(['subscription' => $schedule->subscription])->data, 'total')))->toBeGreaterThan(1000);
+})->with(['the whole phase' => [7, 7], 'a part of it' => [10, 40]]);
+
+it('ends the trial within a phase with a test clock', function () {
+    $clock = stripe()->testHelpers->testClocks->create(['frozen_time' => $start = time()])->id;
+    $customer = stripe()->customers->create(['email' => 'lee@shop.test', 'test_clock' => $clock])->id;
+    stripe()->customers->update($customer, ['invoice_settings' => ['default_payment_method' => savedCard($customer)]]);
+    $schedule = scheduled([['items' => [['price' => monthly()]], 'end_date' => $start + 40 * DAY, 'trial_end' => $start + 10 * DAY]], ['customer' => $customer]);
+    $status = function (int $days) use ($clock, $start, $schedule): string {
+        stripe()->testHelpers->testClocks->advance($clock, ['frozen_time' => $start + $days * DAY + 7200]);
+
+        return under($schedule)->status;
+    };
+
+    expect($status(9))->toBe('trialing')
+        ->and($status(10))->toBe('active')
+        ->and(invoiceOf(under($schedule))->amount_paid)->toBe(1000);
+});
+
+it('refuses a trial outside its phase, and an end that Stripe does not take', function (Closure $create) {
+    $error = thrownBy($create);
+
+    expect($error)->toBeInstanceOf(InvalidRequestException::class)
+        ->and($error->getHttpStatus())->toBe(400)
+        ->and($error->getStripeCode())->toBeNull()
+        ->and($error->getError()->param ?? null)->toBeNull();
+})->with([
+    'a trial after its phase' => [fn () => scheduled([['items' => [['price' => monthly()]], 'end_date' => time() + 7 * DAY, 'trial_end' => time() + 9 * DAY]])],
+    'end_behavior none' => [fn () => scheduled([phase(monthly())], ['end_behavior' => 'none'])],
+    'end_behavior renew' => [fn () => scheduled([phase(monthly())], ['end_behavior' => 'renew'])],
+]);
+
+it('names a trial that it does not know', function (Closure $call) {
+    $error = thrownBy($call);
+    StripeFake::finish();
+
+    expect($error)->toBeInstanceOf(UnsupportedRequest::class)
+        ->and($error->getMessage())->toContain('trial');
+})->with([
+    'after another trial' => [fn () => scheduled([['items' => [['price' => $price = monthly()]], 'end_date' => time() + 7 * DAY, 'trial' => true], ['items' => [['price' => $price]], 'end_date' => time() + 14 * DAY, 'trial' => true]])],
+    'with a fee' => [function () {
+        $once = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 500, 'product_data' => ['name' => 'Setup']])->id;
+        scheduled([phase($price = monthly()), ['items' => [['price' => $price]], 'end_date' => time() + 60 * DAY, 'trial' => true, 'add_invoice_items' => [['price' => $once]]]]);
+    }],
+    'in the phase that runs' => [function () {
+        $schedule = scheduled([phase($price = monthly())]);
+        $phase = $schedule->phases[0];
+        stripe()->subscriptionSchedules->update($schedule->id, ['phases' => [['items' => [['price' => $price]], 'start_date' => $phase->start_date, 'end_date' => $phase->end_date, 'trial' => true]]]);
+    }],
+]);
 
 it('starts with a trial, and adds a fee to the second phase', function () {
     $fee = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 500, 'product_data' => ['name' => 'Setup']])->id;

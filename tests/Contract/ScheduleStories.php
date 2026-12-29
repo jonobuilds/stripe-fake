@@ -111,6 +111,12 @@ final class ScheduleStories
                 $story->phaseEnds($id, fn (ScheduleTimes $times) => $times->phaseEnds());
                 self::look($story, 'second', $id);
             },
+            'schedule a trial after a month' => self::laterTrial([[]], ['trial' => true, 'duration' => 7]),
+            'schedule a trial of a dearer plan' => self::laterTrial([[]], ['trial' => true, 'duration' => 7], amount: 4000),
+            'schedule a trial within the month' => self::laterTrial([['duration' => 12]], ['trial' => true, 'duration' => 7]),
+            'schedule a trial that ends the plan' => self::laterTrial([[]], ['trial' => true, 'duration' => 7], ends: true),
+            'schedule half a trial later' => self::laterTrial([[]], ['part' => 10, 'duration' => 40]),
+            'schedule half a trial first' => self::laterTrial([], ['part' => 10, 'duration' => 40]),
             'schedule with settings' => function (Story $story): void {
                 $stripe = $story->stripe;
                 $customer = $story->customer(null);
@@ -257,6 +263,40 @@ final class ScheduleStories
         unset($extra['quantity']);
 
         return ['items' => [$item]] + $extra + (Version::isBefore('2025-07-30.basil') ? ['iterations' => 1] : ['duration' => ['interval' => 'month', 'interval_count' => 1]]);
+    }
+
+    /**
+     * A trial in a phase, which another phase or the end of the plan follows.
+     *
+     * @param  list<array<string, int>>  $first  The phases before it, of so many days or else a month.
+     * @param  array<string, int|bool>  $trial  How many days it takes, and for how many of them it is a trial.
+     */
+    private static function laterTrial(array $first, array $trial, int $amount = 1000, bool $ends = false): Closure
+    {
+        return function (Story $story) use ($first, $trial, $amount, $ends): void {
+            $customer = $story->customer(hasClock: true);
+            $price = SubscriptionScenarios::price($story->stripe);
+            $item = ['items' => [['price' => $price]]];
+            $start = $story->isReal() ? $story->start : time();
+            $phases = [];
+            foreach ($first as $phase) {
+                $end = isset($phase['duration']) ? $start + $phase['duration'] * 86400 : (int) strtotime('+1 month', $start);
+                $phases[] = $item + ['end_date' => $end];
+                $start = $end;
+            }
+            $item = $amount === 1000 ? $item : ['items' => [['price' => SubscriptionScenarios::price($story->stripe, ['unit_amount' => $amount])]]];
+            $end = $start + $trial['duration'] * 86400;
+            $phases[] = $item + ['end_date' => $end] + (isset($trial['part']) ? ['trial_end' => $start + $trial['part'] * 86400] : ['trial' => true]);
+            if (! $ends) {
+                $phases[] = $item + ['end_date' => $end + 40 * 86400];
+            }
+            $id = $story->tell('created', fn () => $story->stripe->subscriptionSchedules->create(['end_behavior' => $ends ? 'cancel' : 'release', 'customer' => $customer, 'start_date' => 'now', 'phases' => $phases]))->id;
+            self::look($story, 'first', $id);
+            foreach ($first === [] ? ['second'] : ['trial', 'after it'] as $step) {
+                $story->phaseEnds($id, fn (ScheduleTimes $times) => $times->phaseEnds());
+                self::look($story, $step, $id);
+            }
+        };
     }
 
     /** The schedule and its subscription. */

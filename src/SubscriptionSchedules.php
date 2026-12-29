@@ -200,6 +200,7 @@ final class SubscriptionSchedules implements Endpoints
         $values['end_behavior'] = $given['end_behavior'] ?? $values['end_behavior'];
         if (isset($given['phases'])) {
             $values['phases'] = $this->newPhases($schedule, self::entries($given['phases']), $now, $request, $version);
+            $this->ensureSameTrial($schedule, $values['phases'], $now, $request);
         }
         $schedule->values = $values;
         $first = self::phasesOf($schedule)[0];
@@ -213,6 +214,29 @@ final class SubscriptionSchedules implements Endpoints
         $this->events->changed('subscription_schedule.updated', $before, $schedule);
 
         return new Response(200, $schedule->toArray($version));
+    }
+
+    /**
+     * Changing the trial of the phase that runs was not compared with Stripe.
+     *
+     * @param  list<Phase>  $phases
+     */
+    private function ensureSameTrial(Record $schedule, array $phases, int $now, RecordedRequest $request): void
+    {
+        $subscription = $this->subscription($schedule);
+        if ($subscription === null) {
+            return;
+        }
+        $current = $subscription->status === 'trialing' ? $subscription->trialEnd : null;
+        foreach ($phases as $phase) {
+            if (self::startOf($phase) > $now || self::endOf($phase) <= $now) {
+                continue;
+            }
+            $wanted = is_int($phase['trial_end'] ?? null) && $phase['trial_end'] > $now ? $phase['trial_end'] : null;
+            if ($wanted !== $current) {
+                throw UnsupportedRequest::detail($request->method, $request->path, 'another trial for the phase that runs');
+            }
+        }
     }
 
     /**
@@ -369,11 +393,12 @@ final class SubscriptionSchedules implements Endpoints
     {
         $version = $this->events->version();
         $start = self::startOf($phase);
-        $params = $this->changes($schedule, $phase, $subscription, $place) + ['proration_behavior' => $phase['proration_behavior']];
+        $trial = is_int($phase['trial_end'] ?? null) ? ['trial_end' => (string) $phase['trial_end']] : [];
+        $params = $this->changes($schedule, $phase, $subscription, $place) + ['proration_behavior' => $phase['proration_behavior']] + $trial;
         $schedule->values['current_phase'] = ['end_date' => $phase['end_date'], 'start_date' => $start];
         $subscription->phaseEnd = self::endOf($phase);
         $price = $this->catalogue->price($this->priceOf($phase), $schedule->account);
-        if ($subscription->periodEnd === $start && $price?->recurring === $subscription->items[0]->price->recurring) {
+        if ($trial === [] && $subscription->periodEnd === $start && $price?->recurring === $subscription->items[0]->price->recurring) {
             $this->renewals->renew($subscription, atItsStart: fn () => $this->subscriptions->changeWithPeriod($subscription, $params, $this->fees($phase), $version));
         } else {
             $this->renewals->pass($subscription, $start);
@@ -627,8 +652,11 @@ final class SubscriptionSchedules implements Endpoints
                 throw StripeError::billingRule('A phase has to end after it starts.');
             }
             $trial = ($phase['trial'] ?? false) === true ? $end : $phase['trial_end'] ?? null;
-            if ($trial !== null && ($place > 0 || $trial !== $end)) {
-                throw $refuse('trial_end');
+            if ($trial !== null && ($trial <= $start || $trial > $end)) {
+                throw StripeError::billingRule('The trial_end of a phase has to be within that phase.'); // Checked in Stripe test mode on 2026-12-29.
+            }
+            if ($trial !== null && $place > 0 && (($phase['add_invoice_items'] ?? []) !== [] || ($phases[$place - 1]['trial_end'] ?? null) === $start)) {
+                throw $refuse('trial_end] with add_invoice_items or after another phases['.($place - 1).'][trial_end');
             }
             $fees = [];
             foreach (self::entries($phase['add_invoice_items'] ?? null) as $number => $fee) {
@@ -754,8 +782,9 @@ final class SubscriptionSchedules implements Endpoints
                 throw $refuse("default_settings[{$name}]");
             }
         }
+        // The specification lists these too, but Stripe takes neither. Checked in Stripe test mode with 2023-08-16 and 2026-12-16.endive on 2026-12-29.
         if (in_array($given['end_behavior'] ?? null, ['none', 'renew'], true)) {
-            throw $refuse("end_behavior={$given['end_behavior']}");
+            throw StripeError::billingRule('end_behavior has to be release or cancel.');
         }
 
         return $given;
