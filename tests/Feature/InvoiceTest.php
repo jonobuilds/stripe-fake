@@ -177,8 +177,7 @@ it('refuses steps that do not fit the status', function (callable $before, calla
     'delete an open one' => [fn ($id) => stripe()->invoices->finalizeInvoice($id), fn ($id) => stripe()->invoices->delete($id)],
     'pay twice' => [fn ($id) => stripe()->invoices->pay($id), fn ($id) => stripe()->invoices->pay($id)],
     'void a paid one' => [fn ($id) => stripe()->invoices->pay($id), fn ($id) => stripe()->invoices->voidInvoice($id)],
-    // Older API versions allow a new description. Checked in Stripe test mode on 2026-12-28.
-    'change a paid one' => [fn ($id) => stripe()->invoices->pay($id), fn ($id) => stripe()->invoices->update($id, [Version::isBefore('2025-09-30.clover') ? 'due_date' : 'description' => Version::isBefore('2025-09-30.clover') ? time() + DAY : 'x'])],
+    'change a paid one' => [fn ($id) => stripe()->invoices->pay($id), fn ($id) => stripe()->invoices->update($id, ['description' => 'x'])],
     'pay a void one' => [function ($id) {
         stripe()->invoices->finalizeInvoice($id);
         stripe()->invoices->voidInvoice($id);

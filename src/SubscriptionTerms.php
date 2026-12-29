@@ -113,6 +113,9 @@ final readonly class SubscriptionTerms
             throw StripeError::refusedValue('cancel_at_period_end takes true or false.', 'cancel_at_period_end');
         }
         $endsWithPeriod = $params->has('cancel_at_period_end') ? $params->boolean('cancel_at_period_end') : null;
+        if (in_array($params->string('cancel_at'), ['min_period_end', 'max_period_end'], true)) {
+            throw $params->unsupported("cancel_at={$params->string('cancel_at')}");
+        }
         $time = $params->isEmpty('cancel_at') ? null : $this->reader->count($params, 'cancel_at');
         if ($time !== null && $endsWithPeriod !== null) {
             throw StripeError::refusedValue('A subscription takes cancel_at or cancel_at_period_end, not both.');

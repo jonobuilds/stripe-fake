@@ -108,7 +108,7 @@ final class Specification
     {
         $links = self::of('object-links.php', $kind, $version);
 
-        return $links === null ? null : array_map(fn (mixed $link): ?string => is_string($link) ? $link : null, $links) + array_fill_keys(self::HIDDEN[$kind] ?? [], null);
+        return $links === null ? null : array_map(fn (mixed $link): ?string => is_string($link) ? $link : null, $links) + array_fill_keys(array_filter(self::HIDDEN[$kind] ?? [], fn (string $field): bool => self::has($kind, $field, $version)), null);
     }
 
     /**

@@ -320,6 +320,10 @@ final class Quotes implements Endpoints
         if (is_array($data) && is_numeric($data['effective_date'] ?? null)) {
             $given['subscription_data'] = ['effective_date' => (int) $data['effective_date']] + $data;
         }
+        $mode = is_array($data) && is_array($data['billing_mode'] ?? null) ? $data['billing_mode'] : $version->billingMode();
+        if (($mode['type'] ?? null) !== $version->billingMode()['type'] || (is_array($mode['flexible'] ?? null) && ($mode['flexible']['proration_discounts'] ?? 'included') !== 'included')) {
+            throw UnsupportedRequest::detail($request->method, $request->path, 'this subscription_data[billing_mode]');
+        }
         $values = Input::merge($quote->values, array_diff_key($given, $lists));
         $days = is_array($values['invoice_settings']) ? $values['invoice_settings']['days_until_due'] ?? null : null;
         if ($values['collection_method'] === 'charge_automatically' && $days !== null) {

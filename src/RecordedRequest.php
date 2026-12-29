@@ -67,7 +67,8 @@ final readonly class RecordedRequest
             headers: $named,
             idempotencyKey: $key,
             configuredRetries: $retries,
-            wouldHaveAutomaticIdempotencyKey: $method === 'POST' && $key === null && $retries > 0,
+            // Before 22.1.0, stripe-php only looked at the setting for every client: https://github.com/stripe/stripe-php/blob/master/CHANGELOG.md
+            wouldHaveAutomaticIdempotencyKey: $method === 'POST' && $key === null && (version_compare(Stripe::VERSION, '22.1.0', '<') ? Stripe::getMaxNetworkRetries() : $retries) > 0,
             uploads: $uploads,
         );
     }
