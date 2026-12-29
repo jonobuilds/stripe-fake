@@ -16,6 +16,9 @@ final class Cart
 
     public ?Subscription $subscription = null;
 
+    /** @var array{name: string, address: array<string, string>}|null Where the customer wants it sent. */
+    public ?array $sentTo = null;
+
     /**
      * @param  array<string, mixed>  $given  The parameters that made the session.
      * @param  ApiVersion  $version  Of the request that made it.

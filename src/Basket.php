@@ -55,6 +55,30 @@ final readonly class Basket
         return new self($lines, $this->discounts, $this->rates, $this->extras);
     }
 
+    /** The same with the amount that the customer chose for its only line. */
+    public function costing(int $amount): self
+    {
+        $lines = array_map(function (InvoiceLine $line) use ($amount): InvoiceLine {
+            $item = clone $line->item;
+            assert($item instanceof InvoiceItem);
+            $item->amount = $amount;
+
+            return InvoiceLine::ofItem($item, $line->id);
+        }, $this->lines);
+
+        return new self($lines, $this->discounts, $this->rates, $this->extras, $this->shipping);
+    }
+
+    /**
+     * What the customer can choose to pay, or null when the application has set the price.
+     *
+     * @return array{maximum: int|null, minimum: int|null, preset: int|null}|null
+     */
+    public function custom(): ?array
+    {
+        return $this->lines === [] ? null : $this->lines[0]->item->price->custom;
+    }
+
     /** @return list<InvoiceItem> */
     public function items(): array
     {

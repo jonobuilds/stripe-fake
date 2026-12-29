@@ -5,7 +5,6 @@ declare(strict_types=1);
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
-use Stripe\Checkout\Session;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\Webhook;
 
@@ -17,24 +16,6 @@ use Stripe\Webhook;
 beforeEach(function (): void {
     $this->fake = StripeFake::install();
 });
-
-/** @param  array<string, mixed>  $extra */
-function session(array $extra = []): Session
-{
-    return stripe()->checkout->sessions->create(array_filter($extra + [
-        'mode' => 'payment',
-        'success_url' => 'https://shop.test/thanks',
-        'line_items' => [['price_data' => ['currency' => 'gbp', 'unit_amount' => 1500, 'product_data' => ['name' => 'Mug']], 'quantity' => 2]],
-    ], fn (mixed $value): bool => $value !== null));
-}
-
-/** @return array<string, mixed> */
-function forPlan(): array
-{
-    $price = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 1200, 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => 'Pro']]);
-
-    return ['mode' => 'subscription', 'line_items' => [['price' => $price->id, 'quantity' => 1]]];
-}
 
 it('takes the money when the customer completes the page', function (): void {
     $id = session(['metadata' => ['order' => '7']])->id;
@@ -231,7 +212,7 @@ it('refuses what it does not have, and names it', function (array $extra, string
         ->and(implode(' ', StripeFake::finish()))->toContain($name);
 })->with([
     'automatic tax' => [['automatic_tax' => ['enabled' => true]], 'automatic_tax'],
-    'a shipping address for the payment' => [['payment_intent_data' => ['shipping' => ['name' => 'Sam', 'address' => ['line1' => '1 High Street']]]], 'payment_intent_data[shipping]'],
+    'a statement descriptor for the payment' => [['payment_intent_data' => ['statement_descriptor' => 'SHOP']], 'payment_intent_data[statement_descriptor]'],
 ]);
 
 it('gives every customer of a payment link a session of their own', function (): void {

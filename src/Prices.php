@@ -78,7 +78,7 @@ final readonly class Prices implements Endpoints
     /** @link https://docs.stripe.com/api/prices/update */
     public function update(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::UPDATE, ['active', 'lookup_key', 'metadata', 'nickname', 'tax_behavior', 'transfer_lookup_key']);
+        $params = Parameters::read($request, $version, self::UPDATE, ['active', 'currency_options', 'lookup_key', 'metadata', 'nickname', 'tax_behavior', 'transfer_lookup_key']);
         $price = $this->find($id, $request);
 
         $active = $params->has('active') ? $params->boolean('active') : $price->isActive;
@@ -96,6 +96,7 @@ final readonly class Prices implements Endpoints
         $this->release($this->holder($lookupKey, $price, $params));
 
         $before = clone $price;
+        $this->catalogue->readOptions($price, $params);
         $price->isActive = $active;
         $price->taxBehaviour = $taxBehaviour;
         $price->nickname = $nickname === '' ? null : $nickname;
@@ -127,7 +128,7 @@ final readonly class Prices implements Endpoints
             $this->catalogue->prices($request->account()),
             fn (Price $price): bool => ($active ?? $price->isActive) === $price->isActive
                 && ($product ?? $price->product) === $price->product
-                && ($currency ?? $price->currency) === $price->currency
+                && ($currency === null || $price->in($currency) !== null) // Also as an option. Checked in Stripe test mode on 2026-12-29.
                 && ($type ?? $price->type()) === $price->type()
                 && ($interval === null || $interval === ($price->recurring['interval'] ?? null))
                 && ($lookupKeys === null || in_array($price->lookupKey, $lookupKeys, true)),

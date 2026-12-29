@@ -74,7 +74,7 @@ final class PaymentIntents implements Endpoints
             'metadata', 'payment_method_types', 'receipt_email', 'statement_descriptor_suffix', 'transfer_group',
             'confirm', 'off_session', 'payment_method', 'return_url', 'customer', 'setup_future_usage',
             'application_fee_amount', 'on_behalf_of', 'transfer_data',
-            'allowed_payment_method_types', 'mandate_data', 'payment_method_data', 'payment_method_options',
+            'allowed_payment_method_types', 'mandate_data', 'payment_method_data', 'payment_method_options', 'shipping',
         ]);
 
         $amount = $params->required('amount');
@@ -95,6 +95,7 @@ final class PaymentIntents implements Endpoints
         $payment->statementDescriptorSuffix = $params->string('statement_descriptor_suffix');
         $payment->transferGroup = $params->string('transfer_group');
         $payment->terms = $this->terms($payment, $params);
+        $payment->shipping = ShippingDetails::read($params);
 
         $payment->customer = $this->vault->customerFrom($params, $payment->account);
         $payment->setupFutureUsage = $this->futureUsage($params);
@@ -133,7 +134,7 @@ final class PaymentIntents implements Endpoints
     {
         $sent = $request;
         $request = $this->tokens->replace($request, 'payment_intent');
-        $params = Parameters::read($request, $version, self::CONFIRM, ['mandate_data', 'off_session', 'payment_method', 'payment_method_data', 'payment_method_options', 'return_url', 'setup_future_usage']);
+        $params = Parameters::read($request, $version, self::CONFIRM, ['mandate_data', 'off_session', 'payment_method', 'payment_method_data', 'payment_method_options', 'return_url', 'setup_future_usage', 'shipping']);
         $payment = $this->find($id, $request);
 
         // https://docs.stripe.com/payments/paymentintents/lifecycle
@@ -156,6 +157,7 @@ final class PaymentIntents implements Endpoints
         $this->ensureReturnUrl($payment, $params);
         $types = $payment->types->with($params);
         $types->ensureFor($params, $payment->currency, $payment->captureMethod, $payment->customer);
+        $shipping = ShippingDetails::read($params, $payment->shipping);
         $usage = $this->futureUsage($params) ?? $payment->setupFutureUsage;
         if ($usage !== null && $params->boolean('off_session')) {
             throw StripeError::futureUsageOffSession()->about($payment, $version); // Checked in Stripe test mode on 2026-12-28.
@@ -171,6 +173,7 @@ final class PaymentIntents implements Endpoints
         }
         $payment->setupFutureUsage = $usage;
         $payment->types = $types;
+        $payment->shipping = $shipping;
         $this->tokens->wasUsed($sent, 'payment_intent', $payment->id);
 
         return $this->attempt($payment, $params, $version);
@@ -182,7 +185,7 @@ final class PaymentIntents implements Endpoints
         $params = Parameters::read($request, $version, self::UPDATE, [
             'amount', 'currency', 'capture_method', 'description', 'metadata', 'payment_method',
             'receipt_email', 'statement_descriptor_suffix', 'transfer_group', 'customer', 'setup_future_usage',
-            'application_fee_amount', 'transfer_data', 'payment_method_options',
+            'application_fee_amount', 'transfer_data', 'payment_method_options', 'shipping',
         ]);
         $payment = $this->find($id, $request);
 
@@ -218,6 +221,7 @@ final class PaymentIntents implements Endpoints
         $transferGroup = $params->string('transfer_group') ?? $payment->transferGroup;
         $terms = $this->terms($payment, $params);
         $metadata = $params->metadata();
+        $shipping = ShippingDetails::read($params, $payment->shipping, canGo: true);
         $usage = $this->futureUsage($params) ?? $payment->setupFutureUsage;
         $customer = $this->vault->customerFrom($params, $payment->account) ?? $payment->customer;
         if ($payment->customer !== null && $customer !== $payment->customer) {
@@ -259,6 +263,7 @@ final class PaymentIntents implements Endpoints
         $payment->statementDescriptorSuffix = $descriptorSuffix;
         $payment->transferGroup = $transferGroup;
         $payment->terms = $terms;
+        $payment->shipping = $shipping;
         $payment->mergeMetadata($metadata);
 
         return new Response(200, $payment->toArray($version));

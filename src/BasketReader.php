@@ -22,20 +22,27 @@ final readonly class BasketReader
      * @param  bool  $isTrial  Whether plans cost nothing yet.
      * @param  array{}|null  $metadata  What a line without metadata shows.
      * @param  array<int, string>  $ids  Of the lines that were there before, by place.
+     * @param  string|null  $wanted  The currency of everything. Null for that of the prices.
      */
-    public function read(array $given, ?string $account, bool $isTrial = false, BasketKind $for = BasketKind::Checkout, ?array $metadata = [], array $ids = []): Basket
+    public function read(array $given, ?string $account, bool $isTrial = false, BasketKind $for = BasketKind::Checkout, ?array $metadata = [], array $ids = [], ?string $wanted = null): Basket
     {
         $lines = $extras = [];
         $currency = null;
         foreach (array_values($given) as $place => $one) {
             $one = is_array($one) ? $one : [];
             $price = $this->price($one, $account, $place);
+            if ($wanted !== null) {
+                $price = $price->in($wanted) ?? throw StripeError::refusedValue("The price {$price->id} is in {$price->currency}, and has no option for {$wanted}.", "line_items[{$place}]".(isset($one['price']) ? '[price]' : '[price_data]'));
+            }
             if ($currency !== null && $price->currency !== $currency) {
                 throw StripeError::refusedValue("All prices need the same currency. {$price->id} is in {$price->currency}, not in {$currency}.", "line_items[{$place}]");
             }
             $currency = $price->currency;
+            if ($price->custom !== null) {
+                self::ensureChoosable($given, $for);
+            }
             $count = $this->quantity(is_int($one['quantity'] ?? null) ? $one['quantity'] : null, $price, $for, "line_items[{$place}]");
-            $item = new InvoiceItem('', $price, $count, $isTrial && $price->recurring !== null ? 0 : $price->total($count), $account);
+            $item = new InvoiceItem('', $price, $count, $isTrial && $price->recurring !== null ? 0 : $price->custom['preset'] ?? $price->total($count), $account);
             $item->description = $this->catalogue->nameOf($price);
             $item->taxRates = $this->rates($one['tax_rates'] ?? null, $account, "line_items[{$place}][tax_rates]");
             $lines[] = $line = InvoiceLine::ofItem($item, $ids[$place] ?? null);
@@ -47,6 +54,30 @@ final readonly class BasketReader
         }
 
         return new Basket($lines, [], extras: $extras);
+    }
+
+    /**
+     * A price that the customer chooses is the only thing that they buy.
+     *
+     * Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/payments/checkout/pay-what-you-want
+     *
+     * @param  array<array-key, mixed>  $given
+     */
+    private static function ensureChoosable(array $given, BasketKind $for): void
+    {
+        $line = array_values($given)[0] ?? null;
+        $error = match (true) {
+            $for === BasketKind::Quote => StripeError::refusedValue('A quote takes no price whose amount the customer chooses.'),
+            count($given) > 1 => StripeError::refusedValue('A price whose amount the customer chooses has to be the only line.', 'line_items'),
+            is_array($line) && ($line['quantity'] ?? 1) !== 1 => StripeError::refusedValue('A price whose amount the customer chooses takes a quantity of 1.', $for === BasketKind::PaymentLink ? 'line_items[0][quantity]' : 'line_items[0].quantity'),
+            is_array($line) && isset($line['adjustable_quantity']) => StripeError::refusedValue('A price whose amount the customer chooses takes no adjustable_quantity.', 'line_items[0].adjustable_quantity'),
+            default => null,
+        };
+        if ($error !== null) {
+            throw $error;
+        }
     }
 
     /**

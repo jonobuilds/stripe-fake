@@ -12,10 +12,13 @@ namespace JonoBuilds\StripeFake;
 final class Catalogue
 {
     /** What a price takes, both on its own and as default_price_data. */
-    public const PRICE_DATA = ['currency', 'recurring', 'tax_behavior', 'unit_amount', 'unit_amount_decimal'];
+    public const PRICE_DATA = ['currency', 'currency_options', 'custom_unit_amount', 'recurring', 'tax_behavior', 'unit_amount', 'unit_amount_decimal'];
 
     /** @link https://docs.stripe.com/api/prices/create "Maximum of three years interval allowed" */
     private const LONGEST_INTERVAL = ['day' => 1095, 'week' => 156, 'month' => 36, 'year' => 3];
+
+    /** Unless Stripe allows more to an account. Checked in Stripe test mode on 2026-12-29 in GBP, EUR, USD and JPY. */
+    public const MOST_CHOSEN = 1_000_000;
 
     public function __construct(private readonly Library $library, private readonly Usage $usage) {}
 
@@ -148,7 +151,11 @@ final class Catalogue
         [$mode, $tiers] = $this->tiers($params);
         $amount = $this->decimal($params, 'unit_amount');
         $transform = $this->transform($params);
-        if ($tiers === [] && $amount === null) {
+        if ($params->has('custom_unit_amount') && ($recurring !== null || $tiers !== [] || $amount !== null)) {
+            throw StripeError::refusedValue('A price that the customer chooses is for one payment, and takes no other amount.', 'custom_unit_amount');
+        }
+        $custom = $this->custom($params, $currency);
+        if ($tiers === [] && $amount === null && $custom === null) {
             throw StripeError::refusedValue('A price needs a unit_amount or a unit_amount_decimal.', $params->has('billing_scheme') ? 'amount' : null);
         }
         if ($tiers !== [] && $amount !== null) {
@@ -169,11 +176,115 @@ final class Catalogue
             tiersMode: $tiers === [] ? null : $mode,
             tiers: $tiers,
             transform: $transform,
+            custom: $custom,
         );
         $formula = $meter?->map('default_aggregation')['formula'] ?? $aggregate;
         $price->counts = is_string($formula) ? $formula : 'sum';
+        $this->readOptions($price, $params);
 
         return $price;
+    }
+
+    /**
+     * What a price costs in other currencies. An update can only add some.
+     *
+     * The rules were checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/api/prices/create#create_price-currency_options
+     */
+    public function readOptions(Price $price, Parameters $params): void
+    {
+        if (! $params->has('currency_options')) {
+            return;
+        }
+        if ($params->isEmpty('currency_options')) {
+            throw StripeError::refusedValue('currency_options cannot be emptied.', 'currency_options');
+        }
+        $given = $params->nested('currency_options', null);
+        $new = [];
+        foreach (array_map(strval(...), array_keys($params->map('currency_options'))) as $currency) {
+            CurrencyOptions::ensureKey($currency, $price->currency, $given->name($currency), $params);
+            if ($given->isEmpty($currency)) {
+                throw StripeError::emptyParameter($given->name($currency));
+            }
+            $new[$currency] = $this->readOption($price, $currency, $given->nested($currency, null));
+            if (isset($price->options[$currency])) {
+                throw CurrencyOptions::cannotChange($given->name($currency).'.unit_amount');
+            }
+        }
+        foreach ($new as $currency => [$amount, $taxBehaviour, $tiers, $custom]) {
+            $price->setOption($currency, $amount, $taxBehaviour, $tiers, $custom);
+        }
+    }
+
+    /** @return array{string|null, string, list<Tier>, array{maximum: int|null, minimum: int|null, preset: int|null}|null} */
+    private function readOption(Price $price, string $currency, Parameters $given): array
+    {
+        $given->ensureOnly(['custom_unit_amount', 'tax_behavior', 'tiers', 'unit_amount', 'unit_amount_decimal']);
+        $tiers = [];
+        foreach ($given->each('tiers') as $one) {
+            $tiers[] = $this->tier($one, $tiers === [] ? null : $tiers[count($tiers) - 1]);
+        }
+        $amount = $this->decimal($given, 'unit_amount');
+        $custom = $this->custom($given, $currency);
+        if ($amount === null && $tiers === [] && $custom === null) {
+            throw StripeError::refusedValue('Every currency needs a unit_amount.', $given->name('unit_amount'));
+        }
+        if (($price->tiers !== []) !== ($tiers !== []) || ($price->custom !== null) !== ($custom !== null) || ($price->amount !== null) !== ($amount !== null)) {
+            throw StripeError::refusedValue('The price needs the same kind of amount in every currency.', match (true) {
+                $price->custom !== null || $custom !== null => 'custom_unit_amount',
+                default => $price->tiers === [] ? 'unit_amount' : 'tiers',
+            });
+        }
+        if ($tiers !== [] && $tiers[count($tiers) - 1]->upTo !== null) {
+            throw StripeError::refusedValue('The last tier needs an up_to of inf.', $given->name('tiers'));
+        }
+
+        return [$amount, $given->oneOf('tax_behavior', ['exclusive', 'inclusive', 'unspecified']) ?? 'unspecified', $tiers, $custom];
+    }
+
+    /**
+     * What the customer can choose to pay.
+     *
+     * @link https://docs.stripe.com/api/prices/create#create_price-custom_unit_amount
+     *
+     * @return array{maximum: int|null, minimum: int|null, preset: int|null}|null
+     */
+    private function custom(Parameters $params, string $currency): ?array
+    {
+        if (! $params->has('custom_unit_amount')) {
+            return null;
+        }
+        $given = $params->nested('custom_unit_amount', null);
+        $given->ensureOnly(['enabled', 'maximum', 'minimum', 'preset']);
+        $given->required('enabled');
+        if (! $given->boolean('enabled')) {
+            throw StripeError::refusedValue('custom_unit_amount[enabled] can only be true. Leave custom_unit_amount out otherwise.');
+        }
+        $limits = [];
+        foreach (['maximum', 'minimum', 'preset'] as $name) {
+            $value = $given->string($name);
+            $limits[$name] = $value === null ? null : (preg_match('/^[0-9]{1,18}$/', $value) === 1 ? (int) $value : throw StripeError::notAnInteger($given->name($name)));
+        }
+        ['maximum' => $most, 'minimum' => $least, 'preset' => $preset] = $limits;
+        $refuse = fn (string $why, ?string $param = null): StripeError => StripeError::refusedValue("What a customer can choose to pay {$why}.", $param);
+        if ($least !== null && ChargeLimits::isTooSmall($least, $currency)) {
+            throw $refuse('has a minimum that is too small to charge');
+        }
+        if ($most !== null && $most > self::MOST_CHOSEN) {
+            throw $refuse('is at most '.self::MOST_CHOSEN, $params->name('custom_unit_amount').'.maximum');
+        }
+        if ($most !== null && $least !== null && $least >= $most) {
+            throw $refuse('has a minimum below its maximum', $params->name('custom_unit_amount'));
+        }
+        if ($preset !== null && ChargeLimits::isTooSmall($preset, $currency)) {
+            throw StripeError::rule('The preset amount is too small to charge.', code: 'amount_too_small');
+        }
+        if ($preset !== null && ($preset < ($least ?? 0) || $preset > ($most ?? self::MOST_CHOSEN))) {
+            throw $refuse('has a preset amount from its minimum to its maximum', $params->name('custom_unit_amount'));
+        }
+
+        return ['maximum' => $most, 'minimum' => $least, 'preset' => $preset];
     }
 
     /** From 2025-03-31.basil on, Stripe bills usage only by what a meter counts. Checked in Stripe test mode on 2026-12-28. */

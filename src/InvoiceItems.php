@@ -252,6 +252,12 @@ final readonly class InvoiceItems implements Endpoints
         }
         $price = $this->catalogue->price($id, $account) ?? throw StripeError::noSuchPrice($id, 'price');
 
+        if ($price->custom !== null) { // Checked in Stripe test mode on 2026-12-29.
+            throw StripeError::refusedValue("The amount of the price {$id} is for a customer to choose, in Checkout or with a payment link. An invoice cannot have it.");
+        }
+        $currency = $params->string('currency');
+        $price = $currency === null ? $price : $price->in(strtolower($currency)) ?? $price;
+
         return match (true) {
             $price->recurring !== null => throw StripeError::refusedValue("The price {$id} is recurring. An invoice item takes prices for one payment.", 'price'),
             ! $price->isActive => throw StripeError::billingRule("The price {$id} is not active, so it cannot be used for a new invoice item.", 'price'),

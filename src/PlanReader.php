@@ -24,15 +24,16 @@ final readonly class PlanReader
     /**
      * The items of a new subscription.
      *
+     * @param  string|null  $currency  Of all prices. Null when the request itself names it, or for that of the first price.
      * @return non-empty-list<SubscriptionItem>
      */
-    public function newItems(Parameters $params, Customer $customer, int $now, BillingMode $mode, string $name = 'items'): array
+    public function newItems(Parameters $params, Customer $customer, int $now, BillingMode $mode, string $name = 'items', ?string $currency = null): array
     {
         if ($params->isEmpty($name)) {
             throw StripeError::emptyParameter($name);
         }
         $account = $customer->account;
-        $currency = $params->string('currency');
+        $currency ??= $params->string('currency');
         $currency = $currency === null ? null : strtolower($currency);
         $items = [];
         foreach ($params->each($name, ['discounts', 'metadata', 'plan', 'price', 'price_data', 'quantity', 'tax_rates']) as $given) {
@@ -65,6 +66,10 @@ final readonly class PlanReader
             if ($price->recurring !== null) {
                 throw StripeError::refusedValue("The price {$price->id} is recurring. add_invoice_items takes prices for one payment.", $given->name('price'));
             }
+            if ($price->custom !== null) {
+                throw $given->unsupported("the price {$price->id}, whose amount the customer chooses,");
+            }
+            $price = $price->in($subscription->currency) ?? $price;
             $quantity = $this->count($given, 'quantity') ?? 1;
             $fees[] = $fee = new InvoiceItem($subscription->customer, $price, $quantity, $price->total($quantity), $subscription->account, $subscription->now());
             $fee->description = $this->catalogue->nameOf($price);
@@ -283,8 +288,9 @@ final readonly class PlanReader
             $id = $given->string($named) ?? throw StripeError::refusedValue('Every item of a subscription needs a price.');
             $price = $this->catalogue->price($id, $account) ?? throw StripeError::noSuchPrice($id, $param);
         }
-        if ($price === $current) {
-            return $price;
+        $chosen = $currency === null ? $price : $price->in($currency) ?? $price;
+        if ($chosen === $current) {
+            return $chosen;
         }
         if ($price->recurring === null) {
             throw StripeError::refusedValue("The price {$id} is for one payment. A subscription takes recurring prices.", $param);
@@ -295,11 +301,11 @@ final readonly class PlanReader
         if ($this->catalogue->product($price->product, $account)?->isActive === false) {
             throw StripeError::billingRule("The product {$price->product} is not active, so its prices cannot be used for a new subscription.");
         }
-        if ($currency !== null && $price->currency !== $currency) {
-            throw StripeError::refusedValue("The price {$id} is in {$price->currency}, not in {$currency}.", $param);
+        if ($currency !== null && $chosen->currency !== $currency) {
+            throw StripeError::refusedValue("The price {$id} is in {$price->currency}, and has no option for {$currency}.", $param);
         }
 
-        return $price;
+        return $chosen;
     }
 
     /** @param  list<SubscriptionItem>  $items */

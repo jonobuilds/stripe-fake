@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
+use JonoBuilds\StripeFake\CheckoutPage;
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\OpenApi;
 use JonoBuilds\StripeFake\Tests\Version;
@@ -15,6 +17,7 @@ use Stripe\Collection;
 use Stripe\Event;
 use Stripe\Exception\ApiErrorException;
 use Stripe\Exception\CardException;
+use Stripe\Exception\InvalidRequestException;
 use Stripe\SearchResult;
 use Stripe\StripeClient;
 use Stripe\StripeObject;
@@ -70,7 +73,7 @@ final class Story
     /** @return array<string, Closure(self): void> */
     public static function all(): array
     {
-        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...CreditStories::all(), ...QuoteStories::all(), ...ScheduleStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all()];
+        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...CreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all()];
     }
 
     /** @return array<string, mixed> The whole story. */
@@ -159,23 +162,50 @@ final class Story
      * The customer fills in the page of Checkout. Stripe's own command line tool does it like this in test mode, and only the error is kept.
      *
      * @param  string|null  $card  A test token without "tok_". Null when nothing has to be paid.
+     * @param  array<string, mixed>|null  $shipping
      */
-    public function completes(string $session, ?string $card = 'visa'): void
+    public function completes(string $session, ?string $card = 'visa', ?array $shipping = null): void
     {
         $details = ['name' => 'Sam', 'email' => 'sam@example.com', 'address' => ['country' => 'GB', 'postal_code' => 'LS1 1AA']];
         if ($this->fake !== null) {
             $page = $this->fake->checkout($session);
-            $card !== null && str_contains($card, 'Declined') ? $page->declines() : $page->completes($card === null ? null : "pm_card_{$card}", $details);
+            $card !== null && str_contains($card, 'Declined') ? $page->declines() : $page->completes($card === null ? null : "pm_card_{$card}", $details + ($shipping === null ? [] : ['shipping' => $shipping]));
 
             return;
         }
         $params = $card === null ? ['customer_data' => ['email' => $details['email'], 'name' => $details['name']]] : ['payment_method' => $this->stripe->paymentMethods->create(['type' => 'card', 'card' => ['token' => "tok_{$card}"], 'billing_details' => $details])->id];
+        $params += $shipping === null ? [] : ['shipping' => $shipping];
         $total = $this->stripe->checkout->sessions->retrieve($session)->amount_total;
+        if ($total !== null) { // With a promotion code only the page itself knows it in older API versions.
+            $summary = $this->stripe->request('get', "/v1/payment_pages/{$session}", [], [])->toArray()['total_summary'] ?? null;
+            $total = is_array($summary) ? $summary['due'] ?? $total : $total;
+        }
         try {
             $this->stripe->request('post', "/v1/payment_pages/{$session}/confirm", $params + ($total === null ? [] : ['expected_amount' => $total]), []);
         } catch (CardException) {
             // The page shows the error, and the customer can try again.
         }
+    }
+
+    /**
+     * The customer changes something on the page of Checkout before they pay, as the page itself does it. Kept is whether it was possible.
+     *
+     * @param  array<string, string|array<string, int|string>>  $change  Such as a promotion_code.
+     * @param  Closure(CheckoutPage): void  $inTheFake
+     */
+    public function changesPage(string $step, string $session, array $change, Closure $inTheFake): void
+    {
+        try {
+            $this->fake === null ? $this->stripe->request('post', "/v1/payment_pages/{$session}", $change, []) : $inTheFake($this->fake->checkout($session));
+            $this->told[$step] = 'done';
+        } catch (InvalidRequestException|StripeFakeException) {
+            $this->told[$step] = 'refused';
+        }
+    }
+
+    public function entersCode(string $step, string $session, string $code): void
+    {
+        $this->changesPage($step, $session, ['promotion_code' => $code], fn (CheckoutPage $page) => $page->entersPromotionCode($code));
     }
 
     public function chooseCard(string $card): string

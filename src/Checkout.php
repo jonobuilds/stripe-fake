@@ -33,7 +33,7 @@ final class Checkout implements Endpoints
 
     /** What the fake can pass on to the payment, the subscription and the setup. */
     private const PASSED_ON = [
-        'payment_intent_data' => ['application_fee_amount', 'capture_method', 'description', 'metadata', 'on_behalf_of', 'receipt_email', 'setup_future_usage', 'statement_descriptor_suffix', 'transfer_data', 'transfer_group'],
+        'payment_intent_data' => ['application_fee_amount', 'capture_method', 'description', 'metadata', 'on_behalf_of', 'receipt_email', 'setup_future_usage', 'shipping', 'statement_descriptor_suffix', 'transfer_data', 'transfer_group'],
         'subscription_data' => ['application_fee_percent', 'billing_mode', 'default_tax_rates', 'description', 'metadata', 'on_behalf_of', 'transfer_data', 'trial_end', 'trial_period_days', 'trial_settings'],
         'setup_intent_data' => ['description', 'metadata'],
     ];
@@ -134,9 +134,11 @@ final class Checkout implements Endpoints
         $this->sharedRevenue($given['subscription_data'] ?? null, $request->account());
         BillingMode::read(Parameters::inside($request, 'subscription_data'), $version); // Refuses what the fake cannot do.
         $basket = $this->basket($given, $lines, $request);
-        $shipping = $this->shipping->read($given['shipping_options'] ?? null, $request->account());
-        $cart = new Cart($given, $basket->with($basket->discounts, $basket->rates, $shipping === [] ? 0 : ShippingRates::amount($shipping[0])), $version);
-        ChargeLimits::ensureTotal($cart->basket->total(), $cart->basket->currency(), $mode === 'subscription');
+        $shipping = $this->shipping->read($given['shipping_options'] ?? null, $request->account(), $basket->currency());
+        $cart = new Cart($given, $basket->with($basket->discounts, $basket->rates, $shipping === [] ? 0 : ShippingRates::amount($shipping[0], $basket->currency())), $version);
+        if ($cart->basket->custom() === null || $cart->basket->subtotal() > 0) { // The customer still has to choose what to pay.
+            ChargeLimits::ensureTotal($cart->basket->total(), $cart->basket->currency(), $mode === 'subscription');
+        }
         $setup = $mode !== 'setup' ? null : $this->inside->make('POST /v1/setup_intents', [
             ...($customer === null ? [] : ['customer' => $customer]),
             ...array_intersect_key($cart->data('setup_intent_data'), array_flip(self::PASSED_ON['setup_intent_data'])),
@@ -149,7 +151,7 @@ final class Checkout implements Endpoints
         $session = new Record('checkout.session', $id, $request->account(), [
             ...$own,
             ...$this->values($cart, $id, $known),
-            ...self::shipping($shipping),
+            ...self::shipping($shipping, $basket->currency()),
             'setup_intent' => $setup,
         ]);
         $this->carts[$id] = $cart;
@@ -200,6 +202,9 @@ final class Checkout implements Endpoints
                 throw StripeError::refusedValue("{$name} belongs to mode={$of}.");
             }
         }
+        if (isset($given['shipping_options']) && $mode !== 'payment') { // Checked in Stripe test mode on 2026-12-29.
+            throw StripeError::refusedValue('shipping_options belong to mode=payment.');
+        }
         $isInside = ! in_array($given['ui_mode'] ?? null, ['hosted', 'hosted_page', null], true);
         if (! $isInside && ! isset($given['success_url'])) {
             throw StripeError::missingParameter('success_url');
@@ -209,6 +214,9 @@ final class Checkout implements Endpoints
         }
         if (isset($given['discounts'], $given['allow_promotion_codes'])) {
             throw StripeError::refusedValue('A Checkout Session takes discounts or allow_promotion_codes, not both.', 'allow_promotion_codes');
+        }
+        if (isset($given['shipping_address_collection']) && is_array($given['payment_intent_data'] ?? null) && isset($given['payment_intent_data']['shipping'])) {
+            throw StripeError::refusedValue('A Checkout Session asks for a shipping address or has one in payment_intent_data, not both.');
         }
         $end = $given['expires_at'] ?? null;
         if (is_int($end) && ($end < time() + self::SHORTEST || $end > time() + self::DAY + 60)) {
@@ -224,7 +232,7 @@ final class Checkout implements Endpoints
     {
         $data = is_array($given['subscription_data'] ?? null) ? $given['subscription_data'] : [];
         $isPlan = ($given['mode'] ?? null) === 'subscription';
-        $basket = $this->reader->read($lines, $request->account(), isset($data['trial_period_days']) || isset($data['trial_end']));
+        $basket = $this->reader->read($lines, $request->account(), isset($data['trial_period_days']) || isset($data['trial_end']), wanted: is_string($given['currency'] ?? null) ? strtolower($given['currency']) : null);
         foreach ($basket->items() as $place => $item) {
             if (! $isPlan && $item->price->recurring !== null) {
                 throw StripeError::refusedValue('mode=payment takes prices for one payment only. Use mode=subscription for a recurring price.', "line_items[{$place}]");
@@ -233,8 +241,13 @@ final class Checkout implements Endpoints
         if ($isPlan && ! $basket->isRecurring()) {
             throw StripeError::refusedValue('mode=subscription needs a recurring price.');
         }
+        foreach ($basket->custom() === null ? [] : ['discounts', 'allow_promotion_codes'] as $name) {
+            if (isset($given[$name]) && $given[$name] !== false && $given[$name] !== []) { // Checked in Stripe test mode on 2026-12-29.
+                throw StripeError::refusedValue("A price whose amount the customer chooses takes no {$name}.", $name);
+            }
+        }
         $customer = is_string($given['customer'] ?? null) ? $given['customer'] : '';
-        $discounts = $this->discounts->read(Parameters::ofPage($request), new Purchase($customer, $request->account(), $basket->currency(), $basket->subtotal(), time()));
+        $discounts = $this->discounts->read(Parameters::ofPage($request), new Purchase($customer, $request->account(), $basket->currency(), $basket->subtotal(), time(), isInCheckout: true));
         $rates = $this->reader->rates($data['default_tax_rates'] ?? null, $request->account(), 'subscription_data[default_tax_rates]');
 
         return $basket->with(array_map(fn (Discount $discount): Discount => $discount->estimated(), $discounts), $rates, 0);
@@ -286,17 +299,24 @@ final class Checkout implements Endpoints
      * @param  list<Record>  $rates
      * @return array<string, mixed>
      */
-    private static function shipping(array $rates): array
+    private static function shipping(array $rates, string $currency): array
     {
         if ($rates === []) {
             return [];
         }
-        $amount = ShippingRates::amount($rates[0]);
 
         return [
-            'shipping_cost' => ['amount_subtotal' => $amount, 'amount_tax' => 0, 'amount_total' => $amount, 'shipping_rate' => $rates[0]->id],
-            'shipping_options' => array_map(fn (Record $rate): array => ['shipping_amount' => ShippingRates::amount($rate), 'shipping_rate' => $rate->id], $rates),
+            ...self::shippingCost($rates[0], $currency),
+            'shipping_options' => array_map(fn (Record $rate): array => ['shipping_amount' => ShippingRates::amount($rate, $currency), 'shipping_rate' => $rate->id], $rates),
         ];
+    }
+
+    /** @return array<string, mixed> */
+    private static function shippingCost(Record $rate, string $currency): array
+    {
+        $amount = ShippingRates::amount($rate, $currency);
+
+        return ['shipping_cost' => ['amount_subtotal' => $amount, 'amount_tax' => 0, 'amount_total' => $amount, 'shipping_rate' => $rate->id]];
     }
 
     /**
@@ -343,6 +363,138 @@ final class Checkout implements Endpoints
         ] + $session->values;
     }
 
+    /**
+     * Compared in Stripe test mode on 2026-12-29, in the way in which the contract tests fill in the page.
+     *
+     * @link https://docs.stripe.com/payments/checkout/discounts#promotion-codes
+     */
+    public function enterPromotionCode(string $id, string $code): void
+    {
+        $session = $this->open($id);
+        $cart = $this->carts[$id];
+        if (! $session->is('allow_promotion_codes')) {
+            throw new StripeFakeException("The page of the Checkout Session {$id} has no field for a promotion code. Create the session with allow_promotion_codes.");
+        }
+        if ($cart->subscription !== null) {
+            throw new StripeFakeException("The customer cannot use a promotion code for the Checkout Session {$id} after the first payment was declined, because in this API version the invoice of the subscription is final by then.");
+        }
+        try {
+            $discount = $this->discounts->typed($code, $this->purchase($session, $cart))->estimated();
+        } catch (StripeError $error) {
+            throw new StripeFakeException("The customer cannot use the promotion code {$code}: {$error->getMessage()}");
+        }
+        $basket = $cart->basket->with([$discount], $cart->basket->rates, $cart->basket->shipping);
+        if (array_filter($basket->items(), fn (InvoiceItem $item): bool => $discount->appliesTo($item->price->product)) === []) {
+            throw new StripeFakeException("The customer cannot use the promotion code {$code}: its coupon is for other products than those in the Checkout Session {$id}.");
+        }
+        if ($session->text('mode') === 'payment' && $basket->total() > 0 && ChargeLimits::isTooSmall($basket->total(), $basket->currency())) {
+            throw new StripeFakeException("The customer cannot use the promotion code {$code}: what is left to pay is too small to charge.");
+        }
+        if ($session->text('mode') === 'subscription' && self::startsUnpaid($cart) && $basket->total() > 0 && ChargeLimits::isTooSmall($basket->total(), $basket->currency())) {
+            throw new StripeFakeException("stripe-fake does not support a promotion code that leaves so little to pay for the Checkout Session {$id} in this API version.");
+        }
+        $cart->basket = $basket;
+        if ($session->text('mode') === 'subscription' && $cart->version->isBefore(ApiVersion::March2025)) {
+            // The page shows what is left to pay, and the session only once it is paid. Checked in Stripe test mode on 2026-12-29.
+            $session->values['discounts'] = [['coupon' => null, 'promotion_code' => $discount->code?->id]];
+
+            return;
+        }
+        $this->showBasket($session, $cart);
+    }
+
+    /** The shipping counts for a minimum amount, and tax does not. Checked in Stripe test mode on 2026-12-29. */
+    private function purchase(Record $session, Cart $cart): Purchase
+    {
+        return new Purchase($session->text('customer') ?? '', $session->account, $cart->basket->currency(), $cart->basket->subtotal() + $cart->basket->shipping, time(), isInCheckout: true);
+    }
+
+    /** Somebody else can have used a coupon or a code since the session got it. Stripe then takes it off the page. Checked in Stripe test mode on 2026-12-29. */
+    private function ensureStillValid(Record $session, Cart $cart): void
+    {
+        foreach ($cart->subscription === null ? $cart->basket->discounts : [] as $discount) { // The subscription has them already.
+            try {
+                $this->discounts->ensureStillValid($discount, $this->purchase($session, $cart));
+            } catch (StripeError $error) {
+                $cart->basket = $cart->basket->with([], $cart->basket->rates, $cart->basket->shipping);
+                $this->showBasket($session, $cart);
+
+                throw new StripeFakeException("The customer cannot pay, because the discount is gone: {$error->getMessage()} The page now shows the full price, and completes() pays that.");
+            }
+        }
+    }
+
+    /** @link https://docs.stripe.com/payments/during-payment/charge-shipping */
+    public function chooseShipping(string $id, string $rate): void
+    {
+        $session = $this->open($id);
+        $cart = $this->carts[$id];
+        foreach ($session->map('shipping_options') as $option) {
+            $chosen = is_array($option) && is_string($option['shipping_rate'] ?? null) ? $this->library->record('shipping_rate', $option['shipping_rate'], $session->account) : null;
+            if ($chosen !== null && ($chosen->id === $rate || $chosen->text('display_name') === $rate)) {
+                $cart->basket = $cart->basket->with($cart->basket->discounts, $cart->basket->rates, ShippingRates::amount($chosen, $cart->basket->currency()));
+                $session->values = self::shippingCost($chosen, $cart->basket->currency()) + $session->values;
+                $this->showBasket($session, $cart);
+
+                return;
+            }
+        }
+
+        throw new StripeFakeException("The Checkout Session {$id} has no shipping option '{$rate}'. Give the ID or the display name of one of its shipping_options.");
+    }
+
+    /** @link https://docs.stripe.com/payments/checkout/pay-what-you-want */
+    public function chooseAmount(string $id, int $amount): void
+    {
+        $session = $this->open($id);
+        $cart = $this->carts[$id];
+        $custom = $cart->basket->custom() ?? throw new StripeFakeException("The customer cannot choose what to pay for the Checkout Session {$id}. That takes a price with custom_unit_amount.");
+        $currency = $cart->basket->currency();
+        $least = $custom['minimum'] ?? 0;
+        $most = $custom['maximum'] ?? Catalogue::MOST_CHOSEN;
+        if ($amount < $least || $amount > $most || ChargeLimits::isTooSmall($amount, $currency)) {
+            throw new StripeFakeException("The customer cannot choose to pay {$amount}: the price takes ".($least === 0 ? 'the smallest amount that can be charged' : $least)." to {$most} ({$currency}).");
+        }
+        $cart->basket = $cart->basket->costing($amount);
+        $this->showBasket($session, $cart);
+    }
+
+    private function ensureChosen(Record $session, Cart $cart): void
+    {
+        if ($cart->basket->custom() !== null && $cart->basket->subtotal() === 0) {
+            throw new StripeFakeException("The price of the Checkout Session {$session->id} has no preset amount, so the customer has to choose one. Call choosesAmount() first.");
+        }
+    }
+
+    /**
+     * @link https://docs.stripe.com/payments/collect-addresses
+     *
+     * @param  array<string, mixed>  $details
+     * @return array{name: string, address: array<string, string>}|null
+     */
+    private function sentTo(Record $session, array $details): ?array
+    {
+        if (! isset($details['shipping'])) {
+            return null;
+        }
+        $given = is_array($details['shipping']) ? $details['shipping'] : [];
+        $address = array_filter(Library::named(is_array($given['address'] ?? null) ? $given['address'] : []), is_string(...));
+        $countries = $session->map('shipping_address_collection')['allowed_countries'] ?? null;
+        if (! is_array($countries)) {
+            throw new StripeFakeException("The page of the Checkout Session {$session->id} does not ask for a shipping address. Create the session with shipping_address_collection.");
+        }
+        $name = $given['name'] ?? $details['name'] ?? null;
+        $unknown = [...array_diff(array_keys($given), ['name', 'address']), ...array_diff(array_keys($address), self::ADDRESS)];
+        if (! is_string($name) || ! isset($address['country']) || $unknown !== []) {
+            throw new StripeFakeException('The shipping details take a name and an address with a country'.($unknown === [] ? '.' : ', and not '.implode(', ', $unknown).'.'));
+        }
+        if (! in_array($address['country'], $countries, true)) {
+            throw new StripeFakeException("The customer cannot have it sent to {$address['country']}. The Checkout Session {$session->id} allows ".implode(', ', array_filter($countries, is_string(...))).'.');
+        }
+
+        return ['name' => $name, 'address' => $address];
+    }
+
     /** @param  array<string, mixed>  $details */
     public function complete(string $id, ?string $card, array $details): void
     {
@@ -356,7 +508,10 @@ final class Checkout implements Endpoints
         if ($card === null && $this->needsCard($session, $cart)) {
             throw new StripeFakeException("The Checkout Session {$id} asks for a card, so the customer cannot complete it without one.");
         }
+        $this->ensureChosen($session, $cart);
         $billing = $this->billingDetails($session, $details);
+        $cart->sentTo = $this->sentTo($session, $details);
+        $this->ensureStillValid($session, $cart);
         $isFree = $session->text('mode') === 'payment' && $cart->basket->total() === 0;
         $method = $card === null || $isFree ? null : $this->newCard($card, $billing, $session);
         $customer = $this->customer($session, $cart, $billing, $details);
@@ -379,9 +534,21 @@ final class Checkout implements Endpoints
                 'tax_exempt' => $session->text('mode') === 'setup' ? null : 'none',
                 'tax_ids' => [],
             ],
+            ...self::shownShipping($cart),
             'custom_fields' => self::filledIn($session->map('custom_fields'), is_array($details['custom_fields'] ?? null) ? $details['custom_fields'] : []),
         ] + $session->values;
         $this->events->record('checkout.session.completed', $session);
+    }
+
+    /** @return array<string, mixed> Older API versions have it in a field of its own. */
+    private static function shownShipping(Cart $cart): array
+    {
+        if ($cart->sentTo === null) {
+            return [];
+        }
+        $shown = ShippingDetails::entered($cart->sentTo);
+
+        return ['collected_information' => ['shipping_details' => $shown], 'shipping_details' => $shown];
     }
 
     /** The bank turned the card down, and the page stays open. */
@@ -389,6 +556,7 @@ final class Checkout implements Endpoints
     {
         $session = $this->open($id);
         $cart = $this->carts[$id];
+        $this->ensureChosen($session, $cart);
         if ($session->text('mode') === 'setup' || $cart->basket->total() === 0) {
             throw new StripeFakeException("stripe-fake does not support declines() for the Checkout Session {$id}, which takes no payment.");
         }
@@ -456,12 +624,15 @@ final class Checkout implements Endpoints
             unset($filled['address']);
         }
         if ($id !== null) {
-            $new = array_intersect_key($filled, array_filter($cart->data('customer_update'), fn (mixed $when): bool => $when === 'auto'));
-            if ($new !== []) {
-                $this->inside->call('POST /v1/customers/{id}', self::sent($new), $session->account, $cart->version, $id);
+            $new = array_intersect_key($filled + ['shipping' => $cart->sentTo], array_filter($cart->data('customer_update'), fn (mixed $when): bool => $when === 'auto'));
+            if (array_filter($new) !== []) {
+                $this->inside->call('POST /v1/customers/{id}', self::sent(array_filter($new)), $session->account, $cart->version, $id);
             }
         } elseif ($session->text('mode') === 'subscription' || ($session->text('mode') === 'payment' && $session->text('customer_creation') === 'always')) {
             $id = $this->inside->make('POST /v1/customers', self::sent($filled), $session->account, $cart->version);
+            if ($cart->sentTo !== null) { // As a change of its own. Checked in Stripe test mode on 2026-12-29.
+                $this->inside->call('POST /v1/customers/{id}', self::sent(['shipping' => $cart->sentTo]), $session->account, $cart->version, $id);
+            }
         }
 
         return $id === null ? null : $this->vault->customer($id, $session->account);
@@ -475,7 +646,7 @@ final class Checkout implements Endpoints
      */
     private static function sent(array $values): array
     {
-        return array_map(fn (mixed $value): mixed => is_array($value) ? array_filter($value, is_string(...)) : $value, $values);
+        return array_map(fn (mixed $value): mixed => is_array($value) ? array_filter(self::sent(Library::named($value)), fn (mixed $line): bool => $line !== null) : $value, $values);
     }
 
     /** @return array<string, mixed> What the session then shows. */
@@ -487,9 +658,14 @@ final class Checkout implements Endpoints
         }
         $invoice = null;
         if ($cart->data('invoice_creation')['enabled'] ?? false) {
-            $invoice = $this->invoice($cart, $customer ?? throw new StripeFakeException('stripe-fake supports invoice_creation only for a session with a customer, or with customer_creation=always.'), $card->billingDetails);
+            $invoice = $this->invoice($session, $cart, $customer ?? throw new StripeFakeException('stripe-fake supports invoice_creation only for a session with a customer, or with customer_creation=always.'), $card->billingDetails);
         }
         $payment = $cart->payment ?? $this->newPayment($session, $cart, $customer?->id);
+        if ($cart->payment !== null) { // What the customer changed after an attempt that failed.
+            $payment->amount = $cart->basket->total();
+            $payment->amountDetails = self::amountDetails($payment, $cart);
+            $payment->shipping = $cart->sentTo === null ? $payment->shipping : ShippingDetails::entered($cart->sentTo);
+        }
         $payment->paymentMethod = $card->id;
         $this->payments->succeed($payment);
         $this->payments->announce($payment);
@@ -512,22 +688,27 @@ final class Checkout implements Endpoints
             'currency' => $cart->basket->currency(),
             ...($customer === null ? [] : ['customer' => $customer]),
             ...$cart->data('payment_intent_data'),
+            ...($cart->sentTo === null ? [] : ['shipping' => $cart->sentTo]),
             ...($session->text('mode') === 'subscription' ? ['description' => 'Subscription creation', 'setup_future_usage' => 'off_session'] : []),
         ], $session->account, $cart->version);
         $payment = $this->payments->onAnyAccount($id) ?? throw new StripeFakeException("The payment {$id} is gone.");
         $payment->automaticPaymentMethods = null; // Checkout shows the methods itself.
-        if ($payment->captureMethod !== 'manual') {
-            $payment->amountDetails = [
-                'shipping' => ['amount' => $cart->basket->shipping, 'from_postal_code' => null, 'to_postal_code' => null],
-                'tax' => ['total_tax_amount' => $cart->basket->details()['amount_tax']],
-            ];
-        }
+        $payment->amountDetails = self::amountDetails($payment, $cart);
 
         return $payment;
     }
 
+    /** @return array<string, mixed> */
+    private static function amountDetails(PaymentIntent $payment, Cart $cart): array
+    {
+        return $payment->captureMethod === 'manual' ? [] : [
+            'shipping' => ['amount' => $cart->basket->shipping, 'from_postal_code' => null, 'to_postal_code' => null],
+            'tax' => ['total_tax_amount' => $cart->basket->details()['amount_tax']],
+        ];
+    }
+
     /** @link https://docs.stripe.com/payments/checkout/receipts#paid-invoices */
-    private function invoice(Cart $cart, Customer $customer, BillingDetails $billing): Invoice
+    private function invoice(Record $session, Cart $cart, Customer $customer, BillingDetails $billing): Invoice
     {
         $data = $cart->data('invoice_creation')['invoice_data'] ?? null;
         $data = is_array($data) ? $data : [];
@@ -539,6 +720,9 @@ final class Checkout implements Endpoints
         $invoice->metadata = is_array($data['metadata'] ?? null) ? $data['metadata'] : [];
         $invoice->collectionMethod = 'send_invoice';
         $invoice->dueDate = time();
+        $cost = $session->map('shipping_cost');
+        $invoice->shippingCost = $cost === [] ? null : $cost;
+        $invoice->shippingDetails = $cart->sentTo === null ? null : array_diff_key(ShippingDetails::entered($cart->sentTo), ['carrier' => 1, 'tracking_number' => 1]);
         $invoice->finalize($customer->nextInvoiceNumber());
         $address = $billing->toArray($cart->version)['address'];
         $invoice->billTo(is_array($address) ? $address : null);
@@ -622,7 +806,13 @@ final class Checkout implements Endpoints
         if (in_array($ending, ['cancel', 'create_invoice', 'pause'], true)) {
             $subscription->whenTrialEndsWithoutCard = $ending;
         }
+        foreach ($cart->version->isBefore(ApiVersion::March2025) && $cart->basket->total() === 0 ? $subscription->discounts : [] as $discount) {
+            $discount->isCountedSilently = true; // Checked in Stripe test mode on 2026-12-29.
+        }
         $discounts = $subscription->discounts; // It loses those for one invoice.
+        foreach ($subscription->trialEnd === null || $cart->version->isBefore(ApiVersion::March2025) ? [] : $discounts as $discount) { // Newer API versions tell of it twice then, first without the subscription. Checked in test mode on 2026-12-29.
+            $this->events->record('customer.discount.created', $discount);
+        }
         $this->subscriptions->startInCheckout($subscription, $customer, $fees, self::startsUnpaid($cart), $cart->payment, $cart->version);
         // Newer API versions name the page instead of the invoice then. Checked in Stripe test mode on 2026-12-29.
         foreach ($customer->balanceTransactions as $transaction) {
@@ -653,6 +843,9 @@ final class Checkout implements Endpoints
             return;
         }
         $discounts = $this->discountsOf($cart, $customer);
+        foreach ($discounts as $discount) {
+            $discount->checkoutSession = $session->id;
+        }
         $this->discounts->replace([], $discounts, time());
         $cart->basket = $cart->basket->with($discounts, $cart->basket->rates, $cart->basket->shipping);
         $this->showBasket($session, $cart);
