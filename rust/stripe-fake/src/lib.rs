@@ -100,6 +100,36 @@ impl StripeFake {
         Event(self, kind.to_owned())
     }
 
+    /// Sends every event from now on to an address of your application, such as `http://127.0.0.1:3000/stripe/webhook`,
+    /// signed with the secret that it checks with.
+    ///
+    /// The server only reaches your computer and its private network. Your application has to listen on a port for this:
+    /// one that is only called within the test takes its events from [`StripeFake::last_event`].
+    #[track_caller]
+    pub fn send_webhooks_to(&self, url: &str, secret: &str) {
+        self.send(
+            "POST",
+            "/_fake/webhooks",
+            "application/json",
+            &json!({ "url": url, "secret": secret }).to_string(),
+        );
+    }
+
+    /// Waits until your application has answered every webhook, and tells how each went.
+    ///
+    /// In an async test, call it where it does not block the thread that your application runs on, such as in
+    /// `tokio::task::spawn_blocking`.
+    #[track_caller]
+    pub fn webhooks(&self) -> Vec<Delivery> {
+        Delivery::all(&self.send("GET", "/_fake/webhooks", "application/json", ""))
+    }
+
+    /// Sends every webhook that failed once more, as Stripe does some hours later, and waits as [`StripeFake::webhooks`] does.
+    #[track_caller]
+    pub fn retry_webhooks(&self) -> Vec<Delivery> {
+        Delivery::all(&self.send("POST", "/_fake/webhooks/retry", "application/json", ""))
+    }
+
     /// Everything that was taken in one currency, in its smallest unit.
     #[track_caller]
     pub fn captured(&self, currency: &str) -> i64 {
@@ -293,4 +323,44 @@ pub struct SignedWebhook {
     pub payload: String,
     /// The `Stripe-Signature` header.
     pub signature: String,
+}
+
+/// How a webhook reached your application. See [`StripeFake::webhooks`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Delivery {
+    /// The type of its event, such as `invoice.paid`.
+    pub kind: String,
+    /// Where it went.
+    pub url: String,
+    /// Whether your application answered with a 2xx status.
+    pub delivered: bool,
+    /// The status that your application answered with.
+    pub status: Option<u16>,
+    /// Why there was no answer.
+    pub error: Option<String>,
+    /// How many times it was sent.
+    pub attempts: u64,
+}
+
+impl Delivery {
+    fn all(answer: &Value) -> Vec<Self> {
+        let text = |value: &Value| value.as_str().map(str::to_owned);
+
+        answer["webhooks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|one| Self {
+                kind: text(&one["type"]).unwrap_or_default(),
+                url: text(&one["url"]).unwrap_or_default(),
+                delivered: one["delivered"].as_bool().unwrap_or_default(),
+                status: one["status"]
+                    .as_u64()
+                    .and_then(|status| status.try_into().ok()),
+                error: text(&one["error"]),
+                attempts: one["attempts"].as_u64().unwrap_or_default(),
+            })
+            .collect()
+    }
 }

@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use JonoBuilds\StripeFake\Server\Delivery;
 use JonoBuilds\StripeFake\Server\Request;
 use JonoBuilds\StripeFake\Server\Server;
 use Stripe\Webhook;
@@ -101,3 +102,89 @@ it('reads requests as they arrive', function () {
         ->and($second?->body)->toBe('email=a@b')->and($second?->closes())->toBeTrue()
         ->and(Request::take($buffer))->toBeNull()->and($buffer)->toBe($half);
 });
+
+/** @return list<string> The type of each webhook that is due, and where it goes. */
+function dueWebhooks(Server $server): array
+{
+    return array_map(function (Delivery $delivery): string {
+        $delivery->start();
+        $delivery->end(200);
+
+        return $delivery->event->type.' '.basename($delivery->url);
+    }, $server->due());
+}
+
+// https://docs.stripe.com/connect/webhooks
+it('sends events of connected accounts to the endpoints that ask for them', function () {
+    $server = new Server;
+    $account = callFake($server, [['connectAccount']])->id;
+    foreach (['own' => '', 'connected' => '&connect=true'] as $name => $connect) {
+        askServer($server, 'POST', '/v1/webhook_endpoints', "url=http://localhost/{$name}&enabled_events[]=customer.created{$connect}");
+    }
+    $server->answer(new Request('POST', '/v1/customers', ['authorization' => 'Bearer sk_test_one', 'stripe-account' => $account]));
+    $ofAccount = dueWebhooks($server);
+    askServer($server, 'POST', '/v1/customers');
+
+    expect($ofAccount)->toBe(['customer.created connected'])->and(dueWebhooks($server))->toBe(['customer.created own']);
+});
+
+it('sends nothing to an endpoint that is disabled or deleted, and never what came before it', function () {
+    $server = new Server;
+    askServer($server, 'POST', '/v1/customers');
+    $endpoint = askServer($server, 'POST', '/v1/webhook_endpoints', 'url=http://localhost/hook&enabled_events[]=*')->body;
+    expect($server->due())->toBe([]);
+
+    askServer($server, 'POST', "/v1/webhook_endpoints/{$endpoint->id}", 'disabled=true');
+    askServer($server, 'POST', '/v1/customers');
+    expect($server->due())->toBe([]);
+
+    askServer($server, 'POST', "/v1/webhook_endpoints/{$endpoint->id}", 'disabled=false');
+    askServer($server, 'POST', '/v1/customers');
+    expect(dueWebhooks($server))->toBe(['customer.created hook']);
+
+    askServer($server, 'DELETE', "/v1/webhook_endpoints/{$endpoint->id}");
+    askServer($server, 'POST', '/v1/customers');
+    expect($server->due())->toBe([]);
+});
+
+it('never shows how it signs for an endpoint', function () {
+    $server = new Server;
+    $endpoint = askServer($server, 'POST', '/v1/webhook_endpoints', 'url=http://localhost/hook&enabled_events[]=*')->body;
+    $found = askServer($server, 'GET', "/v1/webhook_endpoints/{$endpoint->id}")->body;
+
+    expect(json_encode($found))->not->toContain('whsec_')->not->toContain('delivery');
+});
+
+// https://docs.stripe.com/api/v2/core/event-destinations
+it('sends thin events and pings to event destinations', function () {
+    $server = new Server;
+    $made = [];
+    foreach (['thin' => 'v1.customer.created', 'snapshot' => 'customer.created', 'other' => 'v1.product.created'] as $name => $type) {
+        $made[$name] = askServer($server, 'POST', '/v2/core/event_destinations', (string) json_encode([
+            'name' => $name, 'type' => 'webhook_endpoint', 'event_payload' => $name === 'snapshot' ? 'snapshot' : 'thin',
+            'enabled_events' => [$type], 'webhook_endpoint' => ['url' => "http://localhost/{$name}"],
+        ]), type: 'application/json')->body->id;
+    }
+    askServer($server, 'POST', '/v1/customers');
+    $created = dueWebhooks($server);
+    askServer($server, 'POST', "/v2/core/event_destinations/{$made['other']}/ping", type: 'application/json');
+
+    expect($created)->toBe(['v1.customer.created thin', 'customer.created snapshot'])
+        ->and(dueWebhooks($server))->toBe(['v2.core.event_destination.ping other']);
+});
+
+it('sends to one address in order, and one by one', function () {
+    $server = new Server(['http://localhost/hook' => 'whsec_test']);
+    askServer($server, 'POST', '/v1/customers');
+    askServer($server, 'POST', '/v1/products', 'name=Pro');
+    $first = $server->due();
+    $first[0]->start();
+
+    expect($first)->toHaveCount(1)->and($server->due())->toBe([]);
+    $first[0]->end(200);
+    expect(dueWebhooks($server))->toBe(['product.created hook']);
+});
+
+it('refuses an address on the internet', function (string $url) {
+    expect(askServer(new Server, 'POST', '/_fake/webhooks', (string) json_encode(['url' => $url]))->status)->toBe(400);
+})->with(['https://example.com/stripe', 'http://93.184.216.34/', 'http://169.254.169.254/', 'localhost:3000', "http://localhost/\r\nX: y"]);

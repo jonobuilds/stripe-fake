@@ -63,7 +63,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 ### Webhooks
 
-- Delivering webhooks, or sending them again when your application does not answer.
+- Delivering webhooks in PHP. The [local server](/guide/local-server#receiving-webhooks) delivers them, in the API version of the request that caused them, also to an endpoint with another `api_version`.
 - The `refund.updated` events that Stripe sends when it adds a reference number to a refund.
 - The `context` of an event below `/v1`. The thin events below `/v2` have it. The `api_version` is that of stripe-php, while a real endpoint may be set to another.
 

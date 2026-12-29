@@ -131,7 +131,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | `events` | Retrieve, list | Only what the fake sent in this test. |
 | `files` | Create, retrieve, list |  |
 | `file_links` | Create, retrieve, update, list |  |
-| `webhook_endpoints` | Create, retrieve, update, delete, list | Nothing is delivered to them. |
+| `webhook_endpoints` | Create, retrieve, update, delete, list | Only the [local server](/guide/local-server#receiving-webhooks) delivers to them. |
 | `apps/secrets` | Create, list, `find`, `delete` |  |
 | `test_helpers/test_clocks` | Create, retrieve, delete, list, `advance` |  |
 | `test_helpers/confirmation_tokens` | Create |  |

@@ -16,6 +16,7 @@ let stripe = StripeFake::start();
 stripe.subscription(&id).fails_to_renew("insufficient_funds");
 let webhook = stripe.last_event("customer.subscription.updated").signed_with("whsec_test");
 // Post webhook.payload to your application, with webhook.signature as its Stripe-Signature header.
+// Or let the server send every webhook: stripe.send_webhooks_to("http://127.0.0.1:3000/stripe/webhook", "whsec_test").
 
 assert_eq!(stripe.captured("gbp"), 1000);
 ```

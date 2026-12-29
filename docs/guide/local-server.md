@@ -57,11 +57,78 @@ The answer has what the last method returned, as `result`:
 | `[["captured", "gbp"]]` | Answers with the money taken so far. |
 | `[["lastEvent", "invoice.paid"], ["signedWith", "whsec_test"]]` | Answers with the `payload` and `signature` of a webhook. |
 
-The server sends no webhooks itself. Ask for the one that you want, and post it to your application.
+## Receiving webhooks <Badge type="info" text="Since 0.11.0" /> {#receiving-webhooks}
+
+The server sends webhooks to your application by itself, signed as Stripe signs them. Start it with the address of your application:
+
+```bash
+vendor/bin/stripe-fake --forward-to=http://localhost:3000/stripe/webhook
+```
+
+Every event now goes there, for every key, and the server prints how your application answered. They are signed with `whsec_test`, unless you choose another secret with `--webhook-secret`.
+
+### In a test
+
+When each test runs its own application, give the address with the key of the test:
+
+```bash
+curl http://127.0.0.1:12111/_fake/webhooks -u sk_test_anything: \
+    -d '{"url": "http://localhost:3000/stripe/webhook", "secret": "whsec_test"}'
+```
+
+Webhooks arrive a moment after the request that caused them. Before you check what your application did with them, ask how they went:
+
+```bash
+curl http://127.0.0.1:12111/_fake/webhooks -u sk_test_anything:
+```
+
+The server answers once your application has answered every webhook, including those that it caused while it handled another. An application that takes longer than 10 seconds has failed.
+
+```json
+{
+  "webhooks": [
+    {
+      "event": "evt_123",
+      "type": "customer.created",
+      "endpoint": null,
+      "url": "http://localhost:3000/stripe/webhook",
+      "delivered": true,
+      "status": 200,
+      "error": null,
+      "attempts": 1
+    }
+  ]
+}
+```
+
+### Sending failed webhooks again
+
+Stripe sends a webhook again when your application does not answer with a 2xx status. Here that happens when your test says so. The answer is the same list as before:
+
+```bash
+curl -X POST http://127.0.0.1:12111/_fake/webhooks/retry -u sk_test_anything:
+```
+
+### Registering an endpoint as in Stripe
+
+An application can also register itself through `/v1/webhook_endpoints` or `/v2/core/event_destinations`. It then gets only the events that it asked for, signed with the secret in the answer:
+
+```bash
+curl http://127.0.0.1:12111/v1/webhook_endpoints -u sk_test_anything: \
+    -d url=http://localhost:3000/stripe/webhook -d "enabled_events[]=invoice.paid"
+```
+
+With `connect=true` it gets the events of connected accounts instead of your own. An event destination can ask for thin events.
+
+::: info Only near you
+The server sends webhooks to `http://` addresses on your computer and in its private network, such as another Docker container. An endpoint anywhere else can be registered, but nothing is sent to it, and `error` says why.
+:::
+
+Each address gets its webhooks one at a time and in order, so that a test runs the same way every time. Stripe does not promise that. To test another order or a repeated event, take events with `lastEvent` and post them yourself.
 
 ## Ending a test
 
-Send a `DELETE` to `/_fake` with the key of the test. The server forgets that Stripe, and answers with its `problems`: requests that the fake does not support, and outcomes that you planned but that never happened. A test should fail when there are any.
+Send a `DELETE` to `/_fake` with the key of the test. The server forgets that Stripe, stops its webhooks, and answers with its `problems`: requests that the fake does not support, and outcomes that you planned but that never happened. A test should fail when there are any. A webhook that failed is not among them.
 
 ## Rust
 
@@ -82,6 +149,17 @@ let webhook = stripe.last_event("customer.subscription.updated").signed_with("wh
 
 assert_eq!(stripe.captured("gbp"), 1000);
 ```
+
+When your application listens on a port, the server can send it every webhook:
+
+```rust
+stripe.send_webhooks_to("http://127.0.0.1:3000/stripe/webhook", "whsec_test");
+
+stripe.subscription(&id).renews();
+assert!(stripe.webhooks().iter().all(|webhook| webhook.delivered));
+```
+
+`webhooks` waits until your application has answered them all, so call it where it does not block the thread that your application runs on. `retry_webhooks` sends those that failed again.
 
 In a Laravel Rust application with the community package [laravel-cashier](https://crates.io/crates/laravel-cashier), set `STRIPE_API_BASE` to the address and `STRIPE_SECRET` to the key. The repository has [an application with its tests](https://github.com/jonobuilds/stripe-fake/tree/main/rust/example-app).
 
@@ -105,4 +183,5 @@ For another language, start the server in the background before your tests:
 ## What is missing
 
 - File uploads.
+- Webhooks to `https://` addresses, and events from `customEvent`. Sign those with `signedWith` and post them yourself.
 - Windows, where it has not been tried.

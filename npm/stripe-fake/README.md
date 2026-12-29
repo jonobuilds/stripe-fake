@@ -10,4 +10,10 @@ npx stripe-fake
 
 Point your Stripe library at `http://127.0.0.1:12111` and give it any test key. Every key has a Stripe of its own, so tests can run side by side.
 
+To send every webhook to your application, signed with `whsec_test`, give its address:
+
+```shell
+npx stripe-fake --forward-to=http://localhost:3000/stripe/webhook
+```
+
 It runs on Linux and on Macs with Apple Silicon, and has everything it needs inside. The [documentation](https://jonobuilds.github.io/stripe-fake/guide/local-server) explains how to plan a declined card, renew a subscription and receive webhooks.

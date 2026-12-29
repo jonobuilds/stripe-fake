@@ -1,0 +1,117 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+/**
+ * Decides which events go to which webhook endpoint or event destination. The server delivers them.
+ *
+ * It follows the documentation.
+ *
+ * @internal
+ *
+ * @link https://docs.stripe.com/webhooks
+ * @link https://docs.stripe.com/connect/webhooks
+ */
+final class Outbox
+{
+    /** How many events were looked at. */
+    private int $seen = 0;
+
+    /** How many of those that only /v2 has were looked at. */
+    private int $seenThin = 0;
+
+    public function __construct(private readonly Library $library, private readonly Events $events, private readonly ThinEvents $thinEvents) {}
+
+    /**
+     * What has to be delivered since the last time.
+     *
+     * @param  array<string, string>  $forwards  Addresses that get every event, with the secret to sign with.
+     * @return list<array{event: WebhookEvent, url: string, secret: string, endpoint: string|null}>
+     */
+    public function take(array $forwards): array
+    {
+        $endpoints = array_filter($this->library->everywhere('webhook_endpoint'), self::isEnabled(...));
+        $destinations = array_filter($this->library->everywhere('v2.core.event_destination'), self::isEnabled(...));
+        $takesThin = fn (Record $destination): bool => $destination->text('event_payload') === 'thin';
+        $new = array_slice($this->events->sent, $this->seen);
+        $thin = array_filter($destinations, $takesThin) === [] ? [] : $this->thinEvents->since($this->seen, $this->seenThin);
+        [$this->seen, $this->seenThin] = [count($this->events->sent), $this->thinEvents->count()];
+
+        $due = [];
+        foreach ($new as $event) {
+            foreach ($forwards as $url => $secret) {
+                $due[] = ['event' => $event, 'url' => $url, 'secret' => $secret, 'endpoint' => null];
+            }
+            foreach ($endpoints as $endpoint) {
+                $from = ($endpoint->map('delivery')['connect'] ?? false) === true ? '@accounts' : '@self';
+                if (self::wants($endpoint, $event) && self::isFrom([$from], $endpoint, $event)) {
+                    $due[] = self::to($endpoint, $event, $endpoint->text('url'), $endpoint->map('delivery')['secret'] ?? null);
+                }
+            }
+        }
+        foreach ($destinations as $destination) {
+            foreach ($takesThin($destination) ? $thin : $new as $event) {
+                $isPing = $event->type === 'v2.core.event_destination.ping';
+                if ($isPing ? self::isAbout($destination, $event) : self::wants($destination, $event) && self::isFrom($destination->map('events_from'), $destination, $event)) {
+                    $endpoint = $destination->map('webhook_endpoint');
+                    $due[] = self::to($destination, $event, $endpoint['url'] ?? null, $endpoint['signing_secret'] ?? null);
+                }
+            }
+        }
+
+        return $due;
+    }
+
+    /** "If your destination has been disabled or deleted when we attempt a retry, we prevent future retries of that event." */
+    public function stillTakes(string $endpoint): bool
+    {
+        $found = $this->library->onAnyAccount('webhook_endpoint', $endpoint) ?? $this->library->onAnyAccount('v2.core.event_destination', $endpoint);
+
+        return $found !== null && self::isEnabled($found);
+    }
+
+    private static function isEnabled(Record $endpoint): bool
+    {
+        return $endpoint->text('status') === 'enabled';
+    }
+
+    private static function wants(Record $endpoint, WebhookEvent $event): bool
+    {
+        return self::hasOne($endpoint->map('enabled_events'), '*', $event->type);
+    }
+
+    private static function isAbout(Record $destination, WebhookEvent $event): bool
+    {
+        $related = $event->decoded()->related_object ?? null;
+
+        return is_object($related) && ($related->id ?? null) === $destination->id;
+    }
+
+    /**
+     * An endpoint of a platform hears of its own account or of the connected ones. An endpoint of a connected account only hears of that account.
+     *
+     * @param  array<array-key, mixed>  $scopes  Before 2026-03-25.dahlia they were called self and other_accounts.
+     */
+    private static function isFrom(array $scopes, Record $endpoint, WebhookEvent $event): bool
+    {
+        if ($event->account === $endpoint->account) {
+            return self::hasOne($scopes, '@self', 'self');
+        }
+
+        return $endpoint->account === null && self::hasOne($scopes, '@accounts', 'other_accounts');
+    }
+
+    /** @param  array<array-key, mixed>  $list */
+    private static function hasOne(array $list, string $one, string $other): bool
+    {
+        return in_array($one, $list, true) || in_array($other, $list, true);
+    }
+
+    /** @return array{event: WebhookEvent, url: string, secret: string, endpoint: string} */
+    private static function to(Record $endpoint, WebhookEvent $event, mixed $url, mixed $secret): array
+    {
+        return ['event' => $event, 'url' => is_string($url) ? $url : '', 'secret' => is_string($secret) ? $secret : '', 'endpoint' => $endpoint->id];
+    }
+}

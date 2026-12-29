@@ -8,7 +8,7 @@ use Closure;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 
 /**
- * Where Stripe sends events. The fake delivers nothing by itself: a test takes an event with lastEvent().
+ * Where Stripe sends events. Only the local server delivers them, from the Outbox. In PHP a test takes an event with lastEvent().
  *
  * It follows the documentation. The error for an unknown ID was checked in Stripe test mode on 2026-12-29.
  *

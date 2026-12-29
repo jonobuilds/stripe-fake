@@ -10,6 +10,7 @@ use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
 use JsonException;
 use ReflectionMethod;
+use SensitiveParameter;
 use Stripe\Exception\ApiConnectionException;
 use Throwable;
 
@@ -21,10 +22,17 @@ use Throwable;
  *
  * DELETE /_fake forgets what a key has made, and answers with what its test should fail on.
  *
+ * POST /_fake/webhooks sends every event of a key to an address: {"url": "http://localhost:3000/webhooks", "secret": "whsec_test"}.
+ *
+ * GET /_fake/webhooks answers how the deliveries went, once all have ended. POST /_fake/webhooks/retry first repeats those that failed.
+ *
  * @internal
  */
 final class Server
 {
+    /** What webhooks are signed with when nobody chose a secret. */
+    public const SECRET = 'whsec_test';
+
     private const HEADERS = [
         'authorization' => 'Authorization',
         'stripe-version' => 'Stripe-Version',
@@ -39,8 +47,20 @@ final class Server
     /** @var array<string, bool> Whether each takes small amounts, which the library keeps for the whole process. */
     private array $takesSmallAmounts = [];
 
+    /** @var array<string, Webhooks> By API key. */
+    private array $webhooks = [];
+
+    /** @param  array<string, string>  $forwards  Addresses that get every event of every key, with the secret to sign with. */
+    public function __construct(#[SensitiveParameter] private readonly array $forwards = []) {}
+
+    /** @return list<Delivery> The webhooks to send now. */
+    public function due(): array
+    {
+        return array_merge(...array_map(fn (Webhooks $of): array => $of->due(), array_values($this->webhooks)));
+    }
+
     /** Null when the connection should break instead. */
-    public function answer(Request $request): ?Answer
+    public function answer(Request $request): Answer|Later|null
     {
         $path = (string) parse_url("http://localhost{$request->target}", PHP_URL_PATH);
         if ($path === '/_fake/health') {
@@ -58,9 +78,14 @@ final class Server
         try {
             if ($path === '/_fake' && $request->method === 'DELETE') {
                 $problems = isset($this->fakes[$key]) ? $this->fakes[$key]->problems() : [];
-                unset($this->fakes[$key], $this->takesSmallAmounts[$key]);
+                ($this->webhooks[$key] ?? null)?->forget();
+                unset($this->fakes[$key], $this->takesSmallAmounts[$key], $this->webhooks[$key]);
 
                 return Answer::json(200, ['problems' => $problems]);
+            }
+
+            if (str_starts_with($path, '/_fake/webhooks')) {
+                return $this->answerAboutWebhooks("{$request->method} {$path}", $request, $key);
             }
 
             return $this->as($key, fn (StripeFake $fake): Answer => $path === '/_fake'
@@ -77,15 +102,55 @@ final class Server
         }
     }
 
+    private function answerAboutWebhooks(string $endpoint, Request $request, string $key): Answer|Later
+    {
+        $webhooks = $this->webhooksOf($key);
+        if ($endpoint === 'POST /_fake/webhooks') {
+            $given = json_decode($request->body, true, flags: JSON_THROW_ON_ERROR);
+            $url = is_array($given) ? $given['url'] ?? null : null;
+            $secret = is_array($given) ? $given['secret'] ?? self::SECRET : null;
+            if (! is_string($url) || ! is_string($secret) || trim($secret) === '') {
+                return Answer::error(400, 'invalid_request_error', 'Send the address and the secret to sign with, such as {"url": "http://localhost:3000/webhooks", "secret": "'.self::SECRET.'"}.');
+            }
+            try {
+                Address::of($url);
+            } catch (StripeFakeException $wrong) {
+                return Answer::error(400, 'invalid_request_error', $wrong->getMessage());
+            }
+            $webhooks->forward($url, $secret);
+
+            return Answer::json(200, ['url' => $url]);
+        }
+        if (! in_array($endpoint, ['GET /_fake/webhooks', 'POST /_fake/webhooks/retry'], true)) {
+            return Answer::error(404, 'invalid_request_error', "There is no {$endpoint}.");
+        }
+        if ($request->method === 'POST') {
+            $webhooks->retry();
+        }
+
+        return new Later(fn (): ?Answer => $webhooks->areOver() ? Answer::json(200, ['webhooks' => $webhooks->toArray()]) : null);
+    }
+
+    private function fakeOf(string $key): StripeFake
+    {
+        return $this->fakes[$key] ??= StripeFake::separate();
+    }
+
+    private function webhooksOf(string $key): Webhooks
+    {
+        return $this->webhooks[$key] ??= new Webhooks($this->fakeOf($key)->outbox(), $this->forwards);
+    }
+
     /** @param  callable(StripeFake): Answer  $code */
     private function as(string $key, callable $code): Answer
     {
-        $fake = $this->fakes[$key] ??= StripeFake::separate();
+        $fake = $this->fakeOf($key);
         ChargeLimits::acceptSmall($this->takesSmallAmounts[$key] ?? false);
         try {
             return $code($fake);
         } finally {
             $this->takesSmallAmounts[$key] = ChargeLimits::acceptsSmall();
+            $this->webhooksOf($key)->gather(); // Also when the answer gets lost.
         }
     }
 
