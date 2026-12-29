@@ -28,7 +28,7 @@ const examples = [
 
 export default defineConfig({
   title: 'stripe-fake',
-  description: 'Test your Stripe code in Pest or PHPUnit, with no network and no Stripe account.',
+  description: 'Test your Stripe code in Pest or PHPUnit, or in any other language through a local server, with no network and no Stripe account.',
   lang: 'en-GB',
   base,
   cleanUrls: true,
@@ -99,6 +99,7 @@ export default defineConfig({
           { text: 'Webhooks', link: '/guide/webhooks' },
           { text: 'Connection problems', link: '/guide/connection-problems' },
           { text: 'Laravel', link: '/guide/laravel' },
+          { text: 'Other languages', link: '/guide/other-languages' },
           { text: 'Local server', link: '/guide/local-server' },
         ],
       },

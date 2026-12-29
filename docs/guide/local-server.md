@@ -8,6 +8,8 @@ description: Run stripe-fake as a local server, for tests in Rust, Go, JavaScrip
 
 In PHP, the fake lives inside your test. For any other language it can run as a server on your computer, which your Stripe library talks to in place of `https://api.stripe.com`. It is the same fake, so it knows the same payments, subscriptions and errors.
 
+[Other languages](/guide/other-languages) has a complete test for Go, JavaScript, Python and Ruby. This page explains the server itself.
+
 ::: warning Experimental
 The command and the `/_fake` address can still change in any release.
 :::
