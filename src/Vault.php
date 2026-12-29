@@ -72,11 +72,29 @@ final class Vault
         return array_filter($this->cards, fn (PaymentMethod $card): bool => $card->account === $account);
     }
 
-    public function makeCard(string $testCard, ?string $account): PaymentMethod
+    public function makeCard(string $testCard, ?string $account, ?PresentedCard $presented = null): PaymentMethod
     {
-        $card = new PaymentMethod($testCard, $account);
+        $card = new PaymentMethod($testCard, $account, presented: $presented);
 
         return $this->cards[$card->id] = $card;
+    }
+
+    /**
+     * The card that Stripe makes from one on a reader, for payments without the reader.
+     *
+     * @link https://docs.stripe.com/terminal/features/saving-payment-details/overview
+     */
+    public function generateCard(PaymentMethod $from, PresentedCard $presented, string $usage, string $allowRedisplay): PaymentMethod
+    {
+        $card = $this->makeCard($from->testCard, $from->account);
+        $card->generatedBy = $presented;
+        $card->allowRedisplay = $allowRedisplay;
+        $card->isUsed = true;
+        $card->isSpent = true;
+        $card->setUpFor = $usage;
+        $presented->generatedCard = $card->id;
+
+        return $card;
     }
 
     /**
@@ -165,6 +183,9 @@ final class Vault
     {
         if ($card->isDetached) {
             throw StripeError::detachedCard($card->id);
+        }
+        if ($card->type() === PaymentTypes::PRESENT) {
+            throw StripeError::refusedValue('A payment method of type card_present cannot be attached to a customer. Attach the card that was generated from it.');
         }
         if ($card->type() === PaymentTypes::CASH) {
             throw $params->unsupported('attaching a payment method for customer_balance');

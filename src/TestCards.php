@@ -72,6 +72,46 @@ final class TestCards
         'pm_card_chargeDeclinedProcessingError' => ['visa', '0119', 'credit', 'US'],
     ];
 
+    /** Stripe's test cards for a reader that no payment method is named after. Checked in Stripe test mode on 2026-12-29. */
+    private const ONLY_PRESENTED = [
+        'amex' => ['amex', '0005', 'credit', 'US'],
+        'diners_14digits' => ['diners', '1667', 'credit', 'US'],
+        'discover' => ['discover', '1117', 'credit', 'US'],
+        'jcb' => ['jcb', '0505', 'credit', 'JP'],
+        'offline_pin_cvm' => ['visa', '0002', 'credit', 'US'],
+        'online_pin_cvm' => ['visa', '0005', 'credit', 'US'],
+    ];
+
+    /**
+     * Stripe's test cards for a reader, by number.
+     *
+     * @link https://docs.stripe.com/terminal/references/testing#simulated-test-cards
+     */
+    private const PRESENTED = [
+        '4242424242424242' => 'pm_card_visa',
+        '4000056655665556' => 'pm_card_visa_debit',
+        '5555555555554444' => 'pm_card_mastercard',
+        '5200828282828210' => 'pm_card_mastercard_debit',
+        '5105105105105100' => 'pm_card_mastercard_prepaid',
+        '378282246310005' => 'amex',
+        '371449635398431' => 'pm_card_amex',
+        '6011111111111117' => 'discover',
+        '6011000990139424' => 'pm_card_discover',
+        '3056930009020004' => 'pm_card_diners',
+        '36227206271667' => 'diners_14digits',
+        '3566002020360505' => 'jcb',
+        '6200000000000005' => 'pm_card_unionpay',
+        '4001007020000002' => 'offline_pin_cvm',
+        '4001000360000005' => 'online_pin_cvm',
+        '4000000000000002' => 'pm_card_visa_chargeDeclined',
+        '4000000000009995' => 'pm_card_visa_chargeDeclinedInsufficientFunds',
+        '4000000000009987' => 'pm_card_visa_chargeDeclinedLostCard',
+        '4000000000009979' => 'pm_card_visa_chargeDeclinedStolenCard',
+        '4000000000000069' => 'pm_card_chargeDeclinedExpiredCard',
+        '4000000000000119' => 'pm_card_chargeDeclinedProcessingError',
+        '4000000000005126' => 'pm_card_refundFail',
+    ];
+
     private const DECLINE = [
         'pm_card_visa_chargeDeclined' => 'generic_decline',
         'pm_card_visa_chargeDeclinedInsufficientFunds' => 'insufficient_funds',
@@ -100,10 +140,22 @@ final class TestCards
         return str_starts_with($token, 'tok_') && self::isKnown($name) ? $name : null;
     }
 
+    /** The name of the test card for a reader with this number or name. Null for what is none of them. */
+    public static function presented(string $card): ?string
+    {
+        return self::PRESENTED[$card] ?? (in_array($card, self::PRESENTED, true) ? $card : null);
+    }
+
+    /** How the customer showed the reader that the card is theirs. */
+    public static function verification(string $name): ?string
+    {
+        return ['offline_pin_cvm' => 'offline_pin', 'online_pin_cvm' => 'online_pin'][$name] ?? null;
+    }
+
     /** @return array{string, string, string, string} Brand, last four digits, funding and country. */
     public static function details(string $name): array
     {
-        return self::CARDS[$name];
+        return self::CARDS[$name] ?? self::ONLY_PRESENTED[$name];
     }
 
     /**

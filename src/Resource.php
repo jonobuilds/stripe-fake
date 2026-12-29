@@ -22,7 +22,7 @@ final readonly class Resource implements Endpoints
     /**
      * @param  string  $path  Such as /v1/coupons.
      * @param  string|null  $prefix  Of its IDs. Null for a random one without a prefix.
-     * @param  string  $param  What Stripe calls the ID in the error about an unknown one.
+     * @param  string|null  $param  What Stripe calls the ID in the error about an unknown one.
      * @param  Closure(array<string, mixed>, RecordedRequest, ApiVersion): array<string, mixed>  $create  The fields of a new one, given the parameters.
      * @param  (Closure(array<string, mixed>, Record, RecordedRequest, ApiVersion): array<string, mixed>)|null  $update  Its fields afterwards, given the parameters.
      * @param  list<string>  $handled  Parameters without a field of the same name.
@@ -40,7 +40,7 @@ final readonly class Resource implements Endpoints
         private string $kind,
         private string $path,
         private ?string $prefix,
-        private string $param,
+        private ?string $param,
         private Closure $create,
         private ?Closure $update = null,
         private array $handled = [],

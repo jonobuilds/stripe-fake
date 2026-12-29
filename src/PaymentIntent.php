@@ -67,8 +67,14 @@ final class PaymentIntent
     /** @var array<string, mixed> What Checkout knows about the shipping and the tax in it. */
     public array $amountDetails = [];
 
+    /** What the customer added on the reader. The amount has it too. */
+    public ?int $tip = null;
+
     /** Whether, and for what, the card is saved when the payment succeeds. */
     public ?string $setupFutureUsage = null;
+
+    /** Whether the page of Checkout may show the card that is saved with it. */
+    public string $allowRedisplay = 'unspecified';
 
     /** What it can be paid with. */
     public PaymentTypes $types;
@@ -199,7 +205,7 @@ final class PaymentIntent
         // When Stripe itself asks for authentication there is no charge, and the one of an earlier attempt stays. Checked in Stripe test mode on 2026-12-28.
         if ($error['code'] !== 'authentication_required' || $isAskedByBank) {
             $this->addCharge(new Charge($this, $card, $error));
-            if ($card->type() === PaymentTypes::CARD) {
+            if (PaymentTypes::isCard($card->type())) {
                 $error['charge'] = $this->latestCharge->id; // Not for a bank account. Checked in Stripe test mode on 2026-12-28.
             }
         }
@@ -277,7 +283,7 @@ final class PaymentIntent
             'allowed_payment_method_types' => $this->types->namedBy === null ? null : $this->types->types,
             'amount' => $this->amount,
             'amount_capturable' => $this->amountCapturable,
-            'amount_details' => [...$this->amountDetails, 'tip' => new stdClass],
+            'amount_details' => [...$this->amountDetails, 'tip' => $this->tip === null ? new stdClass : ['amount' => $this->tip]],
             'amount_received' => $this->amountReceived,
             'application' => $this->application(),
             'application_fee_amount' => $this->terms->fee,

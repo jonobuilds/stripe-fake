@@ -631,6 +631,40 @@ final class PaymentIntents implements Endpoints
             : new Response(200, $payment->toArray($version), isLost: $isLost);
     }
 
+    /** The customer held a card against a reader, which waits for it. Nothing is asked of the bank yet. */
+    public function present(PaymentIntent $payment, string $testCard, PresentedCard $presented, int $tip): PaymentMethod
+    {
+        $card = $this->vault->makeCard($testCard, $payment->account, $presented);
+        $card->isUsed = true;
+        $payment->types = $payment->types->including($card->type());
+        $payment->amount += $tip;
+        $payment->tip = $tip === 0 ? $payment->tip : ($payment->tip ?? 0) + $tip;
+        $payment->paymentMethod = $card->id;
+        $payment->status = 'requires_confirmation';
+        $payment->lastPaymentError = null;
+
+        return $card;
+    }
+
+    /**
+     * The reader asks the bank for the money. Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/terminal/payments/collect-card-payment?terminal-sdk-platform=server-driven
+     */
+    public function payOnReader(PaymentIntent $payment): void
+    {
+        $card = $this->cardFor($payment);
+        $code = $card->presented->declineCode ?? TestCards::decline($card->testCard);
+        $planned = $code === null ? new PlannedOutcome(Outcome::Succeeds) : new PlannedOutcome(Outcome::Declines, $code);
+        $this->carryOut($payment, $planned, isChosen: true, isOffSession: false, isByStripe: false, returnUrl: null);
+        $generated = $this->vault->card($card->presented?->generatedCard);
+        if ($generated !== null && $payment->customer !== null) {
+            $this->events->charge($payment);
+            $this->vault->save($generated->id, (string) $payment->setupFutureUsage, $payment->customer);
+        }
+        $this->announce($payment);
+    }
+
     /** Sends the event about what happened to a payment, and lets the invoice that it is for go on. */
     public function announce(PaymentIntent $payment): void
     {
@@ -701,7 +735,7 @@ final class PaymentIntents implements Endpoints
     {
         $card = $this->cardFor($payment);
         $chosen = $this->confirmations->take();
-        if ($card->type() !== PaymentTypes::CARD) {
+        if (! PaymentTypes::isCard($card->type())) {
             if ($chosen !== null && ! ($chosen->plannedBy === '' && PaymentTypes::isDebit($card->type()))) { // Checkout has no plan of the test.
                 throw $params->unsupported("nextConfirmation() with a payment by {$card->type()}");
             }
@@ -971,6 +1005,14 @@ final class PaymentIntents implements Endpoints
     private function saveCard(PaymentIntent $payment): void
     {
         $this->vault->hasPaid($payment->paymentMethod);
+        $card = $this->vault->card($payment->paymentMethod);
+        if ($card?->presented !== null) {
+            if ($payment->setupFutureUsage !== null) {
+                $this->vault->generateCard($card, $card->presented, $payment->setupFutureUsage, $payment->allowRedisplay);
+            }
+
+            return;
+        }
         if ($payment->setupFutureUsage !== null) {
             $this->vault->save($payment->paymentMethod, $payment->setupFutureUsage, $payment->customer);
         }

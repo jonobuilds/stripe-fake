@@ -44,6 +44,7 @@ final class StripeFake
         private readonly CatalogueImports $catalogueImports,
         private readonly ClaimableSandboxes $claimableSandboxes,
         private readonly Signals $signals,
+        private readonly ReaderActions $readerActions,
         private readonly Outbox $outbox,
         private readonly OutcomeQueue $requestFailures,
         private readonly ?ClientInterface $previousClient,
@@ -163,6 +164,7 @@ final class StripeFake
         $catalogueImports = new CatalogueImports($moneyObjects, $thinEvents);
         $claimableSandboxes = new ClaimableSandboxes($moneyObjects);
         $signals = new Signals($library, $thinEvents);
+        $readerActions = new ReaderActions($library, $events, $paymentIntents, $setupIntents);
         $endpoints = [
             $paymentIntents,
             $refunds,
@@ -180,6 +182,8 @@ final class StripeFake
             $catalogueImports,
             $claimableSandboxes,
             $signals,
+            new Terminal($library, $events),
+            $readerActions,
             new Files($library, $events),
             new ValueLists($library, $events),
             new Plans($catalogue, $events),
@@ -267,6 +271,7 @@ final class StripeFake
             $catalogueImports,
             $claimableSandboxes,
             $signals,
+            $readerActions,
             new Outbox($library, $events, $thinEvents),
             $requestFailures,
             $previous,
@@ -549,6 +554,16 @@ final class StripeFake
     public function topUp(string $id): TopUpTimes
     {
         return new TopUpTimes($this->topUps, $id);
+    }
+
+    /**
+     * What a customer does at a reader for payments in person, after your application gave it something to do.
+     *
+     * @link https://docs.stripe.com/terminal
+     */
+    public function reader(string $id): ReaderTimes
+    {
+        return new ReaderTimes($this->readerActions, $this->events, $this->readerActions->named($id));
     }
 
     /**

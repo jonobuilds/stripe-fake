@@ -19,6 +19,9 @@ final readonly class PaymentTypes
 {
     public const CARD = 'card';
 
+    /** A card on a reader. @link https://docs.stripe.com/terminal */
+    public const PRESENT = 'card_present';
+
     /** What names the types of the payments of a subscription: payment_settings[payment_method_types]. */
     public const BY_SUBSCRIPTION = 'payment_settings';
 
@@ -50,6 +53,12 @@ final readonly class PaymentTypes
         return array_keys(self::DEBITS);
     }
 
+    /** Whether it is a card, typed in or held against a reader. */
+    public static function isCard(string $type): bool
+    {
+        return $type === self::CARD || $type === self::PRESENT;
+    }
+
     public static function isDebit(string $type): bool
     {
         return isset(self::DEBITS[$type]);
@@ -58,7 +67,7 @@ final readonly class PaymentTypes
     /** @return list<string> What a payment can be made with. */
     public static function known(): array
     {
-        return [self::CARD, ...self::debits(), self::CASH, ...RedirectMethods::types()];
+        return [self::CARD, self::PRESENT, ...self::debits(), self::CASH, ...RedirectMethods::types()];
     }
 
     /** @return list<string>|null The currencies that a type takes, or null for any. */
@@ -74,7 +83,7 @@ final readonly class PaymentTypes
     /** Whether the money can be held until it is captured. */
     private static function canWait(string $type): bool
     {
-        return $type === self::CARD || (RedirectMethods::isKnown($type) && RedirectMethods::canWait($type));
+        return self::isCard($type) || (RedirectMethods::isKnown($type) && RedirectMethods::canWait($type));
     }
 
     /** The parameter that names the types, which has another name since 2026-09-30.endive. */
@@ -215,6 +224,7 @@ final readonly class PaymentTypes
                 self::BANK_ACCOUNT => ['mandate_options' => new stdClass, ...($isSetup ? [] : ['transaction_purpose' => 'unspecified']), 'verification_method' => 'automatic'],
                 self::BACS, self::SEPA => $isSetup ? ['mandate_options' => new stdClass] : [],
                 self::CASH => ['funding_type' => null],
+                self::PRESENT => $isSetup ? [] : ['request_extended_authorization' => false, 'request_incremental_authorization_support' => false, 'surcharge' => ['maximum_amount' => 0, 'status' => 'unavailable']],
                 default => RedirectMethods::isKnown($type) ? RedirectMethods::options($type) : [...($isSetup ? [] : ['installments' => null]), 'mandate_options' => null, 'network' => null, 'request_three_d_secure' => 'automatic'],
             };
         }

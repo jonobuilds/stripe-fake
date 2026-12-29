@@ -289,6 +289,9 @@ final class Specification
             $letter = is_array($field) ? $field[0] : $field;
             $inside = is_array($field) && is_array($field[1] ?? null) ? Library::named($field[1]) : null;
             if (! array_key_exists($name, $values)) {
+                if (str_starts_with($of, 'terminal.configuration.tipping.')) {
+                    continue; // Only what was sent. Checked in Stripe test mode on 2026-12-29.
+                }
                 if ($letter === 'o') {
                     // Accounts and setup intents below /v2 show null for what is not there. Checked in Stripe test mode on 2026-12-29.
                     $filled += preg_match('/^v2\.(core\.(account|vault|claimable)|money_management)/', $of) === 1 ? [$name => null] : [];

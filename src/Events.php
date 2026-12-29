@@ -42,6 +42,7 @@ final class Events
         'person.created', 'person.deleted', 'person.updated', 'application_fee.created', 'application_fee.refund.updated', 'application_fee.refunded', 'payment.created', 'transfer.created', 'transfer.reversed', 'transfer.updated',
         'charge.dispute.closed', 'charge.dispute.created', 'charge.dispute.funds_reinstated', 'charge.dispute.funds_withdrawn', 'charge.dispute.updated', 'radar.early_fraud_warning.created', 'radar.early_fraud_warning.updated', 'review.closed', 'review.opened',
         'balance.available', 'payout.canceled', 'payout.created', 'payout.failed', 'payout.paid', 'payout.updated', 'topup.canceled', 'topup.created', 'topup.failed', 'topup.succeeded',
+        'terminal.reader.action_failed', 'terminal.reader.action_succeeded', 'terminal.reader.action_updated',
     ];
 
     /** @var list<WebhookEvent> */
@@ -138,7 +139,7 @@ final class Events
             'requires_confirmation' => null, // The server still has to confirm it, and nothing is sent.
             default => $payment->status,
         };
-        $isByCard = ($payment->latestCharge?->type() ?? PaymentTypes::CARD) === PaymentTypes::CARD;
+        $isByCard = PaymentTypes::isCard($payment->latestCharge?->type() ?? PaymentTypes::CARD);
         if ($isByCard) {
             $this->charge($payment);
         }
