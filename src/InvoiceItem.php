@@ -106,7 +106,7 @@ final class InvoiceItem
     }
 
     /** What one of them costs, in the smallest unit of the currency. */
-    public function unitAmount(): string
+    public function unitAmount(): ?string
     {
         if (! $this->isProration) {
             return $this->price->amount;
@@ -150,7 +150,7 @@ final class InvoiceItem
             'subscription' => $this->isLast ? null : $this->subscription?->id,
             ...($this->subscriptionItem === null || $this->isLast ? [] : ['subscription_item' => $this->subscriptionItem->id]),
             // For a proration Stripe test mode shows the whole amount here. Checked on 2026-12-28.
-            'unit_amount' => $this->isProration ? $this->amount : (str_contains($this->price->amount, '.') ? null : (int) $this->price->amount),
+            'unit_amount' => $this->isProration ? $this->amount : Price::whole($this->price->amount),
             'unit_amount_decimal' => $this->isProration ? (string) $this->amount : $this->price->amount,
             'customer_account' => null,
             'frozen_fields' => $this->isProration ? ['pricing', 'quantity', 'discounts'] : [],

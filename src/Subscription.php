@@ -412,11 +412,16 @@ final class Subscription
     public function wasBilledWith(Invoice $invoice): void
     {
         $sums = $invoice->sums();
+        $billed = [];
         foreach ($invoice->lines() as $line) {
             if ($line->item instanceof SubscriptionItem) {
-                $period = $line->period();
-                $this->remember($line->item->id, new Debit($line->item->price, $line->item->quantity, $line->product, $period, $period['end'] - $period['start'], $line, $invoice->id, $sums->off($line->id)));
+                $billed[$line->item->id][] = $line;
             }
+        }
+        foreach ($billed as $item => $lines) {
+            $period = $lines[0]->period();
+            $off = array_sum(array_map(fn (InvoiceLine $line): int => $sums->off($line->id), $lines));
+            $this->remember($item, new Debit($lines[0]->item->price, $lines[0]->item->quantity, $lines[0]->product, $period, $period['end'] - $period['start'], $lines, $invoice->id, $off));
         }
     }
 

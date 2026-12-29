@@ -39,9 +39,8 @@ final readonly class Prices implements Endpoints
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
         $params = Parameters::read($request, $version, self::CREATE, [
-            ...Catalogue::PRICE_DATA, 'active', 'billing_scheme', 'lookup_key', 'metadata', 'nickname', 'product', 'product_data', 'transfer_lookup_key',
+            ...Catalogue::PRICE_DATA, 'active', 'billing_scheme', 'lookup_key', 'metadata', 'nickname', 'product', 'product_data', 'tiers', 'tiers_mode', 'transfer_lookup_key', 'transform_quantity',
         ]);
-        $params->oneOf('billing_scheme', ['per_unit']);
         $new = $this->newProduct($params, $request);
         $product = $new ?? $this->product($params->required('product'), $request->account());
 

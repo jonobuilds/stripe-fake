@@ -34,27 +34,27 @@ final readonly class Sums
      */
     public static function of(array $lines, array $discounts, array $rates): self
     {
-        $left = $off = $products = [];
+        $left = $off = $products = $ofItem = [];
         foreach ($lines as $line) {
             $left[$line->id] = $line->amount();
             $off[$line->id] = [];
             $products[$line->id] = $line->item->price->product;
-            foreach ($line->item->discounts as $discount) {
-                $amount = $line->isDiscountable() && $left[$line->id] > 0 && $discount->appliesTo($products[$line->id]) ? $discount->of($left[$line->id]) : 0;
-                $off[$line->id][] = ['discount' => $discount, 'amount' => $amount];
-                $left[$line->id] -= $amount;
-            }
+            $ofItem[$line->item->id][] = $line;
         }
-        $subtotal = array_sum($left);
-
-        foreach ($discounts as $discount) {
-            $shares = [];
-            foreach ($lines as $line) {
-                $shares[$line->id] = $line->isDiscountable() && $discount->appliesTo($products[$line->id]) ? max(0, $left[$line->id]) : 0;
-            }
-            foreach (self::shared($discount->of(array_sum($shares)), $shares) as $id => $amount) {
-                $off[$id][] = ['discount' => $discount, 'amount' => $amount];
-                $left[$id] -= $amount;
+        // The lines of a tiered price share the discounts of their item. Checked in Stripe test mode on 2026-12-28.
+        $groups = array_map(fn (array $own): array => [$own[0]->item->discounts, $own], array_values($ofItem));
+        $subtotal = 0;
+        foreach ([...$groups, [$discounts, $lines]] as $place => [$taken, $from]) {
+            $subtotal = $place === count($groups) ? array_sum($left) : 0; // After the discounts of the items.
+            foreach ($taken as $discount) {
+                $shares = [];
+                foreach ($from as $line) {
+                    $shares[$line->id] = $line->isDiscountable() && $discount->appliesTo($products[$line->id]) ? max(0, $left[$line->id]) : 0;
+                }
+                foreach (self::shared($discount->of(array_sum($shares)), $shares) as $id => $amount) {
+                    $off[$id][] = ['discount' => $discount, 'amount' => $amount];
+                    $left[$id] -= $amount;
+                }
             }
         }
 

@@ -63,6 +63,11 @@ final readonly class Periods
         $off = $this->discountsOf($subscription);
         $lines = [];
         foreach ($subscription->items as $item) {
+            if ($item->isMetered()) {
+                $lines = [...$lines, ...$this->catalogue->usageLines($subscription, $item)];
+
+                continue;
+            }
             $parts = $subscription->partsOf($start, $end, $version->billsClassically());
             if ($version->billsClassically()) {
                 $amount = array_sum(array_map(fn (array $part): int => self::share($item->costs() - $off[$item->id], $part['end'] - $part['start'], $part['length']), $parts));
@@ -95,9 +100,9 @@ final readonly class Periods
     {
         $lines = $this->catalogue->invoiceLines($subscription);
         $sums = Sums::of($lines, $subscription->discounts, []);
-        $off = [];
+        $off = array_fill_keys(array_column($subscription->items, 'id'), 0);
         foreach ($lines as $line) {
-            $off[$line->item->id] = $sums->off($line->id);
+            $off[$line->item->id] = ($off[$line->item->id] ?? 0) + $sums->off($line->id);
         }
 
         return $off;

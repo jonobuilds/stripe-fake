@@ -36,7 +36,11 @@ final readonly class BasketReader
             }
             $currency = $price->currency;
             $count = is_int($one['quantity'] ?? null) ? $one['quantity'] : $quantity;
-            if ($count < 1) {
+            // Checked in Stripe test mode on 2026-12-28. A quote shows a quantity of one for such a price.
+            if ($price->isMetered() && $count > $quantity) {
+                throw StripeError::refusedValue('A price that is billed by usage takes no quantity.', "line_items[{$place}]");
+            }
+            if ($count < 1 && ! $price->isMetered()) {
                 throw StripeError::refusedValue('This line needs a quantity.', "line_items[{$place}]");
             }
             $item = new InvoiceItem('', $price, $count, $isTrial && $price->recurring !== null ? 0 : $price->total($count), $account);

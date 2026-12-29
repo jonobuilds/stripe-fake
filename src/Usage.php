@@ -55,23 +55,24 @@ final class Usage
         unset($this->used[$item]);
     }
 
-    /** The line for what was used, before the current period of a subscription. Null when there was no period yet. */
-    public function line(Subscription $subscription, SubscriptionItem $item, string $product): ?InvoiceLine
+    /** @return list<InvoiceLine> What was used before the current period of a subscription. None when there was no period yet. */
+    public function lines(Subscription $subscription, SubscriptionItem $item, string $product): array
     {
         if ($this->events->version()->billsClassically() && ! $subscription->hasBegun) {
-            return $this->describe($subscription, $item, $product, $subscription->periodStart, self::edge($item, $subscription->periodEnd), 0);
+            return [InvoiceLine::ofNothing($subscription, $item->used(0), $product, ['start' => $subscription->periodStart, 'end' => self::edge($item, $subscription->periodEnd)])];
         }
 
-        return $subscription->hasBegun ? $this->until($subscription, $item, $product, $subscription->previousStart(), $subscription->periodStart) : null;
+        return $subscription->hasBegun ? $this->until($subscription, $item, $product, $subscription->previousStart(), $subscription->periodStart) : [];
     }
 
-    /** The line for the current period of a subscription that ends now. */
-    public function lastLine(Subscription $subscription, SubscriptionItem $item, string $product): InvoiceLine
+    /** @return list<InvoiceLine> What was used in the current period of a subscription that ends now. */
+    public function lastLines(Subscription $subscription, SubscriptionItem $item, string $product): array
     {
         return $this->until($subscription, $item, $product, $subscription->periodStart, $subscription->now(), isEnd: true);
     }
 
-    private function until(Subscription $subscription, SubscriptionItem $item, string $product, int $from, int $to, bool $isEnd = false): InvoiceLine
+    /** @return list<InvoiceLine> */
+    private function until(Subscription $subscription, SubscriptionItem $item, string $product, int $from, int $to, bool $isEnd = false): array
     {
         // With the classic billing mode, the first period of all begins when the subscription does.
         $start = $this->events->version()->billsClassically() && $from <= $subscription->startDate ? $from : self::edge($item, $from);
@@ -81,12 +82,12 @@ final class Usage
             throw new StripeFakeException("Stripe would take the billing credits of {$subscription->customer} off this invoice, which the fake does not do yet. Test metered use and credits apart.");
         }
 
-        return $this->describe($subscription, $item, $product, $start, $end, $isFree ? 0 : $this->total($item, $start, $isEnd ? $end + 1 : $end));
-    }
+        $period = ['start' => $start, 'end' => $end];
 
-    private function describe(Subscription $subscription, SubscriptionItem $item, string $product, int $start, int $end, int $quantity): InvoiceLine
-    {
-        return InvoiceLine::ofPeriod($subscription, $item->used($quantity), $product, ['start' => $start, 'end' => $end]);
+        // Even a tiered price costs nothing in a trial. Checked with test clocks on 2026-12-28.
+        return $isFree
+            ? [InvoiceLine::ofNothing($subscription, $item->used(0), $product, $period, isTrial: true)]
+            : InvoiceLine::ofPeriod($subscription, $item->used($this->total($item, $start, $isEnd ? $end + 1 : $end)), $product, $period);
     }
 
     /** What counts between two moments, the first one with it. */

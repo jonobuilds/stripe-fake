@@ -603,7 +603,7 @@ final class Checkout implements Endpoints
             if ($item->price->recurring === null) {
                 $fees[] = $item;
             } else {
-                $plans[] = new SubscriptionItem($item->price, $item->quantity, [], taxRates: $item->taxRates);
+                $plans[] = new SubscriptionItem($item->price, $item->price->isMetered() ? 0 : $item->quantity, [], taxRates: $item->taxRates);
             }
         }
         assert($plans !== []);
