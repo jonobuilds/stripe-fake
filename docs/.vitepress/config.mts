@@ -2,6 +2,9 @@ import { defineConfig } from 'vitepress'
 
 const repository = 'https://github.com/jonobuilds/stripe-fake'
 
+// The release that these pages describe. Change it with every release, before the site is published.
+const version = '0.8.0'
+
 // Set DOCS_BASE to '/stripe-fake/' when the site is served from a folder, as GitHub Pages does.
 const base = process.env.DOCS_BASE ?? '/'
 
@@ -64,7 +67,9 @@ export default defineConfig({
     nav: [
       { text: 'Guide', link: '/guide/getting-started', activeMatch: '/guide/' },
       { text: 'Examples', link: '/examples/', activeMatch: '/examples/' },
-      { text: 'Reference', link: '/reference/outcomes', activeMatch: '/reference/' },
+      { text: 'Reference', link: '/reference/outcomes', activeMatch: '^/reference/(?!api/)' },
+      { text: 'API', link: '/reference/api/', activeMatch: '^/reference/api/' },
+      { text: `v${version}`, link: `${repository}/releases/tag/v${version}` },
     ],
     sidebar: [
       {
@@ -84,6 +89,22 @@ export default defineConfig({
           { text: 'Supported endpoints', link: '/reference/endpoints' },
           { text: 'Where Stripe surprises you', link: '/reference/differences' },
           { text: 'What it does not cover', link: '/reference/limits' },
+        ],
+      },
+      {
+        text: 'API reference',
+        items: [
+          { text: 'All methods', link: '/reference/api/' },
+          { text: 'Setup and settings', link: '/reference/api/setup' },
+          { text: 'Planned outcomes', link: '/reference/api/planned-outcomes' },
+          { text: 'What the customer does', link: '/reference/api/customers' },
+          { text: 'What happens later', link: '/reference/api/later' },
+          { text: 'Subscriptions', link: '/reference/api/subscriptions' },
+          { text: 'Connected accounts', link: '/reference/api/connect' },
+          { text: "Stripe's v2 API", link: '/reference/api/v2' },
+          { text: 'Money and requests', link: '/reference/api/money' },
+          { text: 'Webhook events', link: '/reference/api/events' },
+          { text: 'Exceptions', link: '/reference/api/exceptions' },
         ],
       },
     ],

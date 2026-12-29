@@ -110,3 +110,10 @@
     border-radius: 8px 8px 0 0;
   }
 }
+
+/* A signature is read whole, so it wraps where others would scroll. */
+.api-reference .vp-doc [class*='language-'] code {
+  width: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
