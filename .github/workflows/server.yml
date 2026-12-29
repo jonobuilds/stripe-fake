@@ -48,7 +48,9 @@ jobs:
       - uses: actions/cache@v6
         id: php
         with:
-          path: micro.sfx
+          path: |
+            micro.sfx
+            NOTICES
           key: static-php-${{ matrix.target }}-${{ hashFiles('tools/build-static-php.sh') }}
       - name: Build a static PHP
         if: steps.php.outputs.cache-hit != 'true'
@@ -60,12 +62,12 @@ jobs:
             sudo apt-get update -q && sudo apt-get install -y -q autoconf bison re2c
           fi
           tools/build-static-php.sh "$RUNNER_TEMP/php"
-          cp "$RUNNER_TEMP/php/sapi/micro/micro.sfx" micro.sfx
+          cp "$RUNNER_TEMP/php/sapi/micro/micro.sfx" "$RUNNER_TEMP/php/NOTICES" .
       - name: Pack the program for npm
         run: |
           composer install --no-interaction --no-progress --no-dev
           php -d phar.readonly=0 tools/pack-server.php micro.sfx stripe-fake
-          node tools/build-npm.mjs "${{ matrix.target }}" stripe-fake "$RUNNER_TEMP/program"
+          node tools/build-npm.mjs "${{ matrix.target }}" stripe-fake NOTICES "$RUNNER_TEMP/program"
           mkdir packages && npm pack --pack-destination packages "$RUNNER_TEMP/program" ./npm/stripe-fake
       - name: Install it as a user would, and ask it something
         run: |
@@ -74,6 +76,9 @@ jobs:
           npx stripe-fake --port=12111 &
           for attempt in $(seq 1 50); do curl -sf http://127.0.0.1:12111/_fake/health && break; sleep 0.1; done
           curl -sf -u sk_test_ci: http://127.0.0.1:12111/v1/customers -d email=ada@example.com
+          # These need PHP's filter extension, which a small PHP does not have by itself.
+          curl -sf -u sk_test_ci: http://127.0.0.1:12111/v1/payment_methods -d type=card -d 'card[token]=tok_visa' -d 'billing_details[email]=ada@example.com'
+          curl -sf -u sk_test_ci: http://127.0.0.1:12111/v1/webhook_endpoints -d url=https://example.com/stripe -d 'enabled_events[]=*'
           kill %1
       - name: Test the Rust package
         run: |
