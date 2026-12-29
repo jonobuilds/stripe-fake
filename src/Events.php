@@ -42,6 +42,10 @@ final class Events
         'person.created', 'person.deleted', 'person.updated', 'application_fee.created', 'application_fee.refund.updated', 'application_fee.refunded', 'payment.created', 'transfer.created', 'transfer.reversed', 'transfer.updated',
         'charge.dispute.closed', 'charge.dispute.created', 'charge.dispute.funds_reinstated', 'charge.dispute.funds_withdrawn', 'charge.dispute.updated', 'radar.early_fraud_warning.created', 'radar.early_fraud_warning.updated', 'review.closed', 'review.opened',
         'balance.available', 'payout.canceled', 'payout.created', 'payout.failed', 'payout.paid', 'payout.updated', 'topup.canceled', 'topup.created', 'topup.failed', 'topup.succeeded',
+        'climate.order.canceled', 'climate.order.created', 'climate.order.delayed', 'climate.order.delivered', 'climate.order.product_substituted',
+        'financial_connections.account.created', 'financial_connections.account.deactivated', 'financial_connections.account.disconnected', 'financial_connections.account.reactivated',
+        'financial_connections.account.refreshed_balance', 'financial_connections.account.refreshed_ownership', 'financial_connections.account.refreshed_transactions',
+        'reporting.report_run.failed', 'reporting.report_run.succeeded', 'sigma.scheduled_query_run.created',
         'identity.verification_session.canceled', 'identity.verification_session.created', 'identity.verification_session.processing', 'identity.verification_session.redacted', 'identity.verification_session.requires_input', 'identity.verification_session.verified',
         'issuing_authorization.created', 'issuing_authorization.request', 'issuing_authorization.updated', 'issuing_card.created', 'issuing_card.updated', 'issuing_cardholder.created', 'issuing_cardholder.updated',
         'issuing_dispute.closed', 'issuing_dispute.created', 'issuing_dispute.funds_reinstated', 'issuing_dispute.submitted', 'issuing_dispute.updated', 'issuing_personalization_design.activated',
@@ -360,6 +364,12 @@ final class Events
     public function isListening(): bool
     {
         return $this->version !== null;
+    }
+
+    /** For what Stripe does although an application asked for nothing yet. The event has the version that stripe-php asks for. */
+    public function begin(): void
+    {
+        $this->version ??= ApiVersion::from(StripePhpVersion::CURRENT);
     }
 
     public function version(): ApiVersion

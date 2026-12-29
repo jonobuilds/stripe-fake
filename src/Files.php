@@ -65,22 +65,36 @@ final readonly class Files implements Endpoints
         $purpose = is_string($given['purpose'] ?? null) ? $given['purpose'] : '';
         $id = Id::make('file');
         $ending = strtolower(pathinfo($upload['name'], PATHINFO_EXTENSION));
-        $file = $this->library->add(new Record('file', $id, $request->account(), [
+        $file = $this->keep($id, $request->account(), [
             'expires_at' => isset(self::DAYS_KEPT[$purpose]) ? Clock::now() + self::DAYS_KEPT[$purpose] * 86400 : null,
             'filename' => $upload['name'],
-            'links' => new Contents(fn (): array => array_filter($this->library->records('file_link', $request->account()), fn (Record $link): bool => $link->text('file') === $id), self::LINKS."?file={$id}", hasTotal: false),
             'purpose' => $purpose,
             'size' => $upload['size'],
             'title' => null,
             'type' => self::TYPES[$ending] ?? ($ending === '' ? null : $ending),
-            'url' => "https://files.stripe.com/v1/files/{$id}/contents",
-        ]));
+        ]);
         $link = is_array($given['file_link_data'] ?? null) ? $given['file_link_data'] : [];
         if (($link['create'] ?? null) === true) {
             $this->library->add(new Record('file_link', Id::make('link'), $request->account(), $this->link(['file' => $id] + Library::named(array_diff_key($link, ['create' => 1])), $request->account())));
         }
 
         return new Response(200, $file->toArray($version));
+    }
+
+    /** A CSV file that Stripe made. */
+    public function make(?string $account, string $purpose, string $filename, string $title, int $size, ?int $expiresAt): Record
+    {
+        return $this->keep(Id::make('file'), $account, ['expires_at' => $expiresAt, 'filename' => $filename, 'purpose' => $purpose, 'size' => $size, 'title' => $title, 'type' => 'csv']);
+    }
+
+    /** @param  array<string, mixed>  $values */
+    private function keep(string $id, ?string $account, array $values): Record
+    {
+        return $this->library->add(new Record('file', $id, $account, [
+            ...$values,
+            'links' => new Contents(fn (): array => array_filter($this->library->records('file_link', $account), fn (Record $link): bool => $link->text('file') === $id), self::LINKS."?file={$id}", hasTotal: false),
+            'url' => "https://files.stripe.com/v1/files/{$id}/contents",
+        ]));
     }
 
     /**

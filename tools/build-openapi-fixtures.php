@@ -126,7 +126,7 @@ $recordPaths = ['/v1/balance', '/v1/balance_transactions', '/v1/setup_attempts',
     '/v1/tax_codes', '/v1/balance_settings', '/v1/apps/secrets', '/v1/ephemeral_keys', '/v1/test_helpers/refunds', '/v1/test_helpers/confirmation_tokens', '/v1/invoices/{invoice}/add_lines', '/v1/invoices/{invoice}/update_lines',
     '/v2/billing', '/v2/core/event_destinations', '/v2/core/events', '/v2/core/accounts', '/v2/core/account_links', '/v2/core/account_tokens', '/v2/core/vault',
     '/v2/core/claimable_sandboxes', '/v2/money_management', '/v2/test_helpers/money_management', '/v2/commerce', '/v2/signals', '/v1/invoices/{invoice}/remove_lines', '/v1/invoices/{invoice}/lines', '/v1/invoices/{invoice}/attach_payment', '/v1/invoices/upcoming/lines',
-    '/v1/terminal', '/v1/test_helpers/terminal', '/v1/identity', '/v1/issuing', '/v1/test_helpers/issuing'];
+    '/v1/terminal', '/v1/test_helpers/terminal', '/v1/identity', '/v1/issuing', '/v1/test_helpers/issuing', '/v1/climate', '/v1/financial_connections', '/v1/reporting', '/v1/sigma', '/v1/treasury', '/v1/test_helpers/treasury'];
 $recordObjects = ['invoice_payment', 'balance', 'balance_transaction', 'setup_attempt', 'coupon', 'promotion_code', 'tax_rate', 'discount', 'checkout.session', 'item', 'payment_link', 'billing_portal.configuration', 'billing_portal.session',
     'shipping_rate', 'subscription_schedule', 'credit_note', 'credit_note_line_item', 'quote', 'account', 'account_link', 'login_link', 'account_session', 'person', 'capability', 'bank_account', 'card', 'transfer', 'transfer_reversal',
     'application_fee', 'fee_refund', 'payout', 'topup', 'dispute', 'webhook_endpoint', 'file', 'file_link', 'tax_id', 'plan', 'billing.meter', 'billing.meter_event', 'billing.meter_event_adjustment', 'billing.meter_event_summary',
@@ -139,6 +139,9 @@ $recordObjects = ['invoice_payment', 'balance', 'balance_transaction', 'setup_at
     'v2.core.vault.gb_bank_account', 'v2.core.vault.us_bank_account', 'v2.core.claimable_sandbox', 'v2.commerce.product_catalog_import', 'v2.signals.account_signal', 'v2.signals.account_evaluation', 'v2.signals.account_activity',
     'identity.verification_session', 'identity.verification_report',
     ...array_map(fn (string $name): string => "issuing.{$name}", ['authorization', 'card', 'cardholder', 'dispute', 'personalization_design', 'physical_bundle', 'settlement', 'token', 'transaction']),
+    'climate.order', 'climate.product', 'climate.supplier', 'reporting.report_run', 'reporting.report_type', 'scheduled_query_run', 'sigma.sigma_api_query',
+    ...array_map(fn (string $name): string => "financial_connections.{$name}", ['account', 'account_owner', 'account_ownership', 'session', 'transaction']),
+    ...array_map(fn (string $name): string => "treasury.{$name}", ['credit_reversal', 'debit_reversal', 'financial_account', 'financial_account_features', 'inbound_transfer', 'outbound_payment', 'outbound_transfer', 'received_credit', 'received_debit', 'transaction', 'transaction_entry']),
     ...array_map(fn (string $name): string => "terminal.{$name}", ['configuration', 'connection_token', 'location', 'onboarding_link', 'reader']),
     ...array_map(fn (string $name): string => "v2.money_management.{$name}", ['adjustment', 'financial_account', 'financial_address', 'financial_address_credit_simulation', 'inbound_transfer', 'outbound_payment',
         'outbound_setup_intent', 'payout_intent', 'payout_method', 'payout_methods_bank_account_spec', 'received_credit', 'recipient_verification', 'transaction', 'transaction_entry'])];
