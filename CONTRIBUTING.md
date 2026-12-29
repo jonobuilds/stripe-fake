@@ -24,6 +24,17 @@ With every release, set `version` in `docs/.vitepress/config.mts`, which the sit
 
 A page about a topic goes in `docs/guide`. Write it for somebody who reads that page only: begin with an introduction, then show a short example before the details.
 
+## Local server
+
+`bin/stripe-fake` runs the server from the source. To pack it into one program without PHP, for the computer that you are on:
+
+```bash
+tools/build-static-php.sh /tmp/php
+php -d phar.readonly=0 tools/pack-server.php /tmp/php/sapi/micro/micro.sfx stripe-fake
+```
+
+The workflow `server.yml` does this for macOS and Linux, and makes the npm packages. The tests in `rust` look for `stripe-fake` in your `PATH`, or use the server at `STRIPE_FAKE_URL`.
+
 ## Contract tests
 
 These run the same scenarios against Stripe test mode and the fake, and fail where the two differ. They are not part of the normal suite.

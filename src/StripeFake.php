@@ -7,6 +7,7 @@ namespace JonoBuilds\StripeFake;
 use JonoBuilds\StripeFake\Exceptions\LiveKeyRefused;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use ReflectionProperty;
+use SensitiveParameter;
 use Stripe\ApiRequestor;
 use Stripe\HttpClient\ClientInterface;
 use Stripe\HttpClient\StreamingClientInterface;
@@ -68,6 +69,28 @@ final class StripeFake
         $previous = self::currentClient('httpClient', '_httpClient');
         $previousStreaming = self::currentClient('streamingHttpClient', '_streamingHttpClient');
 
+        $fake = self::make(
+            $previous instanceof ClientInterface ? $previous : null,
+            $previousStreaming instanceof StreamingClientInterface ? $previousStreaming : null,
+        );
+        ApiRequestor::setHttpClient($fake->client);
+        ApiRequestor::setStreamingHttpClient($fake->client);
+
+        return self::$installed = $fake;
+    }
+
+    /**
+     * A fake that stripe-php knows nothing about, for the server that answers other languages. There can be any number of them.
+     *
+     * @internal
+     */
+    public static function separate(): self
+    {
+        return self::make(null, null);
+    }
+
+    private static function make(?ClientInterface $previous, ?StreamingClientInterface $previousStreaming): self
+    {
         $events = new Events;
         $thinEvents = new ThinEvents($events);
         $vault = new Vault($events);
@@ -216,10 +239,8 @@ final class StripeFake
             $requestFailures,
             $accounts,
         );
-        ApiRequestor::setHttpClient($client);
-        ApiRequestor::setStreamingHttpClient($client);
 
-        return self::$installed = new self(
+        return new self(
             $client,
             $paymentIntents,
             $refunds,
@@ -246,8 +267,8 @@ final class StripeFake
             $claimableSandboxes,
             $signals,
             $requestFailures,
-            $previous instanceof ClientInterface ? $previous : null,
-            $previousStreaming instanceof StreamingClientInterface ? $previousStreaming : null,
+            $previous,
+            $previousStreaming,
         );
     }
 
@@ -272,14 +293,46 @@ final class StripeFake
         // Otherwise the next real request would report one of the fake's request IDs to Stripe.
         ApiRequestor::resetTelemetry();
 
+        return $fake->problems();
+    }
+
+    /**
+     * What a test should fail on.
+     *
+     * @internal
+     *
+     * @return list<string>
+     */
+    public function problems(): array
+    {
         return [
-            ...$fake->client->problems,
-            ...$fake->requestFailures->unused(),
-            ...$fake->paymentIntents->confirmations->unused(),
-            ...$fake->paymentIntents->captures->unused(),
-            ...$fake->refunds->outcomes->unused(),
-            ...$fake->setupIntents->outcomes->unused(),
+            ...$this->client->problems,
+            ...$this->requestFailures->unused(),
+            ...$this->paymentIntents->confirmations->unused(),
+            ...$this->paymentIntents->captures->unused(),
+            ...$this->refunds->outcomes->unused(),
+            ...$this->setupIntents->outcomes->unused(),
         ];
+    }
+
+    /**
+     * Answers a request that did not come from stripe-php.
+     *
+     * @internal
+     *
+     * @param  list<string>  $headers  Such as 'Stripe-Version: 2026-12-16.endive'.
+     * @param  array<array-key, mixed>  $params
+     * @return array{string, int, array<string, string>}
+     */
+    public function answer(string $method, string $url, #[SensitiveParameter] array $headers, array $params): array
+    {
+        [$body, $status, $answered] = $this->client->request($method, $url, $headers, $params, false);
+        $named = [];
+        foreach ($answered as $name => $value) {
+            $named[(string) $name] = is_scalar($value) ? (string) $value : '';
+        }
+
+        return [$body, $status, $named];
     }
 
     /** The next request of any kind, when it should fail before Stripe does anything. */
