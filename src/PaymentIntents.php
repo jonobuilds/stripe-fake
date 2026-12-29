@@ -1007,7 +1007,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         $this->vault->hasPaid($payment->paymentMethod);
         $card = $this->vault->card($payment->paymentMethod);
         if ($card?->presented !== null) {
-            if ($payment->setupFutureUsage !== null) {
+            if ($payment->setupFutureUsage !== null && $payment->allowRedisplay !== null) {
                 $this->vault->generateCard($card, $card->presented, $payment->setupFutureUsage, $payment->allowRedisplay);
             }
 

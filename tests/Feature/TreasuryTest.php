@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\StripeObject;
 
@@ -70,6 +71,9 @@ it('changes the features and closes the account', function () {
     expect(stripe()->treasury->financialAccounts->retrieve($id)->active_features)->toContain('card_issuing')->not->toContain('intra_stripe_flows')
         ->and(stripe()->treasury->financialAccounts->retrieveFeatures($id)->card_issuing->status)->toBe('active');
 
+    if (! Version::has('Treasury\FinancialAccount', 'close')) {
+        return;
+    }
     $closed = stripe()->treasury->financialAccounts->close($id);
     expect($closed->status)->toBe('closed')
         ->and($closed->status_details->closed->reasons)->toBe(['closed_by_platform'])

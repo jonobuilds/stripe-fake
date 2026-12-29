@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\Exception\PermissionException;
 use Stripe\StripeClient;
@@ -15,7 +16,7 @@ use Stripe\StripeClient;
 it('verifies a person', function (): void {
     $fake = StripeFake::install();
     $sessions = (new StripeClient('sk_test_123'))->identity->verificationSessions;
-    $session = $sessions->create(['type' => 'document', 'client_reference_id' => 'user_1']);
+    $session = $sessions->create(['type' => 'document'] + (Version::isBefore('2023-10-16') ? [] : ['client_reference_id' => 'user_1']));
 
     $event = $fake->verification($session->id)->verifies(['first_name' => 'Ada', 'last_name' => 'Lovelace']);
 
@@ -31,7 +32,7 @@ it('verifies a person', function (): void {
         ->and($verified->last_verification_report->document->status)->toBe('verified')
         ->and($verified->last_verification_report->document->last_name)->toBe('Lovelace')
         ->and($verified->last_verification_report->document->toArray())->not->toHaveKey('number')
-        ->and($verified->last_verification_report->client_reference_id)->toBe('user_1');
+        ->and($verified->last_verification_report->client_reference_id ?? null)->toBe(Version::isBefore('2023-10-16') ? null : 'user_1');
 });
 
 it('shows sensitive results to a restricted key only', function (): void {

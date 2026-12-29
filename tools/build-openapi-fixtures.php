@@ -316,6 +316,10 @@ foreach ($isOnlyFixtures ? array_intersect_key($sources, array_flip($fixtures)) 
     $spec = json_decode((string) file_get_contents($folder === null ? $url : "{$folder}/{$version}.json"), true, 512, JSON_THROW_ON_ERROR);
     // An invoice only has this when a request expands it: https://docs.stripe.com/changelog/dahlia/2026-05-27/invoice-object-amount-paid-off-stripe-property
     $spec['components']['schemas']['invoice']['required'] = array_values(array_diff($spec['components']['schemas']['invoice']['required'] ?? [], ['amount_paid_off_stripe']));
+    // Stripe shows one of them only: the list, until countries leaves the API. Checked in Stripe test mode on 2026-12-29.
+    if (isset($spec['components']['schemas']['bank_connections_resource_link_account_session_filters']['properties']['countries'])) {
+        unset($spec['components']['schemas']['bank_connections_resource_link_account_session_filters']['properties']['country']);
+    }
     if ($spec['info']['version'] < $version) {
         fwrite(STDERR, "{$url} describes {$spec['info']['version']}, not {$version}\n");
         exit(1);
@@ -399,6 +403,16 @@ foreach ($isOnlyFixtures ? array_intersect_key($sources, array_flip($fixtures)) 
             if ($path === '/v1/billing/meter_events') {
                 // The specification of 2023-10-16 asks for the timestamp too, but Stripe does not. Checked in Stripe test mode on 2026-12-28.
                 $body['required'] = array_values(array_diff($body['required'], ['timestamp']));
+            }
+            // These follow what Stripe did in test mode on 2026-12-29, where a specification says something else about what is required.
+            $body['required'] = match (true) {
+                $path === '/v1/identity/verification_sessions' && $method === 'post' => array_values(array_diff($body['required'], ['type'])),
+                $path === '/v1/terminal/locations' && $method === 'post' => array_values(array_diff($body['required'], ['address'])),
+                $path === '/v1/terminal/readers/{reader}/process_setup_intent' && $version === '2024-06-20' => ['customer_consent_collected', ...$body['required']],
+                default => $body['required'],
+            };
+            if ($path === '/v1/financial_connections/sessions' && $version === '2023-08-16') {
+                $body['properties']['prefetch']['items']['enum'][] = 'transactions'; // Stripe takes it in this version too. Checked in Stripe test mode on 2026-12-29.
             }
             if ($path === '/v1/entitlements/features' && $method === 'get') {
                 // The specification of 2023-10-16 leaves it out, but Stripe takes it. Checked in Stripe test mode on 2026-12-29.

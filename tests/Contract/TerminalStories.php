@@ -105,7 +105,6 @@ final class TerminalStories
                 $customer = $story->customer(null);
                 $config = match (true) {
                     ! Version::isBefore('2024-09-30.acacia') => ['allow_redisplay' => 'always'],
-                    ! Version::isBefore('2024-06-20') => [],
                     default => ['customer_consent_collected' => true],
                 };
                 $setup = $story->stripe->setupIntents->create(['customer' => $customer, ...self::types('card_present')])->id;

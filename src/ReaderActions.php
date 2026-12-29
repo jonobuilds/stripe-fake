@@ -43,11 +43,11 @@ final readonly class ReaderActions implements Endpoints
         ];
         $routes = [];
         foreach ($actions as $name => $act) {
-            $routes[self::PATH.$name] = fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->answer($request, $version, $id, self::PATH.$name, function (array $given, Record $reader) use ($act): void {
+            $routes[self::PATH.$name] = fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->answer($request, $version, $id, self::PATH.$name, function (array $given, Record $reader, ApiVersion $version) use ($act): void {
                 if ($reader->text('status') === 'offline') {
                     throw StripeError::rule('The reader is offline. Check that it has power and an internet connection.', null, 'terminal_reader_offline'); // As documented.
                 }
-                $act(Library::named($given), $reader);
+                $act(Library::named($given), $reader, $version);
             });
         }
 
@@ -95,14 +95,13 @@ final readonly class ReaderActions implements Endpoints
         $about = is_array($about) ? $about : [];
         if ($action === 'process_setup_intent') {
             $setup = $this->setupOf($reader);
-            $redisplay = $reader->text('_allow_redisplay');
-            $this->setups->present($setup, $testCard, $card, $redisplay ?? 'unspecified');
+            $this->setups->present($setup, $testCard, $card, $reader->text('_allow_redisplay') ?? 'always'); // Older versions ask for customer_consent_collected.
             $this->end($reader, $setup->lastSetupError, $setup->status === 'succeeded' ? ['generated_card' => $card->generatedCard, ...$about] : $about);
 
             return;
         }
         $payment = $this->paymentOf($reader);
-        $payment->allowRedisplay = $reader->text('_allow_redisplay') ?? 'unspecified';
+        $payment->allowRedisplay = $reader->text('_allow_redisplay');
         $method = $this->payments->present($payment, $testCard, $card, $tip);
         if ($action === 'collect_payment_method') {
             // It goes on waiting, for the application to confirm the payment.
@@ -192,7 +191,7 @@ final readonly class ReaderActions implements Endpoints
         return $input;
     }
 
-    /** @param  Closure(array<string, mixed>, Record): void  $act */
+    /** @param  Closure(array<string, mixed>, Record, ApiVersion): void  $act */
     private function answer(RecordedRequest $request, ApiVersion $version, string $id, string $endpoint, Closure $act): Response
     {
         $given = Input::read($request, $version, $endpoint);
@@ -200,7 +199,7 @@ final readonly class ReaderActions implements Endpoints
         if ($reader === null || $reader->isDeleted) {
             throw StripeError::noSuch(404, 'terminal.reader', $id, null);
         }
-        $act($given, $reader);
+        $act($given, $reader, $version);
         $shown = $reader->toArray($version);
         if ($this->waiting($reader, ['confirm_payment_intent']) !== null) {
             $payment = $this->paymentOf($reader, 'requires_confirmation');
@@ -213,16 +212,18 @@ final readonly class ReaderActions implements Endpoints
     }
 
     /** @param  array<string, mixed>  $given */
-    private function process(array $given, Record $reader): void
+    private function process(array $given, Record $reader, ApiVersion $version): void
     {
         $payment = $this->payment($given, $reader, 'requires_payment_method');
+        self::ensureConsent($payment, $given['process_config'] ?? null, $version);
         $this->start($reader, 'process_payment_intent', ['payment_intent' => $payment->id] + self::config($given, 'process_config'), $given['process_config'] ?? null);
     }
 
     /** @param  array<string, mixed>  $given */
-    private function collect(array $given, Record $reader): void
+    private function collect(array $given, Record $reader, ApiVersion $version): void
     {
         $payment = $this->payment($given, $reader, 'requires_payment_method');
+        self::ensureConsent($payment, $given['collect_config'] ?? null, $version);
         $this->start($reader, 'collect_payment_method', ['payment_intent' => $payment->id] + self::config($given, 'collect_config'), $given['collect_config'] ?? null);
     }
 
@@ -249,7 +250,7 @@ final readonly class ReaderActions implements Endpoints
         self::ensureInPerson($setup->types);
         // The specification does not have allow_redisplay in it.
         $config = array_filter(['allow_redisplay' => $given['allow_redisplay'] ?? null], is_string(...)) + (is_array($given['process_config'] ?? null) ? $given['process_config'] : []);
-        $this->start($reader, 'process_setup_intent', ['setup_intent' => $setup->id, 'process_config' => (object) $config], $given);
+        $this->start($reader, 'process_setup_intent', ['setup_intent' => $setup->id] + ($config === [] ? [] : ['process_config' => $config]), $given);
     }
 
     /** Only Interac needs the card again for a refund. */
@@ -320,6 +321,15 @@ final readonly class ReaderActions implements Endpoints
         self::ensureInPerson($payment->types);
 
         return $payment;
+    }
+
+    /** Before 2024-09-30.acacia, Stripe takes the payment and does not save the card. Checked in Stripe test mode on 2026-12-29. */
+    private static function ensureConsent(PaymentIntent $payment, mixed $config, ApiVersion $version): void
+    {
+        $redisplay = is_array($config) ? $config['allow_redisplay'] ?? null : null;
+        if ($payment->setupFutureUsage !== null && ! in_array($redisplay, ['always', 'limited'], true) && ! $version->isBefore(ApiVersion::September2024)) {
+            throw StripeError::rule('Saving a card from a reader needs allow_redisplay, as always or limited.');
+        }
     }
 
     private static function ensureInPerson(PaymentTypes $types): void

@@ -5,6 +5,7 @@ declare(strict_types=1);
 use JonoBuilds\StripeFake\ConnectedBankTimes;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
 
 /*
@@ -85,7 +86,7 @@ it('brings new transactions to an application that subscribed', function () {
         ->and($new[0]->status)->toBe('posted')
         ->and($new[0]->amount)->toBe(-1200)
         ->and(stripe()->financialConnections->accounts->unsubscribe($bank->id, ['features' => ['transactions']])->subscriptions ?? [])->toBe([]);
-});
+})->skip(! Version::has('FinancialConnections\Account', 'subscribe'), 'This stripe-php cannot subscribe to transactions.');
 
 it('loses an account and gets it back', function () {
     $bank = bank($this->fake);

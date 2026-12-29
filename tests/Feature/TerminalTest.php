@@ -107,7 +107,10 @@ it('has readers without a connection', function () {
 it('saves a card on a reader for later', function () {
     $reader = till();
     $customer = stripe()->customers->create()->id;
-    onReader($reader, 'process_payment_intent', ['payment_intent' => $payment = inPerson(['customer' => $customer, 'setup_future_usage' => 'off_session'])]);
+    $payment = inPerson(['customer' => $customer, 'setup_future_usage' => 'off_session']);
+    $process = fn (array $config = []) => onReader($reader, 'process_payment_intent', ['payment_intent' => $payment] + $config);
+    expect($process)->toThrow(InvalidRequestException::class, 'needs allow_redisplay');
+    $process(['process_config' => ['allow_redisplay' => 'limited']]);
     $this->fake->reader($reader)->presentsCard();
 
     $saved = stripe()->paymentIntents->retrieve($payment, ['expand' => ['latest_charge']])->latest_charge->payment_method_details->card_present->generated_card;
@@ -116,7 +119,15 @@ it('saves a card on a reader for later', function () {
     expect($later->status)->toBe('succeeded')
         ->and(contentOf('payment_method.attached')->id)->toBe($saved)
         ->and(stripe()->paymentMethods->retrieve($saved)->card->generated_from->payment_method_details->type)->toBe('card_present');
-});
+})->skip(Version::isBefore('2024-09-30.acacia'), 'A payment on a reader saves its card from 2024-09-30.acacia on.');
+
+it('does not save the card of a payment on a reader in older versions', function () {
+    $reader = till();
+    onReader($reader, 'process_payment_intent', ['payment_intent' => $payment = inPerson(['customer' => stripe()->customers->create()->id, 'setup_future_usage' => 'off_session'])]);
+    $this->fake->reader($reader)->presentsCard();
+
+    expect(stripe()->paymentIntents->retrieve($payment, ['expand' => ['latest_charge']])->latest_charge->payment_method_details->card_present->generated_card)->toBeNull();
+})->skip(! Version::isBefore('2024-09-30.acacia'), 'Later versions ask for allow_redisplay.');
 
 // https://docs.stripe.com/terminal/features/collect-inputs?terminal-sdk-platform=server-driven
 it('gets answers from a reader', function () {

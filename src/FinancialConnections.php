@@ -249,11 +249,11 @@ final readonly class FinancialConnections implements Endpoints
         if (array_diff($prefetch, $permissions) !== []) {
             throw StripeError::rule('A session can only prefetch what its permissions allow.');
         }
-        $filters = array_filter(is_array($given['filters'] ?? null) ? $given['filters'] : [], fn (mixed $value): bool => $value !== null)
-            + ['account_subcategories' => null, 'countries' => ['US'], 'country' => 'US', 'require_payment_method_support' => 'none'];
+        $wanted = array_filter(is_array($given['filters'] ?? null) ? $given['filters'] : [], fn (mixed $value): bool => $value !== null);
+        $filters = $wanted + ['account_subcategories' => null, 'countries' => ['US'], 'country' => 'US', 'require_payment_method_support' => 'none'];
         $countries = $filters['country'] === 'US' ? $filters['countries'] : [$filters['country']]; // A list before 2026-09-30.
         if (array_diff(self::sorted($countries), ['CA', 'US']) !== []) {
-            throw StripeError::rule('Financial Connections works with banks in CA and US.', 'country');
+            throw StripeError::rule('Financial Connections works with banks in CA and US.', isset($wanted['countries']) ? 'countries' : 'country');
         }
         $manual = is_array($given['manual_entry'] ?? null) ? $given['manual_entry'] : [];
         if (($manual['mode'] ?? null) === 'automatic' && $filters['require_payment_method_support'] === 'none') {
