@@ -824,7 +824,7 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | What Stripe asks for on an account below `/v2` | the list of an account in Great Britain | the list depends on the country and the capabilities |
 | The capabilities of an account below `/v2` that Stripe checks or has rejected, and what an account takes from an account token | they follow the documentation | not possible in the account used for the comparison |
 | An account that is only a recipient, and one whose losses are yours | the same as others | the account used for the comparison may not make them |
-| `account.updated` and `capability.updated` for an account below `/v2` | sent next to the events of `/v2` | not compared |
+| `account.updated` and `capability.updated` for an account below `/v2` | sent only for `finishesOnboarding()` and `needsInformation()`, next to the events of `/v2` | not compared |
 | Cancelling, reversing or failing a payout, and top-ups | they follow the documentation | not possible in the account used for the comparison |
 | Stripe Tax, reviews, webhook endpoints, domains, payment method configurations and balance settings | they follow the documentation | comparing them would have changed the settings of a real account |
 | Opening a payment link | the documented result | only a browser can do it |

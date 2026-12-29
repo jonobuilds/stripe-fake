@@ -61,6 +61,11 @@ final readonly class EventDestinations implements Endpoints
         if ($given['type'] !== 'webhook_endpoint') {
             throw UnsupportedRequest::detail($request->method, $request->path, 'the type '.(is_string($given['type']) ? $given['type'] : ''));
         }
+        foreach (['amazon_eventbridge', 'azure_event_grid'] as $name) {
+            if (isset($given[$name])) {
+                throw UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter");
+            }
+        }
         if (! isset($given['webhook_endpoint'])) {
             throw UnsupportedRequest::detail($request->method, $request->path, 'a webhook endpoint without its url');
         }
@@ -76,7 +81,7 @@ final readonly class EventDestinations implements Endpoints
             'created' => $now,
             'description' => $given['description'] ?? '',
             'events_from' => $given['events_from'] ?? [$version->isBefore(ApiVersion::March2026) ? 'self' : '@self'],
-            'metadata' => $given['metadata'] ?? [],
+            'metadata' => array_filter(is_array($given['metadata'] ?? null) ? $given['metadata'] : [], fn (mixed $value): bool => $value !== null),
             'snapshot_api_version' => $given['event_payload'] === 'snapshot' ? $given['snapshot_api_version'] ?? $version->value : null,
             'status' => $given['status'] ?? 'enabled',
             'status_details' => ($given['status'] ?? null) === 'disabled' ? ['disabled' => ['reason' => 'user']] : null,
@@ -99,6 +104,8 @@ final readonly class EventDestinations implements Endpoints
             // https://docs.stripe.com/api-v2-overview "Remove a key-value pair by setting the value to null."
             $new['metadata'] = array_filter($new['metadata'] + $destination->map('metadata'), fn (mixed $value): bool => $value !== null);
         }
+        // Null takes a value away: https://docs.stripe.com/api-v2-overview
+        $new += array_intersect_key(['description' => '', 'metadata' => []], array_filter($request->params, fn (mixed $value): bool => $value === null));
         if (is_array($given['webhook_endpoint'] ?? null)) {
             $new['webhook_endpoint'] = $given['webhook_endpoint'] + $destination->map('webhook_endpoint');
         }
@@ -141,6 +148,12 @@ final readonly class EventDestinations implements Endpoints
     /** @param  array<string, mixed>  $given */
     private function ensureAddress(array $given, RecordedRequest $request): void
     {
+        if (($given['enabled_events'] ?? null) === []) {
+            throw UnsupportedRequest::detail($request->method, $request->path, 'enabled_events without any event');
+        }
+        if (is_string($given['snapshot_api_version'] ?? null) && ApiVersion::tryFrom($given['snapshot_api_version']) === null) {
+            throw UnsupportedRequest::detail($request->method, $request->path, "the snapshot_api_version {$given['snapshot_api_version']}");
+        }
         $url = is_array($given['webhook_endpoint'] ?? null) ? $given['webhook_endpoint']['url'] ?? null : null;
         if ($url !== null && (! is_string($url) || filter_var($url, FILTER_VALIDATE_URL) === false || preg_match('#^https?://#', $url) !== 1)) {
             throw UnsupportedRequest::detail($request->method, $request->path, 'a webhook endpoint whose url is not a full address');

@@ -32,20 +32,22 @@ final class TokenPage
         $ids = array_keys($all);
         $start = 0;
         if (isset($given['page'])) {
-            [$isBack, $id, $of] = self::read($given['page']) ?? throw StripeError::invalidFields(['page' => 'Invalid value for page token parameter.']);
+            [$isBack, $id, $of, $left] = self::read($given['page']) ?? throw StripeError::invalidFields(['page' => 'Invalid value for page token parameter.']);
             if ($of !== self::sign($request, $filters)) {
                 throw StripeError::invalidFields(['page' => 'Invalid query parameter filter provided.']);
             }
             // A token names the object at the edge, so that what came later does not move the page.
-            $position = (int) array_search($id, $ids, true);
+            $position = array_search($id, $ids, true);
+            // When that object is gone, the page goes on with the one after it.
+            $position = $position === false ? max(0, count($ids) - $left + 1) : $position;
             $start = $isBack ? max(0, $position - $limit) : $position;
         }
-        $url = fn (bool $isBack, string $id): string => $request->path.'?'.http_build_query(['page' => self::token($isBack, $id, self::sign($request, $filters)), ...$filters, 'limit' => $limit]);
+        $url = fn (bool $isBack, int $at): string => $request->path.'?'.http_build_query(['page' => self::token($isBack, $ids[$at], self::sign($request, $filters), count($ids) - $at), ...$filters, 'limit' => $limit]);
 
         return new Response(200, [
             'data' => array_values(array_slice($all, $start, $limit)),
-            'next_page_url' => isset($ids[$start + $limit]) ? $url(false, $ids[$start + $limit]) : null,
-            'previous_page_url' => $start > 0 && isset($ids[$start]) ? $url(true, $ids[$start]) : null,
+            'next_page_url' => isset($ids[$start + $limit]) ? $url(false, $start + $limit) : null,
+            'previous_page_url' => $start > 0 && isset($ids[$start]) ? $url(true, $start) : null,
         ]);
     }
 
@@ -55,12 +57,13 @@ final class TokenPage
         return substr(hash('sha256', $request->account().$request->path.json_encode($filters, JSON_INVALID_UTF8_SUBSTITUTE)), 0, 16);
     }
 
-    private static function token(bool $isBack, string $id, string $of): string
+    /** @param  int  $left  How many objects there are from this one on. */
+    private static function token(bool $isBack, string $id, string $of, int $left): string
     {
-        return 'page_'.bin2hex(($isBack ? '<' : '>')."{$of}{$id}");
+        return 'page_'.bin2hex(($isBack ? '<' : '>')."{$of}{$left}:{$id}");
     }
 
-    /** @return array{bool, string, string}|null */
+    /** @return array{bool, string, string, int}|null */
     private static function read(mixed $token): ?array
     {
         if (! is_string($token) || preg_match('/^page_(?:3c|3e)((?:[0-9a-f]{2}){17,})$/D', $token, $parts) !== 1) {
@@ -68,6 +71,8 @@ final class TokenPage
         }
         $text = (string) hex2bin($parts[1]);
 
-        return [str_starts_with($token, 'page_3c'), substr($text, 16), substr($text, 0, 16)];
+        [$left, $id] = explode(':', substr($text, 16), 2) + [1 => ''];
+
+        return ctype_digit($left) ? [str_starts_with($token, 'page_3c'), $id, substr($text, 0, 16), (int) $left] : null;
     }
 }

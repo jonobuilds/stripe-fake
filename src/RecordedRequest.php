@@ -149,13 +149,13 @@ final readonly class RecordedRequest
         return self::find($this->headers, $name);
     }
 
-    /** The connected account that the request was made for, or null for your own. */
-    /** The request that reads what this one made. */
+    /** The request that reads what this one made, with the same fields. */
     public function reading(string $id): self
     {
-        return new self('GET', "{$this->path}/{$id}", [], $this->headers, null, $this->configuredRetries, false);
+        return new self('GET', "{$this->path}/{$id}", array_intersect_key($this->params, ['include' => 1]), $this->headers, null, $this->configuredRetries, false);
     }
 
+    /** The connected account that the request was made for, or null for your own. */
     public function account(): ?string
     {
         return $this->header('Stripe-Account');

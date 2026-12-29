@@ -327,9 +327,6 @@ final class SetupIntents implements Endpoints
         if ($card->isDetached || $card->isOrphaned) {
             throw StripeError::detachedCardInSetup($setup, $version);
         }
-        if ($card->type() === PaymentTypes::BANK_ACCOUNT) {
-            return $this->attemptWithBank($setup, $card, $params, $version, $isNew);
-        }
         if ($this->accounts->takesNoPayments($setup->account)) {
             $setup->start();
             $setup->fail(StripeError::chargesDisabledError());
@@ -340,6 +337,9 @@ final class SetupIntents implements Endpoints
             $this->events->setup($setup);
 
             throw StripeError::chargesDisabled($setup, $version);
+        }
+        if ($card->type() === PaymentTypes::BANK_ACCOUNT) {
+            return $this->attemptWithBank($setup, $card, $params, $version, $isNew);
         }
         $planned = $this->outcomes->take() ?? TestCards::setup($card);
 

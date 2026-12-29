@@ -57,6 +57,9 @@ final class Accounts implements Endpoints
     /** @var (Closure(Record): (list<string>|null))|null */
     private ?Closure $needs = null;
 
+    /** @var (Closure(Record): void)|null */
+    private ?Closure $gone = null;
+
     private readonly ExternalAccounts $banks;
 
     private readonly Persons $persons;
@@ -118,22 +121,43 @@ final class Accounts implements Endpoints
         if ($this->library->onAnyAccount('account', $id) === null) {
             throw StripeError::noSuch(400, $kind, $id, $param);
         }
-        if ($kind === 'destination' && $this->library->record('capability', "{$id}/transfers", $id)?->text('status') !== 'active') {
+        if ($kind === 'destination' && ! $this->getsTransfers($id)) {
             throw StripeError::transfersDisabled();
         }
+    }
+
+    /**
+     * The three capabilities come from the error of Stripe. A standard account is asked for none of them here, so a ready one gets transfers.
+     *
+     * @link https://docs.stripe.com/connect/account-capabilities
+     */
+    private function getsTransfers(string $id): bool
+    {
+        $account = $this->library->onAnyAccount('account', $id);
+        $isActive = fn (string $name): bool => $this->library->record('capability', "{$id}/{$name}", $id)?->text('status') === 'active';
+
+        return $isActive('transfers') || $isActive('crypto_transfers') || $isActive('legacy_payments')
+            || ($account?->text('type') === 'standard' && $account->is('charges_enabled'));
     }
 
     /** Whether Stripe refuses payments for an account, because it still needs information about it. */
     public function takesNoPayments(?string $id): bool
     {
-        return $id !== null && $this->library->onAnyAccount('account', $id)?->is('charges_enabled') === false;
+        if ($id === null) {
+            return false;
+        }
+        if ($this->library->onAnyAccount(CoreAccounts::KIND, $id) !== null) {
+            return $this->library->record('capability', "{$id}/card_payments", $id)?->text('status') !== 'active';
+        }
+
+        return $this->library->onAnyAccount('account', $id)?->is('charges_enabled') === false;
     }
 
-    /** A closed account cannot be used any more. Checked in Stripe test mode on 2026-12-29. */
-    public function ensureOpen(string $id): void
+    /** An account that is closed, or only a customer, makes no requests. Checked in Stripe test mode on 2026-12-29. */
+    public function ensureUsable(string $id): void
     {
-        if ($this->library->onAnyAccount(CoreAccounts::KIND, $id)?->is('closed') === true) {
-            throw StripeError::noAccessTo($id);
+        if ($this->library->onAnyAccount(CoreAccounts::KIND, $id) !== null) {
+            $this->find($id);
         }
     }
 
@@ -205,6 +229,9 @@ final class Accounts implements Endpoints
         $belowV2 = $this->library->onAnyAccount(CoreAccounts::KIND, $account->id);
         if ($belowV2 !== null) {
             $this->library->forget($belowV2);
+            if ($this->gone !== null) {
+                ($this->gone)($belowV2);
+            }
         }
         $this->library->forget($account);
 
@@ -475,9 +502,11 @@ final class Accounts implements Endpoints
     /**
      * @param  Closure(Record, Closure(): void): void  $around  Sees every change that a test or Stripe makes to an account.
      * @param  Closure(Record): (list<string>|null)  $needs  What an account that was made below /v2 still needs. Null for others.
+     * @param  Closure(Record): void  $gone  Hears of an account that was made below /v2 and that its owner disconnects.
      */
-    public function watch(Closure $around, Closure $needs): void
+    public function watch(Closure $around, Closure $needs, Closure $gone): void
     {
+        $this->gone = $gone;
         $this->around = $around;
         $this->needs = $needs;
     }

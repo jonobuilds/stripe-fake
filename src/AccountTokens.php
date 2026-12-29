@@ -41,8 +41,10 @@ final readonly class AccountTokens
         return new Response(200, $token->toArray($version));
     }
 
-    public function retrieve(ApiVersion $version, string $kind, string $id, ?string $of = null): Response
+    public function retrieve(RecordedRequest $request, ApiVersion $version, string $endpoint, string $kind, string $id, ?string $of = null): Response
     {
+        JsonInput::read($request, $version, $endpoint);
+
         return new Response(200, ($this->library->record($kind, $id, $of) ?? throw StripeError::unknownIdBelowV2())->toArray($version));
     }
 
@@ -63,9 +65,18 @@ final readonly class AccountTokens
         if ($token->is('used') || strtotime((string) $token->text('expires_at')) <= time()) {
             throw UnsupportedRequest::detail($request->method, $request->path, "the {$param} {$id}, which was used before or is too old,");
         }
-        $token->values['used'] = true;
 
         return Tree::merge(self::accepted($token->map('given')), $given);
+    }
+
+    /** After the request, because one that Stripe refuses leaves the token for the next. */
+    public function use(RecordedRequest $request, string $param, string $kind): void
+    {
+        $id = $request->params[$param] ?? null;
+        $token = is_string($id) ? $this->library->onAnyAccount($kind, $id) : null;
+        if ($token !== null) {
+            $token->values['used'] = true;
+        }
     }
 
     /**

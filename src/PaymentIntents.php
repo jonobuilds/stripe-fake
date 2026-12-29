@@ -688,6 +688,12 @@ final class PaymentIntents implements Endpoints
     {
         $card = $this->cardFor($payment);
         $this->lastAttempted = $payment;
+        // A subscription is incomplete then, and its invoice open. Checked in Stripe test mode on 2026-12-29.
+        if ($this->connect->accounts->takesNoPayments($payment->account ?? $payment->terms->onBehalfOf)) {
+            $payment->fail(StripeError::chargesDisabledError());
+
+            return;
+        }
         $payment->isUnattended = $isOffSession && $isByStripe && $payment->invoice !== null;
 
         // A card that has just been authenticated does not ask again, unless the test says so.

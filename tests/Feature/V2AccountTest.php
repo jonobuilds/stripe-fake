@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
@@ -191,9 +192,9 @@ describe('accounts below v2', function () {
             ->and($account['requirements'])->toMatchArray(['entries' => [], 'summary' => null])
             ->and(stripe()->paymentIntents->create(['amount' => 1000, 'currency' => 'gbp', 'confirm' => true, 'payment_method' => 'pm_card_visa', 'return_url' => 'https://example.com', 'transfer_data' => ['destination' => $id]])->status)->toBe('succeeded');
 
-        $this->fake->connectedAccount($id)->needsInformation('identity.business_details.address.city');
+        $this->fake->connectedAccount($id)->needsInformation('identity.individual.given_name');
         expect($status())->toBe('restricted')
-            ->and(neededBelowV2(belowV2('get', "/v2/core/accounts/{$id}?include[0]=requirements")))->toBe(['identity.business_details.address.city']);
+            ->and(neededBelowV2(belowV2('get', "/v2/core/accounts/{$id}?include[0]=requirements")))->toBe(['identity.individual.given_name']);
     });
 
     it('closes', function () {
@@ -205,6 +206,7 @@ describe('accounts below v2', function () {
             ->and($closed['closed'])->toBeTrue()
             ->and(belowV2('get', "/v2/core/accounts/{$id}")['closed'])->toBeTrue()
             ->and(belowV2('get', '/v2/core/accounts?closed=false')['data'])->toBe([])
+            ->and(belowV2('get', '/v2/core/accounts')['data'])->toBe([])
             ->and(belowV2('get', '/v2/core/accounts?closed=true')['data'][0]['id'])->toBe($id)
             ->and(errorBelowV2(fn () => belowV2('post', "/v2/core/accounts/{$id}", ['display_name' => 'x'])))->toMatchArray([0 => 403, 1 => 'forbidden'])
             ->and(errorBelowV2(fn () => stripe()->balance->retrieve([], ['stripe_account' => $id])))->toMatchArray([0 => 403, 1 => 'account_invalid'])
@@ -247,7 +249,8 @@ describe('accounts below v2', function () {
 
         $back = belowV2('post', "/v2/core/accounts/{$id}/unreject", ['include' => ['configuration.merchant']]);
         expect($back['rejection'])->toBeNull()
-            ->and($back['configuration']['merchant']['capabilities']['card_payments']['status'])->toBe('active');
+            ->and($back['configuration']['merchant']['capabilities']['card_payments']['status'])->toBe('active')
+            ->and($reject('terms_of_service')['configuration']['merchant']['capabilities']['card_payments']['status_details'][0]['code'])->toBe('rejected_platform_terms_of_service');
     })->skip(fn (): bool => Version::isBefore('2026-12-16.endive'), 'Stripe has this from that version on.');
 
     it('names what it cannot do', function (array $given, string $name) {
@@ -414,4 +417,96 @@ describe('an account that Stripe still needs information about', function () {
         belowV2('post', "/v2/core/accounts/{$id}/close", ['applied_configurations' => ['merchant', 'recipient']]);
         expect(errorBelowV2(fn () => stripe()->customers->create([], ['stripe_account' => $id])))->toMatchArray([0 => 403, 1 => 'account_invalid']);
     });
+});
+
+describe('a change of an account below v2', function () {
+    // Checked in Stripe test mode on 2026-12-29.
+    it('is refused for what is set once', function (array $given, string $message) {
+        $id = accountBelowV2()['id'];
+
+        expect(errorBelowV2(fn () => belowV2('post', "/v2/core/accounts/{$id}", $given))[2])->toContain($message);
+    })->with([
+        'the dashboard' => [['dashboard' => 'full'], "'dashboard: You cannot change dashboard via API once it has been set.'"],
+        'who pays the fees' => [['defaults' => ['responsibilities' => ['fees_collector' => 'stripe', 'losses_collector' => 'stripe']]], "'defaults.responsibilities.fees_collector: You cannot change defaults.responsibilities.fees_collector via API once it has been set.'"],
+    ]);
+
+    it('is refused for null instead of a configuration', function () {
+        $id = accountBelowV2()['id'];
+
+        expect(errorBelowV2(fn () => belowV2('post', "/v2/core/accounts/{$id}", ['configuration' => ['merchant' => null]]))[2])->toContain("'configuration.merchant: You passed a null for 'configuration.merchant'.");
+    })->skip(fn (): bool => version_compare(Stripe::VERSION, '20.0.0', '<'), 'That stripe-php leaves null out.');
+
+    it('changes nothing when it is refused', function () {
+        $id = accountBelowV2()['id'];
+        $token = belowV2('post', '/v2/core/account_tokens', ['display_name' => 'Token'])['id'];
+        [, $code] = errorBelowV2(fn () => belowV2('post', "/v2/core/accounts/{$id}", ['account_token' => $token, 'display_name' => 'Changed', 'identity' => ['individual' => ['email' => 'nope']]]));
+
+        expect($code)->toBe('email_invalid')
+            ->and(belowV2('get', "/v2/core/accounts/{$id}")['display_name'])->toBe('Books')
+            ->and(belowV2('get', "/v2/core/account_tokens/{$token}")['used'])->toBeFalse();
+    });
+
+    it('keeps what its owner has given', function () {
+        $id = accountBelowV2()['id'];
+        $this->fake->connectedAccount($id)->finishesOnboarding();
+        $account = belowV2('post', "/v2/core/accounts/{$id}", ['display_name' => 'New', 'include' => ['identity', 'configuration.merchant']]);
+
+        expect($account['identity']['entity_type'])->toBe('individual')
+            ->and($account['configuration']['merchant']['capabilities']['card_payments']['status'])->toBe('active')
+            ->and(array_column(thinEvents()['data'], 'type')[0])->toBe('v2.core.account.updated')
+            ->and(stripe()->accounts->retrieve($id)->business_type)->toBe('individual');
+    });
+
+    it('ends its payments with the configuration', function () {
+        $id = belowV2('post', '/v2/core/accounts', array_replace(businessBelowV2(), ['configuration' => ['merchant' => ['capabilities' => ['card_payments' => ['requested' => true]]]]]))['id'];
+        $this->fake->connectedAccount($id)->finishesOnboarding();
+        $pay = fn () => stripe()->paymentIntents->create(['amount' => 1000, 'currency' => 'gbp', 'confirm' => true, 'payment_method' => 'pm_card_visa', 'return_url' => 'https://example.com'], ['stripe_account' => $id]);
+        expect($pay()->status)->toBe('succeeded');
+
+        belowV2('post', "/v2/core/accounts/{$id}", ['configuration' => ['merchant' => ['applied' => false]]]);
+        expect(errorBelowV2($pay)[1])->toBe('v2_account_missing_configuration');
+    });
+});
+
+// Checked in Stripe test mode on 2026-12-29.
+it('leaves a subscription incomplete on an account that takes no payments', function () {
+    $there = ['stripe_account' => accountBelowV2()['id']];
+    $customer = stripe()->customers->create(['payment_method' => 'pm_card_visa', 'invoice_settings' => ['default_payment_method' => 'pm_card_visa']], $there)->id;
+    $price = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 500, 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => 'Plan']], $there)->id;
+    $subscription = stripe()->subscriptions->create(['customer' => $customer, 'items' => [['price' => $price]], 'expand' => ['latest_invoice']], $there);
+
+    expect($subscription->status)->toBe('incomplete')->and($subscription->latest_invoice->status)->toBe('open');
+});
+
+it('completes no Checkout Session on an account that takes no payments', function () {
+    $id = accountBelowV2()['id'];
+    $session = stripe()->checkout->sessions->create(['mode' => 'payment', 'success_url' => 'https://example.com', 'line_items' => [['quantity' => 1, 'price_data' => ['currency' => 'gbp', 'unit_amount' => 500, 'product_data' => ['name' => 'x']]]]], ['stripe_account' => $id])->id;
+
+    expect(fn () => $this->fake->checkout($session)->completes())->toThrow(StripeFakeException::class, 'finishesOnboarding()');
+    $this->fake->connectedAccount($id)->finishesOnboarding();
+    $this->fake->checkout($session)->completes();
+});
+
+// Checked in Stripe test mode on 2026-12-29.
+it('lets an account that is only a customer make no requests', function () {
+    $id = belowV2('post', '/v2/core/accounts', ['configuration' => ['customer' => new stdClass]])['id'];
+
+    expect(errorBelowV2(fn () => stripe()->customers->create([], ['stripe_account' => $id])))->toMatchArray([0 => 400, 1 => 'v2_account_missing_configuration']);
+});
+
+it('sends transfers to a standard account that is ready', function () {
+    $id = stripe()->accounts->create(['type' => 'standard', 'country' => 'GB'])->id;
+    $this->fake->connectedAccount($id)->finishesOnboarding();
+
+    expect(stripe()->paymentIntents->create(['amount' => 1000, 'currency' => 'gbp', 'confirm' => true, 'payment_method' => 'pm_card_visa', 'return_url' => 'https://example.com', 'transfer_data' => ['destination' => $id]])->status)->toBe('succeeded');
+});
+
+it('goes on with the next person when one is deleted between two pages', function () {
+    $path = '/v2/core/accounts/'.accountBelowV2()['id'].'/persons';
+    $ids = array_map(fn (int $number): string => belowV2('post', $path, ['given_name' => "P{$number}"])['id'], range(1, 4));
+    $page = belowV2('get', "{$path}?limit=1");
+    belowV2('delete', "{$path}/{$ids[2]}");
+
+    expect($page['data'][0]['id'])->toBe($ids[3])
+        ->and(belowV2('get', $page['next_page_url'])['data'][0]['id'])->toBe($ids[1]);
 });

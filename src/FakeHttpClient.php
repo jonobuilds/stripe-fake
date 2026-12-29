@@ -169,7 +169,7 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
             throw UnsupportedRequest::detail($request->method, $request->path, 'a Stripe-Account header that is not an account ID');
         }
         if ($request->account() !== null) {
-            $this->accounts->ensureOpen($request->account());
+            $this->accounts->ensureUsable($request->account());
         }
 
         $sent = (string) $request->header('Stripe-Version');

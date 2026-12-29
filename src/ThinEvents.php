@@ -32,9 +32,11 @@ final class ThinEvents implements Endpoints
     {
         return [
             'GET /v2/core/events' => $this->list(...),
-            'GET /v2/core/events/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => new Response(200, $this->versioned(
-                $this->all($request->account())[$id] ?? throw StripeError::notFound('event', $id), $version,
-            )),
+            'GET /v2/core/events/{id}' => function (RecordedRequest $request, ApiVersion $version, string $id): Response {
+                JsonInput::read($request, $version, 'GET /v2/core/events/{id}');
+
+                return new Response(200, $this->versioned($this->all($request->account())[$id] ?? throw StripeError::notFound('event', $id), $version));
+            },
         ];
     }
 

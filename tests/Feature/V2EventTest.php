@@ -98,9 +98,12 @@ describe('events below v2', function () {
 
     it('lets stripe-php go through all of them', function () {
         array_map(fn (): string => customer(), range(1, 13));
-        $all = iterator_to_array(stripe()->v2->core->events->all(['object_id' => customer(), 'limit' => 1])->autoPagingIterator(), false);
+        $customer = customer();
+        stripe()->customers->update($customer, ['name' => 'Sam']);
+        stripe()->customers->delete($customer);
+        $all = iterator_to_array(stripe()->v2->core->events->all(['object_id' => $customer, 'limit' => 1])->autoPagingIterator(), false);
 
-        expect($all)->toHaveCount(1)
+        expect(array_map(fn (object $event): string => $event->type, $all))->toBe(['v1.customer.deleted', 'v1.customer.updated', 'v1.customer.created'])
             ->and(thinEvents()['data'])->toHaveCount(10);
     });
 

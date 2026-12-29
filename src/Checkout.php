@@ -540,6 +540,10 @@ final class Checkout implements Endpoints
         if ($card === null && $this->needsCard($session, $cart)) {
             throw new StripeFakeException("The Checkout Session {$id} asks for a card, so the customer cannot complete it without one.");
         }
+        $payer = $session->account ?? (is_string($behalf = $cart->data('payment_intent_data')['on_behalf_of'] ?? $cart->data('subscription_data')['on_behalf_of'] ?? null) ? $behalf : null);
+        if ($card !== null && $this->accounts->takesNoPayments($payer)) {
+            throw new StripeFakeException("The account {$payer} cannot take payments yet, because Stripe still needs information about it. Call connectedAccount('{$payer}')->finishesOnboarding() first.");
+        }
         $this->ensureChosen($session, $cart);
         $billing = $this->billingDetails($session, $details);
         $cart->sentTo = $this->sentTo($session, $details);

@@ -52,7 +52,7 @@ final class CoreAccounts implements Endpoints
             $account = $this->library->onAnyAccount(self::KIND, $known->id);
 
             return $account === null ? null : AccountNeeds::inV1(AccountNeeds::of($account->values, $this->persons->representative($account)?->values, $this->library->records('bank_account', $known->id) !== []));
-        });
+        }, fn (Record $gone) => $this->tell($gone, 'disconnected', '', isAsked: false));
     }
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -72,7 +72,7 @@ final class CoreAccounts implements Endpoints
             'POST '.self::PATH.'/{id}/reject' => $this->reject(...),
             'POST '.self::PATH.'/{id}/unreject' => $this->unreject(...),
             'POST /v2/core/account_tokens' => fn (RecordedRequest $request, ApiVersion $version): Response => $this->tokens->create($request, $version, 'POST /v2/core/account_tokens', AccountTokens::OF_ACCOUNT),
-            'GET /v2/core/account_tokens/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->tokens->retrieve($version, AccountTokens::OF_ACCOUNT, $id),
+            'GET /v2/core/account_tokens/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->tokens->retrieve($request, $version, 'GET /v2/core/account_tokens/{id}', AccountTokens::OF_ACCOUNT, $id),
             'POST /v2/core/account_links' => $this->link(...),
         ];
     }
@@ -99,7 +99,7 @@ final class CoreAccounts implements Endpoints
         }
         $wanted = Tree::words($given, 'applied_configurations');
         $found = array_filter(array_reverse($this->library->records(self::KIND, null)), fn (Record $account): bool => array_diff($wanted, self::applied($account)) === []
-            && (! isset($given['closed']) || $given['closed'] === $account->is('closed')));
+            && ($given['closed'] ?? false) === $account->is('closed'));
 
         return TokenPage::of(array_map(fn (Record $account): array => $this->shown($account, [], $version), $found), $request, $given);
     }
@@ -118,6 +118,7 @@ final class CoreAccounts implements Endpoints
         $this->library->add($account);
         $this->sync($account);
         $this->tellOfNew($account);
+        $this->tokens->use($request, 'account_token', AccountTokens::OF_ACCOUNT);
 
         return new Response(200, $this->shown($account, $given, $version));
     }
@@ -127,12 +128,48 @@ final class CoreAccounts implements Endpoints
     {
         $account = $this->find($id, $request, true);
         $given = Tree::merge($this->read($request, $version, 'POST '.self::PATH.'/{id}'), Tree::nulls(array_diff_key($request->params, ['include' => 1])));
+        $this->ensureChangeable($account, $given, $request);
         $this->follow($account, function () use ($account, $given, $request): void {
             $this->change($account, $given, $request);
             $this->sync($account);
         });
+        $this->tokens->use($request, 'account_token', AccountTokens::OF_ACCOUNT);
 
         return new Response(200, $this->shown($account, $given, $version));
+    }
+
+    /**
+     * The errors come from Stripe test mode, checked on 2026-12-29.
+     *
+     * @param  array<array-key, mixed>  $given
+     */
+    private function ensureChangeable(Record $account, array $given, RecordedRequest $request): void
+    {
+        $problems = [];
+        foreach (self::CONFIGURATIONS as $name) {
+            $configuration = Tree::map($given, 'configuration');
+            if (array_key_exists($name, $configuration) && $configuration[$name] === null) {
+                $problems["configuration.{$name}"] = "You passed a null for 'configuration.{$name}'. We assume null values are an attempt to deactivate {$name} configuration, but in order to do that, you should pass in 'applied: false' instead. Otherwise, You should remove 'configuration.{$name}' from your request or supply a non-null value.";
+            }
+        }
+        foreach (['dashboard', 'defaults.responsibilities.fees_collector', 'defaults.responsibilities.losses_collector'] as $path) {
+            $old = Tree::get($account->values, $path);
+            $new = Tree::get($given, $path);
+            if ($old !== null && $new !== null && $new !== $old) {
+                $problems[$path] = "You cannot change {$path} via API once it has been set.";
+            }
+        }
+        if ($problems !== []) {
+            throw StripeError::invalidFields($problems);
+        }
+        foreach (['configuration', 'configuration.customer.capabilities', 'configuration.merchant.capabilities', 'configuration.recipient.capabilities', 'dashboard', 'defaults', 'defaults.responsibilities', 'identity', 'identity.country', 'identity.individual'] as $path) {
+            $names = explode('.', $path);
+            $last = array_pop($names);
+            $inside = $names === [] ? $given : Tree::map($given, implode('.', $names));
+            if (array_key_exists($last, $inside) && $inside[$last] === null) {
+                throw UnsupportedRequest::detail($request->method, $request->path, "null for {$path}");
+            }
+        }
     }
 
     /** @return array<array-key, mixed> */
@@ -160,7 +197,8 @@ final class CoreAccounts implements Endpoints
         $person = Tree::map($given, 'identity.individual');
         $given = Tree::without($given, 'identity.individual');
         $new = array_diff_key(Tree::merge($account->values, array_diff_key($given, ['include' => 1, 'metadata' => 1])), ['include' => 1]);
-        $new['metadata'] = array_filter(Tree::merge($account->map('metadata'), Tree::map($given, 'metadata')), fn (mixed $value): bool => $value !== null);
+        $isCleared = array_key_exists('metadata', $given) && $given['metadata'] === null;
+        $new['metadata'] = array_filter(Tree::merge($isCleared ? [] : $account->map('metadata'), Tree::map($given, 'metadata')), fn (mixed $value): bool => $value !== null);
         $applied = self::applied($account);
         $wanted = $account->map('wanted');
         foreach (self::CONFIGURATIONS as $name) {
@@ -245,6 +283,7 @@ final class CoreAccounts implements Endpoints
             throw StripeError::invalidFields(['defaults.responsibilities.losses_collector' => 'Losses collector can only be "application" for the set of configurations this account has.']);
         }
         CorePersons::ensureEmail($given['contact_email'] ?? null, 'contact_email');
+        CorePersons::ensureEmail(Tree::get($request->params, 'identity.individual.email'), 'identity.individual.email');
         $url = Tree::get($given, 'defaults.profile.business_url');
         // Stripe refuses https://example.com, and accepted https://accessible.stripe.com.
         if (is_string($url) && (preg_match('#^https?://[^/]+\.[^/]+#', $url) !== 1 || filter_var($url, FILTER_VALIDATE_URL) === false || preg_match('#^https?://(www\.)?example\.com(/|$)#', $url) === 1)) {
@@ -302,7 +341,8 @@ final class CoreAccounts implements Endpoints
                 'support_url' => Tree::get($merchant, 'support.url'),
                 'url' => Tree::get($values, 'defaults.profile.business_url'),
             ],
-            'business_type' => Tree::get($values, 'identity.entity_type'),
+            'business_type' => Tree::get($values, 'identity.entity_type') ?? ($known->is('is_ready') ? $known->text('business_type') : null),
+            'country' => Tree::get($values, 'identity.country') ?? $known->text('country'),
             'default_currency' => is_string($currency) ? strtolower($currency) : $known->text('default_currency'),
             'email' => $account->text('contact_email'),
             'metadata' => $account->map('metadata'),
@@ -606,7 +646,7 @@ final class CoreAccounts implements Endpoints
         return match (true) {
             $known === null || $known->is($isEnabled) => ['status' => 'active', 'status_details' => []],
             $rejection !== null => ['status' => 'rejected', 'status_details' => [[
-                'code' => 'rejected_platform_'.substr($rejection, (int) strrpos($rejection, '_', strlen('rejected.')) + 1), 'resolution' => 'contact_stripe',
+                'code' => 'rejected_'.substr($rejection, strlen('rejected.')), 'resolution' => 'contact_stripe',
             ]]],
             $needs !== [] => ['status' => 'restricted', 'status_details' => [['code' => 'requirements_past_due', 'resolution' => 'provide_info']]],
             default => ['status' => 'pending', 'status_details' => [['code' => 'requirements_pending_verification', 'resolution' => 'no_resolution']]],

@@ -108,6 +108,6 @@ final class AccountNeeds
 
     public static function belowV2(string $name): string
     {
-        return strtr($name, array_flip(self::NAMES));
+        return preg_match('/^(configuration|defaults|identity)\./', $name) === 1 ? $name : strtr($name, array_flip(self::NAMES));
     }
 }

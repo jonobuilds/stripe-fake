@@ -30,13 +30,17 @@ final readonly class CorePersons
         return [
             'GET '.self::PATH => $this->list(...),
             'POST '.self::PATH => $this->create(...),
-            'GET '.self::PATH.'/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id, string $person): Response => new Response(200, $this->find($this->accounts->find($id, $request), $person)->toArray($version)),
+            'GET '.self::PATH.'/{id}' => function (RecordedRequest $request, ApiVersion $version, string $id, string $person): Response {
+                JsonInput::read($request, $version, 'GET '.self::PATH.'/{id}');
+
+                return new Response(200, $this->find($this->accounts->find($id, $request), $person)->toArray($version));
+            },
             'POST '.self::PATH.'/{id}' => $this->update(...),
             'DELETE '.self::PATH.'/{id}' => $this->delete(...),
             'POST '.self::TOKENS => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->tokens->create(
                 $request, $version, 'POST '.self::TOKENS, AccountTokens::OF_PERSON, $id, fn (string $account): Record => $this->accounts->find($account, $request, true),
             ),
-            'GET '.self::TOKENS.'/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id, string $token): Response => $this->tokens->retrieve($version, AccountTokens::OF_PERSON, $token, $this->accounts->find($id, $request)->id),
+            'GET '.self::TOKENS.'/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id, string $token): Response => $this->tokens->retrieve($request, $version, 'GET '.self::TOKENS.'/{id}', AccountTokens::OF_PERSON, $token, $this->accounts->find($id, $request)->id),
         ];
     }
 
@@ -57,6 +61,7 @@ final readonly class CorePersons
         $this->accounts->follow($account, function () use ($account, $given, &$person): void {
             $person = $this->add($account, $given);
         });
+        $this->tokens->use($request, 'person_token', AccountTokens::OF_PERSON);
 
         return new Response(200, $person instanceof Record ? $person->toArray($version) : []);
     }
@@ -80,6 +85,7 @@ final readonly class CorePersons
         $account = $this->accounts->find($id, $request, true);
         $person = $this->find($account, $personId);
         $this->accounts->follow($account, fn () => $this->change($person, $given));
+        $this->tokens->use($request, 'person_token', AccountTokens::OF_PERSON);
 
         return new Response(200, $person->toArray($version));
     }
@@ -115,7 +121,6 @@ final readonly class CorePersons
      */
     public function represent(Record $account, array $given): void
     {
-        self::ensureEmail($given['email'] ?? null, 'identity.individual.email');
         $person = $this->representative($account);
         $person === null ? $this->add($account, Tree::set($given, 'relationship.representative', true)) : $this->change($person, $given);
     }
@@ -165,6 +170,9 @@ final readonly class CorePersons
     {
         if (is_array($given['id_numbers'] ?? null)) {
             $given['id_numbers'] = array_map(self::withoutValue(...), $given['id_numbers']);
+        }
+        if (array_key_exists('metadata', $given) && $given['metadata'] === null) {
+            $values['metadata'] = [];
         }
         $new = Tree::merge($values, $given);
         $new['metadata'] = array_filter(Tree::map($new, 'metadata'), fn (mixed $value): bool => $value !== null);
