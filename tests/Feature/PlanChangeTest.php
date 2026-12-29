@@ -417,3 +417,26 @@ it('stops the test when something else would have to wait too', function () {
         ->toThrow(UnsupportedRequest::class, 'waits for its payment')
         ->and(StripeFake::finish())->toHaveCount(1);
 });
+
+// https://docs.stripe.com/billing/subscriptions/prorations#credit-prorations and https://docs.stripe.com/billing/subscriptions/pending-updates
+it('gives back what an upgrade cost that had to wait for its payment', function (int $off, array $amounts) {
+    $coupon = $off === 0 ? null : stripe()->coupons->create(['percent_off' => $off, 'duration' => 'forever'])->id;
+    $subscription = weekPlan(extra: $coupon === null ? [] : (Version::isBefore('2025-03-31.basil') ? ['coupon' => $coupon] : ['discounts' => [['coupon' => $coupon]]]));
+    changeCard($subscription, BROKEN);
+    $waits = stripe()->subscriptions->update($subscription->id, UNTIL_PAID + ['billing_cycle_anchor' => Version::isBefore('2026-09-30.endive') ? 'now' : ['type' => 'now'], 'items' => [['id' => $subscription->items->data[0]->id, 'price' => weekly(1400)]]]);
+    changeCard($waits, 'pm_card_visa');
+    stripe()->invoices->pay($waits->latest_invoice);
+
+    changeItem(again($subscription), ['price' => weekly(700)]);
+
+    // Four of the seven days are left. "Stripe uses the subscription's discounted price, not the original price."
+    expect(waiting($subscription))->toEqualCanonicalizing($amounts);
+})->with(['in full' => [0, [-800, 400]], 'with a coupon' => [50, [-400, 200]]]);
+
+// https://docs.stripe.com/api/events/types#event_types-customer.subscription.trial_will_end "immediately when a trial is ended early (for example, with trial_end=now)"
+it('says that a trial ends when it ends at once', function (array $change, bool $ends) {
+    $subscription = weekPlan(extra: ['trial_period_days' => 14]);
+    $change = $change === [] ? ['trial_end' => $subscription->trial_end + DAY] : $change;
+
+    expect(in_array('customer.subscription.trial_will_end', listenTo(fn () => stripe()->subscriptions->update($subscription->id, $change)), true))->toBe($ends);
+})->with(['now' => [['trial_end' => 'now'], true], 'later' => [[], false]]);

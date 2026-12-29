@@ -273,3 +273,15 @@ it('does not let the application change or cancel the payment of an invoice', fu
     'cancel' => [fn (string $id) => stripe()->paymentIntents->cancel($id)],
     'change the amount' => [fn (string $id) => stripe()->paymentIntents->update($id, ['amount' => 5])],
 ]);
+
+// https://docs.stripe.com/billing/subscriptions/webhooks "Sent when the invoice requires customer authentication."
+it('says that the customer has to authenticate a payment that they made themselves', function () {
+    $subscription = subscribe(null, ['payment_behavior' => 'default_incomplete']);
+    expect(invoiceOf($subscription)->attempted)->toBeFalse();
+
+    $events = listenTo(fn () => stripe()->paymentIntents->confirm(paymentOf($subscription)->id, ['payment_method' => 'pm_card_authenticationRequired', 'return_url' => 'https://shop.test/back']));
+
+    expect($events)->toContain('payment_intent.requires_action', 'invoice.payment_action_required')
+        ->and(invoiceOf($subscription)->attempted)->toBeTrue()
+        ->and(stripe()->subscriptions->retrieve($subscription->id)->status)->toBe('incomplete');
+});

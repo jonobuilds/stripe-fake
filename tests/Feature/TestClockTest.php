@@ -123,3 +123,45 @@ it('deletes a clock with its customers', function () {
     expect(stripe()->customers->retrieve($customer)->deleted)->toBeTrue()
         ->and(stripe()->testHelpers->testClocks->all()->data)->toBe([]);
 });
+
+// https://docs.stripe.com/api/subscriptions/object#subscription_object-status "If the first invoice is not paid within 23 hours, the subscription transitions to incomplete_expired."
+it('gives the customer 23 hours for the first payment', function () {
+    $start = strtotime('2026-01-15 12:00 UTC');
+    [$clock, $customer] = onClock($start, BROKEN);
+    $id = stripe()->subscriptions->create(['customer' => $customer, 'items' => [['price' => monthly()]], 'payment_behavior' => 'default_incomplete'])->id;
+
+    advance($clock, $start + 23 * HOUR - 60);
+    expect(stripe()->subscriptions->retrieve($id)->status)->toBe('incomplete');
+
+    advance($clock, $start + 23 * HOUR + 60);
+    $expired = stripe()->subscriptions->retrieve($id);
+    expect([$expired->status, $expired->ended_at])->toBe(['incomplete_expired', $start + 23 * HOUR])
+        ->and(stripe()->invoices->retrieve($expired->latest_invoice)->status)->toBe('void');
+});
+
+// https://docs.stripe.com/billing/subscriptions/subscription-schedules
+it('goes through every phase of a schedule in turn', function () {
+    $start = strtotime('2026-01-15 12:00 UTC');
+    [$clock, $customer] = onClock($start);
+    $schedule = stripe()->subscriptionSchedules->create(['customer' => $customer, 'start_date' => 'now', 'phases' => array_map(
+        fn (int $amount, string $end): array => ['items' => [['price' => monthly($amount)]], 'end_date' => strtotime("{$end} 12:00 UTC")],
+        [1000, 2000, 3000],
+        ['2026-02-15', '2026-04-15', '2026-05-15'],
+    )])->id;
+    $seen = [];
+    foreach (['2026-02-20', '2026-03-20', '2026-04-20', '2026-05-20'] as $day) {
+        advance($clock, strtotime($day.' UTC'));
+        $now = stripe()->subscriptionSchedules->retrieve($schedule);
+        $seen[] = [$now->status, stripe()->subscriptions->retrieve($now->subscription ?? $now->released_subscription)->items->data[0]->price->unit_amount];
+    }
+
+    expect($seen)->toBe([['active', 2000], ['active', 2000], ['active', 3000], ['released', 3000]]);
+});
+
+// https://docs.stripe.com/api/invoiceitems/object#invoiceitem_object-test_clock
+it('names the clock of an invoice item', function () {
+    [$clock, $customer] = onClock(strtotime('2026-01-15 12:00 UTC'));
+    $item = fn (string $of): ?string => stripe()->invoiceItems->create(['customer' => $of, 'amount' => 500, 'currency' => 'gbp'])->test_clock;
+
+    expect([$item($customer), $item(customer())])->toBe([$clock, null]);
+});
