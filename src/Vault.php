@@ -155,6 +155,9 @@ final class Vault
         if ($card->customer !== null) {
             throw StripeError::cardOfAnotherCustomer($card->id);
         }
+        if ($card->isUnverified()) {
+            throw StripeError::refusedValue('A bank account has to be verified before it can be attached to a customer.'); // Checked in Stripe test mode on 2026-12-29.
+        }
         // After a setup it is allowed: https://docs.stripe.com/payments/paymentintents/lifecycle
         if ($card->setUpFor === null) {
             $this->ensureUnused($card, $params);

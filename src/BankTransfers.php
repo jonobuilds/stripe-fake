@@ -34,6 +34,12 @@ final readonly class BankTransfers implements Endpoints
     {
         return [
             self::APPLY => $this->apply(...),
+            'POST /v1/payment_intents/{id}/cancel' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->payments->cancel(
+                $request,
+                $id,
+                $version,
+                fn (PaymentIntent $canceled) => $this->reconcile((string) $canceled->customer, $canceled->currency, $request),
+            ),
             CashBalances::FUND => fn (RecordedRequest $request, ApiVersion $version, string $customer): Response => $this->cash->fund(
                 $request,
                 $version,
@@ -78,7 +84,8 @@ final readonly class BankTransfers implements Endpoints
     }
 
     /**
-     * A bank transfer goes to the payment that waits for it. When several wait, Stripe follows a long list of rules, which the fake
+     * Cash that comes in goes to the payment that waits for it, and so does cash that a canceled payment gives back (checked in Stripe test
+     * mode on 2026-12-29). When several wait, Stripe follows a long list of rules, which the fake
      * does not have.
      */
     private function reconcile(string $customer, string $currency, RecordedRequest $request): void
@@ -91,7 +98,7 @@ final readonly class BankTransfers implements Endpoints
             fn (PaymentIntent $payment): bool => $payment->customer === $customer && $payment->currency === $currency && $payment->waitsFor('display_bank_transfer_instructions'),
         ));
         if (count($waiting) > 1) {
-            throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, 'a bank transfer while several payments wait for one (set cash_balance[settings][reconciliation_mode]=manual for the customer and choose the payment with applyCustomerBalance())');
+            throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, 'cash of a customer while several payments wait for it (set cash_balance[settings][reconciliation_mode]=manual for the customer and choose the payment with applyCustomerBalance())');
         }
         foreach ($waiting as $payment) {
             $this->fund($payment, min($this->cash->available($payment), $payment->amount - $payment->amountFunded), isByStripe: true); // Its events name this request too. Checked in Stripe test mode on 2026-12-28.

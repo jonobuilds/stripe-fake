@@ -27,6 +27,8 @@ final readonly class IncrementalAuthorization implements Endpoints
     /** "a maximum cap of either 500 USD (or local equivalent) over, or 500% over the previously authorized amount (whichever is higher)" */
     private const CAP = 50000;
 
+    private const LONGEST_DESCRIPTOR = 22;
+
     public function __construct(private PaymentIntents $payments, private Events $events) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -46,6 +48,7 @@ final readonly class IncrementalAuthorization implements Endpoints
         }
         $amount = is_int($given['amount'] ?? null) && $given['amount'] > 0 ? $given['amount'] : throw StripeError::notAnInteger('amount');
         $payment = $this->payments->named($id, $request->account()) ?? throw StripeError::noSuchPaymentIntent($id);
+        $descriptor = $this->statementDescriptor($given['statement_descriptor'] ?? null, $request);
         $refused = fn (string $message): StripeError => StripeError::refusedValue($message)->about($payment, $version);
 
         if ($payment->status !== 'requires_capture') {
@@ -78,11 +81,35 @@ final readonly class IncrementalAuthorization implements Endpoints
         $payment->terms = $terms;
         $payment->raise($amount);
         $payment->description = is_string($given['description'] ?? null) ? $given['description'] : $payment->description;
-        $payment->statementDescriptor = is_string($given['statement_descriptor'] ?? null) ? $given['statement_descriptor'] : $payment->statementDescriptor;
+        $payment->statementDescriptor = $descriptor ?? $payment->statementDescriptor;
         $payment->mergeMetadata(is_array($given['metadata'] ?? null) ? $given['metadata'] : []);
         $this->events->charge($payment, isSilent: true); // The documentation names no event for the charge.
         $this->events->record('payment_intent.amount_capturable_updated', $payment);
 
         return new Response(200, $payment->toArray($version));
+    }
+
+    /**
+     * Checked in Stripe test mode on 2026-12-29, and the length with a payment by bank account.
+     *
+     * @link https://docs.stripe.com/get-started/account/statement-descriptors#requirements
+     */
+    private function statementDescriptor(mixed $given, RecordedRequest $request): ?string
+    {
+        if (! is_string($given)) {
+            return null;
+        }
+        $descriptor = trim($given);
+        $fault = match (true) {
+            mb_strlen($descriptor) > self::LONGEST_DESCRIPTOR => 'has at most '.self::LONGEST_DESCRIPTOR.' characters',
+            preg_match('/[<>]/', $descriptor) === 1 => 'cannot have < or >',
+            preg_match('/\p{Latin}/u', $descriptor) !== 1 => 'needs at least one Latin letter',
+            default => null,
+        };
+        if ($fault !== null) {
+            throw StripeError::refusedValue("A statement descriptor {$fault}.", 'statement_descriptor');
+        }
+
+        return preg_match('/^[\x20-\x7E]+$/', $descriptor) === 1 ? $descriptor : throw UnsupportedRequest::detail($request->method, $request->path, "the statement_descriptor '{$descriptor}'");
     }
 }

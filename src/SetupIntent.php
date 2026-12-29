@@ -61,6 +61,7 @@ final class SetupIntent
     {
         $this->status = 'requires_action';
         $this->nextAction = NextAction::verify($this->id);
+        $this->wrongMicrodeposits = 0; // Each bank account gets microdeposits of its own. Checked in Stripe test mode on 2026-12-29.
     }
 
     public function start(): void

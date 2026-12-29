@@ -6,6 +6,7 @@ namespace JonoBuilds\StripeFake;
 
 use Closure;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use LogicException;
 
 /**
@@ -52,7 +53,6 @@ final class PaymentIntents implements Endpoints
             'POST /v1/payment_intents' => fn (RecordedRequest $request, ApiVersion $version): Response => $this->create($request, $version),
             'GET /v1/payment_intents/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->retrieve($request, $id, $version),
             'POST /v1/payment_intents/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->update($request, $id, $version),
-            'POST /v1/payment_intents/{id}/cancel' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->cancel($request, $id, $version),
             'POST /v1/payment_intents/{id}/confirm' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->confirm($request, $id, $version),
             'POST /v1/payment_intents/{id}/capture' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->capture($request, $id, $version),
         ];
@@ -249,8 +249,12 @@ final class PaymentIntents implements Endpoints
         return new Response(200, $payment->toArray($version));
     }
 
-    /** @link https://docs.stripe.com/api/payment_intents/cancel */
-    public function cancel(RecordedRequest $request, string $id, ApiVersion $version): Response
+    /**
+     * @link https://docs.stripe.com/api/payment_intents/cancel
+     *
+     * @param  Closure(PaymentIntent): void  $use  Gives the cash that comes back to the payment that waits for it.
+     */
+    public function cancel(RecordedRequest $request, string $id, ApiVersion $version, Closure $use): Response
     {
         $params = Parameters::read($request, $version, self::CANCEL, ['cancellation_reason']);
         $reason = $params->oneOf('cancellation_reason', ['abandoned', 'duplicate', 'fraudulent', 'requested_by_customer']);
@@ -273,7 +277,12 @@ final class PaymentIntents implements Endpoints
         $payment->cancel($reason);
         $this->events->payment($payment);
         if ($funded > 0) {
-            $this->events->afterwards(fn () => $this->cash->announce((string) $payment->customer, $payment->account));
+            $this->events->afterwards(function () use ($payment, $use): void {
+                $use($payment);
+                if ($this->cash->available($payment) > 0) {
+                    $this->cash->announce((string) $payment->customer, $payment->account);
+                }
+            });
         }
 
         return new Response(200, $payment->toArray($version));
@@ -369,6 +378,7 @@ final class PaymentIntents implements Endpoints
             throw new StripeFakeException("The customer {$payment->customer} was deleted, so this payment cannot succeed.");
         }
         $this->vault->ensureUsable($payment->paymentMethod);
+        $this->ensureIncrease($payment);
         $payment->authorise($this->cardFor($payment));
         $this->saveCard($payment);
         if ($payment->captureMethod !== 'manual') {
@@ -376,9 +386,21 @@ final class PaymentIntents implements Endpoints
         }
     }
 
+    /** Whether the server or the customer in the browser confirms it. @link https://docs.stripe.com/payments/incremental-authorization#availability */
+    private function ensureIncrease(PaymentIntent $payment): void
+    {
+        $card = $this->cardFor($payment);
+        if ($card->type() === PaymentTypes::CARD && $payment->types->mayIncrease() && ($payment->captureMethod !== 'manual' || ! TestCards::mayIncrease($card))) {
+            throw new UnsupportedRequest('stripe-fake does not support payment_method_options[card][request_incremental_authorization] '.($payment->captureMethod === 'manual'
+                ? 'with '.TestCards::details($card->testCard)[0].', which only some businesses can use.'
+                : 'without capture_method=manual.'));
+        }
+    }
+
     /** The customer has confirmed, but the money takes days to arrive. */
     public function process(PaymentIntent $payment): void
     {
+        $this->ensureIncrease($payment);
         $payment->process($this->cardFor($payment));
         $this->saveCard($payment);
     }
@@ -515,11 +537,6 @@ final class PaymentIntents implements Endpoints
         if ($planned->outcome === Outcome::StaysProcessing && $payment->invoice !== null) {
             throw $params->unsupported('staysProcessing() with the payment of an invoice');
         }
-        if ($payment->types->mayIncrease() && $planned->code === null && ($payment->captureMethod !== 'manual' || ! TestCards::mayIncrease($card))) {
-            throw $params->unsupported('payment_method_options[card][request_incremental_authorization] '.($payment->captureMethod === 'manual'
-                ? 'with '.TestCards::details($card->testCard)[0].', which only some businesses can use,'
-                : 'without capture_method=manual'));
-        }
         $this->carryOut($payment, $planned, $chosen !== null, $isOffSession, isByStripe: $isByStripe, returnUrl: $returnUrl);
 
         return $payment->status !== 'requires_payment_method' && $planned->outcome === Outcome::SucceedsButLosesResponse;
@@ -594,7 +611,7 @@ final class PaymentIntents implements Endpoints
     private function debit(PaymentIntent $payment, PaymentMethod $account): void
     {
         $this->lastAttempted = $payment;
-        if (TestBankAccounts::isUnverified($account->testCard) && ! $account->isVerified) {
+        if ($account->isUnverified()) {
             $payment->waitForBank(NextAction::verify($payment->id));
         } else {
             $this->process($payment);
@@ -608,7 +625,7 @@ final class PaymentIntents implements Endpoints
      */
     private function askForTransfer(PaymentIntent $payment, Parameters $params): void
     {
-        foreach (['mandate_data', 'off_session', 'setup_future_usage'] as $name) {
+        foreach (['off_session', 'setup_future_usage'] as $name) {
             if ($params->has($name) || ($name === 'setup_future_usage' && $payment->setupFutureUsage !== null)) {
                 throw $params->unsupported("{$name} with customer_balance");
             }
@@ -704,11 +721,16 @@ final class PaymentIntents implements Endpoints
             $given = $given === null ? $data->oneOf('type', [PaymentTypes::CASH]) : throw $params->unsupported('payment_method_data together with payment_method');
         }
         if ($given === null) {
+            $this->checkMandate($payment->paymentMethod, $params);
+
             return;
         }
 
         if ($given !== $payment->paymentMethod) {
             $method = $given === PaymentTypes::CASH ? $this->vault->makeCard($given, $payment->account) : $this->vault->find($given, $payment->account, $params);
+            if ($payment->invoice !== null && $method->type() !== PaymentTypes::CARD) {
+                throw $params->unsupported("paying an invoice with a payment method of type {$method->type()}");
+            }
             if (! $payment->types->accepts($method)) {
                 throw StripeError::refusedValue("The payment method is of type {$method->type()}, but this payment takes ".implode(', ', $payment->types->types).' only.'); // Checked in Stripe test mode on 2026-12-28.
             }
@@ -718,12 +740,17 @@ final class PaymentIntents implements Endpoints
             $given = $this->vault->useCard($method->id, $payment->customer, $payment->account, $params, isPayment: true)->id;
             $payment->isAuthenticated = false;
         }
-        if ($params->has('mandate_data')) {
-            Mandate::read($params, $this->vault->card($given)?->type());
-        }
+        $this->checkMandate($given, $params);
 
         $payment->paymentMethod = $given;
         $payment->status = 'requires_confirmation';
+    }
+
+    private function checkMandate(?string $method, Parameters $params): void
+    {
+        if ($params->has('mandate_data')) {
+            Mandate::read($params, $this->vault->card($method)?->type());
+        }
     }
 
     private function ensureReturnUrl(PaymentIntent $payment, Parameters $params): void

@@ -132,6 +132,26 @@ final class PaymentStories
                 $story->tell('captured later', fn () => $stripe->paymentIntents->create(['capture_method' => 'manual'] + self::transfer($customer)));
                 $story->tell('another kind of transfer', fn () => $stripe->paymentIntents->create(self::transfer($customer, ['currency' => 'usd'])));
             },
+            'cash of a canceled bank transfer' => function (Story $story): void {
+                $stripe = $story->stripe;
+                $customer = $story->customer(null);
+                $left = fn (string $payment): Closure => fn () => $stripe->paymentIntents->retrieve($payment)->next_action?->display_bank_transfer_instructions?->amount_remaining;
+                $first = $stripe->paymentIntents->create(self::transfer($customer))->id;
+                $stripe->testHelpers->customers->fundCashBalance($customer, ['amount' => 500, 'currency' => 'gbp']);
+                $story->tell('first', fn () => $story->soon($left($first), fn ($left): bool => $left === 1500));
+                $second = $stripe->paymentIntents->create(self::transfer($customer))->id;
+                $story->tell('canceled', fn () => $stripe->paymentIntents->cancel($first));
+                $story->tell('second', fn () => $story->soon($left($second), fn ($left): bool => $left === 1500));
+                $story->tell('cash', fn () => $stripe->customers->retrieveCashBalance($customer));
+                $third = $stripe->paymentIntents->create(self::transfer($customer, ['amount' => 300]))->id;
+                $stripe->paymentIntents->cancel($second);
+                $story->soon($left($third), fn ($left): bool => $left === null);
+                $story->tell('third', fn () => $stripe->paymentIntents->retrieve($third));
+                $story->tell('cash that is left', fn () => $stripe->customers->retrieveCashBalance($customer));
+                $story->tell('movements', fn () => $stripe->customers->allCashBalanceTransactions($customer));
+                // Stripe only deletes a customer without cash.
+                $stripe->paymentIntents->create(self::transfer($customer, ['amount' => 200, 'payment_method_options' => []]));
+            },
             'bank account that pays after microdeposits' => function (Story $story): void {
                 $story->followCharges();
                 $stripe = $story->stripe;
@@ -152,7 +172,8 @@ final class PaymentStories
             'microdeposits that are refused' => function (Story $story): void {
                 $story->followCharges();
                 $stripe = $story->stripe;
-                $payment = $stripe->paymentIntents->create(self::debit('pm_usBankAccount_failMicrodeposits'))->id;
+                $created = $stripe->paymentIntents->create(self::debit('pm_usBankAccount_failMicrodeposits'));
+                $payment = $created->id;
                 self::giveUp($story, $payment);
                 $verify = fn (string $payment, array $proof): Closure => fn () => $stripe->paymentIntents->verifyMicrodeposits($payment, $proof);
                 $story->tell('both', $verify($payment, ['amounts' => [32, 45], 'descriptor_code' => 'SM11AA']));
@@ -164,6 +185,10 @@ final class PaymentStories
                 $late = $stripe->paymentIntents->create(self::debit('pm_usBankAccount_failMicrodeposits'))->id;
                 self::giveUp($story, $late);
                 $story->tell('too late', $verify($late, ['descriptor_code' => 'SM44DD']));
+                $story->tell('the same account', fn () => $stripe->paymentIntents->confirm($payment, ['payment_method' => $created->payment_method]));
+                $story->tell('another account', fn () => $stripe->paymentIntents->confirm($payment, ['payment_method' => 'pm_usBankAccount_failMicrodeposits']));
+                $story->tell('wrong again', $verify($payment, ['amounts' => [7, 8]]));
+                $stripe->paymentIntents->cancel($payment); // Otherwise the account fails by itself a few seconds later.
             },
             'bank account that is saved' => function (Story $story): void {
                 $stripe = $story->stripe;
@@ -172,6 +197,8 @@ final class PaymentStories
                 $setup = $story->tell('waiting', $save(['payment_method' => 'pm_usBankAccount_failMicrodeposits']));
                 $verify = fn (string $setup, array $proof): Closure => fn () => $stripe->setupIntents->verifyMicrodeposits($setup, $proof);
                 $story->tell('not saved yet', fn () => $stripe->paymentMethods->retrieve($setup->payment_method));
+                $story->tell('attached too early', fn () => $stripe->paymentMethods->attach($setup->payment_method, ['customer' => $customer]));
+                $story->tell('attached without microdeposits', fn () => $stripe->paymentMethods->attach('pm_usBankAccount_failMicrodeposits', ['customer' => $customer]));
                 $story->tell('wrong', $verify($setup->id, ['descriptor_code' => 'SM99ZZ']));
                 $story->tell('verified', $verify($setup->id, ['descriptor_code' => 'SM11AA']));
                 $story->tell('verified again', $verify($setup->id, ['descriptor_code' => 'SM11AA']));
@@ -193,6 +220,9 @@ final class PaymentStories
                 self::giveUp($story, $payment);
                 $raise = fn (string $payment, array $params): Closure => fn () => $stripe->paymentIntents->incrementAuthorization($payment, $params);
                 $story->tell('raised', $raise($payment, ['amount' => 1500]));
+                foreach (['Long enough hotel stays', 'Hotel <b>', '12345', ''] as $descriptor) {
+                    $story->tell("descriptor '{$descriptor}'", $raise($payment, ['amount' => 1500, 'statement_descriptor' => $descriptor]));
+                }
                 $story->tell('no amount', $raise($payment, []));
                 $story->tell('unknown', $raise('pi_nope', ['amount' => 1500]));
                 $stripe->paymentIntents->capture($payment);

@@ -213,6 +213,7 @@ final class PaymentIntent
         $this->status = 'requires_action';
         $this->lastPaymentError = null;
         $this->nextAction = $nextAction;
+        $this->wrongMicrodeposits = 0; // Each bank account gets microdeposits of its own. Checked in Stripe test mode on 2026-12-29.
     }
 
     /** Whether it waits for this step of the customer. */

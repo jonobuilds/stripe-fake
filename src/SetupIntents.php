@@ -381,7 +381,7 @@ final class SetupIntents implements Endpoints
             throw $refused->about($setup, $version);
         }
         $setup->mandate = Id::make('mandate');
-        if (TestBankAccounts::isUnverified($account->testCard) && ! $account->isVerified) {
+        if ($account->isUnverified()) {
             $setup->waitForMicrodeposits();
         } else {
             $this->succeed($setup);
@@ -403,6 +403,9 @@ final class SetupIntents implements Endpoints
     private function use(string $id, SetupIntent $setup, ?string $customer, Parameters $params): string
     {
         $method = $this->vault->find($id, $setup->account, $params);
+        if ($setup->subscription !== null && $method->type() !== PaymentTypes::CARD) {
+            throw $params->unsupported("a subscription with a payment method of type {$method->type()}");
+        }
         if (! $setup->types->accepts($method)) {
             throw StripeError::refusedValue("The payment method is of type {$method->type()}, but this setup takes ".implode(', ', $setup->types->types).' only.');
         }
@@ -413,13 +416,12 @@ final class SetupIntents implements Endpoints
     private function usePaymentMethod(SetupIntent $setup, Parameters $params): void
     {
         $given = $params->string('payment_method');
-        if ($given === null) {
-            return;
+        if ($given !== null) {
+            if ($given !== $setup->paymentMethod) {
+                $setup->paymentMethod = $this->use($given, $setup, $setup->customer, $params);
+            }
+            $setup->status = 'requires_confirmation';
         }
-        if ($given !== $setup->paymentMethod) {
-            $setup->paymentMethod = $this->use($given, $setup, $setup->customer, $params);
-        }
-        $setup->status = 'requires_confirmation';
         if ($params->has('mandate_data')) {
             Mandate::read($params, $this->vault->card($setup->paymentMethod)?->type());
         }

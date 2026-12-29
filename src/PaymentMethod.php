@@ -65,6 +65,12 @@ final class PaymentMethod
         };
     }
 
+    /** Whether nobody has shown yet that this bank account is theirs. */
+    public function isUnverified(): bool
+    {
+        return TestBankAccounts::isUnverified($this->testCard) && ! $this->isVerified;
+    }
+
     /** @link https://docs.stripe.com/api/payment_methods/detach It is permanent. */
     public function detach(): void
     {
