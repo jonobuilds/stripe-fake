@@ -2,8 +2,8 @@
 
 declare(strict_types=1);
 
-// Follows Stripe's documentation of Connect. None of it was compared with Stripe test mode, which needs an account that is
-// signed up for Connect, except for the errors marked as checked there on 2026-12-28.
+// Payments, fees, transfers and their refunds were compared with Stripe test mode on 2026-12-29, on 2026-12-16.endive and with a
+// connected account that was ready. Subscriptions, invoices, Checkout and quotes with Connect, and /v1/accounts, follow the documentation.
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
@@ -547,5 +547,254 @@ describe('an account', function () {
         expect(thrownBy(fn () => $this->fake->connectAccount('acct_1')))->toBeInstanceOf(StripeFakeException::class)
             ->and(thrownBy(fn () => $this->fake->connectAccount('seller')))->toBeInstanceOf(StripeFakeException::class)
             ->and(thrownBy(fn () => $this->fake->connectedAccount('acct_2')->finishesOnboarding()))->toBeInstanceOf(Throwable::class);
+    });
+});
+
+// Compared with Stripe test mode on 2026-12-29, on 2026-12-16.endive.
+describe('Connect as Stripe answers', function () {
+    it('names the group of a payment with a destination', function () {
+        $data = ['transfer_data' => ['destination' => $this->fake->connectAccount()->id]];
+        $waiting = shared([...$data, 'confirm' => false, 'expand' => []]);
+        $error = thrownBy(fn () => stripe()->paymentIntents->confirm($waiting->id, ['payment_method' => 'pm_card_visa_chargeDeclined']));
+        $declined = stripe()->paymentIntents->retrieve($waiting->id, ['expand' => ['latest_charge']]);
+        $held = shared([...$data, 'capture_method' => 'manual']);
+        $paid = shared($data);
+        $own = shared([...$data, 'transfer_group' => 'ORDER10']);
+
+        expect($waiting->transfer_group)->toBeNull()
+            ->and($error->getStripeCode())->toBe('card_declined')
+            ->and($declined->transfer_group)->toBeNull()
+            ->and($declined->latest_charge->transfer_group)->toBe("group_{$waiting->id}")
+            ->and($held->transfer_group)->toBe("group_{$held->id}")
+            ->and($held->latest_charge->transfer_group)->toBe("group_{$held->id}")
+            ->and($paid->transfer_group)->toBe("group_{$paid->id}")
+            ->and($own->transfer_group)->toBe('ORDER10')
+            ->and($own->latest_charge->transfer_group)->toBe('ORDER10');
+    });
+
+    it('gives the payment the group of a transfer from its charge', function () {
+        $payment = shared([]);
+        stripe()->transfers->create(['amount' => 100, 'currency' => 'gbp', 'destination' => $this->fake->connectAccount()->id, 'source_transaction' => $payment->latest_charge->id]);
+
+        expect($payment->transfer_group)->toBeNull()
+            ->and(stripe()->paymentIntents->retrieve($payment->id)->transfer_group)->toBe("group_{$payment->id}");
+    });
+
+    it('refuses to pass on more than the payment', function () {
+        $seller = $this->fake->connectAccount()->id;
+        $id = shared(['confirm' => false, 'transfer_data' => ['destination' => $seller, 'amount' => 9000]])->id;
+        $errors = [
+            thrownBy(fn () => shared(['transfer_data' => ['destination' => $seller, 'amount' => 10001]])),
+            thrownBy(fn () => stripe()->paymentIntents->update($id, ['transfer_data' => ['amount' => 10001]])),
+            thrownBy(fn () => stripe()->paymentIntents->update($id, ['amount' => 8999])),
+        ];
+
+        expect(array_map(fn ($error) => $error->getStripeCode(), $errors))->toBe(array_fill(0, 3, 'payment_intent_invalid_parameter'))
+            ->and(array_map(fn ($error) => $error->getStripeParam(), $errors))->toBe([null, null, null])
+            ->and(stripe()->paymentIntents->retrieve($id)->transfer_data->amount)->toBe(9000);
+    });
+
+    it('only changes how much is passed on', function (array $data, array|string $change, string $code, string $param) {
+        $seller = $this->fake->connectAccount('acct_seller')->id;
+        $id = shared(['confirm' => false, ...$data])->id;
+        $error = thrownBy(fn () => stripe()->paymentIntents->update($id, ['transfer_data' => $change]));
+
+        expect($error->getHttpStatus())->toBe(400)->and($error->getStripeCode())->toBe($code)->and($error->getStripeParam())->toBe($param);
+    })->with([
+        'a first destination' => [[], ['destination' => 'acct_seller'], 'parameter_unknown', 'transfer_data[destination]'],
+        'the same destination' => [['transfer_data' => ['destination' => 'acct_seller']], ['destination' => 'acct_seller', 'amount' => 5], 'parameter_unknown', 'transfer_data[destination]'],
+        'nothing' => [['transfer_data' => ['destination' => 'acct_seller']], '', 'parameter_invalid_empty', 'transfer_data'],
+        'an amount without a destination' => [[], ['amount' => 5], 'payment_intent_invalid_parameter', 'transfer_data[amount]'],
+    ]);
+
+    it('names no parameter when more is reversed than is left', function () {
+        shared([]);
+        $id = stripe()->transfers->create(['amount' => 1000, 'currency' => 'gbp', 'destination' => $this->fake->connectAccount()->id])->id;
+        $error = thrownBy(fn () => stripe()->transfers->createReversal($id, ['amount' => 1001]));
+
+        expect($error->getHttpStatus())->toBe(400)->and($error->getStripeParam())->toBeNull();
+    });
+
+    it('refuses a fee together with an amount to pass on', function () {
+        $error = thrownBy(fn () => shared(['application_fee_amount' => 10, 'transfer_data' => ['destination' => $this->fake->connectAccount()->id, 'amount' => 50]]));
+
+        expect($error->getStripeCode())->toBe('parameters_exclusive')->and($error->getStripeParam())->toBe('application_fee_amount');
+    });
+
+    it('refuses an account that passes a payment on to itself', function () {
+        $seller = $this->fake->connectAccount()->id;
+        $error = thrownBy(fn () => shared(['transfer_data' => ['destination' => $seller]], ['stripe_account' => $seller]));
+
+        expect($error->getHttpStatus())->toBe(400)
+            ->and($error->getStripeCode())->toBeNull()
+            ->and($error->getStripeParam())->toBe('transfer_data[destination]');
+    });
+
+    it('names the charge when its transfers do not fit', function (array $given) {
+        $charge = shared([])->latest_charge->id;
+        $error = thrownBy(fn () => stripe()->transfers->create($given + ['amount' => 100, 'currency' => 'gbp', 'destination' => $this->fake->connectAccount()->id, 'source_transaction' => $charge]));
+
+        expect($error->getHttpStatus())->toBe(400)->and($error->getStripeParam())->toBe('source_transaction');
+    })->with(['too much' => [['amount' => 10001]], 'another currency' => [['currency' => 'usd']]]);
+
+    it('reverses a transfer without a fee, also when the fee was asked for', function () {
+        shared([]);
+        $id = stripe()->transfers->create(['amount' => 1000, 'currency' => 'gbp', 'destination' => $this->fake->connectAccount()->id])->id;
+
+        expect(stripe()->transfers->createReversal($id, ['amount' => 100, 'refund_application_fee' => true])->amount)->toBe(100);
+    });
+
+    it('refunds nothing of a fee that was refunded already', function () {
+        $fee = shared(['application_fee_amount' => 500, 'transfer_data' => ['destination' => $this->fake->connectAccount()->id]])->latest_charge->application_fee;
+        stripe()->applicationFees->createRefund($fee);
+        $nothing = stripe()->applicationFees->createRefund($fee);
+        $after = stripe()->applicationFees->retrieve($fee);
+
+        expect($nothing->amount)->toBe(0)
+            ->and($nothing->balance_transaction)->toBeNull()
+            ->and(array_filter(stripe()->events->all()->data, fn ($event): bool => $event->type === 'application_fee.refunded'))->toHaveCount(2)
+            ->and(thrownBy(fn () => stripe()->applicationFees->createRefund($fee, ['amount' => 0]))->getStripeCode())->toBe('parameter_invalid_integer')
+            ->and($after->amount_refunded)->toBe(500)
+            ->and($after->refunds->total_count)->toBe(2)
+            ->and(balanceOf())->toBe([0, 0])
+            ->and(thrownBy(fn () => stripe()->applicationFees->createRefund($fee, ['amount' => 1]))->getStripeParam())->toBe('amount');
+    });
+
+    it('writes every movement to the balance of the account it belongs to', function () {
+        $seller = $this->fake->connectAccount()->id;
+        $payment = shared(['application_fee_amount' => 1000, 'transfer_data' => ['destination' => $seller]]);
+        stripe()->transfers->update($payment->latest_charge->transfer, ['description' => 'March']);
+        stripe()->refunds->create(['payment_intent' => $payment->id, 'amount' => 2000, 'reverse_transfer' => true, 'refund_application_fee' => true]);
+        $transfer = stripe()->transfers->retrieve($payment->latest_charge->transfer);
+        $received = $transfer->destination_payment;
+        $refund = $transfer->reversals->data[0]->destination_payment_refund;
+        $rows = fn (array $options = []): array => array_values(array_filter(
+            array_map(fn ($entry): array => [$entry->type, $entry->reporting_category, $entry->source, $entry->amount, $entry->description], stripe()->balanceTransactions->all([], $options)->data),
+            fn (array $row): bool => ! in_array($row[0], ['charge', 'payment', 'refund', 'transfer'], true),
+        ));
+
+        expect($rows())->toEqualCanonicalizing([
+            ['application_fee', 'platform_earning', $payment->latest_charge->application_fee, 1000, null],
+            ['transfer_refund', 'transfer_reversal', $transfer->id, 2000, 'REFUND FOR TRANSFER (March)'],
+            ['application_fee_refund', 'platform_earning_refund', $payment->latest_charge->application_fee, -200, 'REFUND FOR APPLICATION FEE'],
+        ])->and($rows(['stripe_account' => $seller]))->toEqualCanonicalizing([
+            ['payment_refund', 'refund', $refund, -2000, 'REFUND FOR PAYMENT'],
+            ['adjustment', 'fee', $received, 200, "Application fee refund for {$received}"],
+        ]);
+    });
+
+    it('shows the connected account the refund of what it received', function () {
+        $seller = $this->fake->connectAccount()->id;
+        $account = ['stripe_account' => $seller];
+        $payment = shared(['application_fee_amount' => 1000, 'transfer_data' => ['destination' => $seller]]);
+        stripe()->refunds->create(['payment_intent' => $payment->id, 'amount' => 2000, 'reverse_transfer' => true]);
+        $transfer = stripe()->transfers->retrieve($payment->latest_charge->transfer);
+        $reversal = $transfer->reversals->data[0];
+        $refund = stripe()->refunds->retrieve($reversal->destination_payment_refund, [], $account);
+        $updated = stripe()->refunds->update($refund->id, ['metadata' => ['a' => 'b']], $account);
+
+        expect($refund->id)->toStartWith('pyr_')
+            ->and($refund->amount)->toBe(2000)
+            ->and($refund->charge)->toBe($transfer->destination_payment)
+            ->and($refund->payment_intent)->toBeNull()
+            ->and($refund->status)->toBe('succeeded')
+            ->and($refund->transfer_reversal)->toBe($reversal->id)
+            ->and($refund->source_transfer_reversal)->toBe($reversal->id)
+            ->and(stripe()->balanceTransactions->retrieve($refund->balance_transaction, [], $account)->source)->toBe($refund->id)
+            ->and(stripe()->refunds->all(['charge' => $transfer->destination_payment], $account)->data[0]->id)->toBe($refund->id)
+            ->and($updated->metadata->toArray())->toBe(['a' => 'b'])
+            ->and(contentOf('charge.refund.updated')->id)->toBe($refund->id)
+            ->and($this->fake->lastEvent('charge.refund.updated')->account)->toBe($seller)
+            ->and(Version::isBefore('2024-10-28.acacia') || contentOf('refund.updated')->id === $refund->id)->toBeTrue()
+            ->and(thrownBy(fn () => stripe()->refunds->retrieve($refund->id))->getHttpStatus())->toBe(404);
+    });
+
+    it('sends the events of the transfer and the fee after those of the payment', function () {
+        $seller = $this->fake->connectAccount()->id;
+        shared(['capture_method' => 'automatic_async', 'application_fee_amount' => 1000, 'transfer_data' => ['destination' => $seller]]);
+        $types = array_map(fn ($event): string => $event->type, array_reverse(stripe()->events->all()->data));
+
+        expect(array_slice($types, -5))->toBe(['payment_intent.created', 'charge.succeeded', 'payment_intent.succeeded', 'transfer.created', 'application_fee.created'])
+            ->and(contentOf('payment.created')->id)->toBe(stripe()->transfers->all()->data[0]->destination_payment)
+            ->and($this->fake->lastEvent('payment.created')->account)->toBe($seller);
+    });
+
+    it('says in its events what a reversal and a refunded fee looked like before', function () {
+        $charge = shared(['application_fee_amount' => 1000, 'transfer_data' => ['destination' => $this->fake->connectAccount()->id]])->latest_charge;
+        $before = fn (string $type) => json_decode($this->fake->lastEvent($type)->payload, true)['data']['previous_attributes'] ?? null;
+        stripe()->transfers->createReversal($charge->transfer, ['amount' => 500]);
+        $part = $before('transfer.reversed');
+        stripe()->transfers->createReversal($charge->transfer, ['refund_application_fee' => true]);
+
+        expect($part)->toEqual(['amount_reversed' => 0, 'reversals' => ['data' => [], 'total_count' => 0]])
+            ->and(array_keys($before('transfer.reversed')))->toEqualCanonicalizing(['amount_reversed', 'reversals', 'reversed'])
+            ->and($before('transfer.reversed')['reversals']['total_count'])->toBe(1)
+            ->and($before('transfer.reversed')['reversals']['data'])->toHaveCount(1)
+            ->and($before('application_fee.refunded'))->toBeNull();
+    });
+
+    it('sends the event of the transfer first when the money is captured at once or by hand', function (string $method) {
+        $payment = shared(['capture_method' => $method, 'application_fee_amount' => 1000, 'transfer_data' => ['destination' => $this->fake->connectAccount()->id]]);
+        if ($method === 'manual') {
+            stripe()->paymentIntents->capture($payment->id);
+        }
+        $types = array_map(fn ($event): string => $event->type, array_reverse(stripe()->events->all()->data));
+
+        expect(array_values(array_intersect($types, ['transfer.created', 'payment_intent.succeeded', 'application_fee.created'])))
+            ->toBe(['transfer.created', 'payment_intent.succeeded', 'application_fee.created']);
+    })->with(['automatic', 'manual']);
+
+    it('gives the charge the group that a transfer names', function () {
+        $payment = shared([]);
+        stripe()->transfers->create(['amount' => 100, 'currency' => 'gbp', 'destination' => $this->fake->connectAccount()->id, 'source_transaction' => $payment->latest_charge->id, 'transfer_group' => 'ORDER11']);
+
+        expect(stripe()->charges->retrieve($payment->latest_charge->id)->transfer_group)->toBe('ORDER11')
+            ->and(stripe()->paymentIntents->retrieve($payment->id)->transfer_group)->toBeNull();
+    });
+
+    it('lists the refunds of an account in the order that they were made', function () {
+        $seller = $this->fake->connectAccount()->id;
+        $account = ['stripe_account' => $seller];
+        shared([]);
+        $refund = fn (): string => stripe()->refunds->create(['payment_intent' => shared([], $account)->id], $account)->id;
+        $first = $refund();
+        $transfer = stripe()->transfers->create(['amount' => 100, 'currency' => 'gbp', 'destination' => $seller]);
+        $second = stripe()->transfers->createReversal($transfer->id)->destination_payment_refund;
+        $third = $refund();
+        $cancelled = thrownBy(fn () => stripe()->refunds->cancel($second, [], $account));
+
+        expect(array_map(fn ($one): string => $one->id, stripe()->refunds->all([], $account)->data))->toBe([$third, $second, $first])
+            ->and($cancelled)->toBeInstanceOf(UnsupportedRequest::class);
+        StripeFake::finish();
+    });
+
+    it('refuses the same in Checkout and on an invoice', function () {
+        $seller = $this->fake->connectAccount()->id;
+        $account = ['stripe_account' => $seller];
+        $open = fn (array $data, array $options = []) => stripe()->checkout->sessions->create([
+            'mode' => 'payment', 'success_url' => 'https://example.com', 'payment_intent_data' => ['transfer_data' => $data],
+            'line_items' => [['quantity' => 1, 'price_data' => ['currency' => 'gbp', 'unit_amount' => 1000, 'product_data' => ['name' => 'Mug']]]],
+        ], $options);
+        $over = thrownBy(fn () => $open(['destination' => $seller, 'amount' => 1500]));
+        $self = thrownBy(fn () => $open(['destination' => $seller], $account));
+        $customer = stripe()->customers->create([], $account)->id;
+        $invoice = thrownBy(fn () => stripe()->invoices->create(['customer' => $customer, 'transfer_data' => ['destination' => $seller]], $account));
+
+        expect([$over->getHttpStatus(), $over->getStripeCode(), $over->getStripeParam()])->toBe([400, null, null])
+            ->and($self->getStripeParam())->toBe('payment_intent_data[transfer_data][destination]')
+            ->and($invoice->getStripeParam())->toBe('transfer_data[destination]');
+    });
+
+    it('passes on no more than what is paid in Checkout', function () {
+        $seller = $this->fake->connectAccount()->id;
+        stripe()->promotionCodes->create((Version::isBefore('2025-09-30.clover') ? ['coupon' => stripe()->coupons->create(['percent_off' => 50])->id] : ['promotion' => ['type' => 'coupon', 'coupon' => stripe()->coupons->create(['percent_off' => 50])->id]]) + ['code' => 'HALF']);
+        $id = stripe()->checkout->sessions->create([
+            'mode' => 'payment', 'success_url' => 'https://example.com', 'allow_promotion_codes' => true, 'payment_intent_data' => ['transfer_data' => ['destination' => $seller, 'amount' => 800]],
+            'line_items' => [['quantity' => 1, 'price_data' => ['currency' => 'gbp', 'unit_amount' => 1000, 'product_data' => ['name' => 'Mug']]]],
+        ])->id;
+        $this->fake->checkout($id)->entersPromotionCode('HALF');
+        $this->fake->checkout($id)->completes();
+
+        expect(stripe()->transfers->all()->data[0]->amount)->toBe(500);
     });
 });

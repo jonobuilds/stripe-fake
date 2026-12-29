@@ -135,7 +135,7 @@ final class Checkout implements Endpoints
             throw StripeError::noSuchCustomer($customer, 400, 'customer');
         }
 
-        ConnectTerms::read(Parameters::inside($request, 'payment_intent_data'), $this->accounts, $request->account());
+        $terms = ConnectTerms::read(Parameters::inside($request, 'payment_intent_data'), $this->accounts, $request->account());
         $this->sharedRevenue($given['subscription_data'] ?? null, $request->account());
         $billing = BillingMode::read(Parameters::inside($request, 'subscription_data'), $version); // Refuses what the fake cannot do.
         $plan = Library::named(is_array($given['subscription_data'] ?? null) ? $given['subscription_data'] : []);
@@ -149,6 +149,9 @@ final class Checkout implements Endpoints
         $cart = new Cart($given, ($shipping === [] ? $basket : $basket->sentWith($shipping[0]))->taxed($tax), $version);
         if ($cart->basket->custom() === null || $cart->basket->subtotal() > 0) { // The customer still has to choose what to pay.
             ChargeLimits::ensureTotal($cart->basket->total(), $cart->basket->currency(), $mode === 'subscription');
+            if ($terms->amount !== null && $terms->amount > $cart->basket->total()) {
+                throw StripeError::rule('The transfer_data[amount] of a Checkout Session cannot be more than its total.'); // Checked in Stripe test mode on 2026-12-29.
+            }
         }
         $setup = $mode !== 'setup' ? null : $this->inside->make('POST /v1/setup_intents', [
             ...($customer === null ? [] : ['customer' => $customer]),
@@ -785,11 +788,16 @@ final class Checkout implements Endpoints
     private function newPayment(Record $session, Cart $cart, ?string $customer): PaymentIntent
     {
         $isPlan = $session->text('mode') === 'subscription';
+        $data = $cart->data('payment_intent_data');
+        if (is_array($data['transfer_data'] ?? null) && is_int($data['transfer_data']['amount'] ?? null)) {
+            // What the customer chose can cost less than the session did when it was made. Stripe does not document what is passed on then.
+            $data['transfer_data']['amount'] = min($data['transfer_data']['amount'], $cart->basket->total());
+        }
         $id = $this->inside->make('POST /v1/payment_intents', [
             'amount' => $cart->basket->total(),
             'currency' => $cart->basket->currency(),
             ...($customer === null ? [] : ['customer' => $customer]),
-            ...$cart->data('payment_intent_data'),
+            ...$data,
             ...($cart->sentTo === null ? [] : ['shipping' => $cart->sentTo]),
             ...($isPlan ? ['capture_method' => 'automatic', 'description' => 'Subscription creation', 'setup_future_usage' => 'off_session'] : []), // Checked in Stripe test mode on 2026-12-29.
         ], $session->account, $cart->version);

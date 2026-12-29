@@ -29,6 +29,7 @@ final class Refunds implements Endpoints
         private readonly Balance $balance,
         private readonly Connect $connect,
         private readonly Disputes $disputes,
+        private readonly Library $library,
         public readonly OutcomeQueue $outcomes = new OutcomeQueue,
     ) {
         $payments->afterRelease = fn (Refund $refund): Refund => $this->refunds[$refund->id] = $refund;
@@ -108,7 +109,7 @@ final class Refunds implements Endpoints
             throw UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter");
         }
 
-        return new Response(200, $this->find($id, $request)->toArray($version));
+        return new Response(200, ($this->received($id, $request) ?? $this->find($id, $request))->toArray($version));
     }
 
     /** @link https://docs.stripe.com/api/refunds/update */
@@ -117,6 +118,14 @@ final class Refunds implements Endpoints
         $params = Parameters::read($request, $version, self::UPDATE, ['metadata']);
         $metadata = ($request->params['metadata'] ?? null) === '' ? '' : $params->map('metadata');
 
+        $received = $this->received($id, $request);
+        if ($received !== null) {
+            $before = clone $received;
+            $received->values['metadata'] = Metadata::merge($received->map('metadata'), $metadata);
+            $this->events->refundChanged($before, $received);
+
+            return new Response(200, $received->toArray($version));
+        }
         $refund = $this->find($id, $request);
         $before = clone $refund;
         $refund->metadata = Metadata::merge($refund->metadata, $metadata);
@@ -129,6 +138,10 @@ final class Refunds implements Endpoints
     public function cancel(RecordedRequest $request, string $id, ApiVersion $version): never
     {
         Parameters::read($request, $version, self::CANCEL, []);
+
+        if ($this->received($id, $request) !== null) {
+            throw UnsupportedRequest::detail($request->method, $request->path, 'the refund of a payment that a transfer made');
+        }
 
         throw StripeError::refundNotCancelable($this->find($id, $request));
     }
@@ -229,6 +242,12 @@ final class Refunds implements Endpoints
             fn (Refund $refund): int => $refund->payment === $payment && ($refund->status === 'failed') === $isFailed ? $refund->amount : 0,
             $this->made(),
         ));
+    }
+
+    /** What a reversed transfer looks like to the connected account. Checked in Stripe test mode on 2026-12-29. */
+    private function received(string $id, RecordedRequest $request): ?Record
+    {
+        return $this->library->record('refund', $id, $request->account());
     }
 
     private function find(string $id, RecordedRequest $request): Refund

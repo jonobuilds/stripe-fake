@@ -39,7 +39,7 @@ final class Events
         'quote.accepted', 'quote.canceled', 'quote.created', 'quote.finalized', 'customer.subscription.pending_update_applied', 'customer.subscription.pending_update_expired', 'customer.subscription.resumed',
         'subscription_schedule.aborted', 'subscription_schedule.canceled', 'subscription_schedule.completed', 'subscription_schedule.created', 'subscription_schedule.expiring', 'subscription_schedule.released', 'subscription_schedule.updated',
         'account.application.deauthorized', 'account.external_account.created', 'account.external_account.deleted', 'account.external_account.updated', 'account.updated', 'capability.updated',
-        'person.created', 'person.deleted', 'person.updated', 'application_fee.created', 'application_fee.refund.updated', 'application_fee.refunded', 'transfer.created', 'transfer.reversed', 'transfer.updated',
+        'person.created', 'person.deleted', 'person.updated', 'application_fee.created', 'application_fee.refund.updated', 'application_fee.refunded', 'payment.created', 'transfer.created', 'transfer.reversed', 'transfer.updated',
         'charge.dispute.closed', 'charge.dispute.created', 'charge.dispute.funds_reinstated', 'charge.dispute.funds_withdrawn', 'charge.dispute.updated', 'radar.early_fraud_warning.created', 'radar.early_fraud_warning.updated', 'review.closed', 'review.opened',
         'balance.available', 'payout.canceled', 'payout.created', 'payout.failed', 'payout.paid', 'payout.updated', 'topup.canceled', 'topup.created', 'topup.failed', 'topup.succeeded',
     ];
@@ -52,6 +52,9 @@ final class Events
 
     /** @var (Closure(Subscription): void)|null What else happens when a subscription begins, changes or ends. */
     public ?Closure $afterSubscription = null;
+
+    /** @var list<Closure(): mixed> What happens to the money of a payment, once its own events were sent. */
+    private array $following = [];
 
     private ?ApiVersion $version = null;
 
@@ -107,9 +110,24 @@ final class Events
     public function payment(PaymentIntent $payment): void
     {
         $this->announcePayment($payment);
+        [$following, $this->following] = [$this->following, []];
+        foreach ($following as $announce) {
+            $announce();
+        }
         if ($this->afterPayment !== null) {
             ($this->afterPayment)($payment);
         }
+    }
+
+    /**
+     * An event that comes after those of the payment that caused it, as that of an application fee. With automatic_async
+     * the one of a transfer does too. Checked in Stripe test mode on 2026-12-29.
+     *
+     * @param  Closure(): mixed  $announce
+     */
+    public function following(Closure $announce): void
+    {
+        $this->following[] = $announce;
     }
 
     private function announcePayment(PaymentIntent $payment): void
@@ -172,14 +190,14 @@ final class Events
     }
 
     /** @return WebhookEvent|null Null when nothing changed. */
-    public function refundChanged(Refund $before, Refund $refund): ?WebhookEvent
+    public function refundChanged(Refund|Record $before, Refund|Record $refund): ?WebhookEvent
     {
         $previous = $this->previous($before, $refund);
         if ($previous === []) {
             return null;
         }
         $event = $this->sendsRefundEvents()
-            ? $this->record($refund->status === 'failed' && $before->status !== 'failed' ? 'refund.failed' : 'refund.updated', $refund, $previous)
+            ? $this->record($refund instanceof Refund && $before instanceof Refund && $refund->status === 'failed' && $before->status !== 'failed' ? 'refund.failed' : 'refund.updated', $refund, $previous)
             : null;
         $older = $this->record('charge.refund.updated', $refund, $previous);
 
@@ -249,7 +267,7 @@ final class Events
     }
 
     /** @param  array<array-key, mixed>|stdClass|null  $previous */
-    public function record(string $type, PaymentIntent|SetupIntent|Refund|Customer|PaymentMethod|Product|Price|Subscription|Invoice|InvoiceItem|Charge|Discount|Record $object, array|stdClass|null $previous = null): WebhookEvent
+    public function record(string $type, PaymentIntent|SetupIntent|Refund|Customer|PaymentMethod|Product|Price|Subscription|Invoice|InvoiceItem|Charge|Discount|Record|ReceivedPayment $object, array|stdClass|null $previous = null): WebhookEvent
     {
         // A recurring price is also a plan. Checked in Stripe test mode on 2026-12-28.
         if ($object instanceof Price && $object->recurring !== null) {

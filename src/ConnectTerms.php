@@ -47,6 +47,10 @@ final readonly class ConnectTerms
         if ($terms->destination !== null && $terms->destination !== $current->destination) {
             $accounts->ensureExists($terms->destination, 'destination', 'transfer_data[destination]');
         }
+        if ($terms->destination !== null && $terms->destination === $account) {
+            // Checked in Stripe test mode on 2026-12-29, for a payment, an invoice and Checkout.
+            throw StripeError::rule('An account cannot pass a payment on to itself.', $given->name('destination'));
+        }
         if ($terms->onBehalfOf !== null && $terms->onBehalfOf !== $current->onBehalfOf) {
             $accounts->ensureExists($terms->onBehalfOf, 'on_behalf_of', 'on_behalf_of');
         }
@@ -54,13 +58,41 @@ final readonly class ConnectTerms
             throw StripeError::rule('application_fee_amount needs a connected account: send transfer_data[destination], or make the request for the account with Stripe-Account.', 'application_fee_amount', 'parameter_missing');
         }
         if ($terms->fee !== null && $terms->amount !== null) {
-            throw StripeError::rule('A payment takes application_fee_amount or transfer_data[amount], not both.');
+            // Checked in Stripe test mode on 2026-12-29.
+            throw StripeError::rule('A payment takes application_fee_amount or transfer_data[amount], not both.', 'application_fee_amount', 'parameters_exclusive');
         }
         if ($terms->amount !== null && $terms->destination === null) {
             throw StripeError::missingParameter('transfer_data[destination]');
         }
 
         return $terms;
+    }
+
+    /**
+     * An existing payment only takes another transfer_data[amount]. Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/api/payment_intents/update#update_payment_intent-transfer_data
+     */
+    public static function ensureChangeable(Parameters $params, self $current): void
+    {
+        if ($params->isEmpty('transfer_data')) {
+            throw StripeError::emptyParameter('transfer_data');
+        }
+        $given = $params->nested('transfer_data', ['amount', 'destination']);
+        if ($given->has('destination')) {
+            throw StripeError::unknownParameter('transfer_data[destination]');
+        }
+        if ($given->has('amount') && $current->destination === null) {
+            throw StripeError::rule('transfer_data[amount] needs the transfer_data[destination] that the payment was made with.', 'transfer_data[amount]', 'payment_intent_invalid_parameter');
+        }
+    }
+
+    /** Checked in Stripe test mode on 2026-12-29, for a new payment, for another transfer_data[amount] and for a smaller payment. */
+    public function ensureWithin(int $amount): self
+    {
+        return $this->amount !== null && $this->amount > $amount
+            ? throw StripeError::rule('transfer_data[amount] cannot be more than the amount of the payment.', code: 'payment_intent_invalid_parameter')
+            : $this;
     }
 
     /** The same terms, for what is left of them when only a part of the money is taken. */

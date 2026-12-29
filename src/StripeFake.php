@@ -85,7 +85,7 @@ final class StripeFake
         $setupIntents = new SetupIntents($vault, $events, $billing, $library, $tokens, $accounts);
         $disputes = new Disputes($library, $events, $balance, $paymentIntents);
         $events->afterPayment = $disputes->follow(...);
-        $refunds = new Refunds($paymentIntents, $events, $balance, $connect, $disputes);
+        $refunds = new Refunds($paymentIntents, $events, $balance, $connect, $disputes, $library);
         $credits = new Credits($library, $events, $vault);
         $usage = new Usage($events, $credits);
         $meters = new Meters($library, $events, $billing, $usage);
@@ -109,7 +109,12 @@ final class StripeFake
         $library->shelve('payment_intent', $paymentIntents->all(...));
         $library->shelve('price', $catalogue->prices(...));
         $library->shelve('product', $catalogue->products(...));
-        $library->shelve('refund', $refunds->all(...));
+        $library->shelve('refund', function (?string $account) use ($refunds, $library): array {
+            $all = $refunds->all($account) + $library->records('refund', $account);
+            uasort($all, fn (Refund|Record $one, Refund|Record $other): int => $one->madeAt <=> $other->madeAt);
+
+            return $all;
+        });
         $library->shelve('setup_intent', $setupIntents->all(...));
         $library->shelve('subscription', $billing->subscriptions(...));
         $requestFailures = new OutcomeQueue;
