@@ -33,7 +33,7 @@ final class Events
         'payment_intent.processing', 'payment_intent.requires_action', 'payment_intent.succeeded', 'payment_method.attached',
         'payment_method.detached', 'payment_method.updated', 'price.created', 'price.updated', 'product.created', 'product.deleted', 'product.updated',
         'refund.created', 'refund.failed', 'refund.updated', 'setup_intent.canceled', 'setup_intent.created', 'setup_intent.requires_action',
-        'setup_intent.setup_failed', 'setup_intent.succeeded',
+        'setup_intent.setup_failed', 'setup_intent.succeeded', 'shared_payment.granted_token.deactivated',
         'checkout.session.async_payment_failed', 'checkout.session.async_payment_succeeded', 'checkout.session.completed', 'checkout.session.expired', 'payment_link.created', 'payment_link.updated',
         'billing_portal.configuration.created', 'billing_portal.configuration.updated', 'billing_portal.session.created', 'credit_note.created', 'credit_note.updated', 'credit_note.voided',
         'quote.accepted', 'quote.canceled', 'quote.created', 'quote.finalized', 'customer.subscription.pending_update_applied', 'customer.subscription.pending_update_expired', 'customer.subscription.resumed',
@@ -267,7 +267,7 @@ final class Events
     }
 
     /** @param  array<array-key, mixed>|stdClass|null  $previous */
-    public function record(string $type, PaymentIntent|SetupIntent|Refund|Customer|PaymentMethod|Product|Price|Subscription|Invoice|InvoiceItem|Charge|Discount|Record|ReceivedPayment $object, array|stdClass|null $previous = null): WebhookEvent
+    public function record(string $type, PaymentIntent|SetupIntent|Refund|Customer|PaymentMethod|Product|Price|Subscription|Invoice|InvoiceItem|Charge|Discount|Record|ReceivedPayment|SharedPaymentToken $object, array|stdClass|null $previous = null): WebhookEvent
     {
         // A recurring price is also a plan. Checked in Stripe test mode on 2026-12-28.
         if ($object instanceof Price && $object->recurring !== null) {

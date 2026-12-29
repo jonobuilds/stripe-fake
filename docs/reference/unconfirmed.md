@@ -22,6 +22,9 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | The balance transaction of a charge | set as soon as the money is captured, or with `automatic_async` once it is refunded | Stripe adds it some time after an `automatic_async` payment |
 | The smallest amount of a charge | the documented minimum of the charge's own currency, and none for a currency without a figure | Stripe converts the amount to the currency in which your account is paid out, and checks it there. So it can accept 9 Mexican pesos that the fake refuses, or refuse what the fake accepts. `acceptsSmallAmounts()` turns the minimum off |
 | Capturing a payment several times (`request_multicapture`) | it follows the documentation, with one balance transaction for each capture | the account used for the comparison may not do it |
+| Several payments with a recurring [shared payment token](/guide/shared-payments) in one month | allowed, and each one up to `max_amount` | Stripe documents that limit for the whole month. Test mode does not add the payments up, and after the first one it even took one above the maximum |
+| The event of a shared payment token that expires | always sent | documented for every token, but test mode sends it only when a payment was tried with the token |
+| A payment with a shared payment token that the customer authenticated | it goes through and uses the token up | only the payment that waits was compared |
 
 ## Bank accounts and transfers
 

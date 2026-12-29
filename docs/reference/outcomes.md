@@ -50,6 +50,7 @@ Your code makes no request for these, so it learns the result from a webhook or 
 | [Money that arrives](/guide/payments#payments-that-take-days) | `$stripe->lastPayment()->settles()` |
 | [Money that doesn't](/guide/payments#payments-that-take-days) | `$stripe->lastPayment()->failsToSettle()` |
 | [A refund that fails](/guide/refunds#refunds-that-fail-later) | `$stripe->lastRefund()->fails('lost_or_stolen_card')` |
+| [An AI agent's token that expires](/guide/shared-payments#tokens-that-end-early) | `$stripe->sharedPaymentToken($id)->expires()` |
 | [A renewal](/guide/subscriptions#renewals) | `$stripe->subscription($id)->renews()` |
 | [A renewal that fails](/guide/subscriptions#renewals) | `$stripe->subscription($id)->failsToRenew()` |
 | [Another try after that](/guide/subscriptions#failed-payments) | `$stripe->subscription($id)->retries()` |

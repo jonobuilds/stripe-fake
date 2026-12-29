@@ -35,6 +35,9 @@ final class PaymentMethod
     /** Its customer was deleted. It still names that customer, but it can only be detached. */
     public bool $isOrphaned = false;
 
+    /** The shared payment token of an AI agent that it was made from. */
+    public ?string $sharedToken = null;
+
     /** The usage it was set up for: off_session, on_session, or null when it was not set up. */
     public ?string $setUpFor = null;
 
@@ -155,7 +158,17 @@ final class PaymentMethod
             'type' => $this->type(),
             'allow_redisplay' => 'unspecified',
             'customer_account' => null,
-        ], $version);
+        ], $version) + ($this->sharedToken === null ? [] : ['shared_payment_granted_token' => $this->sharedToken]); // Every API version shows it, and the specification of none.
+    }
+
+    /**
+     * What a shared payment token shows of the card.
+     *
+     * @return array<string, mixed>
+     */
+    public function shared(): array
+    {
+        return array_intersect_key($this->card(), array_flip(['brand', 'country', 'display_brand', 'exp_month', 'exp_year', 'fingerprint', 'funding', 'last4', 'networks', 'wallet']));
     }
 
     /** @return array<string, mixed> */

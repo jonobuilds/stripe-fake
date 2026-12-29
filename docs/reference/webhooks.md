@@ -22,4 +22,5 @@ Asking for any other type fails with an explanation. You can [describe such an e
 | Checkout | `checkout.session.*`: `completed`, `expired`, `async_payment_succeeded`, `async_payment_failed`. `payment_link.*`, `billing_portal.*` |
 | Use and rights | `billing.meter.*`, `billing.credit_grant.*`, `billing.credit_balance_transaction.created`, `entitlements.active_entitlement_summary.updated` |
 | Accounts and money | `account.*`, `capability.updated`, `person.*`, `application_fee.*`, `transfer.*`, `payment.created`, `payout.*`, `topup.*`, `balance.available` |
+| Payments from AI agents | `shared_payment.granted_token.deactivated` |
 | Others | `test_helpers.test_clock.*`, `tax.settings.updated` |

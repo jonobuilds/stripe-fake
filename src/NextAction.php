@@ -29,6 +29,16 @@ final class NextAction
     }
 
     /**
+     * The agent asks its customer to authenticate, and the shop has nothing to do. Checked in Stripe test mode on 2026-12-29.
+     *
+     * @return array<string, mixed>
+     */
+    public static function askAgent(): array
+    {
+        return ['type' => 'shared_payment_token_action', 'shared_payment_token_action' => new stdClass];
+    }
+
+    /**
      * @link https://docs.stripe.com/api/payment_intents/object#payment_intent_object-next_action
      * @link https://docs.stripe.com/api/setup_intents/object#setup_intent_object-next_action
      *

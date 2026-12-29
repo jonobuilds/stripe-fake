@@ -150,6 +150,9 @@ final readonly class Browser
         if ($payment->confirmationMethod === 'manual') {
             throw new StripeFakeException("A customer cannot pay {$this->id} in the browser because its confirmation_method is manual, so only a server can confirm it.");
         }
+        if ($payment->sharedToken !== null) {
+            throw new StripeFakeException("The payment {$this->id} was tried with a shared payment token, so only a server can confirm it, with the same token.");
+        }
         $type = $payment->types->of($this->payments->methodOf($payment));
         if ($method === null && $payment->paymentMethod === null && RedirectMethods::isKnown($type)) {
             $method = $type; // The only way to pay, or the first one.

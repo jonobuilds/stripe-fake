@@ -73,6 +73,12 @@ final class PaymentIntent
     /** What it can be paid with. */
     public PaymentTypes $types;
 
+    /** The token of an AI agent that it was last confirmed with. */
+    public ?SharedPaymentToken $sharedToken = null;
+
+    /** Stripe also makes a payment record when it is confirmed with a shared payment token. Checked in Stripe test mode on 2026-12-29. */
+    public ?string $recordId = null;
+
     /** What has come for it from the cash of the customer so far. */
     public int $amountFunded = 0;
 
@@ -221,7 +227,7 @@ final class PaymentIntent
     {
         $this->status = 'requires_action';
         $this->lastPaymentError = null; // Checked in Stripe test mode on 2026-12-28.
-        $this->nextAction = NextAction::authenticate($this->id, $returnUrl);
+        $this->nextAction = $this->sharedToken === null ? NextAction::authenticate($this->id, $returnUrl) : NextAction::askAgent();
     }
 
     /** @param  array<string, mixed>  $nextAction  How the customer sends the money, or proves that a bank account is theirs. */
@@ -265,7 +271,7 @@ final class PaymentIntent
      */
     public function toArray(ApiVersion $version): array
     {
-        return Specification::only('payment_intent', [
+        $shown = Specification::only('payment_intent', [
             'id' => $this->id,
             'object' => 'payment_intent',
             'allowed_payment_method_types' => $this->types->namedBy === null ? null : $this->types->types,
@@ -306,6 +312,14 @@ final class PaymentIntent
             'transfer_data' => $this->terms->transferData(),
             'transfer_group' => $this->transferGroup,
             'invoice' => $this->invoice?->id,
+            ...($this->recordId === null ? [] : ['payment_record' => $this->recordId]),
         ], $version);
+        if ($this->sharedToken !== null) {
+            // Every API version shows both, and the specification of none. A payment that was declined no longer names it.
+            $shown['next_action'] = $this->nextAction;
+            $shown['shared_payment_granted_token'] = $this->status === 'requires_payment_method' && $this->lastPaymentError !== null ? null : $this->sharedToken->id;
+        }
+
+        return $shown;
     }
 }

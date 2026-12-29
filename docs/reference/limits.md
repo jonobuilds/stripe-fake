@@ -19,6 +19,9 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - Saving Klarna, PayPal and the other types that open a page for later payments, or billing a subscription with them. Disputes about direct debits, refunds of a payment that is still `processing`, and Stripe's test accounts that exceed a limit.
 - Stripe's fees, which are 0, and currency conversion. Where Stripe uses the currency of your account, the fake uses `usd`.
 
+- Resolving a [shared payment token](/guide/shared-payments) of an AI agent for another payment processor, and Link Agent Wallet.
+- The field `shared_payment_granted_token` on payments that were not made with such a token. Stripe shows it as null there.
+
 ### Checkout and pages
 
 - Checkout choosing a currency by where the customer is. Name it with `currency`.
