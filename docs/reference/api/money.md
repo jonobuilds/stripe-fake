@@ -14,72 +14,90 @@ Totals and counts are for your own Stripe account unless you name a connected on
 
 ### captured() {#captured}
 
+The `captured` method returns the total captured in one currency, in its smallest unit. Automatic captures count, and refunds are not taken off:
+
 ```php
-public function captured(string $currency, ?string $account = null): int
+$this->assertSame(10000, $stripe->captured('gbp'));
 ```
 
-**Returns** the total captured in one currency, in its smallest unit. Automatic captures count, and refunds are not taken off.
+```php [Signature]
+public function captured(string $currency, ?string $account = null): int
+```
 
 | Parameter | Meaning |
 | --- | --- |
 | `$currency` | In lowercase, as Stripe writes it, such as `'gbp'`. |
 | `$account` | A connected account, such as `'acct_123'`. Your own account when null. |
 
-```php
-self::assertSame(10000, $stripe->captured('gbp'));
-```
-
 **Throws** [`StripeFakeException`](./exceptions#stripe-fake-exception) when the currency is not three lowercase letters.
 
 ### timesCaptured() {#times-captured}
 
+The `timesCaptured` method returns how many times money was captured, in any currency:
+
 ```php
+$this->assertSame(1, $stripe->timesCaptured());
+```
+
+```php [Signature]
 public function timesCaptured(?string $account = null): int
 ```
 
-**Returns** how many times money was captured, in any currency.
-
 ### refunded() {#refunded}
 
+The `refunded` method returns the total refunded in one currency, in its smallest unit. Pending and failed refunds do not count:
+
 ```php
+$this->assertSame(2500, $stripe->refunded('gbp'));
+```
+
+```php [Signature]
 public function refunded(string $currency, ?string $account = null): int
 ```
 
-**Returns** the total refunded in one currency, in its smallest unit. Pending and failed refunds do not count. The parameters are those of [`captured()`](#captured).
+The parameters are those of [`captured`](#captured).
 
 ### timesRefunded() {#times-refunded}
 
+The `timesRefunded` method returns how many refunds have succeeded and not failed since, in any currency:
+
 ```php
-public function timesRefunded(?string $account = null): int
+$this->assertSame(1, $stripe->timesRefunded());
 ```
 
-**Returns** how many refunds have succeeded and not failed since, in any currency.
+```php [Signature]
+public function timesRefunded(?string $account = null): int
+```
 
 ## Lists
 
 ### captures() {#captures}
 
+The `captures` method returns a list of [`Capture`](#capture) objects, one for every time that money was taken, on every account:
+
 ```php
+$stripe->captures()[0]->amount; // 10000
+```
+
+```php [Signature]
 public function captures(): array
 ```
 
-**Returns** a list of [`Capture`](#capture), one for every time that money was taken, on every account.
-
 ### refunds() {#refunds}
 
+The `refunds` method returns a list of [`RefundRecord`](#refund-record) objects, one for every refund on every account. Those that are pending or have failed are there too:
+
 ```php
+$stripe->refunds()[0]->status; // succeeded
+```
+
+```php [Signature]
 public function refunds(): array
 ```
 
-**Returns** a list of [`RefundRecord`](#refund-record), one for every refund on every account, including those that are pending or have failed.
-
 ### requests() {#requests}
 
-```php
-public function requests(): array
-```
-
-**Returns** a list of [`RecordedRequest`](#recorded-request), one for every request that your code made, in order. Requests that lost their connection or were refused are there too.
+The `requests` method returns a list of [`RecordedRequest`](#recorded-request) objects, one for every request that your code made, in order:
 
 ```php
 $request = $stripe->requests()[0];
@@ -89,6 +107,12 @@ $request->path;             // /v1/payment_intents
 $request->params['amount']; // '10000', a string as it is sent
 $request->idempotencyKey;   // order-1001
 ```
+
+```php [Signature]
+public function requests(): array
+```
+
+Requests that lost their connection or were refused are there too.
 
 ## Capture {#capture}
 
@@ -131,16 +155,24 @@ One request, as Stripe would have received it. The API key is hidden. Read-only.
 
 ### header() {#recorded-request-header}
 
+The `header` method returns the value of a header, or null. Capitals in the name make no difference:
+
 ```php
+$stripe->requests()[0]->header('Stripe-Version');
+```
+
+```php [Signature]
 public function header(string $name): ?string
 ```
 
-**Returns** the value of a header, or null. Capitals in the name make no difference.
-
 ### account() {#recorded-request-account}
 
+The `account` method returns the connected account that the request was made for, or null for your own:
+
 ```php
-public function account(): ?string
+$stripe->requests()[0]->account(); // acct_123
 ```
 
-**Returns** the connected account that the request was made for, or null for your own.
+```php [Signature]
+public function account(): ?string
+```

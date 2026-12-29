@@ -32,4 +32,4 @@ The first card was declined and the second worked, but the news arrives in the w
 
 <<< ../../tests/Examples/StripeWebhookTest.php#forged
 
-The [webhook reference](/reference/webhooks) lists every event that the fake builds, and shows how to describe one that it does not. [The Laravel example](/examples/laravel) sends an event to a real route.
+[Webhooks](/guide/webhooks) shows how to test thin events and events that the fake does not build, and [Webhook event types](/reference/webhooks) lists every type. [The Laravel example](/examples/laravel) sends an event to a real route.

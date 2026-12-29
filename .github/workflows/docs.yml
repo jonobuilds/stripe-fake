@@ -22,7 +22,7 @@ jobs:
       run:
         working-directory: docs
     steps:
-      # The pages include sections of README.md and files from tests/Examples.
+      # The pages include files from tests/Examples.
       - uses: actions/checkout@v7
         with:
           persist-credentials: false

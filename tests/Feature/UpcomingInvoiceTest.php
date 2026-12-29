@@ -81,7 +81,7 @@ it('ends a pause of the collection before it announces the renewal after it', fu
     expect(sentAfter($before))->toBe(['test_helpers.test_clock.advancing', 'customer.subscription.updated', 'invoice.upcoming', 'test_helpers.test_clock.ready']);
 });
 
-// Stripe announces it, with what the next phase bills. The fake does not, and says so in the README.
+// Stripe announces it, with what the next phase bills. The fake does not, and the documentation says so.
 it('announces nothing when a new phase begins with the period', function () {
     $subscription = subscribeWithClock();
     $schedule = stripe()->subscriptionSchedules->create(['from_subscription' => $subscription->id]);

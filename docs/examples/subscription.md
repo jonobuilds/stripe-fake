@@ -60,4 +60,4 @@ They have paid for the month, so they can watch until it is over. `ends()` takes
 
 ## Everything else that time can do
 
-[Renewals and failed payments](/reference/outcomes#renewals-and-failed-payments) lists every step, such as a trial that ends without a card and a first payment that is never made.
+[Subscriptions](/guide/subscriptions#every-step) lists every step, such as a trial that ends without a card and a first payment that is never made.

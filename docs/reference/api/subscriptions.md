@@ -14,11 +14,7 @@ A method that does not fit the state of the subscription **throws** a [`StripeFa
 
 ### subscription() <Badge type="info" text="Since 0.3.0" /> {#subscription}
 
-```php
-public function subscription(string $id): SubscriptionTimes
-```
-
-`$id` is the ID of a subscription that was created in this test. `SubscriptionTimes` has all the methods below, up to the schedules.
+The `subscription` method moves a subscription on in time. Pass it the ID of a subscription that was created in this test, and call any of the methods below on what it returns:
 
 ```php
 $subscription = $stripe->subscription($id);
@@ -27,111 +23,181 @@ $subscription->failsToRenew('insufficient_funds'); // past_due
 $subscription->retries();                          // active again, if the card works now
 ```
 
+```php [Signature]
+public function subscription(string $id): SubscriptionTimes
+```
+
 ## Renewals
 
-### renews() <Badge type="info" text="Since 0.4.0" /> {#renews}
+### subscription()->renews() <Badge type="info" text="Since 0.4.0" /> {#renews}
+
+The `renews` method ends the period and starts the next one. Stripe makes an invoice and charges the customer's card:
 
 ```php
+$stripe->subscription($subscription->id)->renews();
+```
+
+```php [Signature]
 public function renews(): void
 ```
 
-The period is over and the next one starts. Stripe makes an invoice and charges the card, which decides how that ends: `active`, or `past_due` when the card is declined. For a trial, use [`trialEnds()`](#trial-ends).
+The card decides how that ends: the subscription is `active`, or `past_due` when the card is declined. For a trial, use [`trialEnds`](#trial-ends).
 
-### failsToRenew() <Badge type="info" text="Since 0.4.0" /> {#fails-to-renew}
+### subscription()->failsToRenew() <Badge type="info" text="Since 0.4.0" /> {#fails-to-renew}
+
+The `failsToRenew` method ends the period or trial, and the card is declined. The subscription is `past_due`, and Stripe will try again:
 
 ```php
+$stripe->subscription($subscription->id)->failsToRenew('insufficient_funds');
+```
+
+```php [Signature]
 public function failsToRenew(string $declineCode = 'generic_decline'): void
 ```
 
-The period or trial is over, and the card is declined. The subscription is `past_due`, and Stripe will try again. `$declineCode` is one of the [decline codes](./planned-outcomes#decline-codes).
+`$declineCode` is one of the [decline codes](./planned-outcomes#decline-codes).
 
-### renewalRequiresAction() <Badge type="info" text="Since 0.4.0" /> {#renewal-requires-action}
+### subscription()->renewalRequiresAction() <Badge type="info" text="Since 0.4.0" /> {#renewal-requires-action}
+
+The `renewalRequiresAction` method ends the period or trial, and the bank asks the customer to authenticate the payment. The subscription is `past_due` until they do:
 
 ```php
+$stripe->subscription($subscription->id)->renewalRequiresAction();
+```
+
+```php [Signature]
 public function renewalRequiresAction(): void
 ```
 
-The period or trial is over, and the bank asks the customer to authenticate the payment. The subscription is `past_due` until they do, with [`browser()`](./customers#browser).
+Act for the customer with [`browser`](./customers#browser).
 
-### willRenew() <Badge type="info" text="Since 0.6.0" /> {#will-renew}
+### subscription()->willRenew() <Badge type="info" text="Since 0.6.0" /> {#will-renew}
+
+The `willRenew` method makes Stripe announce the renewal, some days before it. The subscription does not change:
 
 ```php
+$event = $stripe->subscription($subscription->id)->willRenew();
+```
+
+```php [Signature]
 public function willRenew(): WebhookEvent
 ```
 
-Stripe announces the renewal some days before it. The subscription does not change.
-
 **Returns** the event `invoice.upcoming`. Stripe sends none for `collection_method=send_invoice`, so then it throws.
 
-### daysPass() <Badge type="info" text="Since 0.5.0" /> {#days-pass}
+### subscription()->daysPass() <Badge type="info" text="Since 0.5.0" /> {#days-pass}
+
+The `daysPass` method lets some days of the current period go by. What your application then changes is prorated from that moment:
 
 ```php
+$stripe->subscription($subscription->id)->daysPass(10);
+```
+
+```php [Signature]
 public function daysPass(int $days): void
 ```
 
-Some days of the current period go by. What your application then changes is prorated from that moment. `$days` is at least 1, and has to end before the period does.
+`$days` is at least 1, and has to end before the period does.
 
 ## Failed payments
 
-### retries() <Badge type="info" text="Since 0.4.0" /> {#retries}
+### subscription()->retries() <Badge type="info" text="Since 0.4.0" /> {#retries}
+
+The `retries` method makes Stripe try the latest invoice again, with the card that the customer has now:
 
 ```php
+$stripe->subscription($subscription->id)->retries();
+```
+
+```php [Signature]
 public function retries(): void
 ```
 
-Stripe tries the latest invoice again, with the card that the customer has now. The subscription is `active` when that works, and still `past_due` when it does not.
+The subscription is `active` when that works, and still `past_due` when it does not.
 
-### retryFails() <Badge type="info" text="Since 0.4.0" /> {#retry-fails}
+### subscription()->retryFails() <Badge type="info" text="Since 0.4.0" /> {#retry-fails}
+
+The `retryFails` method makes Stripe try the latest invoice again, and the card is declined:
 
 ```php
+$stripe->subscription($subscription->id)->retryFails('lost_card');
+```
+
+```php [Signature]
 public function retryFails(string $declineCode = 'generic_decline'): void
 ```
 
-Stripe tries the latest invoice again, and the card is declined. `$declineCode` is one of the [decline codes](./planned-outcomes#decline-codes).
+`$declineCode` is one of the [decline codes](./planned-outcomes#decline-codes).
 
-### stopsRetrying() <Badge type="info" text="Since 0.4.0" /> {#stops-retrying}
+### subscription()->stopsRetrying() <Badge type="info" text="Since 0.4.0" /> {#stops-retrying}
+
+The `stopsRetrying` method makes the last retry fail too, and Stripe stops trying:
 
 ```php
+$stripe->subscription($subscription->id)->stopsRetrying('canceled');
+```
+
+```php [Signature]
 public function stopsRetrying(string $status): void
 ```
 
-The last retry fails too, and Stripe stops trying. `$status` is what the settings of your Stripe account do then: `canceled`, `unpaid` or `past_due`.
+`$status` is what the settings of your Stripe account do then: `canceled`, `unpaid` or `past_due`.
 
 ## Trials and endings
 
-### trialWillEnd() <Badge type="info" text="Since 0.3.0" /> {#trial-will-end}
+### subscription()->trialWillEnd() <Badge type="info" text="Since 0.3.0" /> {#trial-will-end}
+
+The `trialWillEnd` method makes Stripe announce the end of a trial, three days before it, or at once when the trial is shorter. The subscription does not change:
 
 ```php
+$event = $stripe->subscription($subscription->id)->trialWillEnd();
+```
+
+```php [Signature]
 public function trialWillEnd(): WebhookEvent
 ```
 
-Stripe announces the end of a trial three days before, or at once when the trial is shorter. The subscription does not change.
-
 **Returns** the event `customer.subscription.trial_will_end`.
 
-### trialEnds() <Badge type="info" text="Since 0.4.0" /> {#trial-ends}
+### subscription()->trialEnds() <Badge type="info" text="Since 0.4.0" /> {#trial-ends}
+
+The `trialEnds` method ends the trial. Stripe charges the card:
 
 ```php
+$stripe->subscription($subscription->id)->trialEnds();
+```
+
+```php [Signature]
 public function trialEnds(): void
 ```
 
-The trial is over. Stripe charges the card. Without one, it does what `trial_settings` says. The status is `active`, `past_due`, `paused` or `canceled`.
+Without a card, Stripe does what `trial_settings` says. The status is `active`, `past_due`, `paused` or `canceled`.
 
-### expires() <Badge type="info" text="Since 0.4.0" /> {#expires}
+### subscription()->expires() <Badge type="info" text="Since 0.4.0" /> {#expires}
+
+The `expires` method lets the 23 hours pass in which the first payment had to be made. The subscription is `incomplete_expired`:
 
 ```php
+$stripe->subscription($subscription->id)->expires();
+```
+
+```php [Signature]
 public function expires(): void
 ```
 
-The first payment was not made within 23 hours, so the subscription is `incomplete_expired`. When a payment for a change of plan was not made in that time, the change is given up and the subscription stays as it was.
+When a payment for a change of plan was not made in that time, the change is given up and the subscription stays as it was.
 
-### ends() <Badge type="info" text="Since 0.3.0" /> {#ends}
+### subscription()->ends() <Badge type="info" text="Since 0.3.0" /> {#ends}
+
+The `ends` method takes a subscription to the day on which it was set to end, with `cancel_at_period_end` or `cancel_at`. It is then `canceled`:
 
 ```php
-public function ends(): WebhookEvent
+$event = $stripe->subscription($subscription->id)->ends();
 ```
 
-The period or trial is over, and with it a subscription that was set to end then, with `cancel_at_period_end` or `cancel_at`.
+```php [Signature]
+public function ends(): WebhookEvent
+```
 
 **Returns** the event `customer.subscription.deleted`.
 
@@ -139,24 +205,38 @@ The period or trial is over, and with it a subscription that was set to end then
 
 ### subscriptionSchedule() <Badge type="info" text="Since 0.5.0" /> {#subscription-schedule}
 
+The `subscriptionSchedule` method moves a [subscription schedule](https://docs.stripe.com/billing/subscriptions/subscription-schedules) on in time. Pass it the ID of the schedule, and call one of the two methods below on what it returns:
+
 ```php
+$stripe->subscriptionSchedule($schedule->id)->phaseEnds();
+```
+
+```php [Signature]
 public function subscriptionSchedule(string $id): ScheduleTimes
 ```
 
-What happens to a [subscription schedule](https://docs.stripe.com/billing/subscriptions/subscription-schedules) as time passes. `$id` is the ID of the schedule. `ScheduleTimes` has the two methods below.
+### subscriptionSchedule()->starts() <Badge type="info" text="Since 0.5.0" /> {#schedule-starts}
 
-### starts() <Badge type="info" text="Since 0.5.0" /> {#schedule-starts}
+The `starts` method takes the schedule to the `start_date` of its first phase. The subscription begins, and Stripe charges the card:
 
 ```php
+$stripe->subscriptionSchedule($schedule->id)->starts();
+```
+
+```php [Signature]
 public function starts(): void
 ```
 
-The `start_date` of the first phase has come. The subscription begins, and Stripe charges the card.
+### subscriptionSchedule()->phaseEnds() <Badge type="info" text="Since 0.5.0" /> {#schedule-phase-ends}
 
-### phaseEnds() <Badge type="info" text="Since 0.5.0" /> {#schedule-phase-ends}
+The `phaseEnds` method ends the current phase, with every renewal in it. The next phase begins:
 
 ```php
+$stripe->subscriptionSchedule($schedule->id)->phaseEnds();
+```
+
+```php [Signature]
 public function phaseEnds(): void
 ```
 
-The current phase is over, with every renewal in it. The next phase begins. After the last one, the schedule does what its `end_behavior` says: it lets the subscription go on by itself, or cancels it.
+After the last phase, the schedule does what its `end_behavior` says: it lets the subscription go on by itself, or cancels it.

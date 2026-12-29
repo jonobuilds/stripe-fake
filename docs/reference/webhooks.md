@@ -1,7 +1,25 @@
 ---
-description: The events that the fake builds, how to sign them, and how to describe one of your own.
+description: Every type of webhook event that the fake builds.
 ---
 
-# Webhooks
+# Webhook event types
 
-<!--@include: ../../README.md#webhooks-->
+These are the events that the fake builds. [Webhooks](/guide/webhooks) shows how to sign one and send it to your application.
+
+Asking for any other type fails with an explanation. You can [describe such an event yourself](/guide/webhooks#events-of-your-own).
+
+| Object | Events |
+| --- | --- |
+| Payments | `payment_intent.*`: `created`, `succeeded`, `payment_failed`, `requires_action`, `processing`, `amount_capturable_updated`, `canceled` |
+| Charges | `charge.*`: `succeeded`, `failed`, `captured`, `updated`, `refunded`, `expired` |
+| Refunds | `refund.*`: `created`, `updated`, `failed`, and `charge.refund.updated` |
+| Disputes and fraud | `charge.dispute.*`: `created`, `updated`, `closed`, `funds_withdrawn`, `funds_reinstated`. `radar.early_fraud_warning.*`, `review.opened`, `review.closed` |
+| Setups and cards | `setup_intent.*`: `created`, `succeeded`, `setup_failed`, `requires_action`, `canceled`. `payment_method.*`: `attached`, `updated`, `detached` |
+| Customers | `customer.*`: `created`, `updated`, `deleted`. `customer.tax_id.*`, `customer.discount.*`, `customer_cash_balance_transaction.created`, `cash_balance.funds_available` |
+| Products | `product.*`, `price.*` and `plan.*`: `created`, `updated`, `deleted`. `coupon.*`, `promotion_code.*`, `tax_rate.*` |
+| Subscriptions | `customer.subscription.*`: `created`, `updated`, `deleted`, `paused`, `resumed`, `trial_will_end`, `pending_update_applied`, `pending_update_expired`. `subscription_schedule.*` |
+| Invoices | `invoice.*`: `upcoming`, `created`, `finalized`, `finalization_failed`, `updated`, `deleted`, `sent`, `paid`, `payment_succeeded`, `payment_failed`, `payment_action_required`, `voided`, `marked_uncollectible`. `invoiceitem.*`, `credit_note.*`, `quote.*` |
+| Checkout | `checkout.session.*`: `completed`, `expired`, `async_payment_succeeded`, `async_payment_failed`. `payment_link.*`, `billing_portal.*` |
+| Use and rights | `billing.meter.*`, `billing.credit_grant.*`, `billing.credit_balance_transaction.created`, `entitlements.active_entitlement_summary.updated` |
+| Accounts and money | `account.*`, `capability.updated`, `person.*`, `application_fee.*`, `transfer.*`, `payment.created`, `payout.*`, `topup.*`, `balance.available` |
+| Others | `test_helpers.test_clock.*`, `tax.settings.updated` |

@@ -185,7 +185,7 @@ final class Scenarios
             'fields of a Refund' => function (StripeClient $stripe) {
                 $id = $stripe->paymentIntents->create(self::params(self::confirm()))->id;
                 $fields = $stripe->refunds->create(['payment_intent' => $id])->keys();
-                // The fake leaves out destination_details, as the README says.
+                // The fake leaves out destination_details, as the documentation says.
                 $fields = array_values(array_diff(array_intersect($fields, OpenApi::fields('refund')), ['destination_details']));
                 sort($fields);
 
