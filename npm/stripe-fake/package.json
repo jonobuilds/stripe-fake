@@ -11,7 +11,6 @@
   "engines": { "node": ">=18" },
   "optionalDependencies": {
     "stripe-fake-darwin-arm64": "0.3.0",
-    "stripe-fake-darwin-x64": "0.3.0",
     "stripe-fake-linux-arm64": "0.3.0",
     "stripe-fake-linux-x64": "0.3.0",
     "stripe-fake-win32-x64": "0.3.0"

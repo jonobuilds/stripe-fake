@@ -12,7 +12,7 @@ try {
 } catch {
   console.error(
     `stripe-fake has no program for ${process.platform} on ${process.arch}, or npm left out ${name}.\n` +
-      'It runs on Linux, on Macs, and on Windows with an x64 processor. Install it again without --omit=optional, or use the Composer package.',
+      'It runs on Linux, on Macs with Apple Silicon, and on Windows with an x64 processor. Install it again without --omit=optional, or use the Composer package.',
   );
   process.exit(1);
 }
