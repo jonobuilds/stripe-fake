@@ -16,7 +16,7 @@ for patch in cli_checks_84 cli_static_84; do
     patch -p1 < "sapi/micro/patches/$patch.patch"
 done
 ./buildconf --force
-./configure --disable-all --disable-cli --disable-cgi --disable-phpdbg --enable-micro=$kind --enable-phar --enable-mbstring --disable-mbregex --enable-ctype CFLAGS=-Os
+./configure --disable-all --disable-cli --disable-cgi --disable-phpdbg --enable-micro=$kind --enable-phar --enable-mbstring --disable-mbregex --enable-ctype --enable-filter CFLAGS=-Os
 make -j"$(getconf _NPROCESSORS_ONLN)" micro
 
 # What has to go with the program: the licences of everything inside it.

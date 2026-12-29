@@ -76,6 +76,9 @@ jobs:
           npx stripe-fake --port=12111 &
           for attempt in $(seq 1 50); do curl -sf http://127.0.0.1:12111/_fake/health && break; sleep 0.1; done
           curl -sf -u sk_test_ci: http://127.0.0.1:12111/v1/customers -d email=ada@example.com
+          # These need PHP's filter extension, which a small PHP does not have by itself.
+          curl -sf -u sk_test_ci: http://127.0.0.1:12111/v1/payment_methods -d type=card -d 'card[token]=tok_visa' -d 'billing_details[email]=ada@example.com'
+          curl -sf -u sk_test_ci: http://127.0.0.1:12111/v1/webhook_endpoints -d url=https://example.com/stripe -d 'enabled_events[]=*'
           kill %1
       - name: Test the Rust package
         run: |
