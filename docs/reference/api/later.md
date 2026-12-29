@@ -12,7 +12,7 @@ A method that does not fit the state of the object **throws** a [`StripeFakeExce
 
 ## Time
 
-### timePasses() <Badge type="info" text="Since 0.11.0" /> {#time-passes}
+### timePasses() <Badge type="info" text="Since 0.12.0" /> {#time-passes}
 
 The `timePasses` method lets time go by for everything in the fake. Stripe then [does what it does by itself](/guide/time#what-happens-by-itself), such as renewing subscriptions and trying failed payments again:
 
@@ -26,7 +26,7 @@ public function timePasses(string $time): void
 
 `$time` is a number and a unit: `seconds`, `minutes`, `hours`, `days`, `weeks`, `months` or `years`. Anything else **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception). The clock of your test does not move.
 
-### timeRuns() <Badge type="info" text="Since 0.11.0" /> {#time-runs}
+### timeRuns() <Badge type="info" text="Since 0.12.0" /> {#time-runs}
 
 The `timeRuns` method makes time pass by itself from now on. The fake catches up at every request, and when you ask for events or money:
 
@@ -40,7 +40,7 @@ public function timeRuns(float $speed = 1.0): void
 
 `$speed` is how many seconds pass in one real second. It has to be more than 0.
 
-### timeStops() <Badge type="info" text="Since 0.11.0" /> {#time-stops}
+### timeStops() <Badge type="info" text="Since 0.12.0" /> {#time-stops}
 
 The `timeStops` method ends `timeRuns`. The fake stays at the time that it has got to, and nothing happens by itself any more:
 

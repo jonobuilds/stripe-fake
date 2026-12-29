@@ -132,7 +132,7 @@ The server sends webhooks to `http://` addresses on your computer and in its pri
 
 Each address gets its webhooks one at a time and in order, so that a test runs the same way every time. Stripe does not promise that. To test another order or a repeated event, take events with `lastEvent` and post them yourself.
 
-## Letting time run <Badge type="info" text="Since 0.11.0" /> {#letting-time-run}
+## Letting time run <Badge type="info" text="Since 0.12.0" /> {#letting-time-run}
 
 Subscriptions renew only when you say so, unless time runs. With `--speed` it does, for every key. The number is how many seconds pass in one:
 

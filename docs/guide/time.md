@@ -4,7 +4,7 @@ description: Let days, months or a whole year go by in a test, so that renewals,
 
 # Passing time
 
-## Introduction <Badge type="info" text="Since 0.11.0" />
+## Introduction <Badge type="info" text="Since 0.12.0" />
 
 Stripe does a lot when nobody asks it to. It renews subscriptions, tries failed payments again, ends trials and lets Checkout pages expire. The `timePasses` method lets that time go by:
 
