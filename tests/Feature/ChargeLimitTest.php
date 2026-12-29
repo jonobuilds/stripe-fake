@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\IdempotencyException;
@@ -35,13 +36,74 @@ it('refuses a payment that is too small', function (int $amount, string $currenc
         ->and($create($amount)->amount)->toBe($amount)
         ->and(stripe()->paymentIntents->all()->data)->toHaveCount(1);
 })->with([
-    [30, 'gbp', '£0.30 GBP'],
     [50, 'usd', '$0.50 USD'],
-    [50, 'eur', '€0.50 EUR'],
-    [50, 'jpy', '¥50 JPY'],
-    [1000, 'mxn', '$10.00 MXN'],
-    [17500, 'huf', '175.00 Ft HUF'],
+    [200, 'aed', 'د.إ2.00 AED'],
+    [50, 'ars', '$0.50 ARS'],
+    [50, 'aud', '$0.50 AUD'],
+    [50, 'brl', 'R$ 0.50 BRL'],
+    [50, 'cad', '$0.50 CAD'],
     [50, 'chf', 'CHF 0.50'],
+    [50, 'cop', '$0.50 COP'],
+    [1500, 'czk', 'Kč15.00 CZK'],
+    [250, 'dkk', '2.50 kr DKK'],
+    [50, 'eur', '€0.50 EUR'],
+    [30, 'gbp', '£0.30 GBP'],
+    [400, 'hkd', '$4.00 HKD'],
+    [17500, 'huf', '175.00 Ft HUF'],
+    [50, 'idr', 'Rp0.50 IDR'],
+    [50, 'ils', '₪0.50 ILS'],
+    [50, 'inr', '₹0.50 INR'],
+    [50, 'jpy', '¥50 JPY'],
+    [50, 'krw', '₩50 KRW'],
+    [1000, 'mxn', '$10.00 MXN'],
+    [200, 'myr', 'RM2.00 MYR'],
+    [300, 'nok', 'kr3.00 NOK'],
+    [50, 'nzd', '$0.50 NZD'],
+    [50, 'php', '₱0.50 PHP'],
+    [200, 'pln', '2.00 zł PLN'],
+    [200, 'ron', 'Lei2.00 RON'],
+    [50, 'rub', '0.50 р. RUB'],
+    [300, 'sek', '3.00 kr SEK'],
+    [50, 'sgd', '$0.50 SGD'],
+    [1000, 'thb', '฿10.00 THB'],
+    [50, 'zar', 'R0.50 ZAR'],
+]);
+
+// Checked in Stripe test mode on 2026-12-29 with 2026-12-16.endive. The answers have small letters.
+it('reads a currency in capitals', function () {
+    $id = stripe()->paymentIntents->create(['amount' => 30, 'currency' => 'GBP'])->id;
+
+    expect(stripe()->paymentIntents->retrieve($id)->currency)->toBe('gbp')
+        ->and(stripe()->paymentIntents->update($id, ['amount' => 50, 'currency' => 'JPY'])->currency)->toBe('jpy')
+        ->and(thrownBy(fn () => stripe()->paymentIntents->create(['amount' => 1000, 'currency' => 'Gb'])))->toBeInstanceOf(UnsupportedRequest::class);
+    StripeFake::finish();
+});
+
+it('writes the limit in the currency of the request on every endpoint', function (string $currency, array $few, string $least, int $many, string $most) {
+    $id = stripe()->paymentIntents->create(['amount' => 1000, 'currency' => 'gbp'])->id;
+    $price = fn (int $amount) => stripe()->prices->create(['unit_amount' => $amount, 'currency' => $currency, 'product_data' => ['name' => 'Mug']])->id;
+    $calls = [
+        'create' => fn (int $amount) => stripe()->paymentIntents->create(['amount' => $amount, 'currency' => $currency]),
+        'update' => fn (int $amount) => stripe()->paymentIntents->update($id, ['amount' => $amount, 'currency' => $currency]),
+        'charge' => fn (int $amount) => @stripe()->charges->create(['amount' => $amount, 'currency' => $currency, 'source' => 'tok_visa']),
+        'page' => fn (int $amount) => stripe()->checkout->sessions->create(['mode' => 'payment', 'success_url' => 'https://shop.test', 'line_items' => [lineCosting($amount, $currency)]]),
+        'link' => fn (int $amount) => stripe()->paymentLinks->create(['line_items' => [['price' => $price($amount), 'quantity' => 1]]]),
+    ];
+
+    foreach ($few as $amount) {
+        foreach ($calls as $name => $call) {
+            [$code, $message, $param] = refusalOf(fn () => $call($amount));
+            expect([$name, $code, $param])->toBe([$name, 'amount_too_small', $name === 'charge' ? 'amount' : null])->and($message)->toEndWith("at least {$least}");
+        }
+    }
+    foreach (['create', 'update', 'link'] as $name) {
+        [$code, $message] = refusalOf(fn () => $calls[$name]($many));
+        expect($code)->toBe('amount_too_large')->and($message)->toContain("no more than {$most}");
+    }
+})->with([
+    'pounds in capitals' => ['GBP', [1, 29], '£0.30 GBP', 1_000_000_000_000, '£9,999,999,999.99 GBP'],
+    'yen' => ['jpy', [1, 49], '¥50 JPY', 1_000_000_000_000, '¥999,999,999,999 JPY'],
+    'yen in capitals' => ['JPY', [1, 49], '¥50 JPY', 1_000_000_000_000, '¥999,999,999,999 JPY'],
 ]);
 
 it('refuses a payment that is too large', function () {

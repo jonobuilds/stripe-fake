@@ -258,6 +258,17 @@ describe('a transfer', function () {
         expect($refunded())->toBe([100, 150]);
     });
 
+    it('gives back every penny of a fee that does not divide evenly', function () {
+        $charge = shared(['application_fee_amount' => 100, 'transfer_data' => ['destination' => $this->fake->connectAccount()->id]])->latest_charge;
+        $refunded = [];
+        foreach ([3333, 3333, 3334] as $amount) {
+            stripe()->transfers->createReversal($charge->transfer, ['amount' => $amount, 'refund_application_fee' => true]);
+            $refunded[] = stripe()->applicationFees->retrieve($charge->application_fee)->amount_refunded;
+        }
+
+        expect($refunded)->toBe([33, 66, 100]);
+    });
+
     it('is a payment on the connected account', function () {
         $seller = ['stripe_account' => $this->fake->connectAccount()->id];
         shared([]);

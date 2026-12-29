@@ -676,6 +676,13 @@ it('raises a large payment to six times its amount at most', function () {
         ->and(stripe()->paymentIntents->incrementAuthorization($id, ['amount' => 120000])->amount)->toBe(120000);
 });
 
+it('refuses to hold more than Stripe charges', function () {
+    $id = increasable(extra: ['amount' => 999_999_999_999]);
+
+    expect(refusal(fn () => stripe()->paymentIntents->incrementAuthorization($id, ['amount' => 1_000_000_000_000])))->toBe([400, 'amount_too_large', 'amount'])
+        ->and(stripe()->paymentIntents->retrieve($id)->amount)->toBe(999_999_999_999);
+});
+
 // https://docs.stripe.com/get-started/account/statement-descriptors#requirements
 it('changes the statement descriptor of a raised payment', function () {
     $id = increasable();

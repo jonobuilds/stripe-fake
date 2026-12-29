@@ -477,6 +477,9 @@ final class PaymentIntents implements Endpoints
         if ($amount > $payment->amountCapturable) {
             throw StripeError::captureTooLarge($amount, $payment, $version);
         }
+        if ($isOneOfSeveral && ! $releasesTheRest && (! $isFinal || $payment->amountReceived > 0) && ChargeLimits::isTooSmall($amount, $payment->currency)) {
+            throw $params->unsupported("a part of {$amount} {$payment->currency}, because Stripe does not document whether its smallest charge also limits each of several captures,");
+        }
         if (! $releasesTheRest) {
             $this->ensureChargeable($amount, $payment->currency, $params, $payment->account, fn (StripeError $error): StripeError => $error->about($payment, $version));
         }
@@ -491,9 +494,7 @@ final class PaymentIntents implements Endpoints
             if ($payment->amountReceived > 0) {
                 throw $params->unsupported('an authorisation that expires after a part of it was captured');
             }
-            $payment->expireAuthorisation();
-            $this->release($payment);
-            $this->events->payment($payment);
+            $this->events->afterwards(fn () => $this->expire($payment, $version)); // It expired by itself, before this request.
 
             throw StripeError::authorisationExpired($payment, $version);
         }
@@ -508,6 +509,21 @@ final class PaymentIntents implements Endpoints
         }
 
         return new Response(200, $payment->toArray($version), isLost: $planned?->outcome === Outcome::SucceedsButLosesResponse);
+    }
+
+    /**
+     * Nobody took the money in time. Follows the documentation, because it cannot happen in test mode. In which order the events come is not documented.
+     *
+     * @link https://docs.stripe.com/changelog/basil/2025-03-31/remove-refund-from-partial-capture-and-payment-cancellation-flow
+     */
+    private function expire(PaymentIntent $payment, ApiVersion $version): void
+    {
+        $payment->expireAuthorisation($version);
+        $this->release($payment);
+        if ($payment->latestCharge !== null) {
+            $this->events->record('charge.expired', $payment->latestCharge); // "Occurs whenever an uncaptured charge expires."
+        }
+        $this->events->payment($payment);
     }
 
     /** What the documentation of multicapture does not describe. */
@@ -878,11 +894,16 @@ final class PaymentIntents implements Endpoints
         }
     }
 
-    /** @link https://docs.stripe.com/currencies Lowercase three-letter codes. */
-    private function currency(Parameters $params, string $currency): string
+    /**
+     * Stripe test mode also takes capitals, checked on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/currencies Lowercase three-letter codes.
+     */
+    private function currency(Parameters $params, string $given): string
     {
+        $currency = strtolower($given);
         if (preg_match('/^[a-z]{3}$/', $currency) !== 1) {
-            throw $params->unsupported("the currency '{$currency}' (Stripe documents lowercase three-letter codes)");
+            throw $params->unsupported("the currency '{$given}' (Stripe documents three-letter codes)");
         }
 
         return $currency;

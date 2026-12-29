@@ -68,8 +68,9 @@ final readonly class DirectCharges implements Endpoints
             throw StripeError::noSuchCustomer($customer, 400, 'customer');
         }
 
-        if (is_string($given['currency']) && ChargeLimits::isTooSmall($given['amount'], $given['currency'])) {
-            ChargeLimits::ensure($given['amount'], $given['currency'], 'amount');
+        $currency = is_string($given['currency']) ? strtolower($given['currency']) : ''; // Also capitals. Checked in Stripe test mode on 2026-12-29.
+        if (ChargeLimits::isTooSmall($given['amount'], $currency)) {
+            ChargeLimits::ensure($given['amount'], $currency, 'amount');
         }
 
         throw match (true) {

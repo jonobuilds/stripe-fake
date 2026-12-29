@@ -102,6 +102,29 @@ it('names what it does not support about several captures', function (Closure $a
     'nothing left' => [fn () => capturePart(heldForParts(), 10000), 'final_capture=false'],
     'a fee' => [fn () => capturePart(heldForParts(extra: ['application_fee_amount' => 100, 'transfer_data' => ['destination' => stripe()->accounts->create(['type' => 'express'])->id]]), 100), 'application_fee_amount'],
     'automatic capture' => [fn () => heldForParts(extra: ['capture_method' => 'automatic']), 'request_multicapture'],
+    'JCB' => [fn () => heldForParts('pm_card_jcb'), 'with jcb'],
+    'UnionPay' => [fn () => heldForParts('pm_card_unionpay'), 'with unionpay'],
+    'a last part that is too small' => [function () {
+        capturePart($id = heldForParts(), 7000);
+        capturePart($id, 29, true);
+    }, 'a part of 29'],
+    'a first part that is too small' => [fn () => capturePart(heldForParts(), 29), 'a part of 29'],
+    'a hold that expires later' => [function () {
+        capturePart($id = heldForParts(), 7000);
+        test()->fake->nextCapture()->isRejected();
+        capturePart($id, 1000);
+    }, 'expires after a part of it was captured'],
+    'a higher hold' => [function () {
+        $id = heldForParts(extra: ['payment_method_options' => ['card' => ['request_multicapture' => 'if_available', 'request_incremental_authorization' => 'if_available']]]);
+        capturePart($id, 7000);
+        stripe()->paymentIntents->incrementAuthorization($id, ['amount' => 11000]);
+    }, 'an increase after a part was captured'],
+    'a transfer from its charge' => [fn () => stripe()->transfers->create([
+        'amount' => 1000,
+        'currency' => 'gbp',
+        'destination' => stripe()->accounts->create(['type' => 'express'])->id,
+        'source_transaction' => capturePart(heldForParts(), 7000)->latest_charge->id,
+    ]), 'source_transaction'],
     'more than what is on hold' => [fn () => heldForParts(extra: ['payment_method_options' => ['card' => ['request_overcapture' => 'if_available']]]), 'request_overcapture'],
 ])->skip(fn () => Version::isBefore('2025-03-31.basil'));
 
@@ -116,3 +139,61 @@ it('takes never as an answer', function () {
 
     expect(stripe()->paymentIntents->capture($id)->payment_method_options->card->toArray())->toMatchArray($options);
 });
+
+it('takes a single part however small it is, if Stripe takes that from every payment', function () {
+    expect(thrownBy(fn () => capturePart(heldForParts(), 29, true))->getStripeCode())->toBe('amount_too_small')
+        ->and(partsOf(capturePart(heldForParts(), 30, true)))->toBe(['succeeded', 0, 30, 30, true]);
+})->skip(fn () => Version::isBefore('2025-03-31.basil'));
+
+// https://docs.stripe.com/payments/multicapture#capture-the-paymentintent "up to 50 non-final captures", and "one additional final capture"
+it('captures fifty parts and the last one', function () {
+    $id = heldForParts();
+    foreach (range(1, 50) as $part) {
+        capturePart($id, 100);
+    }
+
+    $error = thrownBy(fn () => capturePart($id, 100));
+    expect($error)->toBeInstanceOf(UnsupportedRequest::class)->and($error->getMessage())->toContain('more than 50 captures')
+        ->and(partsOf(capturePart($id, 100, true)))->toBe(['succeeded', 0, 5100, 5100, true])
+        ->and(StripeFake::finish())->toHaveCount(1);
+})->skip(fn () => Version::isBefore('2025-03-31.basil'));
+
+/** The ID of a payment of 100.00 GBP with a fee, whose money went to a seller in a single capture. */
+function takenForSeller(): string
+{
+    $id = heldForParts(extra: ['application_fee_amount' => 1000, 'transfer_data' => ['destination' => test()->fake->connectAccount()->id]]);
+    stripe()->paymentIntents->capture($id);
+
+    return $id;
+}
+
+// https://docs.stripe.com/payments/multicapture#refunds "Stripe doesn't support partial refunds with refund_application_fee=true or reverse_transfer=true"
+it('takes the fee and the transfer back only with all that is left', function (array $ask, string $named) {
+    $id = takenForSeller();
+
+    $error = thrownBy(fn () => stripe()->refunds->create(['payment_intent' => $id, 'amount' => 4000] + $ask));
+    expect($error)->toBeInstanceOf(UnsupportedRequest::class)->and($error->getMessage())->toContain("a partial refund with {$named}")
+        ->and($this->fake->refunded('gbp'))->toBe(0);
+
+    stripe()->refunds->create(['payment_intent' => $id, 'amount' => 4000]);
+    $rest = stripe()->refunds->create(['payment_intent' => $id, 'amount' => 6000] + $ask);
+    expect($rest->amount)->toBe(6000)->and($rest->transfer_reversal)->toBeString()
+        ->and(StripeFake::finish())->toHaveCount(1);
+})->with([
+    'both' => [['reverse_transfer' => true, 'refund_application_fee' => true], 'refund_application_fee'],
+    'the transfer' => [['reverse_transfer' => true], 'reverse_transfer'],
+])->skip(fn () => Version::isBefore('2025-03-31.basil'));
+
+// The same page: after "the application fee refund or transfer reversal endpoints, Stripe doesn't support any further refunds with" these parameters.
+it('does not take the rest of a fee or a transfer back after a part went back by itself', function (Closure $return, array $ask, string $named) {
+    $id = takenForSeller();
+    $return(stripe()->paymentIntents->retrieve($id, ['expand' => ['latest_charge']])->latest_charge);
+
+    $error = thrownBy(fn () => stripe()->refunds->create(['payment_intent' => $id] + $ask));
+    expect($error)->toBeInstanceOf(UnsupportedRequest::class)->and($error->getMessage())->toContain("{$named} after")
+        ->and(stripe()->refunds->create(['payment_intent' => $id])->amount)->toBe(10000)
+        ->and(StripeFake::finish())->toHaveCount(1);
+})->with([
+    'the fee' => [fn ($charge) => stripe()->applicationFees->createRefund($charge->application_fee, ['amount' => 100]), ['reverse_transfer' => true, 'refund_application_fee' => true], 'refund_application_fee'],
+    'the transfer' => [fn ($charge) => stripe()->transfers->createReversal($charge->transfer, ['amount' => 100]), ['reverse_transfer' => true], 'reverse_transfer'],
+])->skip(fn () => Version::isBefore('2025-03-31.basil'));

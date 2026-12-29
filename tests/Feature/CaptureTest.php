@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
 
 beforeEach(function () {
@@ -81,11 +82,33 @@ it('refuses the next capture', function () {
         ->and($error->getMessage())->toContain('unconfirmed')
         ->and($later->status)->toBe('canceled')
         ->and($later->canceled_at)->toBeInt()
+        ->and($later->cancellation_reason)->toBe(Version::isBefore('2025-03-31.basil') ? 'automatic' : 'expired')
         ->and($later->amount_capturable)->toBe(0)
         ->and($later->amount_received)->toBe(0)
         ->and($this->fake->captures())->toBe([])
         ->and(stripe()->paymentIntents->capture(authorised())->status)->toBe('succeeded');
 })->group('unconfirmed');
+
+// https://docs.stripe.com/changelog/basil/2025-03-31/remove-refund-from-partial-capture-and-payment-cancellation-flow
+it('sends the events of an authorisation that expired', function () {
+    $id = authorised();
+    $charge = stripe()->paymentIntents->retrieve($id)->latest_charge;
+    $this->fake->nextCapture()->isRejected();
+    $sent = listenTo(fn () => thrownBy(fn () => stripe()->paymentIntents->capture($id)));
+    $isOlder = Version::isBefore('2025-03-31.basil');
+
+    expect($sent)->toContain('charge.expired')->toContain('payment_intent.canceled')
+        ->and(in_array('charge.refunded', $sent, true))->toBe($isOlder)
+        ->and([contentOf('charge.expired')->id, contentOf('charge.expired')->captured])->toBe([$charge, false])
+        ->and(contentOf('payment_intent.canceled')->cancellation_reason)->toBe($isOlder ? 'automatic' : 'expired')
+        ->and(stripe()->refunds->all(['payment_intent' => $id])->data)->toHaveCount($isOlder ? 1 : 0);
+})->group('unconfirmed');
+
+it('sends no charge.expired when the application cancels a payment', function () {
+    $id = authorised();
+
+    expect(listenTo(fn () => stripe()->paymentIntents->cancel($id)))->not->toContain('charge.expired');
+});
 
 it('does not use up a planned capture on a request that Stripe would not process', function () {
     $this->fake->nextCapture()->isRejected();

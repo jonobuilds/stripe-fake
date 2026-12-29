@@ -79,6 +79,12 @@ final class SmallAmountStories
                 $charge = fn (int $amount): Closure => fn () => @$story->stripe->charges->create(['amount' => $amount, 'currency' => 'gbp', 'source' => 'tok_visa']);
                 $story->tell('charge that is too small', $charge(29));
                 $story->tell('charge that is too large', $charge(self::TOO_MUCH));
+                $story->tell('charge that is too small in capitals', fn () => @$story->stripe->charges->create(['amount' => 29, 'currency' => 'GBP', 'source' => 'tok_visa']));
+                $story->tell('too small in capitals', $create(29, ['currency' => 'GBP']));
+                $inCapitals = $story->tell('smallest in capitals', $create(30, ['currency' => 'GBP']));
+                $story->tell('changed in capitals', fn () => $payments->update($inCapitals->id, ['amount' => 29, 'currency' => 'GBP']));
+                $story->tell('too large in yen', $create(self::TOO_MUCH, ['currency' => 'JPY']));
+                $story->remove(fn () => $payments->cancel($inCapitals->id));
             },
             'capture that is too small' => function (Story $story): void {
                 $payments = $story->stripe->paymentIntents;
@@ -144,6 +150,7 @@ final class SmallAmountStories
                 $story->stripe->invoices->finalizeInvoice($invoice->id);
                 $story->tell('credited', fn () => $story->stripe->creditNotes->create(['invoice' => $invoice->id, 'amount' => 990]));
                 $story->tell('after that', fn () => $story->stripe->invoices->retrieve($invoice->id));
+                $story->tell('its payment', fn () => $story->stripe->paymentIntents->all(['customer' => $customer]));
                 $story->tell('paid', fn () => $story->stripe->invoices->pay($invoice->id));
                 self::balance($story, 'at the end', $customer);
             },
