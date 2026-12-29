@@ -6,6 +6,7 @@ namespace JonoBuilds\StripeFake\Server;
 
 use JonoBuilds\StripeFake\ApiVersion;
 use JonoBuilds\StripeFake\ChargeLimits;
+use JonoBuilds\StripeFake\Clock;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
 use JsonException;
@@ -50,8 +51,34 @@ final class Server
     /** @var array<string, Webhooks> By API key. */
     private array $webhooks = [];
 
-    /** @param  array<string, string>  $forwards  Addresses that get every event of every key, with the secret to sign with. */
-    public function __construct(#[SensitiveParameter] private readonly array $forwards = []) {}
+    /** @var array<string, float> When something happens by itself for a key, for those whose time runs. */
+    private array $alarms = [];
+
+    /**
+     * @param  array<string, string>  $forwards  Addresses that get every event of every key, with the secret to sign with.
+     * @param  float|null  $speed  How many seconds pass in one, for every key. Null when time does not pass by itself.
+     */
+    public function __construct(#[SensitiveParameter] private readonly array $forwards = [], private readonly ?float $speed = null) {}
+
+    /** Does what Stripe does by itself, for the keys whose time runs. */
+    public function keepTime(): void
+    {
+        foreach ($this->alarms as $key => $alarm) {
+            if ($alarm <= microtime(true)) {
+                try {
+                    $this->as((string) $key, fn (StripeFake $fake) => $fake->catchUp());
+                } catch (Throwable) {
+                    // The key has it among its problems, and its time no longer runs.
+                }
+            }
+        }
+    }
+
+    /** How many seconds until something happens by itself, or null when nothing will. */
+    public function patience(): ?float
+    {
+        return $this->alarms === [] ? null : max(0.0, min($this->alarms) - microtime(true));
+    }
 
     /** @return list<Delivery> The webhooks to send now. */
     public function due(): array
@@ -79,7 +106,7 @@ final class Server
             if ($path === '/_fake' && $request->method === 'DELETE') {
                 $problems = isset($this->fakes[$key]) ? $this->fakes[$key]->problems() : [];
                 ($this->webhooks[$key] ?? null)?->forget();
-                unset($this->fakes[$key], $this->takesSmallAmounts[$key], $this->webhooks[$key]);
+                unset($this->fakes[$key], $this->takesSmallAmounts[$key], $this->webhooks[$key], $this->alarms[$key]);
 
                 return Answer::json(200, ['problems' => $problems]);
             }
@@ -89,7 +116,7 @@ final class Server
             }
 
             return $this->as($key, fn (StripeFake $fake): Answer => $path === '/_fake'
-                ? Answer::json(200, ['result' => $this->call($fake, json_decode($request->body, true, flags: JSON_THROW_ON_ERROR))])
+                ? Answer::json(200, ['result' => $this->callInTime($fake, json_decode($request->body, true, flags: JSON_THROW_ON_ERROR))])
                 : $this->askStripe($fake, $request, $key));
         } catch (ApiConnectionException) {
             return null;
@@ -133,7 +160,14 @@ final class Server
 
     private function fakeOf(string $key): StripeFake
     {
-        return $this->fakes[$key] ??= StripeFake::separate();
+        if (! isset($this->fakes[$key])) {
+            $this->fakes[$key] = StripeFake::separate();
+            if ($this->speed !== null) {
+                $this->fakes[$key]->timeRuns($this->speed);
+            }
+        }
+
+        return $this->fakes[$key];
     }
 
     private function webhooksOf(string $key): Webhooks
@@ -141,16 +175,29 @@ final class Server
         return $this->webhooks[$key] ??= new Webhooks($this->fakeOf($key)->outbox(), $this->forwards);
     }
 
-    /** @param  callable(StripeFake): Answer  $code */
-    private function as(string $key, callable $code): Answer
+    /**
+     * @template T
+     *
+     * @param  callable(StripeFake): T  $code
+     * @return T
+     */
+    private function as(string $key, callable $code): mixed
     {
         $fake = $this->fakeOf($key);
         ChargeLimits::acceptSmall($this->takesSmallAmounts[$key] ?? false);
+        $clock = Clock::use($fake->clock());
         try {
             return $code($fake);
         } finally {
             $this->takesSmallAmounts[$key] = ChargeLimits::acceptsSmall();
             $this->webhooksOf($key)->gather(); // Also when the answer gets lost.
+            $wait = $fake->secondsUntilNext();
+            if ($wait === null) {
+                unset($this->alarms[$key]);
+            } else {
+                $this->alarms[$key] = microtime(true) + $wait;
+            }
+            Clock::use($clock);
         }
     }
 
@@ -167,6 +214,14 @@ final class Server
         [$body, $status, $answered] = $fake->answer($request->method, "http://localhost{$request->target}", $lines, $request->params());
 
         return new Answer($status, $body, $answered);
+    }
+
+    /** What Stripe did by itself comes before what the test does now. */
+    private function callInTime(StripeFake $fake, mixed $steps): mixed
+    {
+        $fake->catchUp();
+
+        return $this->call($fake, $steps);
     }
 
     private function call(StripeFake $fake, mixed $steps): mixed

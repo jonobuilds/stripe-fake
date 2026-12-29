@@ -38,7 +38,7 @@ final class CustomerBalanceTransaction
         ?int $created = null,
     ) {
         $this->id = Id::make('cbtxn');
-        $this->created = $created ?? time();
+        $this->created = $created ?? Clock::now();
     }
 
     /**

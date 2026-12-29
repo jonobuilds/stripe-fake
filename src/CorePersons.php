@@ -69,7 +69,7 @@ final readonly class CorePersons
     /** @param  array<array-key, mixed>  $given */
     private function add(Record $account, array $given): Record
     {
-        $now = JsonInput::moment(time());
+        $now = JsonInput::moment(Clock::now());
         $person = $this->library->add(new Record(self::KIND, Id::make('person'), $account->id, self::changed([
             'account' => $account->id, 'additional_addresses' => [], 'created' => $now, 'id_numbers' => [], 'metadata' => [], 'nationalities' => [], 'updated' => $now,
         ], $given)));
@@ -93,7 +93,7 @@ final readonly class CorePersons
     /** @param  array<array-key, mixed>  $given */
     private function change(Record $person, array $given): void
     {
-        $person->values = ['updated' => JsonInput::moment(time())] + self::changed($person->values, $given);
+        $person->values = ['updated' => JsonInput::moment(Clock::now())] + self::changed($person->values, $given);
         $this->tell($person, 'updated');
     }
 

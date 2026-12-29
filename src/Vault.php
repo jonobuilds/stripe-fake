@@ -43,7 +43,7 @@ final class Vault
     /** Which time it is for a customer. */
     public function timeOf(?string $customer, ?string $account): int
     {
-        return ($customer === null ? null : $this->customer($customer, $account))?->now() ?? time();
+        return ($customer === null ? null : $this->customer($customer, $account))?->now() ?? Clock::now();
     }
 
     /** The customer named by a parameter. Deleting one "prevents any further operations". */

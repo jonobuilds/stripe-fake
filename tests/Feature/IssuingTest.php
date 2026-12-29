@@ -260,3 +260,18 @@ it('refuses what cannot happen', function (Closure $happens, string $message) {
 it('is declined by the network', function () {
     expect($this->fake->issuedCard(issued())->isDeclined(100)->decoded()->data->object->request_history[0]->reason)->toBe('insufficient_funds');
 });
+
+it('lets a purchase expire that the seller did not finish', function () {
+    $card = issued();
+    $open = spend($card, 1000);
+    $done = helper("authorizations/{$open->id}/capture", ['capture_amount' => 400, 'close_authorization' => 'false']);
+    $other = spend($card, 500);
+
+    $this->fake->timePasses('6 days');
+    expect(stripe()->issuing->authorizations->retrieve($other->id)->status)->toBe('pending');
+
+    $this->fake->timePasses('2 days');
+    expect(stripe()->issuing->authorizations->retrieve($other->id)->status)->toBe(Version::isBefore('2025-03-31.basil') ? 'reversed' : 'expired')
+        ->and(stripe()->issuing->authorizations->retrieve($done->id)->status)->toBe('closed')
+        ->and($this->fake->lastEvent('issuing_authorization.updated')->decoded()->data->previous_attributes->status)->toBe('pending');
+});

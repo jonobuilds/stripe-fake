@@ -14,7 +14,7 @@ use LogicException;
  *
  * @internal
  */
-final class PaymentIntents implements Endpoints
+final class PaymentIntents implements Deadlines, Endpoints
 {
     private const CREATE = 'POST /v1/payment_intents';
 
@@ -1163,5 +1163,24 @@ final class PaymentIntents implements Endpoints
     private function find(string $id, RecordedRequest $request): PaymentIntent
     {
         return $this->named($id, $request->account()) ?? throw StripeError::noSuchPaymentIntent($id);
+    }
+
+    /** @return array<string, PaymentIntent> Those of every account, oldest first. */
+    public function everywhere(): array
+    {
+        return $this->payments;
+    }
+
+    /** Nobody took the money that is on hold. What happens after a part of it was taken is not documented, so such a payment stays as it is. */
+    public function deadlines(): array
+    {
+        $all = [];
+        foreach ($this->payments as $payment) {
+            if ($payment->status === 'requires_capture' && $payment->amountReceived === 0 && $payment->latestCharge !== null) {
+                $all[] = [$payment->latestCharge->created + Charge::TIME_TO_CAPTURE, fn () => $this->expire($payment, $this->events->version())];
+            }
+        }
+
+        return $all;
     }
 }

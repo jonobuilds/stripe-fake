@@ -16,7 +16,7 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
  *
  * @link https://docs.stripe.com/issuing/purchases/authorizations
  */
-final readonly class IssuedPurchases implements Endpoints
+final readonly class IssuedPurchases implements Deadlines, Endpoints
 {
     private const AUTHORIZATION = 'issuing.authorization';
 
@@ -34,6 +34,9 @@ final readonly class IssuedPurchases implements Endpoints
 
     /** The most that Stripe lets through at once, whatever the limits say. @link https://docs.stripe.com/issuing/controls/spending-controls#spending-limits */
     private const MOST = 1000000;
+
+    /** Hotels, airlines and car rental get longer at Stripe. */
+    private const DAYS_HELD = 7;
 
     /** The seller of Stripe's documentation. */
     private const SELLER = ['category' => 'taxicabs_limousines', 'city' => 'San Francisco', 'country' => 'US', 'name' => 'Rocket Rides', 'network_id' => '1234567890', 'postal_code' => '94107', 'state' => 'CA'];
@@ -163,7 +166,7 @@ final readonly class IssuedPurchases implements Endpoints
             'approved' => $isNew ? $isApproved : $authorization->values['approved'],
             'pending_request' => null,
             'request_history' => [
-                ['amount' => $asked, 'merchant_amount' => $merchantAsked, 'approved' => $isApproved, 'authorization_code' => $isApproved ? (string) random_int(100000, 999999) : null, 'created' => time(), 'reason' => $reason, 'reason_message' => null, 'requested_at' => time()] + $pending,
+                ['amount' => $asked, 'merchant_amount' => $merchantAsked, 'approved' => $isApproved, 'authorization_code' => $isApproved ? (string) random_int(100000, 999999) : null, 'created' => Clock::now(), 'reason' => $reason, 'reason_message' => null, 'requested_at' => Clock::now()] + $pending,
                 ...$authorization->map('request_history'),
             ],
             'status' => $isNew && ! $isApproved ? 'closed' : $authorization->values['status'],
@@ -220,7 +223,7 @@ final readonly class IssuedPurchases implements Endpoints
     private function refusal(Record $card, Record $authorization, int $amount): ?string
     {
         $holder = $card->values['cardholder'];
-        $isExpired = $card->number('exp_year') * 12 + $card->number('exp_month') < (int) date('Y') * 12 + (int) date('n');
+        $isExpired = $card->number('exp_year') * 12 + $card->number('exp_month') < (int) date('Y', Clock::now()) * 12 + (int) date('n', Clock::now());
         $checks = $authorization->map('verification_data');
 
         return match (true) {
@@ -275,12 +278,14 @@ final readonly class IssuedPurchases implements Endpoints
                 continue;
             }
             // The days, weeks, months and years are those of UTC.
+            $now = Clock::now();
+            $midnight = $now - $now % 86400;
             $since = match ($limit['interval'] ?? null) {
                 'per_authorization' => PHP_INT_MAX,
-                'daily' => gmmktime(0, 0, 0),
-                'weekly' => gmmktime(0, 0, 0) - (int) gmdate('w') * 86400,
-                'monthly' => gmmktime(0, 0, 0, null, 1),
-                'yearly' => gmmktime(0, 0, 0, 1, 1),
+                'daily' => $midnight,
+                'weekly' => $midnight - (int) gmdate('w', $now) * 86400,
+                'monthly' => gmmktime(0, 0, 0, (int) gmdate('n', $now), 1, (int) gmdate('Y', $now)),
+                'yearly' => gmmktime(0, 0, 0, 1, 1, (int) gmdate('Y', $now)),
                 default => 0,
             };
             $before = $since === PHP_INT_MAX ? $authorization->number('amount') : $this->spent($cards, (int) $since, $categories);
@@ -407,7 +412,7 @@ final readonly class IssuedPurchases implements Endpoints
             'amount' => $amount,
             'balance_transaction' => null,
             'merchant_amount' => $amount,
-            'network_data' => ['authorization_code' => null, 'processing_date' => gmdate('Y-m-d'), 'transaction_id' => null],
+            'network_data' => ['authorization_code' => null, 'processing_date' => gmdate('Y-m-d', Clock::now()), 'transaction_id' => null],
             'type' => $type,
         ]));
         $this->events->record('issuing_transaction.created', $transaction);
@@ -420,7 +425,30 @@ final readonly class IssuedPurchases implements Endpoints
     {
         Input::read($request, $version, 'POST '.self::HELPERS.'/authorizations/{id}/expire');
 
-        return $this->change($this->pending($id, $request->account()), $version, fn (Record $authorization): array => ['status' => $this->captured($authorization) > 0 ? 'closed' : 'expired']);
+        return $this->change($this->pending($id, $request->account()), $version, $this->endOf(...));
+    }
+
+    /** @return array{status: string} */
+    private function endOf(Record $authorization): array
+    {
+        return ['status' => $this->captured($authorization) > 0 ? 'closed' : 'expired'];
+    }
+
+    /** A purchase that the seller did not finish expires. @link https://docs.stripe.com/issuing/purchases/authorizations */
+    public function deadlines(): array
+    {
+        $deadlines = [];
+        foreach ($this->library->everywhere(self::AUTHORIZATION) as $authorization) {
+            if ($authorization->text('status') === 'pending') {
+                $deadlines[] = [$authorization->created + self::DAYS_HELD * 86400, function () use ($authorization): void {
+                    $before = clone $authorization;
+                    $authorization->values = [...$authorization->values, ...$this->endOf($authorization)];
+                    $this->events->afterwards(fn () => $this->events->changed('issuing_authorization.updated', $before, $authorization));
+                }];
+            }
+        }
+
+        return $deadlines;
     }
 
     /** @link https://docs.stripe.com/api/issuing/authorizations/test_mode_finalize_amount */

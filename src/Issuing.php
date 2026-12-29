@@ -127,7 +127,7 @@ final readonly class Issuing implements Endpoints
             'last4' => self::digits(4),
             'network' => 'visa',
             'network_data' => ['type' => 'visa', 'visa' => ['card_reference_id' => null, 'token_reference_id' => self::digits(16), 'token_requestor_id' => self::digits(11)]],
-            'network_updated_at' => time(),
+            'network_updated_at' => Clock::now(),
             'status' => 'active',
             'wallet_provider' => $wallet,
         ]));
@@ -216,8 +216,8 @@ final readonly class Issuing implements Endpoints
             'brand' => 'Visa',
             'cardholder' => $holder,
             'currency' => $currency,
-            'exp_month' => $given['exp_month'] ?? (int) date('n'),
-            'exp_year' => $given['exp_year'] ?? (int) date('Y') + 3,
+            'exp_month' => $given['exp_month'] ?? (int) date('n', Clock::now()),
+            'exp_year' => $given['exp_year'] ?? (int) date('Y', Clock::now()) + 3,
             'last4' => substr($number, -4),
             'shipping' => $this->shipping($given['shipping'] ?? null, $isPhysical),
             'spending_controls' => self::controls(is_array($given['spending_controls'] ?? null) ? $given['spending_controls'] : [], [], [['amount' => self::DAILY_LIMIT, 'categories' => [], 'interval' => 'daily']], $currency),
@@ -360,8 +360,8 @@ final readonly class Issuing implements Endpoints
         }
         $before = clone $card;
         $card->values['shipping'] = [...$shipping, 'status' => $next] + match ($step) {
-            'ship' => ['shipped_at' => time(), 'carrier' => 'usps'],
-            'deliver' => ['delivered_at' => time()],
+            'ship' => ['shipped_at' => Clock::now(), 'carrier' => 'usps'],
+            'deliver' => ['delivered_at' => Clock::now()],
             default => [],
         };
         $this->events->changed('issuing_card.updated', $before, $card);
@@ -547,7 +547,7 @@ final readonly class Issuing implements Endpoints
             throw StripeError::rule('This token was deleted, so its status cannot change any more.', 'status');
         }
         $before = clone $token;
-        $token->values = [...$token->values, 'status' => $given['status'], 'network_updated_at' => time()];
+        $token->values = [...$token->values, 'status' => $given['status'], 'network_updated_at' => Clock::now()];
         $this->events->changed('issuing_token.updated', $before, $token);
 
         return new Response(200, $token->toArray($version));

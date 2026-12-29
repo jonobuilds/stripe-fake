@@ -60,7 +60,7 @@ A trait for PHPUnit test cases. After each test it calls [`finish()`](#finish) a
 The `respondTo` method answers an endpoint that the fake does not support. It also takes priority over one that it does:
 
 ```php
-$stripe->respondTo('POST', '/v1/issuing/cards', ['id' => 'ic_1', 'object' => 'issuing.card']);
+$stripe->respondTo('POST', '/v1/forwarding/requests', ['id' => 'fwdreq_1', 'object' => 'forwarding.request']);
 ```
 
 ```php [Signature]
@@ -70,7 +70,7 @@ public function respondTo(string $method, string $path, array $body, int $status
 | Parameter | Meaning |
 | --- | --- |
 | `$method` | The HTTP method, such as `'POST'`. |
-| `$path` | The exact path, such as `'/v1/issuing/cards'`, without a host or query string. There are no wildcards. |
+| `$path` | The exact path, such as `'/v1/forwarding/requests'`, without a host or query string. There are no wildcards. |
 | `$body` | The JSON that Stripe would answer, as an array. |
 | `$status` | The HTTP status. stripe-php throws an exception for 400 and above. |
 

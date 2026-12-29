@@ -280,13 +280,16 @@ final readonly class Renewals
      * @link https://docs.stripe.com/billing/revenue-recovery/smart-retries
      *
      * @param  'canceled'|'past_due'|'unpaid'  $status
+     * @param  PlannedOutcome|null  $chosen  The card decides when null, and may still pay.
      */
-    public function giveUp(Invoice $invoice, string $status): void
+    public function giveUp(Invoice $invoice, string $status, ?PlannedOutcome $chosen = new PlannedOutcome(Outcome::Declines, 'generic_decline')): void
     {
         $subscription = $this->subscription($invoice);
         $before = clone $invoice;
         $this->moveToNextAttempt($invoice);
-        $this->charge($invoice, $before, new PlannedOutcome(Outcome::Declines, 'generic_decline'));
+        if ($this->charge($invoice, $before, $chosen)) {
+            return;
+        }
         $invoice->attemptCount++;
         $invoice->nextAttemptAt = null;
         $this->events->changed('invoice.updated', $before, $invoice);

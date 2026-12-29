@@ -101,7 +101,7 @@ final readonly class ReaderTimes
     public function comesOnline(): void
     {
         $this->reader->values['status'] = 'online';
-        $this->reader->values['last_seen_at'] = time() * 1000;
+        $this->reader->values['last_seen_at'] = Clock::now() * 1000;
     }
 
     private function present(string $card, int $tip, ?string $declineCode): WebhookEvent

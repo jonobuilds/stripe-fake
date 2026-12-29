@@ -47,7 +47,7 @@ final readonly class CustomerPortal implements Endpoints
                     throw StripeError::billingRule('The default settings of the customer portal stay active.');
                 }
 
-                return ['updated' => time()] + self::changed($before->values, $given);
+                return ['updated' => Clock::now()] + self::changed($before->values, $given);
             },
             filters: ['active' => 'active', 'is_default' => 'is_default'],
             announced: ['created', 'updated'],
@@ -78,7 +78,7 @@ final readonly class CustomerPortal implements Endpoints
             'is_default' => $this->library->records('billing_portal.configuration', $request->account()) === [], // Checked in Stripe test mode on 2026-12-28.
             'login_page' => ['enabled' => false],
             'metadata' => [],
-            'updated' => time(),
+            'updated' => Clock::now(),
         ], $given);
     }
 

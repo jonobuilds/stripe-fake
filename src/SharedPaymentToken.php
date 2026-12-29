@@ -46,7 +46,7 @@ final class SharedPaymentToken
         private readonly array $metadata,
     ) {
         $this->id = Id::make('spt');
-        $this->created = time();
+        $this->created = Clock::now();
     }
 
     public function isActive(): bool

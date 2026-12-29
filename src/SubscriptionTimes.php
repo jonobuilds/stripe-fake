@@ -16,7 +16,8 @@ use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
  */
 final readonly class SubscriptionTimes
 {
-    private const AFTER_RETRIES = ['canceled', 'unpaid', 'past_due'];
+    /** @internal */
+    public const AFTER_RETRIES = ['canceled', 'unpaid', 'past_due'];
 
     /** @internal */
     public function __construct(private Billing $billing, private Renewals $renewals, private Events $events, private string $id) {}

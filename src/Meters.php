@@ -43,7 +43,7 @@ final class Meters implements Endpoints
             ...(new Resource(
                 $this->library, $this->events, 'billing.meter', self::PATH, 'mtr_test', 'meter',
                 create: $this->create(...),
-                update: fn (array $given, Record $meter): array => ['updated' => time()] + Input::merge($meter->values, $given),
+                update: fn (array $given, Record $meter): array => ['updated' => Clock::now()] + Input::merge($meter->values, $given),
                 filters: ['status' => 'status'],
                 announced: ['created', 'updated'],
                 called: 'meter',
@@ -72,7 +72,7 @@ final class Meters implements Endpoints
             ...$given,
             'status' => 'active',
             'status_transitions' => ['deactivated_at' => null],
-            'updated' => time(),
+            'updated' => Clock::now(),
         ];
     }
 
@@ -83,7 +83,7 @@ final class Meters implements Endpoints
         if ($meter->text('status') === $status) {
             throw StripeError::rule("The meter {$id} is {$status} already.");
         }
-        $meter->values = ['status' => $status, 'status_transitions' => ['deactivated_at' => $status === 'active' ? null : time()], 'updated' => time()] + $meter->values;
+        $meter->values = ['status' => $status, 'status_transitions' => ['deactivated_at' => $status === 'active' ? null : Clock::now()], 'updated' => Clock::now()] + $meter->values;
         $this->events->record("billing.meter.{$what}d", $meter);
 
         return new Response(200, $meter->toArray($version));
@@ -108,7 +108,7 @@ final class Meters implements Endpoints
         }
         $customer = is_string($customer) ? $customer : '';
         $known = $this->library->find('customer', $customer, $request->account());
-        $now = $known instanceof Customer ? $known->now() : time();
+        $now = $known instanceof Customer ? $known->now() : Clock::now();
         $time = is_int($given['timestamp'] ?? null) ? $given['timestamp'] : $now;
         if ($time < $now - self::DAYS_BACK * 86400) {
             throw StripeError::rule('The timestamp of a meter event cannot be more than '.self::DAYS_BACK.' days ago.');
@@ -124,7 +124,7 @@ final class Meters implements Endpoints
         $this->count($meter, $request->account(), $customer, (float) $value, $time, $now, $identifier);
 
         return new Response(200, Specification::complete('billing.meter_event', [
-            'object' => 'billing.meter_event', 'created' => time(), 'event_name' => $name, 'identifier' => $identifier, 'payload' => $payload, 'timestamp' => $time,
+            'object' => 'billing.meter_event', 'created' => Clock::now(), 'event_name' => $name, 'identifier' => $identifier, 'payload' => $payload, 'timestamp' => $time,
         ], $version));
     }
 

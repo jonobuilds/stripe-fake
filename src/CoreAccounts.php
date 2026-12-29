@@ -117,7 +117,7 @@ final class CoreAccounts implements Endpoints
             throw UnsupportedRequest::detail($request->method, $request->path, 'a request for a connected account (stripe_account)');
         }
         $account = new Record(self::KIND, 'acct_'.substr(Id::make(''), 1, 16), null, [
-            'applied_configurations' => [], 'closed' => false, 'created' => JsonInput::moment(time()), 'metadata' => [], 'wanted' => [],
+            'applied_configurations' => [], 'closed' => false, 'created' => JsonInput::moment(Clock::now()), 'metadata' => [], 'wanted' => [],
         ]);
         $this->change($account, $given, $request);
         $this->library->add($account);
@@ -520,7 +520,7 @@ final class CoreAccounts implements Endpoints
         }
 
         return new Response(200, Specification::complete('v2.core.account_link', [
-            'object' => 'v2.core.account_link', 'account' => $account->id, 'created' => JsonInput::moment(time()), 'expires_at' => JsonInput::moment(time() + 300),
+            'object' => 'v2.core.account_link', 'account' => $account->id, 'created' => JsonInput::moment(Clock::now()), 'expires_at' => JsonInput::moment(Clock::now() + 300),
             'url' => "https://connect.stripe.com/setup/c/{$account->id}/".substr(Id::make(''), 1, 12), 'use_case' => [$type => $use, 'type' => $type],
         ], $version));
     }

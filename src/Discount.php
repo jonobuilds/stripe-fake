@@ -63,7 +63,7 @@ final class Discount
     /** The same for the one who has bought something with it. */
     public function for(string $customer): self
     {
-        return new self($this->coupon, $this->code, $customer, $this->account, time());
+        return new self($this->coupon, $this->code, $customer, $this->account, Clock::now());
     }
 
     public function isOnce(): bool

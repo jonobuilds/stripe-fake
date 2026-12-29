@@ -73,7 +73,7 @@ final readonly class VerificationTimes
                 'issuing_country' => 'US',
                 'type' => $this->documentType(),
             ];
-            $sensitive += ['document.dob' => $found['dob'], 'document.expiration_date' => ['day' => 1, 'month' => 1, 'year' => (int) date('Y') + 5], 'document.number' => '000000000'];
+            $sensitive += ['document.dob' => $found['dob'], 'document.expiration_date' => ['day' => 1, 'month' => 1, 'year' => (int) date('Y', Clock::now()) + 5], 'document.number' => '000000000'];
         }
         if ($isNumber) {
             $checks['id_number'] += array_intersect_key($found, ['first_name' => 1, 'last_name' => 1, 'id_number_type' => 1]);

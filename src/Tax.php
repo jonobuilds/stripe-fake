@@ -310,7 +310,7 @@ final class Tax implements Endpoints
             'currency' => $given['currency'] ?? '',
             'customer' => $given['customer'] ?? null,
             'customer_details' => $details,
-            'expires_at' => time() + self::DAYS_VALID * 86400,
+            'expires_at' => Clock::now() + self::DAYS_VALID * 86400,
             'line_items' => new Contents(fn (): array => array_reverse($lines), self::CALCULATIONS."/{$id}/line_items"),
             'lines' => $lines,
             'ship_from_details' => $given['ship_from_details'] ?? null,
@@ -318,7 +318,7 @@ final class Tax implements Endpoints
             'tax_amount_exclusive' => $sums['exclusive'],
             'tax_amount_inclusive' => $sums['inclusive'],
             'tax_breakdown' => array_values($breakdown),
-            'tax_date' => $given['tax_date'] ?? time(),
+            'tax_date' => $given['tax_date'] ?? Clock::now(),
         ]);
 
         return new Response(200, $this->library->add($calculation)->toArray($version));
@@ -334,7 +334,7 @@ final class Tax implements Endpoints
         $lines = array_map(fn (Record $line): Record => new Record('tax.transaction_line_item', Id::make('tax_li'), $request->account(), ['reversal' => null, 'type' => 'transaction'] + $line->values), $this->linesOf($calculation));
 
         return $this->add($lines, [
-            'posted_at' => $given['posted_at'] ?? time(),
+            'posted_at' => $given['posted_at'] ?? Clock::now(),
             'reversal' => null,
             'type' => 'transaction',
         ] + $given + $calculation->values, $request, $version);
@@ -368,7 +368,7 @@ final class Tax implements Endpoints
             'reference' => $given['reference'] ?? '',
             'reversal' => ['original_transaction' => $original->id],
             'shipping_cost' => $wanted === null ? null : $wanted + $shipping,
-            'tax_date' => time(),
+            'tax_date' => Clock::now(),
             'type' => 'reversal',
         ] + $original->values, $request, $version);
     }
@@ -492,14 +492,14 @@ final class Tax implements Endpoints
     {
         foreach (['active_from', 'expires_at'] as $name) {
             $registration[$name] = match (true) {
-                $registration[$name] === 'now' => time(),
+                $registration[$name] === 'now' => Clock::now(),
                 is_numeric($registration[$name]) => (int) $registration[$name],
                 default => null,
             };
         }
         $registration['status'] = match (true) {
-            $registration['expires_at'] !== null && $registration['expires_at'] <= time() => 'expired',
-            $registration['active_from'] > time() => 'scheduled',
+            $registration['expires_at'] !== null && $registration['expires_at'] <= Clock::now() => 'expired',
+            $registration['active_from'] > Clock::now() => 'scheduled',
             default => 'active',
         };
 

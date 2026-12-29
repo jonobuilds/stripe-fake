@@ -32,7 +32,7 @@ final class Record
         ?int $created = null,
     ) {
         $this->id = $id;
-        $this->created = $created ?? time();
+        $this->created = $created ?? Clock::now();
         $this->madeAt = hrtime(true);
     }
 

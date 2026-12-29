@@ -377,7 +377,7 @@ final class OutboundPayments implements Endpoints
         $source = $payment->map('from')['financial_account'] ?? '';
         $payment->values = [
             'cancelable' => false, 'status' => $status, 'status_details' => $reason === null ? null : [$status => ['reason' => $reason]],
-            'status_transitions' => ["{$status}_at" => JsonInput::moment(time())] + $payment->map('status_transitions'),
+            'status_transitions' => ["{$status}_at" => JsonInput::moment(Clock::now())] + $payment->map('status_transitions'),
         ] + $payment->values;
         match ($status) {
             'posted' => $this->money->settle($payment, ['outbound_pending' => -$value]),
@@ -557,7 +557,7 @@ final class OutboundPayments implements Endpoints
 
     public function acknowledge(Record $check): void
     {
-        $check->values = ['status' => 'acknowledged', 'status_transitions' => ['acknowledged_at' => JsonInput::moment(time()), 'consumed_at' => null]] + $check->values;
+        $check->values = ['status' => 'acknowledged', 'status_transitions' => ['acknowledged_at' => JsonInput::moment(Clock::now()), 'consumed_at' => null]] + $check->values;
         $this->objects->tell($check, 'updated', self::CHECKS);
         $method = $this->methods->known((string) $check->text('payout_method'), $check->text('recipient'));
         if ($method !== null) {

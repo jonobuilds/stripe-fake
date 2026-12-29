@@ -17,7 +17,7 @@ use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
  * @link https://docs.stripe.com/disputes/how-disputes-work
  * @link https://docs.stripe.com/testing#disputes
  */
-final readonly class Disputes implements Endpoints
+final readonly class Disputes implements Deadlines, Endpoints
 {
     private const PATH = '/v1/disputes';
 
@@ -113,7 +113,7 @@ final readonly class Disputes implements Endpoints
             'currency' => $charge->payment->currency,
             'evidence' => ['enhanced_evidence' => (object) [], 'product_description' => $isInquiry ? null : $charge->description],
             'evidence_details' => [
-                'due_by' => (intdiv(time(), 86400) + self::DAYS_TO_ANSWER + 1) * 86400 - 1,
+                'due_by' => (intdiv(Clock::now(), 86400) + self::DAYS_TO_ANSWER + 1) * 86400 - 1,
                 'enhanced_eligibility' => (object) [],
                 'has_evidence' => false,
                 'past_due' => false,
@@ -361,5 +361,23 @@ final readonly class Disputes implements Endpoints
     private function find(string $kind, string $id, RecordedRequest $request, string $param): Record
     {
         return $this->library->record($kind, $id, $request->account()) ?? throw StripeError::noSuch(404, str_replace('_', ' ', $param), $id, $param);
+    }
+
+    /**
+     * "If no response is sent by the deadline, you automatically lose the dispute". A question of a bank stays open.
+     *
+     * @link https://docs.stripe.com/disputes/responding
+     */
+    public function deadlines(): array
+    {
+        $all = [];
+        foreach ($this->library->everywhere('dispute') as $dispute) {
+            $end = $dispute->map('evidence_details')['due_by'] ?? null;
+            if ($dispute->text('status') === 'needs_response' && is_int($end)) {
+                $all[] = [$end + 1, fn () => $this->decide($dispute, isWon: false)];
+            }
+        }
+
+        return $all;
     }
 }

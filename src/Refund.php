@@ -45,7 +45,7 @@ final class Refund
     ) {
         $this->id = Id::make($this->isByCard() ? 're' : 'pyr');
         $this->madeAt = hrtime(true);
-        $this->created = time();
+        $this->created = Clock::now();
         $this->balanceTransaction = Id::make('txn');
     }
 

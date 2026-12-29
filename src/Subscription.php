@@ -150,7 +150,7 @@ final class Subscription
         public BillingMode $mode,
     ) {
         $this->shared = new SharedRevenue;
-        $this->ahead = max(0, $created - time());
+        $this->ahead = max(0, $created - Clock::now());
         $this->id = Id::make('sub');
         $this->modeSince = $created;
         $this->periodStart = $this->previousStart = $this->startDate = $created;
@@ -295,7 +295,19 @@ final class Subscription
     /** The time for this subscription. After a renewal that is later than for the test. */
     public function now(): int
     {
-        return time() + $this->ahead;
+        return $this->clockTime() + $this->ahead;
+    }
+
+    /** How many seconds it is ahead of the clock of the test. */
+    public function ahead(): int
+    {
+        return $this->ahead;
+    }
+
+    /** One with a test clock stays where that is, also when the time of the fake passes. */
+    private function clockTime(): int
+    {
+        return $this->clock === null ? Clock::now() : time();
     }
 
     /** A test clock decides which time it is, which can be long ago. */
@@ -310,7 +322,7 @@ final class Subscription
     /** Time never goes back. */
     public function moveTo(int $time): void
     {
-        $this->ahead = max($this->ahead, $time - time());
+        $this->ahead = max($this->ahead, $time - $this->clockTime());
     }
 
     /** The next period starts when this one, or the trial, is over. */

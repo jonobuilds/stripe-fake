@@ -12,6 +12,7 @@ use Stripe\ApiRequestor;
 use Stripe\HttpClient\ClientInterface;
 use Stripe\HttpClient\StreamingClientInterface;
 use Stripe\Stripe;
+use Throwable;
 
 /** Answers every stripe-php call made in this process, without a network. */
 final class StripeFake
@@ -49,10 +50,14 @@ final class StripeFake
         private readonly Issuing $issuing,
         private readonly IssuedPurchases $issuedPurchases,
         private readonly Outbox $outbox,
+        private readonly Calendar $calendar,
+        private readonly TimePassing $timePassing,
         private readonly OutcomeQueue $requestFailures,
         private readonly ?ClientInterface $previousClient,
         private readonly ?StreamingClientInterface $previousStreamingClient,
-    ) {}
+    ) {
+        $client->catchUp = $this->catchUp(...);
+    }
 
     public static function install(): self
     {
@@ -78,6 +83,7 @@ final class StripeFake
             $previous instanceof ClientInterface ? $previous : null,
             $previousStreaming instanceof StreamingClientInterface ? $previousStreaming : null,
         );
+        Clock::use($fake->calendar->clock);
         ApiRequestor::setHttpClient($fake->client);
         ApiRequestor::setStreamingHttpClient($fake->client);
 
@@ -101,7 +107,7 @@ final class StripeFake
         $vault = new Vault($events);
         $billing = new Billing($vault, $events);
         $library = new Library;
-        $balance = new Balance($library);
+        $balance = new Balance($library, $events);
         $accounts = new Accounts($library, $events);
         $fees = new ApplicationFees($library, $events, $balance);
         $transfers = new Transfers($library, $events, $balance, $accounts, $fees);
@@ -171,6 +177,9 @@ final class StripeFake
         $issuing = new Issuing($library, $events);
         $issuedPurchases = new IssuedPurchases($library, $events);
         $readerActions = new ReaderActions($library, $events, $paymentIntents, $setupIntents);
+        $timePassing = new TimePassing($library, $vault, $billing, $renewals, $schedules, $events);
+        $invoices = new Invoices($vault, $billing, $paymentIntents, $planReader, $events, $discounts, $taxRates, $accounts);
+        $quotes = new Quotes($library, $vault, $billing, $subscriptions, $schedules, $basketReader, $discounts, $events, $accounts, $taxRates);
         $endpoints = [
             $paymentIntents,
             $refunds,
@@ -199,14 +208,14 @@ final class StripeFake
             new UsageRecords($billing, $usage),
             $meters,
             new MeterEvents($meters, $library),
-            new TestClocks($library, $events, $vault, $billing, new TimePassing($library, $billing, $renewals, $schedules, $events)),
+            new TestClocks($library, $events, $vault, $billing, $timePassing),
             new PaymentMethods($vault, $events, $billing),
             $setupIntents,
             new Products($catalogue, $events),
             new Prices($catalogue, $events),
             $subscriptions,
             new SubscriptionItems($billing, $planReader, $planChanges, $discounts),
-            new Invoices($vault, $billing, $paymentIntents, $planReader, $events, $discounts, $taxRates, $accounts),
+            $invoices,
             $invoiceItems,
             new InvoiceLineChanges($billing, $invoiceItems, $paymentIntents, $events),
             $credits,
@@ -240,7 +249,7 @@ final class StripeFake
             $shippingRates,
             new CustomerPortal($library, $events, $vault),
             $schedules,
-            new Quotes($library, $vault, $billing, $subscriptions, $schedules, $basketReader, $discounts, $events, $accounts, $taxRates),
+            $quotes,
             new CreditNotes($library, $billing, $taxRates, $events, $inside),
             new Lists($library),
             new Search($library),
@@ -285,6 +294,8 @@ final class StripeFake
             $issuing,
             $issuedPurchases,
             new Outbox($library, $events, $thinEvents),
+            new Calendar(new Clock, [$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), $sharedTokens, $quotes, $disputes, $balance, $payouts, $topUps, $issuedPurchases]),
+            $timePassing,
             $requestFailures,
             $previous,
             $previousStreaming,
@@ -305,6 +316,7 @@ final class StripeFake
         }
 
         self::$installed = null;
+        Clock::use(null);
         // @phpstan-ignore argument.type (null makes stripe-php create its normal curl client on the next request)
         ApiRequestor::setHttpClient($fake->previousClient);
         // @phpstan-ignore argument.type
@@ -362,6 +374,88 @@ final class StripeFake
     public function outbox(): Outbox
     {
         return $this->outbox;
+    }
+
+    /**
+     * The time of this fake, which the server uses while it works for one key.
+     *
+     * @internal
+     */
+    public function clock(): Clock
+    {
+        return $this->calendar->clock;
+    }
+
+    /**
+     * Does what Stripe did by itself since the last time, when time runs. A problem ends that, because it would come back each time.
+     *
+     * @internal
+     */
+    public function catchUp(): void
+    {
+        try {
+            $this->calendar->catchUp();
+        } catch (Throwable $problem) {
+            $this->timeStops();
+            $this->client->problems[] = $problem->getMessage();
+
+            throw $problem;
+        }
+    }
+
+    /**
+     * How many seconds until something happens by itself, when time runs.
+     *
+     * @internal
+     */
+    public function secondsUntilNext(): ?float
+    {
+        return $this->calendar->secondsUntilNext();
+    }
+
+    /**
+     * Time goes by, and Stripe does everything that it does by itself: it renews subscriptions, tries failed payments again, ends trials, and
+     * lets Checkout Sessions and holds expire. The clock of your test does not move.
+     *
+     * @param  string  $time  A number and a unit, such as '31 days', '2 hours' or '1 month'.
+     */
+    public function timePasses(string $time): void
+    {
+        $this->calendar->pass($time);
+    }
+
+    /**
+     * From now on time passes by itself, as at Stripe or faster. What has happened shows at the next request, or when a test asks for events or money.
+     *
+     * @param  float  $speed  How many seconds pass in one, such as 86400 for a day every second.
+     */
+    public function timeRuns(float $speed = 1): void
+    {
+        if (! is_finite($speed) || $speed <= 0) {
+            throw new StripeFakeException('The speed is the number of seconds that pass in one, and has to be more than 0. Use timeStops() to stop.');
+        }
+        $this->catchUp();
+        $this->calendar->clock->run($speed);
+    }
+
+    /** Nothing happens by itself any more. Stripe stays at the time that it has got to. */
+    public function timeStops(): void
+    {
+        $this->calendar->clock->stop();
+    }
+
+    /**
+     * What the settings of your Stripe account do with a subscription when the last retry fails too, while time passes. Without this it is canceled.
+     *
+     * @link https://docs.stripe.com/billing/revenue-recovery/smart-retries
+     *
+     * @param  string  $status  'canceled', 'unpaid' or 'past_due'.
+     */
+    public function afterLastRetry(string $status): void
+    {
+        $this->timePassing->afterLastRetry = in_array($status, SubscriptionTimes::AFTER_RETRIES, true)
+            ? $status
+            : throw new StripeFakeException("When Stripe stops trying, a subscription becomes 'canceled', 'unpaid' or 'past_due', not '{$status}'.");
     }
 
     /** The next request of any kind, when it should fail before Stripe does anything. */
@@ -624,10 +718,7 @@ final class StripeFake
      */
     public function fundsBecomeAvailable(?string $account = null): void
     {
-        $balance = $this->balance->settle($account);
-        if ($this->events->isListening()) {
-            $this->events->record('balance.available', $balance);
-        }
+        $this->balance->settle($account);
     }
 
     /**
@@ -692,12 +783,16 @@ final class StripeFake
      */
     public function lastEvent(string $type): WebhookEvent
     {
+        $this->catchUp();
+
         return preg_match('/^v[12]\./', $type) === 1 ? $this->thinEvents->last($type) : $this->events->last($type);
     }
 
     /** @return list<WebhookEvent> Every event so far, in order. Stripe does not promise to deliver them in order. */
     public function events(): array
     {
+        $this->catchUp();
+
         return $this->events->sent;
     }
 
@@ -735,6 +830,8 @@ final class StripeFake
     /** @return list<Capture> Every time money was taken on any account, including automatic captures. */
     public function captures(): array
     {
+        $this->catchUp();
+
         return $this->paymentIntents->captured;
     }
 
@@ -757,6 +854,8 @@ final class StripeFake
     /** @return list<RefundRecord> Every refund on any account, including those that are pending or have failed. */
     public function refunds(): array
     {
+        $this->catchUp();
+
         return $this->refunds->records();
     }
 

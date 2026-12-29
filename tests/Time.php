@@ -9,6 +9,9 @@ namespace JonoBuilds\StripeFake\Tests {
     {
         /** The time of every test that needs the same answers on every day. Null is the real time. */
         public static ?int $frozenAt = null;
+
+        /** Seconds that a test adds to the real time, for a clock that runs. */
+        public static float $skipped = 0.0;
     }
 }
 
@@ -18,6 +21,11 @@ namespace JonoBuilds\StripeFake {
     function time(): int
     {
         return Time::$frozenAt ?? \time();
+    }
+
+    function microtime(bool $asFloat): float
+    {
+        return \microtime(true) + Time::$skipped;
     }
 
     function date(string $format, ?int $timestamp = null): string

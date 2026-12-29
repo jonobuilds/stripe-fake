@@ -30,7 +30,7 @@ final readonly class SubscriptionItem
         public ?array $countsFrom = null,
     ) {
         $this->id = $id ?? Id::make('si');
-        $this->created = $created ?? time();
+        $this->created = $created ?? Clock::now();
     }
 
     /**

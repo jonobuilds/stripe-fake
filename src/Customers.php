@@ -83,7 +83,7 @@ final readonly class Customers implements Endpoints
         $mode = $this->reconciliationMode($params);
         $this->change($customer, $params, $version);
         $this->cash->reconcile($customer->id, $customer->account, $mode);
-        $this->discounts->replace($before->discounts(), $customer->discounts(), time(), isSwapped: true);
+        $this->discounts->replace($before->discounts(), $customer->discounts(), Clock::now(), isSwapped: true);
         $before->discount = $customer->discount; // That has events of its own. Checked in Stripe test mode on 2026-12-28.
         $this->events->changed('customer.updated', $before, $customer);
 
@@ -127,7 +127,7 @@ final readonly class Customers implements Endpoints
     private function change(Customer $customer, Parameters $params, ApiVersion $version, array $attached = []): void
     {
         $current = $customer->discounts();
-        $discounts = $version->isBefore(ApiVersion::March2025) ? $this->discounts->readFor($params, new Purchase($customer->id, $customer->account, $customer->currency, null, time()), $version, $current) : $current;
+        $discounts = $version->isBefore(ApiVersion::March2025) ? $this->discounts->readFor($params, new Purchase($customer->id, $customer->account, $customer->currency, null, Clock::now()), $version, $current) : $current;
         $address = $params->has('address') ? self::address($params) : $customer->address;
         $shipping = self::shipping($customer, $params);
         $default = $this->defaultPaymentMethod($customer, $params, $attached);

@@ -64,7 +64,7 @@ final class PaymentMethod
     ) {
         $this->billingDetails = $billingDetails ?? (PaymentTypes::isDebit($this->type()) ? TestBankAccounts::billingDetails($testCard) : new BillingDetails);
         $this->id = Id::make('pm');
-        $this->created = time();
+        $this->created = Clock::now();
         $this->expiryYear = (int) date('Y', $this->created) + 1;
     }
 
