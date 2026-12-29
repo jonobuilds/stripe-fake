@@ -1,0 +1,80 @@
+---
+description: Every public method of stripe-fake, with its signature, its parameters and what it does.
+---
+
+# API reference
+
+Every method that a test can call. For what Stripe does in each case, with examples, read [Outcomes you can choose](/reference/outcomes).
+
+- **Everything starts with `StripeFake::install()`.** The methods below are called on the object that it returns.
+- **Amounts** are integers in the smallest unit of the currency, as at Stripe, so `10000` is £100.00.
+- **Mistakes in a test** throw a [`StripeFakeException`](./exceptions#stripe-fake-exception), and never one of stripe-php's exceptions.
+- **"Since"** names the release that added a method. Methods without it have been there since 0.1.0.
+- **Anything not listed here** is internal, and can change in any release. Before version 1.0, names listed here may change too. The release notes say so.
+
+## Setup and settings
+
+| Method | What it does |
+| --- | --- |
+| [`StripeFake::install()`](./setup#install) | Replaces the network until the test ends. |
+| [`StripeFake::finish()`](./setup#finish) | Cleans up. Pest and the PHPUnit trait call it for you. |
+| [`respondTo()`](./setup#respond-to) | Answers an endpoint that the fake does not support. |
+| [`acceptsSmallAmounts()`](./setup#accepts-small-amounts) | Turns off Stripe's minimum amounts. |
+| [`requiresShippingAddress()`](./setup#requires-shipping-address) | Makes a Checkout page insist on an address. |
+| [`chargesTax()`](./setup#charges-tax) | Says what Stripe Tax charges. |
+
+## Checking the result
+
+| Method | What it does |
+| --- | --- |
+| [Pest expectations](/reference/expectations) | `toHaveCaptured()`, `toHaveRefunded()` and the others. |
+| [`captured()`](./money#captured) and [`timesCaptured()`](./money#times-captured) | What was captured, and how many times. |
+| [`refunded()`](./money#refunded) and [`timesRefunded()`](./money#times-refunded) | What was refunded, and how many times. |
+| [`captures()`](./money#captures) and [`refunds()`](./money#refunds) | Every capture and refund, on every account. |
+| [`requests()`](./money#requests) | Every request that your code made. |
+| [`lastEvent()`](./events#last-event) and [`events()`](./events#events) | The webhook events that Stripe would have sent. |
+| [`customEvent()`](./events#custom-event) | An event that you describe yourself. |
+
+## Before your code calls Stripe
+
+| Method | What it does |
+| --- | --- |
+| [`nextConfirmation()`](./planned-outcomes#next-confirmation) | How the next payment ends. |
+| [`nextSetup()`](./planned-outcomes#next-setup) | How the next SetupIntent ends. |
+| [`nextCapture()`](./planned-outcomes#next-capture) | How the next capture ends. |
+| [`nextRefund()`](./planned-outcomes#next-refund) | How the next refund ends. |
+| [`nextRequest()`](./planned-outcomes#next-request) | Makes the next request of any kind fail. |
+
+## What the customer does
+
+| Method | What it does |
+| --- | --- |
+| [`browser()`](./customers#browser) | Pays with Stripe.js. |
+| [`browserSetup()`](./customers#browser-setup) | Saves a card with Stripe.js. |
+| [`checkout()`](./customers#checkout) | Fills in the page of a Checkout Session. |
+| [`openPaymentLink()`](./customers#open-payment-link) | Opens a payment link. |
+
+## What happens later
+
+| Method | What it does |
+| --- | --- |
+| [`lastPayment()`](./later#last-payment) | A payment that is processing settles or fails. |
+| [`lastRefund()`](./later#last-refund) | A refund fails, or a pending one succeeds. |
+| [`disputePayment()`](./later#dispute-payment) and [`dispute()`](./later#dispute) | A cardholder disputes a payment, and the bank decides. |
+| [`warnOfFraud()`](./later#warn-of-fraud) and [`openReview()`](./later#open-review) | The bank warns of fraud, or a payment has to be reviewed. |
+| [`fundsBecomeAvailable()`](./later#funds-become-available) | The money of payments can be used. |
+| [`payout()`](./later#payout) and [`topUp()`](./later#top-up) | The bank accepts or refuses a payout or top-up. |
+| [`subscription()`](./subscriptions#subscription) | Renewals, retries, trials and the end of a subscription. |
+| [`subscriptionSchedule()`](./subscriptions#subscription-schedule) | A schedule starts, and its phases end. |
+
+## Accounts and Stripe's v2 API
+
+| Method | What it does |
+| --- | --- |
+| [`connectAccount()`](./connect#connect-account) | A connected account that is ready before the test. |
+| [`connectedAccount()`](./connect#connected-account) | The owner of an account finishes onboarding or disconnects. |
+| [`hasFinancialAccount()`](./v2#has-financial-account) | A financial account to pay other people from. |
+| [`payoutIntent()`](./v2#payout-intent), [`outboundPayment()`](./v2#outbound-payment) and [`inboundTransfer()`](./v2#inbound-transfer) | What the bank does with money in and out of it. |
+| [`catalogueImport()`](./v2#catalogue-import) | What Stripe finds in an import file. |
+| [`claimableSandbox()`](./v2#claimable-sandbox) | What a user does with a sandbox. |
+| [`accountEvaluation()`](./v2#account-evaluation) and [`hasAccountSignal()`](./v2#has-account-signal) | What Stripe finds out about an account. |

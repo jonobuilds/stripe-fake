@@ -4,7 +4,7 @@ Test your Stripe code in Pest or PHPUnit through the real `stripe/stripe-php` li
 
 Your application keeps using `StripeClient`. The fake replaces only stripe-php's HTTP client, so stripe-php still builds its own objects and throws its own exceptions.
 
-Read the [documentation](https://jonobuilds.github.io/stripe-fake/) for a guide, real-world examples and the full reference.
+Read the [documentation](https://jonobuilds.github.io/stripe-fake/) for a guide, real-world examples and the [API reference](https://jonobuilds.github.io/stripe-fake/reference/api/).
 
 > **This does not replace a check in Stripe test mode before you release.** The fake follows Stripe's documentation. It is not Stripe.
 >
@@ -976,6 +976,8 @@ composer check
 ```
 
 This runs the formatter check, static analysis and the tests. Responses are checked against trimmed copies of Stripe's OpenAPI specification in `tests/Fixtures/openapi`, which `php tools/build-openapi-fixtures.php` rebuilds.
+
+The [API reference](https://jonobuilds.github.io/stripe-fake/reference/api/) is written by hand in `docs/reference/api`, and a test compares it with the code. Give a new method a "Since" badge with the release that will have it. With every release, set `version` in `docs/.vitepress/config.mts`, which the site shows in its menu.
 
 ### Contract tests
 

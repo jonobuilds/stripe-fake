@@ -149,7 +149,11 @@ final readonly class RecordedRequest
         return self::find($this->headers, $name);
     }
 
-    /** The request that reads what this one made, with the same fields. */
+    /**
+     * The request that reads what this one made, with the same fields.
+     *
+     * @internal
+     */
     public function reading(string $id): self
     {
         return new self('GET', "{$this->path}/{$id}", array_intersect_key($this->params, ['include' => 1]), $this->headers, null, $this->configuredRetries, false);
@@ -164,6 +168,8 @@ final readonly class RecordedRequest
 
     /**
      * Whether Stripe-Context names the account that a request is for.
+     *
+     * @internal
      *
      * @link https://docs.stripe.com/context
      */
