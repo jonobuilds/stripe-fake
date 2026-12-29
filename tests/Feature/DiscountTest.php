@@ -136,7 +136,6 @@ it('refuses a coupon that cannot be used, and changes nothing', function (Closur
     'in another currency' => [fn () => reduced(coupon(['amount_off' => 10, 'currency' => 'usd'])), 'coupon'],
 ]);
 
-<<<<<<< HEAD
 // https://docs.stripe.com/api/customers/create#create_customer-coupon in the API reference of 2025-02-24.acacia and before
 it('uses a coupon as soon as a new customer has it', function () {
     $coupon = coupon(['percent_off' => 25]);
@@ -187,7 +186,8 @@ it('says when a discount has ended', function () {
     $end = contentOf('customer.discount.created')->end;
     $this->fake->subscription($over->id)->renews();
     expect(contentOf('customer.discount.deleted')->end)->toBe($end)->not->toBeNull();
-=======
+});
+
 // Checked in Stripe test mode on 2026-12-29.
 it('names the one discount of an invoice, and none of several', function () {
     $invoice = fn (int $coupons) => stripe()->invoices->create(['customer' => customer(), 'discounts' => array_map(fn () => ['coupon' => coupon(['percent_off' => 10])], range(1, $coupons))]);
@@ -204,5 +204,4 @@ it('gives percentages with a decimal point, as Stripe does', function () {
     expect($rate->percentage)->toBe(20.0)
         ->and($coupon->percent_off)->toBe(10.0)
         ->and($rate->getLastResponse()->body)->toContain('20.0');
->>>>>>> next-gaps
 });
