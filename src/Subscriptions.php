@@ -148,11 +148,12 @@ final readonly class Subscriptions implements Endpoints
      * @param  list<InvoiceItem>  $fees  What is only on the first invoice.
      * @param  bool  $isUnpaid  Whether the customer pays only after this.
      * @param  PaymentIntent|null  $earlier  The payment of an attempt that failed.
+     * @param  bool  $isProrated  Whether the time until a chosen billing date is paid.
      */
-    public function startInCheckout(Subscription $subscription, Customer $customer, array $fees, bool $isUnpaid, ?PaymentIntent $earlier, ApiVersion $version): void
+    public function startInCheckout(Subscription $subscription, Customer $customer, array $fees, bool $isUnpaid, ?PaymentIntent $earlier, ApiVersion $version, bool $isProrated = true): void
     {
         $subscription->ownDiscounts();
-        $invoice = $this->firstInvoice($subscription, $customer, $fees, true, $version);
+        $invoice = $this->firstInvoice($subscription, $customer, $fees, $isProrated, $version);
         if ($invoice !== null) { // The flexible billing mode makes none for usage alone.
             $invoice->isPaidInCheckout = ! $isUnpaid;
         }
@@ -220,11 +221,14 @@ final readonly class Subscriptions implements Endpoints
     private function firstInvoice(Subscription $subscription, Customer $customer, array $fees, bool $isProrated, ApiVersion $version): ?Invoice
     {
         $lines = $this->periods->firstLines($subscription, $isProrated, $version);
+        $first = [];
         foreach ($fees as $fee) {
             $fee->subscription = $subscription;
             $fee->period = ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd];
-            array_unshift($lines, InvoiceLine::ofItem($fee));
+            array_unshift($first, InvoiceLine::ofItem($fee));
         }
+        // A part of a period comes first. Checked in Stripe test mode with four API versions on 2026-12-29.
+        $lines = $subscription->isPartial() && ! $subscription->isFromPage ? [...$lines, ...$first] : [...$first, ...$lines];
 
         return $lines === [] ? null : Invoice::ofPeriod($subscription, $customer, $lines);
     }
@@ -585,6 +589,7 @@ final readonly class Subscriptions implements Endpoints
             return;
         }
         $this->discounts->use($invoice);
+        $this->discounts->useAtStart($invoice, $subscription);
         if ($invoice->isCollecting && ! $invoice->isDraft()) {
             $this->events->record('invoice.payment_failed', $invoice);
         }

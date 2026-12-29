@@ -83,7 +83,9 @@ final readonly class Periods
             }
             $parts = $subscription->partsOf($start, $end);
             if ($subscription->isClassic()) {
-                $amount = array_sum(array_map(fn (array $part): int => self::share($item->costs() - $off[$item->id], $part['end'] - $part['start'], $part['length']), $parts));
+                $amount = array_sum(array_map(fn (array $part): int => $subscription->isFromPage
+                    ? self::share($item->costs(), $part['end'] - $part['start'], $part['length']) - self::share($off[$item->id], $part['end'] - $part['start'], $part['length'])
+                    : self::share($item->costs() - $off[$item->id], $part['end'] - $part['start'], $part['length']), $parts));
                 $lines[] = $this->part($subscription, $item, $amount, $start, $end, $subscription->length(), $off[$item->id], $isMore);
 
                 continue;

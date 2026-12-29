@@ -16,7 +16,7 @@ final readonly class SubscriptionTerms
     /** @link https://docs.stripe.com/billing/subscriptions/pause-payment */
     private const WHILE_PAUSED = ['keep_as_draft', 'mark_uncollectible', 'void'];
 
-    private const CONFIG = ['day_of_month' => [1, 31], 'hour' => [0, 23], 'minute' => [0, 59], 'month' => [1, 12], 'second' => [0, 59]];
+    public const CONFIG = ['day_of_month' => [1, 31], 'hour' => [0, 23], 'minute' => [0, 59], 'month' => [1, 12], 'second' => [0, 59]];
 
     public function __construct(private PlanReader $reader, private Accounts $accounts) {}
 

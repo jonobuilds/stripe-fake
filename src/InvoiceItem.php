@@ -103,10 +103,16 @@ final class InvoiceItem
         $proration->metadata = [];
         $proration->credits = $credits;
         $proration->isFrozen = ! $subscription->isClassic();
-        $proration->countedDiscounts = $subscription->isClassic() ? [] : array_column([...$subscription->discounts, ...$item->discounts], 'id');
+        $proration->countedDiscounts = $subscription->isClassic() ? [] : array_values(array_unique([...array_column([...$subscription->discounts, ...$item->discounts], 'id'), ...$credits?->countedDiscounts() ?? []]));
         $proration->creditedItems = $credits?->creditedByItem();
 
         return $proration;
+    }
+
+    /** @return list<string> */
+    public function countedDiscounts(): array
+    {
+        return $this->countedDiscounts;
     }
 
     /**

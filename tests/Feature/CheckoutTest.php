@@ -5,6 +5,7 @@ declare(strict_types=1);
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\Webhook;
 
@@ -183,6 +184,62 @@ it('expires when nobody paid in time', function (): void {
     thrownBy(fn () => stripe()->checkout->sessions->expire($id));
 });
 
+/** A plan of 7.00 a week that is billed in three days. */
+function billedLater(array $data = [], array $extra = []): array
+{
+    return $extra + ['mode' => 'subscription', 'customer' => customer(), 'line_items' => [['price' => weekly(700), 'quantity' => 1]], 'subscription_data' => $data + ['billing_cycle_anchor' => time() + 3 * DAY]];
+}
+
+it('takes the days before the billing date, and then whole periods', function (): void {
+    $session = session(billedLater());
+    $this->fake->checkout($session->id)->completes();
+    $paid = stripe()->checkout->sessions->retrieve($session->id, ['expand' => ['subscription']]);
+
+    expect($session->amount_total)->toBe(300)
+        ->and($paid->payment_status)->toBe('paid')
+        ->and(periodOf($paid->subscription)[1])->toBe($session->created + 3 * DAY)
+        ->and($this->fake)->toHaveCaptured(300, 'gbp');
+
+    $this->fake->subscription($paid->subscription->id)->renews();
+
+    expect($this->fake)->toHaveCaptured(1000, 'gbp');
+});
+
+it('takes nothing before the billing date when the application says so, but keeps the card', function (): void {
+    $session = session(billedLater(['proration_behavior' => 'none'], ['payment_method_collection' => 'if_required']));
+    $this->fake->checkout($session->id)->completes();
+    $done = stripe()->checkout->sessions->retrieve($session->id, ['expand' => ['subscription']]);
+
+    expect([$session->amount_total, $done->payment_status, $done->invoice, $done->subscription->status])->toBe([0, 'no_payment_required', null, 'active'])
+        ->and($this->fake)->toHaveCapturedTimes(0);
+
+    $this->fake->subscription($done->subscription->id)->renews();
+
+    expect($this->fake)->toHaveCaptured(700, 'gbp');
+});
+
+it('counts a coupon for one invoice only for the days before the billing date', function (): void {
+    $coupon = stripe()->coupons->create(['percent_off' => 50, 'duration' => 'once'])->id;
+    $session = session(billedLater([], ['discounts' => [['coupon' => $coupon]]]));
+    $this->fake->checkout($session->id)->completes();
+
+    expect([$session->amount_subtotal, $session->amount_total])->toBe([300, 150])
+        ->and($this->fake)->toHaveCaptured(150, 'gbp');
+
+    $this->fake->subscription(stripe()->checkout->sessions->retrieve($session->id)->subscription)->renews();
+
+    expect($this->fake)->toHaveCaptured(850, 'gbp');
+});
+
+it('puts the issuer on the invoices of a subscription', function (): void {
+    $account = $this->fake->connectAccount()->id;
+    $id = session(billedLater(['invoice_settings' => ['issuer' => ['type' => 'account', 'account' => $account]]]))->id;
+    $this->fake->checkout($id)->completes();
+    $session = stripe()->checkout->sessions->retrieve($id, ['expand' => ['invoice']]);
+
+    expect($session->invoice->issuer->toArray())->toBe(['type' => 'account', 'account' => $account]);
+})->skip(Version::isBefore('2023-10-16'), 'Not in this API version.');
+
 it('explains what a customer cannot do', function (Closure $do, string $why): void {
     expect(fn () => $do($this->fake))->toThrow(StripeFakeException::class, $why);
 })->with([
@@ -201,6 +258,18 @@ it('explains what a customer cannot do', function (Closure $do, string $why): vo
     'paying with a card that is always declined' => [fn (StripeFake $fake) => $fake->checkout(session()->id)->completes('pm_card_visa_chargeDeclined'), 'Use declines()'],
     'paying with no test card' => [fn (StripeFake $fake) => $fake->checkout(session()->id)->completes('pm_123'), 'the name of a test card'],
     'declining a card that only is saved' => [fn (StripeFake $fake) => $fake->checkout(session(['mode' => 'setup', 'line_items' => null, 'currency' => 'gbp'])->id)->declines(), 'takes no payment'],
+    'a code for an amount before the billing date' => [function (StripeFake $fake): void {
+        $coupon = stripe()->coupons->create(['amount_off' => 100, 'currency' => 'gbp'])->id;
+        stripe()->promotionCodes->create((Version::isBefore('2025-09-30.clover') ? ['coupon' => $coupon] : ['promotion' => ['type' => 'coupon', 'coupon' => $coupon]]) + ['code' => 'ONEOFF']);
+        $fake->checkout(session(billedLater([], ['allow_promotion_codes' => true]))->id)->entersPromotionCode('ONEOFF');
+    }, 'amount_off does not work with a billing cycle anchor'],
+    'paying after the billing date' => [function (StripeFake $fake): void {
+        $clock = stripe()->testHelpers->testClocks->create(['frozen_time' => time()])->id;
+        $customer = stripe()->customers->create(['test_clock' => $clock])->id;
+        $id = session(billedLater([], ['customer' => $customer]))->id;
+        stripe()->testHelpers->testClocks->advance($clock, ['frozen_time' => time() + 4 * DAY]);
+        $fake->checkout($id)->completes();
+    }, 'billing_cycle_anchor of the Checkout Session is over'],
     'an unknown payment link' => [function (StripeFake $fake): void {
         customer();
         $fake->openPaymentLink('plink_unknown');

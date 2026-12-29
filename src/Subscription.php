@@ -76,6 +76,16 @@ final class Subscription
     /** @var array<string, int|null>|null The day of the month on which it is billed, as the request gave it. */
     public ?array $anchorConfig = null;
 
+    /**
+     * Whether it begins on the page of Checkout in a newer API version. There the discount of a part of a period is rounded apart, and fees come before that part.
+     *
+     * Checked in Stripe test mode with 13 API versions on 2026-12-29.
+     */
+    public bool $isFromPage = false;
+
+    /** @var array{type: string, account?: string} Whose name is on its invoices. */
+    public array $issuer = ['type' => 'self'];
+
     /** @var array{anchor: int|null, expires: int, trialEnd: int|null}|null How it goes on once its latest invoice is paid. */
     public ?array $pendingUpdate = null;
 
@@ -618,7 +628,7 @@ final class Subscription
             'collection_details' => null,
             'customer_account' => null,
             'discounts' => array_column($this->discounts, 'id'),
-            'invoice_settings' => ['account_tax_ids' => null, 'custom_fields' => null, 'description' => null, 'footer' => null, 'issuer' => ['type' => 'self']],
+            'invoice_settings' => ['account_tax_ids' => null, 'custom_fields' => null, 'description' => null, 'footer' => null, 'issuer' => $this->issuer],
             'managed_payments' => ['enabled' => false],
             ...($this->status === 'paused' ? ['status_details' => ['paused' => [
                 'subscription' => ['type' => 'trial_end_without_payment_method'],

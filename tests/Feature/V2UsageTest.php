@@ -245,7 +245,7 @@ describe('meter event adjustments below v2', function () {
     ]);
 });
 
-// https://docs.stripe.com/api/v2/billing/meter-event-sessions/create-async The session was checked in Stripe test mode on 2026-12-29. The stream follows the documentation.
+// https://docs.stripe.com/api/v2/billing/meter-event-sessions/create-async Checked in Stripe test mode on 2026-12-29.
 describe('the meter event stream', function () {
     it('takes events with the token of a session', function () {
         $meter = meter()->id;

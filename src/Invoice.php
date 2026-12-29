@@ -756,7 +756,7 @@ final class Invoice
             ...($this->givenUpFor === null || $this->status !== 'uncollectible' ? [] : ['status_details' => ['uncollectible' => ['reason' => $this->givenUpFor]]]),
             'automatically_finalizes_at' => $isDraft && ! $this->isPreview ? $this->nextAttemptAt : null,
             'customer_account' => null,
-            'issuer' => ['type' => 'self'],
+            'issuer' => $this->subscription->issuer ?? ['type' => 'self'],
             'parent' => $this->quote !== null ? ['quote_details' => ['quote' => $this->quote], 'subscription_details' => null, 'type' => 'quote_details'] : ($this->subscription === null ? null : [
                 'quote_details' => null,
                 'subscription_details' => ['metadata' => (object) $this->subscriptionMetadata, 'subscription' => $this->subscription->id, ...($this->prorationDate !== null ? ['subscription_proration_date' => $this->prorationDate] : [])],

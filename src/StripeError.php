@@ -505,6 +505,12 @@ final class StripeError extends Exception
         return self::invalidRequest(400, $code, $message, $param)->stored(ErrorStorage::Saved);
     }
 
+    /** For a day or a time in Checkout. Checked in Stripe test mode on 2026-12-29. */
+    public static function outOfRange(string $name, int $least, int $most): self
+    {
+        return self::invalidRequest(400, 'parameter_invalid_integer', "{$name} takes {$least} to {$most}.", $name);
+    }
+
     /** What Stripe says about a payment of 0. Checked in Stripe test mode on 2026-12-29. */
     public static function nothingToPay(): self
     {

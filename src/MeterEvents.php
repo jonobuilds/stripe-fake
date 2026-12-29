@@ -10,7 +10,7 @@ use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 /**
  * The endpoints below /v2 with which an application reports usage. They count for the same meters as those below /v1.
  *
- * Checked in Stripe test mode on 2026-12-29, except for the stream.
+ * Checked in Stripe test mode on 2026-12-29.
  *
  * @internal
  *

@@ -163,8 +163,9 @@ final class Story
      *
      * @param  string|null  $card  A test token without "tok_". Null when nothing has to be paid.
      * @param  array<string, mixed>|null  $shipping
+     * @param  int|null  $later  What the page says is due on the billing date, when nothing is before that.
      */
-    public function completes(string $session, ?string $card = 'visa', ?array $shipping = null): void
+    public function completes(string $session, ?string $card = 'visa', ?array $shipping = null, ?int $later = null): void
     {
         $details = ['name' => 'Sam', 'email' => 'sam@example.com', 'address' => ['country' => 'GB', 'postal_code' => 'LS1 1AA']];
         if ($this->fake !== null) {
@@ -179,6 +180,9 @@ final class Story
         if ($total !== null) { // With a promotion code only the page itself knows it in older API versions.
             $summary = $this->stripe->request('get', "/v1/payment_pages/{$session}", [], [])->toArray()['total_summary'] ?? null;
             $total = is_array($summary) ? $summary['due'] ?? $total : $total;
+        }
+        if ($later !== null) {
+            [$total, $params] = [0, $params + ['expected_amount_on_bca' => $later]];
         }
         try {
             $this->stripe->request('post', "/v1/payment_pages/{$session}/confirm", $params + ($total === null ? [] : ['expected_amount' => $total]), []);

@@ -162,6 +162,18 @@ final class Discounts
         }
     }
 
+    /** The first invoice of a subscription that is billed on another day has the discount in its amounts already. Checked in Stripe test mode on 2026-12-29. */
+    public function useAtStart(Invoice $invoice, Subscription $subscription): void
+    {
+        foreach ($subscription->isPartial() ? $subscription->allDiscounts() : [] as $discount) {
+            $isTaken = array_filter($subscription->items, fn (SubscriptionItem $item): bool => ! $item->isMetered() && $item->costs() > 0 && $discount->appliesTo($item->price->product)) !== [];
+            if ($isTaken && $discount->isOnce() && ! $discount->isUsed) {
+                $discount->isUsed = true;
+                $this->takeAway($invoice, $discount);
+            }
+        }
+    }
+
     /** The months of a coupon are over. */
     public function expire(Subscription $subscription, Customer $customer, int $now): void
     {

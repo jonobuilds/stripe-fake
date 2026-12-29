@@ -127,13 +127,15 @@ final class PauseStories
             'begin in the past and bill on another day' => ['backdate_start_date' => -10, 'billing_cycle_anchor' => 5],
             'bill on another day with two of them' => ['billing_cycle_anchor' => 10, 'quantity' => 2],
             'bill on another day with a coupon' => ['billing_cycle_anchor' => 10, 'coupon' => 50],
+            'bill on another day with a coupon for one invoice' => ['billing_cycle_anchor' => 10, 'coupon' => 50, 'duration' => 'once'],
+            'bill on another day with a fee' => ['billing_cycle_anchor' => 10, 'fee' => 1500],
         ] + (Version::isBefore('2023-10-16') ? [] : ['bill on the first of the month' => ['billing_cycle_anchor_config' => ['day_of_month' => 1]], 'bill on a day and time' => ['billing_cycle_anchor_config' => ['day_of_month' => 31, 'hour' => (int) gmdate('G', time()), 'minute' => (int) gmdate('i', time()), 'second' => 0]]]) as $name => $params) {
             $stories[$name] = function (Story $story) use ($params): void {
                 $stripe = $story->stripe;
                 $customer = $story->customer(hasClock: true);
                 $item = ['price' => SubscriptionScenarios::price($stripe), 'quantity' => $params['quantity'] ?? 1];
                 if (isset($params['coupon'])) {
-                    $coupon = $story->coupon(['percent_off' => 50]);
+                    $coupon = $story->coupon(['percent_off' => 50, 'duration' => $params['duration'] ?? 'forever']);
                     $params['discounts'] = [['coupon' => $coupon]];
                     if (Version::isBefore('2025-03-31.basil')) {
                         $params['coupon'] = $coupon;
@@ -142,7 +144,10 @@ final class PauseStories
                         unset($params['coupon']);
                     }
                 }
-                unset($params['quantity']);
+                if (isset($params['fee'])) {
+                    $params['add_invoice_items'] = [['price' => $stripe->prices->create(['currency' => 'gbp', 'unit_amount' => $params['fee'], 'product_data' => ['name' => CatalogueScenarios::NAME]])->id]];
+                }
+                unset($params['quantity'], $params['duration'], $params['fee']);
                 $params = array_map(fn (mixed $value): mixed => is_int($value) ? time() + $value * 86400 : $value, $params);
                 $id = $story->tell('created', fn () => $stripe->subscriptions->create(['customer' => $customer, 'items' => [$item]] + $params))->id;
                 PlanStories::look($story, 'at first', $id);

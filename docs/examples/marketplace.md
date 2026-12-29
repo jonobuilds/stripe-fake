@@ -32,4 +32,4 @@ Expectations look at your own account unless you name another. Checking both cat
 
 <<< ../../tests/Examples/MarketplaceTest.php#refund
 
-Each account has its own payments, customers, cards and idempotency keys. Transfers, payouts and separate charges work as well. The connected accounts follow Stripe's documentation, because they could not be [compared with Stripe](/reference/limits).
+Each account has its own payments, customers, cards and idempotency keys. Transfers, payouts and separate charges work as well. Accounts below `/v2` were compared with Stripe. Fees, transfers and the accounts made with `/v1/accounts` follow Stripe's documentation, because they [could not be compared](/reference/limits).

@@ -41,6 +41,12 @@ final readonly class Debit
         return $this->source === $item;
     }
 
+    /** @return list<string> The discounts in its amount, which can be used up by now. */
+    public function countedDiscounts(): array
+    {
+        return $this->source instanceof InvoiceItem ? $this->source->countedDiscounts() : [];
+    }
+
     /**
      * How the invoice item of a credit names it.
      *

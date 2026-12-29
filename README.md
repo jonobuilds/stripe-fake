@@ -8,7 +8,7 @@ Read the [documentation](https://jonobuilds.github.io/stripe-fake/) for a guide,
 
 > **This does not replace a check in Stripe test mode before you release.** The fake follows Stripe's documentation. It is not Stripe.
 >
-> Most of it was compared with Stripe test mode on 28 December 2026, and the fake was then corrected to match: payments, refunds, cards, products, subscriptions, invoices, discounts, tax rates, Checkout, payment links, the customer portal, quotes, schedules, credit notes, disputes, usage and the webhook events. Connected accounts, Stripe Tax, browser payments, the `processing` status, expired authorisations, failed connections and rate limits were not compared. See [what is not confirmed](#not-confirmed-against-stripe).
+> Most of it was compared with Stripe test mode on 28 December 2026, and the fake was then corrected to match: payments, refunds, cards, products, subscriptions, invoices, discounts, tax rates, Checkout, payment links, the customer portal, quotes, schedules, credit notes, disputes, usage and the webhook events. Accounts below `/v2` were compared on 29 December 2026. Accounts made with `/v1/accounts`, application fees, transfers, Stripe Tax, browser payments, the `processing` status, expired authorisations, failed connections and rate limits were not compared. See [what is not confirmed](#not-confirmed-against-stripe).
 >
 > **Status: early.** Names and behaviour may still change before version 1.0. A stripe-php version is listed as supported only once the full suite passes on it in GitHub Actions.
 
@@ -245,7 +245,7 @@ Subscriptions can also be paused and resumed, end on a date, take discounts and 
 
 ### Laravel Cashier
 
-Cashier 16 works with the fake. Its subscriptions, single charges, invoices, Checkout sessions, the billing portal and webhooks were tried with Cashier 16.12 and stripe-php 21.3.3, and need nothing special. Reporting usage with `reportMeterEvent()` works too. `anchorBillingCycleOn()` in Checkout is not supported.
+Cashier 16 works with the fake. Its subscriptions, single charges, invoices, Checkout sessions, the billing portal and webhooks were tried with Cashier 16.12 and stripe-php 21.3.3, and need nothing special. Reporting usage with `reportMeterEvent()` works too. So does `anchorBillingCycleOn()`, also in Checkout.
 
 ### Renewals and failed payments
 
@@ -337,6 +337,20 @@ $stripe->checkout($session->id)->completes(details: [
 ```
 
 A code, an address or an amount that Stripe would refuse stops the test and says why.
+
+A subscription can be billed on a day of your choice. The customer pays for the time until then, or nothing with `proration_behavior` set to `none`:
+
+```php
+$session = $client->checkout->sessions->create([
+    'mode' => 'subscription',
+    'line_items' => [['price' => $price->id, 'quantity' => 1]],
+    'subscription_data' => ['billing_cycle_anchor' => strtotime('+10 days'), 'proration_behavior' => 'none'],
+    'success_url' => 'https://example.com/thanks',
+]);
+$stripe->checkout($session->id)->completes(); // payment_status is no_payment_required, and the page still asks for a card
+```
+
+As at Stripe, a coupon with `amount_off` works with such a date only when nothing is paid until then. From stripe-php 20.3, `billing_cycle_anchor_config` names a day of the month instead. Completing a session after its date stops the test.
 
 When the page asks for a shipping address (`shipping_address_collection`) and the test gives none, `completes()` goes on without it. To make it fail the test instead:
 
@@ -890,6 +904,7 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | Application fees, transfers and payments of a connected account that is ready, and accounts made with `/v1/accounts` | they follow the documentation, and a new account needs what the example in the API reference needs | a real account becomes ready only when a person fills in Stripe's page |
 | What Stripe asks for on an account below `/v2` | the list of an account in Great Britain | the list depends on the country and the capabilities |
 | The capabilities of an account below `/v2` that Stripe checks or has rejected, and what an account takes from an account token | they follow the documentation | not possible in the account used for the comparison |
+| `subscription_data[invoice_settings][issuer]` with another account in Checkout | its invoices name that account | only compared with `type=self` and with an unknown account |
 | An account that is only a recipient, and one whose losses are yours | the same as others | the account used for the comparison may not make them |
 | Payouts below `/v2`: balances, transactions, payout intents, checks of names, transfers in and the wording of their errors | they follow the documentation | a payout needs a bank account number, which the comparison may not send. A payout from outside the US needs a financial address, as documented for outbound payments. A payout intent whose payout method was archived, or whose recipient was closed, fails with the reason that fits best. Errors for unknown IDs, setup intents without a payout method, and what a recipient has to give Stripe were compared |
 | Payouts by card, RTP and Fedwire to the US | allowed | Stripe allows them for a sender in the US, and the account used for the comparison is in Great Britain |
@@ -936,14 +951,15 @@ What Stripe says about a declined card is word for word, for the decline codes t
 - Automatic tax in Checkout, on invoices and on subscriptions. Tax rates work, and so does the Stripe Tax API.
 - Pages and files: hosted invoices, PDFs, the customer portal and the Checkout page have no address that opens.
 - Changing the items of a `paused` subscription, and charging at once for a change of an `unpaid` one.
-- In schedules: a trial right after another trial or together with `add_invoice_items`, and another trial for the phase that runs. Discounts on single lines of a quote.
+- In schedules: a trial right after another trial, a trial together with `add_invoice_items` in any phase but the first, and another trial for the phase that runs. Discounts on single lines of a quote.
 - `invoice.upcoming` before a new phase of a schedule. Nothing says so when a test clock passes that day.
 - A trial that ends without a card and with `missing_payment_method=cancel`, while invoice items wait. The test stops.
 - Checking the balance of a connected account before a transfer to it is reversed.
-- The `Stripe-Context` header.
+- The `Stripe-Context` header, except below `/v2/money_management` and `/v2/core/vault`.
+- Two Stripe accounts by their secret keys. All secret keys share the same fake data within a test. Name a connected account with `stripe_account` to keep its data apart.
 - Delivering webhooks, or sending them again when your application does not answer.
 - The `refund.updated` events that Stripe sends when it adds a reference number to a refund.
-- The `context` of an event. The `api_version` is that of stripe-php, while a real endpoint may be set to another.
+- The `context` of an event below `/v1`. The thin events below `/v2` have it. The `api_version` is that of stripe-php, while a real endpoint may be set to another.
 - Some details inside objects, such as the reference number in a refund's `destination_details`.
 - Streaming requests, which are refused.
 
@@ -981,7 +997,7 @@ composer test:contract
 
 Events are read from Stripe's Events API, so no public webhook address is needed. A key with restricted access also needs to be able to read events.
 
-They do not check connected accounts, Stripe Tax, webhook endpoints, a refund that fails later, browser payments, the `processing` status, an expired authorisation, which takes days, a failed connection or a rate limit.
+They do not check connected accounts, which were compared by hand below `/v2`, nor Stripe Tax, webhook endpoints, a refund that fails later, browser payments, the `processing` status, an expired authorisation, which takes days, a failed connection or a rate limit.
 
 ## Licence
 

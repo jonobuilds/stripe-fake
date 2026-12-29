@@ -44,6 +44,23 @@ it('bills the days before the chosen billing date', function (array $extra, int 
     'for nothing' => [['proration_behavior' => 'none'], 0],
 ]);
 
+it('counts a coupon for one invoice once when the first bill is for some days', function () {
+    $coupon = stripe()->coupons->create(['percent_off' => 50, 'duration' => 'once'])->id;
+    $subscription = stripe()->subscriptions->create(atSeven(['billing_cycle_anchor' => time() + 3 * DAY] + (Version::isBefore('2025-03-31.basil') ? ['coupon' => $coupon] : ['discounts' => [['coupon' => $coupon]]])));
+
+    $this->fake->subscription($subscription->id)->renews();
+
+    expect(invoiceOf($subscription)->amount_paid)->toBe(150)
+        ->and(invoiceOf(again($subscription))->amount_paid)->toBe(700);
+});
+
+it('puts a fee after the days before the chosen billing date', function () {
+    $fee = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 500, 'product_data' => ['name' => 'Setup']])->id;
+    $subscription = stripe()->subscriptions->create(atSeven(['billing_cycle_anchor' => time() + 3 * DAY, 'add_invoice_items' => [['price' => $fee]]]));
+
+    expect(array_column(invoiceOf($subscription)->lines->data, 'amount'))->toBe([300, 500]);
+});
+
 it('bills on a day of the month', function () {
     $subscription = subscribe('pm_card_visa', ['billing_cycle_anchor_config' => ['day_of_month' => 1]]);
 
