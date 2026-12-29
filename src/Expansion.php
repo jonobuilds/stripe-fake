@@ -217,7 +217,7 @@ final readonly class Expansion
             return $object;
         }
         if (is_array($value) && array_is_list($value) && $rest !== []) { // Such as total_tax_amounts.tax_rate, for which there may be no tax.
-            $object[$field] = array_map(fn (mixed $entry): mixed => is_array($entry) ? $this->expand($entry, $rest, "{$kind}.{$field}", $account, $version, $refuse) : $entry, $value);
+            $object[$field] = array_map(fn (mixed $entry): mixed => is_array($entry) ? $this->expand($entry, $rest, "{$kind}.{$field}", $account, $version, $refuse, $owner) : $entry, $value);
 
             return $object;
         }
@@ -232,15 +232,15 @@ final readonly class Expansion
      * A hidden field inside another one, such as total_details.breakdown.
      *
      * @param  array{string, string}|null  $owner
-     * @return array<array-key, mixed>|null
+     * @return array<array-key, mixed>|string|null
      */
-    private function inner(string $name, ?array $owner, ?string $account, ApiVersion $version): ?array
+    private function inner(string $name, ?array $owner, ?string $account, ApiVersion $version): array|string|null
     {
         [$kind, $id] = $owner ?? ['', ''];
         $path = substr($name, strlen($kind) + 1);
         $value = str_contains($path, '.') ? $this->library->record($kind, $id, $account)?->values[$path] ?? null : null;
 
-        return is_array($value) ? Specification::plain($value, $version) : null;
+        return is_array($value) ? Specification::plain($value, $version) : (is_string($value) ? $value : null);
     }
 
     /** Whether a record does not have a field that a request names, which is no mistake. */

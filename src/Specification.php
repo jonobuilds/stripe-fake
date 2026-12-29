@@ -55,6 +55,11 @@ final class Specification
         'tax.calculation' => ['line_items'],
         'tax.calculation_line_item' => ['tax_breakdown'],
         'tax.transaction' => ['line_items'],
+        'treasury.financial_account' => ['features'],
+        'treasury.financial_account.financial_addresses.aba' => ['account_number'],
+        'treasury.received_credit.linked_flows' => ['source_flow_details'],
+        'treasury.transaction' => ['entries', 'flow_details'],
+        'treasury.transaction_entry' => ['flow_details'],
     ];
 
     /** Parts of which Stripe shows more than the specification of an older API version lists. Checked in Stripe test mode on 2026-12-28 with 2023-08-16. */
@@ -124,7 +129,9 @@ final class Specification
     {
         $links = self::of('object-links.php', $kind, $version);
 
-        return $links === null ? null : array_map(fn (mixed $link): ?string => is_string($link) ? $link : null, $links) + array_fill_keys(self::HIDDEN[$kind] ?? [], null);
+        $hidden = array_fill_keys(self::HIDDEN[$kind] ?? [], null);
+
+        return $links === null ? ($hidden === [] ? null : $hidden) : array_map(fn (mixed $link): ?string => is_string($link) ? $link : null, $links) + $hidden;
     }
 
     /**

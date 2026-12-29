@@ -183,6 +183,8 @@ final class StripeFake
         $connections = new FinancialConnections($library, $events);
         $files = new Files($library, $events);
         $reports = new Reports($library, $events, $files);
+        $treasury = new Treasury($library, $events);
+        $flows = new TreasuryFlows($library, $events, $treasury);
         $readerActions = new ReaderActions($library, $events, $paymentIntents, $setupIntents);
         $timePassing = new TimePassing($library, $vault, $billing, $renewals, $schedules, $events);
         $invoices = new Invoices($vault, $billing, $paymentIntents, $planReader, $events, $discounts, $taxRates, $accounts);
@@ -213,6 +215,8 @@ final class StripeFake
             $connections,
             $reports,
             $files,
+            $treasury,
+            $flows,
             new ValueLists($library, $events),
             new Plans($catalogue, $events),
             new UsageRecords($billing, $usage),
@@ -307,7 +311,7 @@ final class StripeFake
             $connections,
             $reports,
             new Outbox($library, $events, $thinEvents),
-            new Calendar(new Clock, [$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), $sharedTokens, $quotes, $disputes, $balance, $payouts, $topUps, $issuedPurchases, $reports]),
+            new Calendar(new Clock, [$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), $sharedTokens, $quotes, $disputes, $balance, $payouts, $topUps, $issuedPurchases, $reports, $flows]),
             $timePassing,
             $requestFailures,
             $previous,
