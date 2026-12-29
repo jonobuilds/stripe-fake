@@ -8,9 +8,9 @@ Read this before you rely on a passing test.
 
 ## Never compared with Stripe
 
-Most of the fake was compared with Stripe test mode, on both API versions. These follow the documentation only:
+Most of the fake was compared with Stripe test mode, on every [API version that the full suite runs on](/reference/endpoints#versions-of-stripe-php). These follow the documentation only:
 
-- payments and setups that the customer completes in the browser
+- card payments and setups that the customer completes in the browser
 - payments that stay `processing`, except direct debits
 - payments by Klarna, Pay by Bank and TWINT after the customer has gone to their page
 - refunds that fail later

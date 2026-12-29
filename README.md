@@ -8,7 +8,7 @@ Read the [documentation](https://jonobuilds.github.io/stripe-fake/) for a guide,
 
 > **This does not replace a check in Stripe test mode before you release.** The fake follows Stripe's documentation. It is not Stripe.
 >
-> Most of it was compared with Stripe test mode on 28 December 2026, and the fake was then corrected to match: payments, refunds, cards, products, subscriptions, invoices, discounts, tax rates, Checkout, payment links, the customer portal, quotes, schedules, credit notes, disputes, usage and the webhook events. Automatic tax, accounts below `/v2`, application fees, transfers and their refunds were compared on 29 December 2026. Accounts made with `/v1/accounts`, the rest of Stripe Tax, browser payments, the `processing` status, expired authorisations, failed connections and rate limits were not compared. See [what is not confirmed](#not-confirmed-against-stripe).
+> Most of it was compared with Stripe test mode on 28 December 2026, and the fake was then corrected to match: payments, refunds, cards, products, subscriptions, invoices, discounts, tax rates, Checkout, payment links, the customer portal, quotes, schedules, credit notes, disputes, usage and the webhook events. Automatic tax, direct debits, payments that open another page such as iDEAL, accounts below `/v2`, application fees, transfers and their refunds were compared on 29 December 2026. Accounts made with `/v1/accounts`, the rest of Stripe Tax, card payments in the browser, card payments that stay `processing`, expired authorisations, failed connections and rate limits were not compared. See [what is not confirmed](#not-confirmed-against-stripe).
 >
 > **Status: early.** Names and behaviour may still change before version 1.0. A stripe-php version is listed as supported only once the full suite passes on it in GitHub Actions.
 
@@ -261,6 +261,8 @@ $subscription->status; // incomplete, until the customer pays
 | is not due yet, because of a trial | `trialing` | `paid`, with a total of 0 |
 
 When the customer pays with `$stripe->browser($id)->pays()`, the subscription becomes `active` and the invoice `paid`. The ID of the payment is the part of `client_secret` before `_secret_`.
+
+Invoice items that wait for the customer go on this first invoice, also during a trial. A subscription that starts from Checkout or a quote leaves them for its next invoice, as at Stripe.
 
 ### Changing a plan
 
@@ -566,7 +568,7 @@ These events are built:
 | Customers | `customer.*`: `created`, `updated`, `deleted`. `customer.tax_id.*`, `customer.discount.*`, `customer_cash_balance_transaction.created`, `cash_balance.funds_available` |
 | Products | `product.*`, `price.*` and `plan.*`: `created`, `updated`, `deleted`. `coupon.*`, `promotion_code.*`, `tax_rate.*` |
 | Subscriptions | `customer.subscription.*`: `created`, `updated`, `deleted`, `paused`, `resumed`, `trial_will_end`, `pending_update_applied`, `pending_update_expired`. `subscription_schedule.*` |
-| Invoices | `invoice.*`: `upcoming`, `created`, `finalized`, `updated`, `deleted`, `sent`, `paid`, `payment_succeeded`, `payment_failed`, `payment_action_required`, `voided`, `marked_uncollectible`. `invoiceitem.*`, `credit_note.*`, `quote.*` |
+| Invoices | `invoice.*`: `upcoming`, `created`, `finalized`, `finalization_failed`, `updated`, `deleted`, `sent`, `paid`, `payment_succeeded`, `payment_failed`, `payment_action_required`, `voided`, `marked_uncollectible`. `invoiceitem.*`, `credit_note.*`, `quote.*` |
 | Checkout | `checkout.session.*`: `completed`, `expired`, `async_payment_succeeded`, `async_payment_failed`. `payment_link.*`, `billing_portal.*` |
 | Use and rights | `billing.meter.*`, `billing.credit_grant.*`, `billing.credit_balance_transaction.created`, `entitlements.active_entitlement_summary.updated` |
 | Accounts and money | `account.*`, `capability.updated`, `person.*`, `application_fee.*`, `transfer.*`, `payment.created`, `payout.*`, `topup.*`, `balance.available` |
@@ -780,6 +782,10 @@ Planned outcomes are used in order. One that is never used fails the test.
 | | `billing_portal/sessions` | create | |
 | Use | `billing/meters` | create, retrieve, update, list, `event_summaries`, `deactivate`, `reactivate` | from stripe-php 13.16 |
 | | `billing/meter_events`, `billing/meter_event_adjustments` | create | |
+| | `billing/credit_grants` | create, retrieve, update, list, `expire`, `void` | credits are not taken off invoices |
+| | `billing/credit_balance_summary` | retrieve | |
+| | `billing/credit_balance_transactions` | retrieve, list | |
+| | `billing/alerts` | create, retrieve, list, `activate`, `archive`, `deactivate` | they send no event |
 | | `/v2/billing/meter_events`, `meter_event_adjustments`, `meter_event_session`, `meter_event_stream` | create | from stripe-php 16.0 |
 | Events below `/v2` | `/v2/core/events` | retrieve, list | from stripe-php 16.0 |
 | | `/v2/core/event_destinations` | create, retrieve, update, delete, list, `disable`, `enable`, `ping` | from stripe-php 16.2. Only of the type `webhook_endpoint` |
@@ -800,10 +806,6 @@ Planned outcomes are used in order. One that is never used fails the test.
 | | `/v2/core/claimable_sandboxes` | create, retrieve, `renew_onboarding_link` | from stripe-php 23.1 |
 | | `/v2/signals/account_activities` | create, retrieve, delete | from stripe-php 24.0, like all of `/v2/signals` |
 | | `/v2/signals/account_evaluations`, `account_signals` | create for evaluations, retrieve, list for signals | |
-| | `billing/credit_grants` | create, retrieve, update, list, `expire`, `void` | credits are not taken off invoices |
-| | `billing/credit_balance_summary` | retrieve | |
-| | `billing/credit_balance_transactions` | retrieve, list | |
-| | `billing/alerts` | create, retrieve, list, `activate`, `archive`, `deactivate` | they send no event |
 | Checkout | `checkout/sessions` | create, retrieve, update, list, `line_items`, `expire` | |
 | | `payment_links` | create, retrieve, update, list, `line_items` | |
 | Tax | `tax/calculations` | create, retrieve, `line_items` | needs `chargesTax()` |
@@ -1088,7 +1090,7 @@ Events are read from Stripe's Events API, so no public webhook address is needed
 
 The stories about automatic tax are skipped unless the account has Stripe Tax with a registration in the United Kingdom only.
 
-They do not check connected accounts, which were compared by hand below `/v2`, nor the Stripe Tax API, webhook endpoints, a refund that fails later, browser payments, the `processing` status, an expired authorisation, which takes days, a failed connection or a rate limit.
+They do not check connected accounts, which were compared by hand below `/v2`, nor application fees and transfers, which were compared by hand too, the Stripe Tax API, webhook endpoints, a refund that fails later, card payments in the browser, card payments that stay `processing`, an expired authorisation, which takes days, a failed connection or a rate limit.
 
 ## Licence
 

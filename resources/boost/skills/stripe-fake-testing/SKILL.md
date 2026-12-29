@@ -114,7 +114,7 @@ $stripe->accountEvaluation($evaluationId)->finds('user_multi_accounting', 'highe
 $stripe->hasAccountSignal($accountId, 'fraudulent_merchant', 'elevated');
 $stripe->fundsBecomeAvailable();
 $stripe->payout($payoutId)->arrives();                       // or fails()
-$stripe->chargesTax(20);                                     // for automatic_tax and the Stripe Tax API
+$stripe->chargesTax(20);                                     // for automatic_tax and the Stripe Tax API. Or (20, country: 'GB') for one country
 ```
 
 Read what they sent with `$stripe->lastEvent('invoice.payment_failed')` or `$stripe->events()`.
@@ -157,6 +157,8 @@ $subscription = $client->subscriptions->create([
 $stripe->browser(explode('_secret_', $subscription->latest_invoice->confirmation_secret->client_secret)[0])->pays();
 $client->subscriptions->retrieve($subscription->id)->status; // active
 ```
+
+Invoice items that wait for the customer go on the first invoice of a new subscription, as at Stripe, but not with Checkout or a quote.
 
 Nothing renews by itself: call `renews()` or one of the others above. Changes of plan are prorated to the second, so call `daysPass()` before one. With `payment_behavior` set to `pending_if_incomplete`, a change whose payment fails is not an exception: the old plan stays, and `pending_update` is set until the invoice is paid.
 
