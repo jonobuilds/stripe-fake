@@ -51,9 +51,10 @@ final readonly class InvoiceItems implements Endpoints
         if ($invoice !== null && $invoice->currency !== $price->currency) {
             throw StripeError::billingRule("The invoice is in {$invoice->currency}, not in {$price->currency}.", 'currency');
         }
-        $item = new InvoiceItem($customer->id, $price, $quantity, $amount, $customer->account, $customer->now());
+        $subscription = $this->subscription($params, $request->account(), $customer);
+        $item = new InvoiceItem($customer->id, $price, $quantity, $amount, $customer->account, $subscription?->now() ?? $customer->now());
         $item->clock = $customer->clock?->id;
-        $item->subscription = $this->subscription($params, $request->account(), $customer);
+        $item->subscription = $subscription;
         $item->description = $params->notEmpty('description') ?? $name;
         $item->isDiscountable = $params->has('discountable') ? $params->boolean('discountable') : $amount >= 0;
         $item->metadata = Metadata::merge([], $params->metadata());

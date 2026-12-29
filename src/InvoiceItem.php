@@ -58,7 +58,7 @@ final class InvoiceItem
     /** Whether it was made with the flexible billing mode, which leaves less of it to change. Checked in Stripe test mode on 2026-12-29. */
     private bool $isFrozen = false;
 
-    /** Whether it is the credit at the end of a subscription. */
+    /** Whether it still waited when its subscription ended with a credit, or with its period. */
     public bool $isLast = false;
 
     /**

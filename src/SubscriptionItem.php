@@ -16,6 +16,7 @@ final readonly class SubscriptionItem
      * @param  list<Debit>  $debits  What was billed for its current period, which a change gives back in part.
      * @param  list<Discount>  $discounts
      * @param  list<Record>  $taxRates
+     * @param  array{number: int, time: int}|null  $countsFrom  The last report of use before it got its price, and when that was. Null for its first price.
      */
     public function __construct(
         public Price $price,
@@ -26,6 +27,7 @@ final readonly class SubscriptionItem
         public array $debits = [],
         public array $discounts = [],
         public array $taxRates = [],
+        public ?array $countsFrom = null,
     ) {
         $this->id = $id ?? Id::make('si');
         $this->created = $created ?? time();
@@ -38,7 +40,23 @@ final readonly class SubscriptionItem
      */
     public function changedTo(Price $price, int $quantity, array $metadata, array $discounts, array $taxRates): self
     {
-        return new self($price, $quantity, $metadata, $this->created, $this->id, $this->debits, $discounts, $taxRates);
+        return new self($price, $quantity, $metadata, $this->created, $this->id, $this->debits, $discounts, $taxRates, $this->countsFrom);
+    }
+
+    /**
+     * A meter counts for the price that an item has. Usage records count for the last one. Checked in Stripe test mode on 2026-12-29.
+     *
+     * @param  int  $number  The last report until now.
+     */
+    public function countedFrom(int $number, int $time): self
+    {
+        return new self($this->price, $this->quantity, $this->metadata, $this->created, $this->id, $this->debits, $this->discounts, $this->taxRates, ['number' => $number, 'time' => $time]);
+    }
+
+    /** @param  list<Debit>  $debits */
+    public function withDebits(array $debits): self
+    {
+        return new self($this->price, $this->quantity, $this->metadata, $this->created, $this->id, $debits, $this->discounts, $this->taxRates, $this->countsFrom);
     }
 
     /** @param  list<Discount>  $discounts */
@@ -50,14 +68,14 @@ final readonly class SubscriptionItem
     /** @param  bool  $isMore  Whether it adds to what was billed before, for a time that this did not cover. */
     public function billedWith(Debit $debit, bool $isMore): self
     {
-        return new self($this->price, $this->quantity, $this->metadata, $this->created, $this->id, $isMore ? [...$this->debits, $debit] : [$debit], $this->discounts, $this->taxRates);
+        return $this->withDebits($isMore ? [...$this->debits, $debit] : [$debit]);
     }
 
     public function billedUntil(int $end): self
     {
         $debits = array_values(array_filter($this->debits, fn (Debit $debit): bool => $debit->period['start'] < $end));
 
-        return new self($this->price, $this->quantity, $this->metadata, $this->created, $this->id, array_map(fn (Debit $debit): Debit => $debit->until($end), $debits), $this->discounts, $this->taxRates);
+        return $this->withDebits(array_map(fn (Debit $debit): Debit => $debit->until($end), $debits));
     }
 
     public function isMetered(): bool

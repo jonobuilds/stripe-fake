@@ -170,9 +170,10 @@ final class Subscription
         return $this->mode === BillingMode::Classic;
     }
 
+    /** With the classic billing mode, a subscription that ends before its trial does shows that day. Checked in Stripe test mode on 2026-12-29. */
     public function anchor(): int
     {
-        return $this->anchor;
+        return $this->isClassic() && $this->isTrialPeriod() ? min($this->anchor, $this->cancelAt ?? PHP_INT_MAX) : $this->anchor;
     }
 
     /** When the periods end, counted from the one that ends on the anchor. */
@@ -233,7 +234,7 @@ final class Subscription
     /** The current period is over when the subscription is. */
     private function fitPeriod(): void
     {
-        $this->periodEnd = min($this->cancelAt ?? PHP_INT_MAX, $this->boundary($this->periods));
+        $this->periodEnd = min($this->cancelAt ?? PHP_INT_MAX, $this->isTrialPeriod() ? $this->trialEnd ?? PHP_INT_MAX : PHP_INT_MAX, $this->boundary($this->periods));
     }
 
     /** @return array{bool, int|null} When it is going to end. */
@@ -253,9 +254,18 @@ final class Subscription
         $this->anchor = $this->periodEnd;
     }
 
-    /** @link https://docs.stripe.com/billing/subscriptions/cancel#cancel-at-specific-date */
+    /**
+     * With the classic billing mode, a trial that runs ends on that day too, and stays shorter when the subscription goes on after all. It is
+     * then billed for a part of a period, up to the day on which the trial would have ended. Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/cancel#cancel-at-specific-date
+     * @link https://docs.stripe.com/billing/subscriptions/billing-mode/compare
+     */
     public function cancelOn(int $time): void
     {
+        if ($this->isClassic() && $this->status === 'trialing') {
+            $this->trialEnd = min($this->trialEnd ?? $time, $time);
+        }
         $this->cancelsAtPeriodEnd = false;
         $this->cancelAt = $time;
         $this->canceledAt = $this->now();
@@ -287,9 +297,10 @@ final class Subscription
     /** The next period starts when this one, or the trial, is over. */
     public function startNextPeriod(): void
     {
+        $isCutShort = $this->isTrialPeriod() && $this->periodEnd < $this->countsFrom;
         $this->previousStart = $this->periodStart;
         $this->periodStart = $this->periodEnd;
-        $this->periods++;
+        $this->periods += $isCutShort ? 0 : 1;
         $this->fitPeriod();
         if ($this->status === 'trialing') {
             $this->status = 'active';
@@ -326,14 +337,15 @@ final class Subscription
     }
 
     /**
-     * One that was already going to end keeps the time at which that was asked for, and one that was never paid also still says when it was
-     * going to end. Checked in Stripe test mode on 2026-12-29.
+     * One that was already going to end keeps the time at which that was asked for, but not the day. One that was never paid also still says
+     * when it was going to end. Checked in Stripe test mode on 2026-12-29.
      */
     public function cancelNow(): void
     {
         $wasPaid = $this->status !== 'incomplete';
         $this->status = $wasPaid ? 'canceled' : 'incomplete_expired';
         $this->cancelsAtPeriodEnd = $this->cancelsAtPeriodEnd && ! $wasPaid;
+        $this->cancelAt = $wasPaid ? null : $this->cancelAt;
         $this->endedAt = $this->now();
         $this->canceledAt ??= $this->endedAt;
         $this->cancellationReason = 'cancellation_requested';
@@ -382,7 +394,7 @@ final class Subscription
     /** Whether the current period is the trial. */
     public function isTrialPeriod(): bool
     {
-        return $this->periods === 0 && $this->trialEnd !== null;
+        return $this->periods === 0 && $this->trialEnd !== null && $this->periodStart < $this->trialEnd;
     }
 
     /** A full period starts now, and the ones after it count from here. */
@@ -532,7 +544,7 @@ final class Subscription
             'application' => $this->account === null ? null : Accounts::APPLICATION,
             'application_fee_percent' => $this->shared->feePercent,
             'automatic_tax' => ['enabled' => false, 'disabled_reason' => null, 'liability' => null],
-            'billing_cycle_anchor' => $this->anchor,
+            'billing_cycle_anchor' => $this->anchor(),
             'billing_thresholds' => null,
             'cancel_at' => $this->cancelsAtPeriodEnd ? $this->periodEnd : $this->cancelAt,
             'cancel_at_period_end' => $this->cancelsAtPeriodEnd,

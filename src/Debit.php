@@ -36,6 +36,11 @@ final readonly class Debit
         return new self($this->price, $this->quantity, $this->product, ['start' => $this->period['start'], 'end' => min($end, $this->period['end'])], $this->length, $this->source, $this->invoice, $this->off);
     }
 
+    public function isFor(InvoiceItem $item): bool
+    {
+        return $this->source === $item;
+    }
+
     /**
      * How the invoice item of a credit names it.
      *

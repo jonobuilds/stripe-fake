@@ -66,6 +66,11 @@ final class Catalogue
         return $this->usage->lines($subscription, $item, $this->nameOf($item->price));
     }
 
+    public function withUsageFromNow(Subscription $subscription, SubscriptionItem $item): SubscriptionItem
+    {
+        return $this->usage->startAgain($item, $subscription->now());
+    }
+
     public function usageOfRemoved(Subscription $subscription, SubscriptionItem $item): InvoiceItem
     {
         return $this->usage->ofRemoved($subscription, $item, $this->nameOf($item->price));

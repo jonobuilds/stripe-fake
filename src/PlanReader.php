@@ -96,6 +96,8 @@ final readonly class PlanReader
             $isRemoved = $given->boolean('deleted');
             if ($given->boolean('clear_usage')) {
                 $this->clearUsage($subscription, $isRemoved ? $id : null);
+            } elseif ($isRemoved) {
+                $this->ensureCleared($subscription, $id);
             }
             if ($id === null) {
                 $items[] = $this->added($subscription, $given);
@@ -139,6 +141,22 @@ final readonly class PlanReader
         throw StripeError::billingRule('clear_usage is for an item with a metered price that is taken away.');
     }
 
+    /**
+     * An item with usage records needs clear_usage, even when nothing was used. One with a meter does not.
+     *
+     * Checked in Stripe test mode on 2026-12-29, on 2024-06-20.
+     *
+     * @link https://docs.stripe.com/api/subscription_items/delete?api-version=2024-06-20#delete_subscription_item-clear_usage
+     */
+    public function ensureCleared(Subscription $subscription, ?string $id): void
+    {
+        foreach ($subscription->items as $item) {
+            if ($item->id === $id && $item->isMetered() && $item->price->meter === null) {
+                throw StripeError::billingRule("The item {$id} has a metered price, so taking it away also needs clear_usage=true.");
+            }
+        }
+    }
+
     /** The item that a request of its own describes. */
     public function added(Subscription $subscription, Parameters $given): SubscriptionItem
     {
@@ -158,13 +176,25 @@ final readonly class PlanReader
     {
         $price = $given->has('price') || $given->has('plan') || $given->has('price_data') ? $this->price($given, $subscription->account, $subscription->currency, $item->price) : $item->price;
 
+        $this->ensureSameRecords($item, $price);
         $quantity = $this->quantity($given, $price, $price === $item->price ? $item->quantity : 1);
 
-        return $item->changedTo(
+        $changed = $item->changedTo(
             $price, $quantity, Metadata::merge($item->metadata, $given->metadata()),
             $this->discounts->read($given, $this->purchase($subscription, $price, $quantity), $item->discounts),
             $this->taxRates->read($given, 'tax_rates', $subscription->account, $item->taxRates),
         );
+
+        return $price === $item->price ? $changed : $this->catalogue->withUsageFromNow($subscription, $changed);
+    }
+
+    /** A price with usage records and one without them do not take each other's place. Checked in Stripe test mode on 2026-12-29, on 2024-06-20. */
+    private function ensureSameRecords(SubscriptionItem $item, Price $price): void
+    {
+        $metered = $price->isMetered() ? $price : $item->price;
+        if ($price->isMetered() !== $item->isMetered() && $metered->meter === null) {
+            throw StripeError::billingRule("The item {$item->id} cannot change between a price that is billed by usage and one that is not. Take it away and add another one.");
+        }
     }
 
     private function purchase(Subscription $subscription, Price $price, int $quantity): Purchase

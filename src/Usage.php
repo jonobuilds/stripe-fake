@@ -20,14 +20,25 @@ final class Usage
     /** Usage records leave five minutes at the end of a period to the next one. Checked in Stripe test mode on 2026-12-28. */
     private const MARGIN_OF_RECORDS = 300;
 
-    /** @var array<string, list<array{at: int, value: float, id: string|null}>> By the ID of the subscription item. */
+    /** @var array<string, list<array{at: int, value: float, id: string|null, number: int}>> By the ID of the subscription item. */
     private array $used = [];
+
+    private int $reports = 0;
 
     public function __construct(private readonly Events $events, private readonly Credits $credits) {}
 
     public function add(SubscriptionItem $item, float $value, int $at, ?string $id = null): void
     {
-        $this->used[$item->id][] = ['at' => $at, 'value' => $value, 'id' => $id];
+        $this->used[$item->id][] = ['at' => $at, 'value' => $value, 'id' => $id, 'number' => ++$this->reports];
+    }
+
+    /**
+     * From now on, a meter counts for the new price of an item. Stripe begins with the minute of the change, so that what was used in that
+     * minute counts for the new price too. Here only what is reported after the change does. Checked in Stripe test mode on 2026-12-29.
+     */
+    public function startAgain(SubscriptionItem $item, int $now): SubscriptionItem
+    {
+        return $item->countedFrom($this->reports, intdiv($now, 60) * 60);
     }
 
     /** What was used at one moment is this much, whatever was reported before. */
@@ -72,7 +83,7 @@ final class Usage
     }
 
     /**
-     * What was used of an item that the flexible billing mode takes away. Without any use it is there too, with what the first tier costs once.
+     * What was used of an item that the flexible billing mode takes away, or that gets another price. Without any use it is there too, with what the first tier costs once.
      *
      * Checked in Stripe test mode on 2026-12-29, on 2025-06-30.basil, also with tiers and packages.
      *
@@ -122,7 +133,8 @@ final class Usage
     /** What counts between two moments, the first one with it. */
     public function total(SubscriptionItem $item, int $from, int $to): int
     {
-        $all = $this->used[$item->id] ?? [];
+        $since = $item->price->meter === null ? null : $item->countsFrom;
+        $all = array_filter($this->used[$item->id] ?? [], fn (array $one): bool => $since === null || ($one['number'] > $since['number'] && $one['at'] >= $since['time']));
         usort($all, fn (array $one, array $other): int => $one['at'] <=> $other['at']);
         $before = array_column(array_filter($all, fn (array $one): bool => $one['at'] < $to), 'value');
         $values = array_column(array_filter($all, fn (array $one): bool => $one['at'] >= $from && $one['at'] < $to), 'value');

@@ -40,7 +40,9 @@ final class InvoiceLine
     {
         // With the classic billing mode, the line of a later trial goes back to the first one. Checked in Stripe test mode on 2026-12-29.
         $start = $subscription->isTrialPeriod() && $subscription->isClassic() ? $subscription->trialStart ?? $subscription->periodStart : $subscription->periodStart;
-        $period ??= ['start' => $start, 'end' => $subscription->periodEnd];
+        // One that ends before its trial still shows the whole trial, unless an update made that shorter. Checked in Stripe test mode on 2026-12-29.
+        $end = $subscription->isTrialPeriod() && $subscription->isClassic() ? $subscription->trialEnd ?? $subscription->periodEnd : $subscription->periodEnd;
+        $period ??= ['start' => $start, 'end' => $end];
 
         return $subscription->isTrialPeriod()
             ? [self::ofNothing($subscription, $item, $product, $period, isTrial: true)]
@@ -125,7 +127,7 @@ final class InvoiceLine
         };
         $unitAmount = $this->unitAmount();
         $isProration = $item !== null && $item->isProration;
-        $credited = ['credited_items' => $item?->credits?->line()];
+        $credited = ['credited_items' => $item?->credits?->line() ?? $this->creditedInPreview($invoice)];
         $price = $this->item->price;
         $quantity = $this->quantity();
 
@@ -197,6 +199,23 @@ final class InvoiceLine
 
         // The specification still lists the subscription, but Stripe test mode has it in the parent alone. Checked on 2026-12-28.
         return $version->isBefore(ApiVersion::March2025) ? $line : array_diff_key($line, ['subscription' => 1]);
+    }
+
+    /**
+     * What a line gives back that is on the same preview, because it waits for an invoice too. Checked in Stripe test mode on 2026-12-29.
+     *
+     * @return array{invoice: string, invoice_line_items: list<string>}|null
+     */
+    private function creditedInPreview(Invoice $invoice): ?array
+    {
+        $credits = $this->item instanceof InvoiceItem ? $this->item->credits : null;
+        foreach ($invoice->isPreview ? $invoice->lines() : [] as $line) {
+            if ($line->item instanceof InvoiceItem && $credits?->isFor($line->item) === true) {
+                return ['invoice' => $invoice->shownId(), 'invoice_line_items' => ['il_tmp_'.substr($line->id, 3)]];
+            }
+        }
+
+        return null;
     }
 
     /**

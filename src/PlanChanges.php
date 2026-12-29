@@ -47,6 +47,7 @@ final readonly class PlanChanges
      */
     public function ensurePossible(Subscription $changed, int $oldEnd, PlanChange $change, Parameters $params, ApiVersion $version): void
     {
+        $this->ensureSameUsageType($changed, $change);
         $isChanged = $this->changesPrice($changed->items, $change->items) || $change->restarts;
         if ($changed->status === 'paused' && $isChanged) {
             throw $params->unsupported('changing the items of a subscription that is paused');
@@ -62,6 +63,21 @@ final readonly class PlanChanges
         }
         if ($lines !== [] || ($change->proration === 'always_invoice' && $items !== [])) {
             throw $params->unsupported('an invoice for a change of a subscription that is unpaid');
+        }
+    }
+
+    /**
+     * With the flexible billing mode, an item is billed by usage or it is not. A preview does not mind. Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/api/subscriptions/update#update_subscription-items-price
+     */
+    private function ensureSameUsageType(Subscription $subscription, PlanChange $change): void
+    {
+        foreach ($subscription->isClassic() ? [] : $change->items as $item) {
+            $previous = $this->named($item->id, $subscription->items);
+            if ($previous !== null && $previous->isMetered() !== $item->isMetered()) {
+                throw StripeError::billingRule("The item {$item->id} cannot change between a price that is billed by usage and one that is not. Take it away and add another one.");
+            }
         }
     }
 
@@ -81,8 +97,7 @@ final readonly class PlanChanges
         [$prorations, $lines] = $this->prorate($subscription, $change, $version);
         $prorations = [...$moved, ...$prorations];
         if ($lines !== [] || ($change->proration === 'always_invoice' && $prorations !== [])) {
-            $older = $subscription->isClassic() && $change->trialEnd === null ? [] : $this->billing->waitingFor($subscription);
-            $lines = [...self::newestFirst($prorations), ...self::newestFirst($older), ...$lines];
+            $lines = [...$this->withWaiting($subscription, $prorations, $change, startsPeriod: $lines !== []), ...$lines];
 
             return $this->bill($subscription, $before, $change, $lines, $prorations, $params, $version);
         }
@@ -92,6 +107,40 @@ final readonly class PlanChanges
         $this->events->changed('customer.subscription.updated', $before, $subscription);
 
         return false;
+    }
+
+    /**
+     * What an invoice for a change bills besides a full period, with what waited for the next invoice. The classic billing mode takes that
+     * along only when a period or a trial starts, and the flexible one unless the update waits for its payment.
+     *
+     * Checked in Stripe test mode on 2026-12-29, on 2023-10-16, 2025-08-27.basil and 2026-12-16.endive.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/billing-cycle#changing
+     *
+     * @param  list<InvoiceItem>  $new  Oldest first.
+     * @return list<InvoiceLine>
+     */
+    public function withWaiting(Subscription $subscription, array $new, PlanChange $change, bool $startsPeriod): array
+    {
+        $isLeftOut = $subscription->isClassic() ? ! $startsPeriod : $change->payment === 'pending_if_incomplete';
+
+        return $this->together($subscription, $new, $isLeftOut ? [] : $this->billing->waitingFor($subscription));
+    }
+
+    /**
+     * The newest come first. Of those that were made at one moment, the classic billing mode begins with what waited already.
+     *
+     * @param  list<InvoiceItem>  $new  Oldest first, as the others.
+     * @param  list<InvoiceItem>  $waiting
+     * @return list<InvoiceLine>
+     */
+    public function together(Subscription $subscription, array $new, array $waiting): array
+    {
+        $isFirst = fn (InvoiceItem $item): bool => $subscription->isClassic() && $item->created >= $subscription->now();
+        $first = array_values(array_filter($waiting, $isFirst));
+        $rest = array_values(array_filter($waiting, fn (InvoiceItem $item): bool => ! $isFirst($item)));
+
+        return [...self::newestFirst($first), ...self::newestFirst($new), ...self::newestFirst($rest)];
     }
 
     /**
@@ -147,7 +196,8 @@ final readonly class PlanChanges
             || ($change->restarts && $isChanged) || $change->trialEnd !== null;
         $now = $change->from ?? $subscription->now();
         $period = [$subscription->periodEnd, $subscription->length()];
-        $subscription->items = $change->items;
+        // The change was read before the end of the period moved, which changes what was billed.
+        $subscription->items = array_map(fn (SubscriptionItem $item): SubscriptionItem => $item->withDebits($this->named($item->id, $old)->debits ?? []), $change->items);
 
         $credits = [];
         foreach ($old as $item) {
@@ -155,7 +205,7 @@ final readonly class PlanChanges
             if ($starts || $new === null || ! $new->costsTheSameAs($item)) {
                 $credits[$item->id] = $this->credits($subscription, $item, $now, $period, $isOlder);
             }
-            if ($new === null && $item->isMetered() && ! $isOlder && $change->proration !== 'none') {
+            if ($new?->price !== $item->price && $item->isMetered() && ! $isOlder && $change->proration !== 'none') {
                 $credits[$item->id] = [$this->catalogue->usageOfRemoved($subscription, $item)];
             }
         }
@@ -205,13 +255,18 @@ final readonly class PlanChanges
     }
 
     /**
-     * What is credited and billed when a subscription ends before its period.
+     * What is credited and billed when a subscription ends before its period. A credit that waits belongs to the customer from then on, and so
+     * does everything else that waited. Checked in Stripe test mode on 2026-12-29.
      *
      * @link https://docs.stripe.com/api/subscriptions/cancel
      */
     public function end(Subscription $subscription, bool $isProrated, bool $isBilled, ApiVersion $version): void
     {
-        foreach ($isProrated ? $this->creditsAtEnd($subscription) : [] as $credit) {
+        $credits = $isProrated ? $this->creditsAtEnd($subscription) : [];
+        foreach ($credits === [] || $isBilled ? [] : [...$credits, ...$this->billing->waitingFor($subscription)] as $item) {
+            $item->isLast = true;
+        }
+        foreach ($credits as $credit) {
             $this->billing->addItem($credit);
         }
         $waiting = $isBilled ? $this->billing->waitingFor($subscription) : [];
@@ -232,9 +287,6 @@ final readonly class PlanChanges
         $credits = [];
         foreach ($subscription->isTrialPeriod() ? [] : $subscription->items as $item) {
             $credits = [...$credits, ...$this->credits($subscription, $item, $subscription->now(), [$subscription->periodEnd, $subscription->length()], isOlder: $subscription->isClassic())];
-        }
-        foreach ($credits as $credit) {
-            $credit->isLast = true;
         }
 
         return $credits;
@@ -296,14 +348,17 @@ final readonly class PlanChanges
         if ($change->endsTrial) {
             $subscription->restart($subscription->now());
 
-            return $this->bill($subscription, $before, $change, $this->catalogue->invoiceLines($subscription), [], $params, $version, endsTrial: true);
+            $lines = [...$this->withWaiting($subscription, [], $change, startsPeriod: true), ...$this->catalogue->invoiceLines($subscription)];
+
+            return $this->bill($subscription, $before, $change, $lines, [], $params, $version, endsTrial: true);
         }
-        $oldEnd = $subscription->periodEnd;
+        $oldEnd = $before->periodEnd;
         if ($change->trialEnd !== null) {
             $subscription->moveTrialEnd($change->trialEnd);
         }
-        // The flexible billing mode makes an invoice for the changed trial. Checked in Stripe test mode on 2026-12-28.
-        if (! $subscription->isClassic() && ($isChanged || $change->trialEnd !== null)) {
+        // The flexible billing mode makes an invoice for the changed trial, also when it goes on because the subscription ends later.
+        // Checked in Stripe test mode on 2026-12-29.
+        if (! $subscription->isClassic() && ($isChanged || $change->trialEnd !== null || $subscription->periodEnd > $oldEnd)) {
             $start = $isChanged ? $subscription->now() : min($oldEnd, $subscription->periodEnd);
 
             return $this->bill($subscription, $before, $change, $this->catalogue->invoiceLines($subscription, ['start' => $start, 'end' => $subscription->periodEnd]), [], $params, $version);
@@ -504,7 +559,8 @@ final readonly class PlanChanges
     }
 
     /**
-     * Whether the prices are free. None of a price that costs something is not: Stripe goes on with the same period when there is one again.
+     * Whether the prices are free. None of a price that costs something is not, and neither is one that is billed by usage: Stripe goes on with
+     * the same period when there is something to pay again.
      *
      * Checked in Stripe test mode on 2026-12-29.
      *
@@ -512,7 +568,7 @@ final readonly class PlanChanges
      */
     private function areFree(array $items): bool
     {
-        return array_filter($items, fn (SubscriptionItem $item): bool => $item->price->total(max(1, $item->quantity)) > 0) === [];
+        return array_filter($items, fn (SubscriptionItem $item): bool => $item->isMetered() || $item->price->total(max(1, $item->quantity)) > 0) === [];
     }
 
     /** @param  list<SubscriptionItem>  $items */

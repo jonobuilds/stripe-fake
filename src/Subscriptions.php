@@ -248,7 +248,24 @@ final readonly class Subscriptions implements Endpoints
             throw StripeError::billingRule("The subscription {$id} belongs to the schedule {$subscription->schedule}, which says when it ends. Change or release the schedule.");
         }
 
+        $this->ensureTrialFits($subscription, $params);
+
         return $this->makeChange($subscription, $params, $version);
+    }
+
+    /**
+     * A trial cannot go on after the phase of the schedule that runs.
+     *
+     * Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/subscription-schedules#updating-a-subscription-with-a-schedule
+     */
+    private function ensureTrialFits(Subscription $subscription, Parameters $params): void
+    {
+        $end = $params->string('trial_end') === 'now' ? null : $this->reader->count($params, 'trial_end');
+        if ($subscription->schedule !== null && $end !== null && $subscription->phaseEnd !== null && $end > $subscription->phaseEnd) {
+            throw StripeError::billingRule("The subscription {$subscription->id} belongs to the schedule {$subscription->schedule}, whose current phase ends before this trial_end. Change the schedule instead.", 'subscription');
+        }
     }
 
     /** @link https://docs.stripe.com/billing/subscriptions/pending-updates-reference#supported-attributes */

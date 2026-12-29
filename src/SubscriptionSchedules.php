@@ -106,10 +106,10 @@ final class SubscriptionSchedules implements Endpoints
     }
 
     /** @param  array<string, mixed>  $given */
-    private function make(?string $account, string $customer, array $given, BillingMode $mode): Record
+    private function make(?string $account, string $customer, array $given, BillingMode $mode, ?int $now = null): Record
     {
         $owner = $this->vault->customer($customer, $account);
-        $now = $owner?->now() ?? time();
+        $now ??= $owner?->now() ?? time();
 
         return new Record('subscription_schedule', Id::make('sub_sched'), $account, [
             'billing_mode' => $mode->toArray($now),
@@ -143,12 +143,16 @@ final class SubscriptionSchedules implements Endpoints
         if ($subscription->schedule !== null || $subscription->hasEnded()) {
             throw StripeError::billingRule($subscription->schedule !== null ? "The subscription {$id} already has a schedule." : "The subscription {$id} has ended.");
         }
-        $schedule = $this->make($request->account(), $subscription->customer, $given, $subscription->mode);
+        $schedule = $this->make($request->account(), $subscription->customer, $given, $subscription->mode, $subscription->now());
         if ($subscription->collectionMethod === 'send_invoice') {
             $schedule->values['default_settings'] = Input::merge(Library::named($schedule->map('default_settings')), ['collection_method' => 'send_invoice', 'invoice_settings' => ['days_until_due' => $subscription->daysUntilDue]]);
         }
+        $phases = [$this->phaseOf($subscription, $subscription->periodStart, $subscription->periodEnd)];
+        if ($subscription->isTrialPeriod() && ! $subscription->endsWithPeriod()) { // A period follows the trial. Checked in Stripe test mode on 2026-12-29.
+            $phases[] = $this->phaseOf($subscription, $subscription->periodEnd, $subscription->items[0]->price->periodEnd($subscription->periodEnd));
+        }
         $schedule->values = [
-            'phases' => [$this->phaseOf($subscription, $subscription->periodStart, $subscription->periodEnd)],
+            'phases' => $phases,
             'current_phase' => ['end_date' => $subscription->periodEnd, 'start_date' => $subscription->periodStart],
             'status' => 'active',
             'subscription' => $id,
@@ -500,9 +504,9 @@ final class SubscriptionSchedules implements Endpoints
             $same = array_filter($left, fn (mixed $one): bool => is_array($one) && $one['price'] === $item->price->id);
             $match = array_key_first($same);
             if ($match === null) {
-                $items[] = ['id' => $item->id, 'deleted' => 'true'];
+                $items[] = ['id' => $item->id, 'deleted' => 'true'] + ($item->isMetered() && $subscription->isClassic() ? ['clear_usage' => 'true'] : []);
             } elseif (is_array($left[$match])) {
-                $kept[] = ['id' => $item->id, 'quantity' => $left[$match]['quantity'] ?? 1];
+                $kept[] = ['id' => $item->id] + ($item->isMetered() ? [] : ['quantity' => $left[$match]['quantity'] ?? 1]);
                 unset($left[$match]);
             }
         }
@@ -542,7 +546,8 @@ final class SubscriptionSchedules implements Endpoints
     }
 
     /**
-     * The application changed or ended the subscription by itself, and the schedule follows.
+     * The application changed or ended the subscription by itself, and the schedule follows. Other items or another trial split the phase that
+     * runs, and the phases before it are gone. So does any change once the trial of the phase is over. Checked in Stripe test mode on 2026-12-29.
      *
      * @link https://docs.stripe.com/billing/subscriptions/subscription-schedules#updating-a-subscription-with-a-schedule
      */
@@ -562,15 +567,29 @@ final class SubscriptionSchedules implements Endpoints
         $place = $this->current($schedule);
         $now = $subscription->now();
         $new = $this->phaseOf($subscription, $now, self::endOf($phases[$place]), isChanged: true);
-        if (self::itemsIn($new) === self::itemsIn($phases[$place])) {
+        $trial = is_int($phases[$place]['trial_end'] ?? null) ? $phases[$place]['trial_end'] : null;
+        if (self::itemsIn($new) === self::itemsIn($phases[$place]) && $new['trial_end'] === $trial) {
             return;
         }
         $before = clone $schedule;
-        $old = self::startOf($phases[$place]) < $now ? [['end_date' => $now] + $phases[$place]] : [];
-        array_splice($phases, $place, 1, [...$old, $new]);
+        $old = self::startOf($phases[$place]) < $now ? [self::cutTo($phases[$place], $now)] : [];
+        array_splice($phases, 0, $place + 1, [...$old, $new]);
         $schedule->values['phases'] = $phases;
         $schedule->values['current_phase'] = ['end_date' => $new['end_date'], 'start_date' => $now];
         $this->events->changed('subscription_schedule.updated', $before, $schedule);
+    }
+
+    /**
+     * The part of a phase that is over.
+     *
+     * @param  Phase  $phase
+     * @return Phase
+     */
+    private static function cutTo(array $phase, int $now): array
+    {
+        $trial = is_int($phase['trial_end'] ?? null) ? min($phase['trial_end'], $now) : null;
+
+        return ['end_date' => $now, 'trial_end' => $trial, ...($trial === $now ? ['trial' => true] : [])] + $phase;
     }
 
     /** @link https://docs.stripe.com/billing/subscriptions/billing-mode "Stripe also updates the subscription schedule's billing_mode automatically." */
@@ -714,7 +733,7 @@ final class SubscriptionSchedules implements Endpoints
 
     /**
      * @param  array<array-key, mixed>  $given
-     * @return array{price: string, quantity: int, metadata: mixed, tax_rates: list<Record>, discounts: list<array<string, mixed>>}
+     * @return array{price: string, quantity?: int, metadata: mixed, tax_rates: list<Record>, discounts: list<array<string, mixed>>}
      */
     private function item(array $given, string $param, ?string $account, RecordedRequest $request, bool $isRecurring): array
     {
@@ -728,9 +747,13 @@ final class SubscriptionSchedules implements Endpoints
             throw StripeError::refusedValue($isRecurring ? "The price {$price->id} is for one payment. A phase takes recurring prices." : "The price {$price->id} is recurring. add_invoice_items takes prices for one payment.", "{$param}[price]");
         }
 
+        if ($price->isMetered() && isset($given['quantity'])) { // Checked in Stripe test mode on 2026-12-29.
+            throw StripeError::billingRule("The price {$price->id} is billed by usage, so it takes no quantity.");
+        }
+
         return [
             'price' => $price->id,
-            'quantity' => is_int($given['quantity'] ?? null) ? $given['quantity'] : 1,
+            ...($price->isMetered() ? [] : ['quantity' => is_int($given['quantity'] ?? null) ? $given['quantity'] : 1]),
             'metadata' => $given['metadata'] ?? [],
             'tax_rates' => $this->taxRates->named(is_array($given['tax_rates'] ?? null) ? $given['tax_rates'] : [], $account, "{$param}[tax_rates]"),
             'discounts' => self::discounts($given['discounts'] ?? null),
@@ -745,6 +768,8 @@ final class SubscriptionSchedules implements Endpoints
      */
     private function phaseOf(Subscription $subscription, int $start, int $end, bool $isChanged = false): array
     {
+        $trial = $subscription->isTrialPeriod() && $subscription->trialEnd > $start ? $subscription->trialEnd : null;
+
         return [
             'add_invoice_items' => [],
             'automatic_tax' => self::NO_TAX,
@@ -757,13 +782,14 @@ final class SubscriptionSchedules implements Endpoints
             'end_date' => $end,
             'invoice_settings' => $isChanged ? ['days_until_due' => $subscription->daysUntilDue, 'issuer' => ['type' => 'self']] : null,
             'items' => array_map(fn (SubscriptionItem $item): array => [
-                'price' => $item->price->id, 'quantity' => $item->quantity, 'metadata' => $item->metadata, 'tax_rates' => $item->taxRates,
+                'price' => $item->price->id, ...($item->isMetered() ? [] : ['quantity' => $item->quantity]), 'metadata' => $item->metadata, 'tax_rates' => $item->taxRates,
                 'discounts' => array_map(fn (Discount $discount): array => ['coupon' => $discount->coupon->id, 'discount' => null, 'promotion_code' => null], $item->discounts),
             ], $subscription->items),
             'metadata' => [],
             'proration_behavior' => 'create_prorations',
             'start_date' => $start,
-            'trial_end' => $subscription->isTrialPeriod() ? $subscription->trialEnd : null,
+            ...($trial === $end ? ['trial' => true] : []),
+            'trial_end' => $trial,
         ];
     }
 
@@ -840,7 +866,7 @@ final class SubscriptionSchedules implements Endpoints
         ], BillingMode::shown($data) ?? BillingMode::usual($version));
         $items = $fees = [];
         foreach ($basket->items() as $item) {
-            $line = ['price' => $item->price->id, 'quantity' => $item->quantity, 'tax_rates' => array_column($item->taxRates, 'id')];
+            $line = ['price' => $item->price->id, ...($item->price->isMetered() ? [] : ['quantity' => $item->quantity]), 'tax_rates' => array_column($item->taxRates, 'id')];
             if ($item->price->recurring === null) {
                 $fees[] = $line;
             } else {
