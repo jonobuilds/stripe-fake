@@ -325,11 +325,15 @@ final class Subscription
         $this->fitPeriod();
     }
 
-    /** One that was already going to end keeps the time at which that was asked for. Checked in Stripe test mode on 2026-12-28. */
+    /**
+     * One that was already going to end keeps the time at which that was asked for, and one that was never paid also still says when it was
+     * going to end. Checked in Stripe test mode on 2026-12-29.
+     */
     public function cancelNow(): void
     {
-        $this->status = $this->status === 'incomplete' ? 'incomplete_expired' : 'canceled';
-        $this->cancelsAtPeriodEnd = false;
+        $wasPaid = $this->status !== 'incomplete';
+        $this->status = $wasPaid ? 'canceled' : 'incomplete_expired';
+        $this->cancelsAtPeriodEnd = $this->cancelsAtPeriodEnd && ! $wasPaid;
         $this->endedAt = $this->now();
         $this->canceledAt ??= $this->endedAt;
         $this->cancellationReason = 'cancellation_requested';
@@ -345,11 +349,10 @@ final class Subscription
         $this->moveTo($this->periodEnd);
     }
 
-    /** The first payment was not made in time. */
+    /** The first payment was not made in time. One that was set to end still says so. Checked in Stripe test mode on 2026-12-29. */
     public function expire(): void
     {
         $this->status = 'incomplete_expired';
-        $this->cancelsAtPeriodEnd = false;
         $this->endedAt = $this->now();
         $this->canceledAt ??= $this->endedAt;
     }

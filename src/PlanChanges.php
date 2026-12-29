@@ -34,6 +34,37 @@ final readonly class PlanChanges
         return $isLost;
     }
 
+    /**
+     * Refuses a change that a subscription without a payment cannot have, before anything happens.
+     *
+     * An incomplete one takes what makes no invoice and no invoice item. For an unpaid one "invoices continue to generate", so what a change
+     * costs waits for the next one, but Stripe does not say what becomes of an invoice for the change itself.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/overview#subscription-statuses
+     *
+     * @param  Subscription  $changed  A copy, with everything changed but its items.
+     * @param  int  $oldEnd  When its period ended before that.
+     */
+    public function ensurePossible(Subscription $changed, int $oldEnd, PlanChange $change, Parameters $params, ApiVersion $version): void
+    {
+        $isChanged = $this->changesPrice($changed->items, $change->items) || $change->restarts;
+        if ($changed->status === 'paused' && $isChanged) {
+            throw $params->unsupported('changing the items of a subscription that is paused');
+        }
+        if (! in_array($changed->status, ['incomplete', 'unpaid'], true)) {
+            return;
+        }
+        $moved = $this->moveEnd($changed, $oldEnd, $change->proration !== 'none', $version);
+        [$prorations, $lines] = $this->prorate($changed, $change, $version);
+        $items = [...$moved, ...$prorations];
+        if ($changed->status === 'incomplete' && ($items !== [] || $lines !== [])) {
+            throw StripeError::firstPaymentIsOpen();
+        }
+        if ($lines !== [] || ($change->proration === 'always_invoice' && $items !== [])) {
+            throw $params->unsupported('an invoice for a change of a subscription that is unpaid');
+        }
+    }
+
     private function applyChange(Subscription $subscription, Subscription $before, PlanChange $change, Parameters $params, ApiVersion $version): bool
     {
         $isInTrial = $subscription->status === 'trialing';
@@ -41,9 +72,6 @@ final readonly class PlanChanges
         if ($subscription->goal !== null && $isChanged) {
             $this->billing->dropPendingUpdate($subscription, isInTime: true);
             $before->pendingUpdate = $before->goal = null;
-        }
-        if (! $isInTrial && ($isChanged || $change->restarts) && ! in_array($subscription->status, ['active', 'past_due'], true)) {
-            throw $params->unsupported("changing the items of a subscription that is {$subscription->status}");
         }
         if ($isInTrial) {
             return $this->applyInTrial($subscription, $before, $change, $isChanged, $params, $version);
@@ -242,7 +270,8 @@ final readonly class PlanChanges
 
     /**
      * What an item costs for the rest of the period. The classic billing mode leaves out what costs nothing, and both leave out
-     * what is billed by usage. Checked in Stripe test mode on 2026-12-29.
+     * what is billed by usage. The flexible one also has nothing to bill when a new period starts at the moment at which the last one did.
+     * Checked in Stripe test mode on 2026-12-29.
      *
      * @param  int  $off  What discounts take off it in a whole period.
      */
@@ -250,7 +279,7 @@ final readonly class PlanChanges
     {
         $amount = Periods::share($item->costs() - $off, $subscription->periodEnd - $from, $subscription->length());
 
-        return $item->isMetered() || ($isOlder && $item->costs() === 0) ? null : InvoiceItem::proration(
+        return $item->isMetered() || ($isOlder ? $item->costs() === 0 : $from === $subscription->periodEnd) ? null : InvoiceItem::proration(
             $subscription, $item, $item->price, $item->quantity, $amount,
             'Remaining time on '.Periods::described($item->quantity, $this->catalogue->nameOf($item->price), $from), $from, $subscription->periodEnd, null,
         );

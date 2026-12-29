@@ -679,6 +679,17 @@ final class StripeError extends Exception
         return self::invalidRequest(400, null, $message, $param)->stored(ErrorStorage::Undocumented);
     }
 
+    /**
+     * Before the first payment, a subscription only takes changes that cost nothing. Stripe test mode names neither a code nor a param,
+     * checked on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/overview#subscription-statuses
+     */
+    public static function firstPaymentIsOpen(): self
+    {
+        return self::billingRule('The first payment of this subscription is still open, so no change can make an invoice or an invoice item for it. Change the items with proration_behavior=none, or wait until it is paid.');
+    }
+
     /** The code comes from Stripe test mode, checked on 2026-12-28. */
     public static function chargeDisputed(string $charge): self
     {

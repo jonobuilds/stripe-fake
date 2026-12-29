@@ -376,6 +376,7 @@ final readonly class Invoices implements Endpoints
         }
         $invoice->fail();
         $this->announceFailure($invoice, $before);
+        $this->billing->markDelinquent($invoice, true);
 
         throw StripeError::invoiceDeclined($payment, $card, $version);
     }

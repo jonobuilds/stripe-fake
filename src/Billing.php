@@ -333,9 +333,12 @@ final class Billing
         if ($subscription->goal !== null && $invoice->status !== 'paid') {
             return; // It can still be paid. Checked in Stripe test mode on 2026-12-28.
         }
-        if ($subscription->latestInvoice === $invoice && $subscription->pendingUpdate !== null) {
+        $isLatest = $subscription->latestInvoice === $invoice || ($subscription->status === 'unpaid' && $this->since($invoice) === []);
+        if ($isLatest && $subscription->pendingUpdate !== null) {
             $this->goOn($subscription, $invoice);
-        } elseif ($subscription->latestInvoice === $invoice && ! $subscription->hasEnded()) {
+        } elseif ($isLatest && $subscription->status === 'unpaid' && $invoice->status === 'void' && $this->isStillUnpaid($invoice)) {
+            return;
+        } elseif ($isLatest && ! $subscription->hasEnded()) {
             $previous = clone $subscription;
             $subscription->status = in_array($subscription->status, ['incomplete', 'past_due', 'unpaid'], true) ? 'active' : $subscription->status;
             if ($invoice->status === 'paid') {
@@ -344,6 +347,37 @@ final class Billing
             $this->events->changed('customer.subscription.updated', $previous, $subscription);
         }
         $this->markDelinquent($invoice, false);
+    }
+
+    /** @return list<Invoice> Those that the same subscription got after this one, without the voided ones. */
+    private function since(Invoice $invoice): array
+    {
+        $all = array_values(array_filter($this->invoices, fn (Invoice $one): bool => $one->subscription === $invoice->subscription));
+
+        return array_values(array_filter(array_slice($all, (int) array_search($invoice, $all, true) + 1), fn (Invoice $one): bool => $one->status !== 'void'));
+    }
+
+    /**
+     * Whether an older invoice decides that a subscription stays unpaid when its latest one is voided. The first one from there back that
+     * is paid or given up makes it active, and one that Stripe has stopped trying does not. No account with that setting was at hand.
+     *
+     * @link https://docs.stripe.com/billing/invoices/subscription#void-the-most-recent-invoice-of-a-subscription
+     */
+    private function isStillUnpaid(Invoice $voided): bool
+    {
+        foreach (array_reverse($this->invoices) as $invoice) {
+            if ($invoice->subscription !== $voided->subscription) {
+                continue;
+            }
+            if ($invoice->status === 'open' && $invoice->attemptCount > 0 && $invoice->nextAttemptAt === null) {
+                return true;
+            }
+            if (in_array($invoice->status, ['paid', 'uncollectible'], true)) {
+                return false;
+            }
+        }
+
+        return false;
     }
 
     /** What a paused subscription waited for is paid. The event about that still says trialing. Checked in Stripe test mode on 2026-12-28. */

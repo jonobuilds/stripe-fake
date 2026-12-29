@@ -326,8 +326,10 @@ final readonly class Subscriptions implements Endpoints
     private function makeChange(Subscription $subscription, Parameters $params, ApiVersion $version, bool $isLater = false): Response
     {
         // A copy goes first, so that a refused update leaves the subscription as it was.
-        $this->change(clone $subscription, $params, $version);
+        $changed = clone $subscription;
+        $this->change($changed, $params, $version);
         $plan = $this->reader->change($subscription, $params, $version);
+        $this->changes->ensurePossible($changed, $subscription->periodEnd, $plan, $params, $version);
         $newCard = null;
         if ($params->has('default_payment_method')) {
             $given = $params->string('default_payment_method');
@@ -383,6 +385,9 @@ final readonly class Subscriptions implements Endpoints
             throw $params->unsupported('the proration_date parameter');
         }
         $subscription = $this->find($id, $request);
+        if ($subscription->hasEnded()) {
+            throw StripeError::noSuchSubscription($id);
+        }
         $this->pauses->resume($subscription, $this->reader->resumption($subscription, $params, $version), $params, $version);
 
         return new Response(200, $subscription->toArray($version));

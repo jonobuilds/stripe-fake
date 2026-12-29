@@ -264,6 +264,9 @@ final readonly class PlanReader
         if ($end <= $subscription->now()) {
             throw StripeError::refusedValue('trial_end has to be in the future.', $params->name($name));
         }
+        if ($subscription->status === 'incomplete') {
+            throw StripeError::firstPaymentIsOpen();
+        }
         if (! $isInTrial && $subscription->status !== 'active') {
             throw $params->unsupported("starting a trial in a subscription that is {$subscription->status}");
         }
