@@ -18,3 +18,18 @@ done
 ./buildconf --force
 ./configure --disable-all --disable-cli --disable-cgi --disable-phpdbg --enable-micro=$kind --enable-phar --enable-mbstring --disable-mbregex --enable-ctype CFLAGS=-Os
 make -j"$(getconf _NPROCESSORS_ONLN)" micro
+
+# What has to go with the program: the licences of everything inside it.
+{
+    printf 'This program contains stripe-fake, stripe-php, PHP, phpmicro and the libraries below.\n'
+    printf 'Each keeps its own licence. The scripts that build it, with the address of all source code, are at\n'
+    printf 'https://github.com/jonobuilds/stripe-fake/tree/main/tools\n'
+    for licence in LICENSE Zend/LICENSE Zend/asm/LICENSE TSRM/LICENSE ext/date/lib/LICENSE.rst ext/mbstring/libmbfl/LICENSE README.REDIST.BINS sapi/micro/LICENSE; do
+        printf '\n\n======== PHP: %s ========\n\n' "$licence"
+        cat "$licence"
+    done
+    if [ "$kind" = all-static ]; then
+        printf '\n\n======== GNU C Library ========\n\n'
+        cat /usr/share/doc/libc6/copyright /usr/share/common-licenses/LGPL-2.1
+    fi
+} > NOTICES
