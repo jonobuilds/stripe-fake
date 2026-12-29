@@ -235,6 +235,76 @@ it('keeps the day of the month through a short month in a schedule', function ()
         ->and(seen($schedule)->status)->toBe('released');
 });
 
+/** @return array{string, SubscriptionSchedule} A second card, and a schedule whose second phase is paid with it. */
+function withCardFor(array $first): array
+{
+    $customer = member();
+    $card = savedCard($customer, 'pm_card_mastercard');
+
+    return [$card, scheduled([$first, phase(monthly(3000), ['default_payment_method' => $card])], ['customer' => $customer])];
+}
+
+// https://docs.stripe.com/api/subscription_schedules/create#create_subscription_schedule-phases-default_payment_method
+it('pays for a phase with the card of that phase', function (Closure $first) {
+    [$card, $schedule] = withCardFor($first());
+    expect(under($schedule)->default_payment_method)->toBeNull();
+
+    $this->fake->subscriptionSchedule($schedule->id)->phaseEnds();
+    expect(under($schedule)->default_payment_method)->toBe($card);
+
+    $this->fake->subscription($schedule->subscription)->daysPass(1);
+    stripe()->subscriptions->update($schedule->subscription, ['items' => [['id' => under($schedule)->items->data[0]->id, 'quantity' => 2]], 'proration_behavior' => 'always_invoice']);
+    expect(paymentOf(under($schedule))->payment_method)->toBe($card);
+})->with(['with a period' => [fn () => phase(monthly(1000))], 'within a period' => [fn () => ['items' => [['price' => monthly(1000)]], 'end_date' => time() + 10 * DAY]]]);
+
+it('keeps the card that every phase names', function () {
+    $customer = member();
+    $card = ['default_payment_method' => savedCard($customer, 'pm_card_mastercard')];
+    $schedule = scheduled([phase(monthly(1000), $card), phase(monthly(3000), $card)], ['customer' => $customer]);
+
+    $this->fake->subscriptionSchedule($schedule->id)->phaseEnds();
+
+    expect(under($schedule)->default_payment_method)->toBe($card['default_payment_method'])
+        ->and(paymentOf(under($schedule))->payment_method)->toBe($card['default_payment_method']);
+});
+
+// https://docs.stripe.com/api/discounts/object#discount_object-subscription
+it('says which subscription the coupon of a phase is for', function () {
+    $coupon = stripe()->coupons->create(['percent_off' => 50])->id;
+    $schedule = scheduled([phase(monthly(1000)), phase(monthly(3000), Version::isBefore('2025-03-31.basil') ? ['coupon' => $coupon] : ['discounts' => [['coupon' => $coupon]]])]);
+
+    $this->fake->subscriptionSchedule($schedule->id)->phaseEnds();
+
+    expect(contentOf('customer.discount.created')->subscription)->toBe($schedule->subscription)
+        ->and(invoiceOf(under($schedule))->total)->toBe(1500);
+});
+
+// https://docs.stripe.com/api/events/types#event_types-subscription_schedule.expiring "Occurs 7 days before a subscription schedule will expire."
+it('announces the end of a schedule a week before', function (Closure $phase, bool $isAnnounced) {
+    $schedule = scheduled([$phase()]);
+    $events = listenTo(fn () => $this->fake->subscriptionSchedule($schedule->id)->phaseEnds());
+
+    expect(in_array('subscription_schedule.expiring', $events, true))->toBe($isAnnounced)
+        ->and($events)->toContain('subscription_schedule.released');
+})->with([
+    'after a week' => [fn () => ['items' => [['price' => weekly()]], 'end_date' => time() + 7 * DAY], true],
+    'not after a day' => [fn () => ['items' => [['price' => stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 100, 'recurring' => ['interval' => 'day'], 'product_data' => ['name' => 'Day']])->id]], 'end_date' => time() + DAY], false],
+    'not within a period' => [fn () => ['items' => [['price' => monthly()]], 'end_date' => time() + 10 * DAY], false], // Checked with a test clock in Stripe test mode on 2026-12-28.
+]);
+
+// https://docs.stripe.com/api/subscription_schedules/create#create_subscription_schedule-from_subscription
+it('takes over only a subscription that goes on and has no schedule', function (Closure $id, string $why) {
+    $id = $id();
+    $error = thrownBy(fn () => stripe()->subscriptionSchedules->create(['from_subscription' => $id]));
+
+    expect($error)->toBeInstanceOf(InvalidRequestException::class)
+        ->and($error->getMessage())->toContain($why)
+        ->and(stripe()->subscriptionSchedules->all(['scheduled' => false])->data)->toHaveCount($why === 'has ended' ? 0 : 1);
+})->with([
+    'one with a schedule' => [fn () => scheduled([phase(monthly())])->subscription, 'already has a schedule'],
+    'one that has ended' => [fn () => stripe()->subscriptions->cancel(subscribe()->id)->id, 'has ended'],
+]);
+
 // Checked in Stripe test mode on 2026-12-29.
 it('counts the end that a released subscription keeps from that moment on', function () {
     Time::$frozenAt = (int) strtotime('2027-01-10 12:00:00 UTC');

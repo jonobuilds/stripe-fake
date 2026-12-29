@@ -377,3 +377,18 @@ it('lists money that did not go through Stripe', function () {
     expect(array_map(fn ($payment): array => [$payment->payment->type, $payment->status], stripe()->invoicePayments->all(['invoice' => $invoice->id])->data))
         ->toBe([['payment_record', 'paid'], ['payment_intent', 'canceled']]);
 })->skip(Version::isBefore('2025-10-29.clover'));
+
+// https://docs.stripe.com/api/invoices/create_preview#create_create_preview-subscription_details-trial_end
+it('shows the first invoice after a trial that ends on another day', function (int $days) {
+    $subscription = subscribe(extra: ['items' => [['price' => weekly(700)]], 'trial_period_days' => 14]);
+    $end = $subscription->trial_end + $days * DAY;
+    $change = $days === 0 ? [] : ['trial_end' => $end];
+    $preview = Version::isBefore('2025-03-31.basil')
+        ? stripe()->invoices->upcoming(['subscription' => $subscription->id] + ($change === [] ? [] : ['subscription_trial_end' => $end]))
+        : stripe()->invoices->createPreview(['subscription' => $subscription->id] + ($change === [] ? [] : ['subscription_details' => $change]));
+
+    expect($preview->total)->toBe(700)
+        ->and($preview->period_end)->toBe($end)
+        ->and($preview->created)->toBe($end) // Compared with Stripe test mode in tests/Contract/DiscountStories.php.
+        ->and([$preview->lines->data[0]->period->start, $preview->lines->data[0]->period->end])->toBe([$end, $end + 7 * DAY]);
+})->with(['the same day' => [0], 'later' => [5], 'earlier' => [-5]]);

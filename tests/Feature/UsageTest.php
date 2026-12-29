@@ -71,6 +71,22 @@ describe('meters', function () {
         expect($sum())->toEqual(25);
     });
 
+    // https://docs.stripe.com/api/billing/meter-event-summary/list#list_billing_meter_event_summary-value_grouping_window "If not specified, a single event summary would be returned for the specified time range."
+    it('sums the whole time that is asked for, or each hour of it', function () {
+        $id = meter()->id;
+        $customer = customer();
+        $start = intdiv(time(), HOUR) * HOUR - 5 * HOUR;
+        used($customer, 25, ['timestamp' => $start + 60]);
+        used($customer, 7, ['timestamp' => $start + 3 * HOUR]);
+        $summaries = fn (array $more = []): array => array_map(
+            fn ($one): array => [$one->start_time, $one->end_time, (int) $one->aggregated_value],
+            stripe()->billing->meters->allEventSummaries($id, $more + ['customer' => $customer, 'start_time' => $start, 'end_time' => $start + 4 * HOUR])->data,
+        );
+
+        expect($summaries())->toBe([[$start, $start + 4 * HOUR, 32]])
+            ->and($summaries(['value_grouping_window' => 'hour']))->toEqualCanonicalizing([[$start, $start + HOUR, 25], [$start + 3 * HOUR, $start + 4 * HOUR, 7]]);
+    });
+
     it('refuses events that Stripe refuses', function (Closure $send) {
         meter();
         $customer = customer();
