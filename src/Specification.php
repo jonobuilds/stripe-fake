@@ -101,6 +101,7 @@ final class Specification
 
     /**
      * What an object can expand: the object that an ID stands for, or null for something else that a request may name.
+     * Older API versions expand what came later too, such as the payments of an invoice. Checked in Stripe test mode on 2026-12-29.
      *
      * @return array<string, string|null>|null Null for an object that the fake does not have.
      */
@@ -108,7 +109,7 @@ final class Specification
     {
         $links = self::of('object-links.php', $kind, $version);
 
-        return $links === null ? null : array_map(fn (mixed $link): ?string => is_string($link) ? $link : null, $links) + array_fill_keys(array_filter(self::HIDDEN[$kind] ?? [], fn (string $field): bool => self::has($kind, $field, $version)), null);
+        return $links === null ? null : array_map(fn (mixed $link): ?string => is_string($link) ? $link : null, $links) + array_fill_keys(self::HIDDEN[$kind] ?? [], null);
     }
 
     /**

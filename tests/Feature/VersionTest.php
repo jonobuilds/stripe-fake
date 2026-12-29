@@ -70,14 +70,12 @@ it('does not take a period as the end of a subscription', function () {
     saysUnsupported('cancel_at=min_period_end', fn () => stripe()->subscriptions->update($subscription->id, ['cancel_at' => 'min_period_end']));
 })->skip(fn () => Version::isBefore('2025-07-30.basil'), 'This API version only takes a time.');
 
-it('expands what an invoice has only in an API version that has it', function (string $field, string $since) {
-    $invoice = subscribe()->latest_invoice;
-    $found = fn () => stripe()->invoices->retrieve($invoice, ['expand' => [$field]]);
+// Checked in Stripe test mode with five API versions on 2026-12-29.
+it('expands what came later on every API version', function (string $field) {
+    $invoice = stripe()->invoices->retrieve(subscribe()->latest_invoice, ['expand' => [$field]]);
 
-    Version::isBefore($since)
-        ? expect(thrownBy($found))->not->toBeNull()
-        : expect(array_key_exists($field, $found()->toArray()))->toBeTrue();
-})->with([['payments', '2025-03-31.basil'], ['confirmation_secret', '2025-03-31.basil'], ['amount_paid_off_stripe', '2026-05-27.dahlia']]);
+    expect(array_key_exists($field, $invoice->toArray()))->toBeTrue();
+})->with(['payments', 'confirmation_secret', 'amount_paid_off_stripe']);
 
 // https://docs.stripe.com/changelog/dahlia/2026-07-29/reject-connected-accounts-with-non-zero-balances
 it('rejects an account that has a balance only since 2026-07-29', function () {
