@@ -138,12 +138,28 @@ final readonly class Sums
         $parts = [];
         foreach ($shares as $id => $share) {
             $until += $share;
-            $next = $all === 0 ? 0 : intdiv($sum * $until, $all);
+            $next = $all === 0 ? 0 : self::portion($sum, $until, $all);
             $parts[$id] = $share === 0 ? 0 : $next - $given;
             $given = $next;
         }
 
         return $parts;
+    }
+
+    /** $sum * $until / $all, rounded down. The product of two large sums is more than an integer holds. */
+    private static function portion(int $sum, int $until, int $all): int
+    {
+        if ($sum === 0 || $until <= intdiv(PHP_INT_MAX, $sum)) {
+            return intdiv($sum * $until, $all);
+        }
+        $whole = $rest = 0;
+        foreach (str_split(decbin($sum)) as $bit) {
+            $rest = 2 * $rest + ($bit === '1' ? $until : 0);
+            $whole = 2 * $whole + intdiv($rest, $all);
+            $rest %= $all;
+        }
+
+        return $whole;
     }
 
     /**

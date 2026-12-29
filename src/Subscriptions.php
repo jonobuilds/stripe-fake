@@ -473,6 +473,7 @@ final readonly class Subscriptions implements Endpoints
         if ($card === null && $behaviour !== 'default_incomplete') {
             throw StripeError::noCardToCharge();
         }
+        ChargeLimits::ensureInvoice($invoice->amountDue(), $invoice->currency, ! $subscription->isClassic());
         $invoice->finalize($customer->nextInvoiceNumber());
         if ($invoice->amountDue() === 0) {
             return $this->startWithBalance($subscription, $customer, $invoice, $version);

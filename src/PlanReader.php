@@ -13,8 +13,6 @@ namespace JonoBuilds\StripeFake;
  */
 final readonly class PlanReader
 {
-    private const MOST_OF_ONE_PRICE = 999_999;
-
     private const PRORATIONS = ['always_invoice', 'create_prorations', 'none'];
 
     private const PAYMENTS = ['allow_incomplete', 'default_incomplete', 'error_if_incomplete', 'pending_if_incomplete'];
@@ -335,8 +333,7 @@ final readonly class PlanReader
             return $given->has('quantity') ? throw StripeError::refusedValue('A price that is billed by usage takes no quantity.', $given->name('quantity')) : 0;
         }
         $quantity = $this->count($given, 'quantity') ?? $default;
-        // Beyond this the sum could be wrong, and Stripe has no payments of such a size.
-        if ($quantity > self::MOST_OF_ONE_PRICE || $price->isTooMuch($quantity)) {
+        if ($price->isTooMuch($quantity)) {
             throw $given->unsupported('a subscription that costs so much');
         }
 

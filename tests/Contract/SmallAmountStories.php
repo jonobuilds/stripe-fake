@@ -25,7 +25,33 @@ final class SmallAmountStories
     /** @return array<string, Closure(Story): void> */
     public static function all(): array
     {
-        return [...self::payments(), ...self::invoices(), ...self::subscriptions()];
+        return [...self::payments(), ...self::invoices(), ...self::subscriptions(), ...self::largeSubscriptions()];
+    }
+
+    /** @return array<string, Closure(Story): void> In each billing mode that the version knows. */
+    private static function largeSubscriptions(): array
+    {
+        $stories = [];
+        foreach (Version::isBefore('2025-06-30.basil') ? [''] : ['classic', 'flexible'] as $mode) {
+            $extra = $mode === '' ? [] : ['billing_mode' => ['type' => $mode]];
+            $stories['subscribe for the most that Stripe charges'.($mode === '' ? '' : ", {$mode}")] = function (Story $story) use ($extra): void {
+                $subscriptions = $story->stripe->subscriptions;
+                $customer = $story->customer(hasClock: true);
+                $price = SubscriptionScenarios::price($story->stripe, ['unit_amount' => 90_909_090_909, 'recurring' => ['interval' => 'year']]);
+                $create = fn (int $quantity, array $more = []): Closure => fn () => $subscriptions->create($more + $extra + ['customer' => $customer, 'items' => [['price' => $price, 'quantity' => $quantity]]]);
+                $story->tell('too much', $create(12));
+                $story->tell('too much to pay later', $create(12, ['payment_behavior' => 'default_incomplete']));
+                $subscription = $story->tell('the most', $create(11));
+                $change = fn (int $quantity, string $prorations): Closure => fn () => $subscriptions->update($subscription->id, ['items' => [['id' => $subscription->items->data[0]->id, 'quantity' => $quantity]], 'proration_behavior' => $prorations]);
+                $story->tell('changed to too much', $change(24, 'always_invoice'));
+                PlanStories::look($story, 'as it was', $subscription->id);
+                $story->daysPass(100, $subscription->id);
+                $story->tell('less of it', $change(5, 'create_prorations'));
+                PlanStories::look($story, 'after that', $subscription->id);
+            };
+        }
+
+        return $stories;
     }
 
     /** @return array<string, Closure(Story): void> */

@@ -2,7 +2,9 @@
 
 declare(strict_types=1);
 
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\IdempotencyException;
 use Stripe\Exception\InvalidRequestException;
 
@@ -142,4 +144,51 @@ it('leaves an invoice that is too large as it is', function () {
 
     expect(refusalOf(fn () => stripe()->invoices->finalizeInvoice($invoice)))->toBe(['amount_too_large', 'Amount must be no more than £9,999,999,999.99 GBP', 'amount'])
         ->and(stripe()->invoices->retrieve($invoice)->status)->toBe('draft');
+});
+
+// https://docs.stripe.com/currencies#minimum-and-maximum-charge-amounts Checked in Stripe test mode on 2026-12-29, in both billing modes.
+it('takes subscriptions up to the most that Stripe charges', function () {
+    $most = subscribe(extra: ['items' => [['price' => monthly(999_999_999_999)]]]);
+    $many = subscribe(extra: ['items' => [['price' => monthly(1000), 'quantity' => 999_999_999]]]);
+
+    expect(invoiceOf($most)->amount_paid)->toBe(999_999_999_999)
+        ->and(invoiceOf($many)->amount_paid)->toBe(999_999_999_000);
+
+    $this->fake->subscription($most->id)->renews();
+    expect(invoiceOf(again($most))->amount_paid)->toBe(999_999_999_999);
+});
+
+it('refuses a subscription whose first invoice is too large, and keeps nothing of it', function (string $mode, array $refusal) {
+    $extra = Version::isBefore('2025-06-30.basil') ? [] : ['billing_mode' => ['type' => $mode]];
+    $customer = member();
+    $create = fn (int $amount, array $more = []) => stripe()->subscriptions->create($more + $extra + ['customer' => $customer, 'items' => [['price' => monthly($amount)]]]);
+
+    expect(refusalOf(fn () => $create(1_000_000_000_000)))->toBe(['amount_too_large', 'Amount must be no more than £9,999,999,999.99 GBP', 'amount'])
+        ->and(array_replace($found = refusalOf(fn () => $create(1_100_000_000_000)), [1 => null]))->toBe(['amount_too_large', null, $refusal[0]])
+        ->and($found[1])->toContain($refusal[1])
+        ->and(stripe()->subscriptions->all(['customer' => $customer])->data)->toBe([])
+        ->and($create(1_100_000_000_000, ['trial_period_days' => 5])->status)->toBe('trialing');
+})->with(['classic' => ['classic', [null, 'cannot be finalized']]] + (Version::isBefore('2025-06-30.basil') ? [] : ['flexible' => ['flexible', ['amount', 'no more than £9,999,999,999.99']]]));
+
+it('leaves a subscription as it was when a change costs too much at once', function () {
+    $subscription = subscribe();
+    $change = fn (string $prorations) => stripe()->subscriptions->update($subscription->id, ['items' => [['id' => $subscription->items->data[0]->id, 'price' => monthly(2_000_000_000_000)]], 'proration_behavior' => $prorations]);
+
+    expect(refusalOf(fn () => $change('always_invoice'))[0])->toBe('amount_too_large')
+        ->and(again($subscription)->toArray())->toBe($subscription->toArray())
+        ->and($change('create_prorations')->status)->toBe('active');
+});
+
+it('shares a large discount without losing a penny', function () {
+    $coupon = stripe()->coupons->create(['percent_off' => 50, 'duration' => 'forever'])->id;
+    $invoice = invoiceOf(subscribe(extra: ['items' => [['price' => monthly(599_999_999_999)], ['price' => monthly(399_999_999_999)]]] + (Version::isBefore('2023-10-16') ? ['coupon' => $coupon] : ['discounts' => [['coupon' => $coupon]]])));
+
+    expect($invoice->total)->toBe(499_999_999_999)
+        ->and(array_sum(array_map(fn ($line): int => $line->discount_amounts[0]->amount, $invoice->lines->data)))->toBe(499_999_999_999);
+});
+
+it('names a renewal that comes to more than Stripe charges', function () {
+    $subscription = subscribe(extra: ['items' => [['price' => monthly(1_100_000_000_000)]], 'trial_period_days' => 5]);
+
+    expect(fn () => $this->fake->subscription($subscription->id)->trialEnds())->toThrow(StripeFakeException::class, 'more than Stripe charges');
 });

@@ -331,6 +331,11 @@ final readonly class PlanChanges
 
             return false;
         }
+        if (ChargeLimits::isTooLarge($invoice->amountDue())) {
+            $isFlexible = ! $subscription->isClassic();
+            $subscription->restore($before);
+            ChargeLimits::ensureInvoice($invoice->amountDue(), $invoice->currency, $isFlexible);
+        }
         $invoice->finalize($customer->nextInvoiceNumber());
         $undo = function () use ($subscription, $before, $invoice, $customer): void {
             $invoice->letGo();

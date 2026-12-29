@@ -167,11 +167,11 @@ it('charges for whole packages', function (string $round, int $quantity, int $to
 
 it('counts packages and tiers when it says that a subscription costs too much', function () {
     $tiers = tieredPrice(tiers: [['up_to' => 10, 'unit_amount' => 1000], ['up_to' => 'inf', 'unit_amount' => 1]]);
-    $flat = tieredPrice(tiers: [['up_to' => 'inf', 'unit_amount' => 0, 'flat_amount' => 100_000_000]]);
+    $flat = tieredPrice(tiers: [['up_to' => 'inf', 'unit_amount' => 0, 'flat_amount' => 20_000_000_000_000]]);
 
     expect(invoiceOf(subscribeToTiers(packagePrice(), 900_000))->total)->toBe(90_000_000)
         ->and(invoiceOf(subscribeToTiers($tiers, 900_000))->total)->toBe(909_990)
-        ->and(thrownBy(fn () => subscribeToTiers(tieredPrice(), 900_000)))->toBeInstanceOf(UnsupportedRequest::class)
+        ->and(thrownBy(fn () => subscribeToTiers(tieredPrice(), 900_000_000_000)))->toBeInstanceOf(UnsupportedRequest::class)
         ->and(thrownBy(fn () => subscribeToTiers($flat, 1)))->toBeInstanceOf(UnsupportedRequest::class);
 
     StripeFake::finish(); // The test expects both.

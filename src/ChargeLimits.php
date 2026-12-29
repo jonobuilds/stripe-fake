@@ -64,8 +64,25 @@ final class ChargeLimits
         self::ensureNotTooLarge($amount, $currency);
     }
 
-    /** For an invoice, which can be too small to charge. */
-    public static function ensureNotTooLarge(int $amount, string $currency): void
+    public static function isTooLarge(int $amount): bool
+    {
+        return $amount > self::LARGEST;
+    }
+
+    /**
+     * For an invoice that becomes final, which can be too small to charge. In every API version Stripe has another error for more than its
+     * own round figure, except for a subscription with the flexible billing mode that is charged at once.
+     * Checked in Stripe test mode on 2026-12-29.
+     */
+    public static function ensureInvoice(int $amount, string $currency, bool $isFlexible = false): void
+    {
+        if ($amount > self::LARGEST + 1 && ! $isFlexible) {
+            throw StripeError::outsideLimits('amount_too_large', 'An invoice with more than '.(self::LARGEST + 1).' to pay cannot be finalized.');
+        }
+        self::ensureNotTooLarge($amount, $currency);
+    }
+
+    private static function ensureNotTooLarge(int $amount, string $currency): void
     {
         if ($amount > self::LARGEST) {
             throw StripeError::outsideLimits('amount_too_large', 'Amount must be no more than '.self::money(self::LARGEST, $currency), 'amount');

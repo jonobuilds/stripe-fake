@@ -334,7 +334,7 @@ final readonly class Invoices implements Endpoints
 
     private function fixAmounts(Invoice $invoice): void
     {
-        ChargeLimits::ensureNotTooLarge($invoice->amountDue(), $invoice->currency);
+        ChargeLimits::ensureInvoice($invoice->amountDue(), $invoice->currency);
         if ($invoice->reason !== 'manual') {
             $invoice->nextAttemptAt = null; // It does not wait for its hour.
         }

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+
 /**
  * An invoice, for a subscription or on its own. It starts as a draft, which can still change.
  *
@@ -471,8 +473,11 @@ final class Invoice
      */
     public function finalize(string $number): void
     {
-        $this->taxIdsThen = $this->taxIdsNow();
         $sum = $this->total() + $this->startingBalance();
+        if (ChargeLimits::isTooLarge($sum)) {
+            throw new StripeFakeException("The invoice {$this->id} comes to {$sum}, which is more than Stripe charges. What Stripe does with it by itself is not documented, so stripe-fake does not support it.");
+        }
+        $this->taxIdsThen = $this->taxIdsNow();
         $due = ChargeLimits::isTooSmall($sum, $this->currency) ? 0 : $sum;
         $this->settled = ['starting' => $this->startingBalance(), 'ending' => $sum - $due, 'due' => $due];
         $this->customerThen = $this->customerNow();

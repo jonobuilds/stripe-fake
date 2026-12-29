@@ -13,8 +13,11 @@ final class Price
     /** Stripe takes "at most 12 decimal places". Two halves of them keep every product below what an integer holds. */
     private const HALF_OF_DECIMALS = 6;
 
-    /** The largest quantity and the largest sum that can be counted without a float. */
+    /** The largest quantity that can be counted without a float. */
     private const MOST = 1_000_000_000_000;
+
+    /** Of one price. Stripe charges less, but a trial, a coupon or the wait for the next invoice can come first. */
+    private const LARGEST_SUM = 10 * self::MOST;
 
     public readonly string $id;
 
@@ -213,15 +216,18 @@ final class Price
         return $this->amount ?? $this->tiers[0]->unit ?? '0';
     }
 
-    /** Whether it costs more than the fake can count, and than Stripe has payments for. */
+    /** Whether it costs more than the fake can count. */
     public function isTooMuch(int $quantity): bool
     {
+        if ($quantity > self::MOST) {
+            return true;
+        }
         $sum = (float) $this->amount * $this->packages($quantity);
         foreach ($this->used($quantity) as $number => $units) {
             $sum += (float) $this->tiers[$number]->unit * $units + (float) $this->tiers[$number]->flat;
         }
 
-        return $sum > 99_999_999;
+        return $sum > self::LARGEST_SUM;
     }
 
     /**
@@ -264,7 +270,7 @@ final class Price
      */
     private static function times(string $amount, int $quantity): int
     {
-        if ($quantity > self::MOST || (float) $amount * $quantity > self::MOST) {
+        if ($quantity > self::MOST || (float) $amount * $quantity > self::LARGEST_SUM) {
             throw new StripeFakeException("stripe-fake does not support {$quantity} units of a price at {$amount} each, because the sum is too large to count exactly.");
         }
         [$whole, $fraction] = explode('.', $amount) + [1 => ''];
