@@ -22,7 +22,7 @@ vendor/bin/stripe-fake
 ```
 
 ::: info Without PHP
-An npm package for macOS and Linux that needs no PHP is ready in the repository, but is not published yet.
+An npm package that needs no PHP, for Linux and for Macs with Apple Silicon, is ready in the repository, but is not published yet.
 :::
 
 The server listens on `http://127.0.0.1:12111`, which only your own computer can reach. `--port=8080` chooses another port, and `--port=0` any that is free. The first line of the output has the address.
