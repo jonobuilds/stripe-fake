@@ -176,6 +176,10 @@ final class Story
         $params = $card === null ? ['customer_data' => ['email' => $details['email'], 'name' => $details['name']]] : ['payment_method' => $this->stripe->paymentMethods->create(['type' => 'card', 'card' => ['token' => "tok_{$card}"], 'billing_details' => $details])->id];
         $params += $shipping === null ? [] : ['shipping' => $shipping];
         $total = $this->stripe->checkout->sessions->retrieve($session)->amount_total;
+        if ($total !== null) { // With a promotion code only the page itself knows it in older API versions.
+            $summary = $this->stripe->request('get', "/v1/payment_pages/{$session}", [], [])->toArray()['total_summary'] ?? null;
+            $total = is_array($summary) ? $summary['due'] ?? $total : $total;
+        }
         try {
             $this->stripe->request('post', "/v1/payment_pages/{$session}/confirm", $params + ($total === null ? [] : ['expected_amount' => $total]), []);
         } catch (CardException) {

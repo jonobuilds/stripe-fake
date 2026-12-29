@@ -23,6 +23,9 @@ final class Discount
 
     public ?string $invoice = null;
 
+    /** Only of a payment. Checked in Stripe test mode on 2026-12-29. */
+    public ?string $checkoutSession = null;
+
     public ?string $invoiceItem = null;
 
     /** Whether Stripe has counted it. A preview uses discounts that nobody gets. */
@@ -105,7 +108,7 @@ final class Discount
         $discount = Specification::only('discount', [
             'id' => $this->id,
             'object' => 'discount',
-            'checkout_session' => null,
+            'checkout_session' => $this->checkoutSession,
             'customer' => $this->isEstimate ? null : $this->customer,
             'end' => $this->end,
             'invoice' => $this->invoice,

@@ -390,9 +390,15 @@ final class Checkout implements Endpoints
             throw new StripeFakeException("The customer cannot use the promotion code {$code}: what is left to pay is too small to charge.");
         }
         if ($session->text('mode') === 'subscription' && self::startsUnpaid($cart) && $basket->total() > 0 && Invoice::isTooSmall($basket->total(), $basket->currency())) {
-            throw new StripeFakeException("stripe-fake does not support a promotion code that leaves so little to pay for the Checkout Session {$id}. In this API version the customer cannot complete it then.");
+            throw new StripeFakeException("stripe-fake does not support a promotion code that leaves so little to pay for the Checkout Session {$id} in this API version.");
         }
         $cart->basket = $basket;
+        if ($session->text('mode') === 'subscription' && $cart->version->isBefore(ApiVersion::March2025)) {
+            // The page shows what is left to pay, and the session only once it is paid. Checked in Stripe test mode on 2026-12-29.
+            $session->values['discounts'] = [['coupon' => null, 'promotion_code' => $discount->code?->id]];
+
+            return;
+        }
         $this->showBasket($session, $cart);
     }
 
@@ -799,7 +805,7 @@ final class Checkout implements Endpoints
             $subscription->whenTrialEndsWithoutCard = $ending;
         }
         $discounts = $subscription->discounts; // It loses those for one invoice.
-        foreach ($subscription->trialEnd === null ? [] : $discounts as $discount) { // Stripe tells of it twice then, first without the subscription. Checked in test mode on 2026-12-29.
+        foreach ($subscription->trialEnd === null || $cart->version->isBefore(ApiVersion::March2025) ? [] : $discounts as $discount) { // Newer API versions tell of it twice then, first without the subscription. Checked in test mode on 2026-12-29.
             $this->events->record('customer.discount.created', $discount);
         }
         $this->subscriptions->startInCheckout($subscription, $customer, $fees, self::startsUnpaid($cart), $cart->payment, $cart->version);
@@ -826,6 +832,9 @@ final class Checkout implements Endpoints
             return;
         }
         $discounts = $this->discountsOf($cart, $customer);
+        foreach ($discounts as $discount) {
+            $discount->checkoutSession = $session->id;
+        }
         $this->discounts->replace([], $discounts, time());
         $cart->basket = $cart->basket->with($discounts, $cart->basket->rates, $cart->basket->shipping);
         $this->showBasket($session, $cart);
