@@ -71,6 +71,29 @@ final class CurrencyStories
                 $tiers = fn (int $first): array => ['tiers' => [['up_to' => 5, 'unit_amount' => $first], ['up_to' => 'inf', 'unit_amount' => 50]]];
                 $story->tell('with tiers', fn () => self::tidy($story, $prices->create(['currency' => 'gbp', 'billing_scheme' => 'tiered', 'tiers_mode' => 'graduated', 'currency_options' => ['eur' => $tiers(120)], 'expand' => ['currency_options']] + $tiers(100) + self::MONTHLY + self::PRODUCT)));
             },
+            'a currency that a price has already' => function (Story $story): void {
+                $prices = $story->stripe->prices;
+                $new = fn (array $eur, array $extra) => self::tidy($story, $prices->create($extra + ['currency' => 'gbp', 'currency_options' => ['eur' => $eur]] + self::PRODUCT))->id;
+                $change = fn (string $id, array $eur) => $prices->update($id, ['currency_options' => ['eur' => $eur], 'expand' => ['currency_options']]);
+                $id = $new(['unit_amount' => 1200], ['unit_amount' => 1000]);
+                $story->tell('the same', fn () => $change($id, ['unit_amount' => 1200]));
+                $story->tell('exclusive', fn () => $change($id, ['unit_amount' => 1200, 'tax_behavior' => 'exclusive']));
+                $story->tell('exclusive again', fn () => $change($id, ['unit_amount_decimal' => '1200', 'tax_behavior' => 'exclusive']));
+                $story->tell('inclusive', fn () => $change($id, ['unit_amount' => 1200, 'tax_behavior' => 'inclusive']));
+                $story->tell('unspecified', fn () => $change($id, ['unit_amount' => 1200, 'tax_behavior' => 'unspecified']));
+                $story->tell('without a tax_behavior', fn () => $change($id, ['unit_amount' => 1200]));
+                $story->tell('found', fn () => $prices->retrieve($id, ['expand' => ['currency_options']]));
+                $story->tell('only a tax_behavior', fn () => $change($id, ['tax_behavior' => 'exclusive']));
+                $story->tell('another amount', fn () => $change($id, ['unit_amount' => 1300, 'tax_behavior' => 'exclusive']));
+                $story->tell('another decimal amount', fn () => $change($id, ['unit_amount_decimal' => '1200.5']));
+                $custom = $new(['custom_unit_amount' => ['enabled' => true, 'preset' => 1200]], ['custom_unit_amount' => ['enabled' => true, 'preset' => 1000]]);
+                $story->tell('the same choice', fn () => $change($custom, ['custom_unit_amount' => ['enabled' => true, 'preset' => 1200]]));
+                $story->tell('another choice', fn () => $change($custom, ['custom_unit_amount' => ['enabled' => true]]));
+                $tiers = fn (int $first): array => ['tiers' => [['up_to' => 5, 'unit_amount' => $first], ['up_to' => 'inf', 'unit_amount' => 50]]];
+                $tiered = $new($tiers(120), ['billing_scheme' => 'tiered', 'tiers_mode' => 'graduated'] + $tiers(100) + self::MONTHLY);
+                $story->tell('the same tiers', fn () => $change($tiered, $tiers(120) + ['tax_behavior' => 'exclusive']));
+                $story->tell('other tiers', fn () => $change($tiered, $tiers(130) + ['tax_behavior' => 'exclusive']));
+            },
             'a coupon in several currencies' => function (Story $story): void {
                 $coupons = $story->stripe->coupons;
                 $id = $story->coupon(['amount_off' => 300, 'currency' => 'gbp', 'currency_options' => ['eur' => ['amount_off' => 350]]]);
@@ -151,6 +174,51 @@ final class CurrencyStories
                 $item = $stripe->subscriptions->retrieve($id)->items->data[0]->id;
                 $story->tell('a price without it', fn () => $stripe->subscriptions->update($id, ['items' => [['id' => $item, 'price' => self::price($story, self::MONTHLY)]]]));
                 $story->tell('another price', fn () => $stripe->subscriptions->update($id, ['items' => [['id' => $item, 'price' => self::price($story, ['currency_options' => ['eur' => ['unit_amount' => 2400]]] + self::MONTHLY)]]]));
+            },
+            'invoice items in several currencies' => function (Story $story): void {
+                $stripe = $story->stripe;
+                $customer = $story->customer(null);
+                $priced = fn (string $price): array => Version::isBefore('2025-03-31.basil') ? ['price' => $price] : ['pricing' => ['price' => $price]];
+                $both = self::price($story, self::IN_EUR);
+                $other = self::price($story, ['currency_options' => ['eur' => ['unit_amount' => 1300]]]);
+                $one = self::price($story, []);
+                $archived = self::price($story, self::IN_EUR);
+                $stripe->products->update((string) $stripe->prices->retrieve($archived)->product, ['default_price' => '']);
+                $stripe->prices->update($archived, ['active' => false]);
+                $new = fn (string $price, array $extra = []) => $stripe->invoiceItems->create($extra + ['customer' => $customer] + $priced($price));
+                $story->tell('a currency that it does not have', fn () => $new($both, ['currency' => 'jpy']));
+                $story->tell('archived', fn () => $new($archived));
+                $story->tell('archived in another currency', fn () => $new($archived, ['currency' => 'eur']));
+                $item = $story->tell('the first', fn () => $new($both, ['currency' => 'eur']))->id;
+                $story->tell('another price', fn () => $stripe->invoiceItems->update($item, $priced($other)));
+                $story->tell('a price without it', fn () => $stripe->invoiceItems->update($item, $priced($one)));
+                $story->tell('in the currency of the customer', fn () => $new($both));
+                $story->tell('without that currency', fn () => $new($one));
+                $story->tell('in the one of the request', fn () => $new($both, ['currency' => 'gbp']));
+                foreach (['gbp', 'eur'] as $currency) {
+                    $invoice = $stripe->invoices->create(['customer' => $customer, 'currency' => $currency, 'pending_invoice_items_behavior' => 'exclude'])->id;
+                    $story->remove(fn () => $stripe->invoices->delete($invoice));
+                    $story->tell("on an invoice in {$currency}", fn () => $new($both, ['invoice' => $invoice]));
+                    $story->tell("without that currency on an invoice in {$currency}", fn () => $new($one, ['invoice' => $invoice]));
+                }
+                $story->tell('another currency than its invoice', fn () => $new($both, ['invoice' => $invoice, 'currency' => 'gbp']));
+            },
+            'checkout in the currency of the customer' => function (Story $story): void {
+                $sessions = $story->stripe->checkout->sessions;
+                $customer = $story->customer(null);
+                $story->stripe->invoiceItems->create(['customer' => $customer, 'amount' => 500, 'currency' => 'eur']);
+                $line = fn (string $price): array => ['price' => $price, 'quantity' => 1];
+                $both = $line(self::price($story, self::IN_EUR + self::MONTHLY));
+                $one = $line(self::price($story, self::MONTHLY));
+                $new = fn (array $lines, array $extra = []) => $sessions->create($extra + ['mode' => 'subscription', 'customer' => $customer, 'line_items' => $lines] + self::THANKS);
+                $id = $story->tell('created', fn () => $new([$both]))->id;
+                $story->tell('without that currency', fn () => $new([$one]));
+                $story->tell('beside a price without it', fn () => $new([$both, $one]));
+                $story->tell('its currency, which the price does not have', fn () => $new([$one], ['currency' => 'eur']));
+                $story->tell('another currency', fn () => $new([$both], ['currency' => 'gbp']));
+                $story->tell('one payment', fn () => $new([$line(self::price($story, self::IN_EUR))], ['mode' => 'payment']));
+                $story->completes($id);
+                $story->tell('paid', fn () => $story->soon(fn () => $sessions->retrieve($id, ['expand' => ['subscription']]), fn ($session): bool => $session->status === 'complete' && $session->invoice !== null));
             },
             'a subscription from checkout in another currency' => function (Story $story): void {
                 $sessions = $story->stripe->checkout->sessions;

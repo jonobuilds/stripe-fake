@@ -55,6 +55,18 @@ final class PageStories
             $story->tell('code afterwards', fn () => $story->stripe->promotionCodes->retrieve($id));
         };
 
+        // Before 2025-03-31.basil the invoice is final by then, and the page refuses the code.
+        $afterDecline = fn (array $coupon): Closure => function (Story $story) use ($coupon): void {
+            $sessions = $story->stripe->checkout->sessions;
+            $customer = $story->customer(null);
+            $session = $sessions->create(['mode' => 'subscription', 'customer' => $customer, 'allow_promotion_codes' => true, 'line_items' => [['price' => SubscriptionScenarios::price($story->stripe), 'quantity' => 1]]] + self::THANKS)->id;
+            $story->completes($session, 'chargeDeclined');
+            $story->entersCode('code', $session, self::code($story, $coupon)[1]);
+            $story->completes($session);
+            $story->tell('paid', fn () => $story->soon(fn () => $sessions->retrieve($session, ['expand' => ['subscription', Version::isBefore('2025-03-31.basil') ? 'invoice' : 'invoice.payments']]), fn ($session): bool => $session->status === 'complete' && $session->invoice !== null));
+            $story->tell('payments', fn () => $story->stripe->paymentIntents->all(['customer' => $customer]));
+        };
+
         return [
             'a promotion code in checkout' => function (Story $story): void {
                 $sessions = $story->stripe->checkout->sessions;
@@ -93,6 +105,31 @@ final class PageStories
             'a promotion code for the first month in checkout' => $subscribe(['amount_off' => 300, 'currency' => 'gbp', 'duration' => 'once']),
             'a promotion code for a trial in checkout' => $subscribe(['percent_off' => 25, 'duration' => 'repeating', 'duration_in_months' => 3], ['subscription_data' => ['trial_period_days' => 14]]),
             'a promotion code for all of a subscription in checkout' => $subscribe(['percent_off' => 100]),
+            'a promotion code after a decline in checkout' => function (Story $story): void {
+                $sessions = $story->stripe->checkout->sessions;
+                $session = $sessions->create(['customer' => $story->customer(null)] + self::PAYMENT)->id;
+                $story->completes($session, 'chargeDeclined');
+                $payment = $sessions->retrieve($session)->payment_intent;
+                $story->entersCode('code', $session, self::code($story, ['percent_off' => 100])[1]);
+                $story->tell('entered', fn () => $sessions->retrieve($session));
+                $story->completes($session, null);
+                $story->tell('paid', fn () => $sessions->retrieve($session));
+                $story->tell('payment', fn () => $story->soon(fn () => $story->stripe->paymentIntents->retrieve($payment), fn ($payment): bool => $payment->status === 'canceled'));
+            },
+            'a promotion code for a subscription after a decline in checkout' => $afterDecline(['percent_off' => 25]),
+            'a promotion code for all of a subscription after a decline in checkout' => $afterDecline(['percent_off' => 100]),
+            'cheaper shipping after a promotion code in checkout' => function (Story $story): void {
+                $sessions = $story->stripe->checkout->sessions;
+                $option = fn (string $name, int $amount): array => ['shipping_rate_data' => ['display_name' => $name, 'type' => 'fixed_amount', 'fixed_amount' => ['amount' => $amount, 'currency' => 'gbp']]];
+                $session = $sessions->create(['customer' => $story->customer(null), 'shipping_options' => [$option('Post', 350), $option('Free', 0)]] + self::PAYMENT);
+                [$post, $free] = array_map(fn ($option): string => (string) $option->shipping_rate, $session->shipping_options);
+                $story->entersCode('code', $session->id, self::code($story, ['amount_off' => 1990, 'currency' => 'gbp'])[1]);
+                $story->changesPage('free', $session->id, ['shipping_rate' => $free], fn (CheckoutPage $page) => $page->choosesShipping($free));
+                $story->tell('too little', fn () => $sessions->retrieve($session->id));
+                $story->changesPage('post', $session->id, ['shipping_rate' => $post], fn (CheckoutPage $page) => $page->choosesShipping($post));
+                $story->completes($session->id);
+                $story->tell('paid', fn () => $sessions->retrieve($session->id));
+            },
             'promotion codes that checkout refuses' => function (Story $story): void {
                 $stripe = $story->stripe;
                 $customer = $story->customer(null);

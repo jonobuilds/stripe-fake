@@ -191,9 +191,9 @@ final class Catalogue
     }
 
     /**
-     * What a price costs in other currencies. An update can only add some.
+     * What a price costs in other currencies. An update can add some, and change the tax_behavior of those that it has.
      *
-     * The rules were checked in Stripe test mode on 2026-12-29.
+     * The rules were checked in Stripe test mode on 2026-12-29. An update that leaves the tax_behavior out makes it unspecified again.
      *
      * @link https://docs.stripe.com/api/prices/create#create_price-currency_options
      */
@@ -213,12 +213,39 @@ final class Catalogue
                 throw StripeError::emptyParameter($given->name($currency));
             }
             $new[$currency] = $this->readOption($price, $currency, $given->nested($currency, null));
-            if (isset($price->options[$currency])) {
-                throw CurrencyOptions::cannotChange($given->name($currency).'.unit_amount');
-            }
+            $this->ensureSame($price->options[$currency] ?? null, $new[$currency], $given->nested($currency, null), $given->name($currency));
         }
         foreach ($new as $currency => [$amount, $taxBehaviour, $tiers, $custom]) {
-            $price->setOption($currency, $amount, $taxBehaviour, $tiers, $custom);
+            if (isset($price->options[$currency])) {
+                $price->options[$currency]->taxBehaviour = $taxBehaviour;
+            } else {
+                $price->setOption($currency, $amount, $taxBehaviour, $tiers, $custom);
+            }
+        }
+    }
+
+    /**
+     * Refuses another amount in a currency that a price has already, and another tax_behavior once there is one.
+     *
+     * Checked in Stripe test mode on 2026-12-29, on 2023-08-16, 2025-08-27.basil and 2026-12-16.endive.
+     *
+     * @param  array{string|null, string, list<Tier>, array{maximum: int|null, minimum: int|null, preset: int|null}|null}  $new
+     */
+    private function ensureSame(?Price $option, array $new, Parameters $given, string $param): void
+    {
+        if ($option === null) {
+            return;
+        }
+        [$amount, $taxBehaviour, $tiers, $custom] = $new;
+        if ($amount !== $option->amount || $custom !== $option->custom || $tiers != $option->tiers) { // Tiers are objects.
+            throw CurrencyOptions::cannotChange($param.match (true) {
+                $custom !== null => '.custom_unit_amount',
+                $tiers !== [] => '.tiers',
+                default => $given->has('unit_amount') ? '.unit_amount' : '.unit_amount_decimal',
+            });
+        }
+        if ($given->has('tax_behavior') && $option->taxBehaviour !== 'unspecified' && $taxBehaviour !== $option->taxBehaviour) {
+            throw StripeError::refusedValue('The tax_behavior of a currency cannot change once it is set.', "{$param}.tax_behavior");
         }
     }
 

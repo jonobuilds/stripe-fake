@@ -128,6 +128,167 @@ it('bills an item in another currency', function (): void {
     expect($item->currency)->toBe('eur')->and($item->amount)->toBe(1200);
 });
 
+/** @return array<string, mixed> What an invoice item needs to have a price. */
+function itemPriced(string $price): array
+{
+    return Version::isBefore('2025-03-31.basil') ? ['price' => $price] : ['pricing' => ['price' => $price]];
+}
+
+/** A customer whose currency is the euro. */
+function customerInEuro(): string
+{
+    stripe()->invoiceItems->create(['customer' => $id = customer(), 'amount' => 500, 'currency' => 'eur']);
+
+    return $id;
+}
+
+it('takes the currency of an invoice item from its invoice or its customer when the price has it', function (Closure $item, string $currency, int $amount): void {
+    $item = $item();
+
+    expect($item->currency)->toBe($currency)->and($item->amount)->toBe($amount);
+})->with([
+    'its customer' => [fn () => stripe()->invoiceItems->create(['customer' => customerInEuro()] + itemPriced(priceInTwoCurrencies())), 'eur', 1200],
+    'its customer, without the option' => [fn () => stripe()->invoiceItems->create(['customer' => customerInEuro()] + itemPriced(stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 900, 'product_data' => ['name' => 'Cup']])->id)), 'gbp', 900],
+    'the request before its customer' => [fn () => stripe()->invoiceItems->create(['customer' => customerInEuro(), 'currency' => 'gbp'] + itemPriced(priceInTwoCurrencies())), 'gbp', 1000],
+    'its invoice' => [function () {
+        $invoice = stripe()->invoices->create(['customer' => $customer = customer(), 'currency' => 'eur'])->id;
+
+        return stripe()->invoiceItems->create(['customer' => $customer, 'invoice' => $invoice] + itemPriced(priceInTwoCurrencies()));
+    }, 'eur', 1200],
+    'its invoice before its customer' => [function () {
+        $invoice = stripe()->invoices->create(['customer' => $customer = customerInEuro(), 'currency' => 'gbp', 'pending_invoice_items_behavior' => 'exclude'])->id;
+
+        return stripe()->invoiceItems->create(['customer' => $customer, 'invoice' => $invoice] + itemPriced(priceInTwoCurrencies()));
+    }, 'gbp', 1000],
+    'itself, before an update' => [function () {
+        $id = stripe()->invoiceItems->create(['customer' => customer(), 'currency' => 'eur'] + itemPriced(priceInTwoCurrencies()))->id;
+
+        return stripe()->invoiceItems->update($id, itemPriced(priceInTwoCurrencies(['currency_options' => ['eur' => ['unit_amount' => 1300]]])));
+    }, 'eur', 1300],
+    'itself before its customer' => [function () {
+        $id = stripe()->invoiceItems->create(['customer' => customerInEuro(), 'currency' => 'gbp'] + itemPriced(priceInTwoCurrencies()))->id;
+
+        return stripe()->invoiceItems->update($id, itemPriced(priceInTwoCurrencies(['unit_amount' => 1100])));
+    }, 'gbp', 1100],
+]);
+
+it('refuses an invoice item whose price lacks the currency or is archived', function (Closure $call, ?string $param): void {
+    expect($error = thrownBy($call))->toBeInstanceOf(InvalidRequestException::class)
+        ->and($error->getStripeParam())->toBe($param);
+})->with([
+    'the currency of the request' => [fn () => stripe()->invoiceItems->create(['customer' => customer(), 'currency' => 'jpy'] + itemPriced(priceInTwoCurrencies())), 'price'],
+    'the currency of its invoice' => [fn () => stripe()->invoiceItems->create(['customer' => $customer = customer(), 'invoice' => stripe()->invoices->create(['customer' => $customer, 'currency' => 'jpy'])->id] + itemPriced(priceInTwoCurrencies())), 'price'],
+    'its own currency' => [fn () => stripe()->invoiceItems->update(stripe()->invoiceItems->create(['customer' => customer(), 'amount' => 500, 'currency' => 'jpy'])->id, itemPriced(priceInTwoCurrencies())), 'price'],
+    'another currency than its invoice' => [fn () => stripe()->invoiceItems->create(['customer' => $customer = customer(), 'currency' => 'gbp', 'invoice' => stripe()->invoices->create(['customer' => $customer, 'currency' => 'eur'])->id] + itemPriced(priceInTwoCurrencies())), null],
+    'archived, in another currency' => [function () {
+        $id = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 1000, 'currency_options' => ['eur' => ['unit_amount' => 1200]], 'product' => stripe()->products->create(['name' => 'Mug'])->id])->id;
+        stripe()->prices->update($id, ['active' => false]);
+        stripe()->invoiceItems->create(['customer' => customer(), 'currency' => 'eur'] + itemPriced($id));
+    }, 'price'],
+]);
+
+it('sells a subscription in Checkout in the currency of the customer', function (): void {
+    $price = priceInTwoCurrencies(['recurring' => ['interval' => 'month']]);
+    $session = session(['mode' => 'subscription', 'customer' => customerInEuro()] + oneOf($price));
+    $this->fake->checkout($session->id)->completes();
+
+    expect($session->currency)->toBe('eur')
+        ->and($this->fake)->toHaveCaptured(1200, 'eur')
+        ->and(session(['customer' => customerInEuro()] + oneOf(priceInTwoCurrencies()))->currency)->toBe('gbp')
+        ->and(session(['mode' => 'subscription', 'customer' => customer()] + oneOf($price))->currency)->toBe('gbp');
+});
+
+it('refuses a subscription in Checkout in another currency than that of the customer', function (Closure $extra): void {
+    $error = thrownBy(fn () => session(['mode' => 'subscription', 'customer' => customerInEuro()] + $extra()));
+
+    expect($error)->toBeInstanceOf(InvalidRequestException::class)
+        ->and($error->getMessage())->toContain('eur')
+        ->and($error->getStripeParam())->toBeNull();
+})->with([
+    'a price without it' => [fn () => forPlan()],
+    'one price of two without it' => [fn () => ['line_items' => [...oneOf(priceInTwoCurrencies(['recurring' => ['interval' => 'month']]))['line_items'], ...forPlan()['line_items']]]],
+    'a price without it, and its currency' => [fn () => forPlan() + ['currency' => 'eur']],
+    'another currency' => [fn () => oneOf(priceInTwoCurrencies(['recurring' => ['interval' => 'month']])) + ['currency' => 'gbp']],
+]);
+
+it('accepts a currency that a price has already, with the same amount', function (array $price, array $same): void {
+    $id = stripe()->prices->create($price + ['currency' => 'gbp', 'product_data' => ['name' => 'Mug'], 'currency_options' => ['eur' => $same]])->id;
+    $change = fn (array $extra = []): string => stripe()->prices->update($id, ['currency_options' => ['eur' => $extra + $same], 'expand' => ['currency_options']])->currency_options->eur->tax_behavior;
+
+    expect($change())->toBe('unspecified')
+        ->and($change(['tax_behavior' => 'exclusive']))->toBe('exclusive')
+        ->and($change(['tax_behavior' => 'exclusive']))->toBe('exclusive')
+        ->and(thrownBy(fn () => $change(['tax_behavior' => 'inclusive']))->getStripeParam())->toBe('currency_options[eur].tax_behavior')
+        ->and($change())->toBe('unspecified');
+})->with([
+    'unit_amount' => [['unit_amount' => 1000], ['unit_amount' => 1200]],
+    'unit_amount_decimal' => [['unit_amount' => 1000], ['unit_amount_decimal' => '1200']],
+    'tiers' => [
+        ['billing_scheme' => 'tiered', 'tiers_mode' => 'graduated', 'recurring' => ['interval' => 'month'], 'tiers' => [['up_to' => 5, 'unit_amount' => 100], ['up_to' => 'inf', 'unit_amount' => 50]]],
+        ['tiers' => [['up_to' => 5, 'unit_amount' => 120], ['up_to' => 'inf', 'unit_amount' => 50]]],
+    ],
+    'custom_unit_amount' => [['custom_unit_amount' => ['enabled' => true]], ['custom_unit_amount' => ['enabled' => true, 'preset' => 1200]]],
+]);
+
+it('names what cannot change in a currency that a price has already', function (array $option, string $param): void {
+    $id = priceInTwoCurrencies(['recurring' => ['interval' => 'month']]);
+
+    expect(thrownBy(fn () => stripe()->prices->update($id, ['currency_options' => ['usd' => ['unit_amount' => 5], 'eur' => $option]]))->getStripeParam())->toBe($param)
+        ->and(array_keys(stripe()->prices->retrieve($id, ['expand' => ['currency_options']])->currency_options->toArray()))->toBe(['eur', 'gbp']);
+})->with([
+    'unit_amount' => [['unit_amount' => 1300, 'tax_behavior' => 'exclusive'], 'currency_options[eur].unit_amount'],
+    'unit_amount_decimal' => [['unit_amount_decimal' => '1200.5'], 'currency_options[eur].unit_amount_decimal'],
+    'no amount' => [['tax_behavior' => 'exclusive'], 'currency_options[eur][unit_amount]'],
+]);
+
+it('leaves an amount that the customer has not chosen yet out of the smallest charge', function (): void {
+    $post = ['shipping_rate_data' => ['display_name' => 'Post', 'type' => 'fixed_amount', 'fixed_amount' => ['amount' => 10, 'currency' => 'gbp']]];
+    $session = session(oneOf(chosenPrice([])) + ['shipping_options' => [$post]]);
+
+    expect($session->amount_total)->toBe(10);
+
+    $this->fake->checkout($session->id)->choosesAmount(500);
+    $this->fake->checkout($session->id)->completes();
+
+    expect($this->fake)->toHaveCaptured(510, 'gbp');
+});
+
+it('previews no subscription in a currency of its own', function (): void {
+    $id = subscribe()->id;
+    $error = thrownBy(fn () => Version::isBefore('2025-03-31.basil')
+        ? stripe()->invoices->upcoming(['subscription' => $id, 'currency' => 'gbp'])
+        : stripe()->invoices->createPreview(['subscription' => $id, 'currency' => 'gbp']));
+
+    expect($error)->toBeInstanceOf(InvalidRequestException::class)->and($error->getStripeParam())->toBe('currency');
+});
+
+it('adds no price to a first invoice whose amount the customer chooses', function (): void {
+    expect(fn () => subscribe(extra: ['add_invoice_items' => [['price' => chosenPrice()]]]))->toThrow(UnsupportedRequest::class, 'whose amount the customer chooses');
+    StripeFake::finish();
+});
+
+it('refuses other currencies of a promotion code without a minimum amount', function (): void {
+    expect(fn () => promotionCodeIn(['currency_options' => ['eur' => ['minimum_amount' => 2500]]]))->toThrow(UnsupportedRequest::class, 'restrictions[currency_options] without a minimum_amount');
+    StripeFake::finish();
+});
+
+/** @param  array<string, mixed>  $restrictions */
+function promotionCodeIn(array $restrictions): string
+{
+    $coupon = stripe()->coupons->create(['percent_off' => 25])->id;
+
+    return stripe()->promotionCodes->create(['restrictions' => $restrictions] + (Version::isBefore('2025-09-30.clover') ? ['coupon' => $coupon] : ['promotion' => ['type' => 'coupon', 'coupon' => $coupon]]))->id;
+}
+
+it('adds a currency to a promotion code', function (): void {
+    $id = promotionCodeIn(['minimum_amount' => 2100, 'minimum_amount_currency' => 'gbp', 'currency_options' => ['eur' => ['minimum_amount' => 2500]]]);
+    $change = fn (string $currency, int $amount) => stripe()->promotionCodes->update($id, ['restrictions' => ['currency_options' => [$currency => ['minimum_amount' => $amount]]], 'expand' => ['restrictions.currency_options']]);
+
+    expect(array_map(fn (array $option): int => $option['minimum_amount'], $change('usd', 2700)->restrictions->currency_options->toArray()))->toBe(['eur' => 2500, 'gbp' => 2100, 'usd' => 2700])
+        ->and(thrownBy(fn () => $change('eur', 2600))->getStripeParam())->toBe('restrictions[currency_options][eur]')
+        ->and(thrownBy(fn () => $change('gbp', 2100))->getStripeParam())->toBe('restrictions[currency_options][gbp]');
+});
+
 it('lets the customer choose what to pay', function (): void {
     $id = session(oneOf(chosenPrice()))->id;
 

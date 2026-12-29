@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use JonoBuilds\StripeFake\CheckoutPage;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
@@ -241,3 +242,144 @@ it('says what is wrong with the shipping', function (Closure $do, string $why): 
     'an unknown detail' => [fn (StripeFake $fake) => $fake->checkout(session(shipped())->id)->completes(details: ['shipping' => alexAtHome() + ['phone' => '123']]), 'and not phone'],
     'an unknown option' => [fn (StripeFake $fake) => $fake->checkout(session()->id)->choosesShipping('Courier'), "has no shipping option 'Courier'"],
 ]);
+
+it('charges what is left when a promotion code comes after a decline', function (?Closure $customer): void {
+    $code = promotionCode()->code;
+    $page = $this->fake->checkout($id = pageWithCodes(forPlan() + ($customer === null ? [] : ['customer' => $customer()])));
+    $page->declines();
+    if (Version::isBefore('2025-03-31.basil')) { // The invoice of the subscription is final by then.
+        expect(fn () => $page->entersPromotionCode($code))->toThrow(StripeFakeException::class, 'after the first payment was declined');
+        $page->completes();
+        expect($this->fake)->toHaveCaptured(1200, 'gbp');
+
+        return;
+    }
+    $page->entersPromotionCode($code);
+    $page->completes();
+
+    $session = stripe()->checkout->sessions->retrieve($id, ['expand' => ['subscription']]);
+    expect($session->amount_total)->toBe(900)
+        ->and(invoiceOf($session->subscription)->amount_paid)->toBe(900)
+        ->and(paymentOf($session->subscription)->amount)->toBe(900)
+        ->and(stripe()->paymentIntents->all()->data)->toHaveCount(1)
+        ->and($this->fake)->toHaveCaptured(900, 'gbp');
+})->with(['with a customer' => [fn () => customer()], 'without a customer' => [null]]);
+
+it('leaves a declined payment behind when a promotion code pays for the subscription', function (array $coupon, int $total): void {
+    $page = $this->fake->checkout($id = pageWithCodes(forPlan()));
+    $page->declines();
+    $page->entersPromotionCode(promotionCode(coupon: $coupon)->code);
+    $page->completes();
+
+    $session = stripe()->checkout->sessions->retrieve($id, ['expand' => ['invoice.payments']]);
+    expect($session->amount_total)->toBe($total)
+        ->and($session->invoice->payments->data)->toBe([])
+        ->and(stripe()->paymentIntents->all()->data[0]->status)->toBe('requires_payment_method')
+        ->and($this->fake)->toHaveCapturedTimes(0);
+})->with(['all of it' => [['percent_off' => 100], 0], 'all but a little' => [['amount_off' => 1190, 'currency' => 'gbp'], 10]])
+    ->skip(fn () => Version::isBefore('2025-03-31.basil'), 'The invoice is final by then.');
+
+it('charges a customer with credit only the rest after a decline', function (int $credit, int $captured, int $payments): void {
+    $customer = customer();
+    stripe()->customers->createBalanceTransaction($customer, ['amount' => -$credit, 'currency' => 'gbp']);
+    $page = $this->fake->checkout($id = pageWithCodes(forPlan() + ['customer' => $customer]));
+    $page->declines();
+    $page->entersPromotionCode(promotionCode()->code);
+    $page->completes();
+
+    expect($this->fake)->toHaveCapturedTimes($payments)
+        ->and(array_sum(array_column(stripe()->paymentIntents->all()->data, 'amount_received')))->toBe($captured)
+        ->and(stripe()->checkout->sessions->retrieve($id, ['expand' => ['invoice.payments']])->invoice->payments->data)->toHaveCount($payments);
+})->with(['some credit' => [200, 700, 1], 'enough credit' => [1000, 0, 0]])
+    ->skip(fn () => Version::isBefore('2025-03-31.basil'), 'The invoice is final by then.');
+
+it('has no payment when a promotion code after a decline is for all of it', function (): void {
+    $page = $this->fake->checkout($id = pageWithCodes());
+    $page->declines();
+    $declined = stripe()->checkout->sessions->retrieve($id)->payment_intent;
+    $page->entersPromotionCode(promotionCode(coupon: ['percent_off' => 100])->code);
+
+    expect(stripe()->checkout->sessions->retrieve($id)->payment_intent)->toBe($declined);
+
+    $page->completes(null);
+
+    $session = stripe()->checkout->sessions->retrieve($id);
+    $payment = stripe()->paymentIntents->retrieve($declined);
+    expect($session->payment_status)->toBe('paid')
+        ->and($session->payment_intent)->toBeNull()
+        ->and($payment->status)->toBe('canceled')
+        ->and($payment->cancellation_reason)->toBe('automatic');
+});
+
+/** @return array<string, mixed> */
+function deliveredBy(string $name, int $amount): array
+{
+    return ['shipping_rate_data' => ['display_name' => $name, 'type' => 'fixed_amount', 'fixed_amount' => ['amount' => $amount, 'currency' => 'gbp']]];
+}
+
+it('says that cheaper shipping leaves too little to charge', function (Closure $do): void {
+    $page = $this->fake->checkout($id = pageWithCodes(['shipping_options' => [deliveredBy('Post', 350), deliveredBy('Free', 0)]]));
+    $page->entersPromotionCode(promotionCode(coupon: ['amount_off' => 2990, 'currency' => 'gbp'])->code);
+    $page->choosesShipping('Free');
+
+    expect(fn () => $do($page))->toThrow(StripeFakeException::class, 'at least £0.30 GBP')
+        ->and(stripe()->checkout->sessions->retrieve($id)->status)->toBe('open');
+
+    $page->choosesShipping('Post');
+    $page->completes();
+
+    expect($this->fake)->toHaveCaptured(360, 'gbp');
+})->with(['completes' => [fn (CheckoutPage $page) => $page->completes()], 'declines' => [fn (CheckoutPage $page) => $page->declines()]]);
+
+it('takes shipping_options only for a payment', function (): void {
+    expect(fn () => session(forPlan() + ['shipping_options' => [deliveredBy('Post', 350)]]))->toThrow(InvalidRequestException::class, 'shipping_options belong to mode=payment');
+});
+
+it('shows the shipping that the customer chose after a decline', function (): void {
+    $page = $this->fake->checkout($id = session(['shipping_options' => [deliveredBy('Post', 350), deliveredBy('Courier', 900)]])->id);
+    $page->declines();
+    $page->choosesShipping('Courier');
+    $page->completes();
+
+    $payment = json_decode($this->fake->lastEvent('payment_intent.succeeded')->payload)->data->object;
+    expect($payment->amount)->toBe(3900)
+        ->and($payment->amount_details->shipping->amount)->toBe(900);
+});
+
+it('names the page in the discount that it gave', function (): void {
+    $page = $this->fake->checkout($id = pageWithCodes());
+    $page->entersPromotionCode(promotionCode()->code);
+    $page->completes();
+
+    expect(stripe()->checkout->sessions->retrieve($id, ['expand' => ['total_details.breakdown']])->total_details->breakdown->discounts[0]->discount->checkout_session)->toBe($id);
+});
+
+it('takes the active one of two promotion codes with the same text', function (bool $isActiveFirst): void {
+    if ($isActiveFirst) { // The second can only be made while the first is out of use.
+        $active = promotionCode(['code' => 'TWICE']);
+        stripe()->promotionCodes->update($active->id, ['active' => false]);
+        stripe()->promotionCodes->update(promotionCode(['code' => 'TWICE'])->id, ['active' => false]);
+        stripe()->promotionCodes->update($active->id, ['active' => true]);
+    } else {
+        stripe()->promotionCodes->update(promotionCode(['code' => 'TWICE'])->id, ['active' => false]);
+        $active = promotionCode(['code' => 'TWICE']);
+    }
+    $this->fake->checkout($id = pageWithCodes())->entersPromotionCode('TWICE');
+
+    expect(stripe()->checkout->sessions->retrieve($id, ['expand' => ['total_details.breakdown']])->total_details->breakdown->discounts[0]->discount->promotion_code)->toBe($active->id);
+})->with(['the first' => [true], 'the second' => [false]]);
+
+it('counts no void invoice as a first payment', function (): void {
+    stripe()->invoiceItems->create(['customer' => $customer = customer(), 'amount' => 500, 'currency' => 'gbp']);
+    $invoice = stripe()->invoices->create(['customer' => $customer, 'pending_invoice_items_behavior' => 'include'])->id;
+    $code = promotionCode(['restrictions' => ['first_time_transaction' => true]])->code;
+    $page = $this->fake->checkout($id = pageWithCodes(['customer' => $customer]));
+
+    expect(fn () => $page->entersPromotionCode($code))->toThrow(StripeFakeException::class, 'is for the first payment');
+
+    stripe()->invoices->finalizeInvoice($invoice);
+    stripe()->invoices->voidInvoice($invoice);
+    $page->entersPromotionCode($code);
+
+    expect(stripe()->checkout->sessions->retrieve($id)->amount_total)->toBe(2250);
+});
