@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
+use Throwable;
 
 /**
  * The Subscription endpoints and the rules that Stripe has for them.
@@ -97,10 +98,30 @@ final readonly class Subscriptions implements Endpoints
             return new Response(200, $subscription->toArray($version));
         }
         if ($invoice !== null && $invoice->total() > 0 && ! $invoice->isTooSmall()) {
-            return $this->startWithPayment($subscription, $customer, $invoice, $behaviour, $params->boolean('off_session'), $params, $version);
+            return $this->orLeaveWaiting($invoice, fn (): Response => $this->startWithPayment($subscription, $customer, $invoice, $behaviour, $params->boolean('off_session'), $params, $version));
         }
 
-        return $this->startWithoutPayment($subscription, $customer, $invoice, $behaviour, $params, $version);
+        return $this->orLeaveWaiting($invoice, fn (): Response => $this->startWithoutPayment($subscription, $customer, $invoice, $behaviour, $params, $version));
+    }
+
+    /**
+     * When the subscription does not start, what was to be on its first invoice waits for another one.
+     *
+     * @param  Closure(): Response  $start
+     */
+    private function orLeaveWaiting(?Invoice $invoice, Closure $start): Response
+    {
+        try {
+            return $start();
+        } catch (Throwable $error) {
+            foreach ($invoice?->lines() ?? [] as $line) {
+                if ($line->item instanceof InvoiceItem) {
+                    $line->item->invoice = null;
+                }
+            }
+
+            throw $error;
+        }
     }
 
     /** @return array{Subscription, Customer, Invoice|null} What a request describes, before anything is charged. */
@@ -140,7 +161,7 @@ final readonly class Subscriptions implements Endpoints
 
         $fees = $this->reader->fees($params, $subscription);
         $this->ensureTaxable($subscription, $customer, [...$items, ...$fees]);
-        $invoice = $this->firstInvoice($subscription, $customer, $fees, $isProrated, $version);
+        $invoice = $this->firstInvoice($subscription, $customer, $fees, $isProrated, $version, $this->billing->waitingFor($subscription));
 
         return [$subscription, $customer, $invoice];
     }
@@ -234,8 +255,13 @@ final readonly class Subscriptions implements Endpoints
         $this->announceStart($subscription, $invoice, $customer);
     }
 
-    /** @param  list<InvoiceItem>  $fees */
-    private function firstInvoice(Subscription $subscription, Customer $customer, array $fees, bool $isProrated, ApiVersion $version): ?Invoice
+    /**
+     * Checked in Stripe test mode on 2026-12-29, with 2023-10-16 and 2026-04-22.dahlia.
+     *
+     * @param  list<InvoiceItem>  $fees
+     * @param  list<InvoiceItem>  $waiting  What the customer still owed. Checkout and quotes leave that for the next invoice.
+     */
+    private function firstInvoice(Subscription $subscription, Customer $customer, array $fees, bool $isProrated, ApiVersion $version, array $waiting = []): ?Invoice
     {
         $lines = $this->periods->firstLines($subscription, $isProrated, $version);
         $first = [];
@@ -244,8 +270,13 @@ final readonly class Subscriptions implements Endpoints
             $fee->period = ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd];
             array_unshift($first, InvoiceLine::ofItem($fee));
         }
-        // A part of a period comes first. Checked in Stripe test mode with four API versions on 2026-12-29.
-        $lines = $subscription->isPartial() && ! $subscription->isFromPage ? [...$lines, ...$first] : [...$first, ...$lines];
+        if ($lines !== []) { // Without anything to bill, it all goes on waiting.
+            $first = [...$first, ...PlanChanges::newestFirst($waiting)];
+        }
+        // A part of a period is an invoice item too, and the newest one.
+        $parts = $subscription->isFromPage ? [] : array_values(array_filter($lines, fn (InvoiceLine $line): bool => $line->item instanceof InvoiceItem));
+        $rest = array_values(array_filter($lines, fn (InvoiceLine $line): bool => ! in_array($line, $parts, true)));
+        $lines = [...$parts, ...$first, ...$rest];
 
         return $lines === [] ? null : Invoice::ofPeriod($subscription, $customer, $lines);
     }
@@ -632,7 +663,7 @@ final readonly class Subscriptions implements Endpoints
         $this->useCurrency($customer, $subscription);
         $this->billing->applyBalance($invoice);
         foreach ($invoice->lines() as $line) {
-            if ($line->item instanceof InvoiceItem) {
+            if ($line->item instanceof InvoiceItem && $this->billing->item($line->item->id, $subscription->account) === null) {
                 $this->billing->addItem($line->item);
             }
         }

@@ -162,10 +162,14 @@ final readonly class Previews implements Endpoints
         }
         $mode = BillingMode::read($details, $version);
         $items = $this->reader->newItems($details, $customer, $now, $mode, "{$prefix}items", $params->string('currency') ?? $customer->currency); // Checked in Stripe test mode on 2026-12-29.
-        $subscription = $this->reduced(new Subscription($customer->id, $items[0]->price->currency, $items, $now, null, $customer->account, $mode), $params, $details, $prefix, $version);
+        $trialEnd = $details->string("{$prefix}trial_end") === 'now' ? null : $this->reader->count($details, "{$prefix}trial_end");
+        if ($trialEnd !== null && $trialEnd <= $now) {
+            throw StripeError::refusedValue('trial_end has to be in the future.', $details->name("{$prefix}trial_end"));
+        }
+        $subscription = $this->reduced(new Subscription($customer->id, $items[0]->price->currency, $items, $now, $trialEnd, $customer->account, $mode), $params, $details, $prefix, $version);
         $subscription->automaticTax?->ensureFits($items, $subscription->taxRates);
 
-        return Invoice::preview($subscription, $customer, 'subscription_create', $this->catalogue->invoiceLines($subscription), ['start' => $now, 'end' => $now], isLater: false, from: $now);
+        return Invoice::preview($subscription, $customer, 'subscription_create', [...PlanChanges::newestFirst($this->billing->waitingFor($subscription)), ...$this->catalogue->invoiceLines($subscription)], ['start' => $now, 'end' => $now], isLater: false, from: $now);
     }
 
     /** A copy with the discounts and tax rates that the request names, which nobody gets. */

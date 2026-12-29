@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Contract\PlanStories;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\CardException;
 use Stripe\Exception\InvalidRequestException;
@@ -420,3 +421,86 @@ it('previews the invoice items that wait, without a subscription', function () {
 
     expect(thrownBy($upcoming)->getStripeCode())->toBe('invoice_upcoming_none');
 })->skip(! Version::isBefore('2025-03-31.basil'), 'Newer versions have no such endpoint, and need a subscription for a preview.');
+
+/** A customer who still owes 3.00, for two items. */
+function owing(string $card = 'pm_card_visa'): string
+{
+    $customer = customer();
+    stripe()->customers->update($customer, ['invoice_settings' => ['default_payment_method' => savedCard($customer, $card)]]);
+    foreach ([100, 200] as $amount) {
+        stripe()->invoiceItems->create(['customer' => $customer, 'amount' => $amount, 'currency' => 'gbp']);
+    }
+
+    return $customer;
+}
+
+function waitingItems(string $customer): int
+{
+    return count(stripe()->invoiceItems->all(['customer' => $customer, 'pending' => true])->data);
+}
+
+// Checked in Stripe test mode with 2023-10-16 and 2026-04-22.dahlia on 2026-12-29.
+it('bills what waits with the first invoice of a subscription', function (Closure $extra, array $amounts) {
+    $customer = owing();
+    $created = array_count_values(eventTypes())['invoiceitem.created'];
+
+    $subscription = stripe()->subscriptions->create($extra() + ['customer' => $customer, 'items' => [['price' => monthly()]], 'expand' => ['latest_invoice']]);
+
+    expect(array_column($subscription->latest_invoice->lines->data, 'amount'))->toBe($amounts)
+        ->and($subscription->latest_invoice->total)->toBe(array_sum($amounts))
+        ->and(waitingItems($customer))->toBe(0)
+        ->and(array_count_values(eventTypes())['invoiceitem.created'] - $created)->toBe(count($amounts) - 3);
+
+    $time = $this->fake->subscription($subscription->id);
+    $subscription->status === 'trialing' ? $time->trialEnds() : $time->renews();
+    expect(invoiceOf(again($subscription))->total)->toBe(1000);
+})->with([
+    'at once' => [fn () => [], [200, 100, 1000]],
+    'in a trial' => [fn () => ['trial_period_days' => 7], [200, 100, 0]],
+    'after a fee' => [fn () => ['add_invoice_items' => [['price' => stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 55, 'product_data' => ['name' => 'Fee']])->id]]], [55, 200, 100, 1000]],
+]);
+
+it('bills what waits after the part of a first period', function () {
+    $customer = owing();
+
+    $invoice = stripe()->subscriptions->create(['customer' => $customer, 'items' => [['price' => monthly()]], 'billing_cycle_anchor' => time() + 10 * DAY, 'expand' => ['latest_invoice']])->latest_invoice;
+
+    expect(array_slice(array_column($invoice->lines->data, 'amount'), 1))->toBe([200, 100])->and(waitingItems($customer))->toBe(0);
+});
+
+it('leaves what waits when a subscription bills nothing yet', function () {
+    $customer = owing();
+
+    $subscription = stripe()->subscriptions->create(['customer' => $customer, 'items' => [['price' => monthly()]], 'billing_cycle_anchor' => time() + 10 * DAY, 'proration_behavior' => 'none']);
+
+    expect($subscription->latest_invoice)->toBeNull()->and(waitingItems($customer))->toBe(2);
+});
+
+it('leaves what waits when a subscription does not start', function () {
+    $customer = owing('pm_card_chargeCustomerFail');
+    $classic = Version::isBefore('2025-06-30.basil') ? [] : ['billing_mode' => ['type' => 'classic']];
+
+    $error = thrownBy(fn () => stripe()->subscriptions->create(['customer' => $customer, 'items' => [['price' => monthly()]], 'payment_behavior' => 'error_if_incomplete'] + $classic));
+
+    expect($error)->toBeInstanceOf(CardException::class)->and(waitingItems($customer))->toBe(2);
+});
+
+it('leaves what waits when a quote or Checkout starts the subscription', function () {
+    $customer = owing();
+    $price = monthly();
+    $quote = stripe()->quotes->create(['customer' => $customer, 'line_items' => [['price' => $price]]])->id;
+    stripe()->quotes->finalizeQuote($quote);
+    $byQuote = stripe()->subscriptions->retrieve(stripe()->quotes->accept($quote)->subscription);
+    $session = stripe()->checkout->sessions->create(['mode' => 'subscription', 'customer' => $customer, 'line_items' => [['price' => $price, 'quantity' => 1]], 'success_url' => 'https://shop.test/thanks'])->id;
+    $this->fake->checkout($session)->completes();
+    $inCheckout = stripe()->subscriptions->retrieve(stripe()->checkout->sessions->retrieve($session)->subscription);
+
+    expect([invoiceOf($byQuote)->total, invoiceOf($inCheckout)->total, waitingItems($customer)])->toBe([1000, 1000, 2]);
+});
+
+it('previews a new subscription with what waits', function () {
+    $customer = owing();
+    $preview = fn (array $details = []): array => array_column(PlanStories::preview(stripe(), ['customer' => $customer], ['items' => [['price' => monthly()]]] + $details)->lines->data, 'amount');
+
+    expect($preview())->toBe([200, 100, 1000])->and($preview(['trial_end' => time() + 10 * DAY]))->toBe([200, 100, 0])->and(waitingItems($customer))->toBe(2);
+});

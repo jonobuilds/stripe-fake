@@ -1029,7 +1029,7 @@ What Stripe says about a declined card is word for word, for the decline codes t
 - Checkout choosing a currency by where the customer is. Name it with `currency`.
 - A quantity beyond 1,000,000,000,000, a price that comes to more than 10,000,000,000,000, or a renewal that comes to more than 999,999,999,999. The test stops.
 - Itemised proration discounts.
-- Invoice items that wait when a subscription starts. Stripe puts them on its first invoice, and the fake on the next one.
+- `add_invoice_items` together with `billing_cycle_anchor` and `proration_behavior=none`. Stripe bills them with the next invoice, and the fake at once.
 - The exact share of a first period with the billing mode `classic` when a subscription starts on the 29th or 30th with `billing_cycle_anchor_config[day_of_month]=31`. Stripe counts a longer month there.
 - Time that passes by itself. Nothing is renewed, tried again or expired until your test says so, with `subscription()`, `subscriptionSchedule()`, `checkout()` or a test clock.
 - Stripe's delays. Search, meters, entitlements, subscriptions and invoices are up to date at once.
