@@ -10,6 +10,9 @@ namespace JonoBuilds\StripeFake\Tests {
         /** The time of every test that needs the same answers on every day. Null is the real time. */
         public static ?int $frozenAt = null;
 
+        /** Whether a second passes each time that the fake looks at the clock, as it can on a slow computer. */
+        public static bool $isTicking = false;
+
         /** Seconds that a test adds to the real time, for a clock that runs. */
         public static float $skipped = 0.0;
     }
@@ -20,7 +23,7 @@ namespace JonoBuilds\StripeFake {
 
     function time(): int
     {
-        return Time::$frozenAt ?? \time();
+        return Time::$isTicking && Time::$frozenAt !== null ? Time::$frozenAt++ : Time::$frozenAt ?? \time();
     }
 
     function microtime(bool $asFloat): float

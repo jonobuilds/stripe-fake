@@ -9,6 +9,13 @@ use std::sync::OnceLock;
 const MISSING: &str = "stripe-fake is not installed. Run `npm install --save-dev stripe-fake` or `composer require --dev jonobuilds/stripe-fake`, \
     or set STRIPE_FAKE_URL to a server that runs already.";
 
+/// What the command is called: npm and Composer each write a script of their own for Windows, beside one that Windows cannot start.
+const NAMES: &[&str] = if cfg!(windows) {
+    &["stripe-fake.exe", "stripe-fake.cmd", "stripe-fake.bat"]
+} else {
+    &["stripe-fake"]
+};
+
 struct Running {
     url: String,
     /// Kept, because the server stops when the other end of its input closes: when the tests are over, however they end.
@@ -64,12 +71,13 @@ fn find() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| env::current_dir().ok())?;
     let nearby = folder.ancestors().flat_map(|folder| {
-        ["node_modules/.bin/stripe-fake", "vendor/bin/stripe-fake"]
-            .map(|program| folder.join(program))
+        ["node_modules/.bin", "vendor/bin"]
+            .into_iter()
+            .flat_map(move |place| NAMES.iter().map(move |name| folder.join(place).join(name)))
     });
     let path = env::var_os("PATH").unwrap_or_default();
     let installed: Vec<PathBuf> = env::split_paths(&path)
-        .map(|folder| folder.join("stripe-fake"))
+        .flat_map(|folder| NAMES.iter().map(move |name| folder.join(name)))
         .collect();
 
     nearby.chain(installed).find(|program| program.is_file())

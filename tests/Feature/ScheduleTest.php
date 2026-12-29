@@ -23,6 +23,7 @@ beforeEach(function () {
 
 afterEach(function () {
     Time::$frozenAt = null;
+    Time::$isTicking = false;
 });
 
 /** @param  list<array<string, mixed>>  $phases */
@@ -99,6 +100,18 @@ it('starts on a later day', function () {
     $subscription = under(seen($schedule));
     expect($subscription->start_date)->toBe($start)
         ->and(invoiceOf($subscription)->status)->toBe('paid');
+});
+
+it('pays the first invoice of a phase, also when a second passes meanwhile', function () {
+    $schedule = scheduled([phase(monthly(1000)), phase(monthly(3000))], ['start_date' => time() + 5 * DAY]);
+    Time::$frozenAt = time();
+    Time::$isTicking = true;
+
+    $this->fake->subscriptionSchedule($schedule->id)->starts();
+    $first = invoiceOf(under(seen($schedule)));
+    $this->fake->subscriptionSchedule($schedule->id)->phaseEnds();
+
+    expect($first->status)->toBe('paid')->and(invoiceOf(under(seen($schedule)))->amount_paid)->toBe(3000);
 });
 
 // Compared with Stripe test mode on 2026-12-29, in tests/Contract/ScheduleStories.php.

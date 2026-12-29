@@ -13,12 +13,13 @@ if (!folder || !(name in main.optionalDependencies)) {
 }
 
 const [os, cpu] = target.split('-');
+const file = os === 'win32' ? 'stripe-fake.exe' : 'stripe-fake';
 mkdirSync(folder, { recursive: true });
-copyFileSync(program, join(folder, 'stripe-fake'));
+copyFileSync(program, join(folder, file));
 for (const [name, file] of [['LICENSE', new URL('../LICENSE', import.meta.url)], ['LICENSE-stripe-php', new URL('../vendor/stripe/stripe-php/LICENSE', import.meta.url)], ['NOTICES', notices]]) {
   copyFileSync(file, join(folder, name));
 }
-chmodSync(join(folder, 'stripe-fake'), 0o755);
+chmodSync(join(folder, file), 0o755);
 writeFileSync(join(folder, 'package.json'), `${JSON.stringify({
   name,
   version: main.version,
@@ -27,7 +28,7 @@ writeFileSync(join(folder, 'package.json'), `${JSON.stringify({
   repository: main.repository,
   os: [os],
   cpu: [cpu],
-  files: ['stripe-fake', 'LICENSE-stripe-php', 'NOTICES'],
+  files: [file, 'LICENSE-stripe-php', 'NOTICES'],
   preferUnplugged: true,
 }, null, 2)}\n`);
 writeFileSync(join(folder, 'README.md'), `The program of [stripe-fake](https://www.npmjs.com/package/stripe-fake) for ${target}. Install that package instead of this one.\n`);

@@ -103,6 +103,34 @@ it('reads requests as they arrive', function () {
         ->and(Request::take($buffer))->toBeNull()->and($buffer)->toBe($half);
 });
 
+/** The lines of a request with a file, as programs write them. */
+function multipart(array $parts, string $boundary = 'x'): string
+{
+    return implode('', array_map(fn (string $disposition, string $content): string => "--{$boundary}\r\nContent-Disposition: form-data; {$disposition}\r\n\r\n{$content}\r\n", array_keys($parts), $parts))."--{$boundary}--\r\n";
+}
+
+// https://docs.stripe.com/file-upload
+it('takes a file', function () {
+    $server = new Server;
+    $content = "%PDF\r\n\r\n--\0\xff\r\n--y\r\n";
+    $upload = fn (array $parts): stdClass => askServer($server, 'POST', '/v1/files', multipart($parts), type: 'multipart/form-data; boundary="x"')->body;
+
+    $file = $upload(['name="purpose"' => 'dispute_evidence', 'name="file"; filename="the %22signed%22 receipt.PDF"' => $content, 'name="file_link_data[create]"' => 'true']);
+    $plain = $upload(['name="purpose"' => 'dispute_evidence', 'name="file"' => $content]);
+
+    expect($file->filename)->toBe('the "signed" receipt.PDF')->and($file->size)->toBe(strlen($content))->and($file->type)->toBe('pdf')
+        ->and($file->links->data)->toHaveCount(1)
+        ->and(askServer($server, 'GET', '/v1/files?purpose=dispute_evidence')->body->data)->toHaveCount(1)
+        ->and($plain->error->param)->toBe('file');
+});
+
+it('tells a program to go on when it waits before it sends a file', function () {
+    $head = "POST /v1/files HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 5\r\n";
+
+    expect(Request::waits($head))->toBeFalse()->and(Request::waits("{$head}\r\n"))->toBeTrue()
+        ->and(Request::waits("POST /v1/files HTTP/1.1\r\nContent-Length: 5\r\n\r\n"))->toBeFalse();
+});
+
 /** @return list<string> The type of each webhook that is due, and where it goes. */
 function dueWebhooks(Server $server): array
 {
@@ -187,7 +215,7 @@ it('sends to one address in order, and one by one', function () {
 
 it('refuses an address on the internet', function (string $url) {
     expect(askServer(new Server, 'POST', '/_fake/webhooks', (string) json_encode(['url' => $url]))->status)->toBe(400);
-})->with(['https://example.com/stripe', 'http://93.184.216.34/', 'http://169.254.169.254/', 'localhost:3000', "http://localhost/\r\nX: y"]);
+})->with(['https://example.com/stripe', 'https://93.184.216.34/', 'ftp://localhost/', 'http://93.184.216.34/', 'http://169.254.169.254/', 'localhost:3000', "http://localhost/\r\nX: y"]);
 
 it('keeps the time of each key apart', function () {
     $server = new Server;

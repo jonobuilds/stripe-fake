@@ -16,7 +16,11 @@ final class Courier
     /** Stripe does not say how long it waits. */
     private const SECONDS = 10;
 
-    /** @var array<int, array{delivery: Delivery, socket: resource, toSend: string, answer: string, others: list<string>, until: float}> By socket. */
+    /**
+     * By socket. The secure name is null once the connection is secure, and when it does not have to be.
+     *
+     * @var array<int, array{delivery: Delivery, socket: resource, toSend: string, answer: string, others: list<string>, until: float, secureName: ?string, isGreeting: bool}>
+     */
     private array $trips = [];
 
     /** @param  resource|null  $log  Gets a line about every delivery. */
@@ -42,19 +46,19 @@ final class Courier
             ."Stripe-Signature: {$webhook->signature}\r\n"
             .'Content-Length: '.strlen($webhook->payload)."\r\n"
             ."Connection: close\r\n\r\n{$webhook->payload}";
-        $this->connect($delivery, $request, $address->sockets, microtime(true) + self::SECONDS);
+        $this->connect($delivery, $request, $address->sockets, microtime(true) + self::SECONDS, $address->secureName);
     }
 
     /** @return list<resource> */
     public function reading(): array
     {
-        return array_values(array_map(fn (array $trip) => $trip['socket'], array_filter($this->trips, fn (array $trip): bool => $trip['toSend'] === '')));
+        return array_values(array_map(fn (array $trip) => $trip['socket'], array_filter($this->trips, fn (array $trip): bool => $trip['toSend'] === '' || $trip['isGreeting'])));
     }
 
     /** @return list<resource> */
     public function writing(): array
     {
-        return array_values(array_map(fn (array $trip) => $trip['socket'], array_filter($this->trips, fn (array $trip): bool => $trip['toSend'] !== '')));
+        return array_values(array_map(fn (array $trip) => $trip['socket'], array_filter($this->trips, fn (array $trip): bool => $trip['toSend'] !== '' && ! $trip['isGreeting'])));
     }
 
     /** How many seconds until an application has taken too long, or null when nothing is on its way. */
@@ -73,10 +77,15 @@ final class Courier
     public function write($socket): void
     {
         $id = (int) $socket;
-        ['delivery' => $delivery, 'toSend' => $toSend, 'others' => $others, 'until' => $until] = $this->trips[$id];
+        ['delivery' => $delivery, 'toSend' => $toSend, 'others' => $others, 'until' => $until, 'secureName' => $secureName] = $this->trips[$id];
         if (@stream_socket_get_name($socket, true) === false) {
             $this->close($id);
-            $this->connect($delivery, $toSend, $others, $until);
+            $this->connect($delivery, $toSend, $others, $until, $secureName);
+
+            return;
+        }
+        if ($secureName !== null) {
+            $this->greet($id);
 
             return;
         }
@@ -89,6 +98,11 @@ final class Courier
     public function read($socket): void
     {
         $id = (int) $socket;
+        if ($this->trips[$id]['isGreeting']) {
+            $this->greet($id);
+
+            return;
+        }
         $read = @fread($socket, 1 << 16);
         $trip = $this->trips[$id];
         $answer = $trip['answer'].$read;
@@ -117,14 +131,30 @@ final class Courier
         }
     }
 
-    /** @param  list<string>  $sockets */
-    private function connect(Delivery $delivery, string $request, array $sockets, float $until): void
+    /** Goes on with the TLS handshake, which takes several messages. */
+    private function greet(int $id): void
     {
+        $trip = $this->trips[$id];
+        $isSecure = @stream_socket_enable_crypto($trip['socket'], true, STREAM_CRYPTO_METHOD_TLS_CLIENT);
+        if ($isSecure === false) {
+            $this->close($id);
+            $this->end($trip['delivery'], null, 'the application did not accept a secure connection. Does it take https:// at this address?');
+
+            return;
+        }
+        $this->trips[$id] = ['isGreeting' => $isSecure === 0, 'secureName' => $isSecure === true ? null : $trip['secureName']] + $trip;
+    }
+
+    /** @param  list<string>  $sockets */
+    private function connect(Delivery $delivery, string $request, array $sockets, float $until, ?string $secureName): void
+    {
+        // Development certificates are signed by nobody that this computer has to know, and nothing secret is sent.
+        $context = stream_context_create(['ssl' => ['peer_name' => (string) $secureName, 'SNI_enabled' => filter_var($secureName, FILTER_VALIDATE_IP) === false, 'verify_peer' => false, 'verify_peer_name' => false]]);
         while ($sockets !== []) {
-            $socket = @stream_socket_client(array_shift($sockets), $code, $why, self::SECONDS, STREAM_CLIENT_CONNECT | STREAM_CLIENT_ASYNC_CONNECT);
+            $socket = @stream_socket_client(array_shift($sockets), $code, $why, self::SECONDS, STREAM_CLIENT_CONNECT | STREAM_CLIENT_ASYNC_CONNECT, $context);
             if ($socket !== false) {
                 stream_set_blocking($socket, false);
-                $this->trips[(int) $socket] = ['delivery' => $delivery, 'socket' => $socket, 'toSend' => $request, 'answer' => '', 'others' => $sockets, 'until' => $until];
+                $this->trips[(int) $socket] = ['delivery' => $delivery, 'socket' => $socket, 'toSend' => $request, 'answer' => '', 'others' => $sockets, 'until' => $until, 'secureName' => $secureName, 'isGreeting' => false];
 
                 return;
             }
