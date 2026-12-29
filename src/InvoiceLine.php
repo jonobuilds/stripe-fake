@@ -130,7 +130,11 @@ final class InvoiceLine
                 $withoutTax !== $this->amount() => (string) Rounding::nearest($withoutTax / $this->item->quantity),
                 default => $unitAmount,
             },
-            'invoice' => $invoice->isPreview ? "upcoming_{$invoice->id}" : $invoice->id,
+            'invoice' => match (true) {
+                ! $invoice->isPreview => $invoice->id,
+                $version->isBefore(ApiVersion::March2025) => null, // Checked in Stripe test mode on 2026-12-28.
+                default => "upcoming_{$invoice->id}",
+            },
             'parent' => $ofSubscription === null ? [
                 'invoice_item_details' => [
                     'invoice_item' => $this->item->id,

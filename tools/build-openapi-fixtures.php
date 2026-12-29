@@ -383,6 +383,10 @@ foreach ($isOnlyFixtures ? array_intersect_key($sources, array_flip($fixtures)) 
                 // The specification of 2023-10-16 asks for the timestamp too, but Stripe does not. Checked in Stripe test mode on 2026-12-28.
                 $body['required'] = array_values(array_diff($body['required'], ['timestamp']));
             }
+            if ($path === '/v1/entitlements/features' && $method === 'get') {
+                // The specification of 2023-10-16 leaves it out, but Stripe takes it. Checked in Stripe test mode on 2026-12-29.
+                $body['properties'] += ['lookup_key' => ['type' => 'string']];
+            }
             $allRecordParameters[strtoupper($method).' '.preg_replace('/\{[^}]+\}/', '{id}', $path)][$version] = parameters($body, $spec) + answered($operation, $spec);
         }
     }

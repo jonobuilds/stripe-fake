@@ -24,6 +24,8 @@ final class Specification
      */
     private const HIDDEN = [
         'apps.secret' => ['payload'],
+        'billing_portal.configuration.features.subscription_update' => ['products'],
+        'card' => ['account', 'allow_redisplay', 'available_payout_methods', 'customer', 'default_for_currency', 'status'], // Stripe leaves these out of a token. Checked in Stripe test mode on 2026-12-29.
         'charge' => ['refunds'],
         'checkout.session' => ['line_items', 'optional_items'],
         'coupon' => ['applies_to', 'currency_options'],
@@ -319,6 +321,6 @@ final class Specification
 
         return $fields === null
             ? array_map(fn (mixed $entry): mixed => self::shown($entry, null, $version, $of), $value)
-            : ($value === [] ? [] : self::filled($fields, $value, $version, $of));
+            : ($value === [] ? [] : self::filled(array_diff_key($fields, array_flip(self::HIDDEN[$of] ?? [])), $value, $version, $of));
     }
 }
