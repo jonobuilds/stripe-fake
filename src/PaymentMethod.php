@@ -38,6 +38,12 @@ final class PaymentMethod
     /** The shared payment token of an AI agent that it was made from. */
     public ?string $sharedToken = null;
 
+    /** The card on a reader that this one was made from. */
+    public ?PresentedCard $generatedBy = null;
+
+    /** Whether the page of Checkout may show it to its customer again. */
+    public string $allowRedisplay = 'unspecified';
+
     /** The usage it was set up for: off_session, on_session, or null when it was not set up. */
     public ?string $setUpFor = null;
 
@@ -54,6 +60,7 @@ final class PaymentMethod
         public readonly string $testCard,
         public readonly ?string $account,
         ?BillingDetails $billingDetails = null,
+        public readonly ?PresentedCard $presented = null,
     ) {
         $this->billingDetails = $billingDetails ?? (PaymentTypes::isDebit($this->type()) ? TestBankAccounts::billingDetails($testCard) : new BillingDetails);
         $this->id = Id::make('pm');
@@ -65,6 +72,7 @@ final class PaymentMethod
     public function type(): string
     {
         return match (true) {
+            $this->presented !== null => PaymentTypes::PRESENT,
             TestBankAccounts::isKnown($this->testCard) => TestBankAccounts::type($this->testCard),
             $this->testCard === PaymentTypes::CASH, RedirectMethods::isKnown($this->testCard) => $this->testCard,
             default => PaymentTypes::CARD,
@@ -146,6 +154,7 @@ final class PaymentMethod
             'object' => 'payment_method',
             'billing_details' => $this->billingDetails->toArray($version),
             $this->type() => match (true) {
+                $this->presented !== null => $this->presented->method($this),
                 PaymentTypes::isDebit($this->type()) => TestBankAccounts::method($this),
                 $this->type() === PaymentTypes::CASH => new stdClass,
                 RedirectMethods::isKnown($this->type()) => RedirectMethods::method($this),
@@ -156,7 +165,7 @@ final class PaymentMethod
             'livemode' => false,
             'metadata' => (object) $this->metadata,
             'type' => $this->type(),
-            'allow_redisplay' => 'unspecified',
+            'allow_redisplay' => $this->allowRedisplay,
             'customer_account' => null,
         ], $version) + ($this->sharedToken === null ? [] : ['shared_payment_granted_token' => $this->sharedToken]); // Every API version shows it, and the specification of none.
     }
@@ -179,13 +188,19 @@ final class PaymentMethod
 
         return [
             'brand' => $brand,
-            'checks' => [...$this->billingDetails->checks($check), 'cvc_check' => $check],
+            'checks' => $this->generatedBy === null
+                ? [...$this->billingDetails->checks($check), 'cvc_check' => $check]
+                : ['address_line1_check' => null, 'address_postal_code_check' => null, 'cvc_check' => null], // A reader asks for neither.
             'country' => $country,
             'exp_month' => $this->expiryMonth,
             'exp_year' => $this->expiryYear,
             'fingerprint' => $this->fingerprint(),
             'funding' => $funding,
-            'generated_from' => null,
+            'generated_from' => $this->generatedBy === null ? null : [
+                'charge' => null, // Also after a payment. Checked in Stripe test mode on 2026-12-29.
+                'payment_method_details' => ['card_present' => $this->generatedBy->charge($this, null, isSetup: true), 'type' => PaymentTypes::PRESENT],
+                'setup_attempt' => $this->generatedBy->setupAttempt,
+            ],
             'last4' => $last4,
             'networks' => ['available' => [$brand], 'preferred' => null],
             'three_d_secure_usage' => ['supported' => true],

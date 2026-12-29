@@ -102,10 +102,13 @@ $webhook = $stripe->lastEvent('payment_intent.succeeded')->signedWith('whsec_tes
 | Saved cards | [Saved cards](https://jonobuilds.github.io/stripe-fake/guide/saved-cards) |
 | Direct debits, Klarna, iDEAL and bank transfers | [Other payment methods](https://jonobuilds.github.io/stripe-fake/guide/payment-methods) |
 | Checkout and payment links | [Checkout](https://jonobuilds.github.io/stripe-fake/guide/checkout) |
+| Payments in person, with Terminal | [Payments in person](https://jonobuilds.github.io/stripe-fake/guide/terminal) |
 | Subscriptions, trials and renewals | [Subscriptions](https://jonobuilds.github.io/stripe-fake/guide/subscriptions) |
 | Webhooks | [Webhooks](https://jonobuilds.github.io/stripe-fake/guide/webhooks) |
 | Retries and lost connections | [Connection problems](https://jonobuilds.github.io/stripe-fake/guide/connection-problems) |
 | Connected accounts | [Connect](https://jonobuilds.github.io/stripe-fake/guide/connect) |
+| Cards that you issue, and accounts that hold money | [Issued cards](https://jonobuilds.github.io/stripe-fake/guide/issuing) and [Financial accounts](https://jonobuilds.github.io/stripe-fake/guide/treasury) |
+| Identity checks and connected bank accounts | [Identity checks](https://jonobuilds.github.io/stripe-fake/guide/identity) and [Bank connections](https://jonobuilds.github.io/stripe-fake/guide/bank-connections) |
 | A Laravel application, or Laravel Cashier | [Laravel](https://jonobuilds.github.io/stripe-fake/guide/laravel) |
 
 You will also find [real-world examples](https://jonobuilds.github.io/stripe-fake/examples/), a [cheat sheet](https://jonobuilds.github.io/stripe-fake/reference/outcomes) of every outcome, and the [API reference](https://jonobuilds.github.io/stripe-fake/reference/api/).

@@ -1,0 +1,396 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+use Closure;
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
+
+/**
+ * What a reader does when an application asks it to, and what the customer does in front of it.
+ *
+ * Checked in Stripe test mode on 2026-12-29.
+ *
+ * @internal
+ *
+ * @link https://docs.stripe.com/terminal/payments/collect-card-payment?terminal-sdk-platform=server-driven
+ */
+final readonly class ReaderActions implements Endpoints
+{
+    private const PATH = 'POST /v1/terminal/readers/{id}/';
+
+    private const TEST_PATH = 'POST /v1/test_helpers/terminal/readers/{id}/';
+
+    /** What the simulated reader enters by itself. */
+    private const ENTERED = ['email' => 'someone@example.com', 'numeric' => '2907981236', 'phone' => '+15555551234', 'signature' => 'file_abcd', 'text' => 'Jane Doe'];
+
+    public function __construct(private Library $library, private Events $events, private PaymentIntents $payments, private SetupIntents $setups) {}
+
+    /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
+    public function routes(): array
+    {
+        $actions = [
+            'process_payment_intent' => $this->process(...),
+            'collect_payment_method' => $this->collect(...),
+            'confirm_payment_intent' => $this->confirm(...),
+            'process_setup_intent' => $this->save(...),
+            'refund_payment' => $this->refund(...),
+            'set_reader_display' => $this->display(...),
+            'collect_inputs' => $this->ask(...),
+            'cancel_action' => $this->cancel(...),
+        ];
+        $routes = [];
+        foreach ($actions as $name => $act) {
+            $routes[self::PATH.$name] = fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->answer($request, $version, $id, self::PATH.$name, function (array $given, Record $reader, ApiVersion $version) use ($act): void {
+                if ($reader->text('status') === 'offline') {
+                    throw StripeError::rule('The reader is offline. Check that it has power and an internet connection.', null, 'terminal_reader_offline'); // As documented.
+                }
+                $act(Library::named($given), $reader, $version);
+            });
+        }
+
+        return [
+            ...$routes,
+            self::TEST_PATH.'present_payment_method' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->answer($request, $version, $id, self::TEST_PATH.'present_payment_method', function (array $given, Record $reader) use ($request): void {
+                foreach (['card', 'interac_present'] as $type) {
+                    if (isset($given[$type]) || ($given['type'] ?? null) === $type) {
+                        throw UnsupportedRequest::detail($request->method, $request->path, "a payment method of type {$type}");
+                    }
+                }
+                $number = is_array($given['card_present'] ?? null) ? $given['card_present']['number'] ?? null : null;
+                $card = TestCards::presented(is_string($number) ? $number : '4242424242424242')
+                    ?? throw UnsupportedRequest::detail($request->method, $request->path, 'a card number that is not one of the test cards for a reader that the fake knows');
+                $this->present($reader, $card, is_int($given['amount_tip'] ?? null) ? $given['amount_tip'] : 0);
+            }),
+            self::TEST_PATH.'succeed_input_collection' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->answer($request, $version, $id, self::TEST_PATH.'succeed_input_collection', function (array $given, Record $reader): void {
+                $this->enter($reader, [], ($given['skip_non_required_inputs'] ?? 'none') === 'all');
+            }),
+            self::TEST_PATH.'timeout_input_collection' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->answer($request, $version, $id, self::TEST_PATH.'timeout_input_collection', function (array $given, Record $reader): void {
+                $this->timeOut($reader);
+            }),
+        ];
+    }
+
+    /** The reader that a test means, whichever account it belongs to. */
+    public function named(string $id): Record
+    {
+        return $this->library->onAnyAccount('terminal.reader', $id) ?? throw new StripeFakeException("There is no reader '{$id}' in this test. Create it through stripe-php first.");
+    }
+
+    /**
+     * The customer holds a card against the reader.
+     *
+     * @param  string  $testCard  One of the names in TestCards.
+     * @param  string|null  $declineCode  What the bank says. The card decides when null.
+     */
+    public function present(Record $reader, string $testCard, int $tip = 0, ?string $declineCode = null): void
+    {
+        $action = $this->waiting($reader, ['process_payment_intent', 'collect_payment_method', 'process_setup_intent'])
+            ?? throw StripeError::rule('The reader is not waiting for a card.');
+        $card = new PresentedCard($reader->id, $reader->text('location'));
+        $card->declineCode = $declineCode;
+        $about = $reader->map('action')[$action];
+        $about = is_array($about) ? $about : [];
+        if ($action === 'process_setup_intent') {
+            $setup = $this->setupOf($reader);
+            $this->setups->present($setup, $testCard, $card, $reader->text('_allow_redisplay') ?? 'always'); // Older versions ask for customer_consent_collected.
+            $this->end($reader, $setup->lastSetupError, $setup->status === 'succeeded' ? ['generated_card' => $card->generatedCard, ...$about] : $about);
+
+            return;
+        }
+        $payment = $this->paymentOf($reader);
+        $payment->allowRedisplay = $reader->text('_allow_redisplay');
+        $method = $this->payments->present($payment, $testCard, $card, $tip);
+        if ($action === 'collect_payment_method') {
+            // It goes on waiting, for the application to confirm the payment.
+            $this->change($reader, ['collect_payment_method' => [...$about, 'payment_method' => $method]]);
+            $this->events->record('terminal.reader.action_updated', $reader);
+
+            return;
+        }
+        $this->payments->payOnReader($payment);
+        $this->end($reader, $payment->lastPaymentError);
+    }
+
+    /**
+     * The action fails on the reader itself, without the bank.
+     *
+     * @link https://docs.stripe.com/terminal/payments/collect-card-payment?terminal-sdk-platform=server-driven#handle-errors
+     */
+    public function fail(Record $reader, string $code, string $message): void
+    {
+        $this->end($reader, ['code' => $code, 'message' => $message]);
+    }
+
+    /**
+     * What the reader waits for, when it is one of these.
+     *
+     * @param  list<string>  $types
+     */
+    public function waiting(Record $reader, array $types): ?string
+    {
+        $action = $reader->map('action');
+        $type = is_string($action['type'] ?? null) ? $action['type'] : '';
+        $about = $action[$type] ?? null;
+        $hasCard = $type === 'collect_payment_method' && is_array($about) && isset($about['payment_method']);
+
+        return ($action['status'] ?? null) === 'in_progress' && in_array($type, $types, true) && ! $hasCard ? $type : null;
+    }
+
+    /**
+     * The customer answers what the reader asks.
+     *
+     * @link https://docs.stripe.com/terminal/features/collect-inputs?terminal-sdk-platform=server-driven
+     *
+     * @param  array<array-key, string|null>  $answers  In the order of the questions. Null skips one. What is not here gets the answer of Stripe's simulated reader.
+     */
+    public function enter(Record $reader, array $answers, bool $skipsOptional): void
+    {
+        $this->waiting($reader, ['collect_inputs']) ?? throw StripeError::rule('The reader is not collecting inputs.');
+        $asked = $reader->map('action')['collect_inputs'];
+        $asked = is_array($asked) ? $asked : [];
+        $inputs = [];
+        foreach (is_array($asked['inputs'] ?? null) ? array_values($asked['inputs']) : [] as $place => $input) {
+            $input = is_array($input) ? $input : [];
+            $isSkipped = array_key_exists($place, $answers) ? $answers[$place] === null : $skipsOptional && $input['required'] !== true;
+            $inputs[] = $isSkipped ? ['skipped' => true] + $input : self::answered($input, $answers[$place] ?? null);
+        }
+        $this->end($reader, null, ['inputs' => $inputs] + $asked);
+    }
+
+    public function timeOut(Record $reader): void
+    {
+        $this->waiting($reader, ['collect_inputs']) ?? throw StripeError::rule('The reader is not collecting inputs.');
+        $this->fail($reader, 'collect_inputs_timeout', 'Nobody answered on the reader in time.');
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $input
+     * @return array<array-key, mixed>
+     */
+    private static function answered(array $input, ?string $answer): array
+    {
+        $type = is_string($input['type'] ?? null) ? $input['type'] : '';
+        $asked = is_array($input[$type] ?? null) ? $input[$type] : [];
+        if ($type === 'selection') {
+            $choices = is_array($asked['choices'] ?? null) ? $asked['choices'] : [];
+            $chosen = array_values(array_filter($choices, fn (mixed $choice): bool => is_array($choice) && ($answer === null || $choice['id'] === $answer)))[0] ?? null;
+            if (! is_array($chosen)) {
+                throw new StripeFakeException("'{$answer}' is not the ID of a choice that the reader shows.");
+            }
+            $input[$type] = ['choices' => $choices, 'id' => $chosen['id'], 'text' => $chosen['text']];
+        } else {
+            $input[$type] = ['value' => $answer ?? self::ENTERED[$type] ?? ''];
+        }
+        if (is_array($input['toggles'] ?? null)) {
+            $input['toggles'] = array_map(fn (mixed $toggle): array => is_array($toggle) ? ['value' => $toggle['default_value'] ?? 'disabled'] + $toggle : [], $input['toggles']);
+        }
+
+        return $input;
+    }
+
+    /** @param  Closure(array<string, mixed>, Record, ApiVersion): void  $act */
+    private function answer(RecordedRequest $request, ApiVersion $version, string $id, string $endpoint, Closure $act): Response
+    {
+        $given = Input::read($request, $version, $endpoint);
+        $reader = $this->library->record('terminal.reader', $id, $request->account());
+        if ($reader === null || $reader->isDeleted) {
+            throw StripeError::noSuch(404, 'terminal.reader', $id, null);
+        }
+        $act($given, $reader, $version);
+        $shown = $reader->toArray($version);
+        if ($this->waiting($reader, ['confirm_payment_intent']) !== null) {
+            $payment = $this->paymentOf($reader, 'requires_confirmation');
+            $this->payments->payOnReader($payment);
+            $this->end($reader, $payment->lastPaymentError);
+        }
+
+        // Only these answers have it. Checked in Stripe test mode on 2026-12-29.
+        return new Response(200, is_array($shown['software'] ?? null) ? array_replace($shown, ['software' => ['device_asset_versions' => []] + $shown['software']]) : $shown);
+    }
+
+    /** @param  array<string, mixed>  $given */
+    private function process(array $given, Record $reader, ApiVersion $version): void
+    {
+        $payment = $this->payment($given, $reader, 'requires_payment_method');
+        self::ensureConsent($payment, $given['process_config'] ?? null, $version);
+        $this->start($reader, 'process_payment_intent', ['payment_intent' => $payment->id] + self::config($given, 'process_config'), $given['process_config'] ?? null);
+    }
+
+    /** @param  array<string, mixed>  $given */
+    private function collect(array $given, Record $reader, ApiVersion $version): void
+    {
+        $payment = $this->payment($given, $reader, 'requires_payment_method');
+        self::ensureConsent($payment, $given['collect_config'] ?? null, $version);
+        $this->start($reader, 'collect_payment_method', ['payment_intent' => $payment->id] + self::config($given, 'collect_config'), $given['collect_config'] ?? null);
+    }
+
+    /**
+     * The answer comes before the bank has said anything.
+     *
+     * @param  array<string, mixed>  $given
+     */
+    private function confirm(array $given, Record $reader): void
+    {
+        $payment = $this->payment($given, $reader, 'requires_confirmation');
+        $config = is_array($given['confirm_config'] ?? null) ? $given['confirm_config'] : [];
+        $this->start($reader, 'confirm_payment_intent', ['payment_intent' => $payment->id, 'confirm_config' => (object) $config], null);
+    }
+
+    /** @param  array<string, mixed>  $given */
+    private function save(array $given, Record $reader): void
+    {
+        $id = is_string($given['setup_intent'] ?? null) ? $given['setup_intent'] : '';
+        $setup = $this->setups->named($id, $reader->account) ?? throw StripeError::noSuch(400, 'setupintent', $id, 'setup_intent');
+        if (! in_array($setup->status, ['requires_payment_method', 'requires_confirmation'], true)) {
+            throw StripeError::rule("The reader cannot use this SetupIntent, because its status is {$setup->status}.");
+        }
+        self::ensureInPerson($setup->types);
+        // The specification does not have allow_redisplay in it.
+        $config = array_filter(['allow_redisplay' => $given['allow_redisplay'] ?? null], is_string(...)) + (is_array($given['process_config'] ?? null) ? $given['process_config'] : []);
+        $this->start($reader, 'process_setup_intent', ['setup_intent' => $setup->id] + ($config === [] ? [] : ['process_config' => $config]), $given);
+    }
+
+    /** Only Interac needs the card again for a refund. */
+    private function refund(): never
+    {
+        throw StripeError::rule('Only a payment of type interac_present is refunded on a reader. Create a refund for any other payment.');
+    }
+
+    /** @param  array<string, mixed>  $given */
+    private function display(array $given, Record $reader): void
+    {
+        if (! is_array($given['cart'] ?? null)) {
+            throw StripeError::rule('A reader display of type cart needs a cart.');
+        }
+        $this->start($reader, 'set_reader_display', ['cart' => $given['cart'] + ['tax' => 0], 'type' => 'cart'], null);
+    }
+
+    /** @param  array<string, mixed>  $given */
+    private function ask(array $given, Record $reader): void
+    {
+        $inputs = [];
+        foreach (is_array($given['inputs'] ?? null) ? $given['inputs'] : [] as $place => $input) {
+            $input = is_array($input) ? $input : [];
+            $type = is_string($input['type'] ?? null) ? $input['type'] : '';
+            $selection = is_array($input['selection'] ?? null) ? $input['selection'] : null;
+            if ($type === 'selection' && $selection === null) {
+                throw StripeError::missingParameter("inputs[{$place}][selection]");
+            }
+            $inputs[] = [
+                'custom_text' => (is_array($input['custom_text'] ?? null) ? $input['custom_text'] : []) + ['description' => null, 'skip_button' => null, 'submit_button' => null, 'title' => null],
+                'required' => $input['required'] ?? false,
+                'skipped' => false,
+                'toggles' => is_array($input['toggles'] ?? null)
+                    ? array_map(fn (mixed $toggle): array => (is_array($toggle) ? $toggle : []) + ['default_value' => null, 'description' => null, 'title' => null, 'value' => null], array_values($input['toggles']))
+                    : null,
+                'type' => $type,
+                $type => $type === 'selection'
+                    ? ['choices' => array_map(fn (mixed $choice): array => (is_array($choice) ? $choice : []) + ['style' => null], is_array($selection['choices'] ?? null) ? array_values($selection['choices']) : []), 'id' => null, 'text' => null]
+                    : ['value' => null],
+            ];
+        }
+        $this->start($reader, 'collect_inputs', ['inputs' => $inputs, 'metadata' => (object) (is_array($given['metadata'] ?? null) ? $given['metadata'] : [])], null);
+    }
+
+    /** @param  array<string, mixed>  $given */
+    private function cancel(array $given, Record $reader): void
+    {
+        $reader->values['action'] = null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $given
+     * @return array<string, array<array-key, mixed>>
+     */
+    private static function config(array $given, string $name): array
+    {
+        return is_array($given[$name] ?? null) ? [$name => $given[$name] + ['enable_customer_cancellation' => false, 'skip_tipping' => false]] : [];
+    }
+
+    /** @param  array<string, mixed>  $given */
+    private function payment(array $given, Record $reader, string $status): PaymentIntent
+    {
+        $id = is_string($given['payment_intent'] ?? null) ? $given['payment_intent'] : '';
+        $payment = $this->payments->named($id, $reader->account) ?? throw StripeError::noSuch(400, 'payment_intent', $id, 'payment_intent');
+        if ($payment->status !== $status) {
+            throw StripeError::rule("The reader needs a PaymentIntent whose status is {$status}, and this one is {$payment->status}.", null, 'intent_invalid_state');
+        }
+        self::ensureInPerson($payment->types);
+
+        return $payment;
+    }
+
+    /** Before 2024-09-30.acacia, Stripe takes the payment and does not save the card. Checked in Stripe test mode on 2026-12-29. */
+    private static function ensureConsent(PaymentIntent $payment, mixed $config, ApiVersion $version): void
+    {
+        $redisplay = is_array($config) ? $config['allow_redisplay'] ?? null : null;
+        if ($payment->setupFutureUsage !== null && ! in_array($redisplay, ['always', 'limited'], true) && ! $version->isBefore(ApiVersion::September2024)) {
+            throw StripeError::rule('Saving a card from a reader needs allow_redisplay, as always or limited.');
+        }
+    }
+
+    private static function ensureInPerson(PaymentTypes $types): void
+    {
+        if (! in_array(PaymentTypes::PRESENT, $types->types, true)) {
+            throw StripeError::rule('The payment method types have to include card_present for a reader.', null, 'payment_method_unsupported_type');
+        }
+    }
+
+    /** @param  array<string, mixed>  $about */
+    private function start(Record $reader, string $type, array $about, mixed $config): void
+    {
+        // A new action takes the place of one that still waits for the customer.
+        $reader->values['action'] = ['failure_code' => null, 'failure_message' => null, $type => $about, 'status' => 'in_progress', 'type' => $type];
+        $reader->values['_allow_redisplay'] = is_array($config) ? $config['allow_redisplay'] ?? null : null;
+    }
+
+    /** @param  array<string, mixed>  $values */
+    private function change(Record $reader, array $values): void
+    {
+        $reader->values['action'] = [...$reader->map('action'), ...$values];
+    }
+
+    /**
+     * @param  array<array-key, mixed>|null  $error
+     * @param  array<array-key, mixed>|null  $about  What the action was about. As it was when null.
+     */
+    private function end(Record $reader, ?array $error, ?array $about = null): void
+    {
+        $type = $reader->map('action')['type'] ?? '';
+        $this->change($reader, [
+            ...($about === null || ! is_string($type) ? [] : [$type => $about]),
+            'failure_code' => $error['code'] ?? null,
+            'failure_message' => $error['message'] ?? null,
+            'status' => $error === null ? 'succeeded' : 'failed',
+        ]);
+        $this->events->record($error === null ? 'terminal.reader.action_succeeded' : 'terminal.reader.action_failed', $reader);
+    }
+
+    private function paymentOf(Record $reader, string $status = 'requires_payment_method'): PaymentIntent
+    {
+        $id = $this->idIn($reader, 'payment_intent');
+        $payment = $this->payments->named($id, $reader->account);
+
+        return $payment?->status === $status ? $payment : throw StripeError::rule("The payment {$id} can no longer be paid on the reader.", null, 'intent_invalid_state');
+    }
+
+    private function setupOf(Record $reader): SetupIntent
+    {
+        $id = $this->idIn($reader, 'setup_intent');
+        $setup = $this->setups->named($id, $reader->account);
+
+        return $setup !== null && ! in_array($setup->status, ['succeeded', 'canceled'], true) ? $setup : throw StripeError::rule("The setup {$id} can no longer be used on the reader.", null, 'intent_invalid_state');
+    }
+
+    private function idIn(Record $reader, string $name): string
+    {
+        $action = $reader->map('action');
+        $about = is_string($action['type'] ?? null) ? $action[$action['type']] ?? null : null;
+        $id = is_array($about) ? $about[$name] ?? null : null;
+
+        return is_string($id) ? $id : '';
+    }
+}

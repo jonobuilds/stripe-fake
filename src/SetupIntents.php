@@ -55,7 +55,7 @@ final class SetupIntents implements Endpoints
         $request = $this->tokens->replace($request, 'setup_intent');
         $params = Parameters::read($request, $version, self::CREATE, [
             'automatic_payment_methods', 'confirm', 'customer', 'description', 'metadata', 'payment_method',
-            'payment_method_types', 'return_url', 'usage', 'allowed_payment_method_types', 'mandate_data', 'payment_method_options',
+            'payment_method_types', 'return_url', 'usage', 'allowed_payment_method_types', 'mandate_data', 'payment_method_options', 'flow_directions',
         ]);
         $setup = new SetupIntent(
             usage: $params->oneOf('usage', ['off_session', 'on_session']) ?? 'off_session',
@@ -66,7 +66,13 @@ final class SetupIntents implements Endpoints
         $setup->description = $params->string('description');
         $setup->metadata = $params->map('metadata');
 
-        $setup->types = $this->types(PaymentTypes::read($params, [PaymentTypes::CARD, ...PaymentTypes::debits()]), $params);
+        $setup->directions = $params->has('flow_directions') ? $params->strings('flow_directions') : null;
+        foreach ($setup->directions ?? [] as $place => $direction) {
+            if (! in_array($direction, ['inbound', 'outbound'], true)) {
+                throw StripeError::rule('A direction is inbound or outbound.', "flow_directions[{$place}]"); // Checked in Stripe test mode on 2026-12-29.
+            }
+        }
+        $setup->types = $this->types(PaymentTypes::read($params, [PaymentTypes::CARD, PaymentTypes::PRESENT, ...PaymentTypes::debits()]), $params);
 
         $confirm = $params->boolean('confirm');
         if (! $confirm && $params->has('mandate_data')) {
@@ -290,16 +296,52 @@ final class SetupIntents implements Endpoints
         }
         $type = $card?->type() ?? PaymentTypes::CARD;
         $isFailed = $status === 'failed'; // Stripe test mode then says nothing about the card. Checked on 2026-12-28.
-        $details = $card === null || $isFailed || $type !== PaymentTypes::CARD ? [] : $card->inSetupAttempt($setup->hadSavedCard ? 'unchecked' : 'pass');
+        if ($card?->presented !== null) {
+            $details = $card->presented->inSetupAttempt() + ($isFailed ? [] : ['emv_auth_data' => '8A023030']);
+        } else {
+            $details = $card === null || $isFailed || $type !== PaymentTypes::CARD ? [] : $card->inSetupAttempt($setup->hadSavedCard ? 'unchecked' : 'pass');
+        }
         $this->library->add(new Record('setup_attempt', $setup->latestAttempt, $setup->account, [
             'customer' => $setup->customer,
+            'flow_directions' => $setup->directions,
             'payment_method' => $card->id ?? $setup->paymentMethod,
-            'payment_method_details' => PaymentTypes::isDebit($type) ? [$type => new stdClass, 'type' => $type] : ['card' => $details + array_fill_keys(['brand', 'checks', 'country', 'exp_month', 'exp_year', 'fingerprint', 'funding', 'last4', 'network', 'three_d_secure', 'wallet'], null), 'type' => 'card'],
+            'payment_method_details' => match (true) {
+                $type === PaymentTypes::PRESENT => [$type => $details, 'type' => $type],
+                PaymentTypes::isDebit($type) => [$type => new stdClass, 'type' => $type],
+                default => ['card' => $details + array_fill_keys(['brand', 'checks', 'country', 'exp_month', 'exp_year', 'fingerprint', 'funding', 'last4', 'network', 'three_d_secure', 'wallet'], null), 'type' => 'card'],
+            },
             'setup_error' => $isFailed ? $setup->lastSetupError : null,
             'setup_intent' => $setup->id,
             'status' => $status,
             'usage' => $setup->usage,
         ]));
+    }
+
+    /**
+     * The customer held a card against a reader to save it. Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/terminal/features/saving-payment-details/save-directly
+     */
+    public function present(SetupIntent $setup, string $testCard, PresentedCard $presented, string $allowRedisplay): void
+    {
+        $card = $this->vault->makeCard($testCard, $setup->account, $presented);
+        $card->isUsed = $card->isSpent = true;
+        $setup->start();
+        $presented->setupAttempt = $setup->latestAttempt;
+        $generated = $this->vault->generateCard($card, $presented, $setup->usage, $allowRedisplay);
+        $code = $presented->declineCode ?? TestCards::decline($testCard);
+        if ($code !== null) {
+            $setup->fail(CardDecline::error($code));
+            $this->note($setup, 'failed', $card);
+            $this->events->setup($setup);
+
+            return;
+        }
+        $setup->paymentMethod = $card->id;
+        $setup->mandate = Id::make('mandate');
+        $setup->succeed();
+        $this->vault->save($generated->id, $setup->usage, $setup->customer);
+        $this->announce($setup);
     }
 
     public function typeOf(SetupIntent $setup): string

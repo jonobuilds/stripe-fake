@@ -46,6 +46,13 @@ final class StripeFake
         private readonly CatalogueImports $catalogueImports,
         private readonly ClaimableSandboxes $claimableSandboxes,
         private readonly Signals $signals,
+        private readonly ReaderActions $readerActions,
+        private readonly Identity $identity,
+        private readonly Issuing $issuing,
+        private readonly IssuedPurchases $issuedPurchases,
+        private readonly Climate $climate,
+        private readonly FinancialConnections $connections,
+        private readonly Reports $reports,
         private readonly Outbox $outbox,
         private readonly Pages $pages,
         private readonly Calendar $calendar,
@@ -173,6 +180,16 @@ final class StripeFake
         $catalogueImports = new CatalogueImports($moneyObjects, $thinEvents);
         $claimableSandboxes = new ClaimableSandboxes($moneyObjects);
         $signals = new Signals($library, $thinEvents);
+        $identity = new Identity($library, $events);
+        $issuing = new Issuing($library, $events);
+        $issuedPurchases = new IssuedPurchases($library, $events);
+        $climate = new Climate($library, $events, $balance);
+        $connections = new FinancialConnections($library, $events);
+        $files = new Files($library, $events);
+        $reports = new Reports($library, $events, $files);
+        $treasury = new Treasury($library, $events);
+        $flows = new TreasuryFlows($library, $events, $treasury);
+        $readerActions = new ReaderActions($library, $events, $paymentIntents, $setupIntents);
         $timePassing = new TimePassing($library, $vault, $billing, $renewals, $schedules, $events);
         $invoices = new Invoices($vault, $billing, $paymentIntents, $planReader, $events, $discounts, $taxRates, $accounts);
         $quotes = new Quotes($library, $vault, $billing, $subscriptions, $schedules, $basketReader, $discounts, $events, $accounts, $taxRates);
@@ -193,7 +210,17 @@ final class StripeFake
             $catalogueImports,
             $claimableSandboxes,
             $signals,
-            new Files($library, $events),
+            new Terminal($library, $events),
+            $readerActions,
+            $identity,
+            $issuing,
+            $issuedPurchases,
+            $climate,
+            $connections,
+            $reports,
+            $files,
+            $treasury,
+            $flows,
             new ValueLists($library, $events),
             new Plans($catalogue, $events),
             new UsageRecords($billing, $usage),
@@ -281,9 +308,16 @@ final class StripeFake
             $catalogueImports,
             $claimableSandboxes,
             $signals,
+            $readerActions,
+            $identity,
+            $issuing,
+            $issuedPurchases,
+            $climate,
+            $connections,
+            $reports,
             new Outbox($library, $events, $thinEvents),
             new Pages($library, $billing, $checkout, $paymentLinks, $paymentIntents, $setupIntents, $events, $inside),
-            new Calendar(new Clock, [$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), $sharedTokens, $quotes, $disputes, $balance, $payouts, $topUps]),
+            new Calendar(new Clock, [$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), $sharedTokens, $quotes, $disputes, $balance, $payouts, $topUps, $issuedPurchases, $reports, $flows]),
             $timePassing,
             $requestFailures,
             $previous,
@@ -659,6 +693,97 @@ final class StripeFake
     public function topUp(string $id): TopUpTimes
     {
         return new TopUpTimes($this->topUps, $id);
+    }
+
+    /**
+     * What a customer does at a reader for payments in person, after your application gave it something to do.
+     *
+     * @link https://docs.stripe.com/terminal
+     */
+    public function reader(string $id): ReaderTimes
+    {
+        return new ReaderTimes($this->readerActions, $this->events, $this->readerActions->named($id));
+    }
+
+    /**
+     * What a person does on Stripe's page for a verification session, and what Stripe finds.
+     *
+     * @link https://docs.stripe.com/identity
+     */
+    public function verification(string $id): VerificationTimes
+    {
+        return new VerificationTimes($this->identity, $this->events, $this->identity->named($id) ?? throw new StripeFakeException("There is no verification session {$id} in this test."));
+    }
+
+    /**
+     * What a person does with a card that your application issued.
+     *
+     * @link https://docs.stripe.com/issuing
+     */
+    public function issuedCard(string $id): IssuedCardTimes
+    {
+        return new IssuedCardTimes($this->issuing, $this->issuedPurchases, $this->events, $this->issuing->named($id) ?? throw new StripeFakeException("There is no issued card {$id} in this test."));
+    }
+
+    /**
+     * What happens to an order of carbon removal after your application placed it.
+     *
+     * @link https://docs.stripe.com/climate/orders
+     */
+    public function climateOrder(string $id): ClimateOrderTimes
+    {
+        return new ClimateOrderTimes($this->climate, $this->events, $this->climate->named($id) ?? throw new StripeFakeException("There is no Climate order {$id} in this test."));
+    }
+
+    /**
+     * A customer connects a bank account on Stripe's page, for a Financial Connections session of your application.
+     *
+     * @link https://docs.stripe.com/financial-connections
+     *
+     * @param  array{category?: string, display_name?: string|null, institution_name?: string, last4?: string|null, subcategory?: string, supported_payment_method_types?: list<string>}  $details  Of the account. The rest is the test bank of Stripe.
+     */
+    public function connectBank(string $session, array $details = []): ConnectedBankTimes
+    {
+        $record = $this->connections->sessionNamed($session) ?? throw new StripeFakeException("There is no Financial Connections session {$session} in this test.");
+
+        return new ConnectedBankTimes($this->connections, $this->events, $this->connections->connect($record, $details));
+    }
+
+    /** What happens to a bank account that a customer connected. */
+    public function connectedBank(string $id): ConnectedBankTimes
+    {
+        return new ConnectedBankTimes($this->connections, $this->events, $this->connections->named($id) ?? throw new StripeFakeException("There is no connected bank account {$id} in this test."));
+    }
+
+    /**
+     * What becomes of a financial report that your application asked for.
+     *
+     * @link https://docs.stripe.com/reports/api
+     */
+    public function reportRun(string $id): ReportRunTimes
+    {
+        return new ReportRunTimes($this->reports, $this->events, $this->reports->named($id) ?? throw new StripeFakeException("There is no report run {$id} in this test."));
+    }
+
+    /**
+     * Sigma runs a query that you scheduled in the dashboard.
+     *
+     * @link https://docs.stripe.com/sigma/scheduled-queries
+     *
+     * @param  string  $csv  What it found. The file says how large it is, but the fake does not serve what is in it.
+     * @param  string|null  $error  Why it failed.
+     */
+    public function runScheduledQuery(string $title, string $sql, string $csv = '', ?string $error = null): WebhookEvent
+    {
+        $this->reports->runQuery($title, $sql, $csv, $error);
+
+        return $this->events->last('sigma.scheduled_query_run.created');
+    }
+
+    /** What the card network decides about a purchase with an issued card that your application disputed. */
+    public function issuedDispute(string $id): IssuedDisputeTimes
+    {
+        return new IssuedDisputeTimes($this->issuedPurchases, $this->issuedPurchases->disputeNamed($id) ?? throw new StripeFakeException("There is no dispute {$id} of an issued card in this test."));
     }
 
     /**

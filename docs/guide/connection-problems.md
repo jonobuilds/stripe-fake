@@ -74,9 +74,9 @@ stripe-php can retry requests by itself. Its own HTTP client does that, and the 
 When your code calls an endpoint that the fake does not support, the test fails, even if your code catches the exception. Use the `respondTo` method to register an answer of your own:
 
 ```php
-$stripe->respondTo('POST', '/v1/issuing/cards', [
-    'id' => 'ic_1',
-    'object' => 'issuing.card',
+$stripe->respondTo('POST', '/v1/forwarding/requests', [
+    'id' => 'fwdreq_1',
+    'object' => 'forwarding.request',
 ]);
 ```
 

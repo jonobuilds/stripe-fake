@@ -1,0 +1,221 @@
+<?php
+
+declare(strict_types=1);
+
+use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
+use Stripe\Exception\InvalidRequestException;
+use Stripe\StripeObject;
+
+/*
+ * Financial accounts: https://docs.stripe.com/treasury/connect/legacy/v1
+ * All of it follows the documentation, because Stripe test mode only has it for accounts with Treasury.
+ */
+
+beforeEach(function () {
+    $this->fake = StripeFake::install();
+});
+
+/** A financial account with all features. */
+function vault(int $money = 0): string
+{
+    $asked = ['requested' => true];
+    $id = stripe()->treasury->financialAccounts->create(['supported_currencies' => ['usd'], 'features' => [
+        'financial_addresses' => ['aba' => $asked], 'inbound_transfers' => ['ach' => $asked], 'intra_stripe_flows' => $asked,
+        'outbound_payments' => ['ach' => $asked, 'us_domestic_wire' => $asked], 'outbound_transfers' => ['ach' => $asked],
+    ]])->id;
+    if ($money > 0) {
+        treasury('received_credits', ['amount' => $money, 'financial_account' => $id, 'network' => 'ach']);
+    }
+
+    return $id;
+}
+
+/** @param  array<string, mixed>  $params */
+function treasury(string $path, array $params = []): StripeObject
+{
+    return stripe()->request('post', "/v1/test_helpers/treasury/{$path}", $params + (isset($params['amount']) ? ['currency' => 'usd'] : []), []);
+}
+
+/** @param  array<string, mixed>  $params */
+function payFrom(string $account, int $amount, array $params = []): StripeObject
+{
+    return stripe()->treasury->outboundPayments->create($params + ['financial_account' => $account, 'amount' => $amount, 'currency' => 'usd', 'destination_payment_method' => 'pm_usBankAccount']);
+}
+
+/** @return array{int, int, int} */
+function moneyIn(string $account): array
+{
+    $balance = stripe()->treasury->financialAccounts->retrieve($account)->balance;
+
+    return [$balance->cash->usd, $balance->inbound_pending->usd, $balance->outbound_pending->usd];
+}
+
+it('opens a financial account', function () {
+    $account = stripe()->treasury->financialAccounts->create(['supported_currencies' => ['usd'], 'features' => ['financial_addresses' => ['aba' => ['requested' => true]]]]);
+    expect($account->status)->toBe('open')
+        ->and($account->pending_features)->toBe(['financial_addresses.aba'])
+        ->and($account->financial_addresses)->toBe([])
+        ->and(isset($account->features))->toBeFalse();
+
+    $account = stripe()->treasury->financialAccounts->retrieve($account->id, ['expand' => ['features', 'financial_addresses.aba.account_number']]);
+    expect($account->active_features)->toBe(['financial_addresses.aba'])
+        ->and($account->features->financial_addresses->aba->status)->toBe('active')
+        ->and($account->financial_addresses[0]->aba->account_number)->toEndWith($account->financial_addresses[0]->aba->account_number_last4)
+        ->and($this->fake->lastEvent('treasury.financial_account.features_status_updated')->decoded()->data->previous_attributes->pending_features)->toBe(['financial_addresses.aba']);
+});
+
+it('changes the features and closes the account', function () {
+    $id = vault();
+    stripe()->treasury->financialAccounts->updateFeatures($id, ['intra_stripe_flows' => ['requested' => false], 'card_issuing' => ['requested' => true]]);
+    expect(stripe()->treasury->financialAccounts->retrieve($id)->active_features)->toContain('card_issuing')->not->toContain('intra_stripe_flows')
+        ->and(stripe()->treasury->financialAccounts->retrieveFeatures($id)->card_issuing->status)->toBe('active');
+
+    if (! Version::has('Treasury\FinancialAccount', 'close')) {
+        return;
+    }
+    $closed = stripe()->treasury->financialAccounts->close($id);
+    expect($closed->status)->toBe('closed')
+        ->and($closed->status_details->closed->reasons)->toBe(['closed_by_platform'])
+        ->and(fn () => stripe()->treasury->financialAccounts->close($id))->toThrow(InvalidRequestException::class, 'is closed')
+        ->and(fn () => stripe()->treasury->financialAccounts->close(vault(100)))->toThrow(InvalidRequestException::class, 'has to be zero');
+});
+
+it('pays someone', function () {
+    $account = vault(5000);
+    $payment = payFrom($account, 2000, ['statement_descriptor' => 'Rent']);
+    expect($payment->status)->toBe('processing')->and($payment->cancelable)->toBeTrue()->and(moneyIn($account))->toBe([3000, 0, 2000]);
+
+    treasury("outbound_payments/{$payment->id}/post");
+
+    $payment = stripe()->treasury->outboundPayments->retrieve($payment->id, ['expand' => ['transaction.entries', 'transaction.flow_details']]);
+    expect($payment->status)->toBe('posted')
+        ->and($payment->status_transitions->posted_at)->toBeInt()
+        ->and(moneyIn($account))->toBe([3000, 0, 0])
+        ->and($payment->transaction->status)->toBe('posted')
+        ->and($payment->transaction->amount)->toBe(-2000)
+        ->and($payment->transaction->description)->toBe('Jenny Rosen (6789) | Outbound payment | Rent')
+        ->and($payment->transaction->flow_details->outbound_payment->id)->toBe($payment->id)
+        ->and(array_map(fn ($entry) => $entry->type, $payment->transaction->entries->data))->toBe(['outbound_payment_posting', 'outbound_payment'])
+        ->and($this->fake->lastEvent('treasury.outbound_payment.posted')->decoded()->data->previous_attributes->status)->toBe('processing');
+});
+
+it('gives the money back when a payment does not arrive', function (string $step, string $status, int $cash) {
+    $account = vault(5000);
+    $payment = payFrom($account, 2000);
+
+    $step === 'cancel' ? stripe()->treasury->outboundPayments->cancel($payment->id) : treasury("outbound_payments/{$payment->id}/{$step}");
+
+    $payment = stripe()->treasury->outboundPayments->retrieve($payment->id);
+    expect($payment->status)->toBe($status)
+        ->and(moneyIn($account))->toBe([$cash, 0, 0])
+        ->and($this->fake->lastEvent("treasury.outbound_payment.{$status}")->decoded()->data->object->id)->toBe($payment->id)
+        ->and(stripe()->treasury->transactions->all(['financial_account' => $account])->data)->toHaveCount($step === 'return' ? 3 : 2);
+})->with([['cancel', 'canceled', 5000], ['fail', 'failed', 5000], ['return', 'returned', 5000]]);
+
+it('lets the test bank accounts decide when time passes', function (string $method, string $status, int $cash) {
+    $account = vault(5000);
+    $transfer = stripe()->treasury->outboundTransfers->create(['financial_account' => $account, 'amount' => 1000, 'currency' => 'usd', 'destination_payment_method' => $method]);
+
+    $this->fake->timePasses('5 days');
+
+    expect(stripe()->treasury->outboundTransfers->retrieve($transfer->id)->status)->toBe($status)
+        ->and(moneyIn($account)[0])->toBe($cash);
+})->with([
+    ['pm_usBankAccount', 'posted', 4000], ['pm_usBankAccount_processing', 'processing', 4000], ['pm_usBankAccount_canceledByUser', 'canceled', 5000],
+    ['pm_usBankAccount_internalFailure', 'failed', 5000], ['pm_usBankAccount_noAccount', 'returned', 5000], ['pm_usBankAccount_expectedArrivalDateUpdated', 'posted', 4000],
+]);
+
+it('pays a bank account that the request describes', function () {
+    $account = vault(5000);
+    $payment = payFrom($account, 1000, ['destination_payment_method' => null, 'destination_payment_method_options' => ['us_bank_account' => ['network' => 'us_domestic_wire']], 'destination_payment_method_data' => [
+        'type' => 'us_bank_account', 'billing_details' => ['name' => 'Sam'], 'us_bank_account' => ['account_number' => '000111111113', 'routing_number' => '110000000', 'account_holder_type' => 'company'],
+    ]]);
+    expect($payment->destination_payment_method_details->us_bank_account->last4)->toBe('1113')
+        ->and($payment->destination_payment_method_details->us_bank_account->network)->toBe('us_domestic_wire');
+
+    $this->fake->timePasses('3 days');
+    expect(stripe()->treasury->outboundPayments->retrieve($payment->id)->returned_details->code)->toBe('account_closed');
+});
+
+it('pays another financial account at once', function () {
+    [$from, $to] = [vault(5000), vault()];
+    $payment = payFrom($from, 1500, ['destination_payment_method' => null, 'destination_payment_method_data' => ['type' => 'financial_account', 'financial_account' => $to]]);
+
+    $credit = stripe()->treasury->receivedCredits->all(['financial_account' => $to, 'expand' => ['data.linked_flows.source_flow_details']])->data[0];
+    expect(stripe()->treasury->outboundPayments->retrieve($payment->id)->status)->toBe('posted')
+        ->and([moneyIn($from)[0], moneyIn($to)[0]])->toBe([3500, 1500])
+        ->and($credit->network)->toBe('stripe')
+        ->and($credit->linked_flows->source_flow)->toBe($payment->id)
+        ->and($credit->linked_flows->source_flow_details->outbound_payment->amount)->toBe(1500);
+
+    $reversal = stripe()->treasury->creditReversals->create(['received_credit' => $credit->id]);
+    expect([moneyIn($from)[0], moneyIn($to)[0]])->toBe([5000, 0])
+        ->and(stripe()->treasury->creditReversals->retrieve($reversal->id)->status)->toBe('posted');
+});
+
+it('brings money from a bank account', function () {
+    $account = vault();
+    $pull = fn (string $method) => stripe()->treasury->inboundTransfers->create(['financial_account' => $account, 'amount' => 1000, 'currency' => 'usd', 'origin_payment_method' => $method]);
+    $transfer = $pull('pm_usBankAccount');
+    expect($transfer->status)->toBe('processing')->and($transfer->transaction)->toBeNull()->and(moneyIn($account)[0])->toBe(0);
+
+    treasury("inbound_transfers/{$transfer->id}/succeed");
+    expect(moneyIn($account)[0])->toBe(1000);
+
+    $returned = treasury("inbound_transfers/{$transfer->id}/return");
+    expect($returned->status)->toBe('succeeded')
+        ->and($returned->returned)->toBeTrue()
+        ->and(stripe()->treasury->receivedDebits->retrieve($returned->linked_flows->received_debit)->linked_flows->inbound_transfer)->toBe($transfer->id)
+        ->and(moneyIn($account)[0])->toBe(0);
+
+    $failing = $pull('pm_usBankAccount_insufficientFunds');
+    $this->fake->timePasses('3 days');
+    expect(stripe()->treasury->inboundTransfers->retrieve($failing->id)->failure_details->code)->toBe('insufficient_funds')
+        ->and(stripe()->treasury->inboundTransfers->cancel($pull('pm_usBankAccount')->id)->status)->toBe('canceled');
+});
+
+it('reverses what others sent and took', function () {
+    $account = vault(5000);
+    $credit = stripe()->treasury->receivedCredits->all(['financial_account' => $account])->data[0];
+    $debit = treasury('received_debits', ['amount' => 700, 'financial_account' => $account, 'network' => 'ach']);
+    expect(moneyIn($account))->toBe([4300, 0, 0]);
+
+    $back = stripe()->treasury->debitReversals->create(['received_debit' => $debit->id]);
+    expect($back->status)->toBe('processing')->and(moneyIn($account))->toBe([4300, 700, 0]);
+    $this->fake->timePasses('25 hours');
+    expect(stripe()->treasury->debitReversals->retrieve($back->id)->status)->toBe('succeeded')->and(moneyIn($account))->toBe([5000, 0, 0]);
+
+    stripe()->treasury->creditReversals->create(['received_credit' => $credit->id]);
+    expect(moneyIn($account))->toBe([0, 0, 5000])
+        ->and(fn () => stripe()->treasury->creditReversals->create(['received_credit' => $credit->id]))->toThrow(InvalidRequestException::class, 'already_reversed');
+    $this->fake->timePasses('25 hours');
+    expect(moneyIn($account))->toBe([0, 0, 0])
+        ->and($this->fake->lastEvent('treasury.credit_reversal.posted')->decoded()->data->object->status)->toBe('posted');
+});
+
+it('fails a debit without enough money', function () {
+    $account = vault(100);
+    $debit = treasury('received_debits', ['amount' => 700, 'financial_account' => $account, 'network' => 'ach']);
+
+    expect($debit->status)->toBe('failed')
+        ->and($debit->failure_code)->toBe('insufficient_funds')
+        ->and($debit->transaction)->toBeNull()
+        ->and(moneyIn($account)[0])->toBe(100);
+});
+
+it('refuses what Stripe does not allow', function (Closure $do, string $problem) {
+    expect(fn () => $do(vault(100)))->toThrow(InvalidRequestException::class, $problem);
+})->with([
+    'too much money' => [fn (string $account) => payFrom($account, 101), 'does not have this much money'],
+    'another currency' => [fn (string $account) => payFrom($account, 1, ['currency' => 'gbp']), 'only moves usd'],
+    'a card' => [fn (string $account) => payFrom($account, 1, ['destination_payment_method' => stripe()->paymentMethods->create(['type' => 'card', 'card' => ['token' => 'tok_visa']])->id]), 'US bank accounts only'],
+    'an unknown bank account' => [fn (string $account) => payFrom($account, 1, ['destination_payment_method' => 'pm_nope']), 'pm_nope'],
+    'a feature that nobody asked for' => [fn (string $account) => stripe()->treasury->outboundTransfers->create(['financial_account' => $account, 'amount' => 1, 'currency' => 'usd', 'destination_payment_method' => 'pm_usBankAccount', 'destination_payment_method_options' => ['us_bank_account' => ['network' => 'us_domestic_wire']]]), 'outbound_transfers.us_domestic_wire'],
+    'an unknown account' => [fn () => payFrom('fa_nope', 1), 'fa_nope'],
+    'a payment that is over' => [function (string $account) {
+        $id = payFrom($account, 1)->id;
+        treasury("outbound_payments/{$id}/post");
+        stripe()->treasury->outboundPayments->cancel($id);
+    }, 'status posted'],
+]);

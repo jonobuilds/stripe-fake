@@ -24,7 +24,7 @@ Plan these first. They are used in order, and one that is never used fails the t
 | [Too many requests](/guide/connection-problems#rate-limits) | `$stripe->nextRequest()->isRateLimited()` |
 | [Automatic tax](/guide/invoices#automatic-tax) | `$stripe->chargesTax(20)` |
 | [An amount below Stripe's minimum](/guide/payments#minimum-amounts) | `$stripe->acceptsSmallAmounts()` |
-| [An endpoint the fake does not support](/guide/connection-problems#unsupported-endpoints) | `$stripe->respondTo('POST', '/v1/issuing/cards', [...])` |
+| [An endpoint the fake does not support](/guide/connection-problems#unsupported-endpoints) | `$stripe->respondTo('POST', '/v1/forwarding/requests', [...])` |
 
 ## What the customer does
 
@@ -60,5 +60,19 @@ Your code makes no request for these, so it learns the result from a webhook or 
 | [A disputed payment](/guide/disputes) | `$stripe->disputePayment($id)` |
 | [Money that can be paid out](/guide/balance) | `$stripe->fundsBecomeAvailable()` |
 | [A payout that arrives](/guide/balance#payouts) | `$stripe->payout($id)->arrives()` |
+
+## Other products
+
+| To test | Call |
+| --- | --- |
+| [A card held against a reader](/guide/terminal#taking-a-payment) | `$stripe->reader($id)->presentsCard()` |
+| [A card that is declined there](/guide/terminal#declined-cards) | `$stripe->reader($id)->declines('insufficient_funds')` |
+| [A person who is verified](/guide/identity) | `$stripe->verification($id)->verifies()` |
+| [A document that has expired](/guide/identity#checks-that-fail) | `$stripe->verification($id)->fails('document_expired')` |
+| [A purchase with an issued card](/guide/issuing#approving-purchases) | `$stripe->issuedCard($id)->requests(5000)` |
+| [A dispute about such a purchase](/guide/issuing#disputes) | `$stripe->issuedDispute($id)->isWon()` |
+| [A customer who connects a bank account](/guide/bank-connections) | `$stripe->connectBank($id)` |
+| [A report that is ready](/guide/reports) | `$stripe->reportRun($id)->succeeds()` |
+| [Carbon removal that is delivered](/guide/climate#what-happens-to-an-order) | `$stripe->climateOrder($id)->isDelivered()` |
 
 The [API reference](/reference/api/) has every method, with its parameters.

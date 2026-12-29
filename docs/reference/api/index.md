@@ -76,6 +76,17 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | [`subscription()`](./subscriptions#subscription) | Renewals, retries, trials and the end of a subscription. |
 | [`subscriptionSchedule()`](./subscriptions#subscription-schedule) | A schedule starts, and its phases end. |
 
+## Other products
+
+| Method | What it does |
+| --- | --- |
+| [`reader()`](./other-products#reader) | A customer holds their card against a reader of Terminal. |
+| [`verification()`](./other-products#verification) | A person proves who they are to Identity, or fails to. |
+| [`issuedCard()`](./other-products#issued-card) and [`issuedDispute()`](./other-products#issued-dispute) | Someone pays with a card of Issuing, and disputes are decided. |
+| [`connectBank()`](./other-products#connect-bank) and [`connectedBank()`](./other-products#connected-bank) | A customer connects a bank account, and the bank answers. |
+| [`reportRun()`](./other-products#report-run) and [`runScheduledQuery()`](./other-products#run-scheduled-query) | A financial report or a query of Sigma is ready. |
+| [`climateOrder()`](./other-products#climate-order) | Carbon removal is delivered, delayed or cancelled. |
+
 ## Accounts and Stripe's v2 API
 
 | Method | What it does |

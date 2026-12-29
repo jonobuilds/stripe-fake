@@ -26,10 +26,15 @@ final readonly class Expansion
 
     /** Objects that are always whole. */
     private const WHOLE = [
+        'identity.verification_report.document.number' => 'identity.verification_report.document.number',
+        'identity.verification_report.id_number.id_number' => 'identity.verification_report.id_number.id_number',
+        'identity.verification_session.verified_outputs.id_number' => 'identity.verification_session.verified_outputs.id_number',
         'customer.discount' => 'discount',
         'invoice.discount' => 'discount',
         'invoice.parent.subscription_details' => 'invoice.parent.subscription_details',
         'invoiceitem.price' => 'price',
+        'issuing.authorization.card' => 'issuing.card',
+        'issuing.card.cardholder' => 'issuing.cardholder',
         'line_item.price' => 'price',
         'subscription.discount' => 'discount',
         'subscription_item.price' => 'price',
@@ -45,6 +50,17 @@ final readonly class Expansion
         'checkout.session.line_items' => 'item',
         'payment_link.line_items' => 'item',
         'quote.line_items' => 'item',
+    ];
+
+    /**
+     * Results of a verification that Stripe only shows to a restricted key. Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/identity/access-verification-results
+     */
+    private const SENSITIVE = [
+        'identity.verification_report.document.dob', 'identity.verification_report.document.expiration_date', 'identity.verification_report.document.number',
+        'identity.verification_report.id_number.dob', 'identity.verification_report.id_number.id_number',
+        'identity.verification_session.verified_outputs.dob', 'identity.verification_session.verified_outputs.id_number',
     ];
 
     /** API versions from 2025-03-31.basil no longer have these, and leave them out without an error. Checked in Stripe test mode on 2026-12-28. */
@@ -139,6 +155,9 @@ final readonly class Expansion
             if (in_array($step, self::REMOVED[$kind] ?? [], true)) {
                 $links += Specification::links($kind, ApiVersion::February2025) ?? []; // The last version that had it.
             }
+            if (in_array("{$kind}.{$step}", self::SENSITIVE, true) && ! str_starts_with($request->headers['Authorization'] ?? '', 'Bearer rk_')) {
+                throw StripeError::restrictedKeyNeeded();
+            }
             $kind = self::MANY[$step] ?? $links[$step] ?? self::WHOLE["{$kind}.{$step}"] ?? (array_key_exists($step, $links) ? "{$kind}.{$step}" : throw StripeError::notExpandable($name));
         }
     }
@@ -156,6 +175,13 @@ final readonly class Expansion
         $owner = is_string($object['id'] ?? null) ? [$kind, $object['id']] : $owner;
         if (! $version->isBefore(ApiVersion::March2025) && in_array($field, self::REMOVED[$kind] ?? [], true)) {
             return $object;
+        }
+        $isVerification = in_array("{$kind}.{$field}", self::SENSITIVE, true) || "{$kind}.{$field}" === 'identity.verification_session.verified_outputs';
+        if ($isVerification && ! array_key_exists($field, $object)) { // Null when there is no result yet.
+            [$of, $id] = $owner ?? ['', ''];
+            $name = substr("{$kind}.{$field}", strlen($of) + 1);
+            $record = $this->library->record($of, $id, $account);
+            $object[$field] = $name === $field && $record !== null ? Specification::hidden($of, $field, $record->values, $version) : $record->values[$name] ?? null;
         }
         if (! array_key_exists($field, $object) && $this->isAbsent($kind, $field, $object['id'] ?? null, $account, $version)) {
             return $object;
@@ -191,7 +217,7 @@ final readonly class Expansion
             return $object;
         }
         if (is_array($value) && array_is_list($value) && $rest !== []) { // Such as total_tax_amounts.tax_rate, for which there may be no tax.
-            $object[$field] = array_map(fn (mixed $entry): mixed => is_array($entry) ? $this->expand($entry, $rest, "{$kind}.{$field}", $account, $version, $refuse) : $entry, $value);
+            $object[$field] = array_map(fn (mixed $entry): mixed => is_array($entry) ? $this->expand($entry, $rest, "{$kind}.{$field}", $account, $version, $refuse, $owner) : $entry, $value);
 
             return $object;
         }
@@ -206,15 +232,15 @@ final readonly class Expansion
      * A hidden field inside another one, such as total_details.breakdown.
      *
      * @param  array{string, string}|null  $owner
-     * @return array<array-key, mixed>|null
+     * @return array<array-key, mixed>|string|null
      */
-    private function inner(string $name, ?array $owner, ?string $account, ApiVersion $version): ?array
+    private function inner(string $name, ?array $owner, ?string $account, ApiVersion $version): array|string|null
     {
         [$kind, $id] = $owner ?? ['', ''];
         $path = substr($name, strlen($kind) + 1);
         $value = str_contains($path, '.') ? $this->library->record($kind, $id, $account)?->values[$path] ?? null : null;
 
-        return is_array($value) ? Specification::plain($value, $version) : null;
+        return is_array($value) ? Specification::plain($value, $version) : (is_string($value) ? $value : null);
     }
 
     /** Whether a record does not have a field that a request names, which is no mistake. */

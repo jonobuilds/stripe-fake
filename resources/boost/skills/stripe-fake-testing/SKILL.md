@@ -113,6 +113,13 @@ $stripe->claimableSandbox($sandboxId)->isClaimed();          // then finishesOnb
 $stripe->accountEvaluation($evaluationId)->finds('user_multi_accounting', 'highest');
 $stripe->hasAccountSignal($accountId, 'fraudulent_merchant', 'elevated');
 $stripe->sharedPaymentToken($tokenId)->expires();            // a shared payment token of an AI agent. A preview of Stripe
+$stripe->reader($readerId)->presentsCard();                  // Terminal, after processPaymentIntent(). Or declines(), cancels(), losesConnection(), entersInputs()
+$stripe->verification($sessionId)->verifies(['first_name' => 'Ada']); // Identity. Or submits() or fails('document_expired')
+$stripe->issuedCard($cardId)->requests(5000);                // Issuing. Returns issuing_authorization.request. Then answers(true) or timesOut()
+$stripe->issuedDispute($disputeId)->isWon();                 // or isLost()
+$bank = $stripe->connectBank($connectionsSessionId);         // Financial Connections. Then $bank->refreshesBalance(6000) and others
+$stripe->reportRun($runId)->succeeds();                      // or fails(). runScheduledQuery() is for Sigma
+$stripe->climateOrder($orderId)->isDelivered();              // or isDelayed(), isSubstituted() or isCanceled()
 $stripe->fundsBecomeAvailable();
 $stripe->payout($payoutId)->arrives();                       // or fails()
 $stripe->chargesTax(20);                                     // for automatic_tax and the Stripe Tax API. Or (20, country: 'GB') for one country
@@ -135,7 +142,7 @@ $this->call('POST', '/stripe/webhook', server: [
 
 If the application takes thin events, put `v1.` before the type: `$stripe->lastEvent('v1.payment_intent.succeeded')`.
 
-Send the same event twice as well, because Stripe can. For an event that the fake does not build, use `$stripe->customEvent('issuing_card.created', ['id' => 'ic_123', 'object' => 'issuing.card'])`.
+Send the same event twice as well, because Stripe can. For an event that the fake does not build, use `$stripe->customEvent('mandate.updated', ['id' => 'mandate_123', 'object' => 'mandate'])`.
 
 ## Test that a retry is safe
 
@@ -190,4 +197,4 @@ Cashier 15 and 16 work without any setup. Cashier 14 and older cannot be install
 
 ## Not supported
 
-Issuing, Treasury, Terminal, Identity, sources, payment methods other than cards, direct debits (`bacs_debit`, `sepa_debit`, `us_bank_account`), bank transfers (`customer_balance`) and `amazon_pay`, `bancontact`, `eps`, `ideal`, `klarna`, `p24`, `pay_by_bank`, `paypal`, `revolut_pay` and `twint`, and automatic tax in subscription schedules. `POST /v1/charges` refuses every source, as Stripe test mode does: create a PaymentIntent instead. Invoices and subscriptions are paid by card or direct debit. A direct debit is `processing` until `lastPayment()->settles()`, and a subscription is `active` meanwhile. Every stripe-php release from 12.8.1 to 24.0.0 works. All secret keys share the same fake data within a test. Check https://jonobuilds.github.io/stripe-fake/reference/endpoints before planning a test.
+Sources, forwarding, payment methods other than cards, direct debits (`bacs_debit`, `sepa_debit`, `us_bank_account`), bank transfers (`customer_balance`) and `amazon_pay`, `bancontact`, `eps`, `ideal`, `klarna`, `p24`, `pay_by_bank`, `paypal`, `revolut_pay` and `twint`, and automatic tax in subscription schedules. `POST /v1/charges` refuses every source, as Stripe test mode does: create a PaymentIntent instead. Invoices and subscriptions are paid by card or direct debit. A direct debit is `processing` until `lastPayment()->settles()`, and a subscription is `active` meanwhile. Every stripe-php release from 12.8.1 to 24.0.0 works. All secret keys share the same fake data within a test. Check https://jonobuilds.github.io/stripe-fake/reference/endpoints before planning a test.

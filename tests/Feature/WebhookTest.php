@@ -350,7 +350,7 @@ it('explains why there is no such event', function (string $type, string $explan
     expect(fn () => $this->fake->lastEvent($type))->toThrow(StripeFakeException::class, $explanation);
 })->with([
     'not sent yet' => ['payment_intent.payment_failed', 'payment_intent.created, charge.succeeded, payment_intent.succeeded'],
-    'not built by the fake' => ['issuing_card.created', "customEvent('issuing_card.created'"],
+    'not built by the fake' => ['mandate.updated', "customEvent('mandate.updated'"],
 ]);
 
 it('signs an event that the test describes itself', function () {

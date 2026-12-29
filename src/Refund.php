@@ -51,7 +51,7 @@ final class Refund
 
     public function isByCard(): bool
     {
-        return ($this->payment->latestCharge?->type() ?? PaymentTypes::CARD) === PaymentTypes::CARD;
+        return PaymentTypes::isCard($this->payment->latestCharge?->type() ?? PaymentTypes::CARD);
     }
 
     /** What the balance of the account says about it. */
@@ -99,7 +99,12 @@ final class Refund
             'customer' => $this->isByCard() ? $this->payment->customer : null,
             'customer_account' => null,
             ...(($destination = $this->destination()) === null ? [] : ['destination_details' => $destination]),
-            'payment_method' => $this->isByCard() ? $this->payment->paymentMethod : null,
+            'payment_method' => match (true) {
+                ! $this->isByCard() => null,
+                // Stripe names a card that is no payment method. Checked in Stripe test mode on 2026-12-29.
+                $this->payment->latestCharge?->type() === PaymentTypes::PRESENT => 'card_'.substr(hash('sha256', $this->payment->id), 0, 24),
+                default => $this->payment->paymentMethod,
+            },
         ], $version);
     }
 

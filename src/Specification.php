@@ -32,10 +32,18 @@ final class Specification
         'coupon' => ['applies_to', 'currency_options'],
         'customer' => ['cash_balance', 'tax'],
         'customer.shipping' => ['carrier', 'tracking_number'], // Only a payment has them. Checked in Stripe test mode on 2026-12-29.
+        'identity.verification_report.document' => ['dob', 'expiration_date', 'number'],
+        'identity.verification_report.id_number' => ['dob', 'id_number'],
+        'identity.verification_session' => ['provided_details', 'verified_outputs'],
+        'identity.verification_session.verified_outputs' => ['dob', 'id_number'],
         'invoice.customer_shipping' => ['carrier', 'tracking_number'],
         'invoice.shipping_details' => ['carrier', 'tracking_number'],
         'invoice' => ['amount_paid_off_stripe', 'confirmation_secret', 'payments'],
         'invoice.total_pretax_credit_amounts' => ['credit_balance_transaction'],
+        'issuing.card' => ['cvc', 'number'],
+        'issuing.dispute' => ['balance_transactions'],
+        'issuing.token' => ['network_data'],
+        'issuing.transaction' => ['purchase_details'],
         'item' => ['discounts', 'taxes'],
         'line_item.pretax_credit_amounts' => ['credit_balance_transaction'],
         'payment_link' => ['line_items', 'optional_items'],
@@ -47,6 +55,11 @@ final class Specification
         'tax.calculation' => ['line_items'],
         'tax.calculation_line_item' => ['tax_breakdown'],
         'tax.transaction' => ['line_items'],
+        'treasury.financial_account' => ['features'],
+        'treasury.financial_account.financial_addresses.aba' => ['account_number'],
+        'treasury.received_credit.linked_flows' => ['source_flow_details'],
+        'treasury.transaction' => ['entries', 'flow_details'],
+        'treasury.transaction_entry' => ['flow_details'],
     ];
 
     /** Parts of which Stripe shows more than the specification of an older API version lists. Checked in Stripe test mode on 2026-12-28 with 2023-08-16. */
@@ -116,7 +129,9 @@ final class Specification
     {
         $links = self::of('object-links.php', $kind, $version);
 
-        return $links === null ? null : array_map(fn (mixed $link): ?string => is_string($link) ? $link : null, $links) + array_fill_keys(self::HIDDEN[$kind] ?? [], null);
+        $hidden = array_fill_keys(self::HIDDEN[$kind] ?? [], null);
+
+        return $links === null ? ($hidden === [] ? null : $hidden) : array_map(fn (mixed $link): ?string => is_string($link) ? $link : null, $links) + $hidden;
     }
 
     /**
@@ -289,6 +304,9 @@ final class Specification
             $letter = is_array($field) ? $field[0] : $field;
             $inside = is_array($field) && is_array($field[1] ?? null) ? Library::named($field[1]) : null;
             if (! array_key_exists($name, $values)) {
+                if (str_starts_with($of, 'terminal.configuration.tipping.')) {
+                    continue; // Only what was sent. Checked in Stripe test mode on 2026-12-29.
+                }
                 if ($letter === 'o') {
                     // Accounts and setup intents below /v2 show null for what is not there. Checked in Stripe test mode on 2026-12-29.
                     $filled += preg_match('/^v2\.(core\.(account|vault|claimable)|money_management)/', $of) === 1 ? [$name => null] : [];

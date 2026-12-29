@@ -74,6 +74,12 @@ final class OpenApi
         $object = self::withoutLinked($object, $kind, $faults);
         $object = self::withoutChaps($object);
         $schema = ($object['deleted'] ?? false) === true ? "deleted_{$kind}" : $kind;
+        if ($schema === 'financial_connections.session' && Version::isBefore('2023-10-16')) { // Stripe takes and shows transactions here too. Checked in Stripe test mode on 2026-12-29.
+            $object['prefetch'] = array_values(array_diff($object['prefetch'] ?? [], ['transactions']));
+        }
+        if ($schema === 'deleted_terminal.reader' && Version::isBefore('2026-02-25.clover')) { // Older versions show these too. Checked in Stripe test mode on 2026-12-29.
+            unset($object['device_type'], $object['serial_number']);
+        }
 
         return isset(self::spec()->components->schemas[$schema])
             ? [...$faults, ...self::differences((string) json_encode($object), $schema)]

@@ -42,6 +42,23 @@ final class Events
         'person.created', 'person.deleted', 'person.updated', 'application_fee.created', 'application_fee.refund.updated', 'application_fee.refunded', 'payment.created', 'transfer.created', 'transfer.reversed', 'transfer.updated',
         'charge.dispute.closed', 'charge.dispute.created', 'charge.dispute.funds_reinstated', 'charge.dispute.funds_withdrawn', 'charge.dispute.updated', 'radar.early_fraud_warning.created', 'radar.early_fraud_warning.updated', 'review.closed', 'review.opened',
         'balance.available', 'payout.canceled', 'payout.created', 'payout.failed', 'payout.paid', 'payout.updated', 'topup.canceled', 'topup.created', 'topup.failed', 'topup.succeeded',
+        'climate.order.canceled', 'climate.order.created', 'climate.order.delayed', 'climate.order.delivered', 'climate.order.product_substituted',
+        'financial_connections.account.created', 'financial_connections.account.deactivated', 'financial_connections.account.disconnected', 'financial_connections.account.reactivated',
+        'financial_connections.account.refreshed_balance', 'financial_connections.account.refreshed_ownership', 'financial_connections.account.refreshed_transactions',
+        'reporting.report_run.failed', 'reporting.report_run.succeeded', 'sigma.scheduled_query_run.created',
+        'identity.verification_session.canceled', 'identity.verification_session.created', 'identity.verification_session.processing', 'identity.verification_session.redacted', 'identity.verification_session.requires_input', 'identity.verification_session.verified',
+        'issuing_authorization.created', 'issuing_authorization.request', 'issuing_authorization.updated', 'issuing_card.created', 'issuing_card.updated', 'issuing_cardholder.created', 'issuing_cardholder.updated',
+        'issuing_dispute.closed', 'issuing_dispute.created', 'issuing_dispute.funds_reinstated', 'issuing_dispute.submitted', 'issuing_dispute.updated', 'issuing_personalization_design.activated',
+        'issuing_personalization_design.deactivated', 'issuing_personalization_design.rejected', 'issuing_personalization_design.updated', 'issuing_token.created', 'issuing_token.updated', 'issuing_transaction.created', 'issuing_transaction.updated',
+        'terminal.reader.action_failed', 'terminal.reader.action_succeeded', 'terminal.reader.action_updated',
+        'treasury.credit_reversal.created', 'treasury.credit_reversal.posted', 'treasury.debit_reversal.completed', 'treasury.debit_reversal.created',
+        'treasury.financial_account.closed', 'treasury.financial_account.created', 'treasury.financial_account.features_status_updated', 'treasury.inbound_transfer.canceled',
+        'treasury.inbound_transfer.created', 'treasury.inbound_transfer.failed', 'treasury.inbound_transfer.succeeded', 'treasury.outbound_payment.canceled',
+        'treasury.outbound_payment.created', 'treasury.outbound_payment.expected_arrival_date_updated', 'treasury.outbound_payment.failed', 'treasury.outbound_payment.posted',
+        'treasury.outbound_payment.returned', 'treasury.outbound_payment.tracking_details_updated', 'treasury.outbound_transfer.canceled', 'treasury.outbound_transfer.created',
+        'treasury.outbound_transfer.expected_arrival_date_updated', 'treasury.outbound_transfer.failed', 'treasury.outbound_transfer.posted', 'treasury.outbound_transfer.returned',
+        'treasury.outbound_transfer.tracking_details_updated', 'treasury.received_credit.created', 'treasury.received_credit.failed', 'treasury.received_credit.succeeded',
+        'treasury.received_debit.created',
     ];
 
     /** @var list<WebhookEvent> */
@@ -140,7 +157,7 @@ final class Events
             'requires_confirmation' => null, // The server still has to confirm it, and nothing is sent.
             default => $payment->status,
         };
-        $isByCard = ($payment->latestCharge?->type() ?? PaymentTypes::CARD) === PaymentTypes::CARD;
+        $isByCard = PaymentTypes::isCard($payment->latestCharge?->type() ?? PaymentTypes::CARD);
         if ($isByCard) {
             $this->charge($payment);
         }
@@ -357,6 +374,12 @@ final class Events
     public function isListening(): bool
     {
         return $this->version !== null;
+    }
+
+    /** For what Stripe does although an application asked for nothing yet. The event has the version that stripe-php asks for. */
+    public function begin(): void
+    {
+        $this->version ??= ApiVersion::from(StripePhpVersion::CURRENT);
     }
 
     public function version(): ApiVersion

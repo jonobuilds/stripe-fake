@@ -82,6 +82,7 @@ export default defineConfig({
           { text: 'Other payment methods', link: '/guide/payment-methods' },
           { text: 'Payments from AI agents', link: '/guide/shared-payments' },
           { text: 'Checkout', link: '/guide/checkout' },
+          { text: 'Payments in person', link: '/guide/terminal' },
           { text: 'Disputes and fraud', link: '/guide/disputes' },
         ],
       },
@@ -92,6 +93,17 @@ export default defineConfig({
           { text: 'Usage-based billing', link: '/guide/usage-billing' },
           { text: 'Invoices and tax', link: '/guide/invoices' },
           { text: 'Products, lists and search', link: '/guide/products' },
+        ],
+      },
+      {
+        text: 'Other products',
+        items: [
+          { text: 'Identity checks', link: '/guide/identity' },
+          { text: 'Bank connections', link: '/guide/bank-connections' },
+          { text: 'Issued cards', link: '/guide/issuing' },
+          { text: 'Financial accounts', link: '/guide/treasury' },
+          { text: 'Reports and Sigma', link: '/guide/reports' },
+          { text: 'Climate orders', link: '/guide/climate' },
         ],
       },
       {
@@ -126,6 +138,7 @@ export default defineConfig({
           { text: 'Subscriptions', link: '/reference/api/subscriptions' },
           { text: 'Connected accounts', link: '/reference/api/connect' },
           { text: "Stripe's v2 API", link: '/reference/api/v2' },
+          { text: 'Other products', link: '/reference/api/other-products' },
           { text: 'Money and requests', link: '/reference/api/money' },
           { text: 'Webhook events', link: '/reference/api/events' },
           { text: 'Exceptions', link: '/reference/api/exceptions' },

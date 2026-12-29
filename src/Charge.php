@@ -118,7 +118,7 @@ final class Charge
         private ?array $failure = null,
         private readonly bool $isDelayed = false,
     ) {
-        $this->id = Id::make($card->type() === PaymentTypes::CARD ? 'ch' : 'py');
+        $this->id = Id::make(PaymentTypes::isCard($card->type()) ? 'ch' : 'py');
         $this->mandate = Id::make('mandate');
         $this->created = Clock::now();
         $this->balanceTransaction = Id::make('txn');
@@ -245,7 +245,7 @@ final class Charge
     {
         $hasFailedRefund = array_filter($this->refunds, fn (Refund $refund): bool => $refund->status === 'failed') !== [];
 
-        return ! $hasFailedRefund && (! $this->isDelayed || $this->type() !== PaymentTypes::CARD || $this->payment->status === 'succeeded');
+        return ! $hasFailedRefund && (! $this->isDelayed || ! PaymentTypes::isCard($this->type()) || $this->payment->status === 'succeeded');
     }
 
     /** @return array<string, mixed> */
@@ -270,7 +270,7 @@ final class Charge
             'balance_transaction' => $this->failureBalanceTransaction !== null || ($this->hasMoney() && ! $this->waitsForBalance()) ? $this->balanceTransaction : null,
             'billing_details' => $this->card->billingDetails->toArray($version),
             // The real one starts with the name of your business.
-            'calculated_statement_descriptor' => $this->type() !== PaymentTypes::CARD ? null : substr('STRIPE-FAKE'.($this->statementDescriptorSuffix === null ? '' : "* {$this->statementDescriptorSuffix}"), 0, 22),
+            'calculated_statement_descriptor' => ! PaymentTypes::isCard($this->type()) ? null : substr('STRIPE-FAKE'.($this->statementDescriptorSuffix === null ? '' : "* {$this->statementDescriptorSuffix}"), 0, 22),
             'captured' => $isCaptured || $isByBank,
             'created' => $this->created,
             'currency' => $this->payment->currency,
@@ -290,6 +290,12 @@ final class Charge
             'payment_method' => $this->card->id,
             'payment_method_details' => [
                 $this->type() => match (true) {
+                    $this->card->presented !== null => $this->card->presented->charge(
+                        $this->card,
+                        $this->failure === null ? $this->amount : null,
+                        // Five days in Stripe test mode, checked on 2026-12-29.
+                        captureBefore: $this->payment->captureMethod === 'manual' && $this->failure === null ? $this->created + 5 * 24 * 60 * 60 : null,
+                    ),
                     PaymentTypes::isDebit($this->type()) => TestBankAccounts::charge($this->card, $this->mandate, $this->created, $isCaptured || $this->failureBalanceTransaction !== null),
                     $this->type() === PaymentTypes::CASH => new stdClass,
                     RedirectMethods::isKnown($this->type()) => RedirectMethods::charge($this->card, substr(hash('sha256', $this->id), 0, 32), ! $this->hasFailed(), $isCaptured),
@@ -327,7 +333,7 @@ final class Charge
      */
     public function released(ApiVersion $version): int
     {
-        if ($this->hasFailed() || $this->type() !== PaymentTypes::CARD) {
+        if ($this->hasFailed() || ! PaymentTypes::isCard($this->type())) {
             return 0;
         }
         $isOver = in_array($this->payment->status, ['succeeded', 'canceled'], true);
@@ -355,7 +361,7 @@ final class Charge
     {
         $reason = $this->failure === null ? null : $this->failure['decline_code'] ?? $this->failure['code'];
         [$advice, $networkAdvice, $networkDecline] = match (true) {
-            $this->type() === PaymentTypes::CARD => self::ADVICE[$reason ?? ''] ?? [null, null, null],
+            PaymentTypes::isCard($this->type()) => self::ADVICE[$reason ?? ''] ?? [null, null, null],
             // Checked in Stripe test mode on 2026-12-29.
             RedirectMethods::isKnown($this->type()) => [null, null, $reason === null ? null : ''],
             default => [null, null, $this->failure['network_decline_code'] ?? null],
@@ -364,7 +370,7 @@ final class Charge
         return [
             'network_status' => $reason === null ? 'approved_by_network' : 'declined_by_network',
             'reason' => $reason,
-            'risk_level' => 'normal',
+            'risk_level' => $this->card->presented === null ? 'normal' : 'not_assessed',
             ...(in_array($this->type(), [PaymentTypes::CARD, PaymentTypes::BANK_ACCOUNT, PaymentTypes::SEPA], true) ? ['risk_score' => 20] : []),
             // Checked in Stripe test mode on 2026-12-28.
             'seller_message' => match ($reason) {

@@ -33,6 +33,9 @@ final class SetupIntent
     /** @var array<array-key, mixed> */
     public array $metadata = [];
 
+    /** @var list<string>|null Whether Treasury takes money from the bank account or sends money to it. */
+    public ?array $directions = null;
+
     /** What can be saved with it. */
     public PaymentTypes $types;
 
@@ -115,7 +118,7 @@ final class SetupIntent
         return Specification::only('setup_intent', [
             'id' => $this->id,
             'object' => 'setup_intent',
-            'allowed_payment_method_types' => $this->types->namedBy === null ? null : $this->types->types,
+            'allowed_payment_method_types' => $this->types->namedBy === 'allowed_payment_method_types' ? $this->types->types : null, // Checked in Stripe test mode on 2026-12-29.
             'application' => null,
             'automatic_payment_methods' => $this->automaticPaymentMethods,
             'cancellation_reason' => $this->cancellationReason,
@@ -123,7 +126,7 @@ final class SetupIntent
             'created' => $this->created,
             'customer' => $this->customer,
             'description' => $this->description,
-            'flow_directions' => null,
+            'flow_directions' => $this->directions,
             'last_setup_error' => $this->lastSetupError,
             'latest_attempt' => $this->latestAttempt,
             'livemode' => false,

@@ -32,10 +32,10 @@ it('fails a Pest test for a problem that the application hid', function (string 
     $results = resultsOf("vendor/bin/pest --test-directory=tests/Fixtures/suites/pest tests/Fixtures/suites/pest {$parallel}");
 
     expect($results)->toHaveCount(7)
-        ->and($results['unexpected call hidden by the application'])->toContain('GET /v1/issuing/cards')->toContain('respondTo')
+        ->and($results['unexpected call hidden by the application'])->toContain('GET /v1/exchange_rates')->toContain('respondTo')
         ->and($results['live key hidden by the application'])->toContain('live Stripe key')->not->toContain('HqLyjWDarjtT1zdp7dc')
         ->and($results['planned outcome never used'])->toContain('nextCapture()->isRejected()')
-        ->and($results['an earlier failure is still the one reported'])->toContain('two strings are identical')->not->toContain('/v1/issuing/cards')
+        ->and($results['an earlier failure is still the one reported'])->toContain('two strings are identical')->not->toContain('/v1/exchange_rates')
         ->and($results['clean after a failing test'])->toBe('')
         ->and($results['a decline that the application handles is not a problem'])->toBe('');
 })->with(['one process' => '', 'in parallel' => '--parallel --processes=2']);
@@ -43,15 +43,15 @@ it('fails a Pest test for a problem that the application hid', function (string 
 it('prints a hidden problem when the test had already failed', function () {
     $results = resultsOf('vendor/bin/pest --test-directory=tests/Fixtures/suites/pest tests/Fixtures/suites/pest --filter="earlier failure"');
 
-    expect($results['output'])->toContain("'an earlier failure is still the one reported' also had a Stripe problem")->toContain('GET /v1/issuing/cards');
+    expect($results['output'])->toContain("'an earlier failure is still the one reported' also had a Stripe problem")->toContain('GET /v1/exchange_rates');
 });
 
 it('does the same for PHPUnit with the trait', function () {
     $results = resultsOf('vendor/bin/phpunit --no-configuration --bootstrap vendor/autoload.php tests/Fixtures/suites/phpunit');
 
     expect($results)->toHaveCount(4)
-        ->and($results['test_unexpected_call_hidden_by_the_application'])->toContain('GET /v1/issuing/cards')
-        ->and($results['test_an_earlier_failure_is_still_the_one_reported'])->toContain('original failure')->not->toContain('/v1/issuing/cards')
+        ->and($results['test_unexpected_call_hidden_by_the_application'])->toContain('GET /v1/exchange_rates')
+        ->and($results['test_an_earlier_failure_is_still_the_one_reported'])->toContain('original failure')->not->toContain('/v1/exchange_rates')
         ->and($results['output'])->toContain("'test_an_earlier_failure_is_still_the_one_reported' also had a Stripe problem")
         ->and($results['test_clean_after_a_failing_test'])->toBe('');
 });

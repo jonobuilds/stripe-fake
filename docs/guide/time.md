@@ -69,6 +69,9 @@ Webhooks that you sign with `signedWith` still carry the real time, so your appl
 | A quote is cancelled, and a [shared payment token](/guide/shared-payments) expires | at its `expires_at` |
 | A direct debit is paid or fails, as its [test account](/guide/payment-methods#direct-debits) says | after five days |
 | A dispute without an answer is lost | after its deadline |
+| A purchase with an [issued card](/guide/issuing) that nobody captured expires | after seven days |
+| A [financial report](/guide/reports) is ready | after a minute |
+| Transfers of [Treasury](/guide/treasury) arrive or fail, as their test account says | after two days by ACH, an hour by wire |
 | Money becomes available, and payouts and top-ups arrive | on the date that they show |
 
 Whatever a customer or a bank decides is still up to your test, such as authenticating a payment. Customers with a [test clock](/guide/subscriptions#test-clocks) follow that clock only.

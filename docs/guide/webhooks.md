@@ -84,9 +84,9 @@ $stripe->lastEvent('v1.payment_intent.succeeded');
 Asking for a type that the fake does not build fails with an explanation. Describe the event yourself if you need one:
 
 ```php
-$event = $stripe->customEvent('issuing_card.created', [
-    'id' => 'ic_123',
-    'object' => 'issuing.card',
+$event = $stripe->customEvent('mandate.updated', [
+    'id' => 'mandate_123',
+    'object' => 'mandate',
     'status' => 'active',
 ]);
 ```

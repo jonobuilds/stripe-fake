@@ -125,7 +125,8 @@ $recordPaths = ['/v1/balance', '/v1/balance_transactions', '/v1/setup_attempts',
     '/v1/billing/credit_balance_summary', '/v1/billing/credit_balance_transactions', '/v1/billing/alerts', '/v1/customers/{customer}/cash_balance_transactions', '/v1/test_helpers/customers', '/v1/customers/{customer}/funding_instructions',
     '/v1/tax_codes', '/v1/balance_settings', '/v1/apps/secrets', '/v1/ephemeral_keys', '/v1/test_helpers/refunds', '/v1/test_helpers/confirmation_tokens', '/v1/invoices/{invoice}/add_lines', '/v1/invoices/{invoice}/update_lines',
     '/v2/billing', '/v2/core/event_destinations', '/v2/core/events', '/v2/core/accounts', '/v2/core/account_links', '/v2/core/account_tokens', '/v2/core/vault',
-    '/v2/core/claimable_sandboxes', '/v2/money_management', '/v2/test_helpers/money_management', '/v2/commerce', '/v2/signals', '/v1/invoices/{invoice}/remove_lines', '/v1/invoices/{invoice}/lines', '/v1/invoices/{invoice}/attach_payment', '/v1/invoices/upcoming/lines'];
+    '/v2/core/claimable_sandboxes', '/v2/money_management', '/v2/test_helpers/money_management', '/v2/commerce', '/v2/signals', '/v1/invoices/{invoice}/remove_lines', '/v1/invoices/{invoice}/lines', '/v1/invoices/{invoice}/attach_payment', '/v1/invoices/upcoming/lines',
+    '/v1/terminal', '/v1/test_helpers/terminal', '/v1/identity', '/v1/issuing', '/v1/test_helpers/issuing', '/v1/climate', '/v1/financial_connections', '/v1/reporting', '/v1/sigma', '/v1/treasury', '/v1/test_helpers/treasury'];
 $recordObjects = ['invoice_payment', 'balance', 'balance_transaction', 'setup_attempt', 'coupon', 'promotion_code', 'tax_rate', 'discount', 'checkout.session', 'item', 'payment_link', 'billing_portal.configuration', 'billing_portal.session',
     'shipping_rate', 'subscription_schedule', 'credit_note', 'credit_note_line_item', 'quote', 'account', 'account_link', 'login_link', 'account_session', 'person', 'capability', 'bank_account', 'card', 'transfer', 'transfer_reversal',
     'application_fee', 'fee_refund', 'payout', 'topup', 'dispute', 'webhook_endpoint', 'file', 'file_link', 'tax_id', 'plan', 'billing.meter', 'billing.meter_event', 'billing.meter_event_adjustment', 'billing.meter_event_summary',
@@ -136,6 +137,12 @@ $recordObjects = ['invoice_payment', 'balance', 'balance_transaction', 'setup_at
     'v2.billing.meter_event', 'v2.billing.meter_event_adjustment', 'v2.billing.meter_event_session', 'v2.core.event_destination',
     'v2.core.account', 'v2.core.account_person', 'v2.core.account_link', 'v2.core.account_token', 'v2.core.account_person_token',
     'v2.core.vault.gb_bank_account', 'v2.core.vault.us_bank_account', 'v2.core.claimable_sandbox', 'v2.commerce.product_catalog_import', 'v2.signals.account_signal', 'v2.signals.account_evaluation', 'v2.signals.account_activity',
+    'identity.verification_session', 'identity.verification_report',
+    ...array_map(fn (string $name): string => "issuing.{$name}", ['authorization', 'card', 'cardholder', 'dispute', 'personalization_design', 'physical_bundle', 'settlement', 'token', 'transaction']),
+    'climate.order', 'climate.product', 'climate.supplier', 'reporting.report_run', 'reporting.report_type', 'scheduled_query_run', 'sigma.sigma_api_query',
+    ...array_map(fn (string $name): string => "financial_connections.{$name}", ['account', 'account_owner', 'account_ownership', 'session', 'transaction']),
+    ...array_map(fn (string $name): string => "treasury.{$name}", ['credit_reversal', 'debit_reversal', 'financial_account', 'financial_account_features', 'inbound_transfer', 'outbound_payment', 'outbound_transfer', 'received_credit', 'received_debit', 'transaction', 'transaction_entry']),
+    ...array_map(fn (string $name): string => "terminal.{$name}", ['configuration', 'connection_token', 'location', 'onboarding_link', 'reader']),
     ...array_map(fn (string $name): string => "v2.money_management.{$name}", ['adjustment', 'financial_account', 'financial_address', 'financial_address_credit_simulation', 'inbound_transfer', 'outbound_payment',
         'outbound_setup_intent', 'payout_intent', 'payout_method', 'payout_methods_bank_account_spec', 'received_credit', 'recipient_verification', 'transaction', 'transaction_entry'])];
 $objects = array_values(array_unique([...$objects, ...$recordObjects]));
@@ -309,6 +316,10 @@ foreach ($isOnlyFixtures ? array_intersect_key($sources, array_flip($fixtures)) 
     $spec = json_decode((string) file_get_contents($folder === null ? $url : "{$folder}/{$version}.json"), true, 512, JSON_THROW_ON_ERROR);
     // An invoice only has this when a request expands it: https://docs.stripe.com/changelog/dahlia/2026-05-27/invoice-object-amount-paid-off-stripe-property
     $spec['components']['schemas']['invoice']['required'] = array_values(array_diff($spec['components']['schemas']['invoice']['required'] ?? [], ['amount_paid_off_stripe']));
+    // Stripe shows one of them only: the list, until countries leaves the API. Checked in Stripe test mode on 2026-12-29.
+    if (isset($spec['components']['schemas']['bank_connections_resource_link_account_session_filters']['properties']['countries'])) {
+        unset($spec['components']['schemas']['bank_connections_resource_link_account_session_filters']['properties']['country']);
+    }
     if ($spec['info']['version'] < $version) {
         fwrite(STDERR, "{$url} describes {$spec['info']['version']}, not {$version}\n");
         exit(1);
@@ -392,6 +403,16 @@ foreach ($isOnlyFixtures ? array_intersect_key($sources, array_flip($fixtures)) 
             if ($path === '/v1/billing/meter_events') {
                 // The specification of 2023-10-16 asks for the timestamp too, but Stripe does not. Checked in Stripe test mode on 2026-12-28.
                 $body['required'] = array_values(array_diff($body['required'], ['timestamp']));
+            }
+            // These follow what Stripe did in test mode on 2026-12-29, where a specification says something else about what is required.
+            $body['required'] = match (true) {
+                $path === '/v1/identity/verification_sessions' && $method === 'post' => array_values(array_diff($body['required'], ['type'])),
+                $path === '/v1/terminal/locations' && $method === 'post' => array_values(array_diff($body['required'], ['address'])),
+                $path === '/v1/terminal/readers/{reader}/process_setup_intent' && $version === '2024-06-20' => ['customer_consent_collected', ...$body['required']],
+                default => $body['required'],
+            };
+            if ($path === '/v1/financial_connections/sessions' && $version === '2023-08-16') {
+                $body['properties']['prefetch']['items']['enum'][] = 'transactions'; // Stripe takes it in this version too. Checked in Stripe test mode on 2026-12-29.
             }
             if ($path === '/v1/entitlements/features' && $method === 'get') {
                 // The specification of 2023-10-16 leaves it out, but Stripe takes it. Checked in Stripe test mode on 2026-12-29.

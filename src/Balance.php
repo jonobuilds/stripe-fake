@@ -32,12 +32,14 @@ final readonly class Balance implements Deadlines, Endpoints
     }
 
     /**
-     * @param  string  $source  The ID of the charge, refund or other object that moved the money.
+     * @param  string|null  $source  The ID of the charge, refund or other object that moved the money.
      * @param  string|null  $reported  What Stripe calls it in its reports, when that does not follow from the type.
-     * @param  int  $fee  What your platform keeps of the money of a connected account.
+     * @param  int  $fee  What your platform keeps of the money of a connected account, or what Stripe keeps.
+     * @param  'application_fee'|'stripe_fee'  $feeType
      */
-    public function add(string $id, string $type, string $source, int $amount, string $currency, ?string $description, ?string $account, bool $isAvailable = false, int $fee = 0, ?string $reported = null): void
+    public function add(string $id, string $type, ?string $source, int $amount, string $currency, ?string $description, ?string $account, bool $isAvailable = false, int $fee = 0, ?string $reported = null, string $feeType = 'application_fee'): void
     {
+        $isOwn = $feeType === 'application_fee';
         $this->library->add(new Record('balance_transaction', $id, $account, [
             'amount' => $amount,
             'available_on' => $isAvailable ? Clock::now() : intdiv(Clock::now(), 86400) * 86400 + self::DAYS_UNTIL_AVAILABLE * 86400,
@@ -45,7 +47,7 @@ final readonly class Balance implements Deadlines, Endpoints
             'currency' => $currency,
             'description' => $description,
             'fee' => $fee,
-            'fee_details' => $fee === 0 ? [] : [['amount' => $fee, 'application' => Accounts::APPLICATION, 'currency' => $currency, 'description' => 'Application fee', 'type' => 'application_fee']],
+            'fee_details' => $fee === 0 ? [] : [['amount' => $fee, 'application' => $isOwn ? Accounts::APPLICATION : null, 'currency' => $currency, 'description' => $isOwn ? 'Application fee' : 'Stripe processing fees', 'type' => $feeType]],
             'net' => $amount - $fee,
             'reporting_category' => $reported ?? self::REPORTED_AS[$type] ?? $type,
             'source' => $source,

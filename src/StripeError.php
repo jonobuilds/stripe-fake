@@ -751,6 +751,12 @@ final class StripeError extends Exception
     }
 
     /** Stripe test mode uses this code for it, checked on 2026-12-28. */
+    /** @link https://docs.stripe.com/identity/access-verification-results Checked in Stripe test mode on 2026-12-29. */
+    public static function restrictedKeyNeeded(): self
+    {
+        return self::invalidRequest(403, null, 'Only a restricted API key with the right permissions can see sensitive verification results. See https://docs.stripe.com/identity/access-verification-results.')->stored(ErrorStorage::Undocumented);
+    }
+
     /** What an API key sees of an account that is not connected to it. Checked in Stripe test mode on 2026-12-28. */
     public static function noAccessTo(string $account): self
     {
