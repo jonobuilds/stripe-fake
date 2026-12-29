@@ -306,7 +306,7 @@ $client->billing->meterEvents->create([
 $stripe->subscription($subscription->id)->renews();
 ```
 
-From stripe-php 16, `$client->v2->billing->meterEvents` and `meterEventStream` report usage for the same meters. A stream needs the token of a `meterEventSession` as its API key. Stripe accepts a stream before it looks at the events and drops those that are wrong. The fake fails the test for them.
+From stripe-php 16, `$client->v2->billing->meterEvents` and `meterEventStream` report usage for the same meters. A stream needs the token of a `meterEventSession` as its API key. Stripe accepts a stream before it looks up the meters and customers, and drops the events that are wrong. The fake fails the test for them.
 
 Stripe takes some minutes to count meter events. The fake counts them at once.
 
@@ -517,7 +517,29 @@ $stripe->connectedAccount($account->id)->disconnects();
 $stripe->connectAccount('acct_host', country: 'GB'); // ready at once, without a request
 ```
 
-This follows Stripe's documentation. It could not be compared with Stripe test mode.
+Stripe refuses payments, card setups and transfers for an account that it still needs information about, and so does the fake. A destination needs the `transfers` capability. What an account can do once it is ready follows Stripe's documentation.
+
+From stripe-php 19.1, `/v2/core/accounts` makes one account that can be a customer, take payments (`merchant`) and get transfers (`recipient`):
+
+```php
+$account = $client->v2->core->accounts->create([
+    'contact_email' => 'host@example.com',
+    'dashboard' => 'none',
+    'identity' => ['country' => 'gb'],
+    'defaults' => ['responsibilities' => ['fees_collector' => 'application', 'losses_collector' => 'stripe']],
+    'configuration' => [
+        'merchant' => ['capabilities' => ['card_payments' => ['requested' => true]]],
+        'recipient' => ['capabilities' => ['stripe_balance' => ['stripe_transfers' => ['requested' => true]]]],
+    ],
+    'include' => ['configuration.merchant', 'requirements'],
+]);
+
+$account->configuration->merchant->capabilities->card_payments->status; // restricted
+$stripe->connectedAccount($account->id)->finishesOnboarding();          // active from now on
+$stripe->lastEvent('v2.core.account[configuration.merchant].capability_status_updated');
+```
+
+As at Stripe, most fields are null unless `include` names them, and an empty object has to be `new stdClass`. The account works with `stripe_account`, `transfer_data` and `on_behalf_of` too. Change it below `/v2`: a change through `/v1/accounts` fails the test, except for its bank accounts.
 
 ### Stripe did the work, but the response was lost
 
@@ -620,6 +642,9 @@ Planned outcomes are used in order. One that is never used fails the test.
 | | `/v2/billing/meter_events`, `meter_event_adjustments`, `meter_event_session`, `meter_event_stream` | create | from stripe-php 16.0 |
 | Events below `/v2` | `/v2/core/events` | retrieve, list | from stripe-php 16.0 |
 | | `/v2/core/event_destinations` | create, retrieve, update, delete, list, `disable`, `enable`, `ping` | from stripe-php 16.2. Only of the type `webhook_endpoint` |
+| Accounts below `/v2` | `/v2/core/accounts` | create, retrieve, update, list, `close`, `reject`, `unreject` | from stripe-php 19.1, the last two from 24.0. No documents, test clocks, default payment methods, or accounts made with `/v1/accounts` |
+| | `/v2/core/accounts/{id}/persons` | create, retrieve, update, delete, list | no documents |
+| | `/v2/core/account_links`, `/v2/core/account_tokens`, `/v2/core/accounts/{id}/person_tokens` | create, and retrieve for tokens | |
 | | `billing/credit_grants` | create, retrieve, update, list, `expire`, `void` | credits are not taken off invoices |
 | | `billing/credit_balance_summary` | retrieve | |
 | | `billing/credit_balance_transactions` | retrieve, list | |
@@ -795,7 +820,11 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | Subscribing in another currency right after a cancelled subscription was changed | allowed | newer API versions sometimes refuse it |
 | `next_payment_attempt` after a failed renewal | two days later | Stripe chooses the time of every retry |
 | `stopsRetrying('unpaid')` and `stopsRetrying('past_due')`, and changes, renewals, payments and the end of an unpaid subscription | they follow the documentation | the account used for the comparison cancels the subscription instead |
-| Everything about connected accounts, application fees and transfers | it follows the documentation, and a new account needs what the example in the API reference needs | the account used for the comparison is not signed up for Connect |
+| Application fees, transfers and payments of a connected account that is ready, and accounts made with `/v1/accounts` | they follow the documentation, and a new account needs what the example in the API reference needs | a real account becomes ready only when a person fills in Stripe's page |
+| What Stripe asks for on an account below `/v2` | the list of an account in Great Britain | the list depends on the country and the capabilities |
+| The capabilities of an account below `/v2` that Stripe checks or has rejected, and what an account takes from an account token | they follow the documentation | not possible in the account used for the comparison |
+| An account that is only a recipient, and one whose losses are yours | the same as others | the account used for the comparison may not make them |
+| `account.updated` and `capability.updated` for an account below `/v2` | sent next to the events of `/v2` | not compared |
 | Cancelling, reversing or failing a payout, and top-ups | they follow the documentation | not possible in the account used for the comparison |
 | Stripe Tax, reviews, webhook endpoints, domains, payment method configurations and balance settings | they follow the documentation | comparing them would have changed the settings of a real account |
 | Opening a payment link | the documented result | only a browser can do it |
@@ -804,7 +833,6 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | Capturing a payment several times (`request_multicapture`) | it follows the documentation, with one balance transaction for each capture | the account used for the comparison may not do it |
 | Event destinations, and the thin events of objects that were not compared, such as payouts and connected accounts | they follow the documentation | an event destination changes the settings of the account |
 | Thin events that only `/v2` has, such as `v1.price.deactivated` and `v1.customer.subscription.active` | they are not made. Every event of `/v1` has its thin event | when Stripe sends them is not documented |
-| The meter event stream (`/v2/billing/meter_event_stream`) | it follows the documentation, and fails the test for a wrong token or event | not compared |
 | `/v2/billing` on the API versions before 2026-01-28.clover | the same as on that version | Stripe's specification leaves `/v2` out before it |
 | `invoice.upcoming` with a test clock | seven days before the renewal, which is what the account used for the comparison does | the number of days is a setting of your account |
 | The amount that Stripe suggests for a `custom_unit_amount` without a `preset` | 0, until your test calls `choosesAmount()` | Stripe shows an amount of its own |

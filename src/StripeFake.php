@@ -75,7 +75,7 @@ final class StripeFake
         $tokens = new ConfirmationTokens($library, $vault);
         $cash = new CashBalances($library, $vault, $events);
         $paymentIntents = new PaymentIntents($vault, $events, $billing, $connect, $tokens, $cash);
-        $setupIntents = new SetupIntents($vault, $events, $billing, $library, $tokens);
+        $setupIntents = new SetupIntents($vault, $events, $billing, $library, $tokens, $accounts);
         $disputes = new Disputes($library, $events, $balance, $paymentIntents);
         $events->afterPayment = $disputes->follow(...);
         $refunds = new Refunds($paymentIntents, $events, $balance, $connect, $disputes);
@@ -124,6 +124,7 @@ final class StripeFake
             new EventEndpoints($library, $events),
             $thinEvents,
             new EventDestinations($library, $thinEvents),
+            new CoreAccounts($library, $events, $thinEvents, $accounts),
             new Files($library, $events),
             new ValueLists($library, $events),
             new Plans($catalogue, $events),
@@ -181,6 +182,7 @@ final class StripeFake
             new Expansion($paymentIntents, $billing, $library),
             $events,
             $requestFailures,
+            $accounts,
         );
         ApiRequestor::setHttpClient($client);
         ApiRequestor::setStreamingHttpClient($client);

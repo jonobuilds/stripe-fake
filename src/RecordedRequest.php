@@ -6,6 +6,7 @@ namespace JonoBuilds\StripeFake;
 
 use CURLFile;
 use SensitiveParameter;
+use stdClass;
 use Stripe\Stripe;
 use Stripe\Util\Util;
 
@@ -65,7 +66,7 @@ final readonly class RecordedRequest
         if ($method === 'POST' && str_starts_with($path, '/v2/')) {
             // Null unsets something there: https://docs.stripe.com/api-v2-overview
             // What cannot be JSON, such as text that is not UTF-8, leaves stripe-php's request without a body.
-            $form = json_decode((string) json_encode(Util::objectsToIds($params, true)), true);
+            $form = self::plain(json_decode((string) json_encode(Util::objectsToIds($params, true))));
         } else {
             parse_str(is_array($wire) ? Util::encodeParameters($wire) : '', $form);
         }
@@ -80,6 +81,14 @@ final readonly class RecordedRequest
             wouldHaveAutomaticIdempotencyKey: $key === null && (str_starts_with($path, '/v2/') ? $method !== 'GET' : $method === 'POST' && ($looksAtClient ? /** @phpstan-ignore ternary.alwaysTrue */ $retries : Stripe::getMaxNetworkRetries()) > 0),
             uploads: $uploads,
         );
+    }
+
+    /** Arrays instead of objects, except for an empty object: Stripe refuses an empty list in its place. */
+    private static function plain(mixed $json): mixed
+    {
+        $values = $json instanceof stdClass ? get_object_vars($json) : $json;
+
+        return is_array($values) && ($values !== [] || is_array($json)) ? array_map(self::plain(...), $values) : $json;
     }
 
     /**

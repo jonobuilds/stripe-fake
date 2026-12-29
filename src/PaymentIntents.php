@@ -574,6 +574,12 @@ final class PaymentIntents implements Endpoints
 
             throw StripeError::detachedBeforePayment($payment, $version);
         }
+        if ($this->connect->accounts->takesNoPayments($payment->account ?? $payment->terms->onBehalfOf)) {
+            $payment->fail(StripeError::chargesDisabledError());
+            $this->announce($payment);
+
+            throw StripeError::chargesDisabled($payment, $version);
+        }
         $isLost = $this->charge($payment, $params->boolean('off_session'), $params->string('return_url'), $params);
         $this->announce($payment);
 

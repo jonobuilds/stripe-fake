@@ -23,7 +23,7 @@ final readonly class ExternalAccounts implements Endpoints
     /** Test tokens for bank accounts. https://docs.stripe.com/connect/testing */
     private const TOKENS = [
         'btok_us', 'btok_us_verified', 'btok_us_verified_noAccount', 'btok_us_verified_accountClosed', 'btok_us_verified_insufficientFunds',
-        'btok_us_verified_debitNotAuthorized', 'btok_us_verified_invalidCurrency',
+        'btok_us_verified_debitNotAuthorized', 'btok_us_verified_invalidCurrency', 'btok_gb',
     ];
 
     public function __construct(private Library $library, private Events $events, private Accounts $accounts) {}
@@ -48,10 +48,13 @@ final readonly class ExternalAccounts implements Endpoints
         $details = $request->params['external_account'] ?? $request->params['bank_account'] ?? throw StripeError::missingParameter('external_account');
         $given = Input::read($request->without('external_account')->without('bank_account'), $version, 'POST '.self::PATH);
         $account = $this->accounts->find($id, $request);
-        $bank = $this->add($account, $details, $request, ($given['default_for_currency'] ?? false) === true, is_array($given['metadata'] ?? null) ? $given['metadata'] : []);
+        $bank = null;
+        $this->accounts->around($account, function () use ($account, $details, $request, $given, &$bank): void {
+            $bank = $this->add($account, $details, $request, ($given['default_for_currency'] ?? false) === true, is_array($given['metadata'] ?? null) ? $given['metadata'] : []);
+        });
         $this->accounts->refresh($account);
 
-        return new Response(200, $bank->toArray($version));
+        return new Response(200, $bank instanceof Record ? $bank->toArray($version) : []);
     }
 
     /**
@@ -132,7 +135,7 @@ final readonly class ExternalAccounts implements Endpoints
         if ($bank->is('default_for_currency') && ($others !== [] || $bank->text('currency') === $account->text('default_currency'))) {
             throw StripeError::rule('This is the default external account for its currency. Make another one the default before you delete it.');
         }
-        $this->remove($bank);
+        $this->accounts->around($account, fn () => $this->remove($bank));
         $this->accounts->refresh($account);
         $gone = clone $bank;
         $gone->isDeleted = true;
@@ -164,7 +167,8 @@ final readonly class ExternalAccounts implements Endpoints
             throw UnsupportedRequest::detail($request->method, $request->path, "the external account '{$token}', which is no test token for a bank account,");
         }
 
-        return self::testBank();
+        // Checked in Stripe test mode on 2026-12-29.
+        return $token === 'btok_gb' ? ['last4' => '5432', 'routing_number' => '10-88-00', 'status' => 'new'] + self::testBank('GB', 'gbp') : self::testBank();
     }
 
     /**

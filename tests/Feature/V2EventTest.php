@@ -15,18 +15,6 @@ beforeEach(function () {
     $this->fake = StripeFake::install();
 });
 
-/** @return array<array-key, mixed> */
-function belowV2(string $method, string $path, ?array $params = null, array $options = []): array
-{
-    return json_decode(stripe()->rawRequest($method, $path, $params, $options)->body, true);
-}
-
-/** Older releases require an object_id in their documentation, but Stripe does not. */
-function thinEvents(string $query = ''): array
-{
-    return belowV2('get', "/v2/core/events{$query}");
-}
-
 // https://docs.stripe.com/api/v2/core/events/object Checked in Stripe test mode on 2026-12-29.
 describe('events below v2', function () {
     it('has one for each event of v1', function () {
@@ -150,12 +138,6 @@ describe('events below v2', function () {
         StripeFake::finish();
     });
 });
-
-/** @param  callable(array<string, mixed>): bool  $isIt */
-function firstThinEvent(callable $isIt): array
-{
-    return array_values(array_filter(thinEvents('?limit=100')['data'], $isIt))[0];
-}
 
 // https://docs.stripe.com/api/v2/core/event-destinations/object
 describe('event destinations', function () {

@@ -40,6 +40,7 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
         private readonly Expansion $expansion,
         private readonly Events $events,
         private readonly OutcomeQueue $failures,
+        private readonly Accounts $accounts,
         private readonly IdempotencyKeys $idempotencyKeys = new IdempotencyKeys,
     ) {
         $routes = array_merge(...array_map(fn (Endpoints $some): array => $some->routes(), $endpoints));
@@ -166,6 +167,9 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
         // https://docs.stripe.com/connect/authentication "which begins with the prefix acct_"
         if ($request->account() !== null && preg_match('/^acct_[A-Za-z0-9]+$/', $request->account()) !== 1) {
             throw UnsupportedRequest::detail($request->method, $request->path, 'a Stripe-Account header that is not an account ID');
+        }
+        if ($request->account() !== null) {
+            $this->accounts->ensureOpen($request->account());
         }
 
         $sent = (string) $request->header('Stripe-Version');

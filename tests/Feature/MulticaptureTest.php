@@ -100,7 +100,7 @@ it('names what it does not support about several captures', function (Closure $a
         stripe()->paymentIntents->cancel($id);
     }, 'after a part of it was captured'],
     'nothing left' => [fn () => capturePart(heldForParts(), 10000), 'final_capture=false'],
-    'a fee' => [fn () => capturePart(heldForParts(extra: ['application_fee_amount' => 100, 'transfer_data' => ['destination' => stripe()->accounts->create(['type' => 'express'])->id]]), 100), 'application_fee_amount'],
+    'a fee' => [fn () => capturePart(heldForParts(extra: ['application_fee_amount' => 100, 'transfer_data' => ['destination' => test()->fake->connectAccount()->id]]), 100), 'application_fee_amount'],
     'automatic capture' => [fn () => heldForParts(extra: ['capture_method' => 'automatic']), 'request_multicapture'],
     'JCB' => [fn () => heldForParts('pm_card_jcb'), 'with jcb'],
     'UnionPay' => [fn () => heldForParts('pm_card_unionpay'), 'with unionpay'],
@@ -122,7 +122,7 @@ it('names what it does not support about several captures', function (Closure $a
     'a transfer from its charge' => [fn () => stripe()->transfers->create([
         'amount' => 1000,
         'currency' => 'gbp',
-        'destination' => stripe()->accounts->create(['type' => 'express'])->id,
+        'destination' => test()->fake->connectAccount()->id,
         'source_transaction' => capturePart(heldForParts(), 7000)->latest_charge->id,
     ]), 'source_transaction'],
     'more than what is on hold' => [fn () => heldForParts(extra: ['payment_method_options' => ['card' => ['request_overcapture' => 'if_available']]]), 'request_overcapture'],

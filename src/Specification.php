@@ -290,6 +290,9 @@ final class Specification
             $inside = is_array($field) && is_array($field[1] ?? null) ? Library::named($field[1]) : null;
             if (! array_key_exists($name, $values)) {
                 if ($letter === 'o') {
+                    // Accounts below /v2 show null for what is not there. Checked in Stripe test mode on 2026-12-29.
+                    $filled += str_starts_with($of, 'v2.core.account') ? [$name => null] : [];
+
                     continue;
                 }
                 $filled[$name] = self::blank($letter, $name, $of);

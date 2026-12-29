@@ -33,7 +33,7 @@ final readonly class Persons implements Endpoints
         return [
             'POST '.self::PATH => $this->create(...),
             'GET '.self::PATH => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => (new Lists($this->library))->list(
-                $request, $version, 'GET '.self::PATH, 'person', ['relationship' => 'relationship'], owner: $this->accounts->find($id, $request)->id,
+                $request, $version, 'GET '.self::PATH, 'person', ['relationship' => 'relationship'], owner: $this->accounts->changeable($id, $request)->id,
             ),
             'GET '.self::PATH.'/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id, string $person): Response => new Response(200, $this->find($id, $person, $request)->toArray($version)),
             'POST '.self::PATH.'/{id}' => $this->update(...),
@@ -45,7 +45,7 @@ final readonly class Persons implements Endpoints
     private function create(RecordedRequest $request, ApiVersion $version, string $id): Response
     {
         $given = $this->read($request, $version, 'POST '.self::PATH);
-        $account = $this->accounts->find($id, $request);
+        $account = $this->accounts->changeable($id, $request);
         $person = $this->add($account, $given);
         $this->accounts->refresh($account);
 
@@ -108,7 +108,7 @@ final readonly class Persons implements Endpoints
         $before = clone $person;
         $person->values = $this->changed($person->values, $given);
         $this->events->changed('person.updated', $before, $person);
-        $this->accounts->refresh($this->accounts->find($id, $request));
+        $this->accounts->refresh($this->accounts->changeable($id, $request));
 
         return new Response(200, $person->toArray($version));
     }
@@ -120,7 +120,7 @@ final readonly class Persons implements Endpoints
         $person = $this->find($id, $personId, $request);
         $this->events->record('person.deleted', $person);
         $this->library->forget($person);
-        $this->accounts->refresh($this->accounts->find($id, $request));
+        $this->accounts->refresh($this->accounts->changeable($id, $request));
         $gone = clone $person;
         $gone->isDeleted = true;
 
@@ -159,6 +159,6 @@ final readonly class Persons implements Endpoints
 
     private function find(string $account, string $id, RecordedRequest $request): Record
     {
-        return $this->library->record('person', $id, $this->accounts->find($account, $request)->id) ?? throw StripeError::noSuch(404, 'person', $id, 'person');
+        return $this->library->record('person', $id, $this->accounts->changeable($account, $request)->id) ?? throw StripeError::noSuch(404, 'person', $id, 'person');
     }
 }

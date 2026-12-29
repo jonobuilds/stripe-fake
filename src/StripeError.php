@@ -64,6 +64,45 @@ final class StripeError extends Exception
         return self::belowV2(404, 'not_found', "No such {$kind}: '{$id}'");
     }
 
+    /** An unknown person or token of an account below /v2. Checked in Stripe test mode on 2026-12-29. */
+    public static function unknownIdBelowV2(): self
+    {
+        return self::belowV2(404, 'invalid_object_id', 'Invalid request (check your object IDs): For assistance, contact support at https://support.stripe.com/contact/.', [
+            'type' => 'invalid_request_error', 'user_message' => 'An error has occurred.',
+        ]);
+    }
+
+    /** An unknown account below /v2, or a closed one that a request wants to change. Checked in Stripe test mode on 2026-12-29. */
+    public static function forbiddenBelowV2(string $account): self
+    {
+        $secret = substr($account, strlen('acct_'));
+        $shown = strlen($secret) > 6 ? 'acct_'.substr($secret, 0, 2).str_repeat('*', strlen($secret) - 6).substr($secret, -4) : $account;
+
+        return self::belowV2(403, 'forbidden', "Permission denied. API Key does not have permission to access account {$shown}. To make an authorized request, make sure that the API Key making the request has the correct permissions for the resource in the API call. In some cases, you may also need to supply an Account ID in the Stripe-Context header.");
+    }
+
+    /**
+     * An error below /v2 whose message is one for your customer too. Checked in Stripe test mode on 2026-12-29.
+     *
+     * @param  array<string, mixed>  $more
+     */
+    public static function toldBelowV2(string $code, string $message, array $more = []): self
+    {
+        return self::belowV2(400, $code, $message, ['user_message' => $message] + $more);
+    }
+
+    /** Below /v2. It has no code. Checked in Stripe test mode on 2026-12-29. */
+    public static function representativeNeeded(): self
+    {
+        return new self(400, ['message' => 'Error: Cannot delete the unverified individual.']);
+    }
+
+    /** An account below /v2 that only is a customer, on /v1. Checked in Stripe test mode on 2026-12-29. */
+    public static function missingConfiguration(): self
+    {
+        return self::invalidRequest(400, 'v2_account_missing_configuration', 'This V2 account must have either a merchant configuration and/or a recipient configuration with the stripe_balance.stripe_transfers capability requested to use this endpoint.');
+    }
+
     /** Below /v2. Checked in Stripe test mode on 2026-12-29. */
     public static function reusedKeyBelowV2(string $key): self
     {
@@ -239,6 +278,31 @@ final class StripeError extends Exception
     public static function detachedCardInSetup(SetupIntent $setup, ApiVersion $version): self
     {
         return self::detachedCard((string) $setup->paymentMethod)->about($setup, $version);
+    }
+
+    /**
+     * A payment for a connected account that cannot take any, because Stripe still needs information. It has no code. Checked in Stripe test mode on
+     * 2026-12-29.
+     *
+     * @link https://docs.stripe.com/connect/account-capabilities
+     *
+     * @return array{type: string, message: string}
+     */
+    public static function chargesDisabledError(): array
+    {
+        return ['type' => 'invalid_request_error', 'message' => 'Your account cannot currently make charges. To find out why charge creation is currently disabled, look for requirements which restrict the card_payments feature.'];
+    }
+
+    /** Checked in Stripe test mode on 2026-12-29. */
+    public static function chargesDisabled(PaymentIntent|SetupIntent $intent, ApiVersion $version): self
+    {
+        return (new self(400, self::chargesDisabledError()))->about($intent, $version);
+    }
+
+    /** Checked in Stripe test mode on 2026-12-29, for a transfer and for transfer_data. */
+    public static function transfersDisabled(): self
+    {
+        return self::invalidRequest(400, 'insufficient_capabilities_for_transfer', 'Your destination account needs to have at least one of the following capabilities enabled: transfers, crypto_transfers, or legacy_payments. Or, if you use the /v2/core/accounts API, your destination account needs to have the configurations.recipient.capabilities.stripe_balance.stripe_transfers capability enabled.');
     }
 
     /** The payment stays as it was, unlike after detaching the card, and a new card does not help. Checked in Stripe test mode on 2026-12-28. */

@@ -97,7 +97,8 @@ $stripe->requiresShippingAddress();                          // completes() then
 $stripe->disputePayment($paymentId, 'product_not_received')->isLost(); // or isWon()
 $stripe->warnOfFraud($paymentId);
 $stripe->subscriptionSchedule($scheduleId)->phaseEnds();
-$stripe->connectedAccount($accountId)->finishesOnboarding(); // or needsInformation() or disconnects()
+$stripe->connectedAccount($accountId)->finishesOnboarding(); // or needsInformation() or disconnects(). Also for accounts of /v2/core/accounts
+// Until then, payments on the account and transfers to it are refused, as at Stripe. connectAccount() makes one that is ready.
 $stripe->fundsBecomeAvailable();
 $stripe->payout($payoutId)->arrives();                       // or fails()
 $stripe->chargesTax(20);                                     // for the Stripe Tax API

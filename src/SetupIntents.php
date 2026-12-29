@@ -32,6 +32,7 @@ final class SetupIntents implements Endpoints
         private readonly Billing $billing,
         private readonly Library $library,
         private readonly ConfirmationTokens $tokens,
+        private readonly Accounts $accounts,
         public readonly OutcomeQueue $outcomes = new OutcomeQueue,
     ) {}
 
@@ -328,6 +329,17 @@ final class SetupIntents implements Endpoints
         }
         if ($card->type() === PaymentTypes::BANK_ACCOUNT) {
             return $this->attemptWithBank($setup, $card, $params, $version, $isNew);
+        }
+        if ($this->accounts->takesNoPayments($setup->account)) {
+            $setup->start();
+            $setup->fail(StripeError::chargesDisabledError());
+            if ($isNew) {
+                $this->events->record('setup_intent.created', $setup);
+            }
+            $this->note($setup, 'failed', $card);
+            $this->events->setup($setup);
+
+            throw StripeError::chargesDisabled($setup, $version);
         }
         $planned = $this->outcomes->take() ?? TestCards::setup($card);
 

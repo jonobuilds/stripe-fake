@@ -262,19 +262,30 @@ describe('the meter event stream', function () {
             ->and(countedFor($meter, $customer))->toBe(11.0);
     });
 
-    it('fails the test where Stripe would refuse or drop events', function (Closure $events, string $message, bool $hasToken = true) {
+    it('fails the test for an event that Stripe would drop', function () {
         meter();
-        $key = $hasToken ? stripe()->v2->billing->meterEventSession->create()->authentication_token : 'sk_test_fake';
+        $key = stripe()->v2->billing->meterEventSession->create()->authentication_token;
 
-        expect(fn () => (new StripeClient($key))->v2->billing->meterEventStream->create(['events' => $events()]))->toThrow(StripeFakeException::class, $message);
+        expect(fn () => (new StripeClient($key))->v2->billing->meterEventStream->create(['events' => [['event_name' => 'nope', 'payload' => ['value' => '1']]]]))->toThrow(StripeFakeException::class, 'drops an event in it later');
         StripeFake::finish();
+    });
+
+    it('refuses a stream as Stripe does', function (Closure $events, string $message) {
+        meter();
+        $key = stripe()->v2->billing->meterEventSession->create()->authentication_token;
+
+        expect(refusedBelowV2(fn () => (new StripeClient($key))->v2->billing->meterEventStream->create(['events' => $events()])))->toBe(['invalid_fields', "Some fields in the request were invalid: '{$message}'"]);
     })->with([
-        'no token' => [fn () => [], 'takes the authentication_token of a meter event session', false],
-        'too many' => [fn () => array_fill(0, 101, ['event_name' => 'calls', 'payload' => ['value' => '1']]), 'takes up to 100 events'],
-        'a wrong event' => [fn () => [['event_name' => 'nope', 'payload' => ['value' => '1']]], 'drops an event in it later'],
-        'an event of the wrong shape' => [fn () => [['event_name' => 'calls', 'payload' => ['value' => 5]]], 'Expected a string value.'],
-        'no event' => [fn () => ['x'], 'Expected a JSON object value.'],
+        'too many' => [fn () => array_fill(0, 101, ['event_name' => 'calls', 'payload' => ['value' => '1']]), 'events: Field must have at most 100 elements'],
+        'an event of the wrong shape' => [fn () => [['event_name' => 'calls', 'payload' => ['value' => 5]]], 'events[0].payload.value: Expected a string value.'],
+        'an unknown field' => [fn () => [['a' => '1', 'event_name' => 'calls', 'payload' => ['value' => '5']]], 'events[0].a: Unknown field.'],
     ]);
+
+    it('takes no other key than the token of a session', function (string $key, string $code) {
+        $error = thrownBy(fn () => (new StripeClient($key))->v2->billing->meterEventStream->create(['events' => []]));
+
+        expect($error->getHttpStatus())->toBe(401)->and($error->getJsonBody()['error']['code'])->toBe($code);
+    })->with([['sk_test_fake', 'access_token_required'], ['at_test_junk', 'invalid_access_token']]);
 });
 
 it('shows a request below v2 with the types of its JSON', function () {
