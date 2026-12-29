@@ -21,6 +21,8 @@ if (preg_match('/^\d+\.\d+\.\d+$/', $release) !== 1) {
 $project = dirname(__DIR__);
 $copy = (getenv('STRIPE_FAKE_COPIES') ?: sys_get_temp_dir().'/stripe-fake-releases').'/'.$release;
 
+putenv('COMPOSER_ALLOW_SUPERUSER=1'); // Without it, Composer leaves out Pest's plugin in a container that runs as root.
+
 /** Runs a command in a folder, and ends this script when it fails. */
 function run(string $folder, string ...$command): void
 {
