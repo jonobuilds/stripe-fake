@@ -304,3 +304,22 @@ it('takes over only a subscription that goes on and has no schedule', function (
     'one with a schedule' => [fn () => scheduled([phase(monthly())])->subscription, 'already has a schedule'],
     'one that has ended' => [fn () => stripe()->subscriptions->cancel(subscribe()->id)->id, 'has ended'],
 ]);
+
+// Checked in Stripe test mode on 2026-12-29.
+it('counts the end that a released subscription keeps from that moment on', function () {
+    Time::$frozenAt = (int) strtotime('2027-01-10 12:00:00 UTC');
+    $schedule = scheduled([phase(monthly())], ['end_behavior' => 'cancel']);
+    Time::$frozenAt += DAY;
+    $released = stripe()->subscriptionSchedules->release($schedule->id);
+    $subscription = stripe()->subscriptions->retrieve($released->released_subscription);
+
+    expect($subscription->canceled_at)->toBe(Time::$frozenAt)
+        ->and($subscription->cancel_at)->toBe($schedule->phases[0]->end_date);
+});
+
+it('shows the automatic tax of a phase that comes from a subscription', function () {
+    $subscription = subscribe();
+    $schedule = stripe()->subscriptionSchedules->create(['from_subscription' => $subscription->id]);
+
+    expect($schedule->phases[0]->automatic_tax->enabled)->toBeFalse();
+});

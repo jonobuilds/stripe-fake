@@ -201,7 +201,7 @@ final class Checkout implements Endpoints
                 throw StripeError::refusedValue("{$name} belongs to mode={$of}.");
             }
         }
-        $isInside = in_array($given['ui_mode'] ?? null, ['embedded', 'embedded_page', 'elements', 'custom'], true);
+        $isInside = ! in_array($given['ui_mode'] ?? null, ['hosted', 'hosted_page', null], true);
         if (! $isInside && ! isset($given['success_url'])) {
             throw StripeError::missingParameter('success_url');
         }

@@ -442,6 +442,10 @@ final class Accounts implements Endpoints
         $account = $this->find($id, $request);
         $reason = is_string($given['reason'] ?? null) ? $given['reason'] : 'other';
         $isOlder = $version->isBefore(ApiVersion::September2026);
+        // https://docs.stripe.com/changelog/dahlia/2026-07-29/reject-connected-accounts-with-non-zero-balances
+        if ($version->isBefore(ApiVersion::July2026) && array_sum(array_map(fn (Record $one): int => is_int($one->values['net'] ?? null) ? $one->values['net'] : 0, $this->library->records('balance_transaction', $id))) !== 0) {
+            throw UnsupportedRequest::detail($request->method, $request->path, 'rejecting an account that has a balance, which is an error before API version 2026-07-29.dahlia,');
+        }
         $isStillPaid = ($given['payouts_action'] ?? 'pause') === 'none';
         $this->follow($account, function () use ($account, $reason, $isStillPaid, $isOlder): void {
             $account->values['is_still_paid'] = $isStillPaid;
