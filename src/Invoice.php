@@ -680,7 +680,9 @@ final class Invoice
             'webhooks_delivered_at' => $this->isPreview ? null : $this->created,
             'application_fee_amount' => $terms->fee,
             'charge' => $this->isPaidElsewhere ? null : $this->payment?->latestCharge?->id,
-            'discount' => ($this->discounts[0] ?? null)?->toArray($version),
+            'discount' => count($this->discounts) === 1 ? $this->discounts[0]->toArray($version) : null, // Null with several. Checked in Stripe test mode on 2026-12-29.
+            // https://docs.stripe.com/api/invoices/object?api-version=2024-06-20#invoice_object-subscription_proration_date
+            ...($this->isPreview && $this->prorationDate !== null ? ['subscription_proration_date' => $this->prorationDate] : []),
             'paid' => $this->status === 'paid',
             'paid_out_of_band' => $this->isPaidElsewhere,
             'payment_intent' => $this->isPaidElsewhere || $this->isCredited() ? null : $this->payment?->id,

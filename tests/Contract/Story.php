@@ -367,7 +367,9 @@ final class Story
         $found = [];
         foreach ($events as $event) {
             $object = $event->data->object;
-            $isMet = ($this->customer !== '' && ($object->customer ?? null) === $this->customer) || $object->id === $this->customer || isset($this->met[$object->id]);
+            // Stripe writes events for its newest API version, in which a refund names its customer.
+            $isNamed = $object->object !== 'refund' || ! Version::isBefore('2026-07-29.dahlia');
+            $isMet = ($this->customer !== '' && ($object->customer ?? null) === $this->customer && $isNamed) || $object->id === $this->customer || isset($this->met[$object->id]);
             $isLeftOut = str_starts_with($event->type, 'charge.') && (! $this->followsCharges || ($event->request?->id === null && ! str_starts_with($event->type, 'charge.dispute.')));
             // The older version of the API has no events about refunds, and the newer one adds the reference later.
             $isLeftOut = $isLeftOut || $event->type === 'refund.updated' || ($event->type === 'refund.created' && Version::isBefore('2024-10-28.acacia'));

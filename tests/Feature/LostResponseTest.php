@@ -65,7 +65,7 @@ it('makes one attempt and says so, however stripe-php is set to retry', function
         ->and($error->getMessage())->toContain('one attempt')->toContain('up to 3 times')
         ->and($request->configuredRetries)->toBe(3)
         ->and($request->idempotencyKey)->toBeNull()
-        ->and($request->wouldHaveAutomaticIdempotencyKey)->toBeTrue();
+        ->and($request->wouldHaveAutomaticIdempotencyKey)->toBe(! $perClient || version_compare(Stripe::VERSION, '22.1.0', '>='));
 })->with(['set for all clients' => false, 'set on one client' => true]);
 
 it('does not mention retries when there would have been none', function () {
