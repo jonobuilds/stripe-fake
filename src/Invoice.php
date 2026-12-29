@@ -633,7 +633,7 @@ final class Invoice
             'payment' => ['payment_record' => $this->recordId ??= Id::make('pr_test'), 'type' => 'payment_record'],
             'status' => 'paid',
             'status_transitions' => ['canceled_at' => null, 'paid_at' => $this->paidAt],
-        ], $this->elsewhereSince ??= time()); // Also in the real time when a test clock is ahead. Checked in Stripe test mode on 2026-12-28.
+        ], $this->elsewhereSince ??= Clock::now()); // Also in the real time when a test clock is ahead. Checked in Stripe test mode on 2026-12-28.
     }
 
     private ?string $elsewhereId = null;

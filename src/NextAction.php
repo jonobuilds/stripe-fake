@@ -22,7 +22,7 @@ final class NextAction
     public static function verify(string $id): array
     {
         return ['type' => 'verify_with_microdeposits', 'verify_with_microdeposits' => [
-            'arrival_date' => (new DateTimeImmutable('@'.time()))->setTimezone(new DateTimeZone('America/Los_Angeles'))->modify('next weekday')->setTime(0, 0)->getTimestamp(),
+            'arrival_date' => (new DateTimeImmutable('@'.Clock::now()))->setTimezone(new DateTimeZone('America/Los_Angeles'))->modify('next weekday')->setTime(0, 0)->getTimestamp(),
             'hosted_verification_url' => "https://stripe-fake.invalid/microdeposits/{$id}",
             'microdeposit_type' => 'descriptor_code',
         ]];

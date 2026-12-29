@@ -87,7 +87,7 @@ final class MeterEvents implements Endpoints
         $this->meters->count($meter, $account, $id, (float) $value, $time, $now, $identifier);
 
         return Specification::complete('v2.billing.meter_event', [
-            'object' => 'v2.billing.meter_event', 'created' => JsonInput::moment(time()), 'event_name' => $name, 'identifier' => $identifier, 'payload' => $payload, 'timestamp' => $given['timestamp'] ?? JsonInput::moment($time),
+            'object' => 'v2.billing.meter_event', 'created' => JsonInput::moment(Clock::now()), 'event_name' => $name, 'identifier' => $identifier, 'payload' => $payload, 'timestamp' => $given['timestamp'] ?? JsonInput::moment($time),
         ], $version);
     }
 
@@ -122,7 +122,7 @@ final class MeterEvents implements Endpoints
         }
 
         return new Response(200, Specification::complete('v2.billing.meter_event_adjustment', [
-            ...$given, 'id' => Id::make('bmea_test'), 'object' => 'v2.billing.meter_event_adjustment', 'created' => JsonInput::moment(time()), 'status' => 'complete',
+            ...$given, 'id' => Id::make('bmea_test'), 'object' => 'v2.billing.meter_event_adjustment', 'created' => JsonInput::moment(Clock::now()), 'status' => 'complete',
         ], $version));
     }
 
@@ -131,11 +131,11 @@ final class MeterEvents implements Endpoints
     {
         JsonInput::read($request, $version, self::PATH.'meter_event_session');
         $token = Id::make('at_test');
-        $ends = time() + self::TOKEN_MINUTES * 60;
+        $ends = Clock::now() + self::TOKEN_MINUTES * 60;
         $this->tokens['Bearer '.ApiKey::from($token)->redacted] = ['ends' => $ends, 'account' => $request->account()];
 
         return new Response(200, Specification::complete('v2.billing.meter_event_session', [
-            'id' => Id::make('mtras_test'), 'object' => 'v2.billing.meter_event_session', 'authentication_token' => $token, 'created' => JsonInput::moment(time()), 'expires_at' => JsonInput::moment($ends),
+            'id' => Id::make('mtras_test'), 'object' => 'v2.billing.meter_event_session', 'authentication_token' => $token, 'created' => JsonInput::moment(Clock::now()), 'expires_at' => JsonInput::moment($ends),
         ], $version));
     }
 
@@ -151,7 +151,7 @@ final class MeterEvents implements Endpoints
         $token = $this->tokens[$key] ?? throw (preg_match('/^Bearer [sr]k_/', $key) === 1
             ? self::refusedToken('access_token_required', 'A meter event stream session token is required to access this endpoint. You need to use https://docs.stripe.com/api/v2/billing/meter-event-stream/create to create a session token and access this endpoint.')
             : self::refusedToken('invalid_access_token', 'You provided a malformed meter event stream session token, ensure you provided the full token in the Authorization header. See https://docs.stripe.com/api/v2/billing/meter-event-stream/create.'));
-        if ($token['ends'] <= time()) {
+        if ($token['ends'] <= Clock::now()) {
             throw new StripeFakeException('The authentication_token of a meter event session works for '.self::TOKEN_MINUTES.' minutes, and this one is older. Create a new one with v2->billing->meterEventSession->create().');
         }
         if ($request->account() !== null && $request->account() !== $token['account']) {

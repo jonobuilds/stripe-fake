@@ -202,7 +202,7 @@ final readonly class MoneyAccounts implements Endpoints
             $change[$part] = MoneyObjects::amount($impact[$part] ?? 0, $currency);
             $sum[$part] = MoneyObjects::amount((is_int($before['value'] ?? null) ? $before['value'] : 0) + ($impact[$part] ?? 0), $currency);
         }
-        $now = JsonInput::moment(time());
+        $now = JsonInput::moment(Clock::now());
         // "Only `available` is non-zero" is posted, and all zero is void.
         $status = match (true) {
             $sum['inbound_pending']['value'] !== 0 || $sum['outbound_pending']['value'] !== 0 => 'pending',
@@ -350,7 +350,7 @@ final readonly class MoneyAccounts implements Endpoints
             'amount' => MoneyObjects::amount($value, $currency), 'amount_received' => MoneyObjects::amount($value, $currency),
             'bank_transfer' => ['financial_address' => $address->id, 'network' => $network, 'originating_bank_account' => ['type' => $type, $type => ['account_holder_name' => null, 'bank_name' => null] + ($type === 'iban' ? ['iban' => null] : ['last4' => null])], 'statement_descriptor' => $descriptor],
             'description' => $descriptor, 'financial_account' => $address->text('financial_account'), 'status' => 'succeeded', 'type' => 'bank_transfer',
-            'status_transitions' => ['failed_at' => null, 'returned_at' => null, 'succeeded_at' => JsonInput::moment(time())],
+            'status_transitions' => ['failed_at' => null, 'returned_at' => null, 'succeeded_at' => JsonInput::moment(Clock::now())],
         ]);
         $transaction = $this->move($credit, (string) $address->text('financial_account'), 'received_credit', 'received_credit', $value, $currency, ['available' => $value], false);
         $this->objects->tell($credit, 'succeeded', self::PATH.'/received_credits', isAsked: false);

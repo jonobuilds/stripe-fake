@@ -69,9 +69,9 @@ final readonly class BrowserKeys implements Endpoints
             'object' => 'customer_session',
             'client_secret' => 'cuss_secret_'.bin2hex(random_bytes(16)),
             'components' => $components,
-            'created' => time(),
+            'created' => Clock::now(),
             'customer' => $customer,
-            'expires_at' => time() + self::HOUR,
+            'expires_at' => Clock::now() + self::HOUR,
         ], $version));
     }
 
@@ -84,7 +84,7 @@ final readonly class BrowserKeys implements Endpoints
             }
         }
         $customer = $this->customer($given['customer'] ?? null, $request);
-        $key = $this->library->add(new Record('ephemeral_key', Id::make('ephkey'), $request->account(), ['customer' => $customer, 'expires' => time() + self::HOUR]));
+        $key = $this->library->add(new Record('ephemeral_key', Id::make('ephkey'), $request->account(), ['customer' => $customer, 'expires' => Clock::now() + self::HOUR]));
 
         return new Response(200, ['secret' => 'ek_test_'.bin2hex(random_bytes(24))] + $this->shown($key, $version));
     }
@@ -94,7 +94,7 @@ final readonly class BrowserKeys implements Endpoints
         Input::read($request, $version, 'DELETE '.self::KEYS.'/{id}');
         $key = $this->library->record('ephemeral_key', $id, $request->account()) ?? throw StripeError::noSuch(404, 'ephemeral_key', $id, 'key');
         $this->library->forget($key);
-        $key->values['expires'] = time();
+        $key->values['expires'] = Clock::now();
 
         return new Response(200, $this->shown($key, $version));
     }

@@ -62,6 +62,7 @@ The answer has what the last method returned, as `result`:
 | Steps | What it does |
 | --- | --- |
 | `[["subscription", "sub_123"], ["renews"]]` | Begins the next period, and charges for it. |
+| `[["timePasses", "1 month"]]` | Lets a month go by, with everything that is due in it. |
 | `[["checkout", "cs_123"], ["completes"]]` | Pays on the page of a Checkout session. |
 | `[["captured", "gbp"]]` | Answers with the money taken so far. |
 | `[["lastEvent", "invoice.paid"], ["signedWith", "whsec_test"]]` | Answers with the `payload` and `signature` of a webhook. |
@@ -133,7 +134,7 @@ With `connect=true` it gets the events of connected accounts instead of your own
 The server sends webhooks to addresses on your computer and in its private network, such as another Docker container. An endpoint anywhere else can be registered, but nothing is sent to it, and `error` says why.
 :::
 
-### Applications with `https://` <Badge type="info" text="Since 0.11.0" /> {#https}
+### Applications with `https://` <Badge type="info" text="Since 0.12.0" /> {#https}
 
 An address can also begin with `https://`, such as `https://shop.test/stripe/webhook`. This needs version 0.3.0 or later of the npm package. With the Composer package, PHP needs its `openssl` extension.
 
@@ -143,7 +144,7 @@ The server accepts any certificate, so one that you signed yourself works. Strip
 
 Each address gets its webhooks one at a time and in order, so that a test runs the same way every time. Stripe does not promise that. To test another order or a repeated event, take events with `lastEvent` and post them yourself.
 
-## Uploading files <Badge type="info" text="Since 0.11.0" /> {#uploading-files}
+## Uploading files <Badge type="info" text="Since 0.12.0" /> {#uploading-files}
 
 Your application can upload files, such as the evidence for a dispute. This needs version 0.3.0 or later of the npm package:
 
@@ -163,6 +164,24 @@ Stripe has a separate address for uploads, `https://files.stripe.com`, so most l
 | .NET | `FilesBase` |
 
 The fake keeps the name and the size of a file, and not what is in it. So the `url` of a file or of a file link does not open.
+
+## Letting time run <Badge type="info" text="Since 0.12.0" /> {#letting-time-run}
+
+Subscriptions renew only when you say so, unless time runs. With `--speed` it does, for every key. The number is how many seconds pass in one:
+
+```bash
+npx stripe-fake --speed=86400 --forward-to=http://localhost:3000/stripe/webhook
+```
+
+At `86400` a day passes every second, so a monthly subscription renews after half a minute and your application gets the webhooks. `--speed=1` is as fast as at Stripe. [Passing time](/guide/time#what-happens-by-itself) lists everything that happens.
+
+Everything else is faster too. At a day every second, a Checkout page expires after one second. When you click through your application by hand, leave `--speed` out and let time jump whenever you want it to:
+
+```bash
+curl http://127.0.0.1:12111/_fake -u sk_test_anything: -d '[["timePasses", "1 month"]]'
+```
+
+A test can change the speed of its own key with `[["timeRuns", 3600]]`, and stop it with `[["timeStops"]]`. In Rust, use `stripe.call(json!([["timePasses", "1 month"]]))`.
 
 ## Ending a test
 

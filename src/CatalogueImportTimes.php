@@ -42,7 +42,7 @@ final readonly class CatalogueImportTimes
             'error_count' => (string) count($errors), 'success_count' => (string) $records,
             'error_file' => [
                 'content_type' => 'text/csv', 'size' => (string) strlen((string) json_encode($errors)),
-                'download_url' => ['expires_at' => JsonInput::moment(time() + 3600), 'url' => 'https://stripeusercontent.com/files/us-west-2/download/'.Id::make('wksp')],
+                'download_url' => ['expires_at' => JsonInput::moment(Clock::now() + 3600), 'url' => 'https://stripeusercontent.com/files/us-west-2/download/'.Id::make('wksp')],
             ],
             'samples' => array_map(fn (array $error): array => ['error_message' => $error['message'], 'field' => $error['field'], 'id' => $error['id'], 'row' => (string) $error['row']], $errors),
         ]);

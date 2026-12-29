@@ -43,7 +43,7 @@ final readonly class ConfirmationTokens implements Endpoints
             throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, "a payment method of type {$card->type()}");
         }
         $token = $this->library->add(new Record('confirmation_token', Id::make('ctoken'), $request->account(), [
-            'expires_at' => time() + self::HOURS * 3600,
+            'expires_at' => Clock::now() + self::HOURS * 3600,
             'payment_intent' => null,
             'payment_method_preview' => $card->preview($version),
             'return_url' => $given['return_url'] ?? null,

@@ -36,7 +36,7 @@ $payment = $client->paymentIntents->create([
 $payment->status; // processing
 ```
 
-The money arrives days later. Time does not pass in a test, so say when that happens:
+The money arrives days later. Say when that happens, or [let some days pass](/guide/time):
 
 ```php
 $stripe->lastPayment()->settles();

@@ -14,7 +14,7 @@ use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
  *
  * @link https://docs.stripe.com/billing/testing/test-clocks
  */
-final readonly class TimePassing
+final class TimePassing implements Deadlines
 {
     private const DAY = 86400;
 
@@ -29,9 +29,78 @@ final readonly class TimePassing
     private const DAYS_BEFORE_RENEWAL = 7;
 
     /** After this many the settings of the account decide. */
-    private const MOST_ATTEMPTS = 4;
+    public const MOST_ATTEMPTS = 4;
 
-    public function __construct(private Library $library, private Billing $billing, private Renewals $renewals, private SubscriptionSchedules $schedules, private Events $events) {}
+    /**
+     * What the settings of the account do after the last retry. Null when the test has not said so.
+     *
+     * @var 'canceled'|'past_due'|'unpaid'|null
+     */
+    public ?string $afterLastRetry = null;
+
+    public function __construct(private readonly Library $library, private readonly Vault $vault, private readonly Billing $billing, private readonly Renewals $renewals, private readonly SubscriptionSchedules $schedules, private readonly Events $events) {}
+
+    /** Everything that happens to customers without a test clock, in the time of the fake. */
+    public function deadlines(): array
+    {
+        $all = [];
+        foreach ($this->library->everywhere('subscription_schedule') as $schedule) {
+            if ($schedule->text('status') === 'not_started' && $this->vault->customer((string) $schedule->text('customer'), $schedule->account)?->clock === null) {
+                $all[] = [SubscriptionSchedules::startsAt($schedule), fn () => $this->schedules->start($schedule->id)];
+            }
+        }
+        foreach ($this->billing->allSubscriptions() as $subscription) {
+            if ($subscription->clock === null && ! $subscription->hasEnded()) {
+                foreach ([$this->announcement($subscription), $this->next($subscription), $this->resumption($subscription), $this->overdue($subscription)] as $one) {
+                    $all[] = $one === null ? null : $this->inTimeOf($subscription, ...$one);
+                }
+            }
+        }
+        foreach ($this->billing->allInvoices() as $invoice) {
+            $subscription = $invoice->subscription;
+            if ($subscription !== null && $subscription->clock === null && $invoice->isDraft() && $invoice->isCollecting && $invoice->nextAttemptAt !== null) {
+                $all[] = $this->inTimeOf($subscription, $invoice->nextAttemptAt, fn () => $this->renewals->pass($subscription, (int) $invoice->nextAttemptAt));
+            }
+        }
+
+        return array_values(array_filter($all));
+    }
+
+    /**
+     * A test may have moved a subscription ahead by itself, and then it stays that much ahead.
+     *
+     * @param  Closure(): mixed  $step
+     * @return array{int, Closure(): mixed}
+     */
+    private function inTimeOf(Subscription $subscription, int $time, Closure $step): array
+    {
+        return [$time - $subscription->ahead(), function () use ($step): void {
+            $this->renewals->waiting->isOn = true; // As in pass().
+            try {
+                $step();
+            } finally {
+                $this->renewals->waiting->isOn = false;
+            }
+        }];
+    }
+
+    /** @return array{int, Closure(): mixed}|null When a pause of the collection ends. */
+    private function resumption(Subscription $subscription): ?array
+    {
+        $time = $subscription->pausedCollection['resumes_at'] ?? null;
+
+        return $time === null ? null : [$time, fn () => $this->renewals->pass($subscription, $time)];
+    }
+
+    /** @return array{int, Closure(): mixed}|null When an invoice that was sent should have been paid. */
+    private function overdue(Subscription $subscription): ?array
+    {
+        $invoice = $subscription->latestInvoice;
+
+        return $invoice?->status === 'open' && $invoice->isSent() && $invoice->dueDate !== null && $subscription->status === 'active'
+            ? [$invoice->dueDate, fn () => $this->renewals->pass($subscription, (int) $invoice->dueDate)]
+            : null;
+    }
 
     public function pass(Customer $customer, int $until): void
     {
@@ -131,7 +200,13 @@ final readonly class TimePassing
     private function tryAgain(Invoice $invoice, Subscription $subscription): void
     {
         if ($invoice->attemptCount >= self::MOST_ATTEMPTS) {
-            throw new StripeFakeException("The invoice {$invoice->id} failed {$invoice->attemptCount} times. How often Stripe tries again, and what comes then, is in the settings of your account. Advance the test clock less, and use subscription('{$subscription->id}')->stopsRetrying().");
+            $status = $this->afterLastRetry ?? ($subscription->clock === null ? 'canceled' : null);
+            if ($status !== null) {
+                $this->renewals->giveUp($invoice, $status, null);
+
+                return;
+            }
+            throw new StripeFakeException("The invoice {$invoice->id} failed {$invoice->attemptCount} times. How often Stripe tries again, and what comes then, is in the settings of your account. Say so with afterLastRetry(), or advance the test clock less and use subscription('{$subscription->id}')->stopsRetrying().");
         }
         $this->renewals->retry($invoice);
     }

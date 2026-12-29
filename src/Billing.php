@@ -236,6 +236,18 @@ final class Billing
         return array_filter($this->invoices, fn (Invoice $invoice): bool => $invoice->account === $account);
     }
 
+    /** @return array<string, Subscription> Those of every account, oldest first. */
+    public function allSubscriptions(): array
+    {
+        return $this->subscriptions;
+    }
+
+    /** @return array<string, Invoice> Those of every account, oldest first. */
+    public function allInvoices(): array
+    {
+        return $this->invoices;
+    }
+
     /** @return array<string, Record> By ID, oldest first. */
     public function invoicePayments(?string $account): array
     {

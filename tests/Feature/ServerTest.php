@@ -216,3 +216,31 @@ it('sends to one address in order, and one by one', function () {
 it('refuses an address on the internet', function (string $url) {
     expect(askServer(new Server, 'POST', '/_fake/webhooks', (string) json_encode(['url' => $url]))->status)->toBe(400);
 })->with(['https://example.com/stripe', 'https://93.184.216.34/', 'ftp://localhost/', 'http://93.184.216.34/', 'http://169.254.169.254/', 'localhost:3000', "http://localhost/\r\nX: y"]);
+
+it('keeps the time of each key apart', function () {
+    $server = new Server;
+    callFake($server, [['timePasses', '1 year']], 'sk_test_one');
+    $ahead = askServer($server, 'POST', '/v1/customers', key: 'sk_test_one')->body->created;
+    $other = askServer($server, 'POST', '/v1/customers', key: 'sk_test_two')->body->created;
+
+    expect($ahead - $other)->toBeGreaterThan(364 * DAY)->and($server->patience())->toBeNull();
+});
+
+it('wakes up for what happens by itself, for the keys whose time runs', function () {
+    $server = new Server(['http://localhost:3000/hooks' => 'whsec_test'], 3600.0);
+    askServer($server, 'POST', '/v1/customers', key: 'sk_test_two');
+    expect($server->patience())->toBeNull();
+
+    askServer($server, 'POST', '/v1/payment_intents', 'amount=1000&currency=gbp&payment_method=pm_card_visa&capture_method=manual&confirm=true&automatic_payment_methods[enabled]=true&automatic_payment_methods[allow_redirects]=never');
+    expect($server->patience())->toBeGreaterThan(160.0)->toBeLessThanOrEqual(168.0); // Seven days, with an hour every second.
+
+    callFake($server, [['timeRuns', 86400 * 365]]);
+    dueWebhooks($server);
+    usleep((int) ($server->patience() * 1_000_000) + 2000);
+    $server->keepTime();
+
+    expect($server->due())->not->toBe([])->and(callFake($server, [['lastEvent', 'charge.expired']])->type)->toBe('charge.expired');
+
+    askServer($server, 'DELETE', '/_fake');
+    expect($server->patience())->toBeNull();
+});

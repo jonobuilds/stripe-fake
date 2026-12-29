@@ -75,7 +75,7 @@ final readonly class EventDestinations implements Endpoints
         }
         $this->ensureAddress($given, $request);
         $endpoint = is_array($given['webhook_endpoint']) ? $given['webhook_endpoint'] : [];
-        $now = JsonInput::moment(time());
+        $now = JsonInput::moment(Clock::now());
         $destination = new Record(self::KIND, Id::make('ed_test'), $request->account(), [
             ...array_diff_key($given, ['include' => 1]),
             'created' => $now,
@@ -109,7 +109,7 @@ final readonly class EventDestinations implements Endpoints
         if (is_array($given['webhook_endpoint'] ?? null)) {
             $new['webhook_endpoint'] = $given['webhook_endpoint'] + $destination->map('webhook_endpoint');
         }
-        $destination->values = ['updated' => JsonInput::moment(time())] + $new + $destination->values;
+        $destination->values = ['updated' => JsonInput::moment(Clock::now())] + $new + $destination->values;
 
         return new Response(200, $this->shown($destination, $given, $version));
     }
@@ -128,7 +128,7 @@ final readonly class EventDestinations implements Endpoints
         JsonInput::read($request, $version, 'POST '.self::PATH."/{id}/{$what}");
         $destination = $this->find($id, $request);
         $destination->values = [
-            'status' => "{$what}d", 'status_details' => $what === 'disable' ? ['disabled' => ['reason' => 'user']] : null, 'updated' => JsonInput::moment(time()),
+            'status' => "{$what}d", 'status_details' => $what === 'disable' ? ['disabled' => ['reason' => 'user']] : null, 'updated' => JsonInput::moment(Clock::now()),
         ] + $destination->values;
 
         return new Response(200, $this->shown($destination, [], $version));

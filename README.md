@@ -1,4 +1,9 @@
-# stripe-fake
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/jonobuilds/stripe-fake/main/docs/public/logo-dark.svg">
+    <img src="https://raw.githubusercontent.com/jonobuilds/stripe-fake/main/docs/public/logo.svg" alt="stripe-fake" height="64">
+  </picture>
+</h1>
 
 Test your Stripe code in Pest or PHPUnit, with no network and no Stripe account.
 

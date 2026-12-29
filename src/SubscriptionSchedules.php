@@ -102,14 +102,14 @@ final class SubscriptionSchedules implements Endpoints
 
     private function now(Record $schedule): int
     {
-        return $this->vault->customer((string) $schedule->text('customer'), $schedule->account)?->now() ?? time();
+        return $this->vault->customer((string) $schedule->text('customer'), $schedule->account)?->now() ?? Clock::now();
     }
 
     /** @param  array<string, mixed>  $given */
     private function make(?string $account, string $customer, array $given, BillingMode $mode, ?int $now = null): Record
     {
         $owner = $this->vault->customer($customer, $account);
-        $now ??= $owner?->now() ?? time();
+        $now ??= $owner?->now() ?? Clock::now();
 
         return new Record('subscription_schedule', Id::make('sub_sched'), $account, [
             'billing_mode' => $mode->toArray($now),

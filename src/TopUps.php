@@ -17,7 +17,7 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
  *
  * @link https://docs.stripe.com/api/topups
  */
-final readonly class TopUps implements Endpoints
+final readonly class TopUps implements Deadlines, Endpoints
 {
     private const PATH = '/v1/topups';
 
@@ -52,7 +52,7 @@ final readonly class TopUps implements Endpoints
         }
         $topUp = $this->library->add(new Record('topup', Id::make('tu'), $request->account(), [
             ...$given,
-            'expected_availability_date' => (intdiv(time(), 86400) + 5) * 86400,
+            'expected_availability_date' => (intdiv(Clock::now(), 86400) + 5) * 86400,
             'metadata' => Metadata::merge([], is_array($given['metadata'] ?? null) ? $given['metadata'] : []),
             'status' => 'pending',
         ]));
@@ -121,5 +121,14 @@ final readonly class TopUps implements Endpoints
     private function find(string $id, RecordedRequest $request): Record
     {
         return $this->library->record('topup', $id, $request->account()) ?? throw StripeError::noSuch(404, 'topup', $id, 'topup');
+    }
+
+    /** The money comes on the day that Stripe expects. */
+    public function deadlines(): array
+    {
+        return array_values(array_map(
+            fn (Record $topUp): array => [$topUp->number('expected_availability_date'), fn () => $this->succeed($topUp->id)],
+            array_filter($this->library->everywhere('topup'), fn (Record $topUp): bool => $topUp->text('status') === 'pending'),
+        ));
     }
 }
