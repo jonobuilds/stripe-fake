@@ -155,10 +155,13 @@ final readonly class Subscriptions implements Endpoints
         $invoice = $this->firstInvoice($subscription, $customer, $fees, true, $version);
         if ($invoice !== null) { // The flexible billing mode makes none for usage alone.
             $invoice->isPaidInCheckout = ! $isUnpaid;
-            $invoice->payment = $earlier;
         }
         $params = Parameters::ofPage(RecordedRequest::fromStripePhp('POST', '/v1/checkout/sessions', [], [], 0));
-        $start = fn (): Response => $invoice !== null && $invoice->total() > 0 && ! $invoice->isTooSmall()
+        $isCharged = $invoice !== null && $invoice->total() > 0 && ! $invoice->isTooSmall();
+        if ($isCharged) { // Otherwise the failed payment stays behind on its own. Checked in Stripe test mode on 2026-12-29.
+            $invoice->payment = $earlier;
+        }
+        $start = fn (): Response => $isCharged
             ? $this->startWithPayment($subscription, $customer, $invoice, $isUnpaid ? 'default_incomplete' : 'allow_incomplete', false, $params, $version)
             : $this->startWithoutPayment($subscription, $customer, $invoice, 'allow_incomplete', $params, $version, isCardNeeded: false);
         $succeeds = new PlannedOutcome(Outcome::Succeeds);
@@ -478,6 +481,9 @@ final readonly class Subscriptions implements Endpoints
         if ($invoice->amountDue() === 0) {
             return $this->startWithBalance($subscription, $customer, $invoice, $version);
         }
+        if ($invoice->payment !== null) { // A promotion code can have changed it since the attempt in Checkout.
+            $invoice->payment->amount = $invoice->amountDue();
+        }
         $payment = $this->payments->forInvoice($invoice, $card, $isOffSession);
         if ($behaviour === 'default_incomplete' || $card === null) {
             $this->announceStart($subscription, $invoice, $customer);
@@ -517,6 +523,7 @@ final readonly class Subscriptions implements Endpoints
     /** The credit of the customer pays all of it. */
     private function startWithBalance(Subscription $subscription, Customer $customer, Invoice $invoice, ApiVersion $version): Response
     {
+        $invoice->payment = null;
         $invoice->pay();
         $subscription->status = $subscription->trialEnd === null ? 'active' : 'trialing';
         $this->announceStart($subscription, $invoice, $customer);

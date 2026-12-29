@@ -117,6 +117,23 @@ final readonly class BasketReader
         return StripeError::refusedValue('A price that is billed by usage takes no quantity, and a payment link cannot sell one.', $param);
     }
 
+    /**
+     * Whether a line can be in a currency. One without a price that exists has an error of its own later.
+     *
+     * @param  array<array-key, mixed>  $line
+     */
+    public function isSoldIn(array $line, string $currency, ?string $account): bool
+    {
+        if (is_string($line['price'] ?? null)) {
+            $price = $this->catalogue->price($line['price'], $account);
+
+            return $price === null || $price->in($currency) !== null;
+        }
+        $given = is_array($line['price_data'] ?? null) ? $line['price_data']['currency'] ?? null : null;
+
+        return ! is_string($given) || strtolower($given) === $currency;
+    }
+
     /** @param  array<array-key, mixed>  $given */
     private function price(array $given, ?string $account, int $place): Price
     {

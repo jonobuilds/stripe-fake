@@ -133,7 +133,7 @@ final class Checkout implements Endpoints
         ConnectTerms::read(Parameters::inside($request, 'payment_intent_data'), $this->accounts, $request->account());
         $this->sharedRevenue($given['subscription_data'] ?? null, $request->account());
         BillingMode::read(Parameters::inside($request, 'subscription_data'), $version); // Refuses what the fake cannot do.
-        $basket = $this->basket($given, $lines, $request);
+        $basket = $this->basket($given, $lines, $request, $known);
         $shipping = $this->shipping->read($given['shipping_options'] ?? null, $request->account(), $basket->currency());
         $cart = new Cart($given, $basket->with($basket->discounts, $basket->rates, $shipping === [] ? 0 : ShippingRates::amount($shipping[0], $basket->currency())), $version);
         if ($cart->basket->custom() === null || $cart->basket->subtotal() > 0) { // The customer still has to choose what to pay.
@@ -228,11 +228,16 @@ final class Checkout implements Endpoints
      * @param  array<string, mixed>  $given
      * @param  array<array-key, mixed>  $lines
      */
-    private function basket(array $given, array $lines, RecordedRequest $request): Basket
+    private function basket(array $given, array $lines, RecordedRequest $request, ?Customer $customer): Basket
     {
         $data = is_array($given['subscription_data'] ?? null) ? $given['subscription_data'] : [];
         $isPlan = ($given['mode'] ?? null) === 'subscription';
-        $basket = $this->reader->read($lines, $request->account(), isset($data['trial_period_days']) || isset($data['trial_end']), wanted: is_string($given['currency'] ?? null) ? strtolower($given['currency']) : null);
+        $wanted = is_string($given['currency'] ?? null) ? strtolower($given['currency']) : null;
+        if ($isPlan && $customer?->currency !== null) {
+            $this->ensureOwnCurrency($customer->currency, $wanted, $lines, $request->account());
+            $wanted = $customer->currency;
+        }
+        $basket = $this->reader->read($lines, $request->account(), isset($data['trial_period_days']) || isset($data['trial_end']), wanted: $wanted);
         foreach ($basket->items() as $place => $item) {
             if (! $isPlan && $item->price->recurring !== null) {
                 throw StripeError::refusedValue('mode=payment takes prices for one payment only. Use mode=subscription for a recurring price.', "line_items[{$place}]");
@@ -246,11 +251,31 @@ final class Checkout implements Endpoints
                 throw StripeError::refusedValue("A price whose amount the customer chooses takes no {$name}.", $name);
             }
         }
-        $customer = is_string($given['customer'] ?? null) ? $given['customer'] : '';
-        $discounts = $this->discounts->read(Parameters::ofPage($request), new Purchase($customer, $request->account(), $basket->currency(), $basket->subtotal(), time(), isInCheckout: true));
+        $discounts = $this->discounts->read(Parameters::ofPage($request), new Purchase($customer->id ?? '', $request->account(), $basket->currency(), $basket->subtotal(), time(), isInCheckout: true));
         $rates = $this->reader->rates($data['default_tax_rates'] ?? null, $request->account(), 'subscription_data[default_tax_rates]');
 
         return $basket->with(array_map(fn (Discount $discount): Discount => $discount->estimated(), $discounts), $rates, 0);
+    }
+
+    /**
+     * A customer with a currency subscribes in that one only, in every line. A single payment can have another one.
+     *
+     * Checked in Stripe test mode on 2026-12-29, on 2023-08-16, 2025-08-27.basil and 2026-12-16.endive.
+     *
+     * @link https://docs.stripe.com/payments/currencies/localize-prices/manual-currency-prices
+     *
+     * @param  string|null  $wanted  The currency that the request names.
+     * @param  array<array-key, mixed>  $lines
+     */
+    private function ensureOwnCurrency(string $own, ?string $wanted, array $lines, ?string $account): void
+    {
+        $isPossible = $wanted === null || $wanted === $own;
+        foreach ($lines as $line) {
+            $isPossible = $isPossible && (! is_array($line) || $this->reader->isSoldIn($line, $own, $account));
+        }
+        if (! $isPossible) {
+            throw StripeError::refusedValue("The currency of the customer is {$own}, so a subscription in Checkout has to be in that. Use prices that have it.");
+        }
     }
 
     /** @return array<string, mixed> */
@@ -375,7 +400,7 @@ final class Checkout implements Endpoints
         if (! $session->is('allow_promotion_codes')) {
             throw new StripeFakeException("The page of the Checkout Session {$id} has no field for a promotion code. Create the session with allow_promotion_codes.");
         }
-        if ($cart->subscription !== null) {
+        if ($session->text('mode') === 'subscription' && self::startsUnpaid($cart) && ($cart->subscription ?? $cart->payment) !== null) {
             throw new StripeFakeException("The customer cannot use a promotion code for the Checkout Session {$id} after the first payment was declined, because in this API version the invoice of the subscription is final by then.");
         }
         try {
@@ -512,6 +537,7 @@ final class Checkout implements Endpoints
         $billing = $this->billingDetails($session, $details);
         $cart->sentTo = $this->sentTo($session, $details);
         $this->ensureStillValid($session, $cart);
+        $this->ensureCanCharge($session, $cart);
         $isFree = $session->text('mode') === 'payment' && $cart->basket->total() === 0;
         $method = $card === null || $isFree ? null : $this->newCard($card, $billing, $session);
         $customer = $this->customer($session, $cart, $billing, $details);
@@ -551,6 +577,16 @@ final class Checkout implements Endpoints
         return ['collected_information' => ['shipping_details' => $shown], 'shipping_details' => $shown];
     }
 
+    /** Another shipping option can leave too little to charge after a promotion code. The page then refuses every card. Checked in Stripe test mode on 2026-12-29. */
+    private function ensureCanCharge(Record $session, Cart $cart): void
+    {
+        try {
+            ChargeLimits::ensureTotal($cart->basket->total(), $cart->basket->currency(), $session->text('mode') === 'subscription');
+        } catch (StripeError $error) {
+            throw new StripeFakeException("The customer cannot pay for the Checkout Session {$session->id}: {$error->getMessage()}");
+        }
+    }
+
     /** The bank turned the card down, and the page stays open. */
     public function decline(string $id, string $declineCode): void
     {
@@ -560,6 +596,7 @@ final class Checkout implements Endpoints
         if ($session->text('mode') === 'setup' || $cart->basket->total() === 0) {
             throw new StripeFakeException("stripe-fake does not support declines() for the Checkout Session {$id}, which takes no payment.");
         }
+        $this->ensureCanCharge($session, $cart);
         $customer = $this->vault->customer($session->text('customer') ?? '', $session->account);
         $isPlan = $session->text('mode') === 'subscription';
         $payment = $isPlan && $customer !== null && self::startsUnpaid($cart)
@@ -654,7 +691,12 @@ final class Checkout implements Endpoints
     {
         $this->giveDiscounts($session, $cart, $customer);
         if ($card === null) {
-            return ['payment_status' => 'paid'];
+            if ($cart->payment !== null) { // Of an attempt that failed, before a promotion code for all of it. Checked in Stripe test mode on 2026-12-29.
+                $cart->payment->cancel('automatic');
+                $this->payments->announce($cart->payment);
+            }
+
+            return ['payment_intent' => null, 'payment_status' => 'paid'];
         }
         $invoice = null;
         if ($cart->data('invoice_creation')['enabled'] ?? false) {
@@ -683,17 +725,18 @@ final class Checkout implements Endpoints
 
     private function newPayment(Record $session, Cart $cart, ?string $customer): PaymentIntent
     {
+        $isPlan = $session->text('mode') === 'subscription';
         $id = $this->inside->make('POST /v1/payment_intents', [
             'amount' => $cart->basket->total(),
             'currency' => $cart->basket->currency(),
             ...($customer === null ? [] : ['customer' => $customer]),
             ...$cart->data('payment_intent_data'),
             ...($cart->sentTo === null ? [] : ['shipping' => $cart->sentTo]),
-            ...($session->text('mode') === 'subscription' ? ['description' => 'Subscription creation', 'setup_future_usage' => 'off_session'] : []),
+            ...($isPlan ? ['capture_method' => 'automatic', 'description' => 'Subscription creation', 'setup_future_usage' => 'off_session'] : []), // Checked in Stripe test mode on 2026-12-29.
         ], $session->account, $cart->version);
         $payment = $this->payments->onAnyAccount($id) ?? throw new StripeFakeException("The payment {$id} is gone.");
         $payment->automaticPaymentMethods = null; // Checkout shows the methods itself.
-        $payment->amountDetails = self::amountDetails($payment, $cart);
+        $payment->amountDetails = $isPlan ? [] : self::amountDetails($payment, $cart);
 
         return $payment;
     }
