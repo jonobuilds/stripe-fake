@@ -4,6 +4,125 @@ description: Undocumented behaviour of Stripe test mode that the fake follows.
 
 # Where Stripe surprises you
 
-These were found by running the same scenarios against the fake and Stripe test mode.
+Stripe does not always do what its documentation says. These cases were found by running the same scenarios against the fake and Stripe test mode. In each of them the fake does what Stripe did.
 
-<!--@include: ../../README.md#differences-->
+## Payments and charges
+
+| Situation | What Stripe does |
+| --- | --- |
+| `payment_method_types` from 2026-09-30.endive | 400 without the documented code |
+| Declines for `expired_card`, `incorrect_cvc` and `processing_error` | a decline code as well as the error code |
+| Changing `metadata` or `description` on a canceled payment | allowed |
+| Changing the amount while authentication waits | allowed, and the payment goes back to `requires_confirmation` |
+| A payment whose card was detached before it was confirmed | 400 `payment_method_unexpected_state`, and the payment loses its card |
+| `amount_refunded` of a charge on 2023-08-16 | includes money that was authorised but never captured |
+| `description` and `metadata` of a charge | copied from the payment when the charge is made. Later changes do not reach it |
+| `last_payment_error` | gone once the payment waits for authentication or is cancelled |
+| Creating a charge without a payment | refused for every card, on every API version: 400 without a code for a token or a payment method, and 402 `missing` for a customer alone |
+| The largest amount on one card | 999,999,999,999 for every card, although the documentation gives American Express less |
+| `stored_credential_usage` of a charge, from 2026-10-28.endive on | the documentation does not explain it. An invoice that Stripe collects without the customer has `recurring` with a subscription and `unscheduled` without one. Every other payment lacks the field, also with `off_session` |
+
+## Cards and setups
+
+| Situation | What Stripe does |
+| --- | --- |
+| A card of another customer | 400 without a code. A payment without any customer gets `parameter_missing` for `source` |
+| A card that has paid or was declined, and is not attached to a customer | it cannot be used again, even for the same payment: 400 without a code |
+| A card that was set up without a customer | it can only be attached to one: 400 without a code for anything else |
+| Choosing a default card that is not attached | 400 without a code |
+| Setting up `pm_card_chargeCustomerFail` | succeeds, although every payment is then declined |
+| Last four digits of `pm_card_amex`, `pm_card_discover` and `pm_card_jcb` | not those of the card numbers it lists |
+| `setup_intent.created` | shows the result of the attempt when the setup was confirmed at once |
+| Changing a SetupIntent that has succeeded or was canceled | allowed for `description` and `metadata` |
+| The card of a cancelled SetupIntent without a customer | it cannot be used again: 400 without a code |
+| Changing the expiry date to one in the past | 402, so stripe-php throws `CardException` |
+| `save_default_payment_method` | a card that pays without being attached to the customer is not saved |
+| Confirming off session a payment that also saves its card | 400 without a code. This includes the first payment of a subscription |
+
+## Bank payments
+
+| Situation | What Stripe does |
+| --- | --- |
+| The answer of `applyCustomerBalance()` | a shorter PaymentIntent, without fields such as `amount_received`, `customer` and `latest_charge`. Retrieve the payment to see them |
+| Microdeposits that nobody confirms in time (`SM44DD`) | 200, and the payment is back at `requires_payment_method` |
+| `pm_usBankAccount_success` with `verification_method=microdeposits` | needs no microdeposits. Only `pm_usBankAccount_failMicrodeposits` waits for them |
+| Deleting a customer who still has cash | 400 without a code |
+| `latest_charge` of a payment by Bacs, in the answer that begins it | the charge. Stripe adds it a moment later, and answers null at first |
+
+## Customers
+
+| Situation | What Stripe does |
+| --- | --- |
+| A card whose customer was deleted | still returned, with the customer's ID. It can be detached, but not attached or charged: 400 without a code |
+| A payment whose customer was deleted before it was confirmed | 400 without a code, even with a new card, and the payment stays as it was |
+| A SetupIntent whose customer was deleted | 400 without a code for a saved card, but a new card succeeds |
+| Deleting a customer twice | 404, although updating a deleted customer is 400 |
+
+## Subscriptions
+
+| Situation | What Stripe does |
+| --- | --- |
+| A renewal that needs authentication | the payment fails with `authentication_required`, and then waits at `requires_action`. Stripe does not try again until the customer has failed to authenticate, and `attempt_count` does not go up unless the bank itself refused |
+| A trial that ends while its SetupIntent is still open | before 2025-09-30.clover Stripe cancels the SetupIntent once a payment is due, and later versions leave it open |
+| Paying the older of two open invoices | the subscription stays `past_due`, but the customer is no longer `delinquent` |
+| Starting a subscription with `off_session` when the bank asks for authentication | the payment fails first and then waits with `requires_action`, instead of staying declined |
+| Taking the card away from a subscription | the customer's default card is set up for it again, or a new SetupIntent waits for one |
+| Changing the card while a SetupIntent waits | that SetupIntent is canceled, and `pending_setup_intent` goes on naming it |
+| Saving the card of a trial after the subscription was cancelled | the subscription still takes the card |
+| Canceling a subscription twice | 404 |
+| Deleting a customer whose subscription was never paid | the subscription ends as `canceled`, although its event says `incomplete_expired` |
+| An upgrade that waits for its payment with `pending_if_incomplete` | any other change of the items gives it up, and voids its invoice |
+| Paying for a change at once without a card | the change is refused, but the canceled payment stays |
+| Leaving a discount out of the list `discounts` | from 2025-09-30.clover no `customer.discount.deleted` is sent |
+| A paused subscription whose invoice is paid | `customer.subscription.resumed` still says `trialing` |
+| `quantity` on a subscription itself | not documented, but it works for a subscription with one item and the billing mode `classic`. Laravel Cashier sends it |
+| `end_behavior` of a schedule | `none` and `renew` are in the specification, and Stripe refuses both: 400 without a code |
+| Setting `cancel_at` before the end of a trial, with the billing mode `classic` | shortens the trial. Taking `cancel_at` away again does not bring the old end back |
+| Releasing a schedule whose subscription has an end | `canceled_at` becomes the time of the release |
+
+## Invoices and discounts
+
+| Situation | What Stripe does |
+| --- | --- |
+| The payment of an invoice | the application cannot cancel it, or change its amount: 400 without a code |
+| Expanding a field of an invoice that newer versions no longer have, such as `payment_intent` | nothing is added, and there is no error |
+| Deleting the discount of a subscription | the event `customer.subscription.updated` does not say what changed |
+| Creating an invoice item for an amount | makes a price that is not active, and a product with the same description |
+| Changing the price or quantity of a proration | allowed with the billing mode `classic`, and refused with `flexible` because it is frozen |
+| `discount` of an invoice or a subscription with several discounts | null, on the API versions that have the field |
+| Expanding `payments`, `confirmation_secret` or `amount_paid_off_stripe` of an invoice | works on every API version, also on those that came before the field |
+
+## Usage
+
+| Situation | What Stripe does |
+| --- | --- |
+| A price billed by usage in a quote | shows a quantity of 1, but any quantity that is sent is refused: 400 without a code. Checkout wants none either |
+| A price billed by usage in a payment link | refused: 400 without a code |
+| Completing a Checkout Session that sells usage alone | from 2025-09-30.clover there is no invoice, and `payment_status` stays `unpaid` |
+| Backdating a subscription billed by usage, before 2025-09-30.clover | a meter counts from the earlier day, and usage records from the creation |
+| Removing an item with usage records | refused without `clear_usage`, even when nothing was used |
+| Sending a meter event below `/v2` twice with the same idempotency key | both count. Only the same `identifier` is refused |
+| Taking back a meter event below `/v2` with another `event_name`, or for the second time | 200 |
+| A meter event below `/v2` with the value `-1`, `1.5` or `1e3` | accepted, although the message for `five` asks for a positive integer |
+| A `timestamp` below `/v2` that does not exist, such as `T25:00:00Z` | rolls over to the next hour, day or month |
+
+## Products and prices
+
+| Situation | What Stripe does |
+| --- | --- |
+| Creating a product with `default_price_data` | `price.created` comes before `product.created` |
+| Creating a price with `product_data` | the price becomes the product's default price, and no event says so |
+| Listing products by `ids` | in no particular order. The fake lists the newest first, as every other list does |
+| Creating a recurring price | also sends `plan.created` |
+| Updating a currency that a price already has, without `tax_behavior` | its `tax_behavior` becomes `unspecified` again |
+| Percentages, such as `percent_off` | always with a decimal point: `10.0`, not `10` |
+
+## Lists, events and fields
+
+| Situation | What Stripe does |
+| --- | --- |
+| `payment_intent.created` | never shows the payment method, even when the payment was created with one or confirmed at once |
+| `limit` below 1 or above 100 | the nearest of the two is used |
+| A status that does not exist, as a filter of a list | ignored |
+| Fields of a Customer | no `next_invoice_sequence` |
+| Fields of a PaymentIntent, an Invoice and a Subscription | a few more than the OpenAPI specification lists. The fake leaves them out |

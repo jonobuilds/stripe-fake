@@ -1,14 +1,76 @@
 ---
-description: What the fake does not support, and the answers that could not be checked against Stripe.
+description: What the fake does not support, and what was never compared with Stripe.
 ---
 
 # What it does not cover
 
-Read this before you rely on a passing test.
+Read this page before you rely on a passing test. It has two parts: what the fake does not support, and what it supports without a comparison with Stripe.
+
+## Not supported
+
+These products of Stripe are left out: Issuing, Treasury, Terminal, Identity, Financial Connections, Climate and Sigma. [Supported endpoints](/reference/endpoints) lists everything that works.
+
+The fake fails the test when your code uses an endpoint or parameter that it does not support. The lists below name the gaps inside the areas that it does support.
+
+### Payments
+
+- Overcapture. With multicapture: API versions before 2025-03-31.basil, a part below the smallest charge, fees or transfers with several captures, and a partial refund that also takes back the fee or the transfer.
+- Card and account numbers, and payment methods other than cards, direct debits, bank transfers and [the types that open a page](/guide/payment-methods#klarna-ideal-and-others-that-open-a-page), such as `afterpay_clearpay`, `alipay`, `au_becs_debit`, `acss_debit`, `cashapp` and `link`. For the others, use `staysProcessing()`.
+- Saving Klarna, PayPal and the other types that open a page for later payments, or billing a subscription with them. Disputes about direct debits, refunds of a payment that is still `processing`, and Stripe's test accounts that exceed a limit.
+- Stripe's fees, which are 0, and currency conversion. Where Stripe uses the currency of your account, the fake uses `usd`.
+
+### Checkout and pages
+
+- Checkout choosing a currency by where the customer is. Name it with `currency`.
+- Pages and files: hosted invoices, PDFs, the customer portal and the Checkout page have no address that opens.
+
+### Subscriptions and invoices
+
+- A quantity beyond 1,000,000,000,000, a price that comes to more than 10,000,000,000,000, or a renewal that comes to more than 999,999,999,999. The test stops.
+- Itemised proration discounts.
+- `add_invoice_items` together with `billing_cycle_anchor` and `proration_behavior=none`. Stripe bills them with the next invoice, and the fake at once.
+- The exact share of a first period with the billing mode `classic` when a subscription starts on the 29th or 30th with `billing_cycle_anchor_config[day_of_month]=31`. Stripe counts a longer month there.
+- Billing credits on an invoice. A test that would need them stops.
+- Changing the items of a `paused` subscription, and charging at once for a change of an `unpaid` one.
+- In schedules: a trial right after another trial, a trial together with `add_invoice_items` in any phase but the first, and another trial for the phase that runs. Discounts on single lines of a quote.
+- `invoice.upcoming` before a new phase of a schedule. Nothing says so when a test clock passes that day.
+- A trial that ends without a card and with `missing_payment_method=cancel`, while invoice items wait. The test stops.
+
+### Tax
+
+- Automatic tax in subscription schedules, for a connected account that owes it (`liability[type]=account`), with `customer_details[tax_ids]` in a preview, and by IP address. The tax is one percentage for each country, without states, cities or reduced rates for a tax code.
+
+### Connected accounts and payouts
+
+- Checking the balance of a connected account before a transfer to it is reversed.
+- Payouts below `/v2` that change the currency, go to a bank account outside the US and Great Britain, or go to an account of your own. `estimated_fees`, `expected_arrival_date` and `receipt_url` are null. Stripe's test numbers for a payout that fails do nothing, and the ones that it blocks or refuses at once fail the test: say what happens with `outboundPayment()` or `payoutIntent()`.
+- Two Stripe accounts by their secret keys. All secret keys share the same fake data within a test. Name a connected account with `stripe_account` to keep its data apart.
+
+### Time and delays
+
+- Time that passes by itself. Nothing is renewed, tried again or expired until your test says so, with `subscription()`, `subscriptionSchedule()`, `checkout()` or a test clock.
+- Stripe's delays. Search, meters, entitlements, subscriptions and invoices are up to date at once.
+
+### Requests
+
+- **Retries.** stripe-php's own HTTP client makes them, and the fake replaces it. The fake makes one attempt and adds no automatic idempotency key. Each recorded request shows how many retries were configured.
+- The `Stripe-Context` header, except below `/v2/money_management` and `/v2/core/vault`.
+- `request_log_url` in the errors below `/v2`. Stripe sends it, and the fake has no log to link to.
+- Streaming requests, which are refused.
+
+### Webhooks
+
+- Delivering webhooks, or sending them again when your application does not answer.
+- The `refund.updated` events that Stripe sends when it adds a reference number to a refund.
+- The `context` of an event below `/v1`. The thin events below `/v2` have it. The `api_version` is that of stripe-php, while a real endpoint may be set to another.
+
+### Details
+
+- Some details inside objects, such as the reference number in a refund's `destination_details`.
 
 ## Never compared with Stripe
 
-Most of the fake was compared with Stripe test mode, on every [API version that the full suite runs on](/reference/endpoints#versions-of-stripe-php). These follow the documentation only:
+Most of the fake was compared with Stripe test mode, on every [API version that the full suite runs on](/reference/versions). These follow the documentation only:
 
 - card payments and setups that the customer completes in the browser
 - payments that stay `processing`, except direct debits
@@ -20,10 +82,4 @@ Most of the fake was compared with Stripe test mode, on every [API version that 
 - authorisations that expired
 - failed connections and rate limits
 
-## Not certain
-
-<!--@include: ../../README.md#unconfirmed-->
-
-## Not supported
-
-<!--@include: ../../README.md#limits-->
+[Not confirmed against Stripe](/reference/unconfirmed) lists single answers that are uncertain, and says why.

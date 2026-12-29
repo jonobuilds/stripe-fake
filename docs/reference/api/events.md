@@ -6,49 +6,65 @@ pageClass: api-reference
 
 # Webhook events
 
-The fake keeps the events that Stripe would have sent, and delivers none. [Webhooks](/reference/webhooks) shows how to send one to your application, and lists every type that is built.
+The fake keeps the events that Stripe would have sent, and delivers none. [Webhooks](/guide/webhooks) shows how to send one to your application, and [Webhook event types](/reference/webhooks) lists every type that is built.
 
 ## Finding events
 
 ### lastEvent() {#last-event}
 
-```php
-public function lastEvent(string $type): WebhookEvent
-```
-
-**Returns** the last event of one type. `$type` is such as `'payment_intent.succeeded'`, or `'v1.payment_intent.succeeded'` for the [thin event](https://docs.stripe.com/event-destinations#thin-events) about it.
+The `lastEvent` method returns the last event of one type, as a [`WebhookEvent`](#webhook-event):
 
 ```php
 $webhook = $stripe->lastEvent('payment_intent.succeeded')->signedWith('whsec_test');
 ```
 
+```php [Signature]
+public function lastEvent(string $type): WebhookEvent
+```
+
+`$type` is such as `'payment_intent.succeeded'`, or `'v1.payment_intent.succeeded'` for the [thin event](https://docs.stripe.com/event-destinations#thin-events) about it.
+
 **Throws** [`StripeFakeException`](./exceptions#stripe-fake-exception) when there was none, or when the fake does not build that type.
 
 ### events() {#events}
 
+The `events` method returns a list with every [`WebhookEvent`](#webhook-event) so far, in order:
+
 ```php
+foreach ($stripe->events() as $event) {
+    $event->type; // payment_intent.created, ...
+}
+```
+
+```php [Signature]
 public function events(): array
 ```
 
-**Returns** a list of [`WebhookEvent`](#webhook-event), every event so far, in order. Stripe does not promise to deliver them in order. Events that only `/v2` has are not in this list. Get those with `lastEvent()`.
+Stripe does not promise to deliver them in order. Events that only `/v2` has are not in this list. Get those with `lastEvent`.
 
 ### customEvent() {#custom-event}
 
+The `customEvent` method describes an event that the fake does not build:
+
 ```php
+$event = $stripe->customEvent('issuing_card.created', [
+    'id' => 'ic_123',
+    'object' => 'issuing.card',
+    'status' => 'active',
+]);
+```
+
+```php [Signature]
 public function customEvent(string $type, array $object, ?string $account = null): WebhookEvent
 ```
 
-An event that the fake does not build. It is not kept, so `events()` and `lastEvent()` do not return it.
+The event is not kept, so `events` and `lastEvent` do not return it.
 
 | Parameter | Meaning |
 | --- | --- |
 | `$type` | Such as `'issuing_card.created'`. |
 | `$object` | What goes into `data.object`. It needs an `object` entry that names its type. |
 | `$account` | A connected account. Your own when null. |
-
-```php
-$stripe->customEvent('issuing_card.created', ['id' => 'ic_123', 'object' => 'issuing.card', 'status' => 'active']);
-```
 
 ## WebhookEvent {#webhook-event}
 
@@ -62,11 +78,15 @@ An event as Stripe would send it. It never changes, whatever happens to its obje
 
 ### signedWith() {#signed-with}
 
+The `signedWith` method signs the event as Stripe does, so that it passes `Stripe\Webhook::constructEvent()`. It returns a [`SignedWebhook`](#signed-webhook):
+
 ```php
-public function signedWith(string $secret, ?int $timestamp = null): SignedWebhook
+$webhook = $event->signedWith('whsec_test');
 ```
 
-Signs the event as Stripe does, so that it passes `Stripe\Webhook::constructEvent()`.
+```php [Signature]
+public function signedWith(string $secret, ?int $timestamp = null): SignedWebhook
+```
 
 | Parameter | Meaning |
 | --- | --- |

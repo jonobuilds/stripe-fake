@@ -6,17 +6,13 @@ pageClass: api-reference
 
 # Setup and settings
 
-The class `JonoBuilds\StripeFake\StripeFake` is where everything starts. `install()` returns it, and every other method on these pages is called on that object or on what it returns.
+The class `JonoBuilds\StripeFake\StripeFake` is where everything starts. `install` returns it. Every other method in this reference is called on that object, which the examples name `$stripe`, or on what one of its methods returns.
 
 ## Setup
 
-### install() {#install}
+### StripeFake::install() {#install}
 
-```php
-public static function install(): StripeFake
-```
-
-Replaces stripe-php's HTTP client until the test ends. Call it once per test, before your code talks to Stripe.
+The `install` method replaces the network until the test ends, and returns the fake. Call it once per test, before your code talks to Stripe:
 
 ```php
 use JonoBuilds\StripeFake\StripeFake;
@@ -24,15 +20,23 @@ use JonoBuilds\StripeFake\StripeFake;
 $stripe = StripeFake::install();
 ```
 
-**Throws** [`LiveKeyRefused`](./exceptions#live-key-refused) when `Stripe::setApiKey()` holds a live key, and [`StripeFakeException`](./exceptions#stripe-fake-exception) when a fake is installed already. That one usually means that an earlier PHPUnit test has no [clean-up trait](#cleans-up-stripe-fake).
-
-### finish() {#finish}
-
-```php
-public static function finish(): array
+```php [Signature]
+public static function install(): StripeFake
 ```
 
-Puts the previous HTTP client back and forgets everything. The Pest plugin and the PHPUnit trait call it after every test, so you only need it in a test runner of your own.
+**Throws** [`LiveKeyRefused`](./exceptions#live-key-refused) when `Stripe::setApiKey()` holds a live key, and [`StripeFakeException`](./exceptions#stripe-fake-exception) when a fake is installed already. That one usually means that an earlier PHPUnit test has no [clean-up trait](#cleans-up-stripe-fake).
+
+### StripeFake::finish() {#finish}
+
+The `finish` method puts the previous HTTP client back and forgets everything. The Pest plugin and the PHPUnit trait call it after every test, so you only need it in a test runner of your own:
+
+```php
+$problems = StripeFake::finish();
+```
+
+```php [Signature]
+public static function finish(): array
+```
 
 **Returns** a `list<string>` with the problems that the test should fail on: requests that the fake could not answer, and planned outcomes that were never used. It is empty when there are none, or when no fake is installed.
 
@@ -53,11 +57,15 @@ A trait for PHPUnit test cases. After each test it calls [`finish()`](#finish) a
 
 ### respondTo() {#respond-to}
 
+The `respondTo` method answers an endpoint that the fake does not support. It also takes priority over one that it does:
+
 ```php
-public function respondTo(string $method, string $path, array $body, int $status = 200): void
+$stripe->respondTo('POST', '/v1/issuing/cards', ['id' => 'ic_1', 'object' => 'issuing.card']);
 ```
 
-Answers an endpoint that the fake does not support. It also takes priority over one that it does.
+```php [Signature]
+public function respondTo(string $method, string $path, array $body, int $status = 200): void
+```
 
 | Parameter | Meaning |
 | --- | --- |
@@ -68,10 +76,6 @@ Answers an endpoint that the fake does not support. It also takes priority over 
 
 The answer stays for the rest of the test. A second call for the same method and path replaces it.
 
-```php
-$stripe->respondTo('POST', '/v1/issuing/cards', ['id' => 'ic_1', 'object' => 'issuing.card']);
-```
-
 **Throws** [`StripeFakeException`](./exceptions#stripe-fake-exception) when the path could never match.
 
 ## Settings for one test
@@ -80,27 +84,44 @@ These apply from the call until the test ends.
 
 ### acceptsSmallAmounts() <Badge type="info" text="Since 0.6.0" /> {#accepts-small-amounts}
 
+The `acceptsSmallAmounts` method turns off [Stripe's minimum amounts](https://docs.stripe.com/currencies#minimum-and-maximum-charge-amounts), for tests in which the amount does not matter. Stripe itself still refuses them:
+
 ```php
+$stripe->acceptsSmallAmounts();
+```
+
+```php [Signature]
 public function acceptsSmallAmounts(): void
 ```
 
-Turns off [Stripe's minimum amounts](https://docs.stripe.com/currencies#minimum-and-maximum-charge-amounts), for tests in which the amount does not matter. Stripe itself still refuses them.
-
 ### requiresShippingAddress() <Badge type="info" text="Since 0.6.0" /> {#requires-shipping-address}
 
+The `requiresShippingAddress` method makes [`completes`](./customers#checkout-completes) fail the test when a Checkout page asks for a shipping address and the test gives none. Without it, `completes` goes on without an address:
+
 ```php
+$stripe->requiresShippingAddress();
+```
+
+```php [Signature]
 public function requiresShippingAddress(): void
 ```
 
-Makes [`completes()`](./customers#checkout-completes) fail the test when the Checkout page asks for a shipping address and the test gives none. Without it, `completes()` goes on without an address.
-
 ### chargesTax() <Badge type="info" text="Since 0.5.0" /> {#charges-tax}
 
+The `chargesTax` method says what [Stripe Tax](https://docs.stripe.com/tax/custom) charges. The fake knows no tax rates, so tax calculations and `automatic_tax` fail the test without it:
+
 ```php
+$stripe->chargesTax(20);                // everywhere
+$stripe->chargesTax(20, country: 'GB'); // in one country
+```
+
+```php [Signature]
 public function chargesTax(float $percentage, string $type = 'vat', ?string $country = null): void
 ```
 
-Says what [Stripe Tax](https://docs.stripe.com/tax/custom) charges, for tax calculations and for `automatic_tax` on invoices, subscriptions, Checkout, payment links and quotes. The fake knows no tax rates, so without this they fail the test. Call it once for each country in which you collect tax. Customers in other countries then pay no tax (`not_collecting`). Tax rates that your code creates itself do not need it.
+It applies to tax calculations, and to `automatic_tax` on invoices, subscriptions, Checkout, payment links and quotes. Tax rates that your code creates itself do not need it.
+
+Call it once for each country in which you collect tax. Customers in other countries then pay no tax (`not_collecting`).
 
 | Parameter | Meaning |
 | --- | --- |

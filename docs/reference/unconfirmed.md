@@ -1,0 +1,113 @@
+---
+description: Answers of the fake that could not be checked against Stripe, and why.
+---
+
+# Not confirmed against Stripe
+
+Most of the fake was compared with Stripe test mode. The answers on this page were not, or only in part. If your code depends on one of them, check it in Stripe test mode yourself.
+
+## Payments and refunds
+
+| Situation | What the fake answers | Why it is uncertain |
+| --- | --- | --- |
+| Raising an authorisation | it follows the documentation. Only Visa, Mastercard and American Express | the account used for the comparison may not do it. What Stripe refuses before it asks the bank was checked |
+| Payments by Klarna, Pay by Bank and TWINT that the customer approved or turned down | they follow the documentation and the other types that open a page | their test pages could not be completed for the comparison, or the account does not have them. What happens until the customer goes there was compared for Klarna |
+| Capturing after the authorisation expired | 400 `charge_expired_for_capture`. The payment has the `cancellation_reason` `expired`, or `automatic` before 2025-03-31.basil | test mode cannot let an authorisation expire. `capture_charge_authorization_expired` is also documented. The error message says it is unconfirmed |
+| Failed authentication, or a payment that fails to settle | `last_payment_error` has the documented code and the type `invalid_request_error` | the type is not documented |
+| Changing other fields after a payment attempt, except the amount of an authorised or paid payment, which is an error | the test fails | the documentation does not say which fields can still change |
+| Refunding money again after its refund failed | the test fails | the documentation does not say whether that is possible |
+| Using a card again while another payment or setup with it is unfinished, or after its authentication failed | the test fails | not documented. A saved card can be used again |
+| Confirming with a card that Stripe refuses | the error describes the payment | seen in test mode only for the card of another customer, one that has paid and one that was declined |
+| Expanding the charge of a payment that is `processing`, or whose refund failed | the test fails | never seen in test mode |
+| The balance transaction of a charge | set as soon as the money is captured, or with `automatic_async` once it is refunded | Stripe adds it some time after an `automatic_async` payment |
+| The smallest amount of a charge | the documented minimum of the charge's own currency, and none for a currency without a figure | Stripe converts the amount to the currency in which your account is paid out, and checks it there. So it can accept 9 Mexican pesos that the fake refuses, or refuse what the fake accepts. `acceptsSmallAmounts()` turns the minimum off |
+| Capturing a payment several times (`request_multicapture`) | it follows the documentation, with one balance transaction for each capture | the account used for the comparison may not do it |
+
+## Bank accounts and transfers
+
+| Situation | What the fake answers | Why it is uncertain |
+| --- | --- | --- |
+| A default bank account that cannot pay in the currency of an invoice | the test fails | not compared |
+| Bank transfers in other currencies than GBP, and bank holidays | they follow the documentation | not compared |
+
+## Cards and setups
+
+| Situation | What the fake answers | Why it is uncertain |
+| --- | --- | --- |
+| A SetupIntent with a confirmation token | the same as a payment | only payments were compared |
+| A card that is declined while a trial starts | the test fails | never seen in test mode |
+| Paying on session with `pm_card_authenticationRequiredOnSetup` after setup | the test fails | Stripe's two tables of test cards disagree |
+
+## Subscriptions and usage
+
+| Situation | What the fake answers | Why it is uncertain |
+| --- | --- | --- |
+| Subscribing in another currency right after a cancelled subscription was changed | allowed | newer API versions sometimes refuse it |
+| `next_payment_attempt` after a failed renewal | two days later | Stripe chooses the time of every retry |
+| `stopsRetrying('unpaid')` and `stopsRetrying('past_due')`, and changes, renewals, payments and the end of an unpaid subscription | they follow the documentation | the account used for the comparison cancels the subscription instead |
+| `invoice.upcoming` with a test clock | seven days before the renewal, which is what the account used for the comparison does | the number of days is a setting of your account |
+| Usage in the same minute as a change of the price | counts for the old price | Stripe counts by whole minutes, so it counts for the new price too |
+
+## Checkout and payment links
+
+| Situation | What the fake answers | Why it is uncertain |
+| --- | --- | --- |
+| `transfer_data[amount]` of a Checkout Session that ends up costing less | the customer's total is passed on | Stripe refuses it when the session is made, and does not say what happens later |
+| `subscription_data[invoice_settings][issuer]` with another account in Checkout | its invoices name that account | only compared with `type=self` and with an unknown account |
+| Opening a payment link | the documented result | only a browser can do it |
+| What a customer types into a Checkout page | what Stripe answered to the page's own endpoint | Stripe does not document that endpoint |
+| The amount that Stripe suggests for a `custom_unit_amount` without a `preset` | 0, until your test calls `choosesAmount()` | Stripe shows an amount of its own |
+
+## Tax
+
+| Situation | What the fake answers | Why it is uncertain |
+| --- | --- | --- |
+| The line that takes what rounding leaves with automatic tax, when several have the same tax | the first ones | Stripe test mode did not always choose the same one |
+| `percentage` of the tax rate that Stripe makes for a country in which you collect no tax | 0 | Stripe knows the rate there, and the fake does not. The tax is 0 in both |
+| Automatic tax outside Great Britain and Germany, on several levels such as a state and a city, and with other percentages than 20 | one tax for the country, with the same rounding | the account used for the comparison collects tax in Great Britain only |
+| Automatic tax without a tax code on the product | it is taxed | Stripe refuses it when the tax settings have no default tax code either |
+
+## Connect
+
+| Situation | What the fake answers | Why it is uncertain |
+| --- | --- | --- |
+| Accounts made with `/v1/accounts` | they follow the documentation, and a new account needs what the example in the API reference needs | the account used for the comparison can only make accounts below `/v2` |
+| Application fees and transfers of subscriptions, invoices, Checkout, payment links and quotes, and of several captures | they follow the documentation | only payments, transfers, reversals and refunds were compared |
+| `transfer` and `application_fee` of an `automatic_async` charge | set as soon as the money is captured, without a `charge.updated` event | Stripe adds them a moment later, and then sends that event |
+| The `description` of an application fee in the balance | null | Stripe names your application and the connected account there |
+| What Stripe asks for on an account below `/v2` | the list of an account in Great Britain | the list depends on the country and the capabilities |
+| The capabilities of an account below `/v2` that Stripe checks or has rejected, and what an account takes from an account token | they follow the documentation | not possible in the account used for the comparison |
+| An account that is only a recipient, and one whose losses are yours | the same as others | the account used for the comparison may not make them |
+| `account.updated` and `capability.updated` for an account below `/v2` | sent only for `finishesOnboarding()` and `needsInformation()`, next to the events of `/v2` | not compared |
+
+## Payouts and other money
+
+| Situation | What the fake answers | Why it is uncertain |
+| --- | --- | --- |
+| Payouts below `/v2`: balances, transactions, payout intents, checks of names, transfers in and the wording of their errors | they follow the documentation | a payout needs a bank account number, which the comparison may not send. A payout from outside the US needs a financial address, as documented for outbound payments. A payout intent whose payout method was archived, or whose recipient was closed, fails with the reason that fits best. Errors for unknown IDs, setup intents without a payout method, and what a recipient has to give Stripe were compared |
+| Payouts by card, RTP and Fedwire to the US | allowed | Stripe allows them for a sender in the US, and the account used for the comparison is in Great Britain |
+| Cancelling, reversing or failing a payout, and top-ups | they follow the documentation | not possible in the account used for the comparison |
+| A question of a bank that becomes a chargeback | a new status of the same dispute | not possible in test mode |
+
+## Webhook events
+
+| Situation | What the fake answers | Why it is uncertain |
+| --- | --- | --- |
+| Events of browser payments and setups | their `request` is empty | Stripe.js makes a request of its own, which the fake does not have |
+| Event destinations, and the thin events of objects that were not compared, such as payouts and connected accounts | they follow the documentation | an event destination changes the settings of the account |
+| Thin events that only `/v2` has, such as `v1.price.deactivated` and `v1.customer.subscription.active` | they are not made. Every event of `/v1` has its thin event | when Stripe sends them is not documented |
+
+## Everything else
+
+| Situation | What the fake answers | Why it is uncertain |
+| --- | --- | --- |
+| The API versions of the releases that GitHub Actions does not test | they follow Stripe's changelog and specifications | they were not compared with Stripe |
+| Expanding an unknown name below an object that is null, such as `customer.nonsense` | 400 | Stripe reports it only when the object is there |
+| The `type` of a rate limit error | `invalid_request_error` | the code and the header are documented, the type is not |
+| Catalogue imports, claimable sandboxes and account signals | they follow the documentation | only the errors for unknown IDs were compared |
+| The Stripe Tax API, reviews, webhook endpoints, domains, payment method configurations and balance settings | they follow the documentation | comparing them would have changed the settings of a real account |
+| `/v2/billing` on the API versions before 2026-01-28.clover | the same as on that version | Stripe's specification leaves `/v2` out before it |
+
+## Error messages
+
+What Stripe says about a declined card is word for word, for the decline codes that have a test card. Most other error messages are the fake's own wording.

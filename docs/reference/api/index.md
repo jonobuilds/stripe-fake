@@ -4,9 +4,14 @@ description: Every public method of stripe-fake, with its signature, its paramet
 
 # API reference
 
-Every method that a test can call. For what Stripe does in each case, with examples, read [Outcomes you can choose](/reference/outcomes).
+## Introduction
 
-- **Everything starts with `StripeFake::install()`.** The methods below are called on the object that it returns.
+This reference describes every method that a test can call. To learn how to test something, begin with the [documentation](/guide/getting-started) instead. To find a call quickly, use the [cheat sheet](/reference/outcomes).
+
+Each entry says what the method does, shows a call, and ends with its signature and parameters:
+
+- **`$stripe`** is the object that `StripeFake::install()` returns. The methods below are called on it.
+- **Chained methods** have both names in their title, such as `browser()->pays()`.
 - **Amounts** are integers in the smallest unit of the currency, as at Stripe, so `10000` is £100.00.
 - **Mistakes in a test** throw a [`StripeFakeException`](./exceptions#stripe-fake-exception), and never one of stripe-php's exceptions.
 - **"Since"** names the release that added a method. Methods without it have been there since 0.1.0.

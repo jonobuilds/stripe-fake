@@ -12,177 +12,269 @@ Everything succeeds unless you plan otherwise. Call these before your code makes
 - A plan for a payment, setup, capture or refund waits for an attempt that passes Stripe's checks. A request that Stripe refuses for another reason does not use it up.
 - A plan that is never used fails the test.
 
-[Outcomes you can choose](/reference/outcomes) explains when each of them happens at Stripe.
+[Payments](/guide/payments) explains when each of them happens at Stripe.
 
 ## Payments
 
 ### nextConfirmation() {#next-confirmation}
 
-```php
-public function nextConfirmation(): NextConfirmation
-```
-
-Chooses how the next confirmation of a payment ends, whichever test card is used. `NextConfirmation` has the four methods below.
-
-### declines() {#next-confirmation-declines}
-
-```php
-public function declines(string $declineCode = 'generic_decline'): void
-```
-
-Stripe answers 402, and stripe-php throws a `CardException`. `$declineCode` is one of the [decline codes](#decline-codes).
+The `nextConfirmation` method chooses how the next confirmation of a payment ends, whichever test card is used. Call one of the four methods below on what it returns:
 
 ```php
 $stripe->nextConfirmation()->declines('insufficient_funds');
 ```
 
-### requiresAction() {#next-confirmation-requires-action}
+```php [Signature]
+public function nextConfirmation(): NextConfirmation
+```
+
+### nextConfirmation()->declines() {#next-confirmation-declines}
+
+The `declines` method makes the bank decline the payment. Stripe answers 402, and stripe-php throws a `CardException`:
 
 ```php
+$stripe->nextConfirmation()->declines('insufficient_funds');
+```
+
+```php [Signature]
+public function declines(string $declineCode = 'generic_decline'): void
+```
+
+`$declineCode` is one of the [decline codes](./planned-outcomes#decline-codes).
+
+### nextConfirmation()->requiresAction() {#next-confirmation-requires-action}
+
+The `requiresAction` method makes the bank ask for [authentication](https://docs.stripe.com/payments/3d-secure/authentication-flow). Stripe answers 200 with the status `requires_action`, so nothing is thrown:
+
+```php
+$stripe->nextConfirmation()->requiresAction();
+```
+
+```php [Signature]
 public function requiresAction(): void
 ```
 
-The bank asks for [authentication](https://docs.stripe.com/payments/3d-secure/authentication-flow). Stripe answers 200 with the status `requires_action`, so nothing is thrown. With `off_session` set, it answers 402 with `authentication_required` instead.
+With `off_session` set, Stripe answers 402 with `authentication_required` instead.
 
 Continue with [`browser()`](./customers#browser), as the customer does.
 
-### staysProcessing() {#next-confirmation-stays-processing}
+### nextConfirmation()->staysProcessing() {#next-confirmation-stays-processing}
+
+The `staysProcessing` method makes a payment take days, like a bank debit. Stripe answers 200 with the status `processing`. Nothing is thrown, and no money has arrived:
 
 ```php
+$stripe->nextConfirmation()->staysProcessing();
+```
+
+```php [Signature]
 public function staysProcessing(): void
 ```
 
-Stripe answers 200 with the status `processing`, as for bank debits. Nothing is thrown, and no money has arrived. Finish the payment with [`lastPayment()`](./later#last-payment).
+Finish the payment with [`lastPayment`](./later#last-payment).
 
-### succeedsButLosesResponse() {#next-confirmation-succeeds-but-loses-response}
+### nextConfirmation()->succeedsButLosesResponse() {#next-confirmation-succeeds-but-loses-response}
+
+The `succeedsButLosesResponse` method confirms the payment, but the answer never arrives. The money is taken unless capture is manual, and stripe-php throws an `ApiConnectionException`:
 
 ```php
-public function succeedsButLosesResponse(): void
+$stripe->nextConfirmation()->succeedsButLosesResponse();
 ```
 
-Stripe confirms the payment, and takes the money unless capture is manual, but the answer never arrives. stripe-php throws an `ApiConnectionException`.
+```php [Signature]
+public function succeedsButLosesResponse(): void
+```
 
 ## Saving a card
 
 ### nextSetup() {#next-setup}
 
+The `nextSetup` method chooses how the next confirmation of a SetupIntent ends, whichever test card is used. Call one of the three methods below on what it returns:
+
 ```php
+$stripe->nextSetup()->requiresAction();
+```
+
+```php [Signature]
 public function nextSetup(): NextSetup
 ```
 
-Chooses how the next confirmation of a SetupIntent ends, whichever test card is used. `NextSetup` has the three methods below.
+### nextSetup()->declines() {#next-setup-declines}
 
-### declines() {#next-setup-declines}
+The `declines` method makes the bank decline the card. Stripe answers 402, and stripe-php throws a `CardException`:
 
 ```php
+$stripe->nextSetup()->declines('insufficient_funds');
+```
+
+```php [Signature]
 public function declines(string $declineCode = 'generic_decline'): void
 ```
 
-Stripe answers 402, and stripe-php throws a `CardException`. `$declineCode` is one of the [decline codes](#decline-codes).
+`$declineCode` is one of the [decline codes](./planned-outcomes#decline-codes).
 
-### requiresAction() {#next-setup-requires-action}
+### nextSetup()->requiresAction() {#next-setup-requires-action}
+
+The `requiresAction` method makes the bank ask for authentication. Stripe answers 200 with the status `requires_action`, so nothing is thrown, and the card is not saved yet:
 
 ```php
+$stripe->nextSetup()->requiresAction();
+```
+
+```php [Signature]
 public function requiresAction(): void
 ```
 
-Stripe answers 200 with the status `requires_action`, so nothing is thrown, and the card is not saved yet. Continue with [`browserSetup()`](./customers#browser-setup).
+Continue with [`browserSetup`](./customers#browser-setup).
 
-### succeedsButLosesResponse() {#next-setup-succeeds-but-loses-response}
+### nextSetup()->succeedsButLosesResponse() {#next-setup-succeeds-but-loses-response}
+
+The `succeedsButLosesResponse` method saves the card, but the answer never arrives. stripe-php throws an `ApiConnectionException`:
 
 ```php
-public function succeedsButLosesResponse(): void
+$stripe->nextSetup()->succeedsButLosesResponse();
 ```
 
-Stripe saves the card, but the answer never arrives. stripe-php throws an `ApiConnectionException`.
+```php [Signature]
+public function succeedsButLosesResponse(): void
+```
 
 ## Captures
 
 ### nextCapture() {#next-capture}
 
+The `nextCapture` method chooses how the next capture request ends. Automatic captures are not affected. Call one of the two methods below on what it returns:
+
 ```php
+$stripe->nextCapture()->isRejected();
+```
+
+```php [Signature]
 public function nextCapture(): NextCapture
 ```
 
-Chooses how the next capture request ends. Automatic captures are not affected. `NextCapture` has the two methods below.
+### nextCapture()->isRejected() {#next-capture-is-rejected}
 
-### isRejected() {#next-capture-is-rejected}
+The `isRejected` method makes a capture come too late, after the [authorisation has expired](https://docs.stripe.com/payments/place-a-hold-on-a-payment-method). No money is taken, and stripe-php throws an `InvalidRequestException`:
 
 ```php
+$stripe->nextCapture()->isRejected();
+```
+
+```php [Signature]
 public function isRejected(): void
 ```
 
-The [authorisation has expired](https://docs.stripe.com/payments/place-a-hold-on-a-payment-method), so no money is taken. stripe-php throws an `InvalidRequestException`. The payment becomes `canceled`, so trying again fails too.
+The payment becomes `canceled`, so trying again fails too.
 
-### succeedsButLosesResponse() {#next-capture-succeeds-but-loses-response}
+### nextCapture()->succeedsButLosesResponse() {#next-capture-succeeds-but-loses-response}
+
+The `succeedsButLosesResponse` method takes the money, but the answer never arrives. stripe-php throws an `ApiConnectionException`:
 
 ```php
-public function succeedsButLosesResponse(): void
+$stripe->nextCapture()->succeedsButLosesResponse();
 ```
 
-Stripe takes the money, but the answer never arrives. stripe-php throws an `ApiConnectionException`.
+```php [Signature]
+public function succeedsButLosesResponse(): void
+```
 
 ## Refunds
 
 ### nextRefund() {#next-refund}
 
+The `nextRefund` method chooses how the next refund request ends. Call one of the three methods below on what it returns:
+
 ```php
+$stripe->nextRefund()->staysPending();
+```
+
+```php [Signature]
 public function nextRefund(): NextRefund
 ```
 
-Chooses how the next refund request ends. `NextRefund` has the three methods below. For what happens to a refund afterwards, see [`lastRefund()`](./later#last-refund).
+For what happens to a refund afterwards, see [`lastRefund`](./later#last-refund).
 
-### isRejected() {#next-refund-is-rejected}
+### nextRefund()->isRejected() {#next-refund-is-rejected}
+
+The `isRejected` method makes Stripe refuse the refund, as when somebody has already refunded the payment in the Dashboard. No money moves, and stripe-php throws an `InvalidRequestException`:
 
 ```php
+$stripe->nextRefund()->isRejected('charge_already_refunded');
+```
+
+```php [Signature]
 public function isRejected(string $code = 'charge_already_refunded'): void
 ```
 
-Stripe refuses the refund, as when somebody has refunded the payment in the Dashboard already. No money moves, and stripe-php throws an `InvalidRequestException`. Refunding the same payment again fails in the same way.
+Refunding the same payment again fails in the same way.
 
 `$code` is `charge_already_refunded`, `charge_disputed` or `refund_disputed_payment`. Any other **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception).
 
-### staysPending() {#next-refund-stays-pending}
+### nextRefund()->staysPending() {#next-refund-stays-pending}
+
+The `staysPending` method makes Stripe accept the refund with the status `pending`. No money has moved yet:
 
 ```php
+$stripe->nextRefund()->staysPending();
+```
+
+```php [Signature]
 public function staysPending(): void
 ```
 
-Stripe accepts the refund with the status `pending`, and no money has moved yet. Finish it with [`lastRefund()`](./later#last-refund).
+Finish it with [`lastRefund`](./later#last-refund).
 
-### succeedsButLosesResponse() {#next-refund-succeeds-but-loses-response}
+### nextRefund()->succeedsButLosesResponse() {#next-refund-succeeds-but-loses-response}
+
+The `succeedsButLosesResponse` method makes the refund, but the answer never arrives. stripe-php throws an `ApiConnectionException`:
 
 ```php
-public function succeedsButLosesResponse(): void
+$stripe->nextRefund()->succeedsButLosesResponse();
 ```
 
-Stripe makes the refund, but the answer never arrives. stripe-php throws an `ApiConnectionException`.
+```php [Signature]
+public function succeedsButLosesResponse(): void
+```
 
 ## Any request
 
 ### nextRequest() {#next-request}
 
+The `nextRequest` method makes the next request of any kind fail before Stripe does anything, including one that only reads. Your code can send the same request again. Call one of the two methods below on what it returns:
+
 ```php
+$stripe->nextRequest()->isRateLimited();
+```
+
+```php [Signature]
 public function nextRequest(): NextRequest
 ```
 
-Makes the next request of any kind fail before Stripe does anything, including one that only reads. Your code can send the same request again. `NextRequest` has the two methods below.
+### nextRequest()->losesConnectionBeforeSending() {#next-request-loses-connection-before-sending}
 
-### losesConnectionBeforeSending() {#next-request-loses-connection-before-sending}
+The `losesConnectionBeforeSending` method makes the connection fail before the request reaches Stripe. stripe-php throws an `ApiConnectionException`:
 
 ```php
+$stripe->nextRequest()->losesConnectionBeforeSending();
+```
+
+```php [Signature]
 public function losesConnectionBeforeSending(): void
 ```
 
-The connection fails before the request reaches Stripe. stripe-php throws an `ApiConnectionException`. It is the same exception as when only the response is lost, so your code cannot tell the two apart.
+It is the same exception as when only the response is lost, so your code cannot tell the two apart.
 
-### isRateLimited() {#next-request-is-rate-limited}
+### nextRequest()->isRateLimited() {#next-request-is-rate-limited}
+
+The `isRateLimited` method makes Stripe answer 429, because there were [too many requests](https://docs.stripe.com/rate-limits). stripe-php throws a `RateLimitException`:
 
 ```php
-public function isRateLimited(): void
+$stripe->nextRequest()->isRateLimited();
 ```
 
-Stripe answers 429 because there were [too many requests](https://docs.stripe.com/rate-limits), and stripe-php throws a `RateLimitException`.
+```php [Signature]
+public function isRateLimited(): void
+```
 
 ## Decline codes
 

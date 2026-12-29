@@ -34,6 +34,6 @@ The key contains the month, so Stripe treats the second request as the first one
 
 ## Use Stripe's own test cards
 
-This card can be saved, but every charge is declined. The [test cards for saved cards](/reference/outcomes#test-cards-for-saved-cards) work as they do in Stripe.
+This card can be saved, but every charge is declined. The [test cards for saved cards](/guide/saved-cards#test-cards) work as they do in Stripe.
 
 <<< ../../tests/Examples/MembershipTest.php#test-card

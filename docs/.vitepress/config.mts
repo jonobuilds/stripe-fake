@@ -49,14 +49,6 @@ export default defineConfig({
       // Long names break after _, / or a dot.
       const code = md.renderer.rules.code_inline!
       md.renderer.rules.code_inline = (...given) => code(...given).replace(/(?<=>[^<]*[\w}][_/.])(?=\w)/g, '<wbr>')
-
-      // The README's scenarios are third-level headings. On a page of their own they are second-level.
-      md.core.ruler.push('raise-headings', (state) => {
-        if (!state.env.frontmatter?.raiseHeadings) return
-        for (const token of state.tokens) {
-          if (token.type.startsWith('heading_') && token.tag === 'h3') token.tag = 'h2'
-        }
-      })
     },
   },
 
@@ -65,34 +57,61 @@ export default defineConfig({
 
   themeConfig: {
     nav: [
-      { text: 'Guide', link: '/guide/getting-started', activeMatch: '/guide/' },
+      { text: 'Documentation', link: '/guide/getting-started', activeMatch: '/guide/' },
       { text: 'Examples', link: '/examples/', activeMatch: '/examples/' },
-      { text: 'Reference', link: '/reference/outcomes', activeMatch: '^/reference/(?!api/)' },
+      { text: 'Cheat sheet', link: '/reference/outcomes' },
       { text: 'API', link: '/reference/api/', activeMatch: '^/reference/api/' },
       { text: `v${version}`, link: `${repository}/releases/tag/v${version}` },
     ],
     sidebar: [
       {
-        text: 'Guide',
+        text: 'First steps',
         items: [
           { text: 'Getting started', link: '/guide/getting-started' },
           { text: 'How it works', link: '/guide/how-it-works' },
-        ],
-      },
-      { text: 'Real-world examples', items: examples },
-      {
-        text: 'Reference',
-        items: [
-          { text: 'Outcomes you can choose', link: '/reference/outcomes' },
           { text: 'Expectations', link: '/reference/expectations' },
-          { text: 'Webhooks', link: '/reference/webhooks' },
-          { text: 'Supported endpoints', link: '/reference/endpoints' },
-          { text: 'Where Stripe surprises you', link: '/reference/differences' },
-          { text: 'What it does not cover', link: '/reference/limits' },
         ],
       },
+      {
+        text: 'Taking payments',
+        items: [
+          { text: 'Payments', link: '/guide/payments' },
+          { text: 'Refunds', link: '/guide/refunds' },
+          { text: 'Saved cards', link: '/guide/saved-cards' },
+          { text: 'Other payment methods', link: '/guide/payment-methods' },
+          { text: 'Checkout', link: '/guide/checkout' },
+          { text: 'Disputes and fraud', link: '/guide/disputes' },
+        ],
+      },
+      {
+        text: 'Billing',
+        items: [
+          { text: 'Subscriptions', link: '/guide/subscriptions' },
+          { text: 'Usage-based billing', link: '/guide/usage-billing' },
+          { text: 'Invoices and tax', link: '/guide/invoices' },
+          { text: 'Products, lists and search', link: '/guide/products' },
+        ],
+      },
+      {
+        text: 'Your application',
+        items: [
+          { text: 'Webhooks', link: '/guide/webhooks' },
+          { text: 'Connection problems', link: '/guide/connection-problems' },
+          { text: 'Laravel', link: '/guide/laravel' },
+        ],
+      },
+      {
+        text: 'Moving money',
+        items: [
+          { text: 'Balance and payouts', link: '/guide/balance' },
+          { text: 'Connect', link: '/guide/connect' },
+          { text: 'Global Payouts', link: '/guide/global-payouts' },
+        ],
+      },
+      { text: 'Real-world examples', collapsed: true, items: examples },
       {
         text: 'API reference',
+        collapsed: true,
         items: [
           { text: 'All methods', link: '/reference/api/' },
           { text: 'Setup and settings', link: '/reference/api/setup' },
@@ -105,6 +124,18 @@ export default defineConfig({
           { text: 'Money and requests', link: '/reference/api/money' },
           { text: 'Webhook events', link: '/reference/api/events' },
           { text: 'Exceptions', link: '/reference/api/exceptions' },
+        ],
+      },
+      {
+        text: 'Reference',
+        items: [
+          { text: 'Cheat sheet', link: '/reference/outcomes' },
+          { text: 'Supported endpoints', link: '/reference/endpoints' },
+          { text: 'Supported versions', link: '/reference/versions' },
+          { text: 'Webhook event types', link: '/reference/webhooks' },
+          { text: 'Where Stripe surprises you', link: '/reference/differences' },
+          { text: 'What it does not cover', link: '/reference/limits' },
+          { text: 'Not confirmed against Stripe', link: '/reference/unconfirmed' },
         ],
       },
     ],

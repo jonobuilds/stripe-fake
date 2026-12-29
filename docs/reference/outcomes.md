@@ -1,12 +1,62 @@
 ---
-description: Every outcome that you can plan, from a declined card to a lost connection.
-raiseHeadings: true
+description: Every outcome that a test can choose, on one page, from a declined card to a lost connection.
 ---
 
-# Outcomes you can choose
+# Cheat sheet
 
-Everything succeeds unless you plan otherwise. Plan an outcome before your code makes the call. Outcomes are used in order, and one that is never used fails the test.
+Everything succeeds unless you say otherwise. This page has the call for each outcome, with a link to the page that explains it. `$stripe` is the fake, and `$id` is the ID of the object.
 
-<!--@include: ../../README.md#outcomes-->
+## Before your code runs
 
-<!--@include: ../../README.md#more-outcomes-->
+Plan these first. They are used in order, and one that is never used fails the test.
+
+| To test | Call |
+| --- | --- |
+| [A declined card](/guide/payments#declined-cards) | `$stripe->nextConfirmation()->declines('insufficient_funds')` |
+| [A bank that asks for authentication](/guide/payments#authentication) | `$stripe->nextConfirmation()->requiresAction()` |
+| [A payment that takes days](/guide/payments#payments-that-take-days) | `$stripe->nextConfirmation()->staysProcessing()` |
+| [A capture that comes too late](/guide/payments#refused-captures) | `$stripe->nextCapture()->isRejected()` |
+| [A refused refund](/guide/refunds#refused-refunds) | `$stripe->nextRefund()->isRejected()` |
+| [A refund that stays pending](/guide/refunds#pending-refunds) | `$stripe->nextRefund()->staysPending()` |
+| [A card that cannot be saved](/guide/saved-cards#setting-up-a-card) | `$stripe->nextSetup()->declines('insufficient_funds')` |
+| [A response that is lost](/guide/connection-problems#lost-responses) | `$stripe->nextConfirmation()->succeedsButLosesResponse()` |
+| [A request that never arrives](/guide/connection-problems#requests-that-never-arrive) | `$stripe->nextRequest()->losesConnectionBeforeSending()` |
+| [Too many requests](/guide/connection-problems#rate-limits) | `$stripe->nextRequest()->isRateLimited()` |
+| [Automatic tax](/guide/invoices#automatic-tax) | `$stripe->chargesTax(20)` |
+| [An amount below Stripe's minimum](/guide/payments#minimum-amounts) | `$stripe->acceptsSmallAmounts()` |
+| [An endpoint the fake does not support](/guide/connection-problems#unsupported-endpoints) | `$stripe->respondTo('POST', '/v1/issuing/cards', [...])` |
+
+## What the customer does
+
+Your code makes no request for these, so it learns the result from a webhook or by looking the object up.
+
+| To test | Call |
+| --- | --- |
+| [Paying with Stripe.js](/guide/payments#payments-in-the-browser) | `$stripe->browser($id)->pays()` |
+| [Approving a payment](/guide/payments#authentication) | `$stripe->browser($id)->completesAuthentication()` |
+| [Closing the page](/guide/payments#payments-in-the-browser) | `$stripe->browser($id)->leaves()` |
+| [Paying with Klarna or iDEAL](/guide/payment-methods#klarna-ideal-and-others-that-open-a-page) | `$stripe->browser($id)->pays('klarna')` |
+| [Paying by direct debit](/guide/payment-methods#direct-debits) | `$stripe->browser($id)->staysProcessing('pm_bacsDebit_success')` |
+| [Saving a card](/guide/saved-cards#in-the-browser) | `$stripe->browserSetup($id)->savesCard()` |
+| [Paying on a Checkout page](/guide/checkout) | `$stripe->checkout($id)->completes()` |
+| [Leaving a Checkout page until it expires](/guide/checkout#sessions-that-are-not-paid) | `$stripe->checkout($id)->expires()` |
+| [Opening a payment link](/guide/checkout#payment-links) | `$stripe->openPaymentLink($id)->completes()` |
+| [Finishing onboarding](/guide/connect#onboarding) | `$stripe->connectedAccount($id)->finishesOnboarding()` |
+
+## What happens later
+
+| To test | Call |
+| --- | --- |
+| [Money that arrives](/guide/payments#payments-that-take-days) | `$stripe->lastPayment()->settles()` |
+| [Money that doesn't](/guide/payments#payments-that-take-days) | `$stripe->lastPayment()->failsToSettle()` |
+| [A refund that fails](/guide/refunds#refunds-that-fail-later) | `$stripe->lastRefund()->fails('lost_or_stolen_card')` |
+| [A renewal](/guide/subscriptions#renewals) | `$stripe->subscription($id)->renews()` |
+| [A renewal that fails](/guide/subscriptions#renewals) | `$stripe->subscription($id)->failsToRenew()` |
+| [Another try after that](/guide/subscriptions#failed-payments) | `$stripe->subscription($id)->retries()` |
+| [The end of a trial](/guide/subscriptions#trials) | `$stripe->subscription($id)->trialEnds()` |
+| [The end of a subscription](/guide/subscriptions#endings) | `$stripe->subscription($id)->ends()` |
+| [A disputed payment](/guide/disputes) | `$stripe->disputePayment($id)` |
+| [Money that can be paid out](/guide/balance) | `$stripe->fundsBecomeAvailable()` |
+| [A payout that arrives](/guide/balance#payouts) | `$stripe->payout($id)->arrives()` |
+
+The [API reference](/reference/api/) has every method, with its parameters.

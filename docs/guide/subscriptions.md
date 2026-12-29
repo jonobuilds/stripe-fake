@@ -1,0 +1,217 @@
+---
+description: Create subscriptions, change their plans, and test trials, renewals and failed payments without waiting.
+---
+
+# Subscriptions
+
+## Introduction
+
+A subscription takes its first payment, or starts a trial, just as it does at Stripe:
+
+```php
+$price = $client->prices->create([
+    'currency' => 'gbp',
+    'unit_amount' => 1500,
+    'recurring' => ['interval' => 'month'],
+    'product_data' => ['name' => 'Video plan'],
+]);
+
+$customer = $client->customers->create([
+    'payment_method' => 'pm_card_visa',
+    'invoice_settings' => ['default_payment_method' => 'pm_card_visa'],
+]);
+
+$subscription = $client->subscriptions->create([
+    'customer' => $customer->id,
+    'items' => [['price' => $price->id]],
+]);
+
+$subscription->status; // active
+
+expect($stripe)->toHaveCaptured(1500, 'gbp');
+```
+
+Time does not pass in a test. To renew the subscription, end its trial or let a payment fail, use the [`subscription` method](#moving-through-time).
+
+## The first payment
+
+A plan with [`nextConfirmation`](/guide/payments), or a test card, decides how the first payment goes:
+
+| First payment | Status | Invoice |
+| --- | --- | --- |
+| It succeeds. | `active` | `paid` |
+| It is declined, or needs authentication. | `incomplete` | `open` |
+| It is left to the customer, with `default_incomplete`. | `incomplete` | `open` |
+| It fails, with `error_if_incomplete`. | none, because stripe-php throws a `CardException` | none |
+| It is not due yet, because of a trial. | `trialing` | `paid`, with a total of 0 |
+
+Note that a declined first payment is not an exception by default. Your code has to look at the status.
+
+Invoice items that wait for the customer go on this first invoice, also during a trial. A subscription that starts from Checkout or a quote leaves them for its next invoice.
+
+### Letting the customer pay
+
+With `payment_behavior` set to `default_incomplete`, the customer makes the first payment in their browser:
+
+```php
+$subscription = $client->subscriptions->create([
+    'customer' => $customer->id,
+    'items' => [['price' => $price->id]],
+    'payment_behavior' => 'default_incomplete',
+    'expand' => ['latest_invoice.confirmation_secret'],
+]);
+
+$subscription->status; // incomplete
+```
+
+The ID of the payment is the part of `client_secret` before `_secret_`. Pass it to `browser` to pay:
+
+```php
+$secret = $subscription->latest_invoice->confirmation_secret->client_secret;
+[$paymentId] = explode('_secret_', $secret);
+
+$stripe->browser($paymentId)->pays();
+
+$client->subscriptions->retrieve($subscription->id)->status; // active
+```
+
+## Moving through time
+
+The `subscription` method does in one call what would otherwise take weeks. It changes the subscription and its invoices, and records the events that Stripe would send:
+
+```php
+$stripe->subscription($subscription->id)->renews();
+```
+
+The clock of your test does not move, but the dates on the subscription do.
+
+### Renewals
+
+The `renews` method ends the period and starts the next one. Stripe makes a new invoice and charges the customer's card. If that card declines, the subscription is `past_due`.
+
+To make a renewal fail whatever the card is, use one of these:
+
+```php
+$stripe->subscription($subscription->id)->failsToRenew('insufficient_funds'); // the card is declined
+$stripe->subscription($subscription->id)->renewalRequiresAction();            // the bank asks for authentication
+```
+
+Stripe announces a renewal some days before it. `willRenew` returns that event, `invoice.upcoming`, and changes nothing:
+
+```php
+$event = $stripe->subscription($subscription->id)->willRenew();
+```
+
+### Failed payments
+
+After a failed renewal, Stripe tries the payment again. Use `retries` to charge the card that the customer has now, or `retryFails` to have it declined again:
+
+```php
+$stripe->subscription($subscription->id)->retries();               // active again, if the card works now
+$stripe->subscription($subscription->id)->retryFails('lost_card'); // still past_due
+```
+
+In the end Stripe stops trying. The settings of your Stripe account decide what happens then, so your test names it: `canceled`, `unpaid` or `past_due`.
+
+```php
+$stripe->subscription($subscription->id)->stopsRetrying('canceled');
+```
+
+The customer can also pay the open invoice, through your application or with `$stripe->browser($paymentId)->pays()`. The subscription is `active` again once its latest invoice is paid.
+
+### Trials
+
+```php
+$stripe->subscription($subscription->id)->trialWillEnd(); // three days before. Returns the event
+$stripe->subscription($subscription->id)->trialEnds();    // Stripe charges the card
+```
+
+Without a card, `trialEnds` does what `trial_settings` says.
+
+### Endings
+
+A subscription with `cancel_at_period_end` or `cancel_at` goes on until that day. The `ends` method takes it there:
+
+```php
+$client->subscriptions->update($subscription->id, ['cancel_at_period_end' => true]);
+
+$stripe->subscription($subscription->id)->ends(); // canceled
+```
+
+What was used, and prorations that waited, are billed on a last invoice.
+
+### Every step
+
+| Method | What happens | Status after it |
+| --- | --- | --- |
+| `renews()` | The period is over, and Stripe charges the card. | `active`, or `past_due` when that fails |
+| `failsToRenew()` | The period or trial is over, and the card is declined. | `past_due` |
+| `renewalRequiresAction()` | The period or trial is over, and the bank asks for authentication. | `past_due`, until the customer completes it |
+| `retries()` | Stripe tries the latest invoice again. | `active`, or still `past_due` |
+| `retryFails()` | Stripe tries again, and the card is declined. | `past_due` |
+| `stopsRetrying()` | The last retry fails. | the one that you name |
+| `trialEnds()` | The trial is over. | `active`, `past_due`, `paused` or `canceled` |
+| `trialWillEnd()` | The trial ends in three days. | `trialing` |
+| `willRenew()` | The renewal is some days away. | the same |
+| `daysPass()` | Some days of the current period go by. | the same |
+| `expires()` | The first payment, or the one for a change of plan, was not made within 23 hours. | `incomplete_expired`, or the same as before the change |
+| `ends()` | The day on which the subscription was set to end has come. | `canceled` |
+
+::: info Drafts
+Stripe makes the invoice of a renewal as a draft, and charges the card an hour later. The fake does both at once, so your code never finds the draft. The event `invoice.created` still shows it. To test the hour in between, use a [test clock](#test-clocks).
+:::
+
+## Changing a plan
+
+Changes of price, quantity, items, trial and billing date are prorated to the second, as Stripe does. A subscription that has only just started has nothing to prorate, so let some days go by first:
+
+```php
+$stripe->subscription($subscription->id)->daysPass(10);
+
+$client->subscriptions->update($subscription->id, [
+    'items' => [['id' => $subscription->items->data[0]->id, 'price' => $dearer->id]],
+    'proration_behavior' => 'always_invoice',
+    'payment_behavior' => 'pending_if_incomplete',
+]);
+```
+
+With `pending_if_incomplete`, a payment that fails leaves the old plan in place. The customer has 23 hours to pay the invoice. To let that time run out, use `$stripe->subscription($subscription->id)->expires()`.
+
+To find out beforehand what a change will cost, use `invoices->createPreview()`, or `invoices->upcoming()` before stripe-php 17. A preview can also show what it costs to end the subscription, with `cancel_at`, `cancel_at_period_end` or `cancel_now`.
+
+You can also pause and resume subscriptions, set them to end on a date, add discounts and tax rates, and send their invoices by email.
+
+## Schedules
+
+A subscription schedule changes a subscription in phases. Use the `subscriptionSchedule` method to start one, and to end its current phase:
+
+```php
+$stripe->subscriptionSchedule($schedule->id)->starts();
+$stripe->subscriptionSchedule($schedule->id)->phaseEnds();
+```
+
+## Billing modes
+
+Stripe prorates and bills in two ways, called `classic` and `flexible`, and so does the fake. Choose one with `billing_mode` on a subscription, schedule, quote, Checkout session or preview.
+
+Without it, the default of your API version applies: `flexible` from 2025-09-30.clover, and `classic` before. `$client->subscriptions->migrate()` moves a subscription to `flexible`.
+
+## Test clocks
+
+If your tests already use Stripe's test clocks, they work too. Advancing one renews, retries, expires and ends everything that its customers have, in order of time:
+
+```php
+$clock = $client->testHelpers->testClocks->create(['frozen_time' => time()]);
+$customer = $client->customers->create(['test_clock' => $clock->id]);
+
+// Subscribe the customer...
+
+$client->testHelpers->testClocks->advance($clock->id, ['frozen_time' => strtotime('+32 days')]);
+```
+
+A few things differ from the `subscription` method:
+
+- The invoice of a renewal stays a draft for an hour, as at Stripe.
+- `invoice.upcoming` is sent seven days before a renewal.
+- The clock is `ready` when you next look at it.
+- How often Stripe retries a declined card is a setting of your account. The test therefore stops at the last retry, and asks you to decide with `stopsRetrying`.

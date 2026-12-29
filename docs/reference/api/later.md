@@ -14,31 +14,50 @@ A method that does not fit the state of the object **throws** a [`StripeFakeExce
 
 ### lastPayment() {#last-payment}
 
+The `lastPayment` method finds the payment that was attempted last, by your application, in the browser or by Stripe itself. Call one of the two methods below to finish it:
+
 ```php
+$stripe->lastPayment()->settles();
+$stripe->lastPayment($payment->id)->settles(); // when several are on their way
+```
+
+```php [Signature]
 public function lastPayment(?string $paymentIntent = null): LastPayment
 ```
 
-The payment that was attempted last, by your application, in the browser or by Stripe itself. With several payments on their way, `$paymentIntent` is the ID of the one you mean, from 0.9.0 on. It has to be `processing`. `LastPayment` has the two methods below.
+The payment has to be `processing`. With several payments on their way, `$paymentIntent` is the ID of the one you mean, from 0.9.0 on.
 
-### settles() {#last-payment-settles}
+### lastPayment()->settles() {#last-payment-settles}
+
+The `settles` method makes the money arrive. It counts as captured from now on:
 
 ```php
+$event = $stripe->lastPayment()->settles();
+```
+
+```php [Signature]
 public function settles(): WebhookEvent
 ```
 
-The money arrives, and counts as captured from now on. An invoice that waits for it is paid, and its subscription is `active`.
+An invoice that waits for the money is paid, and its subscription is `active`.
 
 A test account whose debits always fail, such as `pm_bacsDebit_insufficientFunds`, **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception).
 
 **Returns** the event `payment_intent.succeeded`.
 
-### failsToSettle() {#last-payment-fails-to-settle}
+### lastPayment()->failsToSettle() {#last-payment-fails-to-settle}
+
+The `failsToSettle` method makes the money never arrive. The payment needs a new payment method:
 
 ```php
+$event = $stripe->lastPayment()->failsToSettle();
+```
+
+```php [Signature]
 public function failsToSettle(): WebhookEvent
 ```
 
-No money arrives, and the payment needs a new payment method. The reason is that of the test account. For one whose debits go through, it is `insufficient_funds`. A subscription that waits for the money is `past_due`.
+The reason is that of the test account. For one whose debits go through, it is `insufficient_funds`. A subscription that waits for the money is `past_due`.
 
 **Returns** the event `payment_intent.payment_failed`.
 
@@ -46,35 +65,43 @@ No money arrives, and the payment needs a new payment method. The reason is that
 
 ### lastRefund() {#last-refund}
 
+The `lastRefund` method finds the refund that your application made last. Call one of the two methods below on what it returns:
+
 ```php
+$stripe->lastRefund()->succeeds();
+```
+
+```php [Signature]
 public function lastRefund(): LastRefund
 ```
 
-The refund that your application made last. `LastRefund` has the two methods below.
+### lastRefund()->fails() {#last-refund-fails}
 
-### fails() {#last-refund-fails}
-
-```php
-public function fails(string $reason = 'unknown'): WebhookEvent
-```
-
-The bank sends the money back, even if the refund had [succeeded](https://docs.stripe.com/refunds#failed-refunds). The customer has not been refunded.
-
-`$reason` is `charge_for_pending_refund_disputed`, `declined`, `expired_or_canceled_card`, `insufficient_funds`, `lost_or_stolen_card`, `merchant_request` or `unknown`.
-
-**Returns** the event `refund.failed`, or `charge.refund.updated` before API version 2024-10-28.acacia.
+The `fails` method makes the bank send the money back, even if the refund had [succeeded](https://docs.stripe.com/refunds#failed-refunds). The customer has not been refunded:
 
 ```php
 $event = $stripe->lastRefund()->fails('lost_or_stolen_card');
 ```
 
-### succeeds() {#last-refund-succeeds}
-
-```php
-public function succeeds(): WebhookEvent
+```php [Signature]
+public function fails(string $reason = 'unknown'): WebhookEvent
 ```
 
-A pending refund goes through.
+`$reason` is `charge_for_pending_refund_disputed`, `declined`, `expired_or_canceled_card`, `insufficient_funds`, `lost_or_stolen_card`, `merchant_request` or `unknown`.
+
+**Returns** the event `refund.failed`, or `charge.refund.updated` before API version 2024-10-28.acacia.
+
+### lastRefund()->succeeds() {#last-refund-succeeds}
+
+The `succeeds` method makes a pending refund go through:
+
+```php
+$event = $stripe->lastRefund()->succeeds();
+```
+
+```php [Signature]
+public function succeeds(): WebhookEvent
+```
 
 **Returns** the event `refund.updated`, or `charge.refund.updated` before API version 2024-10-28.acacia.
 
@@ -84,11 +111,17 @@ These work for card payments that have taken money.
 
 ### disputePayment() <Badge type="info" text="Since 0.5.0" /> {#dispute-payment}
 
+The `disputePayment` method makes a cardholder dispute a payment. Stripe takes the money back at once, and sends `charge.dispute.created` and `charge.dispute.funds_withdrawn`:
+
 ```php
-public function disputePayment(string $payment, string $reason = 'fraudulent', bool $isInquiry = false): DisputeTimes
+$dispute = $stripe->disputePayment($payment->id, 'product_not_received');
+
+$dispute->isWon();
 ```
 
-A cardholder disputes a payment. Stripe takes the money back at once, and sends `charge.dispute.created` and `charge.dispute.funds_withdrawn`.
+```php [Signature]
+public function disputePayment(string $payment, string $reason = 'fraudulent', bool $isInquiry = false): DisputeTimes
+```
 
 | Parameter | Meaning |
 | --- | --- |
@@ -100,52 +133,75 @@ The reasons are `bank_cannot_process`, `check_returned`, `credit_not_processed`,
 
 **Returns** a `DisputeTimes`, with the methods [`isWon()`](#dispute-is-won) and [`isLost()`](#dispute-is-lost) and the ID of the dispute in its read-only property `$id`.
 
-```php
-$dispute = $stripe->disputePayment($payment->id, 'product_not_received');
-$dispute->isWon();
-```
-
 ### dispute() <Badge type="info" text="Since 0.5.0" /> {#dispute}
 
+The `dispute` method finds a dispute that exists already, such as one from the test card `pm_card_createDispute`. Pass it the ID of the dispute:
+
 ```php
+$stripe->dispute($id)->isLost();
+```
+
+```php [Signature]
 public function dispute(string $id): DisputeTimes
 ```
 
-A dispute that exists already, such as one from the test card `pm_card_createDispute`. `$id` is the ID of the dispute.
+### disputePayment()->isWon() <Badge type="info" text="Since 0.5.0" /> {#dispute-is-won}
 
-### isWon() <Badge type="info" text="Since 0.5.0" /> {#dispute-is-won}
+The `isWon` method makes the bank agree with you, and the money comes back. Stripe sends `charge.dispute.closed` and `charge.dispute.funds_reinstated`:
 
 ```php
+$stripe->disputePayment($payment->id)->isWon();
+```
+
+```php [Signature]
 public function isWon(): void
 ```
 
-The bank agrees with you, and the money comes back. Stripe sends `charge.dispute.closed` and `charge.dispute.funds_reinstated`. An inquiry ends without a chargeback.
+An inquiry ends without a chargeback.
 
-### isLost() <Badge type="info" text="Since 0.5.0" /> {#dispute-is-lost}
+### disputePayment()->isLost() <Badge type="info" text="Since 0.5.0" /> {#dispute-is-lost}
+
+The `isLost` method lets the cardholder keep the money. Stripe sends `charge.dispute.closed`:
 
 ```php
+$stripe->disputePayment($payment->id)->isLost();
+```
+
+```php [Signature]
 public function isLost(): void
 ```
 
-The cardholder keeps the money, and Stripe sends `charge.dispute.closed`. An inquiry becomes a chargeback, which can still be won.
+An inquiry becomes a chargeback, which can still be won.
 
 ### warnOfFraud() <Badge type="info" text="Since 0.5.0" /> {#warn-of-fraud}
 
+The `warnOfFraud` method makes the bank warn that a payment is [probably fraud](https://docs.stripe.com/disputes/prevention/fraud-indicators#early-fraud-warnings), which often comes before a dispute:
+
 ```php
+$event = $stripe->warnOfFraud($payment->id);
+```
+
+```php [Signature]
 public function warnOfFraud(string $payment): WebhookEvent
 ```
 
-The bank warns that a payment is [probably fraud](https://docs.stripe.com/disputes/prevention/fraud-indicators#early-fraud-warnings), which often comes before a dispute. `$payment` is the ID of the payment or of its charge.
+`$payment` is the ID of the payment or of its charge.
 
 **Returns** the event `radar.early_fraud_warning.created`.
 
 ### openReview() <Badge type="info" text="Since 0.5.0" /> {#open-review}
 
+The `openReview` method makes a payment wait for somebody to [look at it](https://docs.stripe.com/radar/reviews). Approve it through stripe-php, or refund it:
+
 ```php
+$event = $stripe->openReview($payment->id);
+```
+
+```php [Signature]
 public function openReview(string $payment): WebhookEvent
 ```
 
-A payment waits for somebody to [look at it](https://docs.stripe.com/radar/reviews). Approve it through stripe-php, or refund it. `$payment` is the ID of the payment or of its charge.
+`$payment` is the ID of the payment or of its charge.
 
 **Returns** the event `review.opened`.
 
@@ -153,61 +209,98 @@ A payment waits for somebody to [look at it](https://docs.stripe.com/radar/revie
 
 ### fundsBecomeAvailable() <Badge type="info" text="Since 0.5.0" /> {#funds-become-available}
 
+The `fundsBecomeAvailable` method lets the [days pass](https://docs.stripe.com/payouts#standard-payout-timing) after which Stripe lets an account use the money of its payments. Stripe sends `balance.available`:
+
 ```php
+$stripe->fundsBecomeAvailable();
+$stripe->fundsBecomeAvailable('acct_123'); // for a connected account
+```
+
+```php [Signature]
 public function fundsBecomeAvailable(?string $account = null): void
 ```
 
-The [days pass](https://docs.stripe.com/payouts#standard-payout-timing) after which Stripe lets an account use the money of its payments. Until then a transfer or payout fails with `balance_insufficient`. Stripe sends `balance.available`.
+Until then a transfer or payout fails with `balance_insufficient`.
 
 `$account` is a connected account. Null is your own.
 
 ### payout() <Badge type="info" text="Since 0.5.0" /> {#payout}
 
+The `payout` method finds a payout from a Stripe balance to a bank account. Pass it the ID of the payout, and call one of the two methods below on what it returns:
+
 ```php
+$stripe->payout($payout->id)->arrives();
+```
+
+```php [Signature]
 public function payout(string $id): PayoutTimes
 ```
 
-A payout from a Stripe balance to a bank account. `$id` is the ID of the payout. `PayoutTimes` has the two methods below. For payouts from a financial account, see [`outboundPayment()`](./v2#outbound-payment).
+For payouts from a financial account, see [`outboundPayment`](./v2#outbound-payment).
 
-### arrives() <Badge type="info" text="Since 0.5.0" /> {#payout-arrives}
+### payout()->arrives() <Badge type="info" text="Since 0.5.0" /> {#payout-arrives}
+
+The `arrives` method puts the money in the bank account. Stripe sends `payout.updated` and `payout.paid`:
 
 ```php
+$stripe->payout($payout->id)->arrives();
+```
+
+```php [Signature]
 public function arrives(): void
 ```
 
-The money is in the bank account. Stripe sends `payout.updated` and `payout.paid`.
+### payout()->fails() <Badge type="info" text="Since 0.5.0" /> {#payout-fails}
 
-### fails() <Badge type="info" text="Since 0.5.0" /> {#payout-fails}
+The `fails` method makes the bank send the money back, which can also happen some days after the payout was paid:
 
 ```php
+$stripe->payout($payout->id)->fails('account_closed');
+```
+
+```php [Signature]
 public function fails(string $code = 'no_account'): void
 ```
 
-The bank sends the money back, which can also happen some days after the payout was paid. `$code` is one of the [failure codes](#bank-failure-codes). Stripe sends `payout.failed`, and for a connected account `account.external_account.updated`.
+`$code` is one of the [failure codes](#bank-failure-codes). Stripe sends `payout.failed`, and for a connected account `account.external_account.updated`.
 
 ### topUp() <Badge type="info" text="Since 0.5.0" /> {#top-up}
 
+The `topUp` method finds a [top-up](https://docs.stripe.com/connect/top-ups) of your Stripe balance. Pass it the ID of the top-up, and call one of the two methods below on what it returns:
+
 ```php
+$stripe->topUp($topUp->id)->succeeds();
+```
+
+```php [Signature]
 public function topUp(string $id): TopUpTimes
 ```
 
-A [top-up](https://docs.stripe.com/connect/top-ups) of your Stripe balance. `$id` is the ID of the top-up. `TopUpTimes` has the two methods below.
+### topUp()->succeeds() <Badge type="info" text="Since 0.5.0" /> {#top-up-succeeds}
 
-### succeeds() <Badge type="info" text="Since 0.5.0" /> {#top-up-succeeds}
+The `succeeds` method puts the money in your Stripe balance. Stripe sends `topup.succeeded`:
 
 ```php
+$stripe->topUp($topUp->id)->succeeds();
+```
+
+```php [Signature]
 public function succeeds(): void
 ```
 
-The money is in your Stripe balance. Stripe sends `topup.succeeded`.
+### topUp()->fails() <Badge type="info" text="Since 0.5.0" /> {#top-up-fails}
 
-### fails() <Badge type="info" text="Since 0.5.0" /> {#top-up-fails}
+The `fails` method makes the bank refuse the top-up. Stripe sends `topup.failed`:
 
 ```php
+$stripe->topUp($topUp->id)->fails('insufficient_funds');
+```
+
+```php [Signature]
 public function fails(string $code = 'insufficient_funds'): void
 ```
 
-The bank refuses the top-up. `$code` is one of the [failure codes](#bank-failure-codes). Stripe sends `topup.failed`.
+`$code` is one of the [failure codes](#bank-failure-codes).
 
 ### Bank failure codes
 

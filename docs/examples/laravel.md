@@ -256,38 +256,6 @@ The fake works with all of them, even when Laravel made the object before the te
 
 `$this->mock(OrderPayments::class)` replaces the code that talks to Stripe, so a wrong amount or a missing idempotency key goes unnoticed. The fake replaces only the connection, and your class still runs.
 
-## Laravel Boost
+## Cashier and Boost
 
-The package includes guidance for [Laravel Boost](https://laravel.com/docs/boost), so that AI assistants test with the fake and do not mock `StripeClient`. Boost offers it when you run its installer:
-
-```bash
-php artisan boost:install
-```
-
-If your application already uses Boost, its update command finds the new package:
-
-```bash
-php artisan boost:update
-```
-
-## Laravel Cashier
-
-[Cashier](https://laravel.com/docs/billing) makes its own `StripeClient`, so there is nothing to set up. Install the fake at the start of the test and use Cashier as your application does:
-
-```php
-it('subscribes a customer', function () {
-    $stripe = StripeFake::install();
-
-    $user->newSubscription('default', $priceId)->create('pm_card_visa');
-
-    expect($user->subscribed())->toBeTrue();
-
-    $stripe->subscription($user->subscription()->stripe_id)->failsToRenew();
-});
-```
-
-`$priceId` is a price that the test created first, with `Cashier::stripe()->prices->create()`. Cashier learns of a renewal by webhook, so sign the event with `signedWith()` and send it to `/stripe/webhook`.
-
-Cashier 15 and 16 work with the fake. Cashier 14 and older cannot be installed next to it, because they need an older stripe-php.
-
-Cashier 16 asks for the billing mode `classic`, which the fake supports. `reportMeterEvent()` works, and the next `renews()` bills what was reported. `anchorBillingCycleOn()` works too, also in Checkout.
+[Laravel](/guide/laravel) in the documentation covers Laravel Cashier and Laravel Boost.

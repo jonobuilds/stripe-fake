@@ -1,0 +1,122 @@
+---
+description: Act for the customer on a Checkout page or payment link, and test sessions that are paid, declined or expire.
+---
+
+# Checkout
+
+## Introduction
+
+With Stripe Checkout, your code creates a session and the customer pays on Stripe's page. There is no page in a test, so the `checkout` method acts for the customer. Pass it the ID of the session:
+
+```php
+$session = $client->checkout->sessions->create([
+    'mode' => 'payment',
+    'line_items' => [['price' => $price->id, 'quantity' => 1]],
+    'success_url' => 'https://shop.example/thanks',
+]);
+
+$stripe->checkout($session->id)->completes();
+
+$client->checkout->sessions->retrieve($session->id)->payment_status; // paid
+```
+
+The `completes` method pays, starts the subscription or saves the card, whichever the session is for.
+
+## Choosing how the customer pays
+
+By default the customer pays with a Visa card. Pass another [test card](https://docs.stripe.com/testing#cards), or another payment method that the page offers:
+
+```php
+$stripe->checkout($session->id)->completes('pm_card_mastercard');
+$stripe->checkout($session->id)->completes('klarna');
+$stripe->checkout($session->id)->completes('pm_bacsDebit_success');
+```
+
+After a direct debit the session is `complete` but `unpaid`. Finish it with [`lastPayment()->settles()`](/guide/payment-methods#direct-debits).
+
+## Sessions that are not paid
+
+Use the `declines` method when the bank turns the card down. The page stays open, so the customer can try again:
+
+```php
+$stripe->checkout($session->id)->declines('insufficient_funds');
+$stripe->checkout($session->id)->completes();
+```
+
+Use the `expires` method when nobody pays in time:
+
+```php
+$stripe->checkout($session->id)->expires();
+```
+
+## Filling in the page
+
+Before the customer pays, they can enter a promotion code, choose how the order is shipped, or choose how much to pay:
+
+```php
+$stripe->checkout($session->id)->entersPromotionCode('SPRING25'); // needs allow_promotion_codes
+$stripe->checkout($session->id)->choosesShipping('Courier');      // the name or ID of a shipping option
+$stripe->checkout($session->id)->choosesAmount(2500);             // for a price with custom_unit_amount
+```
+
+Pass everything else that they type to `completes`:
+
+```php
+$stripe->checkout($session->id)->completes(details: [
+    'email' => 'alex@example.com',
+    'shipping' => [
+        'name' => 'Alex',
+        'address' => ['line1' => '1 High Street', 'country' => 'GB'],
+    ],
+]);
+```
+
+The [API reference](/reference/api/customers#checkout-completes) lists every detail. A code, an address or an amount that Stripe would refuse stops the test and says why.
+
+### Requiring a shipping address
+
+When the page asks for a shipping address and your test gives none, `completes` goes on without it. To make that fail the test instead, call this first:
+
+```php
+$stripe->requiresShippingAddress();
+```
+
+## Subscriptions with a billing date
+
+A subscription can be billed on a day of your choice. The customer pays for the time until then, or nothing when `proration_behavior` is `none`:
+
+```php
+$session = $client->checkout->sessions->create([
+    'mode' => 'subscription',
+    'line_items' => [['price' => $price->id, 'quantity' => 1]],
+    'subscription_data' => [
+        'billing_cycle_anchor' => strtotime('+10 days'),
+        'proration_behavior' => 'none',
+    ],
+    'success_url' => 'https://shop.example/thanks',
+]);
+
+$stripe->checkout($session->id)->completes();
+```
+
+Here `payment_status` is `no_payment_required`, and the page still asks for a card.
+
+- From stripe-php 20.3, `billing_cycle_anchor_config` names a day of the month instead.
+- As at Stripe, a coupon with `amount_off` works with such a date only when nothing is paid until then.
+- Completing a session after its date stops the test.
+
+## Payment links
+
+The `openPaymentLink` method opens a payment link as a customer would. It returns a new page, which has the same methods as above:
+
+```php
+$link = $client->paymentLinks->create([
+    'line_items' => [['price' => $price->id, 'quantity' => 1]],
+]);
+
+$stripe->openPaymentLink($link->id)->completes();
+```
+
+## The customer portal
+
+You can create sessions and configurations of the customer portal, but there is no page behind them. To test what happens after a customer uses the portal, make their change through stripe-php.

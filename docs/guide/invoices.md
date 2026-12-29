@@ -1,0 +1,78 @@
+---
+description: Test one-off invoices, credit notes, quotes and automatic tax.
+---
+
+# Invoices and tax
+
+## Introduction
+
+You can draft, finalise, send, pay, void and credit an invoice, as at Stripe. Discounts, tax rates and the customer's balance are taken into account:
+
+```php
+$invoice = $client->invoices->create(['customer' => $customer->id, 'currency' => 'gbp']);
+
+$client->invoiceItems->create([
+    'customer' => $customer->id,
+    'invoice' => $invoice->id,
+    'amount' => 5000,
+    'currency' => 'gbp',
+]);
+
+$client->invoices->pay($invoice->id)->status; // paid
+```
+
+The customer needs a default card for the last step. An invoice below [Stripe's minimum amount](/guide/payments#minimum-amounts) is not charged.
+
+Invoices of a subscription are made for you. [Subscriptions](/guide/subscriptions) shows how to renew one.
+
+## Quotes
+
+A quote becomes an invoice, a subscription or a schedule when it is accepted. Finalise and accept it through stripe-php:
+
+```php
+$client->quotes->finalizeQuote($quote->id);
+$client->quotes->accept($quote->id);
+```
+
+## Automatic tax
+
+The fake knows no tax rates. Before your code makes a request with `automatic_tax`, say what Stripe charges:
+
+```php
+$stripe->chargesTax(20);
+
+$invoice = $client->invoices->create([
+    'customer' => $customer->id,
+    'automatic_tax' => ['enabled' => true],
+]);
+```
+
+This works on invoices, subscriptions, Checkout sessions, payment links, quotes and previews. It also decides what `tax->calculations` answers. Tax rates that your code creates itself need no planning.
+
+To charge tax in one country only, name it. Customers in countries that you do not name then pay none:
+
+```php
+$stripe->chargesTax(20, country: 'GB');
+```
+
+### Where the customer is
+
+As at Stripe, the tax depends on where the customer is. Stripe looks at their shipping address, then their billing address, then their card. An address in the United States needs a postal code.
+
+A Checkout page asks for the address, so give it one:
+
+```php
+$stripe->checkout($session->id)->completes(details: [
+    'address' => ['country' => 'GB', 'postal_code' => 'LS1 1AA'],
+]);
+```
+
+When Stripe cannot tell where the customer is:
+
+- an invoice stays a draft, with the status `requires_location_inputs`
+- a new subscription is refused, with the code `customer_tax_location_invalid`
+- a renewal is billed without tax, and switches automatic tax off
+
+### Prices
+
+A price needs a `tax_behavior`, unless your tax settings have a default.

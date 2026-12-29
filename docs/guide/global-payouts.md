@@ -1,0 +1,119 @@
+---
+description: Pay other people from a financial account, and test payouts that are sent, fail or come back.
+---
+
+# Global Payouts
+
+## Introduction
+
+Global Payouts send money from a financial account to people who need no Stripe Dashboard. They are part of Stripe's v2 API, and need stripe-php 22.1 or later.
+
+A test has four steps: open a financial account, create a recipient, add their bank account, then send the money.
+
+## Sending a payout
+
+At Stripe you open a financial account in the Dashboard. In a test, the `hasFinancialAccount` method opens one with the balance that you give it, and returns its ID:
+
+```php
+$from = $stripe->hasFinancialAccount(['usd' => 50000]);
+```
+
+Next, create the recipient. Stripe checks people in the US first, so finish their onboarding:
+
+```php
+$recipient = $client->v2->core->accounts->create([
+    'contact_email' => 'jenny@example.com',
+    'identity' => [
+        'country' => 'us',
+        'entity_type' => 'individual',
+        'individual' => [
+            'given_name' => 'Jenny',
+            'surname' => 'Rosen',
+            'address' => [
+                'country' => 'us',
+                'line1' => '27 Fredrick Ave',
+                'city' => 'Brothers',
+                'state' => 'OR',
+                'postal_code' => '97712',
+            ],
+        ],
+    ],
+    'configuration' => [
+        'recipient' => ['capabilities' => ['bank_accounts' => ['ach' => ['requested' => true]]]],
+    ],
+]);
+
+$stripe->connectedAccount($recipient->id)->finishesOnboarding();
+```
+
+Then add the bank account that the money goes to:
+
+```php
+$setup = $client->v2->moneyManagement->outboundSetupIntents->create([
+    'payout_method_data' => [
+        'type' => 'bank_account',
+        'bank_account' => [
+            'country' => 'US',
+            'currency' => 'usd',
+            'account_number' => '000123456789',
+            'routing_number' => '110000000',
+        ],
+    ],
+], ['stripe_context' => $recipient->id]);
+```
+
+Now your code can create the payout intent:
+
+```php
+$payout = $client->v2->moneyManagement->payoutIntents->create([
+    'amount' => ['value' => 1000, 'currency' => 'usd'],
+    'from' => ['financial_account' => $from, 'currency' => 'usd'],
+    'to' => [
+        'recipient' => $recipient->id,
+        'payout_method' => $setup->payout_method->id,
+        'currency' => 'usd',
+    ],
+]);
+```
+
+## Following the payout
+
+The `payoutIntent` method says what Stripe and the bank do with it:
+
+```php
+$stripe->payoutIntent($payout->id)->starts();     // processing. The money leaves the available balance
+$stripe->payoutIntent($payout->id)->posts();      // posted
+$stripe->payoutIntent($payout->id)->isReturned(); // the bank sends it back, and the payout requires action
+
+$stripe->lastEvent('v2.money_management.payout_intent.requires_action');
+```
+
+To test a payout that never leaves, call `fails` instead of `posts`.
+
+A payout in pounds from an account in Great Britain needs a check of the recipient's name first. Stripe's test numbers for that check work.
+
+## Outbound payments and inbound transfers
+
+If your code creates outbound payments itself, use `outboundPayment`. For money that comes into the financial account, use `inboundTransfer`:
+
+```php
+$stripe->outboundPayment($outboundPayment->id)->posts(); // or isReviewed(), fails() or isReturned()
+$stripe->inboundTransfer($transfer->id)->succeeds();     // or fails() or isReturned()
+```
+
+## Other v2 endpoints
+
+The fake also covers catalogue imports, claimable sandboxes and account signals:
+
+```php
+$stripe->catalogueImport($import->id)->succeeds(records: 200);
+
+$stripe->claimableSandbox($sandbox->id)->isClaimed();
+$stripe->claimableSandbox($sandbox->id)->finishesOnboarding();
+$stripe->claimableSandbox($sandbox->id)->installsApp();
+
+$stripe->accountEvaluation($evaluation->id)->finds('user_multi_accounting', 'highest', score: 85);
+$stripe->hasAccountSignal($account->id, 'fraudulent_merchant', 'elevated');
+```
+
+The [API reference](/reference/api/v2) describes each of them.

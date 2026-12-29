@@ -1,13 +1,180 @@
 ---
-description: Every Stripe endpoint that the fake can answer, and the parameters it accepts.
+description: Every Stripe endpoint that the fake can answer, and what works on each of them.
 ---
 
 # Supported endpoints
 
-Any other endpoint fails the test and is named in the message. You can [register your own answer](/reference/outcomes#an-endpoint-the-fake-does-not-support).
+This page lists every endpoint that the fake can answer. Paths are below `/v1` unless they begin with `/v2`.
 
-<!--@include: ../../README.md#supported-endpoints-->
+- **Any other endpoint** fails the test and is named in the message. You can [register an answer of your own](/guide/connection-problems#unsupported-endpoints).
+- **A parameter that Stripe does not know** gets Stripe's error. One that Stripe knows but the fake does not support fails the test.
+- **`expand`** works on all of them where it does at Stripe.
+- **An endpoint exists** only in the versions of stripe-php that have it.
 
-## Versions of stripe-php
+## Payments
 
-<!--@include: ../../README.md#versions-->
+| Endpoint | What works | Notes |
+| --- | --- | --- |
+| `payment_intents` | Create, retrieve, update, list, search, `apply_customer_balance`, `cancel`, `capture`, `confirm`, `increment_authorization`, `verify_microdeposits` | Cards, direct debits (`bacs_debit`, `sepa_debit`, `us_bank_account`), bank transfers (`customer_balance`), and types that open another page, such as `klarna`. After an attempt, only `metadata` and `description` change. |
+| `charges` | Create, retrieve, update, list, search, `refunds`, `capture` | Payments make them. `create` is always an error, because Stripe no longer takes cards for it. |
+| `refunds` | Create, retrieve, update, list, `cancel` | `cancel` is always an error, because Stripe cancels card refunds only in the Dashboard. |
+| `disputes` | Retrieve, update, list, `close` |  |
+| `reviews` | Retrieve, list, `approve` |  |
+| `balance` | Retrieve | Fees are 0. |
+| `balance_transactions` | Retrieve, list |  |
+| `balance_settings` | Retrieve, update |  |
+| `payouts` | Create, retrieve, update, list, `cancel`, `reverse` |  |
+| `topups` | Create, retrieve, update, list, `cancel` |  |
+
+## Payment methods
+
+| Endpoint | What works | Notes |
+| --- | --- | --- |
+| `payment_methods` | Create, retrieve, update, list, `attach`, `detach` | Cards from test tokens, Stripe's test accounts for direct debits, and types that open another page. |
+| `setup_intents` | Create, retrieve, update, list, `cancel`, `confirm`, `verify_microdeposits` |  |
+| `setup_attempts` | List |  |
+| `payment_method_configurations` | Create, retrieve, update, list |  |
+| `payment_method_domains` | Create, retrieve, update, list, `validate` | Always accepted. |
+| `apple_pay/domains` | Create, retrieve, delete, list | Always accepted. |
+| `tokens` | Create, retrieve | Not from card numbers. |
+| `confirmation_tokens` | Retrieve |  |
+| `customer_sessions` | Create |  |
+| `ephemeral_keys` | Create, delete |  |
+
+## Customers
+
+| Endpoint | What works | Notes |
+| --- | --- | --- |
+| `customers` | Create, retrieve, update, delete, list, search, `discount`, `tax_ids`, `balance_transactions`, `cash_balance`, `cash_balance_transactions`, `payment_methods`, `funding_instructions` |  |
+| `tax_ids` | Create, retrieve, delete, list |  |
+| `entitlements/features` | Create, retrieve, update, list |  |
+| `entitlements/active_entitlements` | Retrieve, list |  |
+
+## Products
+
+| Endpoint | What works | Notes |
+| --- | --- | --- |
+| `products` | Create, retrieve, update, delete, list, search, `features` |  |
+| `prices` | Create, retrieve, update, list, search | `currency_options` can be added, and their amounts cannot change. |
+| `plans`, `coupons` | Create, retrieve, update, delete, list |  |
+| `promotion_codes`, `shipping_rates`, `tax_rates` | Create, retrieve, update, list |  |
+| `tax_codes` | Retrieve, list | Only the codes that are used most. |
+
+## Subscriptions and invoices
+
+| Endpoint | What works | Notes |
+| --- | --- | --- |
+| `subscriptions` | Create, retrieve, update, delete, list, search, `discount`, `migrate`, `resume` | `delete` cancels it. |
+| `subscription_items` | Create, retrieve, update, delete, list, `usage_record_summaries`, `usage_records` | Usage is reported before stripe-php 17. |
+| `subscription_schedules` | Create, retrieve, update, list, `cancel`, `release` |  |
+| `invoices` | Create, retrieve, update, delete, list, search, `upcoming`, `lines`, `create_preview`, `add_lines`, `attach_payment`, `finalize`, `mark_uncollectible`, `pay`, `remove_lines`, `send`, `update_lines`, `void` |  |
+| `invoiceitems` | Create, retrieve, update, delete, list |  |
+| `invoice_payments` | Retrieve, list |  |
+| `invoice_rendering_templates` | Retrieve, list, `archive`, `unarchive` | There are none, because only the Dashboard makes them. |
+| `credit_notes` | Create, retrieve, update, list, `preview`, `lines`, `void` | No PDF. |
+| `quotes` | Create, retrieve, update, list, `computed_upfront_line_items`, `line_items`, `accept`, `cancel`, `finalize` | No PDF. |
+| `billing_portal/configurations` | Create, retrieve, update, list |  |
+| `billing_portal/sessions` | Create |  |
+
+## Usage and credits
+
+| Endpoint | What works | Notes |
+| --- | --- | --- |
+| `billing/meters` | Create, retrieve, update, list, `event_summaries`, `deactivate`, `reactivate` | From stripe-php 13.16. |
+| `billing/meter_events`, `billing/meter_event_adjustments` | Create |  |
+| `billing/credit_grants` | Create, retrieve, update, list, `expire`, `void` | Credits are not taken off invoices. |
+| `billing/credit_balance_summary` | Retrieve |  |
+| `billing/credit_balance_transactions` | Retrieve, list |  |
+| `billing/alerts` | Create, retrieve, list, `activate`, `archive`, `deactivate` | They send no event. |
+| `/v2/billing/meter_events`, `meter_event_adjustments`, `meter_event_session`, `meter_event_stream` | Create | From stripe-php 16.0. |
+
+## Checkout
+
+| Endpoint | What works | Notes |
+| --- | --- | --- |
+| `checkout/sessions` | Create, retrieve, update, list, `line_items`, `expire` |  |
+| `payment_links` | Create, retrieve, update, list, `line_items` |  |
+
+## Tax
+
+| Endpoint | What works | Notes |
+| --- | --- | --- |
+| `tax/calculations` | Create, retrieve, `line_items` | Needs `chargesTax()`. |
+| `tax/transactions` | Retrieve, `line_items`, `create_from_calculation`, `create_reversal` |  |
+| `tax/registrations` | Create, retrieve, update, list |  |
+| `tax/settings` | Retrieve, update |  |
+| `tax/locations` | Create, retrieve, list |  |
+
+## Connect
+
+| Endpoint | What works | Notes |
+| --- | --- | --- |
+| `accounts` | Create, retrieve, update, delete, list, `external_accounts`, `persons`, `capabilities`, `login_links`, `reject`, `unreject` | Follows the documentation. |
+| `account` | Retrieve |  |
+| `account_links`, `account_sessions` | Create |  |
+| `transfers` | Create, retrieve, update, list, `reversals` |  |
+| `application_fees` | Retrieve, list, `refunds`, `refund` |  |
+
+## Fraud
+
+| Endpoint | What works | Notes |
+| --- | --- | --- |
+| `radar/early_fraud_warnings` | Retrieve, list |  |
+| `radar/value_lists` | Create, retrieve, update, delete, list |  |
+| `radar/value_list_items` | Create, retrieve, delete, list |  |
+
+## Everything else
+
+| Endpoint | What works | Notes |
+| --- | --- | --- |
+| `events` | Retrieve, list | Only what the fake sent in this test. |
+| `files` | Create, retrieve, list |  |
+| `file_links` | Create, retrieve, update, list |  |
+| `webhook_endpoints` | Create, retrieve, update, delete, list | Nothing is delivered to them. |
+| `apps/secrets` | Create, list, `find`, `delete` |  |
+| `test_helpers/test_clocks` | Create, retrieve, delete, list, `advance` |  |
+| `test_helpers/confirmation_tokens` | Create |  |
+| `test_helpers/customers` | `fund_cash_balance` |  |
+
+## v2 events
+
+| Endpoint | What works | Notes |
+| --- | --- | --- |
+| `/v2/core/events` | Retrieve, list | From stripe-php 16.0. |
+| `/v2/core/event_destinations` | Create, retrieve, update, delete, list, `disable`, `enable`, `ping` | From stripe-php 16.2. Only of the type `webhook_endpoint`. |
+
+## v2 accounts
+
+| Endpoint | What works | Notes |
+| --- | --- | --- |
+| `/v2/core/accounts` | Create, retrieve, update, list, `close`, `reject`, `unreject` | From stripe-php 19.1, the last two from 24.0. No documents, test clocks, default payment methods, or accounts made with `/v1/accounts`. |
+| `/v2/core/accounts/{id}/persons` | Create, retrieve, update, delete, list | No documents. |
+| `/v2/core/account_links`, `/v2/core/account_tokens`, `/v2/core/accounts/{id}/person_tokens` | Create, and retrieve for tokens |  |
+
+## v2 payouts
+
+| Endpoint | What works | Notes |
+| --- | --- | --- |
+| `/v2/money_management/financial_accounts`, `transactions` | Retrieve, update, list | From stripe-php 22.1, like all of `/v2/money_management`. A test opens a financial account with `hasFinancialAccount()`. |
+| `/v2/money_management/financial_addresses` | Create, retrieve, list, `credit` in test mode |  |
+| `/v2/money_management/transaction_entries`, `received_credits`, `adjustments` | Retrieve, list | There are never adjustments. |
+| `/v2/money_management/outbound_payments` | Create, retrieve, list, `cancel` | In the currency of the financial account. Bank accounts in the US and Great Britain, and Stripe's test cards. |
+| `/v2/money_management/payout_intents` | Create, retrieve, update, list, `cancel`, `confirm`, `refresh_recipient_verification`, `refresh_fx_quote` | The same, and only to somebody else. |
+| `/v2/money_management/recipient_verifications` | Create, retrieve, `acknowledge` |  |
+| `/v2/money_management/outbound_setup_intents` | Create, retrieve, update, list, `cancel` |  |
+| `/v2/money_management/payout_methods` | Retrieve, list, `archive`, `unarchive` |  |
+| `/v2/money_management/inbound_transfers` | Create, retrieve, list | From a bank account in the US. |
+| `/v2/core/vault/us_bank_accounts`, `gb_bank_accounts` | Create, retrieve, update (US), list, `archive`, `unarchive`, `send_microdeposits` and `confirm_microdeposits` (US) | From stripe-php 22.1. No `iban`, and only a `descriptor_code` for microdeposits. |
+
+## Other v2 endpoints
+
+| Endpoint | What works | Notes |
+| --- | --- | --- |
+| `/v2/commerce/product_catalog/imports` | Create, retrieve, list | From stripe-php 20.2. The fake does not read a file. |
+| `/v2/core/claimable_sandboxes` | Create, retrieve, `renew_onboarding_link` | From stripe-php 23.1. |
+| `/v2/signals/account_activities` | Create, retrieve, delete | From stripe-php 24.0, like all of `/v2/signals`. |
+| `/v2/signals/account_evaluations`, `account_signals` | Create for evaluations, retrieve, list for signals |  |
+
+## Not supported
+
+These are not supported: Issuing, Treasury, Terminal, Identity, Financial Connections, Climate, Sigma, reporting, forwarding, payment records, sources, mandates, country specifications, exchange rates and every path below `/v2` that is not listed above.

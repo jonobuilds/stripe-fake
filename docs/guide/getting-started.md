@@ -1,47 +1,79 @@
 ---
-description: Install stripe-fake and write a first test that takes a payment without touching the network.
+description: Install stripe-fake, write a first test that takes a payment, and make that payment fail.
 ---
 
 # Getting started
 
-stripe-fake answers every request that the official `stripe/stripe-php` library makes in your tests. Your application keeps using its real `StripeClient`. There is no network, no Stripe account and no extra server.
+## Introduction
 
-## Install
+stripe-fake lets you test code that talks to Stripe, without talking to Stripe. Your application keeps using the official `stripe/stripe-php` library and its real `StripeClient`. During a test, the fake answers every request in place of the network, and remembers what happened so that you can check it.
 
-You need PHP 8.3 or later, and any stripe-php release from 12.8.1 to 24.0.0.
+You don't need a Stripe account, an internet connection or an extra server.
+
+## Installation
+
+You need PHP 8.3 or later, and any stripe-php release from 12.8.1 to 24.0.0. Install the package with Composer as a development dependency:
 
 ```bash
 composer require --dev jonobuilds/stripe-fake
 ```
 
-## Write a first test
+If you use Pest, that is all. Pest finds the plugin by itself, and Laravel needs no setup either. If you use PHPUnit, [add one trait](#phpunit) to your test case.
 
-Call `StripeFake::install()`, run your code, then check the money.
+## Your first test
+
+Every test follows the same three steps: install the fake, run your code, then check the money.
 
 <<< ../../tests/Examples/FirstPaymentTest.php#code
 
-Amounts are in the smallest currency unit, as in Stripe, so `10000` is £100.00. The key can be any test key. Live keys are refused.
+`StripeFake::install()` replaces the network until the test ends. After that, everything is reset for you.
 
-## Make something go wrong
+The `toHaveCaptured` expectation passes when exactly this much money was taken. Amounts are in the smallest unit of the currency, as they are at Stripe, so `10000` is £100.00. You will find the other expectations in [Expectations](/reference/expectations).
 
-A payment succeeds unless you say otherwise. Plan the outcome before your code runs:
+::: tip Which key should I use?
+Any test key will do, such as `sk_test_example`. The fake refuses live keys, so a real one can never be used by mistake.
+:::
+
+## Making a payment fail
+
+Every payment succeeds unless you say otherwise. To make the next one fail, plan it before your code runs:
 
 ```php
-$stripe->nextConfirmation()->declines('insufficient_funds');
+use JonoBuilds\StripeFake\StripeFake;
+
+it('does not mark the order as paid when the card is declined', function () {
+    $stripe = StripeFake::install();
+    $stripe->nextConfirmation()->declines('insufficient_funds');
+
+    // Run your own code here...
+
+    expect($stripe)->toHaveCapturedTimes(0);
+});
 ```
 
-stripe-php now throws the same `CardException` that it throws for a real decline. If your code never makes that payment, the test fails, because a plan that was never used usually means that the test checks nothing.
+When your code makes the payment, stripe-php throws the same `CardException` that a real decline would cause.
 
-## Use it with PHPUnit
+If your code never makes that payment, the test fails. A plan that was never used usually means that the test isn't checking what you think it is.
 
-Add one trait, which resets the fake after each test and reports hidden problems.
+## PHPUnit
+
+In PHPUnit, add the `CleansUpStripeFake` trait to your test case. It resets the fake after each test and reports problems that your code may have hidden. Instead of Pest's expectations, use the methods of the fake with PHPUnit's own assertions:
 
 <<< ../../tests/Examples/PhpUnitTest.php#code
 
-Pest needs no setup. Only Pest tests kept outside the main tests directory need the trait too.
+Pest tests need this trait only when they are kept outside your main tests directory.
 
-## Where to go next
+## The names used in these pages
 
-- [How it works](/guide/how-it-works) explains what the fake remembers and when it fails a test for you.
+Two variables appear in almost every example:
+
+| Variable | What it is |
+| --- | --- |
+| `$stripe` | The fake, which `StripeFake::install()` returns. Only your tests use it. |
+| `$client` | Stripe's own `StripeClient`. Your application uses it, and the examples use it to stand in for your code. |
+
+## Next steps
+
+- [How it works](/guide/how-it-works) explains what the fake remembers, and when it fails a test for you.
+- [Payments](/guide/payments) covers declines, bank authentication and payments that take days.
 - [Real-world examples](/examples/) has whole features with their tests, ready to adapt.
-- [Supported endpoints](/reference/endpoints) lists what the fake can answer.
