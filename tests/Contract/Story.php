@@ -333,7 +333,8 @@ final class Story
         if ($this->fake !== null) {
             return;
         }
-        foreach ($this->toRemove as $remove) {
+        // The newest first, because Stripe keeps a location that still has a reader.
+        foreach (array_reverse($this->toRemove) as $remove) {
             Scenarios::observe(fn () => [$remove()]);
         }
         if ($this->clock !== null) {
