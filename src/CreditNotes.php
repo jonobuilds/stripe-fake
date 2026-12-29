@@ -272,6 +272,12 @@ final readonly class CreditNotes implements Endpoints
             if (isset($line['tax_amounts'])) {
                 throw UnsupportedRequest::detail($request->method, $request->path, "{$param}[tax_amounts]");
             }
+            if ($invoice->automaticTax !== null && isset($line['tax_rates'])) {
+                throw UnsupportedRequest::detail($request->method, $request->path, "{$param}[tax_rates] for an invoice with automatic tax");
+            }
+            if ($invoice->automaticTax !== null && ($line['type'] ?? '') !== 'invoice_line_item') { // Checked in Stripe test mode on 2026-12-29.
+                throw StripeError::refusedValue('An invoice with automatic tax takes no custom lines on its credit notes. Credit its own lines.');
+            }
             $own = null;
             $quantity = is_int($line['quantity'] ?? null) ? $line['quantity'] : null;
             $rates = is_array($line['tax_rates'] ?? null) ? $this->taxRates->named($line['tax_rates'], $request->account(), "{$param}[tax_rates]") : null;
@@ -305,7 +311,7 @@ final readonly class CreditNotes implements Endpoints
             foreach ($own === null ? [] : $sums->discounts[$own->id] as $one) {
                 $off[] = ['amount' => Rounding::nearest($one['amount'] * $amount / max(1, $most)), 'discount' => $one['discount']->id];
             }
-            $taxes = Sums::taxesOn($amount - array_sum(array_column($off, 'amount')), $rates ?? []);
+            $taxes = Sums::taxesOn($amount - array_sum(array_column($off, 'amount')), $rates ?? [], $own === null ? null : $sums->taxes[$own->id][0]['reason'] ?? null);
             $inside = array_sum(array_map(fn (array $tax): int => $tax['rate']->is('inclusive') ? $tax['amount'] : 0, $taxes));
             $lines[] = new Record('credit_note_line_item', Id::make($prefix), $request->account(), [
                 'amount' => $amount,
@@ -370,7 +376,7 @@ final readonly class CreditNotes implements Endpoints
 
     /**
      * @param  list<Record>  $lines
-     * @return list<array{rate: Record, amount: int, taxable: int}>
+     * @return list<array{rate: Record, amount: int, taxable: int, reason: string|null}>
      */
     private function taxes(array $lines): array
     {
@@ -379,7 +385,7 @@ final readonly class CreditNotes implements Endpoints
             foreach ($line->map('fake_taxes') as $tax) {
                 if (is_array($tax) && ($tax['rate'] ?? null) instanceof Record && is_int($tax['amount'] ?? null) && is_int($tax['taxable'] ?? null)) {
                     $id = $tax['rate']->id;
-                    $sums[$id] = ['rate' => $tax['rate'], 'amount' => ($sums[$id]['amount'] ?? 0) + $tax['amount'], 'taxable' => ($sums[$id]['taxable'] ?? 0) + $tax['taxable']];
+                    $sums[$id] = ['rate' => $tax['rate'], 'amount' => ($sums[$id]['amount'] ?? 0) + $tax['amount'], 'taxable' => ($sums[$id]['taxable'] ?? 0) + $tax['taxable'], 'reason' => is_string($tax['reason'] ?? null) ? $tax['reason'] : null];
                 }
             }
         }

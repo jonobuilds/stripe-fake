@@ -19,10 +19,12 @@ final readonly class Basket
      * @param  list<Record>  $rates  For the lines without tax rates of their own.
      * @param  array<string, array<string, mixed>>  $extras  What else a line shows, by line.
      * @param  array<string, int>  $off  What the discount takes off the lines for a part of a period, by line.
+     * @param  AutomaticTax|null  $automaticTax  Null when it is off.
+     * @param  Record|null  $shippingRate  Where the shipping comes from.
      */
-    public function __construct(public array $lines, public array $discounts, public array $rates = [], private array $extras = [], public int $shipping = 0, private array $off = [])
+    public function __construct(public array $lines, public array $discounts, public array $rates = [], private array $extras = [], public int $shipping = 0, private array $off = [], public ?AutomaticTax $automaticTax = null, public ?Record $shippingRate = null)
     {
-        $this->sums = Sums::of($lines, $discounts, $rates, $off);
+        $this->sums = Sums::of($lines, $discounts, $rates, $off, $automaticTax, $shippingRate === null ? null : ['rate' => $shippingRate, 'amount' => $shipping]);
     }
 
     /**
@@ -31,7 +33,42 @@ final readonly class Basket
      */
     public function with(array $discounts, array $rates, int $shipping): self
     {
-        return new self($this->lines, $discounts, $rates, $this->extras, $shipping, $this->off);
+        return new self($this->lines, $discounts, $rates, $this->extras, $shipping, $this->off, $this->automaticTax, $this->shippingRate);
+    }
+
+    /** The same with automatic tax, or without it. */
+    public function taxed(?AutomaticTax $tax): self
+    {
+        return new self($this->lines, $this->discounts, $this->rates, $this->extras, $this->shipping, $this->off, $tax, $this->shippingRate);
+    }
+
+    /** The same, sent in this way. */
+    public function sentWith(Record $rate): self
+    {
+        return new self($this->lines, $this->discounts, $this->rates, $this->extras, ShippingRates::amount($rate, $this->currency()), $this->off, $this->automaticTax, $rate);
+    }
+
+    /** @return array<string, mixed>|null What a session or an invoice shows about sending it. */
+    public function shippingCost(): ?array
+    {
+        if ($this->shippingRate === null) {
+            return null;
+        }
+        $taxes = $this->sums->taxes[Sums::SHIPPING] ?? [];
+        $onTop = array_filter($taxes, fn (array $tax): bool => ! $tax['rate']->is('inclusive'));
+
+        return [
+            'amount_subtotal' => $this->shipping,
+            'amount_tax' => array_sum(array_column($taxes, 'amount')),
+            'amount_total' => $this->shipping + array_sum(array_column($onTop, 'amount')),
+            'shipping_rate' => $this->shippingRate->id,
+        ];
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function shippingTaxes(): array
+    {
+        return array_map(self::tax(...), $this->sums->taxes[Sums::SHIPPING] ?? []);
     }
 
     /**
@@ -53,7 +90,7 @@ final readonly class Basket
             }
         }
 
-        return new self($lines, $this->discounts, $this->rates, $this->extras);
+        return new self($lines, $this->discounts, $this->rates, $this->extras, automaticTax: $this->automaticTax);
     }
 
     /** The same with the amount that the customer chose for its only line. */
@@ -67,7 +104,7 @@ final readonly class Basket
             return InvoiceLine::ofItem($item, $line->id);
         }, $this->lines);
 
-        return new self($lines, $this->discounts, $this->rates, $this->extras, $this->shipping);
+        return new self($lines, $this->discounts, $this->rates, $this->extras, $this->shipping, automaticTax: $this->automaticTax, shippingRate: $this->shippingRate);
     }
 
     /** @return list<SubscriptionItem> What is paid again and again. */
@@ -98,7 +135,7 @@ final readonly class Basket
             $lines[] = $line;
         }
 
-        return new self($lines, $this->discounts, $this->rates, $this->extras, $this->shipping, $offLines);
+        return new self($lines, $this->discounts, $this->rates, $this->extras, $this->shipping, $offLines, $this->automaticTax, $this->shippingRate);
     }
 
     /**
@@ -221,11 +258,11 @@ final readonly class Basket
     }
 
     /**
-     * @param  array{rate: Record, amount: int, taxable: int}  $tax
+     * @param  array{rate: Record, amount: int, taxable: int, reason: string|null}  $tax
      * @return array<string, mixed>
      */
     private static function tax(array $tax): array
     {
-        return ['amount' => $tax['amount'], 'rate' => $tax['rate'], 'taxability_reason' => null, 'taxable_amount' => $tax['taxable']];
+        return ['amount' => $tax['amount'], 'rate' => $tax['rate'], 'taxability_reason' => $tax['reason'], 'taxable_amount' => $tax['taxable']];
     }
 }

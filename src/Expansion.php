@@ -243,6 +243,7 @@ final readonly class Expansion
     {
         $id = is_string($id) ? $id : '';
         $invoice = $this->billing->invoice($id, $account);
+        $customer = $this->library->find('customer', $id, $account);
 
         return match (true) {
             $name === 'customer.subscriptions' => [
@@ -257,6 +258,7 @@ final readonly class Expansion
                 'has_more' => false,
                 'url' => "/v1/customers/{$id}/tax_ids",
             ],
+            $name === 'customer.tax' && $customer instanceof Customer && $customer->tax !== null => self::tax($customer->tax, $customer, $version),
             $name === 'price.currency_options' => $this->price($id, $account)?->showOptions(),
             $name === 'price.tiers', $name === 'plan.tiers' => array_map(fn (Tier $tier): array => $tier->toArray(), $this->tiers($id, $account)),
             $name === 'charge.refunds' => $this->refunds($id, $account, $version),
@@ -268,6 +270,17 @@ final readonly class Expansion
             $name === 'invoice.confirmation_secret' && $invoice !== null => $invoice->confirmationSecret(),
             default => $this->recorded($name, $id, $account, $version) ?? throw $refuse(), // Stripe would add it.
         };
+    }
+
+    /**
+     * @param  callable(Customer): array<string, mixed>  $tax
+     * @return array<array-key, mixed>|null
+     */
+    private static function tax(callable $tax, Customer $customer, ApiVersion $version): ?array
+    {
+        $shown = Specification::hidden('customer', 'tax', ['tax' => $tax($customer)], $version);
+
+        return is_array($shown) ? $shown : null;
     }
 
     /** @return array<array-key, mixed>|string|null */

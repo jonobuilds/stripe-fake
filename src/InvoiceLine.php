@@ -223,7 +223,7 @@ final class InvoiceLine
      *
      * @link https://docs.stripe.com/changelog/basil/2025-03-31/invoice-tax-configurations
      *
-     * @param  list<array{rate: Record, amount: int, taxable: int}>  $taxes
+     * @param  list<array{rate: Record, amount: int, taxable: int, reason: string|null}>  $taxes
      * @return list<array<string, mixed>>
      */
     public static function taxes(array $taxes): array
@@ -232,7 +232,7 @@ final class InvoiceLine
             'amount' => $tax['amount'],
             'tax_behavior' => $tax['rate']->is('inclusive') ? 'inclusive' : 'exclusive',
             'tax_rate_details' => ['tax_rate' => $tax['rate']->id],
-            'taxability_reason' => 'not_available',
+            'taxability_reason' => $tax['reason'] ?? 'not_available',
             'type' => 'tax_rate_details',
             'taxable_amount' => $tax['taxable'],
         ], $taxes);
@@ -241,7 +241,7 @@ final class InvoiceLine
     /**
      * The same before 2025-03-31.basil.
      *
-     * @param  list<array{rate: Record, amount: int, taxable: int}>  $taxes
+     * @param  list<array{rate: Record, amount: int, taxable: int, reason: string|null}>  $taxes
      * @return list<array<string, mixed>>
      */
     public static function taxAmounts(array $taxes): array
@@ -250,7 +250,7 @@ final class InvoiceLine
             'amount' => $tax['amount'],
             'inclusive' => $tax['rate']->is('inclusive'),
             'tax_rate' => $tax['rate']->id,
-            'taxability_reason' => null,
+            'taxability_reason' => $tax['reason'],
             'taxable_amount' => $tax['taxable'],
         ], $taxes);
     }

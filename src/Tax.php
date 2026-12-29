@@ -10,7 +10,7 @@ use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 /**
  * Stripe Tax. The fake knows no tax rates, so a test says which one applies with $stripe->chargesTax().
  *
- * Built from Stripe's documentation: the account that the fake is compared with has no Stripe Tax.
+ * Automatic tax was compared with Stripe test mode on 2026-12-29. The rest is built from Stripe's documentation.
  *
  * @internal
  *
@@ -37,17 +37,182 @@ final class Tax implements Endpoints
     /** The code of Stripe for what is sold electronically, when neither the product nor the settings have one. */
     private const DEFAULT_CODE = 'txcd_10000000';
 
-    /** @var array{float, string}|null The percentage and the type of the tax. */
-    private ?array $rate = null;
+    /** How a tax rate that Stripe makes calls the tax. Checked in Stripe test mode on 2026-12-29 for vat only. */
+    private const NAMES = ['gst' => 'GST', 'hst' => 'HST', 'jct' => 'JCT', 'pst' => 'PST', 'qst' => 'QST', 'sales_tax' => 'Sales Tax', 'vat' => 'VAT'];
+
+    /** How Stripe names some countries. The others are shown by their code. */
+    private const COUNTRIES = ['DE' => 'Germany', 'GB' => 'United Kingdom'];
+
+    /** Where a country alone does not say which tax applies, and what else does. See https://docs.stripe.com/tax/customer-locations */
+    private const MORE_THAN_COUNTRY = ['US' => ['postal_code'], 'CA' => ['postal_code', 'state'], 'IN' => ['postal_code', 'state']];
+
+    /** @var array<string, array{float, string}> The percentage and the type of the tax, by country. That of every other country has an empty key. */
+    private array $rates = [];
 
     public function __construct(private readonly Library $library, private readonly Events $events, private readonly Vault $vault, private readonly Catalogue $catalogue) {}
 
-    public function charge(float $percentage, string $type): void
+    public function charge(float $percentage, string $type, ?string $country = null): void
     {
         if ($percentage < 0 || $percentage > 100) {
             throw new StripeFakeException("A tax of {$percentage}% is not possible. Give a percentage from 0 to 100, such as 20.");
         }
-        $this->rate = [$percentage, $type];
+        if ($country !== null && preg_match('/^[A-Z]{2}$/', $country) !== 1) {
+            throw new StripeFakeException("The country '{$country}' is unknown. Use a two-letter code, such as GB.");
+        }
+        $this->rates[$country ?? ''] = [$percentage, $type];
+    }
+
+    /** Automatic tax for something that is new, before Stripe knows where the customer is. */
+    public function automatic(): AutomaticTax
+    {
+        $this->ensureKnown();
+
+        return new AutomaticTax($this);
+    }
+
+    private function ensureKnown(): void
+    {
+        if ($this->rates === []) {
+            throw new StripeFakeException('The fake does not know what Stripe Tax would charge. Say so first, for example with $stripe->chargesTax(20).');
+        }
+    }
+
+    /**
+     * Where Stripe Tax thinks that a customer is: where things are sent, else the billing address, else the card.
+     *
+     * An address without enough in it does not count. Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/tax/customer-locations#address-hierarchy-invoicing
+     *
+     * @return array{country: string, state: string|null, source: string}|null
+     */
+    public function locate(Customer $customer, ?string $card = null): ?array
+    {
+        $found = $this->place($customer->shipping['address'] ?? null, 'shipping_destination')
+            ?? $this->place($customer->address, 'billing_address')
+            ?? $this->place($this->vault->card($card ?? $customer->defaultPaymentMethod)?->place(), 'payment_method');
+        if ($found === null && $customer->ipAddress !== null) {
+            throw new StripeFakeException("stripe-fake does not know where the IP address {$customer->ipAddress} is. Give the customer {$customer->id} an address.");
+        }
+
+        return $found;
+    }
+
+    /** @return array{country: string, state: string|null, source: string}|null Null when the address does not say enough. */
+    public function place(mixed $address, string $source): ?array
+    {
+        $country = is_array($address) ? $address['country'] ?? null : null;
+        if (! is_array($address) || ! is_string($country) || preg_match('/^[A-Z]{2}$/', $country) !== 1) {
+            return null;
+        }
+        $more = self::MORE_THAN_COUNTRY[$country] ?? [];
+        if ($more !== [] && array_filter(array_intersect_key($address, array_flip($more))) === []) {
+            return null;
+        }
+        if ($country === 'US' && preg_match('/^[0-9]{5}(-?[0-9]{4})?$/', is_string($address['postal_code'] ?? null) ? $address['postal_code'] : '') !== 1) {
+            return null;
+        }
+
+        return ['country' => $country, 'state' => is_string($address['state'] ?? null) ? $address['state'] : null, 'source' => $source];
+    }
+
+    /**
+     * What a customer shows when a request expands their tax.
+     *
+     * @link https://docs.stripe.com/api/customers/object#customer_object-tax
+     *
+     * @return array<string, mixed>
+     */
+    public function of(Customer $customer): array
+    {
+        $place = $this->locate($customer);
+
+        return [
+            'automatic_tax' => match (true) {
+                $place === null => 'unrecognized_location',
+                $this->isCollecting($place['country']) => 'supported',
+                default => 'not_collecting',
+            },
+            'ip_address' => $customer->ipAddress,
+            'location' => $place,
+            'provider' => 'stripe',
+        ];
+    }
+
+    private function isCollecting(?string $country): bool
+    {
+        return isset($this->rates['']) || isset($this->rates[$country ?? '']);
+    }
+
+    /**
+     * Whether the tax is part of a price or comes on top. Null when nobody has said so.
+     *
+     * @link https://docs.stripe.com/tax/products-prices-tax-codes-tax-behavior#setting-a-default-tax-behavior-(recommended)
+     */
+    public function behaviour(string $own, string $currency, ?string $account): ?string
+    {
+        $behaviour = $own === 'unspecified' ? $this->settings($account)->map('defaults')['tax_behavior'] ?? null : $own;
+
+        return match ($behaviour) {
+            'inferred_by_currency' => in_array($currency, ['cad', 'usd'], true) ? 'exclusive' : 'inclusive',
+            'exclusive', 'inclusive' => $behaviour,
+            default => null,
+        };
+    }
+
+    public function codeOfProduct(string $product, ?string $account): ?string
+    {
+        return $this->catalogue->product($product, $account)?->taxCode;
+    }
+
+    /**
+     * Why a tax is what it is. Which reason comes first was checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/tax/zero-tax
+     */
+    public function reason(?string $country, ?string $code, string $exempt): string
+    {
+        return match (true) {
+            $exempt === 'reverse' => 'reverse_charge',
+            ! $this->isCollecting($country) => 'not_collecting',
+            $exempt === 'exempt' => 'customer_exempt',
+            $code === self::NOT_TAXABLE => 'not_collecting',
+            default => 'standard_rated',
+        };
+    }
+
+    /**
+     * The tax rate that Stripe makes for a country. It is not active, no list has it, and Stripe uses it again.
+     *
+     * Checked in Stripe test mode on 2026-12-29. For a country in which you do not collect tax, Stripe knows the percentage and the fake does not.
+     *
+     * @param  array{country: string, state: string|null, source: string}  $place
+     */
+    public function rateOf(array $place, bool $isInclusive, string $reason, ?string $code, ?string $account): Record
+    {
+        [$percentage, $type] = $this->rates[$place['country']] ?? $this->rates[''] ?? [0.0, 'vat'];
+        $percentage = $code === self::NOT_TAXABLE ? 0.0 : $percentage;
+        $values = [
+            'active' => false,
+            'country' => $place['country'],
+            'display_name' => self::NAMES[$type] ?? strtoupper(str_replace('_', ' ', $type)),
+            'effective_percentage' => $reason === 'standard_rated' ? $percentage : 0.0,
+            'inclusive' => $isInclusive,
+            'jurisdiction' => self::COUNTRIES[$place['country']] ?? $place['country'],
+            'jurisdiction_level' => 'country',
+            'metadata' => [],
+            'percentage' => $percentage,
+            'rate_type' => 'percentage',
+            'tax_type' => $type,
+            '_isByStripe' => true,
+        ];
+        foreach ($this->library->records('tax_rate', $account) as $rate) {
+            if ($rate->values === $values) {
+                return $rate;
+            }
+        }
+
+        return $this->library->add(new Record('tax_rate', Id::make('txr'), $account, $values));
     }
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -82,20 +247,22 @@ final class Tax implements Endpoints
     private function calculate(RecordedRequest $request, ApiVersion $version): Response
     {
         $given = Input::read($request, $version, 'POST '.self::CALCULATIONS);
-        [$percentage, $type] = $this->rate ?? throw new StripeFakeException('The fake does not know what Stripe Tax would charge. Say so first, for example with $stripe->chargesTax(20).');
+        $this->ensureKnown();
         $details = $this->customer($given, $request);
         $address = is_array($details['address'] ?? null) ? $details['address'] : [];
-        $reason = match ($details['taxability_override']) {
-            'customer_exempt' => 'customer_exempt',
-            'reverse_charge' => 'reverse_charge',
-            default => null,
+        $country = is_string($address['country'] ?? null) ? $address['country'] : null;
+        [$percentage, $type] = $this->rates[$country ?? ''] ?? $this->rates[''] ?? [0.0, 'vat'];
+        $exempt = match ($details['taxability_override']) {
+            'customer_exempt' => 'exempt',
+            'reverse_charge' => 'reverse',
+            default => 'none',
         };
         $lines = [];
         $breakdown = [];
         $sums = ['amount' => 0, 'exclusive' => 0, 'inclusive' => 0];
-        $add = function (array $item, string $code) use (&$breakdown, &$sums, $percentage, $type, $reason, $address): array {
+        $add = function (array $item, string $code) use (&$breakdown, &$sums, $percentage, $type, $country, $exempt, $address): array {
             $isInclusive = ($item['tax_behavior'] ?? 'exclusive') === 'inclusive';
-            $why = $reason ?? ($code === self::NOT_TAXABLE ? 'product_exempt' : 'standard_rated');
+            $why = $this->reason($country, $code, $exempt);
             $rate = $why === 'standard_rated' ? $percentage : 0.0;
             $amount = is_int($item['amount'] ?? null) ? $item['amount'] : 0;
             $tax = Rounding::nearest($isInclusive ? $amount - $amount / (1 + $rate / 100) : $amount * $rate / 100);
@@ -108,7 +275,7 @@ final class Tax implements Endpoints
                 'taxable_amount' => 0,
             ];
             $breakdown[$key]['amount'] += $tax;
-            $breakdown[$key]['taxable_amount'] += $isInclusive ? $amount - $tax : $amount;
+            $breakdown[$key]['taxable_amount'] += $why !== 'standard_rated' ? 0 : ($isInclusive ? $amount - $tax : $amount); // Checked in Stripe test mode on 2026-12-29.
             $sums['amount'] += $amount + ($isInclusive ? 0 : $tax);
             $sums[$isInclusive ? 'inclusive' : 'exclusive'] += $tax;
 

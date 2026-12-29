@@ -73,7 +73,7 @@ final class Story
     /** @return array<string, Closure(self): void> */
     public static function all(): array
     {
-        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...CreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all()];
+        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...CreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...AutomaticTaxStories::all()];
     }
 
     /** @return array<string, mixed> The whole story. */
@@ -218,6 +218,14 @@ final class Story
         $this->stripe->customers->update($this->customer, ['invoice_settings' => ['default_payment_method' => $saved]]);
 
         return $saved;
+    }
+
+    /** @param  Closure(StripeFake): mixed  $do  What a test says to the fake, and an account of Stripe knows. */
+    public function inTheFake(Closure $do): void
+    {
+        if ($this->fake !== null) {
+            $do($this->fake);
+        }
     }
 
     public function isReal(): bool

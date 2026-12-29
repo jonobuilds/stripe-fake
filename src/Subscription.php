@@ -38,6 +38,12 @@ final class Subscription
     /** @var list<Record> For the items without tax rates of their own. */
     public array $taxRates = [];
 
+    /** Null when it is off. */
+    public ?AutomaticTax $automaticTax = null;
+
+    /** Why Stripe switched automatic tax off by itself. */
+    public ?string $taxStoppedFor = null;
+
     public ?Invoice $latestInvoice = null;
 
     public ?SetupIntent $pendingSetup = null;
@@ -556,7 +562,7 @@ final class Subscription
             'object' => 'subscription',
             'application' => $this->account === null ? null : Accounts::APPLICATION,
             'application_fee_percent' => $this->shared->feePercent,
-            'automatic_tax' => ['enabled' => false, 'disabled_reason' => null, 'liability' => null],
+            'automatic_tax' => AutomaticTax::show($this->automaticTax, $this->taxStoppedFor),
             'billing_cycle_anchor' => $this->anchor(),
             'billing_thresholds' => null,
             'cancel_at' => $this->cancelsAtPeriodEnd ? $this->periodEnd : $this->cancelAt,

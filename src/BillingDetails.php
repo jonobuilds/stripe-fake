@@ -39,6 +39,12 @@ final readonly class BillingDetails
         return new self($this->merge($this->contact, self::CONTACT, $given), $address);
     }
 
+    /** @return array<string, string> */
+    public function address(): array
+    {
+        return $this->address;
+    }
+
     /** @return array<string, mixed> */
     public function toArray(ApiVersion $version): array
     {

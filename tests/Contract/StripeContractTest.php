@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Contract\AutomaticTaxStories;
 use JonoBuilds\StripeFake\Tests\Contract\RenewalScenarios;
 use JonoBuilds\StripeFake\Tests\Contract\Scenarios;
 use JonoBuilds\StripeFake\Tests\Contract\Story;
@@ -80,6 +81,9 @@ it('passes time like Stripe', function (string $name) {
 })->with(fn () => array_keys(RenewalScenarios::all()));
 
 it('tells the same story as Stripe', function (string $name) {
+    if (isset(AutomaticTaxStories::all()[$name]) && ! AutomaticTaxStories::canBeTold($this->stripe)) {
+        $this->markTestSkipped('This needs an account with Stripe Tax and a registration in the United Kingdom only.');
+    }
     $real = Story::of($name, $this->stripe, null);
     $stripe = StripeFake::install();
     $fake = Story::of($name, new StripeClient('sk_test_fake'), $stripe);

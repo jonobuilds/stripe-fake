@@ -68,7 +68,7 @@ final readonly class Invoices implements Endpoints
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
         $params = Parameters::read($request, $version, self::CREATE, [
-            'application_fee_amount', 'auto_advance', 'collection_method', 'currency', 'customer', 'days_until_due', 'default_payment_method', 'default_tax_rates', 'description', 'discounts', 'due_date',
+            'application_fee_amount', 'auto_advance', 'automatic_tax', 'collection_method', 'currency', 'customer', 'days_until_due', 'default_payment_method', 'default_tax_rates', 'description', 'discounts', 'due_date',
             'footer', 'metadata',
             'on_behalf_of', 'pending_invoice_items_behavior', 'statement_descriptor', 'subscription', 'transfer_data',
         ]);
@@ -122,7 +122,7 @@ final readonly class Invoices implements Endpoints
     public function update(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
         $params = Parameters::read($request, $version, self::UPDATE, [
-            'application_fee_amount', 'auto_advance', 'collection_method', 'days_until_due', 'default_payment_method', 'default_tax_rates', 'description', 'discounts', 'due_date', 'footer', 'metadata',
+            'application_fee_amount', 'auto_advance', 'automatic_tax', 'collection_method', 'days_until_due', 'default_payment_method', 'default_tax_rates', 'description', 'discounts', 'due_date', 'footer', 'metadata',
             'on_behalf_of', 'statement_descriptor', 'transfer_data',
         ]);
         $invoice = $this->real($id, $request);
@@ -130,7 +130,7 @@ final readonly class Invoices implements Endpoints
         $changeable = ['default_payment_method', 'metadata', 'statement_descriptor', 'auto_advance', 'expand', ...(in_array($invoice->status, ['paid', 'void'], true) ? [] : ['description', 'footer'])];
         foreach (array_diff(array_map(strval(...), array_keys($request->params)), $changeable) as $name) {
             if (! $invoice->isDraft()) {
-                throw StripeError::billingRule("An invoice that is {$invoice->status} cannot change its {$name}.", $name);
+                throw StripeError::billingRule("An invoice that is {$invoice->status} cannot change its {$name}.", $name === 'automatic_tax' ? 'automatic_tax[enabled]' : $name);
             }
         }
         if ($params->has('auto_advance') && in_array($invoice->status, ['paid', 'void', 'uncollectible'], true)) {
@@ -334,12 +334,32 @@ final readonly class Invoices implements Endpoints
 
     private function fixAmounts(Invoice $invoice): void
     {
+        $invoice->locate();
+        if ($invoice->automaticTax?->isLocated() === false) {
+            $this->refuseWithoutLocation($invoice);
+        }
         ChargeLimits::ensureInvoice($invoice->amountDue(), $invoice->currency);
         if ($invoice->reason !== 'manual') {
             $invoice->nextAttemptAt = null; // It does not wait for its hour.
         }
         $invoice->finalize($invoice->customer->nextInvoiceNumber());
         $this->discounts->use($invoice);
+    }
+
+    /**
+     * The invoice stays a draft, and says why. Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/tax/customer-locations#finalizing-invoices-with-finalization-failures
+     */
+    private function refuseWithoutLocation(Invoice $invoice): never
+    {
+        $error = StripeError::unknownTaxLocation();
+        $before = clone $invoice;
+        $invoice->finalizationError = array_intersect_key($error->error, ['code' => 1, 'message' => 1, 'type' => 1]);
+        $this->events->changed('invoice.updated', $before, $invoice);
+        $this->events->record('invoice.finalization_failed', $invoice);
+
+        throw $error;
     }
 
     private function charge(Invoice $invoice, Invoice $before, ?PaymentMethod $card, Parameters $params, ApiVersion $version): Response
@@ -469,6 +489,12 @@ final readonly class Invoices implements Endpoints
             $invoice->defaultPaymentMethod = $type === PaymentTypes::CARD ? $id : throw $params->unsupported("an invoice with a payment method of type {$type}");
         }
         $invoice->taxRates = $this->taxRates->read($params, 'default_tax_rates', $request->account(), $invoice->taxRates);
+        $invoice->automaticTax = $this->taxRates->automatic($params, $invoice->automaticTax);
+        $invoice->taxStoppedFor = $params->has('automatic_tax') ? null : $invoice->taxStoppedFor;
+        $invoice->automaticTax?->ensureFits(array_column($invoice->lines(), 'item'), $invoice->taxRates);
+        if ($invoice->isDraft()) {
+            $invoice->locate();
+        }
         if ($params->has('discounts')) {
             $invoice->discounts = $this->discounts->read($params, new Purchase($invoice->customer->id, $request->account(), $invoice->currency, null, $invoice->created), $invoice->discounts);
             foreach ($invoice->discounts as $discount) {

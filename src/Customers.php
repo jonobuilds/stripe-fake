@@ -19,9 +19,9 @@ final readonly class Customers implements Endpoints
 
     private const ADDRESS = ['city', 'country', 'line1', 'line2', 'postal_code', 'state'];
 
-    private const MODELLED = ['balance', 'address', 'coupon', 'description', 'email', 'invoice_settings', 'metadata', 'name', 'phone', 'preferred_locales', 'promotion_code', 'shipping', 'tax_exempt'];
+    private const MODELLED = ['balance', 'address', 'coupon', 'description', 'email', 'invoice_settings', 'metadata', 'name', 'phone', 'preferred_locales', 'promotion_code', 'shipping', 'tax', 'tax_exempt'];
 
-    public function __construct(private Vault $vault, private Events $events, private Billing $billing, private Discounts $discounts, private Library $library, private TaxIds $taxIds, private CashBalances $cash) {}
+    public function __construct(private Vault $vault, private Events $events, private Billing $billing, private Discounts $discounts, private Library $library, private TaxIds $taxIds, private CashBalances $cash, private Tax $tax) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -40,6 +40,7 @@ final readonly class Customers implements Endpoints
         $params = Parameters::read($request, $version, self::CREATE, [...self::MODELLED, 'cash_balance', 'payment_method', 'tax_id_data', 'test_clock']);
         $customer = new Customer($request->account(), TestClocks::named($params->string('test_clock'), $this->library, $params, $request->account()));
         $customer->taxIds = fn (): array => $this->taxIds->of($customer->id, $customer->account);
+        $customer->tax = $this->tax->of(...);
         $given = $params->string('payment_method');
         $attached = [];
         if ($given !== null) {
@@ -127,9 +128,10 @@ final readonly class Customers implements Endpoints
     {
         $current = $customer->discounts();
         $discounts = $version->isBefore(ApiVersion::March2025) ? $this->discounts->readFor($params, new Purchase($customer->id, $customer->account, $customer->currency, null, time()), $version, $current) : $current;
-        $address = $params->has('address') ? $this->address($params) : $customer->address;
-        $shipping = $this->shipping($customer, $params);
+        $address = $params->has('address') ? self::address($params) : $customer->address;
+        $shipping = self::shipping($customer, $params);
         $default = $this->defaultPaymentMethod($customer, $params, $attached);
+        $ipAddress = $this->taxDetails($customer, $params, $address, $shipping, $default);
         $metadata = $params->metadata();
         $text = [];
         foreach (['description', 'email', 'name', 'phone'] as $name) {
@@ -148,6 +150,7 @@ final readonly class Customers implements Endpoints
         [$customer->description, $customer->email, $customer->name, $customer->phone] = array_values($text);
         $customer->address = $address;
         $customer->shipping = $shipping;
+        $customer->ipAddress = $ipAddress;
         $customer->locales = $params->has('preferred_locales') ? ($params->isEmpty('preferred_locales') ? [] : $params->strings('preferred_locales')) : $customer->locales;
         $customer->taxExempt = $params->oneOf('tax_exempt', ['exempt', 'none', 'reverse']) ?? $customer->taxExempt;
         $customer->discount = $discounts[0] ?? null;
@@ -156,11 +159,44 @@ final readonly class Customers implements Endpoints
     }
 
     /**
+     * A customer whose subscription has automatic tax cannot lose the address that it needs, unless the request says that it may.
+     *
+     * Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/api/customers/update#update_customer-tax-validate_location
+     *
+     * @param  array<string, string|null>|null  $address
+     * @param  array<array-key, mixed>|null  $shipping
+     * @return string|null The IP address of the customer.
+     */
+    private function taxDetails(Customer $customer, Parameters $params, ?array $address, ?array $shipping, ?string $default): ?string
+    {
+        $tax = $params->nested('tax', ['ip_address', 'validate_location']);
+        $ipAddress = $tax->string('ip_address') ?? $customer->ipAddress;
+        $ipAddress = $ipAddress === '' ? null : $ipAddress;
+        $when = $tax->oneOf('validate_location', ['auto', 'deferred', 'immediately']) ?? 'auto';
+        $isMoved = $address !== $customer->address || $shipping !== $customer->shipping || $default !== $customer->defaultPaymentMethod;
+        $taxed = $isMoved && $when === 'auto' ? array_filter($this->billing->running($customer->id), fn (Subscription $subscription): bool => $subscription->automaticTax !== null) : [];
+        if ($when !== 'immediately' && $taxed === []) {
+            return $ipAddress;
+        }
+        $moved = clone $customer;
+        [$moved->address, $moved->shipping, $moved->defaultPaymentMethod, $moved->ipAddress] = [$address, $shipping, $default, $ipAddress];
+        foreach ($taxed === [] ? [null] : array_column($taxed, 'defaultPaymentMethod') as $card) {
+            if ($this->tax->locate($moved, $card) === null) {
+                throw StripeError::unknownTaxLocation();
+            }
+        }
+
+        return $ipAddress;
+    }
+
+    /**
      * The new address replaces the whole old one. Checked in Stripe test mode on 2026-12-28.
      *
      * @return array<string, string|null>|null
      */
-    private function address(Parameters $params): ?array
+    public static function address(Parameters $params): ?array
     {
         if ($params->isEmpty('address')) {
             return null;
@@ -180,7 +216,7 @@ final readonly class Customers implements Endpoints
      *
      * @return array<array-key, mixed>|null
      */
-    private function shipping(Customer $customer, Parameters $params): ?array
+    public static function shipping(Customer $customer, Parameters $params): ?array
     {
         if (! $params->has('shipping')) {
             return $customer->shipping;
@@ -191,7 +227,7 @@ final readonly class Customers implements Endpoints
         $given = $params->nested('shipping', ['address', 'name', 'phone']);
         $given->required('name');
 
-        return ['address' => $this->address($given) ?? throw StripeError::missingParameter('shipping[address]'), 'name' => $given->string('name'), 'phone' => $given->string('phone')];
+        return ['address' => self::address($given) ?? throw StripeError::missingParameter('shipping[address]'), 'name' => $given->string('name'), 'phone' => $given->string('phone')];
     }
 
     /**
