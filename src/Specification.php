@@ -32,6 +32,10 @@ final class Specification
         'coupon' => ['applies_to', 'currency_options'],
         'customer' => ['cash_balance', 'tax'],
         'customer.shipping' => ['carrier', 'tracking_number'], // Only a payment has them. Checked in Stripe test mode on 2026-12-29.
+        'identity.verification_report.document' => ['dob', 'expiration_date', 'number'],
+        'identity.verification_report.id_number' => ['dob', 'id_number'],
+        'identity.verification_session' => ['provided_details', 'verified_outputs'],
+        'identity.verification_session.verified_outputs' => ['dob', 'id_number'],
         'invoice.customer_shipping' => ['carrier', 'tracking_number'],
         'invoice.shipping_details' => ['carrier', 'tracking_number'],
         'invoice' => ['amount_paid_off_stripe', 'confirmation_secret', 'payments'],

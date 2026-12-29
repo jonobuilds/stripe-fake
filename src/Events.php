@@ -42,6 +42,7 @@ final class Events
         'person.created', 'person.deleted', 'person.updated', 'application_fee.created', 'application_fee.refund.updated', 'application_fee.refunded', 'payment.created', 'transfer.created', 'transfer.reversed', 'transfer.updated',
         'charge.dispute.closed', 'charge.dispute.created', 'charge.dispute.funds_reinstated', 'charge.dispute.funds_withdrawn', 'charge.dispute.updated', 'radar.early_fraud_warning.created', 'radar.early_fraud_warning.updated', 'review.closed', 'review.opened',
         'balance.available', 'payout.canceled', 'payout.created', 'payout.failed', 'payout.paid', 'payout.updated', 'topup.canceled', 'topup.created', 'topup.failed', 'topup.succeeded',
+        'identity.verification_session.canceled', 'identity.verification_session.created', 'identity.verification_session.processing', 'identity.verification_session.redacted', 'identity.verification_session.requires_input', 'identity.verification_session.verified',
         'terminal.reader.action_failed', 'terminal.reader.action_succeeded', 'terminal.reader.action_updated',
     ];
 

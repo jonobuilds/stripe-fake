@@ -26,6 +26,9 @@ final readonly class Expansion
 
     /** Objects that are always whole. */
     private const WHOLE = [
+        'identity.verification_report.document.number' => 'identity.verification_report.document.number',
+        'identity.verification_report.id_number.id_number' => 'identity.verification_report.id_number.id_number',
+        'identity.verification_session.verified_outputs.id_number' => 'identity.verification_session.verified_outputs.id_number',
         'customer.discount' => 'discount',
         'invoice.discount' => 'discount',
         'invoice.parent.subscription_details' => 'invoice.parent.subscription_details',
@@ -45,6 +48,17 @@ final readonly class Expansion
         'checkout.session.line_items' => 'item',
         'payment_link.line_items' => 'item',
         'quote.line_items' => 'item',
+    ];
+
+    /**
+     * Results of a verification that Stripe only shows to a restricted key. Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/identity/access-verification-results
+     */
+    private const SENSITIVE = [
+        'identity.verification_report.document.dob', 'identity.verification_report.document.expiration_date', 'identity.verification_report.document.number',
+        'identity.verification_report.id_number.dob', 'identity.verification_report.id_number.id_number',
+        'identity.verification_session.verified_outputs.dob', 'identity.verification_session.verified_outputs.id_number',
     ];
 
     /** API versions from 2025-03-31.basil no longer have these, and leave them out without an error. Checked in Stripe test mode on 2026-12-28. */
@@ -139,6 +153,9 @@ final readonly class Expansion
             if (in_array($step, self::REMOVED[$kind] ?? [], true)) {
                 $links += Specification::links($kind, ApiVersion::February2025) ?? []; // The last version that had it.
             }
+            if (in_array("{$kind}.{$step}", self::SENSITIVE, true) && ! str_starts_with($request->headers['Authorization'] ?? '', 'Bearer rk_')) {
+                throw StripeError::restrictedKeyNeeded();
+            }
             $kind = self::MANY[$step] ?? $links[$step] ?? self::WHOLE["{$kind}.{$step}"] ?? (array_key_exists($step, $links) ? "{$kind}.{$step}" : throw StripeError::notExpandable($name));
         }
     }
@@ -156,6 +173,13 @@ final readonly class Expansion
         $owner = is_string($object['id'] ?? null) ? [$kind, $object['id']] : $owner;
         if (! $version->isBefore(ApiVersion::March2025) && in_array($field, self::REMOVED[$kind] ?? [], true)) {
             return $object;
+        }
+        $isVerification = in_array("{$kind}.{$field}", self::SENSITIVE, true) || "{$kind}.{$field}" === 'identity.verification_session.verified_outputs';
+        if ($isVerification && ! array_key_exists($field, $object)) { // Null when there is no result yet.
+            [$of, $id] = $owner ?? ['', ''];
+            $name = substr("{$kind}.{$field}", strlen($of) + 1);
+            $record = $this->library->record($of, $id, $account);
+            $object[$field] = $name === $field && $record !== null ? Specification::hidden($of, $field, $record->values, $version) : $record->values[$name] ?? null;
         }
         if (! array_key_exists($field, $object) && $this->isAbsent($kind, $field, $object['id'] ?? null, $account, $version)) {
             return $object;

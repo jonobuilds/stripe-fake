@@ -45,6 +45,7 @@ final class StripeFake
         private readonly ClaimableSandboxes $claimableSandboxes,
         private readonly Signals $signals,
         private readonly ReaderActions $readerActions,
+        private readonly Identity $identity,
         private readonly Outbox $outbox,
         private readonly OutcomeQueue $requestFailures,
         private readonly ?ClientInterface $previousClient,
@@ -164,6 +165,7 @@ final class StripeFake
         $catalogueImports = new CatalogueImports($moneyObjects, $thinEvents);
         $claimableSandboxes = new ClaimableSandboxes($moneyObjects);
         $signals = new Signals($library, $thinEvents);
+        $identity = new Identity($library, $events);
         $readerActions = new ReaderActions($library, $events, $paymentIntents, $setupIntents);
         $endpoints = [
             $paymentIntents,
@@ -184,6 +186,7 @@ final class StripeFake
             $signals,
             new Terminal($library, $events),
             $readerActions,
+            $identity,
             new Files($library, $events),
             new ValueLists($library, $events),
             new Plans($catalogue, $events),
@@ -272,6 +275,7 @@ final class StripeFake
             $claimableSandboxes,
             $signals,
             $readerActions,
+            $identity,
             new Outbox($library, $events, $thinEvents),
             $requestFailures,
             $previous,
@@ -564,6 +568,16 @@ final class StripeFake
     public function reader(string $id): ReaderTimes
     {
         return new ReaderTimes($this->readerActions, $this->events, $this->readerActions->named($id));
+    }
+
+    /**
+     * What a person does on Stripe's page for a verification session, and what Stripe finds.
+     *
+     * @link https://docs.stripe.com/identity
+     */
+    public function verification(string $id): VerificationTimes
+    {
+        return new VerificationTimes($this->identity, $this->events, $this->identity->named($id) ?? throw new StripeFakeException("There is no verification session {$id} in this test."));
     }
 
     /**
