@@ -62,10 +62,10 @@ The answer has what the last method returned, as `result`:
 
 ## Receiving webhooks <Badge type="info" text="Since 0.11.0" /> {#receiving-webhooks}
 
-The server sends webhooks to your application by itself, signed as Stripe signs them. Start it with the address of your application:
+The server sends webhooks to your application by itself, signed as Stripe signs them. This needs version 0.2.0 or later of the npm package and the Rust crate. Start it with the address of your application:
 
 ```bash
-vendor/bin/stripe-fake --forward-to=http://localhost:3000/stripe/webhook
+npx stripe-fake --forward-to=http://localhost:3000/stripe/webhook
 ```
 
 Every event now goes there, for every key, and the server prints how your application answered. They are signed with `whsec_test`, unless you choose another secret with `--webhook-secret`.
