@@ -65,10 +65,28 @@ final class Usage
         return $subscription->hasBegun ? $this->until($subscription, $item, $product, $subscription->previousStart(), $subscription->periodStart) : [];
     }
 
-    /** @return list<InvoiceLine> What was used in the current period of a subscription that ends now. */
-    public function lastLines(Subscription $subscription, SubscriptionItem $item, string $product): array
+    /** @return list<InvoiceLine> What was used in the current period of a subscription that ends then. */
+    public function lastLines(Subscription $subscription, SubscriptionItem $item, string $product, int $end): array
     {
-        return $this->until($subscription, $item, $product, $subscription->periodStart, $subscription->now(), isEnd: true);
+        return $this->until($subscription, $item, $product, $subscription->periodStart, $end, isEnd: true);
+    }
+
+    /**
+     * What was used of an item that the flexible billing mode takes away. There is one even without any use.
+     *
+     * Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/billing-mode/compare "An invoice item is generated for unbilled usage"
+     */
+    public function ofRemoved(Subscription $subscription, SubscriptionItem $item, string $product): InvoiceItem
+    {
+        if ($item->price->tiers !== [] || $item->price->transform !== null) {
+            throw new StripeFakeException("The fake does not know yet how Stripe bills the use of {$item->id}, whose price has tiers or packages, when it is taken away.");
+        }
+        $line = $this->lastLines($subscription, $item, $product, $subscription->now())[0];
+        $name = ($line->quantity() > 1 ? "{$line->quantity()} × " : '').$product.' from '.gmdate('d M Y', $line->period()['start']).' until '.gmdate('d M Y', $line->period()['end']);
+
+        return InvoiceItem::proration($subscription, $item, $item->price, $line->quantity(), $line->amount(), $name, $line->period()['start'], $line->period()['end'], null);
     }
 
     /** @return list<InvoiceLine> */

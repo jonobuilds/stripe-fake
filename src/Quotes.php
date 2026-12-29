@@ -87,7 +87,7 @@ final class Quotes implements Endpoints
             'metadata' => [],
             'status' => 'draft',
             'status_transitions' => ['accepted_at' => null, 'canceled_at' => null, 'finalized_at' => null],
-            'subscription_data' => ['billing_mode' => BillingMode::usual($version)->toArray()],
+            'subscription_data' => ['billing_mode' => BillingMode::usual($version)->inQuote()],
             'test_clock' => $clock?->id,
         ], $now);
         $this->baskets[$id] ??= new Basket([], []);
@@ -316,7 +316,7 @@ final class Quotes implements Endpoints
             throw StripeError::refusedValue('expires_at must be in the future.', 'expires_at');
         }
         if (is_array($given['subscription_data'] ?? null) && isset($given['subscription_data']['billing_mode'])) {
-            $given['subscription_data']['billing_mode'] = BillingMode::named(Parameters::inside($request, 'subscription_data'))->toArray();
+            $given['subscription_data']['billing_mode'] = BillingMode::named(Parameters::inside($request, 'subscription_data'))->inQuote();
         }
         $basket = $this->basket($quote, $given, $request);
         $rates = isset($given['default_tax_rates']) ? $this->reader->rates($given['default_tax_rates'], $quote->account, 'default_tax_rates') : $basket->rates;

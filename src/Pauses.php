@@ -71,7 +71,7 @@ final readonly class Pauses
     {
         $customer = $this->vault->customer($subscription->customer, $subscription->account) ?? throw new LogicException('A subscription has lost its customer.');
         $invoice = Invoice::ofChange($subscription, $customer, 'subscription_cycle', $lines, $anchor ?? $subscription->periodEnd);
-        $subscription->pendingUpdate = ['anchor' => $anchor, 'expires' => $subscription->now() + self::TIME_TO_PAY];
+        $subscription->pendingUpdate = ['anchor' => $anchor, 'expires' => $subscription->now() + self::TIME_TO_PAY, 'trialEnd' => null];
         $invoice->finalize($customer->nextInvoiceNumber());
         $subscription->latestInvoice = $invoice;
         $this->billing->addInvoice($invoice);

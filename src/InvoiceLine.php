@@ -38,7 +38,9 @@ final class InvoiceLine
      */
     public static function ofPeriod(Subscription $subscription, SubscriptionItem $item, string $product, ?array $period = null): array
     {
-        $period ??= ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd];
+        // With the classic billing mode, the line of a later trial goes back to the first one. Checked in Stripe test mode on 2026-12-29.
+        $start = $subscription->isTrialPeriod() && $subscription->isClassic() ? $subscription->trialStart ?? $subscription->periodStart : $subscription->periodStart;
+        $period ??= ['start' => $start, 'end' => $subscription->periodEnd];
 
         return $subscription->isTrialPeriod()
             ? [self::ofNothing($subscription, $item, $product, $period, isTrial: true)]
@@ -155,7 +157,7 @@ final class InvoiceLine
             'invoice' => match (true) {
                 ! $invoice->isPreview => $invoice->id,
                 $version->isBefore(ApiVersion::March2025) => null, // Checked in Stripe test mode on 2026-12-28.
-                default => "upcoming_{$invoice->id}",
+                default => $invoice->shownId(),
             },
             'parent' => $ofSubscription === null ? [
                 'invoice_item_details' => [

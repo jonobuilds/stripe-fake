@@ -154,8 +154,9 @@ final class Meters implements Endpoints
         $meter = $this->find($id, $request);
         $start = is_int($given['start_time'] ?? null) ? $given['start_time'] : 0;
         $end = is_int($given['end_time'] ?? null) ? $given['end_time'] : 0;
-        if ($start % 60 !== 0 || $end % 60 !== 0 || $end <= $start) {
-            throw StripeError::rule('start_time and end_time have to be whole minutes, one after the other.');
+        // The documentation asks for whole minutes, but Stripe takes others too. Checked in Stripe test mode with three API versions on 2026-12-29.
+        if ($end <= $start) {
+            throw StripeError::rule('end_time has to be later than start_time.', 'end_time');
         }
         $window = match ($given['value_grouping_window'] ?? null) {
             'day' => 86400,

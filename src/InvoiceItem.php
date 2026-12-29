@@ -55,12 +55,6 @@ final class InvoiceItem
     /** @var list<string> Those that its amount counts already. */
     private array $countedDiscounts = [];
 
-    /**
-     * Whether Stripe shows more about a proration. The classic billing mode does so for what it gives back only, and nothing does at the end
-     * of a subscription. Checked in Stripe test mode on 2026-12-29.
-     */
-    private bool $isExplained = false;
-
     /** Whether it is the credit at the end of a subscription. */
     public bool $isLast = false;
 
@@ -99,11 +93,19 @@ final class InvoiceItem
         $proration->period = ['start' => $start, 'end' => $end];
         $proration->metadata = [];
         $proration->credits = $credits;
-        $proration->isExplained = $credits !== null || ! $subscription->isClassic();
-        $proration->countedDiscounts = array_column([...$subscription->discounts, ...$item->discounts], 'id');
+        $proration->countedDiscounts = $subscription->isClassic() ? [] : array_column([...$subscription->discounts, ...$item->discounts], 'id');
         $proration->creditedItems = $credits?->creditedByItem();
 
         return $proration;
+    }
+
+    /**
+     * Whether Stripe shows more about a proration. The classic billing mode does so for what it gives back only, without naming a discount,
+     * and nothing does at the end of a subscription. After a migration it does for older ones too. Checked in Stripe test mode on 2026-12-29.
+     */
+    private function isExplained(): bool
+    {
+        return $this->isProration && ! $this->isLast && ($this->credits !== null || $this->subscription?->isClassic() === false);
     }
 
     /** Whether it can still change, because its invoice is not final. */
@@ -173,7 +175,7 @@ final class InvoiceItem
                 'type' => 'price_details',
                 'unit_amount_decimal' => $this->isProration ? null : $this->price->amount,
             ],
-            ...($this->isExplained && ! $this->isLast ? ['proration_details' => ['credited_items' => $this->creditedItems, 'discount_amounts' => array_map(fn (string $discount): array => ['amount' => 0, 'discount' => $discount], $this->countedDiscounts)]] : []),
+            ...($this->isExplained() ? ['proration_details' => ['credited_items' => $this->creditedItems, 'discount_amounts' => array_map(fn (string $discount): array => ['amount' => 0, 'discount' => $discount], $this->countedDiscounts)]] : []),
             'quantity_decimal' => (string) $this->quantity,
         ], $version);
     }

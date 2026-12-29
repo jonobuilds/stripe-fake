@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Contract\PlanStories;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\Subscription;
@@ -83,8 +84,13 @@ it('bills a change from a free plan as the billing mode says', function (string 
 it('refuses prices with different intervals with the classic billing mode only', function () {
     $items = [['price' => monthly()], ['price' => weekly()]];
 
-    expect(thrownBy(fn () => subscribe(extra: ['items' => $items] + inMode('classic'))))->toBeInstanceOf(InvalidRequestException::class)
-        ->and(fn () => subscribe(extra: ['items' => $items] + inMode('flexible')))->toThrow(UnsupportedRequest::class, 'different intervals');
+    $refused = thrownBy(fn () => subscribe(extra: ['items' => $items] + inMode('classic')));
+    $unsupported = thrownBy(fn () => subscribe(extra: ['items' => $items] + inMode('flexible')));
+    StripeFake::finish();
+
+    expect($refused)->toBeInstanceOf(InvalidRequestException::class)
+        ->and($unsupported)->toBeInstanceOf(UnsupportedRequest::class)
+        ->and($unsupported->getMessage())->toContain('different intervals');
 })->skip(hasNoModes(...), 'This API version has no billing modes.');
 
 // https://docs.stripe.com/api/subscriptions/migrate
@@ -98,7 +104,9 @@ it('migrates a subscription to the flexible billing mode, and not back', functio
     expect($migrated->billing_mode->type)->toBe('flexible')
         ->and($migrated->billing_mode->updated_at)->toBeInt()
         ->and(sentAfter($events))->toBe(['customer.subscription.updated'])
-        ->and(thrownBy(fn () => stripe()->subscriptions->migrate($subscription->id, inMode('classic'))))->toBeInstanceOf(InvalidRequestException::class);
+        ->and(thrownBy(fn () => stripe()->subscriptions->migrate($subscription->id, inMode('classic'))))->toBeInstanceOf(InvalidRequestException::class)
+        ->and(stripe()->subscriptions->migrate($subscription->id, inMode('flexible'))->billing_mode->updated_at)->toBe($migrated->billing_mode->updated_at)
+        ->and(sentAfter($events))->toHaveCount(1);
 })->skip(hasNoModes(...), 'This API version has no billing modes.');
 
 it('migrates the schedule of a subscription with it', function () {
@@ -110,12 +118,20 @@ it('migrates the schedule of a subscription with it', function () {
     expect(stripe()->subscriptionSchedules->retrieve($schedule->id)->billing_mode->type)->toBe('flexible');
 })->skip(hasNoModes(...), 'This API version has no billing modes.');
 
+// Checked in Stripe test mode with 2025-06-30.basil, 2025-10-29.clover and 2026-12-16.endive on 2026-12-29.
 it('refuses what is no billing mode', function (mixed $mode, ?string $code, string $param) {
     $error = thrownBy(fn () => subscribe(extra: ['billing_mode' => $mode]));
 
     expect($error)->toBeInstanceOf(InvalidRequestException::class)->and([$error->getStripeCode(), $error->getError()->param])->toBe([$code, $param]);
 })->with([
+    'a word' => ['classic', null, 'billing_mode'],
+    'nothing' => ['', 'parameter_invalid_empty', 'billing_mode'],
+    'an empty type' => [['type' => ''], 'parameter_invalid_empty', 'billing_mode[type]'],
     'another type' => [['type' => 'modern'], null, 'billing_mode[type]'],
+    'another name' => [['foo' => 'bar'], 'parameter_unknown', 'billing_mode[foo]'],
+    'no type' => [['flexible' => ['proration_discounts' => 'included']], 'parameter_missing', 'billing_mode[type]'],
+    'settings of the other type' => [['type' => 'classic', 'flexible' => ['proration_discounts' => 'included']], null, 'billing_mode[flexible]'],
+    'another setting' => [['type' => 'flexible', 'flexible' => ['proration_discounts' => 'hidden']], null, 'billing_mode[flexible][proration_discounts]'],
 ])->skip(hasNoModes(...), 'This API version has no billing modes.');
 
 // https://docs.stripe.com/billing/subscriptions/billing-mode "If you set billing_mode when using from_subscription, Stripe returns an error."
@@ -125,3 +141,57 @@ it('refuses a billing mode for the schedule of a subscription', function () {
     expect(thrownBy(fn () => stripe()->subscriptionSchedules->create(['from_subscription' => $subscription->id] + inMode('flexible'))))->toBeInstanceOf(InvalidRequestException::class)
         ->and(again($subscription)->schedule)->toBeNull();
 })->skip(hasNoModes(...), 'This API version has no billing modes.');
+
+it('migrates a subscription that has ended, and none that is not there', function () {
+    $subscription = subscribe(extra: inMode('classic'));
+    stripe()->subscriptions->cancel($subscription->id);
+
+    $error = thrownBy(fn () => stripe()->subscriptions->migrate('sub_doesNotExist', inMode('flexible')));
+
+    expect(stripe()->subscriptions->migrate($subscription->id, inMode('flexible'))->billing_mode->type)->toBe('flexible')
+        ->and([$error->getHttpStatus(), $error->getStripeCode(), $error->getError()->param])->toBe([404, 'resource_missing', 'subscription']);
+})->skip(hasNoModes(...), 'This API version has no billing modes.');
+
+it('previews a new subscription with a billing mode, but not one that exists', function () {
+    $subscription = subscribe(extra: inMode('classic'));
+
+    $new = PlanStories::preview(stripe(), ['customer' => customer()], ['items' => [['price' => monthly()]]] + inMode('classic'));
+
+    expect($new->total)->toBe(1000)
+        ->and(thrownBy(fn () => PlanStories::preview(stripe(), ['subscription' => $subscription->id], inMode('classic'))))->toBeInstanceOf(InvalidRequestException::class);
+})->skip(hasNoModes(...), 'This API version has no billing modes.');
+
+it('takes no quantity of a subscription itself with the flexible billing mode', function () {
+    $subscription = subscribe(extra: inMode('flexible'));
+
+    expect($subscription->quantity)->toBe(1)
+        ->and(thrownBy(fn () => stripe()->subscriptions->update($subscription->id, ['quantity' => 2])))->toBeInstanceOf(InvalidRequestException::class)
+        ->and(again($subscription)->quantity)->toBe(1);
+})->skip(hasNoModes(...), 'This API version has no billing modes.');
+
+// https://docs.stripe.com/billing/subscriptions/billing-mode/compare#bill-for-unbilled-usage-when-removing-usage-based-items
+it('bills the usage of a price that is taken away with the flexible billing mode only', function (string $type, array $extra, array $waiting) {
+    $meter = stripe()->billing->meters->create(['display_name' => 'Calls', 'event_name' => 'calls', 'default_aggregation' => ['formula' => 'sum']])->id;
+    $metered = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 9, 'recurring' => ['interval' => 'month', 'usage_type' => 'metered', 'meter' => $meter], 'product_data' => ['name' => 'Calls']])->id;
+    $subscription = subscribe(extra: ['items' => [['price' => monthly()], ['price' => $metered]]] + inMode($type));
+    stripe()->billing->meterEvents->create(['event_name' => 'calls', 'payload' => ['stripe_customer_id' => $subscription->customer, 'value' => '10']]);
+
+    stripe()->subscriptions->update($subscription->id, ['items' => [['id' => $subscription->items->data[1]->id, 'deleted' => true]]] + $extra);
+
+    expect(waitingAmounts($subscription))->toBe($waiting);
+})->with([
+    'classic' => ['classic', [], []],
+    'flexible' => ['flexible', [], [90]],
+    'flexible without prorations' => ['flexible', ['proration_behavior' => 'none'], []],
+])->skip(hasNoModes(...), 'This API version has no billing modes.');
+
+// https://docs.stripe.com/billing/subscriptions/billing-mode/compare
+it('shows when the first trial began with the classic billing mode, and the last one with the flexible one', function (string $type, bool $isFirst) {
+    $subscription = subscribe(extra: ['trial_period_days' => 5] + inMode($type));
+    $this->fake->subscription($subscription->id)->trialEnds();
+    $this->fake->subscription($subscription->id)->daysPass(5);
+
+    $changed = stripe()->subscriptions->update($subscription->id, ['trial_end' => $subscription->trial_end + 10 * DAY]);
+
+    expect($changed->status)->toBe('trialing')->and($changed->trial_start === $subscription->trial_start)->toBe($isFirst);
+})->with([['classic', true], ['flexible', false]])->skip(hasNoModes(...), 'This API version has no billing modes.');

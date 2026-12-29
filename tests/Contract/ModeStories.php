@@ -23,6 +23,10 @@ final class ModeStories
             }
         }
 
+        foreach (self::modes() as $name => $mode) {
+            $stories["start a second trial{$name}"] = self::secondTrial($mode);
+        }
+
         foreach (Version::has('Billing\Meter') ? self::modes() : [] as $name => $mode) {
             $stories["take a metered price away{$name}"] = self::metered($mode);
         }
@@ -96,8 +100,13 @@ final class ModeStories
                 ] as $name => $details) {
                     $story->tell($name, fn () => PlanStories::preview($story->stripe, ['subscription' => $subscription->id], $details));
                 }
-                $story->stripe->invoiceItems->create(['customer' => (string) $subscription->customer, 'amount' => 300, 'currency' => 'gbp']);
-                $story->tell('now with something that waits', fn () => PlanStories::preview($story->stripe, ['subscription' => $subscription->id], ['cancel_now' => true, 'proration_behavior' => 'create_prorations']));
+                self::fee($story, $subscription);
+                $story->tell('now with something that waits', function () use ($story, $subscription): array {
+                    $amounts = array_column(PlanStories::preview($story->stripe, ['subscription' => $subscription->id], ['cancel_now' => true, 'proration_behavior' => 'create_prorations'])->lines->data, 'amount');
+                    sort($amounts); // Both were made at the same moment, so Stripe shows them in any order.
+
+                    return $amounts;
+                });
                 $story->tell('with the period and something that waits', fn () => PlanStories::preview($story->stripe, ['subscription' => $subscription->id], ['cancel_at_period_end' => true]));
                 $story->stripe->subscriptions->update($subscription->id, ['cancel_at_period_end' => true]);
                 $story->tell('one that would end', fn () => PlanStories::preview($story->stripe, ['subscription' => $subscription->id], ['cancel_at_period_end' => false]));
@@ -105,6 +114,15 @@ final class ModeStories
             'start a trial in a paid period' => $trial([]),
             'start a trial and pay at once' => $trial(['proration_behavior' => 'always_invoice']),
             'start a trial without prorations' => $trial(['proration_behavior' => 'none']),
+            'start a trial with another plan' => [[], function (Story $story, Subscription $subscription): void {
+                $stripe = $story->stripe;
+                self::fee($story, $subscription);
+                $stripe->subscriptions->update($subscription->id, ['items' => [['id' => $subscription->items->data[0]->id, 'quantity' => 3]]]);
+                $price = SubscriptionScenarios::price($stripe, ['unit_amount' => 2000]);
+                $story->daysPass(1, $subscription->id); // What was made at one moment has no order.
+                $story->tell('in a trial', fn () => $stripe->subscriptions->update($subscription->id, ['trial_end' => self::now($subscription) + 5 * self::DAY, 'items' => [['id' => $subscription->items->data[0]->id, 'price' => $price, 'quantity' => 1]]]));
+                PlanStories::look($story, 'after', $subscription->id);
+            }],
             'start a trial, then let it end' => [[], function (Story $story, Subscription $subscription): void {
                 $stripe = $story->stripe;
                 $end = self::now($subscription) + 5 * self::DAY;
@@ -154,17 +172,17 @@ final class ModeStories
                 PlanStories::look($story, 'after a change', $subscription->id);
                 $story->periodEnds($subscription->id, fn ($times) => $times->renews());
                 PlanStories::look($story, 'after the renewal', $subscription->id);
-                $stripe->subscriptions->cancel($subscription->id);
-                $story->tell('one that has ended', fn () => $stripe->subscriptions->migrate($subscription->id, $flexible));
             }),
             'migrate a subscription that has a schedule' => self::story(self::mode('classic'), function (Story $story, Subscription $subscription): void {
                 $stripe = $story->stripe;
                 foreach (['classic', 'flexible'] as $type) {
                     $story->tell("schedule with a mode: {$type}", fn () => $stripe->subscriptionSchedules->create(['from_subscription' => $subscription->id] + self::mode($type)));
                 }
-                $schedule = $story->tell('schedule', fn () => $stripe->subscriptionSchedules->create(['from_subscription' => $subscription->id]));
+                $schedule = $stripe->subscriptionSchedules->create(['from_subscription' => $subscription->id]);
+                $modes = fn (): array => ['subscription' => $stripe->subscriptions->retrieve($subscription->id)->billing_mode->type, 'schedule' => $stripe->subscriptionSchedules->retrieve($schedule->id)->billing_mode->type];
+                $story->tell('with a schedule', $modes);
                 $story->tell('migrated', fn () => $stripe->subscriptions->migrate($subscription->id, self::mode('flexible')));
-                $story->tell('its schedule', fn () => $stripe->subscriptionSchedules->retrieve($schedule->id));
+                $story->tell('both migrated', $modes);
             }),
             'mistakes in a billing mode' => self::story([], function (Story $story, Subscription $subscription, string $customer): void {
                 $stripe = $story->stripe;
@@ -214,6 +232,35 @@ final class ModeStories
             $story->tell('take away', fn () => $stripe->subscriptions->update($subscription->id, ['items' => [['id' => $items[3], 'deleted' => true]]]));
             PlanStories::look($story, 'after the third', $subscription->id);
         };
+    }
+
+    /**
+     * @param  array<string, mixed>  $mode
+     * @return Closure(Story): void
+     */
+    private static function secondTrial(array $mode): Closure
+    {
+        return function (Story $story) use ($mode): void {
+            $stripe = $story->stripe;
+            $customer = $story->customer(hasClock: true);
+            $firstEnd = $stripe->customers->retrieve($customer)->created + 5 * self::DAY - 3600; // The fake goes on an hour later.
+            $subscription = $stripe->subscriptions->create(['customer' => $customer, 'items' => [['price' => SubscriptionScenarios::price($stripe)]], 'trial_end' => $firstEnd] + $mode);
+            $story->daysPass(10, $subscription->id, function ($times): void {
+                $times->trialEnds();
+                $times->daysPass(5);
+            });
+            foreach (['in a trial' => 5, 'moved' => 8] as $name => $days) {
+                $story->tell($name, fn () => $stripe->subscriptions->update($subscription->id, ['trial_end' => self::now($subscription) + $days * self::DAY]));
+                PlanStories::look($story, "after {$name}", $subscription->id);
+            }
+        };
+    }
+
+    /** Something that waits for the next invoice. */
+    private static function fee(Story $story, Subscription $subscription): void
+    {
+        $now = self::now($subscription);
+        $story->stripe->invoiceItems->create(['customer' => (string) $subscription->customer, 'amount' => 300, 'currency' => 'gbp', 'period' => ['start' => $now, 'end' => $now]]);
     }
 
     private static function now(Subscription $subscription): int

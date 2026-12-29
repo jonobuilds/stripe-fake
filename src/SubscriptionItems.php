@@ -70,8 +70,11 @@ final readonly class SubscriptionItems implements Endpoints
     /** @link https://docs.stripe.com/api/subscription_items/delete */
     public function delete(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::DELETE, ['proration_behavior', 'proration_date']);
+        $params = Parameters::read($request, $version, self::DELETE, ['clear_usage', 'proration_behavior', 'proration_date']);
         $subscription = $this->subscriptionOf($id, $request);
+        if ($params->boolean('clear_usage')) {
+            $this->reader->clearUsage($subscription, $id);
+        }
         $items = array_values(array_filter($subscription->items, fn (SubscriptionItem $item): bool => $item->id !== $id));
         $isLost = $this->change($subscription, $items, $params, $version);
 

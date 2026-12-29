@@ -109,6 +109,12 @@ final class Invoice
     /** Only a preview has none. */
     public bool $isPreview = false;
 
+    /** Whether the ID of a preview says that it is one. */
+    public bool $isUpcoming = true;
+
+    /** Whether it is a preview of the end of its subscription. */
+    public bool $isLast = false;
+
     /** Whether a preview is about the next period, and not about what a change costs now. */
     private bool $isLater = true;
 
@@ -278,6 +284,24 @@ final class Invoice
         $preview->isLater = $isLater;
         $preview->prorationDate = $from;
         $preview->nextAttemptAt = $isLater ? $period['end'] + self::HOUR : null;
+
+        return $preview;
+    }
+
+    public function shownId(): string
+    {
+        return ($this->isPreview && $this->isUpcoming ? 'upcoming_' : '').$this->id;
+    }
+
+    /**
+     * The last invoice of a subscription that would end now. It does not say what would be left of the balance.
+     *
+     * @param  list<InvoiceLine>  $lines
+     */
+    public static function previewOfEnd(Subscription $subscription, Customer $customer, array $lines): self
+    {
+        $preview = self::preview($subscription, $customer, 'upcoming', $lines, ['start' => $subscription->periodStart, 'end' => $subscription->now()], isLater: false);
+        $preview->isLast = true;
 
         return $preview;
     }
@@ -608,7 +632,7 @@ final class Invoice
         $taxes = $sums->totalTaxes();
 
         $invoice = Specification::only('invoice', [
-            ...($this->isPreview ? ($isOlder ? [] : ['id' => "upcoming_{$this->id}"]) : ['id' => $this->id]),
+            ...($this->isPreview ? ($isOlder ? [] : ['id' => $this->shownId()]) : ['id' => $this->id]),
             'object' => 'invoice',
             'account_country' => null, // The country and name of your business.
             'account_name' => null,
@@ -620,7 +644,7 @@ final class Invoice
             'application' => $this->account === null ? null : Accounts::APPLICATION,
             'attempt_count' => $this->attemptCount,
             'attempted' => $this->isAttempted,
-            ...($this->isPreview && $isOlder ? [] : ['auto_advance' => $this->isCollecting && ($isOlder || $this->isLater)]),
+            ...($this->isPreview && $isOlder ? [] : ['auto_advance' => $this->isCollecting && ($isOlder || $this->isLater || $this->isLast)]),
             'automatic_tax' => ['enabled' => false, 'status' => null, 'disabled_reason' => null, 'liability' => null, 'provider' => null],
             'billing_reason' => $this->reason,
             'collection_method' => $this->collectionMethod,
@@ -638,7 +662,7 @@ final class Invoice
             'discounts' => array_column($this->discounts, 'id'),
             'due_date' => $this->dueDate,
             'effective_at' => $this->finalizedAt,
-            'ending_balance' => $this->isPreview ? min(0, $total + $this->startingBalance()) : $this->settled['ending'] ?? null,
+            'ending_balance' => $this->isLast ? null : ($this->isPreview ? min(0, $total + $this->startingBalance()) : $this->settled['ending'] ?? null),
             'footer' => $this->footer,
             'from_invoice' => null,
             ...($this->isPreview && $isOlder ? [] : [

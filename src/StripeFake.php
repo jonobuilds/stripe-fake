@@ -102,7 +102,8 @@ final class StripeFake
         $library->shelve('setup_intent', $setupIntents->all(...));
         $library->shelve('subscription', $billing->subscriptions(...));
         $requestFailures = new OutcomeQueue;
-        $subscriptions = new Subscriptions($vault, $catalogue, $billing, $paymentIntents, $setupIntents, $events, $planReader, $planChanges, $periods, new SubscriptionTerms($planReader, $accounts), new Pauses($vault, $catalogue, $periods, $billing, $paymentIntents, $setupIntents, $events), $discounts, $taxRates);
+        $terms = new SubscriptionTerms($planReader, $accounts);
+        $subscriptions = new Subscriptions($vault, $catalogue, $billing, $paymentIntents, $setupIntents, $events, $planReader, $planChanges, $periods, $terms, new Pauses($vault, $catalogue, $periods, $billing, $paymentIntents, $setupIntents, $events), $discounts, $taxRates);
         $inside = new Inside;
         $basketReader = new BasketReader($library, $catalogue);
         $shippingRates = new ShippingRates($library, $events);
@@ -144,7 +145,7 @@ final class StripeFake
             $tax,
             new TaxCodes,
             new Settings($library, $events),
-            new Previews($vault, $catalogue, $billing, $planReader, $planChanges, $periods, $discounts, $taxRates),
+            new Previews($vault, $catalogue, $billing, $planReader, $planChanges, $periods, $discounts, $taxRates, $terms),
             new CustomerBalanceTransactions($vault, $events),
             $balance,
             $accounts,

@@ -33,14 +33,30 @@ enum BillingMode: string
         return $params->has('billing_mode') ? self::named($params) : self::usual($version);
     }
 
-    /** The mode that a request has to name. */
+    /** The mode that a request has to name. Its mistakes were checked in Stripe test mode on 2026-12-29. */
     public static function named(Parameters $params): self
     {
-        $given = $params->nested('billing_mode', ['flexible', 'type']);
+        if ($params->isEmpty('billing_mode')) {
+            throw StripeError::emptyParameter($params->name('billing_mode'));
+        }
+        if ($params->has('billing_mode') && $params->isPlain('billing_mode')) {
+            throw StripeError::notAnObject($params->name('billing_mode'));
+        }
+        $given = $params->nested('billing_mode', null);
+        $given->ensureOnly(['flexible', 'type']);
+        if ($given->isEmpty('type')) {
+            throw StripeError::emptyParameter($given->name('type'));
+        }
         $type = $given->required('type');
         $mode = self::tryFrom($type) ?? throw StripeError::refusedValue('billing_mode[type] takes classic or flexible.', $given->name('type'));
+        if ($mode === self::Classic && $given->has('flexible')) {
+            throw StripeError::refusedValue('Only the flexible billing mode has these settings.', $given->name('flexible'));
+        }
         $discounts = $given->nested('flexible', ['proration_discounts'])->string('proration_discounts');
-        if ($discounts !== null && $discounts !== 'included') {
+        if (! in_array($discounts, [null, 'included', 'itemized'], true)) {
+            throw StripeError::refusedValue('proration_discounts takes included or itemized.', "{$given->name('flexible')}[proration_discounts]");
+        }
+        if ($discounts === 'itemized') {
             throw $params->unsupported("{$given->name('flexible')}[proration_discounts]={$discounts}");
         }
 
@@ -60,16 +76,23 @@ enum BillingMode: string
     }
 
     /**
-     * How a subscription, schedule or quote shows it.
+     * How a subscription or a schedule shows it.
      *
-     * @param  int|null  $since  When the subscription got it. A quote does not say.
+     * @param  int  $since  When it got it.
      * @return array<string, mixed>
      */
-    public function toArray(?int $since = null): array
+    public function toArray(int $since): array
     {
-        return match ($this) {
-            self::Classic => ['flexible' => null, 'type' => 'classic'],
-            self::Flexible => ['flexible' => ['proration_discounts' => 'included'], 'type' => 'flexible'] + ($since === null ? [] : ['updated_at' => $since]),
-        };
+        return $this === self::Classic ? ['flexible' => null, 'type' => 'classic'] : [...$this->inQuote(), 'updated_at' => $since];
+    }
+
+    /**
+     * How a quote shows it. Checked in Stripe test mode on 2026-12-29.
+     *
+     * @return array<string, mixed>
+     */
+    public function inQuote(): array
+    {
+        return $this === self::Classic ? ['type' => 'classic'] : ['flexible' => ['proration_discounts' => 'included'], 'type' => 'flexible'];
     }
 }

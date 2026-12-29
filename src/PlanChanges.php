@@ -53,7 +53,7 @@ final readonly class PlanChanges
         [$prorations, $lines] = $this->prorate($subscription, $change, $version);
         $prorations = [...$moved, ...$prorations];
         if ($lines !== [] || ($change->proration === 'always_invoice' && $prorations !== [])) {
-            $older = $subscription->isClassic() ? [] : $this->billing->waitingFor($subscription);
+            $older = $subscription->isClassic() && $change->trialEnd === null ? [] : $this->billing->waitingFor($subscription);
             $lines = [...self::newestFirst($prorations), ...self::newestFirst($older), ...$lines];
 
             return $this->bill($subscription, $before, $change, $lines, $prorations, $params, $version);
@@ -73,7 +73,7 @@ final readonly class PlanChanges
      *
      * @return list<InvoiceItem>
      */
-    private function moveEnd(Subscription $subscription, int $oldEnd, bool $isProrated, ApiVersion $version): array
+    public function moveEnd(Subscription $subscription, int $oldEnd, bool $isProrated, ApiVersion $version): array
     {
         $end = $subscription->periodEnd;
         if ($end === $oldEnd || $subscription->isTrialPeriod()) {
@@ -102,7 +102,10 @@ final readonly class PlanChanges
     }
 
     /**
-     * Changes the subscription, and says what that costs.
+     * Changes the subscription, and says what that costs. A trial takes the place of a period that was billed, which Stripe credits and
+     * invoices at once in both billing modes. Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/trials
      *
      * @return array{list<InvoiceItem>, list<InvoiceLine>} The prorations, oldest first, and the lines for a full period when one starts now.
      */
@@ -112,8 +115,8 @@ final readonly class PlanChanges
         $old = $subscription->items;
         $isChanged = $this->changesPrice($old, $change->items);
         $hasNewInterval = $old[0]->price->recurring !== $change->items[0]->price->recurring;
-        $starts = ($isOlder && ($change->restarts || $hasNewInterval || ($this->costs($old) === 0 && $this->costs($change->items) > 0)))
-            || ($change->restarts && $isChanged);
+        $starts = ($isOlder && ($change->restarts || $hasNewInterval || ($this->areFree($old) && $this->costs($change->items) > 0)))
+            || ($change->restarts && $isChanged) || $change->trialEnd !== null;
         $now = $change->from ?? $subscription->now();
         $period = [$subscription->periodEnd, $subscription->length()];
         $subscription->items = $change->items;
@@ -124,10 +127,16 @@ final readonly class PlanChanges
             if ($starts || $new === null || ! $new->costsTheSameAs($item)) {
                 $credits[$item->id] = $this->credits($subscription, $item, $now, $period, $isOlder);
             }
+            if ($new === null && $item->isMetered() && ! $isOlder && $change->proration !== 'none') {
+                $credits[$item->id] = [$this->catalogue->usageOfRemoved($subscription, $item)];
+            }
+        }
+        if ($change->trialEnd !== null) {
+            $subscription->beginTrial($change->trialEnd);
+        } elseif ($starts) {
+            $subscription->restart($subscription->now());
         }
         if ($starts) {
-            $subscription->restart($subscription->now());
-
             return [$change->proration === 'none' ? [] : array_merge(...array_values($credits)), $this->catalogue->invoiceLines($subscription)];
         }
 
@@ -158,7 +167,7 @@ final readonly class PlanChanges
         }
         $prorations = array_values(array_filter($prorations));
         foreach ($prorations as $proration) {
-            if ($proration->credits === null && $proration->subscriptionItem !== null) {
+            if ($proration->credits === null && $proration->subscriptionItem !== null && ! $proration->price->isMetered()) {
                 $product = $this->catalogue->nameOf($proration->price);
                 $subscription->remember($proration->subscriptionItem->id, new Debit($proration->price, $proration->quantity, $product, $proration->period, $subscription->length(), $proration, off: $sums[$proration->subscriptionItem->id]), isMore: $change->restarts);
             }
@@ -174,17 +183,11 @@ final readonly class PlanChanges
      */
     public function end(Subscription $subscription, bool $isProrated, bool $isBilled, ApiVersion $version): void
     {
-        if ($isProrated && ! $subscription->isTrialPeriod()) {
-            foreach ($subscription->items as $item) {
-                $period = [$subscription->periodEnd, $subscription->length()];
-                foreach ($this->credits($subscription, $item, $subscription->now(), $period, isOlder: $subscription->isClassic()) as $credit) {
-                    $credit->isLast = true;
-                    $this->billing->addItem($credit);
-                }
-            }
+        foreach ($isProrated ? $this->creditsAtEnd($subscription) : [] as $credit) {
+            $this->billing->addItem($credit);
         }
         $waiting = $isBilled ? $this->billing->waitingFor($subscription) : [];
-        $used = $isBilled ? $this->catalogue->lastUsage($subscription) : [];
+        $used = $isBilled ? $this->catalogue->lastUsage($subscription, $subscription->now()) : [];
         if ($waiting === [] && $used === []) {
             return;
         }
@@ -193,6 +196,20 @@ final readonly class PlanChanges
         $subscription->latestInvoice = $invoice;
         $this->billing->addInvoice($invoice);
         $this->events->record('invoice.created', $invoice);
+    }
+
+    /** @return list<InvoiceItem> What is given back when a subscription ends now, oldest first. A trial cost nothing. */
+    public function creditsAtEnd(Subscription $subscription): array
+    {
+        $credits = [];
+        foreach ($subscription->isTrialPeriod() ? [] : $subscription->items as $item) {
+            $credits = [...$credits, ...$this->credits($subscription, $item, $subscription->now(), [$subscription->periodEnd, $subscription->length()], isOlder: $subscription->isClassic())];
+        }
+        foreach ($credits as $credit) {
+            $credit->isLast = true;
+        }
+
+        return $credits;
     }
 
     /**
@@ -342,7 +359,8 @@ final readonly class PlanChanges
      */
     private function wait(Subscription $subscription, Subscription $before, Invoice $invoice, PlanChange $change, array $new, Parameters $params): void
     {
-        foreach (['cancel_at_period_end', 'discounts', 'metadata', 'trial_end'] as $name) {
+        $names = ['cancel_at_period_end', 'discounts', 'metadata', ...($change->endsTrial || $change->trialEnd !== null ? ['trial_end'] : [])];
+        foreach ($names as $name) {
             if ($params->has($name)) {
                 throw $params->unsupported("{$name} in an update that waits for its payment");
             }
@@ -352,7 +370,7 @@ final readonly class PlanChanges
         $now = $subscription->now();
         $subscription->restore($before);
         $subscription->goal = $goal;
-        $subscription->pendingUpdate = ['anchor' => $change->restarts ? $goal->periodStart : null, 'expires' => min($now + self::TIME_TO_PAY, $subscription->periodEnd)];
+        $subscription->pendingUpdate = ['anchor' => $change->restarts ? $goal->periodStart : null, 'expires' => min($now + self::TIME_TO_PAY, $subscription->periodEnd), 'trialEnd' => $params->has('trial_end') ? $now : null];
         $subscription->latestInvoice = $invoice;
         $this->discounts->use($invoice);
         $needsCustomer = $invoice->payment?->status === 'requires_action';
@@ -449,6 +467,18 @@ final readonly class PlanChanges
     private function customer(Subscription $subscription): Customer
     {
         return $this->vault->customer($subscription->customer, $subscription->account) ?? throw new LogicException('A subscription has lost its customer.');
+    }
+
+    /**
+     * Whether the prices are free. None of a price that costs something is not: Stripe goes on with the same period when there is one again.
+     *
+     * Checked in Stripe test mode on 2026-12-29.
+     *
+     * @param  list<SubscriptionItem>  $items
+     */
+    private function areFree(array $items): bool
+    {
+        return array_filter($items, fn (SubscriptionItem $item): bool => $item->price->total(max(1, $item->quantity)) > 0) === [];
     }
 
     /** @param  list<SubscriptionItem>  $items */

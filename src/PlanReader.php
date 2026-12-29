@@ -88,9 +88,12 @@ final readonly class PlanReader
             throw StripeError::emptyParameter($params->name("{$prefix}items"));
         }
         $items = $subscription->items;
-        foreach ($params->each("{$prefix}items", ['deleted', 'discounts', 'id', 'metadata', 'plan', 'price', 'price_data', 'quantity', 'tax_rates']) as $given) {
+        foreach ($params->each("{$prefix}items", ['clear_usage', 'deleted', 'discounts', 'id', 'metadata', 'plan', 'price', 'price_data', 'quantity', 'tax_rates']) as $given) {
             $id = $given->string('id');
             $isRemoved = $given->boolean('deleted');
+            if ($given->boolean('clear_usage')) {
+                $this->clearUsage($subscription, $isRemoved ? $id : null);
+            }
             if ($id === null) {
                 $items[] = $this->added($subscription, $given);
 
@@ -108,6 +111,29 @@ final readonly class PlanReader
         }
 
         return $this->withOptions($subscription, array_values($items), $params, $version, $prefix);
+    }
+
+    /**
+     * With the classic billing mode, the usage of an item that is taken away is not billed, with or without clear_usage.
+     *
+     * Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/api/subscriptions/update#update_subscription-items-clear_usage
+     *
+     * @param  string|null  $id  The item that is taken away. Null when it stays.
+     */
+    public function clearUsage(Subscription $subscription, ?string $id): void
+    {
+        if (! $subscription->isClassic()) {
+            throw StripeError::billingRule('With the flexible billing mode, clear_usage is not supported.');
+        }
+        foreach ($subscription->items as $item) {
+            if ($item->id === $id && $item->isMetered()) {
+                return;
+            }
+        }
+
+        throw StripeError::billingRule('clear_usage is for an item with a metered price that is taken away.');
     }
 
     /** The item that a request of its own describes. */
@@ -233,11 +259,15 @@ final readonly class PlanReader
         if ($end <= $subscription->now()) {
             throw StripeError::refusedValue('trial_end has to be in the future.', $params->name($name));
         }
-        if (! $isInTrial) {
-            throw $params->unsupported('starting a trial in a subscription that has none');
+        if (! $isInTrial && $subscription->status !== 'active') {
+            throw $params->unsupported("starting a trial in a subscription that is {$subscription->status}");
         }
 
-        return [$end === $subscription->trialEnd ? null : $end, false];
+        if (! $isInTrial && array_filter($subscription->items, fn (SubscriptionItem $item): bool => $item->isMetered()) !== []) {
+            throw $params->unsupported('starting a trial in a subscription with metered prices');
+        }
+
+        return [$isInTrial && $end === $subscription->trialEnd ? null : $end, false];
     }
 
     /** @param  Price|null  $current  One that the item has already, which may have been archived since. */

@@ -63,11 +63,19 @@ final class Catalogue
         return $this->usage->lines($subscription, $item, $this->nameOf($item->price));
     }
 
-    /** @return list<InvoiceLine> What was used in the current period, which ends now. */
-    public function lastUsage(Subscription $subscription): array
+    public function usageOfRemoved(Subscription $subscription, SubscriptionItem $item): InvoiceItem
+    {
+        return $this->usage->ofRemoved($subscription, $item, $this->nameOf($item->price));
+    }
+
+    /**
+     * @param  int  $end  When the subscription ends.
+     * @return list<InvoiceLine> What was used in its last period.
+     */
+    public function lastUsage(Subscription $subscription, int $end): array
     {
         return array_merge(...array_map(
-            fn (SubscriptionItem $item): array => $this->usage->lastLines($subscription, $item, $this->nameOf($item->price)),
+            fn (SubscriptionItem $item): array => $this->usage->lastLines($subscription, $item, $this->nameOf($item->price), $end),
             array_values(array_filter($subscription->items, fn (SubscriptionItem $item): bool => $item->isMetered())),
         ));
     }

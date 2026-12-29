@@ -93,28 +93,34 @@ final readonly class SubscriptionTerms
         }
     }
 
-    /** @link https://docs.stripe.com/billing/subscriptions/cancel#cancel-at-specific-date */
-    public function end(Subscription $subscription, Parameters $params): void
+    /**
+     * @link https://docs.stripe.com/billing/subscriptions/cancel#cancel-at-specific-date
+     *
+     * @param  string  $prefix  What the names begin with in a preview.
+     */
+    public function end(Subscription $subscription, Parameters $params, string $prefix = ''): void
     {
-        if ($params->isEmpty('cancel_at_period_end')) {
-            throw StripeError::refusedValue('cancel_at_period_end takes true or false.', 'cancel_at_period_end');
+        [$at, $withPeriod] = ["{$prefix}cancel_at", "{$prefix}cancel_at_period_end"];
+        $param = $params->name($at) === 'cancel_at' ? null : $params->name($at); // Only a preview names it.
+        if ($params->isEmpty($withPeriod)) {
+            throw StripeError::refusedValue('cancel_at_period_end takes true or false.', $params->name($withPeriod));
         }
-        $endsWithPeriod = $params->has('cancel_at_period_end') ? $params->boolean('cancel_at_period_end') : null;
-        if (in_array($params->string('cancel_at'), ['min_period_end', 'max_period_end'], true)) {
-            throw $params->unsupported("cancel_at={$params->string('cancel_at')}");
+        $endsWithPeriod = $params->has($withPeriod) ? $params->boolean($withPeriod) : null;
+        if (in_array($params->string($at), ['min_period_end', 'max_period_end'], true)) {
+            throw $params->unsupported("{$params->name($at)}={$params->string($at)}");
         }
-        $time = $params->isEmpty('cancel_at') ? null : $this->reader->count($params, 'cancel_at');
+        $time = $params->isEmpty($at) ? null : $this->reader->count($params, $at);
         if ($time !== null && $endsWithPeriod !== null) {
-            throw StripeError::refusedValue('A subscription takes cancel_at or cancel_at_period_end, not both.');
+            throw StripeError::refusedValue('A subscription takes cancel_at or cancel_at_period_end, not both.', $param);
         }
         if ($time !== null && $time <= $subscription->now()) {
-            throw StripeError::refusedValue('cancel_at has to be in the future.');
+            throw StripeError::refusedValue('cancel_at has to be in the future.', $param);
         }
         if ($time !== null) {
             $subscription->cancelOn($time);
         } elseif ($endsWithPeriod === true) {
             $subscription->cancelAtPeriodEnd();
-        } elseif ($endsWithPeriod === false || $params->isEmpty('cancel_at')) {
+        } elseif ($endsWithPeriod === false || $params->isEmpty($at)) {
             $subscription->keep();
         }
     }

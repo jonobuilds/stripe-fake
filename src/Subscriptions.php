@@ -238,6 +238,7 @@ final readonly class Subscriptions implements Endpoints
     public function update(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
         $subscription = $this->find($id, $request);
+        $this->refuseToWaitFor($request);
         $request = $this->withoutQuantity($request, $subscription, Parameters::read($request, $version, self::UPDATE, [...self::FOR_CHANGE, 'quantity'], ['quantity']));
         $params = Parameters::read($request, $version, self::UPDATE, self::FOR_CHANGE);
         if ($subscription->hasEnded() && array_diff(array_keys($request->params), ['cancellation_details', 'metadata']) !== []) {
@@ -247,17 +248,21 @@ final readonly class Subscriptions implements Endpoints
             throw StripeError::billingRule("The subscription {$id} belongs to the schedule {$subscription->schedule}, which says when it ends. Change or release the schedule.");
         }
 
-        if ($params->string('payment_behavior') === 'pending_if_incomplete' && array_diff(array_keys($request->params), self::CAN_WAIT) !== []) {
+        return $this->makeChange($subscription, $params, $version);
+    }
+
+    /** @link https://docs.stripe.com/billing/subscriptions/pending-updates-reference#supported-attributes */
+    private function refuseToWaitFor(RecordedRequest $request): void
+    {
+        if (($request->params['payment_behavior'] ?? null) === 'pending_if_incomplete' && array_diff(array_keys($request->params), self::CAN_WAIT) !== []) {
             throw StripeError::refusedValue('With payment_behavior=pending_if_incomplete, an update can only change '.implode(', ', self::CAN_WAIT).'.', 'payment_behavior');
         }
-
-        return $this->makeChange($subscription, $params, $version);
     }
 
     /**
      * The quantity of a subscription is that of its only item. Stripe no longer documents it, but Laravel Cashier sends it.
      *
-     * Checked in Stripe test mode on 2026-12-29.
+     * Checked in Stripe test mode with five API versions on 2026-12-29. Only the classic billing mode takes it.
      */
     private function withoutQuantity(RecordedRequest $request, Subscription $subscription, Parameters $params): RecordedRequest
     {
@@ -268,6 +273,9 @@ final readonly class Subscriptions implements Endpoints
             throw StripeError::billingRule('An update takes items or quantity, not both.');
         }
         $quantity = $this->reader->count($params, 'quantity');
+        if (! $subscription->isClassic()) {
+            throw StripeError::billingRule('With the flexible billing mode, a subscription takes no quantity of its own. Use items.');
+        }
         if (count($subscription->items) > 1) {
             throw StripeError::billingRule('This subscription has several items, so quantity does not say which one. Use items.');
         }
@@ -389,12 +397,9 @@ final readonly class Subscriptions implements Endpoints
     {
         Input::read($request, $version, self::MIGRATE);
         $mode = BillingMode::named(Parameters::ofPage($request));
-        $subscription = $this->find($id, $request);
-        if ($subscription->hasEnded()) {
-            throw StripeError::billingRule('A subscription that has ended keeps its billing mode.');
-        }
+        $subscription = $this->billing->subscription($id, $request->account()) ?? throw StripeError::noSuch(404, 'subscription', $id, 'subscription');
         if ($subscription->mode === $mode) {
-            throw StripeError::billingRule('This subscription has the flexible billing mode already.');
+            return new Response(200, $subscription->toArray($version)); // Without an event, and with the time of the first migration.
         }
         $before = clone $subscription;
         [$subscription->mode, $subscription->modeSince] = [$mode, $subscription->now()];

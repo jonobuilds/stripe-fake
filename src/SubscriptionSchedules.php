@@ -552,7 +552,9 @@ final class SubscriptionSchedules implements Endpoints
     private function followMode(Subscription $subscription, Record $schedule): void
     {
         if (BillingMode::shown($schedule->values) !== $subscription->mode) {
+            $before = clone $schedule;
             $schedule->values['billing_mode'] = $subscription->mode->toArray($subscription->modeSince);
+            $this->events->changed('subscription_schedule.updated', $before, $schedule);
         }
     }
 

@@ -76,7 +76,7 @@ final class Subscription
     /** @var array<string, int|null>|null The day of the month on which it is billed, as the request gave it. */
     public ?array $anchorConfig = null;
 
-    /** @var array{anchor: int|null, expires: int}|null How it goes on once its latest invoice is paid. */
+    /** @var array{anchor: int|null, expires: int, trialEnd: int|null}|null How it goes on once its latest invoice is paid. */
     public ?array $pendingUpdate = null;
 
     /** As it will be once the invoice for a change of its plan is paid. */
@@ -114,6 +114,9 @@ final class Subscription
     /** How many seconds this subscription is ahead of the clock of the test. */
     private int $ahead = 0;
 
+    /** When its trial began. */
+    public ?int $trialStart;
+
     /** When it got its billing mode. */
     public int $modeSince;
 
@@ -135,6 +138,7 @@ final class Subscription
         $this->periodEnd = $trialEnd ?? $items[0]->price->periodEnd($created);
         $this->anchor = $this->countsFrom = $trialEnd ?? $created;
         $this->periods = $trialEnd === null ? 1 : 0;
+        $this->trialStart = $trialEnd === null ? null : $created;
     }
 
     /**
@@ -230,6 +234,12 @@ final class Subscription
     private function fitPeriod(): void
     {
         $this->periodEnd = min($this->cancelAt ?? PHP_INT_MAX, $this->boundary($this->periods));
+    }
+
+    /** @return array{bool, int|null} When it is going to end. */
+    public function ending(): array
+    {
+        return [$this->cancelsAtPeriodEnd, $this->cancelAt];
     }
 
     public function endsWithPeriod(): bool
@@ -392,6 +402,22 @@ final class Subscription
         $this->fitPeriod();
     }
 
+    /**
+     * A trial starts now, in a period that was billed already. The classic billing mode goes on showing when the first trial began.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/billing-mode/compare
+     */
+    public function beginTrial(int $end): void
+    {
+        $now = $this->now();
+        $this->trialStart = $this->isClassic() ? $this->trialStart ?? $now : $now;
+        $this->periodStart = $this->previousStart = $now;
+        $this->periods = 0;
+        $this->status = 'trialing';
+        $this->isTrialEndTold = false;
+        $this->moveTrialEnd($end);
+    }
+
     /** The trial ends at another time. */
     public function moveTrialEnd(int $end): void
     {
@@ -471,7 +497,7 @@ final class Subscription
     public function reachGoal(): void
     {
         if ($this->goal !== null) {
-            foreach (['items', 'anchor', 'countsFrom', 'periodStart', 'previousStart', 'periodEnd', 'periods', 'trialEnd', 'status'] as $name) {
+            foreach (['items', 'anchor', 'countsFrom', 'periodStart', 'previousStart', 'periodEnd', 'periods', 'trialStart', 'trialEnd', 'status'] as $name) {
                 $this->{$name} = $this->goal->{$name};
             }
         }
@@ -547,7 +573,7 @@ final class Subscription
                 'billing_cycle_anchor' => $this->pendingUpdate['anchor'] === $this->anchor ? null : $this->pendingUpdate['anchor'],
                 'expires_at' => $this->pendingUpdate['expires'],
                 'subscription_items' => $this->goal === null ? null : array_map(fn (SubscriptionItem $item): array => ['created' => $this->goal->now()] + $item->toArray($this->goal, $version), $this->goal->items),
-                'trial_end' => null,
+                'trial_end' => $this->pendingUpdate['trialEnd'],
                 'trial_from_plan' => null,
                 'cancel_at_period_end' => null,
                 'discount' => null,
@@ -564,7 +590,7 @@ final class Subscription
                 'missing_payment_method' => $this->whenTrialEndsWithoutCard,
                 'billing_cycle_anchor' => 'now',
             ]],
-            'trial_start' => $this->trialEnd === null ? null : $this->created,
+            'trial_start' => $this->trialStart,
             'current_period_end' => $this->periodEnd,
             'current_period_start' => $this->periodStart,
             'discount' => count($this->discounts) === 1 ? $this->discounts[0]->toArray($version) : null, // Null with several. Checked in Stripe test mode on 2026-12-29.
