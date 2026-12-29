@@ -143,17 +143,31 @@ final class Billing
     public function applyBalance(Invoice $invoice): void
     {
         $left = $invoice->carriedOver();
-        $this->moveBalance($invoice, ['applied_to_invoice' => $invoice->balanceChange() - $left, 'invoice_too_small' => $left]);
+        $used = $invoice->balanceChange() - $left;
+        if ($left === 0 || $invoice->reason === 'manual' || $this->events->version()->billsClassically()) {
+            $this->moveBalance($invoice, ['applied_to_invoice' => $used, 'invoice_too_small' => $left]);
+
+            return;
+        }
+        // With the flexible billing mode, an invoice that is made at once has a single transaction, and Stripe sends its event twice.
+        if ($invoice->reason === 'subscription_cycle') {
+            $this->moveBalance($invoice, ['invoice_too_small' => $left, 'applied_to_invoice' => $used]);
+        } else {
+            $this->moveBalance($invoice, ['invoice_too_small' => $left + $used], isToldTwice: ! $invoice->isPaidInCheckout);
+        }
     }
 
     /** @param  array<'applied_to_invoice'|'invoice_too_small'|'unapplied_from_invoice', int>  $amounts  By type. */
-    private function moveBalance(Invoice $invoice, array $amounts): void
+    private function moveBalance(Invoice $invoice, array $amounts, bool $isToldTwice = false): void
     {
         $before = clone $invoice->customer;
         foreach (array_filter($amounts) as $type => $amount) {
             $invoice->customer->addToBalance($amount, $invoice->currency, $type, $invoice);
         }
         $this->events->changed('customer.updated', $before, $invoice->customer);
+        if ($isToldTwice) {
+            $this->events->changed('customer.updated', $before, $invoice->customer);
+        }
     }
 
     /** Each account sees only its own subscriptions. */
