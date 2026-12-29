@@ -46,6 +46,8 @@ final class StripeFake
         private readonly Signals $signals,
         private readonly ReaderActions $readerActions,
         private readonly Identity $identity,
+        private readonly Issuing $issuing,
+        private readonly IssuedPurchases $issuedPurchases,
         private readonly Outbox $outbox,
         private readonly OutcomeQueue $requestFailures,
         private readonly ?ClientInterface $previousClient,
@@ -166,6 +168,8 @@ final class StripeFake
         $claimableSandboxes = new ClaimableSandboxes($moneyObjects);
         $signals = new Signals($library, $thinEvents);
         $identity = new Identity($library, $events);
+        $issuing = new Issuing($library, $events);
+        $issuedPurchases = new IssuedPurchases($library, $events);
         $readerActions = new ReaderActions($library, $events, $paymentIntents, $setupIntents);
         $endpoints = [
             $paymentIntents,
@@ -187,6 +191,8 @@ final class StripeFake
             new Terminal($library, $events),
             $readerActions,
             $identity,
+            $issuing,
+            $issuedPurchases,
             new Files($library, $events),
             new ValueLists($library, $events),
             new Plans($catalogue, $events),
@@ -276,6 +282,8 @@ final class StripeFake
             $signals,
             $readerActions,
             $identity,
+            $issuing,
+            $issuedPurchases,
             new Outbox($library, $events, $thinEvents),
             $requestFailures,
             $previous,
@@ -578,6 +586,22 @@ final class StripeFake
     public function verification(string $id): VerificationTimes
     {
         return new VerificationTimes($this->identity, $this->events, $this->identity->named($id) ?? throw new StripeFakeException("There is no verification session {$id} in this test."));
+    }
+
+    /**
+     * What a person does with a card that your application issued.
+     *
+     * @link https://docs.stripe.com/issuing
+     */
+    public function issuedCard(string $id): IssuedCardTimes
+    {
+        return new IssuedCardTimes($this->issuing, $this->issuedPurchases, $this->events, $this->issuing->named($id) ?? throw new StripeFakeException("There is no issued card {$id} in this test."));
+    }
+
+    /** What the card network decides about a purchase with an issued card that your application disputed. */
+    public function issuedDispute(string $id): IssuedDisputeTimes
+    {
+        return new IssuedDisputeTimes($this->issuedPurchases, $this->issuedPurchases->disputeNamed($id) ?? throw new StripeFakeException("There is no dispute {$id} of an issued card in this test."));
     }
 
     /**

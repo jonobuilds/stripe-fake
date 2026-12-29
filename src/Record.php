@@ -70,6 +70,9 @@ final class Record
             return ['id' => $this->id, 'object' => $this->kind, 'deleted' => true];
         }
         $shown = Specification::complete($this->kind, $this->values + ['id' => $this->id, 'object' => $this->kind, 'created' => $this->created], $version);
+        if ($this->kind === 'issuing.authorization' && $this->text('status') === 'expired' && $version->isBefore(ApiVersion::March2025)) {
+            $shown['status'] = 'reversed'; // https://docs.stripe.com/issuing/purchases/authorizations#authorization-updates
+        }
         if (($shown['metadata'] ?? null) === []) {
             $shown['metadata'] = (object) [];
         }

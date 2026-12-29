@@ -33,6 +33,8 @@ final readonly class Expansion
         'invoice.discount' => 'discount',
         'invoice.parent.subscription_details' => 'invoice.parent.subscription_details',
         'invoiceitem.price' => 'price',
+        'issuing.authorization.card' => 'issuing.card',
+        'issuing.card.cardholder' => 'issuing.cardholder',
         'line_item.price' => 'price',
         'subscription.discount' => 'discount',
         'subscription_item.price' => 'price',

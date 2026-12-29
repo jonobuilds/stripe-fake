@@ -1,0 +1,572 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake;
+
+use Closure;
+use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
+
+/**
+ * Cards that an application gives to people: the people, the cards, their designs, their delivery and their use in a digital wallet.
+ *
+ * This follows Stripe's documentation. It was never compared with Stripe test mode, which needs an account with Issuing.
+ *
+ * @internal
+ *
+ * @link https://docs.stripe.com/issuing
+ */
+final readonly class Issuing implements Endpoints
+{
+    public const CARD = 'issuing.card';
+
+    private const HOLDER = 'issuing.cardholder';
+
+    private const DESIGN = 'issuing.personalization_design';
+
+    private const BUNDLE = 'issuing.physical_bundle';
+
+    private const TOKEN = 'issuing.token';
+
+    private const PATH = '/v1/issuing';
+
+    private const HELPERS = '/v1/test_helpers/issuing';
+
+    /** A card without limits of its own gets this one. @link https://docs.stripe.com/issuing/controls/spending-controls#spending-limits */
+    private const DAILY_LIMIT = 50000;
+
+    /** The next state of a delivery, and those that it can come from. @link https://docs.stripe.com/api/issuing/cards/object#issuing_card_object-shipping-status */
+    private const DELIVERY = [
+        'submit' => ['submitted', ['pending']],
+        'ship' => ['shipped', ['pending', 'submitted']],
+        'deliver' => ['delivered', ['pending', 'submitted', 'shipped']],
+        'return' => ['returned', ['shipped']],
+        'fail' => ['failure', ['pending', 'submitted', 'shipped']],
+    ];
+
+    /** The names of the test helpers for a design, and the status after each. */
+    private const REVIEWS = ['activate' => 'active', 'deactivate' => 'inactive', 'reject' => 'rejected'];
+
+    private Resource $holders;
+
+    private Resource $cards;
+
+    private Resource $designs;
+
+    public function __construct(private Library $library, private Events $events)
+    {
+        $path = self::PATH;
+        $this->holders = new Resource(
+            $library, $events, self::HOLDER, "{$path}/cardholders", 'ich', 'cardholder',
+            create: $this->holder(...), update: $this->changeHolder(...), announced: ['created', 'updated'], eventName: 'issuing_cardholder', called: 'issuing cardholder',
+            filters: ['email' => 'email', 'phone_number' => 'phone_number', 'status' => 'status', 'type' => 'type'],
+        );
+        $this->cards = new Resource(
+            $library, $events, self::CARD, "{$path}/cards", 'ic', 'card',
+            create: $this->card(...), update: $this->changeCard(...), announced: ['created', 'updated'], eventName: 'issuing_card', called: 'issuing card', handled: ['pin'],
+            filters: ['cardholder' => '', 'exp_month' => 'exp_month', 'exp_year' => 'exp_year', 'last4' => 'last4', 'personalization_design' => 'personalization_design', 'status' => 'status', 'type' => 'type'],
+            isListed: self::isListed(...),
+        );
+        $this->designs = new Resource(
+            $library, $events, self::DESIGN, "{$path}/personalization_designs", 'ipd', 'personalization_design',
+            create: $this->design(...), update: $this->changeDesign(...), announced: ['updated'], eventName: 'issuing_personalization_design', called: 'personalization design',
+            handled: ['transfer_lookup_key'], filters: ['preferences' => 'preferences', 'status' => 'status', 'lookup_keys' => ''], isListed: self::isListedDesign(...),
+        );
+    }
+
+    /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
+    public function routes(): array
+    {
+        $routes = [
+            ...$this->holders->routes(),
+            ...$this->cards->routes(),
+            ...$this->designs->routes(),
+            'GET '.self::PATH.'/physical_bundles' => function (RecordedRequest $request, ApiVersion $version): Response {
+                $this->bundles($request->account());
+
+                return (new Lists($this->library))->list($request, $version, 'GET '.self::PATH.'/physical_bundles', self::BUNDLE, ['status' => 'status', 'type' => 'type']);
+            },
+            'GET '.self::PATH.'/physical_bundles/{id}' => function (RecordedRequest $request, ApiVersion $version, string $id): Response {
+                Input::read($request, $version, 'GET '.self::PATH.'/physical_bundles/{id}');
+
+                return new Response(200, $this->bundle($id, $request->account(), 404)->toArray($version));
+            },
+            'GET '.self::PATH.'/tokens' => fn (RecordedRequest $request, ApiVersion $version): Response => (new Lists($this->library))->list($request, $version, 'GET '.self::PATH.'/tokens', self::TOKEN, ['card' => 'card', 'status' => 'status']),
+            'GET '.self::PATH.'/tokens/{id}' => function (RecordedRequest $request, ApiVersion $version, string $id): Response {
+                Input::read($request, $version, 'GET '.self::PATH.'/tokens/{id}');
+
+                return new Response(200, $this->token($id, $request->account())->toArray($version));
+            },
+            'POST '.self::PATH.'/tokens/{id}' => $this->changeToken(...),
+        ];
+        foreach (array_keys(self::DELIVERY) as $step) {
+            $routes["POST {$this->helper("cards/{id}/shipping/{$step}")}"] = fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->deliver($request, $version, $id, $step);
+        }
+        foreach (array_keys(self::REVIEWS) as $step) {
+            $routes["POST {$this->helper("personalization_designs/{id}/{$step}")}"] = fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->review($request, $version, $id, $step);
+        }
+
+        return $routes;
+    }
+
+    private function helper(string $path): string
+    {
+        return self::HELPERS."/{$path}";
+    }
+
+    public function named(string $id): ?Record
+    {
+        return $this->library->onAnyAccount(self::CARD, $id);
+    }
+
+    /** The person adds the card to a wallet, for which the card network makes a number of its own. @link https://docs.stripe.com/issuing/controls/token-management */
+    public function addToWallet(Record $card, string $wallet): WebhookEvent
+    {
+        $token = $this->library->add(new Record(self::TOKEN, Id::make('intok'), $card->account, [
+            'card' => $card->id,
+            'last4' => self::digits(4),
+            'network' => 'visa',
+            'network_data' => ['type' => 'visa', 'visa' => ['card_reference_id' => null, 'token_reference_id' => self::digits(16), 'token_requestor_id' => self::digits(11)]],
+            'network_updated_at' => time(),
+            'status' => 'active',
+            'wallet_provider' => $wallet,
+        ]));
+        $this->events->afterwards(function () use ($token): void {
+            $this->events->record('issuing_token.created', $token);
+        });
+
+        return $this->events->last('issuing_token.created');
+    }
+
+    /**
+     * @link https://docs.stripe.com/api/issuing/cardholders/create
+     *
+     * @param  array<string, mixed>  $given
+     * @return array<string, mixed>
+     */
+    private function holder(array $given): array
+    {
+        $name = $given['name'] ?? '';
+        if (is_string($name) && strlen($name) > 24) {
+            throw StripeError::refusedValue('The name of a cardholder has at most 24 characters.', 'name');
+        }
+
+        return [
+            ...$this->checkHolder($given),
+            'requirements' => ['disabled_reason' => null, 'past_due' => []],
+            'spending_controls' => self::controls(is_array($given['spending_controls'] ?? null) ? $given['spending_controls'] : [], [], []),
+            'status' => $given['status'] ?? 'active',
+            'type' => $given['type'] ?? 'individual',
+        ];
+    }
+
+    /**
+     * @link https://docs.stripe.com/api/issuing/cardholders/update
+     *
+     * @param  array<string, mixed>  $given
+     * @return array<string, mixed>
+     */
+    private function changeHolder(array $given, Record $holder): array
+    {
+        $values = Input::merge($holder->values, $this->checkHolder($given));
+
+        return [...$values, 'spending_controls' => self::controls(is_array($given['spending_controls'] ?? null) ? $given['spending_controls'] : [], $holder->map('spending_controls'), [])];
+    }
+
+    /**
+     * @param  array<string, mixed>  $given
+     * @return array<string, mixed>
+     */
+    private function checkHolder(array $given): array
+    {
+        $email = $given['email'] ?? null;
+        if (is_string($email) && filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
+            throw StripeError::invalidEmail($email, 'email');
+        }
+        if (is_array($given['company'] ?? null)) { // Stripe never shows the number itself.
+            $given['company'] = ['tax_id_provided' => isset($given['company']['tax_id'])];
+        }
+
+        return $given;
+    }
+
+    /**
+     * @link https://docs.stripe.com/api/issuing/cards/create
+     *
+     * @param  array<string, mixed>  $given
+     * @return array<string, mixed>
+     */
+    private function card(array $given, RecordedRequest $request): array
+    {
+        if (isset($given['financial_account'])) {
+            $this->library->record('treasury.financial_account', is_string($given['financial_account']) ? $given['financial_account'] : '', $request->account())
+                ?? throw UnsupportedRequest::detail($request->method, $request->path, 'a financial_account that the fake does not have');
+        }
+        $currency = is_string($given['currency']) ? strtolower($given['currency']) : '';
+        $replaced = $this->replaced($given, $request->account());
+        $holder = isset($given['cardholder']) || $replaced === null
+            ? $this->library->record(self::HOLDER, $id = is_string($given['cardholder'] ?? null) ? $given['cardholder'] : throw StripeError::missingParameter('cardholder'), $request->account()) ?? throw StripeError::noSuch(400, 'issuing cardholder', $id, 'cardholder')
+            : $replaced->values['cardholder'];
+        $isPhysical = $given['type'] === 'physical';
+        $given['personalization_design'] = $this->designOf($given, $isPhysical, $request->account());
+        $isSameNumber = $replaced !== null && in_array($given['replacement_reason'] ?? null, ['damaged', 'expired'], true);
+        $number = $isSameNumber ? $replaced->text('number') ?? $replaced->text('_number') ?? self::number() : self::number();
+        $values = [
+            ...$given,
+            'brand' => 'Visa',
+            'cardholder' => $holder,
+            'currency' => $currency,
+            'exp_month' => $given['exp_month'] ?? (int) date('n'),
+            'exp_year' => $given['exp_year'] ?? (int) date('Y') + 3,
+            'last4' => substr($number, -4),
+            'shipping' => $this->shipping($given['shipping'] ?? null, $isPhysical),
+            'spending_controls' => self::controls(is_array($given['spending_controls'] ?? null) ? $given['spending_controls'] : [], [], [['amount' => self::DAILY_LIMIT, 'categories' => [], 'interval' => 'daily']], $currency),
+            'status' => $given['status'] ?? 'inactive',
+            'wallets' => self::wallets($holder),
+            // Stripe only shows the number and the CVC of a virtual card.
+            ...($isPhysical ? ['_number' => $number] : ['number' => $number, 'cvc' => self::digits(3)]),
+        ];
+        unset($values['pin']);
+        $values['id'] = $id = Id::make('ic');
+        if ($replaced !== null) {
+            $replaced->values['replaced_by'] = $id;
+            if ($values['status'] === 'active') {
+                $this->cancelReplaced($replaced);
+            }
+        }
+
+        return $values;
+    }
+
+    /**
+     * @link https://docs.stripe.com/api/issuing/cards/update
+     *
+     * @param  array<string, mixed>  $given
+     * @return array<string, mixed>
+     */
+    private function changeCard(array $given, Record $card, RecordedRequest $request): array
+    {
+        $status = $given['status'] ?? null;
+        if ($card->text('status') === 'canceled' && $status !== null && $status !== 'canceled') {
+            throw StripeError::rule('This card was canceled, and a canceled card stays canceled.', 'status');
+        }
+        if (isset($given['cancellation_reason']) && ($status ?? $card->text('status')) !== 'canceled') {
+            throw StripeError::rule('A cancellation_reason only goes with the status canceled.', 'cancellation_reason');
+        }
+        if (isset($given['financial_account'])) {
+            throw UnsupportedRequest::detail($request->method, $request->path, 'the financial_account parameter');
+        }
+        if (isset($given['personalization_design'])) {
+            $given['personalization_design'] = $this->designOf($given, $card->text('type') === 'physical', $request->account());
+        }
+        if (isset($given['shipping'])) {
+            if ($card->text('type') !== 'physical' || $card->map('shipping')['status'] !== 'pending') {
+                throw StripeError::rule('The shipping of a card can only change before it is sent to the printer.', 'shipping');
+            }
+            $given['shipping'] = $this->shipping($given['shipping'], true);
+        }
+        $replaced = $status === 'active' ? $this->library->record(self::CARD, $card->text('replacement_for') ?? '', $card->account) : null;
+        if ($replaced !== null) {
+            $this->cancelReplaced($replaced);
+        }
+        $values = Input::merge($card->values, array_diff_key($given, ['pin' => 1]));
+
+        return [
+            ...$values,
+            'spending_controls' => self::controls(is_array($given['spending_controls'] ?? null) ? $given['spending_controls'] : [], $card->map('spending_controls'), [], $card->text('currency')),
+        ];
+    }
+
+    /** @link https://docs.stripe.com/issuing/cards/replacements */
+    private function cancelReplaced(Record $card): void
+    {
+        if ($card->text('status') === 'canceled') {
+            return;
+        }
+        $before = clone $card;
+        $card->values['status'] = 'canceled';
+        $this->events->changed('issuing_card.updated', $before, $card);
+    }
+
+    /** @param  array<string, mixed>  $given */
+    private function replaced(array $given, ?string $account): ?Record
+    {
+        $id = $given['replacement_for'] ?? null;
+        $reason = $given['replacement_reason'] ?? null;
+        if (! is_string($id)) {
+            return $reason === null ? null : throw StripeError::missingParameter('replacement_for');
+        }
+        $card = $this->library->record(self::CARD, $id, $account) ?? throw StripeError::noSuch(400, 'issuing card', $id, 'replacement_for');
+        if ($reason === null) {
+            throw StripeError::missingParameter('replacement_reason');
+        }
+        if ($card->text('replaced_by') !== null) {
+            throw StripeError::rule("The card '{$id}' already has a replacement.", 'replacement_for');
+        }
+        if (in_array($reason, ['lost', 'stolen'], true) && $card->text('status') !== 'canceled') {
+            throw StripeError::rule('Cancel a card that was lost or stolen before you replace it.', 'replacement_for');
+        }
+
+        return $card;
+    }
+
+    /** @param  array<string, mixed>  $given */
+    private function designOf(array $given, bool $isPhysical, ?string $account): ?string
+    {
+        $id = $given['personalization_design'] ?? null;
+        if (! is_string($id)) {
+            foreach ($isPhysical ? $this->library->records(self::DESIGN, $account) : [] as $design) {
+                if (($design->map('preferences')['is_default'] ?? false) === true && $design->text('status') === 'active') {
+                    return $design->id;
+                }
+            }
+
+            return null;
+        }
+        $design = $this->library->record(self::DESIGN, $id, $account) ?? throw StripeError::noSuch(400, 'personalization design', $id, 'personalization_design');
+        if ($design->text('status') !== 'active') {
+            throw StripeError::rule('Only an active personalization design can be used for a card.', 'personalization_design');
+        }
+
+        return $id;
+    }
+
+    /** @return array<array-key, mixed>|null */
+    private function shipping(mixed $given, bool $isPhysical): ?array
+    {
+        if (! is_array($given)) {
+            return $isPhysical ? throw StripeError::missingParameter('shipping') : null;
+        }
+        if (! $isPhysical) {
+            throw StripeError::rule('A virtual card is not shipped.', 'shipping');
+        }
+
+        return [
+            ...$given,
+            'service' => $given['service'] ?? 'standard',
+            'status' => 'pending',
+            'type' => $given['type'] ?? 'individual',
+        ];
+    }
+
+    private function deliver(RecordedRequest $request, ApiVersion $version, string $id, string $step): Response
+    {
+        Input::read($request, $version, 'POST '.$this->helper("cards/{id}/shipping/{$step}"));
+        $card = $this->library->record(self::CARD, $id, $request->account()) ?? throw StripeError::noSuch(404, 'issuing card', $id, 'card');
+        [$next, $from] = self::DELIVERY[$step];
+        $shipping = $card->map('shipping');
+        if (! in_array($shipping['status'] ?? null, $from, true)) {
+            throw StripeError::rule("The delivery of this card cannot become {$next}. That needs the status ".implode(' or ', $from).'.');
+        }
+        $before = clone $card;
+        $card->values['shipping'] = [...$shipping, 'status' => $next] + match ($step) {
+            'ship' => ['shipped_at' => time(), 'carrier' => 'usps'],
+            'deliver' => ['delivered_at' => time()],
+            default => [],
+        };
+        $this->events->changed('issuing_card.updated', $before, $card);
+
+        return new Response(200, $card->toArray($version));
+    }
+
+    /** @return array<string, mixed> */
+    private static function wallets(mixed $holder): array
+    {
+        $canBeReached = $holder instanceof Record && ($holder->text('email') !== null || $holder->text('phone_number') !== null);
+        $wallet = ['eligible' => $canBeReached, 'ineligible_reason' => $canBeReached ? null : 'missing_cardholder_contact'];
+
+        return ['apple_pay' => $wallet, 'google_pay' => $wallet, 'primary_account_identifier' => null];
+    }
+
+    /**
+     * What a request leaves out stays as it was.
+     *
+     * @param  array<array-key, mixed>  $given
+     * @param  array<array-key, mixed>  $before
+     * @param  list<array<string, mixed>>  $limits
+     * @return array<array-key, mixed>
+     */
+    private static function controls(array $given, array $before, array $limits, ?string $currency = null): array
+    {
+        $values = [...$before, ...$given];
+        $values['spending_limits'] ??= $limits;
+        $values['spending_limits_currency'] = $currency ?? $values['spending_limits_currency'] ?? null;
+        if (is_array($values['spending_limits'])) {
+            $values['spending_limits'] = array_map(fn (mixed $limit): array => ['categories' => [], ...(is_array($limit) ? $limit : [])], $values['spending_limits']);
+        }
+        foreach (['categories', 'merchant_countries', 'card_presences'] as $what) {
+            if (($given["allowed_{$what}"] ?? []) !== [] && ($given["blocked_{$what}"] ?? []) !== []) {
+                throw StripeError::rule("Send either allowed_{$what} or blocked_{$what}, not both.", "spending_controls[blocked_{$what}]");
+            }
+        }
+
+        return $values;
+    }
+
+    /**
+     * @param  array<string, mixed>  $card
+     * @param  array<string, mixed>  $given
+     */
+    private static function isListed(array $card, array $given): bool
+    {
+        $holder = $card['cardholder'] ?? null;
+
+        return ! isset($given['cardholder']) || (is_array($holder) ? $holder['id'] ?? null : null) === $given['cardholder'];
+    }
+
+    /**
+     * @link https://docs.stripe.com/api/issuing/personalization_designs/create
+     *
+     * @param  array<string, mixed>  $given
+     * @return array<string, mixed>
+     */
+    private function design(array $given, RecordedRequest $request): array
+    {
+        $values = $this->checkDesign($given, $request->account(), null);
+
+        return [...$values, 'preferences' => $this->preferences($given, $request->account(), ['is_default' => false, 'is_platform_default' => null]), 'rejection_reasons' => ['card_logo' => null, 'carrier_text' => null], 'status' => 'review'];
+    }
+
+    /**
+     * Stripe looks at a design again when its pictures or texts change.
+     *
+     * @link https://docs.stripe.com/api/issuing/personalization_designs/update
+     *
+     * @param  array<string, mixed>  $given
+     * @return array<string, mixed>
+     */
+    private function changeDesign(array $given, Record $design, RecordedRequest $request): array
+    {
+        $values = Input::merge($design->values, $this->checkDesign($given, $request->account(), $design));
+        $isNew = array_intersect_key($given, ['card_logo' => 1, 'carrier_text' => 1, 'physical_bundle' => 1]) !== [];
+
+        return [...$values, 'preferences' => $this->preferences($given, $request->account(), $design->map('preferences')), 'status' => $isNew ? 'review' : $design->text('status')];
+    }
+
+    /**
+     * @param  array<string, mixed>  $given
+     * @return array<string, mixed>
+     */
+    private function checkDesign(array $given, ?string $account, ?Record $design): array
+    {
+        if (is_string($given['physical_bundle'] ?? null)) {
+            $this->bundle($given['physical_bundle'], $account, 400);
+        }
+        if (is_string($given['card_logo'] ?? null) && $this->library->record('file', $given['card_logo'], $account) === null) {
+            throw StripeError::noSuch(400, 'file', $given['card_logo'], 'card_logo');
+        }
+        foreach (is_string($given['lookup_key'] ?? null) ? $this->library->records(self::DESIGN, $account) : [] as $other) {
+            if ($other->id !== $design?->id && $other->text('lookup_key') === $given['lookup_key']) {
+                if (($given['transfer_lookup_key'] ?? false) !== true) {
+                    throw StripeError::rule("The design '{$other->id}' already uses this lookup_key. Send transfer_lookup_key to move it.", 'lookup_key');
+                }
+                $other->values['lookup_key'] = null;
+            }
+        }
+        unset($given['transfer_lookup_key']);
+
+        return $given;
+    }
+
+    /**
+     * Only one design is the default.
+     *
+     * @param  array<string, mixed>  $given
+     * @param  array<array-key, mixed>  $before
+     * @return array<array-key, mixed>
+     */
+    private function preferences(array $given, ?string $account, array $before): array
+    {
+        $isDefault = is_array($given['preferences'] ?? null) ? $given['preferences']['is_default'] ?? null : null;
+        if ($isDefault === true) {
+            foreach ($this->library->records(self::DESIGN, $account) as $other) {
+                $other->values['preferences'] = [...$other->map('preferences'), 'is_default' => false];
+            }
+        }
+
+        return $isDefault === null ? $before : [...$before, 'is_default' => $isDefault];
+    }
+
+    private function review(RecordedRequest $request, ApiVersion $version, string $id, string $step): Response
+    {
+        $given = Input::read($request, $version, 'POST '.$this->helper("personalization_designs/{id}/{$step}"));
+        $design = $this->library->record(self::DESIGN, $id, $request->account()) ?? throw StripeError::noSuch(404, 'personalization design', $id, 'personalization_design');
+        $status = self::REVIEWS[$step];
+        $design->values['status'] = $status;
+        $design->values['rejection_reasons'] = ['card_logo' => null, 'carrier_text' => null, ...(is_array($given['rejection_reasons'] ?? null) ? $given['rejection_reasons'] : [])];
+        $this->events->record('issuing_personalization_design.'.['active' => 'activated', 'inactive' => 'deactivated', 'rejected' => 'rejected'][$status], $design);
+
+        return new Response(200, $design->toArray($version));
+    }
+
+    /**
+     * @param  array<string, mixed>  $design
+     * @param  array<string, mixed>  $given
+     */
+    private static function isListedDesign(array $design, array $given): bool
+    {
+        $keys = $given['lookup_keys'] ?? null;
+
+        return ! is_array($keys) || in_array($design['lookup_key'] ?? null, $keys, true);
+    }
+
+    private function bundle(string $id, ?string $account, int $status): Record
+    {
+        $this->bundles($account);
+
+        return $this->library->record(self::BUNDLE, $id, $account) ?? throw StripeError::noSuch($status, 'physical bundle', $id, 'physical_bundle');
+    }
+
+    /** Every account can use the standard cards of Stripe. Custom ones are arranged with Stripe. @link https://docs.stripe.com/issuing/cards/physical */
+    private function bundles(?string $account): void
+    {
+        if ($this->library->records(self::BUNDLE, $account) !== []) {
+            return;
+        }
+        foreach (['white', 'black'] as $colour) {
+            $this->library->add(new Record(self::BUNDLE, "ics_standard_{$colour}", $account, [
+                'features' => ['card_logo' => 'optional', 'carrier_text' => 'optional', 'second_line' => 'optional'],
+                'name' => 'Standard '.ucfirst($colour).' Card',
+                'status' => 'active',
+                'type' => 'standard',
+            ]));
+        }
+    }
+
+    private function token(string $id, ?string $account): Record
+    {
+        return $this->library->record(self::TOKEN, $id, $account) ?? throw StripeError::noSuch(404, 'issuing token', $id, 'token');
+    }
+
+    /** @link https://docs.stripe.com/api/issuing/tokens/update */
+    private function changeToken(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        $given = Input::read($request, $version, 'POST '.self::PATH.'/tokens/{id}');
+        $token = $this->token($id, $request->account());
+        if ($token->text('status') === 'deleted') {
+            throw StripeError::rule('This token was deleted, so its status cannot change any more.', 'status');
+        }
+        $before = clone $token;
+        $token->values = [...$token->values, 'status' => $given['status'], 'network_updated_at' => time()];
+        $this->events->changed('issuing_token.updated', $before, $token);
+
+        return new Response(200, $token->toArray($version));
+    }
+
+    private static function digits(int $count): string
+    {
+        return implode('', array_map(fn (): string => (string) random_int(0, 9), range(1, $count)));
+    }
+
+    /** Starts as the numbers of test mode do, and ends in the right check digit. */
+    private static function number(): string
+    {
+        $number = '400000999'.self::digits(6);
+        $sum = 0;
+        foreach (array_reverse(str_split($number)) as $place => $digit) {
+            $sum += $place % 2 === 0 ? array_sum(str_split((string) ((int) $digit * 2))) : (int) $digit;
+        }
+
+        return $number.((10 - $sum % 10) % 10);
+    }
+}
