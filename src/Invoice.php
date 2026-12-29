@@ -43,6 +43,9 @@ final class Invoice
 
     public bool $isAttempted = false;
 
+    /** The money for it is on its way from a bank account. */
+    public bool $isAwaited = false;
+
     public int $attemptCount = 0;
 
     /** Whether Stripe goes on trying to collect the money. */
@@ -506,6 +509,7 @@ final class Invoice
     public function pay(): void
     {
         $this->status = 'paid';
+        $this->isAwaited = false;
         if (! $this->isPaidElsewhere && $this->attached === null) {
             $this->isAttempted = true;
             $this->attemptCount = $this->amountDue() === 0 || $this->isPaidInCheckout ? 0 : max(1, $this->attemptCount);
@@ -514,8 +518,18 @@ final class Invoice
         $this->paidAt = $this->now();
     }
 
+    /** A bank debit has begun. That counts as the attempt, and nothing else happens until the bank answers. Checked in Stripe test mode on 2026-12-29. */
+    public function await(): void
+    {
+        $this->isAwaited = true;
+        $this->nextAttemptAt = null;
+        $this->isAttempted = true;
+        $this->attemptCount = max(1, $this->attemptCount);
+    }
+
     public function fail(): void
     {
+        $this->isAwaited = false;
         $this->isAttempted = true;
         $this->attemptCount = max(1, $this->attemptCount);
     }

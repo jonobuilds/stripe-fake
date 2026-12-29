@@ -165,6 +165,9 @@ final readonly class InvoiceLineChanges implements Endpoints
         if ($invoice->status !== 'open') {
             throw StripeError::rule("Only an open invoice takes a payment. This one is {$invoice->status}.");
         }
+        if ($invoice->isAwaited) {
+            throw UnsupportedRequest::detail($request->method, $request->path, 'an invoice whose own payment is still processing');
+        }
         if ($payment->status !== 'succeeded' || $payment->amount !== $invoice->amountDue() || $payment->currency !== $invoice->currency) {
             throw UnsupportedRequest::detail($request->method, $request->path, 'a payment that has not succeeded, or that is not for the whole amount');
         }

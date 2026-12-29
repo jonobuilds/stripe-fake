@@ -210,6 +210,7 @@ final readonly class Invoices implements Endpoints
         if (! in_array($invoice->status, ['open', 'uncollectible'], true)) {
             throw StripeError::billingRule("Only an open invoice can become void. This one is {$invoice->status}.");
         }
+        Billing::ensureNotAwaited($invoice);
         $this->billing->voidInvoice($invoice);
 
         return new Response(200, $invoice->toArray($version));
@@ -223,6 +224,7 @@ final readonly class Invoices implements Endpoints
         if ($invoice->status !== 'open') {
             throw StripeError::billingRule("Only an open invoice can become uncollectible. This one is {$invoice->status}.");
         }
+        Billing::ensureNotAwaited($invoice);
         $before = clone $invoice;
         $invoice->givenUpFor = 'user_forgiven'; // Checked in Stripe test mode on 2026-12-28.
         $this->billing->giveUp($invoice, $before);
@@ -238,6 +240,7 @@ final readonly class Invoices implements Endpoints
         if ($invoice->status === 'paid' || $invoice->status === 'void') {
             throw StripeError::billingRule("This invoice is {$invoice->status}, so it cannot be paid.");
         }
+        Billing::ensureNotAwaited($invoice);
         $before = clone $invoice;
         $card = $this->card($invoice, $params);
         if ($params->boolean('paid_out_of_band')) {
@@ -357,8 +360,7 @@ final readonly class Invoices implements Endpoints
         if (! $isWaiting) {
             $payment->setupFutureUsage = $isOffSession ? null : $payment->setupFutureUsage;
             $card->isUsed = true;
-            $payment->paymentMethod = $card->id;
-            $payment->status = 'requires_confirmation';
+            $this->payments->useForInvoice($payment, $card);
             $isLost = $this->payments->charge($payment, $isOffSession, null, $params, isByStripe: true);
             $this->events->payment($payment);
         }
@@ -367,6 +369,13 @@ final readonly class Invoices implements Endpoints
             $this->billing->settled($invoice, $before);
 
             return new Response(200, $invoice->toArray($version), isLost: $isLost);
+        }
+        if ($payment->status === 'processing') {
+            $this->announceFinal($invoice, $before);
+            $invoice->await();
+            $this->events->changed('invoice.updated', $before, $invoice);
+
+            return new Response(200, $invoice->toArray($version));
         }
         if ($payment->status === 'requires_action') {
             $this->announceFinal($invoice, $before);
@@ -430,7 +439,9 @@ final readonly class Invoices implements Endpoints
             throw StripeError::billingRule("The payment method {$id} is not attached to the customer of this invoice.", 'payment_method');
         }
 
-        return $card->type() === PaymentTypes::CARD ? $card : throw $params->unsupported("paying an invoice with a payment method of type {$card->type()}");
+        PaymentIntents::ensurePaysInvoices($card, $params);
+
+        return $card;
     }
 
     private function defaultCard(Invoice $invoice): ?PaymentMethod
@@ -465,8 +476,7 @@ final readonly class Invoices implements Endpoints
             if ($id !== null && $this->vault->card($id)?->customer !== $invoice->customer->id) {
                 throw $this->vault->card($id) === null ? StripeError::noSuchPaymentMethod($id, param: 'default_payment_method') : StripeError::defaultCardNotAttached($id);
             }
-            $type = $this->vault->card($id)?->type() ?? PaymentTypes::CARD;
-            $invoice->defaultPaymentMethod = $type === PaymentTypes::CARD ? $id : throw $params->unsupported("an invoice with a payment method of type {$type}");
+            $invoice->defaultPaymentMethod = $id;
         }
         $invoice->taxRates = $this->taxRates->read($params, 'default_tax_rates', $request->account(), $invoice->taxRates);
         if ($params->has('discounts')) {

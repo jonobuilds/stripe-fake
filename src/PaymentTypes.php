@@ -19,8 +19,20 @@ final readonly class PaymentTypes
 {
     public const CARD = 'card';
 
+    /** What names the types of the payments of a subscription: payment_settings[payment_method_types]. */
+    public const BY_SUBSCRIPTION = 'payment_settings';
+
     /** @link https://docs.stripe.com/payments/ach-direct-debit */
     public const BANK_ACCOUNT = 'us_bank_account';
+
+    /** @link https://docs.stripe.com/payments/bacs-debit */
+    public const BACS = 'bacs_debit';
+
+    /** @link https://docs.stripe.com/payments/sepa-debit */
+    public const SEPA = 'sepa_debit';
+
+    /** The kinds of bank account that are debited, which takes days, and the only currency of each. */
+    private const DEBITS = [self::BANK_ACCOUNT => 'usd', self::BACS => 'gbp', self::SEPA => 'eur'];
 
     /** Cash that the customer has with Stripe, which comes by bank transfer. @link https://docs.stripe.com/payments/customer-balance */
     public const CASH = 'customer_balance';
@@ -31,6 +43,39 @@ final readonly class PaymentTypes
      * @param  array<string, array<string, mixed>>  $wanted  By type.
      */
     public function __construct(public array $types = [self::CARD], public ?string $namedBy = null, private array $wanted = []) {}
+
+    /** @return list<string> Those whose money comes from a bank account days later. */
+    public static function debits(): array
+    {
+        return array_keys(self::DEBITS);
+    }
+
+    public static function isDebit(string $type): bool
+    {
+        return isset(self::DEBITS[$type]);
+    }
+
+    /** @return list<string> What a payment can be made with. */
+    public static function known(): array
+    {
+        return [self::CARD, ...self::debits(), self::CASH, ...RedirectMethods::types()];
+    }
+
+    /** @return list<string>|null The currencies that a type takes, or null for any. */
+    private static function currencies(string $type): ?array
+    {
+        return match (true) {
+            self::isDebit($type) => [self::DEBITS[$type]],
+            RedirectMethods::isKnown($type) => RedirectMethods::currencies($type),
+            default => null,
+        };
+    }
+
+    /** Whether the money can be held until it is captured. */
+    private static function canWait(string $type): bool
+    {
+        return $type === self::CARD || (RedirectMethods::isKnown($type) && RedirectMethods::canWait($type));
+    }
 
     /** The parameter that names the types, which has another name since 2026-09-30.endive. */
     public static function parameter(Parameters $params): ?string
@@ -86,9 +131,31 @@ final readonly class PaymentTypes
         return new self($this->types, $this->namedBy, array_map(fn (array $one): array => array_filter($one, fn (mixed $value): bool => $value !== null), $wanted));
     }
 
-    public function accepts(PaymentMethod $method): bool
+    /**
+     * With the type of a payment method that is used. Without named types, your settings in the Dashboard decide, and the fake takes it that
+     * they allow what the application uses. Bank transfers have to be named.
+     */
+    public function including(string $type): self
     {
-        return in_array($method->type(), $this->types, true);
+        if (in_array($type, $this->types, true)) {
+            return $this;
+        }
+
+        return $this->namedBy === null && $type !== self::CASH
+            ? new self([...$this->types, $type], null, $this->wanted)
+            : throw StripeError::refusedValue("The payment method is of type {$type}, but this takes ".implode(', ', $this->types).' only.'); // Checked in Stripe test mode on 2026-12-28.
+    }
+
+    /** What Stripe refuses when a payment is made with a payment method of this type. */
+    public static function ensureTakes(string $type, string $currency, string $captureMethod): void
+    {
+        if ($captureMethod === 'manual' && ! self::canWait($type)) {
+            throw StripeError::refusedValue("The payment method type {$type} does not take capture_method=manual.");
+        }
+        $currencies = self::currencies($type);
+        if ($currencies !== null && ! in_array($currency, $currencies, true)) {
+            throw StripeError::refusedValue("The payment method type {$type} takes ".implode(', ', $currencies)." only, and not {$currency}.", 'currency');
+        }
     }
 
     /** The type of the payment method that is chosen, or that a customer would choose in the browser. */
@@ -120,15 +187,12 @@ final readonly class PaymentTypes
     /** What Stripe refuses as soon as a payment names a type. */
     public function ensureFor(Parameters $params, string $currency, string $captureMethod, ?string $customer): void
     {
-        if (count($this->types) === 1 && $this->types !== [self::CARD] && $captureMethod === 'manual') {
-            throw StripeError::refusedValue("The payment method type {$this->types[0]} does not take capture_method=manual.");
-        }
-        if (in_array(self::BANK_ACCOUNT, $this->types, true) && $currency !== 'usd') {
-            if ($this->namedBy === 'allowed_payment_method_types' && count($this->types) > 1) {
-                throw $params->unsupported("us_bank_account with {$currency}, which Stripe then leaves out by itself,");
+        foreach ($this->namedBy === null ? [] : $this->types as $type) {
+            $currencies = self::currencies($type);
+            if ($this->namedBy === 'allowed_payment_method_types' && count($this->types) > 1 && $currencies !== null && ! in_array($currency, $currencies, true)) {
+                throw $params->unsupported("{$type} with {$currency}, which Stripe then leaves out by itself,");
             }
-
-            throw StripeError::refusedValue("The payment method type us_bank_account takes usd only, and not {$currency}.", 'currency');
+            self::ensureTakes($type, $currency, count($this->types) === 1 ? $captureMethod : 'automatic');
         }
         if ($this->types !== [self::CASH]) {
             return;
@@ -142,19 +206,20 @@ final readonly class PaymentTypes
         }
     }
 
-    /** @return array<string, array<string, mixed>> As a payment or a setup shows it. */
+    /** @return array<string, array<string, mixed>|stdClass> As a payment or a setup shows it. */
     public function options(bool $isSetup = false): array
     {
         $shown = [];
         foreach ($this->types as $type) {
             $shown[$type] = ($this->wanted[$type] ?? []) + match ($type) {
                 self::BANK_ACCOUNT => ['mandate_options' => new stdClass, ...($isSetup ? [] : ['transaction_purpose' => 'unspecified']), 'verification_method' => 'automatic'],
+                self::BACS, self::SEPA => $isSetup ? ['mandate_options' => new stdClass] : [],
                 self::CASH => ['funding_type' => null],
-                default => [...($isSetup ? [] : ['installments' => null]), 'mandate_options' => null, 'network' => null, 'request_three_d_secure' => 'automatic'],
+                default => RedirectMethods::isKnown($type) ? RedirectMethods::options($type) : [...($isSetup ? [] : ['installments' => null]), 'mandate_options' => null, 'network' => null, 'request_three_d_secure' => 'automatic'],
             };
         }
 
-        return $shown;
+        return array_map(fn (array $one): array|stdClass => $one === [] ? new stdClass : $one, $shown);
     }
 
     /** @return array<string, mixed> */

@@ -323,3 +323,23 @@ function onlySince(string $version): void
         test()->markTestSkipped("Stripe has this since {$version}.");
     }
 }
+
+/** The parameter that names what a payment can be made with. */
+function methodTypes(string ...$types): array
+{
+    return [Version::isBefore('2026-09-30.endive') ? 'payment_method_types' : 'allowed_payment_method_types' => $types];
+}
+
+/** A payment of 20.00 USD from a bank account. */
+function byBankAccount(string $account = 'pm_usBankAccount_failMicrodeposits', array $extra = []): PaymentIntent
+{
+    return stripe()->paymentIntents->create($extra + ['amount' => 2000, 'currency' => 'usd', 'confirm' => true, 'payment_method' => $account] + methodTypes('us_bank_account'));
+}
+
+/** @return array{int|null, string|null, string|null} */
+function refusal(Closure $call): array
+{
+    $error = thrownBy($call);
+
+    return $error instanceof ApiErrorException ? [$error->getHttpStatus(), $error->getStripeCode(), $error->getStripeParam()] : throw $error;
+}

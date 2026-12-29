@@ -15,10 +15,10 @@ A method that does not fit the state of the object **throws** a [`StripeFakeExce
 ### lastPayment() {#last-payment}
 
 ```php
-public function lastPayment(): LastPayment
+public function lastPayment(?string $paymentIntent = null): LastPayment
 ```
 
-The payment that was attempted last, by your application or in the browser. It has to be `processing`. `LastPayment` has the two methods below.
+The payment that was attempted last, by your application, in the browser or by Stripe itself. With several payments on their way, `$paymentIntent` is the ID of the one you mean, from 0.9.0 on. It has to be `processing`. `LastPayment` has the two methods below.
 
 ### settles() {#last-payment-settles}
 
@@ -26,7 +26,9 @@ The payment that was attempted last, by your application or in the browser. It h
 public function settles(): WebhookEvent
 ```
 
-The money arrives, and counts as captured from now on.
+The money arrives, and counts as captured from now on. An invoice that waits for it is paid, and its subscription is `active`.
+
+A test account whose debits always fail, such as `pm_bacsDebit_insufficientFunds`, **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception).
 
 **Returns** the event `payment_intent.succeeded`.
 
@@ -36,7 +38,7 @@ The money arrives, and counts as captured from now on.
 public function failsToSettle(): WebhookEvent
 ```
 
-No money arrives, and the payment needs a new payment method.
+No money arrives, and the payment needs a new payment method. The reason is that of the test account. For one whose debits go through, it is `insufficient_funds`. A subscription that waits for the money is `past_due`.
 
 **Returns** the event `payment_intent.payment_failed`.
 

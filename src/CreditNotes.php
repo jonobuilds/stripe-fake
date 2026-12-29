@@ -44,6 +44,7 @@ final readonly class CreditNotes implements Endpoints
     {
         $given = Input::read($request, $version, 'POST '.self::PATH);
         $invoice = $this->invoice($given, $request);
+        Billing::ensureNotAwaited($invoice, 'invoice');
         $note = $this->draw($given, $invoice, $request, $version, 'cnli');
         $total = $note->number('total');
         $before = clone $invoice;
@@ -96,6 +97,7 @@ final readonly class CreditNotes implements Endpoints
         if ($invoice?->status !== 'open') {
             throw StripeError::billingRule('Only a credit note of an open invoice can become void.');
         }
+        Billing::ensureNotAwaited($invoice);
         $previous = clone $note;
         $note->values = ['status' => 'void', 'voided_at' => $invoice->now()] + $note->values;
         $this->events->changed('credit_note.voided', $previous, $note);

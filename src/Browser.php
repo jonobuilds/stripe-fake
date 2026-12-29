@@ -17,10 +17,16 @@ final readonly class Browser
     /** @internal */
     public function __construct(private PaymentIntents $payments, private string $id) {}
 
-    /** The payment goes through, including any authentication. With manual capture the money is only held. */
-    public function pays(): void
+    /**
+     * The payment goes through, including any authentication. With manual capture the money is only held.
+     *
+     * @param  string|null  $method  How the customer pays: the name of a test card, or a type such as klarna or paypal. When null, with
+     *                               what the payment has already, or else with a Visa card.
+     */
+    public function pays(?string $method = null): void
     {
-        $payment = $this->startPaying();
+        $payment = $this->startPaying($method);
+        $this->ensureNoDebit($payment, 'pays');
         $this->payments->succeed($payment);
         $this->payments->announce($payment);
     }
@@ -30,30 +36,54 @@ final readonly class Browser
     {
         CardDecline::ensureSupported($declineCode);
 
-        $payment = $this->startPaying();
+        $payment = $this->startPaying(null);
+        $type = $this->typeOf($payment);
+        if ($type !== PaymentTypes::CARD) {
+            throw new StripeFakeException("The payment {$this->id} is by {$type}, which has no decline codes. Use leaves() and then failsAuthentication().");
+        }
         $this->payments->decline($payment, $declineCode);
         $this->payments->announce($payment);
     }
 
-    /** The bank asks for authentication and the customer closes the page. The payment stays at requires_action. */
-    public function leaves(): void
+    /**
+     * The bank asks for authentication and the customer closes the page. The payment stays at requires_action.
+     *
+     * @param  string|null  $method  As for pays().
+     */
+    public function leaves(?string $method = null): void
     {
         if ($this->payment()->status !== 'requires_action') {
-            $payment = $this->startPaying();
+            $payment = $this->startPaying($method);
+            $this->ensureNoDebit($payment, 'leaves');
             $payment->requireAction(null);
             $this->payments->announce($payment);
         }
     }
 
-    /** The customer pays by a method such as a bank debit, which takes days. See StripeFake::lastPayment(). */
-    public function staysProcessing(): void
+    /**
+     * The customer pays by a method such as a bank debit, which takes days. See StripeFake::lastPayment().
+     *
+     * @param  string|null  $account  The name of a test account, such as pm_bacsDebit_success. When null, one that fits a payment which
+     *                                takes a single kind of bank debit, or else a card.
+     */
+    public function staysProcessing(?string $account = null): void
     {
-        $payment = $this->startPaying();
+        $payment = $this->payment();
+        $type = $payment->types->of($this->payments->methodOf($payment));
+        $payment = $this->startPaying($account ?? ($payment->paymentMethod === null ? TestBankAccounts::SUCCESS[$type] ?? null : null));
+        $method = $this->payments->methodOf($payment);
+        if ($method?->isUnverified() === true) {
+            throw new StripeFakeException("The account {$method->testCard} waits for microdeposits first. Confirm the payment through stripe-php, or use pm_usBankAccount_success.");
+        }
+        $type = $this->typeOf($payment);
+        if (RedirectMethods::isKnown($type)) {
+            throw new StripeFakeException("stripe-fake does not support staysProcessing() with {$type}. Use pays() or leaves().");
+        }
         if ($payment->captureMethod === 'manual') {
             throw new StripeFakeException('stripe-fake does not support staysProcessing() with manual capture.');
         }
-        if ($payment->invoice !== null) {
-            throw new StripeFakeException('stripe-fake does not support staysProcessing() with the payment of a subscription.');
+        if ($payment->invoice !== null && ! PaymentTypes::isDebit($type)) {
+            throw new StripeFakeException('stripe-fake does not support staysProcessing() with the payment of a subscription by card. Name a test account, such as pm_bacsDebit_success.');
         }
         $this->payments->process($payment);
         $this->payments->announce($payment);
@@ -78,20 +108,37 @@ final readonly class Browser
 
     /**
      * @link https://docs.stripe.com/payments/3d-secure/authentication-flow
-     * @link https://docs.stripe.com/error-codes#payment-intent-authentication-failure
+     * @link https://docs.stripe.com/error-codes#payment-intent-authentication-failure Klarna, PayPal and the like can have another code.
      */
     public function failsAuthentication(): void
     {
         $payment = $this->waitingForAuthentication();
-        $payment->fail([
-            'type' => 'invalid_request_error',
-            'code' => 'payment_intent_authentication_failure',
-            'message' => 'The payment method failed authentication.',
-        ]);
+        if (RedirectMethods::isKnown($this->typeOf($payment))) {
+            $this->payments->refuse($payment);
+        } else {
+            $payment->fail([
+                'type' => 'invalid_request_error',
+                'code' => 'payment_intent_authentication_failure',
+                'message' => 'The payment method failed authentication.',
+            ]);
+        }
         $this->payments->announce($payment);
     }
 
-    private function startPaying(): PaymentIntent
+    private function typeOf(PaymentIntent $payment): string
+    {
+        return $this->payments->methodOf($payment)?->type() ?? PaymentTypes::CARD;
+    }
+
+    private function ensureNoDebit(PaymentIntent $payment, string $call): void
+    {
+        $type = $this->typeOf($payment);
+        if (PaymentTypes::isDebit($type)) {
+            throw new StripeFakeException("The payment {$this->id} is by {$type}, whose money takes days. Use staysProcessing() instead of {$call}(), and then lastPayment()->settles() or lastPayment()->failsToSettle().");
+        }
+    }
+
+    private function startPaying(?string $method): PaymentIntent
     {
         $payment = $this->payment();
         if ($payment->status === 'requires_action') {
@@ -104,10 +151,26 @@ final readonly class Browser
             throw new StripeFakeException("A customer cannot pay {$this->id} in the browser because its confirmation_method is manual, so only a server can confirm it.");
         }
         $type = $payment->types->of($this->payments->methodOf($payment));
-        if ($type !== PaymentTypes::CARD) {
-            throw new StripeFakeException("The payment {$this->id} is by {$type}, and browser() pays by card only. Confirm it through stripe-php, with a test account such as pm_usBankAccount_success.");
+        if ($method === null && $payment->paymentMethod === null && RedirectMethods::isKnown($type)) {
+            $method = $type; // The only way to pay, or the first one.
         }
-        $this->payments->useCard($payment);
+        if ($method !== null && ! TestCards::isKnown($method) && ! TestBankAccounts::isKnown($method) && ! RedirectMethods::isKnown($method)) {
+            throw new StripeFakeException("'{$method}' is no way to pay that browser() knows. Use the name of a test card or a test account, or one of: ".implode(', ', RedirectMethods::types()).'.');
+        }
+        if ($type === PaymentTypes::CASH) {
+            throw new StripeFakeException("The payment {$this->id} is by {$type}. Confirm it through stripe-php, and use testHelpers->customers->fundCashBalance().");
+        }
+        if ($payment->invoice !== null && RedirectMethods::isKnown($method ?? $type)) {
+            throw new StripeFakeException('stripe-fake does not support paying an invoice by '.($method ?? $type).'.');
+        }
+        if ($payment->setupFutureUsage !== null && RedirectMethods::isKnown($method ?? $type)) {
+            throw new StripeFakeException('stripe-fake does not support setup_future_usage with '.($method ?? $type).'.');
+        }
+        try {
+            $this->payments->useMethod($payment, $method);
+        } catch (StripeError $error) {
+            throw new StripeFakeException("The customer cannot pay {$this->id} with {$method}. {$error->getMessage()}", previous: $error);
+        }
 
         return $payment;
     }
@@ -115,8 +178,8 @@ final readonly class Browser
     private function waitingForAuthentication(): PaymentIntent
     {
         $payment = $this->payment();
-        $type = $this->payments->methodOf($payment)?->type() ?? PaymentTypes::CARD;
-        if ($payment->status === 'requires_action' && $type !== PaymentTypes::CARD) {
+        $type = $this->typeOf($payment);
+        if ($payment->status === 'requires_action' && $type !== PaymentTypes::CARD && ! RedirectMethods::isKnown($type)) {
             throw new StripeFakeException("The payment {$this->id} is by {$type}, so it waits for money or microdeposits and not for authentication.");
         }
 

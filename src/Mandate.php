@@ -16,8 +16,12 @@ final class Mandate
     /** Checks what a request says about it. Nothing of it is ever shown. */
     public static function read(Parameters $params, ?string $type): void
     {
-        if ($type !== PaymentTypes::BANK_ACCOUNT) {
+        if ($type === null || ! PaymentTypes::isDebit($type)) {
             throw $params->unsupported('mandate_data with a payment method that is not a bank account');
+        }
+        if ($type === PaymentTypes::BACS) {
+            // Only a page of Stripe can ask for a Bacs mandate, unless Stripe allows your account more. Checked in Stripe test mode on 2026-12-29.
+            throw StripeError::refusedValue('An account needs the permission of Stripe to send mandate_data for bacs_debit. Let the customer agree in Checkout or in the browser instead.');
         }
         $acceptance = $params->nested('mandate_data', ['customer_acceptance'])->nested('customer_acceptance', ['accepted_at', 'offline', 'online', 'type']);
         $acceptance->required('type');

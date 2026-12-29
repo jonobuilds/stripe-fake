@@ -213,9 +213,7 @@ final readonly class Customers implements Endpoints
         if ($card === null) {
             throw $params->unsupported('invoice_settings[default_payment_method] with anything but the ID of an existing card');
         }
-        if ($card->type() !== PaymentTypes::CARD) {
-            throw $params->unsupported("a default payment method of type {$card->type()}, because the fake pays invoices by card only,");
-        }
+        PaymentIntents::ensurePaysInvoices($card, $params);
         if ($card->customer !== $customer->id) {
             throw $card->customer === null ? StripeError::defaultCardNotAttached($card->id) : StripeError::cardOfAnotherCustomer($card->id, 'payment_method');
         }

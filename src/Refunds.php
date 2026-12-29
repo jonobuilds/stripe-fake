@@ -62,8 +62,8 @@ final class Refunds implements Endpoints
 
         $payment = $this->payment($params, $request);
         $type = $payment->latestCharge?->type() ?? PaymentTypes::CARD;
-        if ($type !== PaymentTypes::CARD) {
-            throw $params->unsupported("a refund of a payment by {$type}, which takes days,");
+        if ($type === PaymentTypes::CASH) {
+            throw $params->unsupported("a refund of a payment by {$type}, which goes to the cash of the customer,");
         }
         $amount = $this->refundable($payment, $amount, $params);
 
@@ -82,7 +82,8 @@ final class Refunds implements Endpoints
         }
 
         $refund = new Refund($payment, $amount, $reason, Metadata::merge([], $metadata));
-        if ($planned?->outcome === Outcome::StaysPending || ($planned === null && $this->payments->cardOf($payment) === TestCards::PENDING_REFUND)) {
+        // Without a card the bank or the provider gets the money later. Checked in Stripe test mode on 2026-12-29.
+        if (! $refund->isByCard() || $planned?->outcome === Outcome::StaysPending || ($planned === null && $this->payments->cardOf($payment) === TestCards::PENDING_REFUND)) {
             $refund->status = 'pending';
         }
         $this->refunds[$refund->id] = $refund;
@@ -91,10 +92,15 @@ final class Refunds implements Endpoints
             $charge->addRefund($refund);
             $isLast = $this->total($payment, isFailed: false) === $payment->amountReceived;
             $this->connect->giveBack($refund, $charge, $payment->amountReceived, $isLast, $isReversing, $isRefundingFee);
-            $this->events->charge($payment);
+            if ($refund->isByCard()) {
+                $this->events->charge($payment);
+            }
             $this->balance->add($refund->balanceTransaction, 'refund', $refund->id, -$amount, $payment->currency, $refund->about(), $payment->account, $charge->isAvailable);
         }
         $this->events->refundCreated($refund);
+        if ($charge !== null && ! $refund->isByCard()) {
+            $this->events->charge($payment); // In the other order than for a card. Checked in Stripe test mode on 2026-12-29.
+        }
         if ($charge !== null) {
             $this->disputes->wasRefunded($charge);
         }

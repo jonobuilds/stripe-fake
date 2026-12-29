@@ -331,7 +331,7 @@ final readonly class Renewals
      * Charges the card that the customer has now.
      *
      * @param  Invoice  $before  The invoice as it was, to tell what changed.
-     * @return bool Whether Stripe has nothing left to do: the invoice was paid, or it waits for the customer.
+     * @return bool Whether Stripe has nothing left to do: the invoice was paid, or it waits for the customer or for the money of a bank debit.
      */
     private function charge(Invoice $invoice, Invoice $before, ?PlannedOutcome $chosen): bool
     {
@@ -344,6 +344,13 @@ final readonly class Renewals
             $invoice->attemptCount++;
             $invoice->pay();
             $this->billing->settled($invoice, $before);
+
+            return true;
+        }
+        if ($invoice->payment->status === 'processing') {
+            $invoice->attemptCount++;
+            $invoice->await();
+            $this->events->changed('invoice.updated', $before, $invoice);
 
             return true;
         }

@@ -553,7 +553,7 @@ final class StripeError extends Exception
      */
     public static function missingReturnUrl(): self
     {
-        return self::invalidRequest(400, null, 'A return_url is required, because automatic payment methods may redirect the customer. '
+        return self::invalidRequest(400, null, 'A return_url is required, because the payment methods may redirect the customer. '
             .'Send return_url, or create the PaymentIntent with automatic_payment_methods[allow_redirects]=never.');
     }
 

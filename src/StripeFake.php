@@ -306,10 +306,14 @@ final class StripeFake
         return new BrowserSetup($this->setupIntents, $setupIntent);
     }
 
-    /** The payment that was attempted last, by your application or in the browser. */
-    public function lastPayment(): LastPayment
+    /**
+     * The payment that was attempted last, by your application, in the browser or by Stripe itself.
+     *
+     * @param  string|null  $paymentIntent  The ID of another one, for a test with several payments that are processing.
+     */
+    public function lastPayment(?string $paymentIntent = null): LastPayment
     {
-        return new LastPayment($this->paymentIntents, $this->events);
+        return new LastPayment($this->paymentIntents, $this->events, $this->checkout, $paymentIntent);
     }
 
     public function nextCapture(): NextCapture

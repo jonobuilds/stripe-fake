@@ -11,7 +11,8 @@ Read this before you rely on a passing test.
 Most of the fake was compared with Stripe test mode, on both API versions. These follow the documentation only:
 
 - payments and setups that the customer completes in the browser
-- payments that stay `processing`
+- payments that stay `processing`, except direct debits
+- payments by Klarna, Pay by Bank and TWINT after the customer has gone to their page
 - refunds that fail later
 - connected accounts made with `/v1/accounts`, and the fees and transfers of subscriptions, invoices, Checkout and quotes. Those of payments, and accounts below `/v2`, were compared
 - Stripe Tax, reviews, webhook endpoints, payment method domains and configurations, and balance settings
