@@ -14,16 +14,19 @@ The command and the `/_fake` address can still change in any release.
 
 ## Starting the server
 
-The command comes with the Composer package, so you need PHP 8.3 or later:
+Install the command with npm, on Linux or on a Mac with Apple Silicon. It has everything it needs inside, so you don't need PHP:
+
+```bash
+npm install --save-dev stripe-fake
+npx stripe-fake
+```
+
+It also comes with the Composer package, which needs PHP 8.3 or later, and which works on a Mac with an Intel processor too:
 
 ```bash
 composer require --dev jonobuilds/stripe-fake
 vendor/bin/stripe-fake
 ```
-
-::: info Without PHP
-An npm package that needs no PHP, for Linux and for Macs with Apple Silicon, is ready in the repository, but is not published yet.
-:::
 
 The server listens on `http://127.0.0.1:12111`, which only your own computer can reach. `--port=8080` chooses another port, and `--port=0` any that is free. The first line of the output has the address.
 
@@ -132,10 +135,11 @@ Send a `DELETE` to `/_fake` with the key of the test. The server forgets that St
 
 ## Rust
 
-The `stripe-fake` crate starts the server for your tests, gives each a key, and checks for problems at the end. It is not on crates.io yet, so add it from the repository. Install the command through Composer first:
+The [`stripe-fake` crate](https://crates.io/crates/stripe-fake) starts the server for your tests, gives each a key, and checks for problems at the end. It uses the command from npm or Composer, so install that as well:
 
 ```bash
-cargo add --dev stripe-fake --git https://github.com/jonobuilds/stripe-fake
+npm install --save-dev stripe-fake
+cargo add --dev stripe-fake
 ```
 
 ```rust
@@ -168,15 +172,15 @@ In a Laravel Rust application with the community package [laravel-cashier](https
 Nothing has to be set up for the crate, apart from the command itself:
 
 ```yaml
-- run: composer install
+- run: npm ci
 - run: cargo test
 ```
 
 For another language, start the server in the background before your tests:
 
 ```yaml
-- run: composer install
-- run: vendor/bin/stripe-fake &
+- run: npm ci
+- run: npx stripe-fake &
 - run: go test ./...
 ```
 
