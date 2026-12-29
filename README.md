@@ -744,6 +744,7 @@ The fake follows what Stripe test mode did, not the documentation, in these case
 | Percentages, such as `percent_off` | always with a decimal point: `10.0`, not `10` |
 | Releasing a schedule whose subscription has an end | `canceled_at` becomes the time of the release |
 | A status that does not exist, as a filter of a list | ignored |
+| `stored_credential_usage` of a charge, from 2026-10-28.endive on | the documentation does not explain it. An invoice that Stripe collects without the customer has `recurring` with a subscription and `unscheduled` without one. Every other payment lacks the field, also with `off_session` |
 | Fields of a Customer | no `next_invoice_sequence` |
 | Fields of a PaymentIntent, an Invoice and a Subscription | a few more than the OpenAPI specification lists. The fake leaves them out |
 
