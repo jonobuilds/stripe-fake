@@ -93,7 +93,7 @@ final readonly class Subscriptions implements Endpoints
 
             return new Response(200, $subscription->toArray($version));
         }
-        if ($invoice !== null && $invoice->total() > 0) {
+        if ($invoice !== null && $invoice->total() > 0 && ! $invoice->isTooSmall()) {
             return $this->startWithPayment($subscription, $customer, $invoice, $behaviour, $params->boolean('off_session'), $params, $version);
         }
 
@@ -155,7 +155,7 @@ final readonly class Subscriptions implements Endpoints
             $invoice->payment = $earlier;
         }
         $params = Parameters::ofPage(RecordedRequest::fromStripePhp('POST', '/v1/checkout/sessions', [], [], 0));
-        $start = fn (): Response => $invoice !== null && $invoice->total() > 0
+        $start = fn (): Response => $invoice !== null && $invoice->total() > 0 && ! $invoice->isTooSmall()
             ? $this->startWithPayment($subscription, $customer, $invoice, $isUnpaid ? 'default_incomplete' : 'allow_incomplete', false, $params, $version)
             : $this->startWithoutPayment($subscription, $customer, $invoice, 'allow_incomplete', $params, $version, isCardNeeded: false);
         $succeeds = new PlannedOutcome(Outcome::Succeeds);
@@ -454,7 +454,7 @@ final readonly class Subscriptions implements Endpoints
         return new Response(200, $subscription->toArray($version));
     }
 
-    /** The credit of the customer pays all of it, or it is too little to charge. */
+    /** The credit of the customer pays all of it. */
     private function startWithBalance(Subscription $subscription, Customer $customer, Invoice $invoice, ApiVersion $version): Response
     {
         $invoice->pay();
@@ -465,7 +465,7 @@ final readonly class Subscriptions implements Endpoints
     }
 
     /**
-     * A trial, or prices that add up to nothing. The card is set up for the payments to come.
+     * A trial, or prices that add up to nothing or to too little to charge. The card is set up for the payments to come.
      *
      * @link https://docs.stripe.com/billing/subscriptions/trials
      *

@@ -347,6 +347,32 @@ final class Invoice
         }
     }
 
+    /** What the next invoice bills because this one is too small to charge. */
+    public function carriedOver(): int
+    {
+        return max(0, $this->settled['ending'] ?? 0);
+    }
+
+    /** Whether the sum is something, but too small to charge. */
+    public function isTooSmall(): bool
+    {
+        $sum = $this->total() + $this->startingBalance();
+
+        return $sum > 0 && ChargeLimits::isTooSmall($sum, $this->currency);
+    }
+
+    /** What is left after a credit note is too small to charge, so nobody has to pay it. */
+    public function leaveIfTooSmall(): int
+    {
+        $rest = $this->amountDue();
+        if ($this->settled === null || ! ChargeLimits::isTooSmall($rest, $this->currency)) {
+            return 0;
+        }
+        $this->settled['due'] -= $rest;
+
+        return $rest;
+    }
+
     /** Whether nothing was left to pay after its credit notes. */
     public function isCredited(): bool
     {

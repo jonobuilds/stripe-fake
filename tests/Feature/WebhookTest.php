@@ -150,7 +150,7 @@ it('sends the events of a payment', function (callable $act, array $types) {
         $id = authorised();
         $fake->nextCapture()->isRejected();
         thrownBy(fn () => stripe()->paymentIntents->capture($id));
-    }, ['payment_intent.created', 'charge.succeeded', 'payment_intent.amount_capturable_updated', ...(Version::isBefore('2025-03-31.basil') ? ['charge.refunded'] : []), 'payment_intent.canceled']],
+    }, ['payment_intent.created', 'charge.succeeded', 'payment_intent.amount_capturable_updated', ...(Version::isBefore('2025-03-31.basil') ? [...(Version::isBefore('2024-10-28.acacia') ? [] : ['refund.created']), 'charge.refunded'] : []), 'payment_intent.canceled']],
     'card detached before it was confirmed' => [function () {
         $card = savedCard($customer = customer());
         $id = stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp', 'customer' => $customer, 'payment_method' => $card])->id;

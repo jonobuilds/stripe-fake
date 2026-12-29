@@ -32,6 +32,9 @@ final class PaymentIntents implements Endpoints
     /** The payment that a customer or the application last tried to make. */
     public ?PaymentIntent $lastAttempted = null;
 
+    /** @var (Closure(Refund): Refund)|null Keeps the refund that Stripe made by itself. */
+    public ?Closure $afterRelease = null;
+
     /** @var array<string, PaymentIntent> */
     private array $payments = [];
 
@@ -284,6 +287,7 @@ final class PaymentIntents implements Endpoints
             $payment->amountFunded = 0;
         }
         $payment->cancel($reason);
+        $this->release($payment);
         $this->events->payment($payment);
         if ($funded > 0) {
             $this->events->afterwards(function () use ($payment, $use): void {
@@ -449,6 +453,7 @@ final class PaymentIntents implements Endpoints
         $planned = $this->captures->take();
         if ($planned?->outcome === Outcome::IsRejected) {
             $payment->expireAuthorisation();
+            $this->release($payment);
             $this->events->payment($payment);
 
             throw StripeError::authorisationExpired($payment, $version);
@@ -687,8 +692,32 @@ final class PaymentIntents implements Endpoints
         $this->captured[] = new Capture($payment->id, $amount, $payment->currency, $payment->account);
         $charge = $payment->latestCharge;
         if ($charge !== null) {
-            $this->connect->pass($payment, $charge, $amount);
+            $this->connect->pass($payment, $charge, $amount, $this->release($payment));
         }
+    }
+
+    /**
+     * Before 2025-03-31.basil, Stripe makes a refund for the money that was held but never taken. Only the one of a canceled payment has events
+     * of its own. Checked in Stripe test mode on 2026-12-29 with 2023-10-16, 2024-09-30.acacia and 2025-02-24.acacia.
+     *
+     * @link https://docs.stripe.com/changelog/basil/2025-03-31/remove-refund-from-partial-capture-and-payment-cancellation-flow
+     */
+    private function release(PaymentIntent $payment): ?Refund
+    {
+        $charge = $payment->latestCharge;
+        $amount = $charge?->released($this->events->version()) ?? 0;
+        if ($charge === null || $amount === 0) {
+            return null;
+        }
+        $charge->release = new Refund($payment, $amount, null, [], isRelease: true);
+        if ($this->afterRelease !== null) {
+            ($this->afterRelease)($charge->release);
+        }
+        if ($payment->status === 'canceled') {
+            $this->events->refundCreated($charge->release);
+        }
+
+        return $charge->release;
     }
 
     public function terms(PaymentIntent $payment, Parameters $params): ConnectTerms

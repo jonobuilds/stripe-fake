@@ -30,14 +30,19 @@ final readonly class Connect
      *
      * @link https://docs.stripe.com/connect/destination-charges
      * @link https://docs.stripe.com/connect/direct-charges
+     *
+     * @param  Refund|null  $release  For the rest of what was held. The balance then gets all of it, and gives the rest back.
      */
-    public function pass(PaymentIntent $payment, Charge $charge, int $amount): void
+    public function pass(PaymentIntent $payment, Charge $charge, int $amount, ?Refund $release = null): void
     {
         $terms = $payment->terms;
         // "we cap the application fee at the captured amount"
         $fee = $terms->fee === null ? 0 : min($terms->fee, $amount);
         $isDirect = $terms->destination === null && $payment->account !== null;
-        $this->balance->add($charge->balanceTransaction, $charge->type() === PaymentTypes::CARD ? 'charge' : 'payment', $charge->id, $amount, $payment->currency, $charge->description, $payment->account, $charge->isAvailable, $isDirect ? $fee : 0);
+        $this->balance->add($charge->balanceTransaction, $charge->type() === PaymentTypes::CARD ? 'charge' : 'payment', $charge->id, $amount + ($release->amount ?? 0), $payment->currency, $charge->description, $payment->account, $charge->isAvailable, $isDirect ? $fee : 0);
+        if ($release !== null) {
+            $this->balance->add($release->balanceTransaction, 'refund', $release->id, -$release->amount, $payment->currency, $release->about(), $payment->account, $charge->isAvailable, reported: 'partial_capture_reversal');
+        }
         if ($isDirect && $fee > 0) {
             $charge->fee = $this->fees->take($fee, $payment->currency, (string) $payment->account, $charge->id, null, $charge->isAvailable);
         }

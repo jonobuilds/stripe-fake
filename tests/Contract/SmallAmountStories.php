@@ -162,6 +162,9 @@ final class SmallAmountStories
                 $customer = $story->customer(null);
                 $price = self::price($story, 10);
                 $id = $story->tell('created', fn () => $sessions->create(['mode' => 'subscription', 'customer' => $customer, 'line_items' => [['price' => $price, 'quantity' => 1]]] + self::THANKS))->id;
+                if (Version::isBefore('2025-03-31.basil')) {
+                    return; // The page of Stripe test mode has an error of its own then.
+                }
                 $story->completes($id);
                 $story->tell('paid', fn () => $story->soon(fn () => $sessions->retrieve($id, ['expand' => ['subscription', 'invoice', 'customer']]), fn ($session): bool => $session->status === 'complete'));
                 self::balance($story, 'at the end', $customer);

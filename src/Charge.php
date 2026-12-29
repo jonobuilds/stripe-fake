@@ -89,6 +89,9 @@ final class Charge
     /** @var list<Refund> */
     private array $refunds = [];
 
+    /** What Stripe made for the money that was held but never taken. */
+    public ?Refund $release = null;
+
     /**
      * @param  array<string, string|null>|null  $failure  The error, when the bank turned it down.
      * @param  bool  $isDelayed  The money takes days to arrive.
@@ -182,10 +185,10 @@ final class Charge
         return ! $this->hasFailed() && $this->payment->amountReceived > 0;
     }
 
-    /** @return list<Refund> */
+    /** @return list<Refund> Oldest first. */
     public function refunds(): array
     {
-        return $this->refunds;
+        return $this->release === null ? $this->refunds : [$this->release, ...$this->refunds];
     }
 
     public function addRefund(Refund $refund): void
@@ -209,7 +212,7 @@ final class Charge
         $isByBank = $this->type() !== PaymentTypes::CARD;
         $isPaid = $this->status() === 'succeeded';
         $returned = array_sum(array_map(fn (Refund $refund): int => $refund->amount, $this->refunds));
-        $released = $this->released($version, $captured);
+        $released = $this->released($version);
 
         return Specification::only('charge', [
             'id' => $this->id,
@@ -272,14 +275,14 @@ final class Charge
      *
      * @link https://docs.stripe.com/changelog/basil/2025-03-31/remove-refund-from-partial-capture-and-payment-cancellation-flow
      */
-    private function released(ApiVersion $version, int $captured): int
+    public function released(ApiVersion $version): int
     {
         if ($this->hasFailed() || $this->type() !== PaymentTypes::CARD) {
             return 0;
         }
         $isOver = in_array($this->payment->status, ['succeeded', 'canceled'], true);
 
-        return $version->isBefore(ApiVersion::March2025) && $this->failure === null && $isOver ? $this->amount - $captured : 0;
+        return $version->isBefore(ApiVersion::March2025) && $this->failure === null && $isOver ? $this->amount - $this->payment->amountReceived : 0;
     }
 
     /**

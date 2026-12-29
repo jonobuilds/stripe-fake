@@ -134,23 +134,26 @@ final class Billing
     }
 
     /**
-     * What an invoice uses or leaves of the balance of the customer.
+     * What an invoice uses of the balance of the customer. An invoice that is too small to charge uses all of it, and leaves the sum for the next
+     * one. The transactions come from Stripe test mode, checked on 2026-12-29.
      *
      * @link https://docs.stripe.com/billing/customer/balance
+     * @link https://docs.stripe.com/api/customer_balance_transactions/object#customer_balance_transaction_object-type
      */
     public function applyBalance(Invoice $invoice): void
     {
-        $this->moveBalance($invoice, $invoice->balanceChange(), 'applied_to_invoice');
+        $left = $invoice->carriedOver();
+        $this->moveBalance($invoice, ['applied_to_invoice' => $invoice->balanceChange() - $left, 'invoice_too_small' => $left]);
     }
 
-    /** @param  'applied_to_invoice'|'unapplied_from_invoice'  $type */
-    private function moveBalance(Invoice $invoice, int $amount, string $type): void
+    /** @param  array<'applied_to_invoice'|'invoice_too_small'|'unapplied_from_invoice', int>  $amounts  By type. */
+    private function moveBalance(Invoice $invoice, array $amounts): void
     {
-        if ($amount !== 0) {
-            $before = clone $invoice->customer;
+        $before = clone $invoice->customer;
+        foreach (array_filter($amounts) as $type => $amount) {
             $invoice->customer->addToBalance($amount, $invoice->currency, $type, $invoice);
-            $this->events->changed('customer.updated', $before, $invoice->customer);
         }
+        $this->events->changed('customer.updated', $before, $invoice->customer);
     }
 
     /** Each account sees only its own subscriptions. */
@@ -256,13 +259,15 @@ final class Billing
     }
 
     /**
-     * A credit note changes what is left to pay. When that is nothing, the invoice is paid.
+     * A credit note changes what is left to pay. When that is nothing, the invoice is paid. So it is when the rest is too small to charge,
+     * which is carried over then. Checked in Stripe test mode on 2026-12-29.
      *
      * @link https://docs.stripe.com/invoicing/integration/programmatic-credit-notes
      */
     public function credit(Invoice $invoice, int $amount, Invoice $before): void
     {
         $invoice->credit($amount);
+        $rest = $invoice->status === 'open' ? $invoice->leaveIfTooSmall() : 0;
         if ($invoice->status !== 'open' || $invoice->amountDue() > 0) {
             $this->events->changed('invoice.updated', $before, $invoice);
 
@@ -271,6 +276,7 @@ final class Billing
         $invoice->pay();
         $this->settled($invoice, $before);
         $this->cancelPayment($invoice);
+        $this->moveBalance($invoice, ['invoice_too_small' => $rest]);
     }
 
     public function creditCustomer(Invoice $invoice, int $amount, string $note): CustomerBalanceTransaction
@@ -366,7 +372,7 @@ final class Billing
             $this->bringBack($invoice);
         }
         $this->cancelPayment($invoice);
-        $this->moveBalance($invoice, -$invoice->balanceChange(), 'unapplied_from_invoice');
+        $this->moveBalance($invoice, ['unapplied_from_invoice' => -$invoice->balanceChange()]);
     }
 
     /** @link https://docs.stripe.com/api/invoices/mark_uncollectible */
@@ -520,7 +526,7 @@ final class Billing
         $this->events->changed('invoice.updated', $before, $invoice);
         $this->events->record('invoice.voided', $invoice);
         $this->cancelPayment($invoice);
-        $this->moveBalance($invoice, -$invoice->balanceChange(), 'unapplied_from_invoice');
+        $this->moveBalance($invoice, ['unapplied_from_invoice' => -$invoice->balanceChange()]);
     }
 
     private function cancelPayment(Invoice $invoice): void
