@@ -5,7 +5,8 @@
 const { spawn } = require('node:child_process');
 
 const isWindows = process.platform === 'win32';
-const name = `stripe-fake-${process.platform}-${process.arch}`;
+// npm does not accept the name of the Windows package without a scope.
+const name = `${isWindows ? '@jonobuilds/' : ''}stripe-fake-${process.platform}-${process.arch}`;
 let program;
 try {
   program = require.resolve(`${name}/stripe-fake${isWindows ? '.exe' : ''}`);

@@ -6,9 +6,11 @@ import { join } from 'node:path';
 
 const [target, program, notices, folder] = process.argv.slice(2);
 const main = JSON.parse(readFileSync(new URL('../npm/stripe-fake/package.json', import.meta.url), 'utf8'));
-const name = `stripe-fake-${target}`;
-if (!folder || !(name in main.optionalDependencies)) {
-  console.error(`Usage: node tools/build-npm.mjs <${Object.keys(main.optionalDependencies).map((each) => each.slice(12)).join('|')}> <program> <notices> <folder>`);
+const names = Object.keys(main.optionalDependencies);
+const targetOf = (name) => name.replace(/^(@jonobuilds\/)?stripe-fake-/, '');
+const name = names.find((each) => targetOf(each) === target);
+if (!folder || !name) {
+  console.error(`Usage: node tools/build-npm.mjs <${names.map(targetOf).join('|')}> <program> <notices> <folder>`);
   process.exit(1);
 }
 
