@@ -137,6 +137,23 @@ it('ends the trial within a phase with a test clock', function () {
         ->and(invoiceOf(under($schedule))->amount_paid)->toBe(1000);
 });
 
+it('begins the next phase as soon as the one before it is over', function () {
+    $clock = stripe()->testHelpers->testClocks->create(['frozen_time' => $start = time()])->id;
+    $customer = stripe()->customers->create(['test_clock' => $clock])->id;
+    stripe()->customers->update($customer, ['invoice_settings' => ['default_payment_method' => savedCard($customer)]]);
+    $price = monthly(3000);
+    $schedule = scheduled([['items' => [['price' => monthly()]], 'end_date' => $start + 10 * DAY], phase($price)], ['customer' => $customer]);
+    $priceAt = function (int $time) use ($clock, $schedule): string {
+        stripe()->testHelpers->testClocks->advance($clock, ['frozen_time' => $time]);
+
+        return under($schedule)->items->data[0]->price->id;
+    };
+
+    expect($priceAt($start + 10 * DAY - 1))->not->toBe($price)
+        ->and($priceAt($start + 10 * DAY + 1))->toBe($price)
+        ->and(seen($schedule)->current_phase->start_date)->toBe($start + 10 * DAY);
+});
+
 it('refuses a trial outside its phase, and an end that Stripe does not take', function (Closure $create) {
     $error = thrownBy($create);
 

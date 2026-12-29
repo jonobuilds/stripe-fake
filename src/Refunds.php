@@ -70,7 +70,7 @@ final class Refunds implements Endpoints
         $isRefundingFee = $params->boolean('refund_application_fee');
         if ($payment->latestCharge !== null) {
             $this->disputes->ensureRefundable($payment->latestCharge);
-            Connect::ensureRefundable($payment->latestCharge, $isReversing, $isRefundingFee);
+            Connect::ensureRefundable($payment->latestCharge, $amount, $isReversing, $isRefundingFee);
         }
 
         $planned = $this->outcomes->take();

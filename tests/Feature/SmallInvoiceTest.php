@@ -62,7 +62,14 @@ it('leaves what a credit note does not cover when that is too small', function (
     expect([$after->status, $after->amount_due, $after->amount_remaining])->toBe(['paid', 0, 0])
         ->and(movesOf($customer))->toBe([['invoice_too_small', 10, 10]])
         ->and(eventTypes())->toContain('invoice.paid')->toContain('payment_intent.canceled')
+        ->and(stripe()->paymentIntents->all()->data[0]->toArray())->toMatchArray(['amount' => 1000, 'status' => 'canceled', 'cancellation_reason' => 'duplicate'])
         ->and($this->fake)->toHaveCapturedTimes(0);
+});
+
+it('asks for less after a credit note that leaves enough', function () {
+    stripe()->creditNotes->create(['invoice' => invoiceFor(member(), 1000)->id, 'amount' => 970]);
+
+    expect(stripe()->paymentIntents->all()->data[0]->amount)->toBe(30);
 });
 
 it('starts a subscription that is too small to charge, and sets up a card', function () {
@@ -104,10 +111,10 @@ it('completes a page in Checkout for a small subscription', function () {
         ->and(stripe()->customers->retrieve($customer)->balance)->toBe(10);
 });
 
-it('says once what a small subscription leaves, with the flexible billing mode', function () {
+it('says once what a small subscription leaves, with the flexible billing mode', function (?string $mode) {
     stripe()->customers->createBalanceTransaction($customer = member(), ['amount' => -990, 'currency' => 'gbp']);
-    $id = stripe()->subscriptions->create(['customer' => $customer, 'items' => [['price' => monthly()]]])->id;
-    $isOlder = Version::isBefore('2025-09-30.clover');
+    $id = stripe()->subscriptions->create(($mode === null ? [] : ['billing_mode' => ['type' => $mode]]) + ['customer' => $customer, 'items' => [['price' => monthly()]]])->id;
+    $isOlder = $mode === null ? Version::isBefore('2025-09-30.clover') : $mode === 'classic';
 
     expect(array_slice(movesOf($customer), 1))->toBe($isOlder ? [['applied_to_invoice', 990, 0], ['invoice_too_small', 10, 10]] : [['invoice_too_small', 1000, 10]]);
 
@@ -116,4 +123,4 @@ it('says once what a small subscription leaves, with the flexible billing mode',
     expect(array_slice(movesOf($customer), $isOlder ? 4 : 3))->toBe($isOlder
         ? [['applied_to_invoice', 990, 0], ['invoice_too_small', 10, 10]]
         : [['invoice_too_small', 10, -980], ['applied_to_invoice', 990, 10]]);
-});
+})->with(['the usual mode' => [null]] + (Version::isBefore('2025-06-30.basil') ? [] : ['classic' => ['classic'], 'flexible' => ['flexible']]));

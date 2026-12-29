@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
+
 /**
  * What the payments of a platform do with the money of connected accounts.
  *
@@ -68,7 +70,7 @@ final readonly class Connect
      *
      * @link https://docs.stripe.com/connect/destination-charges#issue-refunds
      */
-    public static function ensureRefundable(Charge $charge, bool $isReversing, bool $isRefundingFee): void
+    public static function ensureRefundable(Charge $charge, int $amount, bool $isReversing, bool $isRefundingFee): void
     {
         if ($isReversing && $charge->transfer === null) {
             throw StripeError::rule("The transfer of the charge {$charge->id} cannot be reversed, because it has none.");
@@ -78,6 +80,31 @@ final readonly class Connect
         }
         if ($isRefundingFee && $charge->transfer !== null && ! $isReversing) {
             throw StripeError::rule('refund_application_fee also needs reverse_transfer for a payment with a destination.');
+        }
+        if ($charge->mayCaptureAgain) {
+            self::ensureWhole($charge, $amount, $isReversing, $isRefundingFee);
+        }
+    }
+
+    /**
+     * "Stripe doesn't support partial refunds with refund_application_fee=true or reverse_transfer=true." And after "the application fee refund
+     * or transfer reversal endpoints, Stripe doesn't support any further refunds with" them. What it answers then is not documented.
+     *
+     * @link https://docs.stripe.com/payments/multicapture#refunds
+     */
+    private static function ensureWhole(Charge $charge, int $amount, bool $isReversing, bool $isRefundingFee): void
+    {
+        $isPartial = $amount < $charge->payment->amountReceived - $charge->amountRefunded();
+        // Only what is left can be refunded with these parameters, so an earlier part of the fee or the transfer went back by itself.
+        $problem = match (true) {
+            $isPartial && $isRefundingFee => 'a partial refund with refund_application_fee',
+            $isPartial && $isReversing => 'a partial refund with reverse_transfer',
+            $isRefundingFee && $charge->fee?->number('amount_refunded') > 0 => 'refund_application_fee after a part of the fee was refunded',
+            $isReversing && $charge->transfer?->number('amount_reversed') > 0 => 'reverse_transfer after a part of the transfer was reversed',
+            default => null,
+        };
+        if ($problem !== null) {
+            throw UnsupportedRequest::detail('POST', '/v1/refunds', "{$problem}, for a payment with multicapture,");
         }
     }
 

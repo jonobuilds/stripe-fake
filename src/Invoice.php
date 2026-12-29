@@ -384,7 +384,8 @@ final class Invoice
             return;
         }
         $this->creditedBefore += $amount;
-        if ($this->payment !== null && $this->amountDue() > 0) {
+        // A payment that is no longer needed keeps its amount, also when the rest is too small to charge. Checked in Stripe test mode on 2026-12-29.
+        if ($this->payment !== null && ! ChargeLimits::isTooSmall($this->amountDue(), $this->currency)) {
             $this->payment->amount = $this->amountDue();
         }
     }

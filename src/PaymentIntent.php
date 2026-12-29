@@ -144,14 +144,14 @@ final class PaymentIntent
     }
 
     /**
-     * The funds are released and the payment is canceled. The documentation does not name the
-     * cancellation_reason that goes with this, so it stays null.
+     * The funds are released and the payment is canceled.
      *
      * @link https://docs.stripe.com/payments/place-a-hold-on-a-payment-method
+     * @link https://docs.stripe.com/changelog/basil/2025-03-31/remove-refund-from-partial-capture-and-payment-cancellation-flow "expired" replaces "automatic"
      */
-    public function expireAuthorisation(): void
+    public function expireAuthorisation(ApiVersion $version): void
     {
-        $this->cancel(null);
+        $this->cancel($version->isBefore(ApiVersion::March2025) ? 'automatic' : 'expired');
     }
 
     /** @link https://docs.stripe.com/api/payment_intents/cancel */
