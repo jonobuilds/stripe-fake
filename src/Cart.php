@@ -19,6 +19,9 @@ final class Cart
     /** @var array{name: string, address: array<string, string>}|null Where the customer wants it sent. */
     public ?array $sentTo = null;
 
+    /** @var array<string, string|null>|null The address of the customer that automatic tax used, which Stripe then shows instead of the entered one. */
+    public ?array $taxedAt = null;
+
     /**
      * @param  array<string, mixed>  $given  The parameters that made the session.
      * @param  ApiVersion  $version  Of the request that made it.

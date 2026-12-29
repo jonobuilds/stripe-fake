@@ -110,7 +110,9 @@ final readonly class InvoiceLineChanges implements Endpoints
             if ($item === null || $item->invoice !== null || $item->customer !== $invoice->customer->id) {
                 throw StripeError::rule("{$line['invoice_item']} is no pending invoice item of this customer.", 'lines[0][invoice_item]');
             }
+            $invoice->automaticTax?->ensureFits([$item], []);
             $invoice->add($item);
+            $invoice->locate();
 
             return;
         }

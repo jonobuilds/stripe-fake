@@ -16,9 +16,15 @@ namespace JonoBuilds\StripeFake;
  */
 final readonly class Sums
 {
+    /** Where the taxes on the shipping are among those of the lines. */
+    public const SHIPPING = 'shipping';
+
+    /** A percentage has at most four decimal places, so this many parts of a whole count it exactly. */
+    private const PARTS = 1_000_000;
+
     /**
      * @param  array<string, list<array{discount: Discount, amount: int}>>  $discounts  By line.
-     * @param  array<string, list<array{rate: Record, amount: int, taxable: int}>>  $taxes  By line.
+     * @param  array<string, list<array{rate: Record, amount: int, taxable: int, reason: string|null}>>  $taxes  By line.
      */
     private function __construct(
         public array $discounts,
@@ -32,8 +38,10 @@ final readonly class Sums
      * @param  list<Discount>  $discounts  Of the whole invoice.
      * @param  list<Record>  $rates  For the lines without tax rates of their own.
      * @param  array<string, int>  $known  What the only discount takes off some lines, by line.
+     * @param  AutomaticTax|null  $automatic  Which finds the taxes itself when it is on.
+     * @param  array{rate: Record, amount: int}|null  $shipping  What sending it costs, which only automatic tax counts. It is not in the total.
      */
-    public static function of(array $lines, array $discounts, array $rates, array $known = []): self
+    public static function of(array $lines, array $discounts, array $rates, array $known = [], ?AutomaticTax $automatic = null, ?array $shipping = null): self
     {
         $left = $off = $products = $ofItem = [];
         foreach ($lines as $line) {
@@ -64,7 +72,7 @@ final readonly class Sums
         foreach ($lines as $line) {
             $own[$line->id] = $line->item->taxRates === [] ? $rates : $line->item->taxRates;
         }
-        $taxes = self::taxes($own, $left);
+        $taxes = $automatic === null ? self::taxes($own, $left) : self::automatic($automatic, $lines, $left, $shipping);
         $added = 0;
         foreach (array_merge(...array_values($taxes)) as $tax) {
             $added += $tax['rate']->is('inclusive') ? 0 : $tax['amount'];
@@ -83,7 +91,7 @@ final readonly class Sums
     public function inside(?string $line = null): int
     {
         $inside = 0;
-        foreach ($line === null ? array_merge(...array_values($this->taxes)) : $this->taxes[$line] ?? [] as $tax) {
+        foreach ($line === null ? array_merge(...array_values(array_diff_key($this->taxes, [self::SHIPPING => 1]))) : $this->taxes[$line] ?? [] as $tax) {
             $inside += $tax['rate']->is('inclusive') ? $tax['amount'] : 0;
         }
 
@@ -109,7 +117,7 @@ final readonly class Sums
         return array_values($totals);
     }
 
-    /** @return list<array{rate: Record, amount: int, taxable: int}> */
+    /** @return list<array{rate: Record, amount: int, taxable: int, reason: string|null}> */
     public function totalTaxes(): array
     {
         $totals = [];
@@ -120,6 +128,7 @@ final readonly class Sums
                     'rate' => $one['rate'],
                     'amount' => ($totals[$id]['amount'] ?? 0) + $one['amount'],
                     'taxable' => ($totals[$id]['taxable'] ?? 0) + $one['taxable'],
+                    'reason' => $one['reason'],
                 ];
             }
         }
@@ -168,11 +177,92 @@ final readonly class Sums
      * The taxes on one amount.
      *
      * @param  list<Record>  $rates
-     * @return list<array{rate: Record, amount: int, taxable: int}>
+     * @param  string|null  $reason  Why automatic tax took one of these. Null when somebody else chose them.
+     * @return list<array{rate: Record, amount: int, taxable: int, reason: string|null}>
      */
-    public static function taxesOn(int $amount, array $rates): array
+    public static function taxesOn(int $amount, array $rates, ?string $reason = null): array
     {
-        return self::taxes(['one' => $rates], ['one' => $amount])['one'];
+        return $reason === null || $rates === [] ? self::taxes(['one' => $rates], ['one' => $amount])['one'] : self::rounded(['one' => ['rate' => $rates[0], 'reason' => $reason, 'amount' => $amount]])['one'];
+    }
+
+    /**
+     * @param  list<InvoiceLine>  $lines
+     * @param  array<string, int>  $left  What is to pay for each line, after its discounts.
+     * @param  array{rate: Record, amount: int}|null  $shipping
+     * @return array<string, list<array{rate: Record, amount: int, taxable: int, reason: string|null}>>
+     */
+    private static function automatic(AutomaticTax $automatic, array $lines, array $left, ?array $shipping): array
+    {
+        $found = [];
+        foreach ($lines as $line) {
+            $found[$line->id] = [$automatic->on($line->item->price), $left[$line->id]];
+        }
+        if ($shipping !== null) {
+            $found[self::SHIPPING] = [$automatic->onShipping($shipping['rate'], $lines === [] ? '' : $lines[0]->item->price->currency), $shipping['amount']];
+        }
+        $taxed = [];
+        foreach ($found as $id => [$tax, $amount]) {
+            if ($tax !== null) {
+                $taxed[$id] = $tax + ['amount' => $amount];
+            }
+        }
+
+        return self::rounded($taxed) + array_fill_keys(array_keys($found), []);
+    }
+
+    /**
+     * How Stripe Tax rounds. The tax on what is paid and that on what is given back are each rounded as a whole. A half on a line goes down
+     * when that whole is rounded down, and up otherwise. When the lines then come to more or less than the whole, those with the most tax
+     * give or take one unit each. Of lines with the same tax, Stripe does not say which ones do.
+     *
+     * Read from invoices with several lines in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/tax/calculating#rounding
+     *
+     * @param  array<string, array{rate: Record, reason: string, amount: int}>  $lines
+     * @return array<string, list<array{rate: Record, amount: int, taxable: int, reason: string|null}>>
+     */
+    private static function rounded(array $lines): array
+    {
+        $groups = $taxes = [];
+        foreach ($lines as $id => $line) {
+            $taxes[$id] = [['rate' => $line['rate'], 'amount' => 0, 'taxable' => 0, 'reason' => $line['reason']]];
+            if ($line['reason'] === 'standard_rated') {
+                $groups[$line['rate']->id.($line['amount'] < 0 ? '-' : '+')][$id] = $line['amount'];
+            }
+        }
+        foreach ($groups as $amounts) {
+            $rate = $lines[array_key_first($amounts)]['rate'];
+            $parts = self::parts($rate);
+            $whole = self::PARTS + ($rate->is('inclusive') ? $parts : 0);
+            $sum = abs(array_sum($amounts)) * $parts;
+            $isDown = $sum % $whole !== 0 && 2 * ($sum % $whole) < $whole;
+            $group = array_map(fn (int $amount): int => self::divided($amount * $parts, $whole, $isDown), $amounts);
+            $difference = self::divided(array_sum($amounts) * $parts, $whole) - array_sum($group);
+            uasort($group, fn (int $one, int $other): int => abs($other) <=> abs($one));
+            $place = 0;
+            foreach ($group as $id => $tax) {
+                $taxes[$id] = [[
+                    'rate' => $rate,
+                    'amount' => $tax + ($place++ < abs($difference) ? $difference <=> 0 : 0),
+                    'taxable' => $rate->is('inclusive') ? self::divided($amounts[$id] * self::PARTS, $whole) : $amounts[$id],
+                    'reason' => 'standard_rated',
+                ]];
+            }
+        }
+
+        return $taxes;
+    }
+
+    /** The nearest whole number. A half goes away from zero, or towards it. */
+    private static function divided(int $sum, int $by, bool $isHalfDown = false): int
+    {
+        return ($sum < 0 ? -1 : 1) * intdiv(2 * abs($sum) + $by - ($isHalfDown ? 1 : 0), 2 * $by);
+    }
+
+    private static function parts(Record $rate): int
+    {
+        return Rounding::nearest(self::part($rate) * self::PARTS);
     }
 
     /**
@@ -181,7 +271,7 @@ final readonly class Sums
      *
      * @param  array<string, list<Record>>  $rates  Of each line.
      * @param  array<string, int>  $left  What is to pay for each line, after its discounts.
-     * @return array<string, list<array{rate: Record, amount: int, taxable: int}>>
+     * @return array<string, list<array{rate: Record, amount: int, taxable: int, reason: string|null}>>
      */
     private static function taxes(array $rates, array $left): array
     {
@@ -209,7 +299,7 @@ final readonly class Sums
         }
         foreach ($rounded as $id => $ofLines) {
             foreach ($ofLines as $line => $amount) {
-                $taxes[$line][] = ['rate' => $known[$id], 'amount' => $amount, 'taxable' => $known[$id]->is('inclusive') ? $adjusted[$line] : $net[$line]];
+                $taxes[$line][] = ['rate' => $known[$id], 'amount' => $amount, 'taxable' => $known[$id]->is('inclusive') ? $adjusted[$line] : $net[$line], 'reason' => null];
             }
         }
 

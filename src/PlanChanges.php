@@ -380,6 +380,12 @@ final readonly class PlanChanges
     {
         $customer = $this->customer($subscription);
         $invoice = Invoice::ofChange($subscription, $customer, 'subscription_update', $lines);
+        if ($invoice->automaticTax?->isLocated() === false) { // Checked in Stripe test mode on 2026-12-29.
+            $invoice->letGo();
+            $subscription->restore($before);
+
+            throw StripeError::unknownTaxLocation();
+        }
         if ($invoice->isSent() || $change->isLater) {
             $invoice->collectLater();
             $this->settle($subscription, $before, $invoice, $change, $new, $endsTrial);

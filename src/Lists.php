@@ -56,7 +56,9 @@ final readonly class Lists implements Endpoints
         $given = Input::read($request, $version, $endpoint);
         $all = [];
         foreach (array_reverse($this->library->all($kind, $owner ?? $request->account())) as $id => $object) {
-            $all[$id] = (object) Library::show($object, $version);
+            if (! $object instanceof Record || ! $object->is('_isByStripe')) { // Like the tax rates of automatic tax.
+                $all[$id] = (object) Library::show($object, $version);
+            }
         }
         foreach ($given as $name => $value) {
             if (! isset($filters[$name]) && ! in_array($name, [...Page::PARAMETERS, 'created'], true)) {

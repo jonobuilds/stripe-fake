@@ -15,7 +15,7 @@ Most of the fake was compared with Stripe test mode, on both API versions. These
 - payments by Klarna, Pay by Bank and TWINT after the customer has gone to their page
 - refunds that fail later
 - connected accounts made with `/v1/accounts`, and the fees and transfers of subscriptions, invoices, Checkout and quotes. Those of payments, and accounts below `/v2`, were compared
-- Stripe Tax, reviews, webhook endpoints, payment method domains and configurations, and balance settings
+- the Stripe Tax API, reviews, webhook endpoints, payment method domains and configurations, and balance settings
 - payouts that fail or are reversed, and top-ups
 - authorisations that expired
 - failed connections and rate limits

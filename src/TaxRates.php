@@ -13,7 +13,43 @@ namespace JonoBuilds\StripeFake;
  */
 final readonly class TaxRates
 {
-    public function __construct(private Library $library) {}
+    public function __construct(private Library $library, private Tax $tax) {}
+
+    /**
+     * Whether a request switches automatic tax on.
+     *
+     * @link https://docs.stripe.com/api/invoices/create#create_invoice-automatic_tax
+     *
+     * @param  AutomaticTax|null  $current  What stays when the request does not say.
+     */
+    public function automatic(Parameters $params, ?AutomaticTax $current = null): ?AutomaticTax
+    {
+        if (! $params->has('automatic_tax')) {
+            return $current;
+        }
+        $given = $params->nested('automatic_tax', ['enabled', 'liability']);
+        $given->required('enabled');
+        if ($given->nested('liability', ['type', 'account'])->oneOf('type', ['self']) !== null && $given->nested('liability', ['type', 'account'])->has('account')) {
+            throw $given->unsupported('automatic_tax[liability][account]');
+        }
+
+        return $given->boolean('enabled') ? $current ?? $this->tax->automatic() : null;
+    }
+
+    /**
+     * The same for what Input has read.
+     *
+     * @param  array<array-key, mixed>  $given
+     */
+    public function automaticIn(array $given, RecordedRequest $request): ?AutomaticTax
+    {
+        $wanted = is_array($given['automatic_tax'] ?? null) ? $given['automatic_tax'] : [];
+        if (is_array($wanted['liability'] ?? null) && ($wanted['liability']['type'] ?? 'self') !== 'self') {
+            throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, 'automatic_tax[liability][type]=account');
+        }
+
+        return ($wanted['enabled'] ?? false) === true ? $this->tax->automatic() : null;
+    }
 
     /**
      * @param  list<Record>  $current  What stays when the request does not name any.

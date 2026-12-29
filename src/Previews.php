@@ -40,7 +40,7 @@ final readonly class Previews implements Endpoints
     /** @link https://docs.stripe.com/api/invoices/upcoming?api-version=2023-08-16 */
     public function upcoming(RecordedRequest $request, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::UPCOMING, ['coupon', 'currency', 'customer', 'discounts', 'subscription', ...array_map(fn (string $name): string => "subscription_{$name}", self::DETAILS)]);
+        $params = Parameters::read($request, $version, self::UPCOMING, ['automatic_tax', 'coupon', 'currency', 'customer', 'customer_details', 'discounts', 'subscription', ...array_map(fn (string $name): string => "subscription_{$name}", self::DETAILS)]);
 
         return $this->answer($request, $params, $params, 'subscription_', $version);
     }
@@ -55,7 +55,7 @@ final readonly class Previews implements Endpoints
 
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::CREATE, ['coupon', 'currency', 'customer', 'discounts', 'subscription', 'subscription_details']);
+        $params = Parameters::read($request, $version, self::CREATE, ['automatic_tax', 'coupon', 'currency', 'customer', 'customer_details', 'discounts', 'subscription', 'subscription_details']);
         if (! $params->has('subscription') && ! $params->has('subscription_details')) {
             throw StripeError::billingRule('A preview needs a subscription, or the subscription_details[items] of a new one.');
         }
@@ -87,9 +87,7 @@ final readonly class Previews implements Endpoints
             throw StripeError::billingRule('A preview of a subscription that exists uses the billing mode of that subscription.');
         }
         $customer ??= $subscription === null ? null : $this->vault->customer($subscription->customer, $request->account());
-        if ($customer === null) {
-            throw StripeError::missingInvoiceCustomer();
-        }
+        $customer = $this->described($customer, $params, $request->account()) ?? throw StripeError::missingInvoiceCustomer();
         $preview = $subscription === null
             ? $this->ofNew($customer, $params, $details, $prefix, $version)
             : $this->ofChange($this->reduced($subscription, $params, $details, $prefix, $version), $customer, $this->reader->change($subscription, $details, $version, $prefix), $subscription, $details, $prefix, $version);
@@ -103,6 +101,28 @@ final readonly class Previews implements Endpoints
         return new Response(200, $body);
     }
 
+    /**
+     * The customer with the address that the request gives, or somebody who does not exist yet.
+     *
+     * Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/api/invoices/create_preview#create_create_preview-customer_details
+     */
+    private function described(?Customer $customer, Parameters $params, ?string $account): ?Customer
+    {
+        if (! $params->has('customer_details')) {
+            return $customer;
+        }
+        $details = $params->nested('customer_details', ['address', 'shipping', 'tax', 'tax_exempt']);
+        $described = $customer === null ? new Customer($account) : clone $customer;
+        $described->address = $details->has('address') ? Customers::address($details) : $described->address;
+        $described->shipping = Customers::shipping($described, $details);
+        $described->ipAddress = $details->nested('tax', ['ip_address'])->notEmpty('ip_address') ?? $described->ipAddress;
+        $described->taxExempt = $details->oneOf('tax_exempt', ['exempt', 'none', 'reverse']) ?? $described->taxExempt;
+
+        return $described;
+    }
+
     private function ofNew(Customer $customer, Parameters $params, Parameters $details, string $prefix, ApiVersion $version): Invoice
     {
         $now = max([time(), ...array_map(fn (Subscription $other): int => $other->now(), array_values($this->billing->running($customer->id)))]); // Their subscriptions share one time.
@@ -112,6 +132,7 @@ final readonly class Previews implements Endpoints
         $mode = BillingMode::read($details, $version);
         $items = $this->reader->newItems($details, $customer, $now, $mode, "{$prefix}items", $params->string('currency') ?? $customer->currency); // Checked in Stripe test mode on 2026-12-29.
         $subscription = $this->reduced(new Subscription($customer->id, $items[0]->price->currency, $items, $now, null, $customer->account, $mode), $params, $details, $prefix, $version);
+        $subscription->automaticTax?->ensureFits($items, $subscription->taxRates);
 
         return Invoice::preview($subscription, $customer, 'subscription_create', $this->catalogue->invoiceLines($subscription), ['start' => $now, 'end' => $now], isLater: false, from: $now);
     }
@@ -122,6 +143,7 @@ final readonly class Previews implements Endpoints
         $subscription = clone $real;
         $subscription->discounts = $this->discounts->readFor($params, Purchase::of($real), $version, $real->discounts);
         $subscription->taxRates = $this->taxRates->read($details, "{$prefix}default_tax_rates", $real->account, $real->taxRates);
+        $subscription->automaticTax = $this->taxRates->automatic($params, $real->automaticTax);
         $subscription->ownDiscounts();
 
         return $subscription;
@@ -135,6 +157,7 @@ final readonly class Previews implements Endpoints
         if ($details->boolean("{$prefix}cancel_now")) {
             return $this->ofEnd($subscription, $customer, $change, $real, $details, $prefix);
         }
+        $subscription->automaticTax?->ensureFits($change->items, $subscription->taxRates);
         $oldEnd = $subscription->periodEnd;
         $this->terms->end($subscription, $details, $prefix);
         $moved = $this->changes->moveEnd($subscription, $oldEnd, $change->proration !== 'none', $version);

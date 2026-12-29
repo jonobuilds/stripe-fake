@@ -95,7 +95,7 @@ final class StripeFake
         $tax = new Tax($library, $events, $vault, $catalogue);
         $taxIds = new TaxIds($library, $vault, $events);
         $discounts = new Discounts($library, $events);
-        $taxRates = new TaxRates($library);
+        $taxRates = new TaxRates($library, $tax);
         $planReader = new PlanReader($catalogue, $discounts, $taxRates);
         $periods = new Periods($catalogue);
         $planChanges = new PlanChanges($vault, $catalogue, $periods, $billing, $paymentIntents, $discounts, $events);
@@ -123,8 +123,8 @@ final class StripeFake
         $inside = new Inside;
         $basketReader = new BasketReader($library, $catalogue);
         $shippingRates = new ShippingRates($library, $events);
-        $checkout = new Checkout($library, $vault, $billing, $paymentIntents, $setupIntents, $subscriptions, $basketReader, $discounts, $shippingRates, $events, $inside, $accounts, new CheckoutDates($terms, $periods, $accounts));
-        $paymentLinks = new PaymentLinks($library, $events, $basketReader, $shippingRates, $checkout);
+        $checkout = new Checkout($library, $vault, $billing, $paymentIntents, $setupIntents, $subscriptions, $basketReader, $discounts, $shippingRates, $events, $inside, $accounts, new CheckoutDates($terms, $periods, $accounts), $taxRates);
+        $paymentLinks = new PaymentLinks($library, $events, $basketReader, $shippingRates, $checkout, $taxRates);
         $renewals = new Renewals($vault, $periods, $billing, $paymentIntents, $setupIntents, $events, $discounts, $catalogue);
         $schedules = new SubscriptionSchedules($library, $vault, $catalogue, $billing, $subscriptions, $renewals, $taxRates, $events);
         $invoiceItems = new InvoiceItems($vault, $catalogue, $billing, $planReader, $events, $discounts, $taxRates);
@@ -140,7 +140,7 @@ final class StripeFake
         $endpoints = [
             $paymentIntents,
             $refunds,
-            new Customers($vault, $events, $billing, $discounts, $library, $taxIds, $cash),
+            new Customers($vault, $events, $billing, $discounts, $library, $taxIds, $cash, $tax),
             $taxIds,
             new EventEndpoints($library, $events),
             $thinEvents,
@@ -200,7 +200,7 @@ final class StripeFake
             $shippingRates,
             new CustomerPortal($library, $events, $vault),
             $schedules,
-            new Quotes($library, $vault, $billing, $subscriptions, $schedules, $basketReader, $discounts, $events, $accounts),
+            new Quotes($library, $vault, $billing, $subscriptions, $schedules, $basketReader, $discounts, $events, $accounts, $taxRates),
             new CreditNotes($library, $billing, $taxRates, $events, $inside),
             new Lists($library),
             new Search($library),
@@ -499,16 +499,19 @@ final class StripeFake
     }
 
     /**
-     * What Stripe Tax charges from now on, wherever the customer is. The fake knows no tax rates.
+     * What Stripe Tax charges from now on, also with automatic_tax. The fake knows no tax rates.
      *
-     * @link https://docs.stripe.com/tax/custom
+     * Without a country it is the tax everywhere. When you only name countries, Stripe Tax collects nothing in any other one.
+     *
+     * @link https://docs.stripe.com/tax/set-up
      *
      * @param  float  $percentage  Such as 20.
      * @param  string  $type  What Stripe calls the tax, such as vat, gst or sales_tax.
+     * @param  string|null  $country  Where the customer is, such as GB. Call it again for another country.
      */
-    public function chargesTax(float $percentage, string $type = 'vat'): void
+    public function chargesTax(float $percentage, string $type = 'vat', ?string $country = null): void
     {
-        $this->tax->charge($percentage, $type);
+        $this->tax->charge($percentage, $type, $country);
     }
 
     /**

@@ -182,6 +182,7 @@ final readonly class BasketReader
         $product->images = array_values(array_filter(is_array($data['images'] ?? null) ? $data['images'] : [], is_string(...)));
         $product->metadata = is_array($data['metadata'] ?? null) ? $data['metadata'] : [];
         $product->unitLabel = is_string($data['unit_label'] ?? null) ? $data['unit_label'] : null;
+        $product->taxCode = is_string($data['tax_code'] ?? null) && $data['tax_code'] !== '' ? TaxCodes::ensure($data['tax_code']) : null;
         $product->isActive = false;
         $this->catalogue->add($product);
 

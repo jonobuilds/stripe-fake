@@ -44,6 +44,12 @@ final readonly class BillingDetails
         return ($this->contact['email'] ?? '') === '' ? null : $this->contact['email'];
     }
 
+    /** @return array<string, string> */
+    public function address(): array
+    {
+        return $this->address;
+    }
+
     /** @return array<string, mixed> */
     public function toArray(ApiVersion $version): array
     {

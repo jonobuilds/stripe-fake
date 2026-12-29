@@ -74,7 +74,7 @@ final class Story
     /** @return array<string, Closure(self): void> */
     public static function all(): array
     {
-        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...CreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...DebitStories::all()];
+        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...CreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...DebitStories::all(), ...AutomaticTaxStories::all()];
     }
 
     /** @return array<string, mixed> The whole story. */
@@ -253,6 +253,14 @@ final class Story
         return $saved;
     }
 
+    /** @param  Closure(StripeFake): mixed  $do  What a test says to the fake, and an account of Stripe knows. */
+    public function inTheFake(Closure $do): void
+    {
+        if ($this->fake !== null) {
+            $do($this->fake);
+        }
+    }
+
     public function isReal(): bool
     {
         return $this->fake === null;
@@ -361,6 +369,9 @@ final class Story
         $seen = [];
         if (is_string($values['id'] ?? null) && is_string($values['object'] ?? null)) {
             $this->met[$values['id']] ??= $values['object'];
+        }
+        if (($values['object'] ?? null) === 'tax_rate' && ($values['jurisdiction'] ?? null) === 'United Kingdom') { // Stripe made it, perhaps long ago for another invoice.
+            unset($values['created']);
         }
         foreach ($values as $name => $value) {
             if (in_array($name, self::LEFT_OUT, true) || ($name === 'payment_method' && is_array($value))) {

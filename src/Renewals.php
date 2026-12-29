@@ -165,8 +165,12 @@ final readonly class Renewals
      */
     private function finish(Invoice $invoice, Customer $customer): void
     {
+        $this->withTax($invoice, fn (Invoice $draft) => $this->finishAll($invoice, $draft, $customer));
+    }
+
+    private function finishAll(Invoice $invoice, Invoice $draft, Customer $customer): void
+    {
         $subscription = $this->subscription($invoice);
-        $draft = clone $invoice;
         $invoice->finalize($customer->nextInvoiceNumber());
         $this->billing->applyBalance($invoice);
         if ($invoice->amountDue() === 0) {
@@ -300,9 +304,41 @@ final readonly class Renewals
         }
     }
 
-    private function collect(Subscription $subscription, Invoice $invoice, Customer $customer, ?PlannedOutcome $chosen): void
+    /**
+     * Makes an invoice final. When nobody knows any more where the customer is, Stripe bills them without tax, and no longer looks it up for the
+     * subscription. It tells about the subscription after it has told about the invoice. Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/tax/customer-locations#finalizing-invoices-with-finalization-failures
+     *
+     * @param  Closure(Invoice): void  $finalize  Given the invoice as it was.
+     */
+    private function withTax(Invoice $invoice, Closure $finalize): void
     {
         $draft = clone $invoice;
+        $invoice->locate();
+        $isLost = $invoice->automaticTax?->isLocated() === false;
+        if ($isLost) {
+            $invoice->automaticTax = null;
+            $invoice->taxStoppedFor = 'finalization_requires_location_inputs';
+        }
+        $finalize($draft);
+        if ($isLost) {
+            $subscription = $this->subscription($invoice);
+            $before = clone $subscription;
+            $subscription->automaticTax = null;
+            $subscription->taxStoppedFor = 'requires_location_inputs';
+            $this->events->changed('customer.subscription.updated', $before, $subscription);
+            $this->billing->tellSchedule($subscription);
+        }
+    }
+
+    private function collect(Subscription $subscription, Invoice $invoice, Customer $customer, ?PlannedOutcome $chosen): void
+    {
+        $this->withTax($invoice, fn (Invoice $draft) => $this->collectAll($subscription, $invoice, $draft, $customer, $chosen));
+    }
+
+    private function collectAll(Subscription $subscription, Invoice $invoice, Invoice $draft, Customer $customer, ?PlannedOutcome $chosen): void
+    {
         $invoice->finalize($customer->nextInvoiceNumber());
         $this->billing->applyBalance($invoice);
         if ($invoice->amountDue() === 0) {

@@ -40,13 +40,13 @@ final readonly class Subscriptions implements Endpoints
     private const LONGEST_DESCRIPTION = 500;
 
     private const FOR_NEW = [
-        'add_invoice_items', 'application_fee_percent', 'backdate_start_date', 'billing_mode', 'billing_cycle_anchor', 'billing_cycle_anchor_config', 'cancel_at', 'cancel_at_period_end', 'collection_method',
+        'add_invoice_items', 'application_fee_percent', 'automatic_tax', 'backdate_start_date', 'billing_mode', 'billing_cycle_anchor', 'billing_cycle_anchor_config', 'cancel_at', 'cancel_at_period_end', 'collection_method',
         'coupon', 'currency', 'customer', 'days_until_due', 'default_payment_method', 'default_tax_rates', 'description', 'discounts',
         'items', 'metadata', 'off_session', 'on_behalf_of', 'payment_behavior', 'payment_settings', 'promotion_code', 'proration_behavior', 'transfer_data', 'trial_end', 'trial_period_days', 'trial_settings',
     ];
 
     private const FOR_CHANGE = [
-        'application_fee_percent', 'billing_cycle_anchor', 'cancel_at', 'cancel_at_period_end', 'cancellation_details', 'collection_method', 'coupon', 'days_until_due', 'default_payment_method',
+        'application_fee_percent', 'automatic_tax', 'billing_cycle_anchor', 'cancel_at', 'cancel_at_period_end', 'cancellation_details', 'collection_method', 'coupon', 'days_until_due', 'default_payment_method',
         'default_tax_rates', 'description', 'discounts', 'items', 'metadata', 'off_session', 'on_behalf_of', 'pause_collection', 'payment_behavior', 'payment_settings', 'promotion_code', 'proration_behavior', 'proration_date', 'transfer_data', 'trial_end', 'trial_settings',
     ];
 
@@ -134,12 +134,28 @@ final readonly class Subscriptions implements Endpoints
         }
 
         $subscription->taxRates = $this->taxRates->read($params, 'default_tax_rates', $account);
+        $subscription->automaticTax = $this->taxRates->automatic($params);
         $subscription->discounts = $this->discounts->readFor($params, Purchase::of($subscription), $version);
         $subscription->ownDiscounts();
 
-        $invoice = $this->firstInvoice($subscription, $customer, $this->reader->fees($params, $subscription), $isProrated, $version);
+        $fees = $this->reader->fees($params, $subscription);
+        $this->ensureTaxable($subscription, $customer, [...$items, ...$fees]);
+        $invoice = $this->firstInvoice($subscription, $customer, $fees, $isProrated, $version);
 
         return [$subscription, $customer, $invoice];
+    }
+
+    /**
+     * Automatic tax needs a place and prices that say whether tax is in them. Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/tax/subscriptions
+     *
+     * @param  list<InvoiceItem|SubscriptionItem>  $items
+     */
+    private function ensureTaxable(Subscription $subscription, Customer $customer, array $items): void
+    {
+        $subscription->automaticTax?->ensureFits($items, $subscription->taxRates);
+        $subscription->automaticTax?->at($customer, $subscription->defaultPaymentMethod)->ensureLocated();
     }
 
     /**
@@ -353,6 +369,11 @@ final readonly class Subscriptions implements Endpoints
         $changed = clone $subscription;
         $this->change($changed, $params, $version);
         $plan = $this->reader->change($subscription, $params, $version);
+        $changed->automaticTax?->ensureFits($plan->items, $changed->taxRates);
+        $payer = $this->vault->customer($subscription->customer, $subscription->account);
+        if ($subscription->automaticTax === null && $payer !== null) { // One that has it already can go on without a place until it is billed.
+            $changed->automaticTax?->at($payer, $params->notEmpty('default_payment_method') ?? $subscription->defaultPaymentMethod)->ensureLocated();
+        }
         $this->changes->ensurePossible($changed, $subscription->periodEnd, $plan, $params, $version);
         $newCard = null;
         if ($params->has('default_payment_method')) {
@@ -475,6 +496,8 @@ final readonly class Subscriptions implements Endpoints
     private function change(Subscription $subscription, Parameters $params, ApiVersion $version): void
     {
         $subscription->taxRates = $this->taxRates->read($params, 'default_tax_rates', $subscription->account, $subscription->taxRates);
+        $subscription->automaticTax = $this->taxRates->automatic($params, $subscription->automaticTax);
+        $subscription->taxStoppedFor = $params->has('automatic_tax') ? null : $subscription->taxStoppedFor;
         $subscription->discounts = $this->discounts->readFor($params, Purchase::of($subscription), $version, $subscription->discounts);
         $subscription->metadata = Metadata::merge($subscription->metadata, $params->metadata());
         if ($params->has('description')) {

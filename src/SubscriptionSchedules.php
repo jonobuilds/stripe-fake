@@ -768,6 +768,9 @@ final class SubscriptionSchedules implements Endpoints
      */
     private function phaseOf(Subscription $subscription, int $start, int $end, bool $isChanged = false): array
     {
+        if ($subscription->automaticTax !== null) {
+            throw new StripeFakeException("The subscription {$subscription->id} has automatic tax. stripe-fake does not support automatic_tax in subscription schedules yet.");
+        }
         $trial = $subscription->isTrialPeriod() && $subscription->trialEnd > $start ? $subscription->trialEnd : null;
 
         return [
