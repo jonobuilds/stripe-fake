@@ -702,6 +702,12 @@ final class StripeError extends Exception
         return self::invalidRequest(400, 'parameter_missing', 'An invoice, and an item of one, needs a customer.');
     }
 
+    /** Even for an ID that no preview has. Checked in Stripe test mode on 2026-12-29. */
+    public static function previewIsFixed(?string $param): self
+    {
+        return self::invalidRequest(400, null, 'This invoice is a preview, so nothing can be done with it but read it.', $param)->stored(ErrorStorage::Undocumented);
+    }
+
     /** @link https://docs.stripe.com/error-codes#invoice-upcoming-none */
     public static function nothingUpcoming(): self
     {

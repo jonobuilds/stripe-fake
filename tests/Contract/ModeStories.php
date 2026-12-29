@@ -184,6 +184,18 @@ final class ModeStories
                 $story->tell('migrated', fn () => $stripe->subscriptions->migrate($subscription->id, self::mode('flexible')));
                 $story->tell('both migrated', $modes);
             }),
+            'read a preview again' => self::story(self::mode('classic'), function (Story $story, Subscription $subscription): void {
+                $invoices = $story->stripe->invoices;
+                $change = ['items' => [['id' => $subscription->items->data[0]->id, 'quantity' => 3]], 'proration_date' => self::now($subscription)];
+                $made = PlanStories::preview($story->stripe, ['subscription' => $subscription->id], $change);
+                $story->stripe->subscriptions->update($subscription->id, ['metadata' => ['size' => 'large']]);
+                $story->tell('read again', fn () => $invoices->retrieve((string) $made->id));
+                $story->tell('with its payments', fn () => $invoices->retrieve((string) $made->id, ['expand' => ['payments', 'discounts']]));
+                $story->tell('its lines', fn () => $invoices->allLines((string) $made->id));
+                foreach (['update', 'finalizeInvoice', 'pay', 'sendInvoice', 'voidInvoice', 'markUncollectible', 'delete', 'retrieve', 'allLines'] as $call) {
+                    $story->tell($call, fn () => $invoices->$call((string) $made->id));
+                }
+            }),
             'mistakes in a billing mode' => self::story([], function (Story $story, Subscription $subscription, string $customer): void {
                 $stripe = $story->stripe;
                 $price = SubscriptionScenarios::price($stripe);

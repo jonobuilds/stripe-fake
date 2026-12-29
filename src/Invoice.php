@@ -109,6 +109,9 @@ final class Invoice
     /** Only a preview has none. */
     public bool $isPreview = false;
 
+    /** Whether the preview has an ID, by which it can be read again. The older endpoint for previews gives none. */
+    public bool $isKept = false;
+
     /** Whether the ID of a preview says that it is one. */
     public bool $isUpcoming = true;
 
@@ -621,6 +624,7 @@ final class Invoice
             return ['id' => $this->id, 'object' => 'invoice', 'deleted' => true];
         }
         $isOlder = $version->isBefore(ApiVersion::March2025);
+        $isNameless = $this->isPreview && ! $this->isKept;
         $isDraft = $this->status === 'draft';
         $terms = $this->connectTerms();
         $due = $this->amountDue();
@@ -632,7 +636,7 @@ final class Invoice
         $taxes = $sums->totalTaxes();
 
         $invoice = Specification::only('invoice', [
-            ...($this->isPreview ? ($isOlder ? [] : ['id' => $this->shownId()]) : ['id' => $this->id]),
+            ...($isNameless ? [] : ['id' => $this->shownId()]),
             'object' => 'invoice',
             'account_country' => null, // The country and name of your business.
             'account_name' => null,
@@ -644,7 +648,7 @@ final class Invoice
             'application' => $this->account === null ? null : Accounts::APPLICATION,
             'attempt_count' => $this->attemptCount,
             'attempted' => $this->isAttempted,
-            ...($this->isPreview && $isOlder ? [] : ['auto_advance' => $this->isCollecting && ($isOlder || $this->isLater || $this->isLast)]),
+            ...($isNameless ? [] : ['auto_advance' => $this->isCollecting && ($this->isLater || $this->isLast)]),
             'automatic_tax' => ['enabled' => false, 'status' => null, 'disabled_reason' => null, 'liability' => null, 'provider' => null],
             'billing_reason' => $this->reason,
             'collection_method' => $this->collectionMethod,
@@ -665,7 +669,7 @@ final class Invoice
             'ending_balance' => $this->isLast ? null : ($this->isPreview ? min(0, $total + $this->startingBalance()) : $this->settled['ending'] ?? null),
             'footer' => $this->footer,
             'from_invoice' => null,
-            ...($this->isPreview && $isOlder ? [] : [
+            ...($isNameless ? [] : [
                 'hosted_invoice_url' => $isDraft ? null : "https://invoice.stripe.com/i/{$this->id}",
                 'invoice_pdf' => $isDraft ? null : "https://pay.stripe.com/invoice/{$this->id}/pdf",
             ]),
@@ -675,7 +679,7 @@ final class Invoice
                 'object' => 'list',
                 'data' => array_map(fn (InvoiceLine $line): array => $line->toArray($this, $version, $sums), $this->lines),
                 'has_more' => false,
-                'url' => "/v1/invoices/{$this->id}/lines",
+                'url' => "/v1/invoices/{$this->shownId()}/lines",
             ],
             'livemode' => false,
             'metadata' => (object) $this->metadata,
@@ -730,6 +734,6 @@ final class Invoice
             'total_taxes' => InvoiceLine::taxes($taxes),
         ], $version);
 
-        return $this->isPreview && $isOlder ? array_diff_key($invoice, ['hosted_invoice_url' => 1, 'invoice_pdf' => 1]) : $invoice;
+        return $isNameless ? array_diff_key($invoice, ['hosted_invoice_url' => 1, 'invoice_pdf' => 1]) : $invoice;
     }
 }

@@ -49,18 +49,8 @@ final readonly class Previews implements Endpoints
     private function lines(RecordedRequest $request, ApiVersion $version): Response
     {
         $params = array_diff_key($request->params, array_flip(Page::PARAMETERS));
-        $lines = $this->upcoming($request->through('GET', '/v1/invoices/upcoming', $params), $version)->body['lines'] ?? [];
-        $lines = array_filter(is_array($lines) && is_array($lines['data'] ?? null) ? $lines['data'] : [], is_array(...));
 
-        $shown = [];
-        foreach ($lines as $line) {
-            $shown[is_string($line['id'] ?? null) ? $line['id'] : ''] = (object) $line;
-        }
-
-        return Page::inOrder(
-            $shown, fn (): bool => true, fn (object $line): array => Library::named((array) $line),
-            Parameters::ofPage($request), $request->path, fn (string $id, string $name): StripeError => StripeError::refusedValue("The invoice has no line '{$id}'.", $name),
-        );
+        return KeptPreview::page(KeptPreview::linesOf($this->upcoming($request->through('GET', '/v1/invoices/upcoming', $params), $version)->body), Parameters::ofPage($request), $request->path);
     }
 
     public function create(RecordedRequest $request, ApiVersion $version): Response
@@ -70,11 +60,11 @@ final readonly class Previews implements Endpoints
             throw StripeError::billingRule('A preview needs a subscription, or the subscription_details[items] of a new one.');
         }
 
-        return $this->answer($request, $params, $params->nested('subscription_details', self::FOR_PREVIEW), '', $version);
+        return $this->answer($request, $params, $params->nested('subscription_details', self::FOR_PREVIEW), '', $version, isKept: true);
     }
 
     /** @param  Parameters  $details  The change, whose names begin with the prefix. */
-    private function answer(RecordedRequest $request, Parameters $params, Parameters $details, string $prefix, ApiVersion $version): Response
+    private function answer(RecordedRequest $request, Parameters $params, Parameters $details, string $prefix, ApiVersion $version, bool $isKept = false): Response
     {
         $customerId = $params->notEmpty('customer');
         $customer = $customerId === null ? null : $this->vault->customer($customerId, $request->account());
@@ -97,7 +87,13 @@ final readonly class Previews implements Endpoints
             ? $this->ofNew($customer, $params, $details, $prefix, $version)
             : $this->ofChange($this->reduced($subscription, $params, $details, $prefix, $version), $customer, $this->reader->change($subscription, $details, $version, $prefix), $subscription, $details, $prefix, $version);
 
-        return new Response(200, $preview->toArray($version));
+        $preview->isKept = $isKept;
+        $body = $preview->toArray($version);
+        if ($isKept) {
+            $this->billing->keepPreview(new KeptPreview($preview->shownId(), $preview->account, $body, $version));
+        }
+
+        return new Response(200, $body);
     }
 
     private function ofNew(Customer $customer, Parameters $params, Parameters $details, string $prefix, ApiVersion $version): Invoice

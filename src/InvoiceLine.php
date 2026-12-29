@@ -156,7 +156,7 @@ final class InvoiceLine
             },
             'invoice' => match (true) {
                 ! $invoice->isPreview => $invoice->id,
-                $version->isBefore(ApiVersion::March2025) => null, // Checked in Stripe test mode on 2026-12-28.
+                ! $invoice->isKept => null, // Checked in Stripe test mode on 2026-12-28.
                 default => $invoice->shownId(),
             },
             'parent' => $ofSubscription === null ? [

@@ -221,6 +221,43 @@ it('takes a metered price away with its usage', function () {
         ->and(stripe()->invoiceItems->all(['customer' => $subscription->customer, 'pending' => true])->data)->toBe([]);
 });
 
+// Cashier reads its previews again by their ID. Checked in Stripe test mode on 2026-12-29.
+it('reads a preview again, as it was', function () {
+    $subscription = subscribeWithCashier();
+    $preview = stripe()->invoices->createPreview(['subscription' => $subscription->id]);
+    $new = stripe()->invoices->createPreview(['customer' => $subscription->customer, 'subscription_details' => ['items' => [['price' => monthly(700)]]]]);
+    stripe()->subscriptions->update($subscription->id, ['items' => [['id' => $subscription->items->data[0]->id, 'quantity' => 4]], 'metadata' => ['size' => 'large']]);
+    stripe()->customers->update($subscription->customer, ['name' => 'Alex']);
+    stripe()->subscriptions->cancel($subscription->id);
+
+    expect($preview->id)->toStartWith('upcoming_in_')
+        ->and([$preview->auto_advance, $preview->lines->data[0]->invoice, $preview->lines->url])->toBe([true, $preview->id, "/v1/invoices/{$preview->id}/lines"])
+        ->and(stripe()->invoices->retrieve($preview->id, ['expand' => ['discounts', ...(Version::isBefore('2025-03-31.basil') ? [] : ['payments']), 'lines.data.discounts']])->toArray())->toEqual($preview->toArray() + (Version::isBefore('2025-03-31.basil') ? [] : ['payments' => ['object' => 'list', 'data' => [], 'has_more' => false, 'url' => '/v1/invoices/payments']]))
+        ->and(stripe()->invoices->allLines($preview->id)->toArray()['data'])->toEqual($preview->lines->toArray()['data'])
+        ->and(stripe()->invoices->retrieve($new->id)->total)->toBe(700)
+        ->and(array_column(stripe()->invoices->all(['customer' => $subscription->customer])->data, 'id'))->not->toContain($preview->id);
+})->skip(fn () => ! Version::has('Invoice', 'createPreview'), 'There is no such endpoint in this version.');
+
+it('does nothing with a preview but read and delete it', function () {
+    $invoices = stripe()->invoices;
+    $id = $invoices->createPreview(['subscription' => subscribeWithCashier()->id])->id;
+    $calls = [
+        'id' => [fn () => $invoices->update($id, ['description' => 'x']), fn () => $invoices->finalizeInvoice($id), fn () => $invoices->pay($id), fn () => $invoices->pay('upcoming_in_unknown')],
+        'invoice' => [fn () => $invoices->sendInvoice($id)],
+        '' => [fn () => $invoices->voidInvoice($id), fn () => $invoices->markUncollectible($id)],
+    ];
+    foreach ($calls as $param => $all) {
+        foreach ($all as $call) {
+            $error = thrownBy($call);
+            expect($error)->toBeInstanceOf(InvalidRequestException::class)->and([$error->getHttpStatus(), $error->getStripeCode(), $error->getError()->param ?? ''])->toBe([400, null, $param]);
+        }
+    }
+
+    expect($invoices->delete($id)->toArray())->toBe(['id' => $id, 'object' => 'invoice', 'deleted' => true])
+        ->and(thrownBy(fn () => $invoices->retrieve($id))->getHttpStatus())->toBe(404)
+        ->and(thrownBy(fn () => $invoices->delete($id))->getHttpStatus())->toBe(404);
+})->skip(fn () => ! Version::has('Invoice', 'createPreview'), 'There is no such endpoint in this version.');
+
 /** A price that a meter bills, or reported usage before there were meters for it. */
 function usagePrice(int $amount = 5): string
 {

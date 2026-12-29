@@ -26,6 +26,9 @@ final class Billing
     /** @var array<string, Invoice> */
     private array $invoices = [];
 
+    /** @var array<string, KeptPreview> By ID. */
+    private array $previews = [];
+
     /** @var array<string, InvoiceItem> */
     private array $items = [];
 
@@ -89,6 +92,23 @@ final class Billing
         $invoice->isDeleted = true;
         $whole->status = 'deleted'; // Checked in Stripe test mode on 2026-12-28.
         $this->events->record('invoice.deleted', $whole);
+    }
+
+    public function keepPreview(KeptPreview $preview): void
+    {
+        $this->previews[$preview->id] = $preview;
+    }
+
+    public function preview(string $id, ?string $account): ?KeptPreview
+    {
+        $preview = $this->previews[$id] ?? null;
+
+        return $preview?->account === $account ? $preview : null;
+    }
+
+    public function removePreview(KeptPreview $preview): void
+    {
+        unset($this->previews[$preview->id]);
     }
 
     public function item(string $id, ?string $account): ?InvoiceItem
