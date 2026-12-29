@@ -28,14 +28,14 @@ function responses(): array
 
             return stripe()->paymentIntents->retrieve($error->getError()->payment_intent->id);
         }],
-        'captured in part' => ['payment_intent', fn () => stripe()->paymentIntents->capture(authorised(), ['amount_to_capture' => 1])],
+        'captured in part' => ['payment_intent', fn () => stripe()->paymentIntents->capture(authorised(), ['amount_to_capture' => 100])],
         'captured too much' => ['error', fn () => stripe()->paymentIntents->capture(authorised(), ['amount_to_capture' => 10001])],
         'capture refused' => ['error', function () {
             test()->fake->nextCapture()->isRejected();
 
             return stripe()->paymentIntents->capture(authorised());
         }],
-        'updated' => ['payment_intent', fn () => stripe()->paymentIntents->update($new()->id, ['amount' => 5, 'receipt_email' => ''])],
+        'updated' => ['payment_intent', fn () => stripe()->paymentIntents->update($new()->id, ['amount' => 500, 'receipt_email' => ''])],
         'canceled' => ['payment_intent', fn () => stripe()->paymentIntents->cancel($new()->id, ['cancellation_reason' => 'duplicate'])],
         'processing' => ['payment_intent', function () use ($new) {
             test()->fake->nextConfirmation()->staysProcessing();

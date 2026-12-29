@@ -59,7 +59,7 @@ it('fails later, and can then be paid again', function () {
 it('settles the payment that was attempted last, not the one created last', function () {
     $this->fake->nextConfirmation()->staysProcessing();
     $id = stripe()->paymentIntents->create(confirmed())->id;
-    stripe()->paymentIntents->create(['amount' => 1, 'currency' => 'gbp']);
+    stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp']);
     $this->fake->lastPayment()->settles();
 
     expect(stripe()->paymentIntents->retrieve($id)->status)->toBe('succeeded');

@@ -135,9 +135,7 @@ final class Checkout implements Endpoints
         $basket = $this->basket($given, $lines, $request);
         $shipping = $this->shipping->read($given['shipping_options'] ?? null, $request->account());
         $cart = new Cart($given, $basket->with($basket->discounts, $basket->rates, $shipping === [] ? 0 : ShippingRates::amount($shipping[0])), $version);
-        if ($mode === 'payment' && $cart->basket->total() > 0 && Invoice::isTooSmall($cart->basket->total(), $cart->basket->currency())) {
-            throw StripeError::rule('The total of a Checkout Session has to be large enough to charge.', code: 'amount_too_small');
-        }
+        ChargeLimits::ensureTotal($cart->basket->total(), $cart->basket->currency(), $mode === 'subscription');
         $setup = $mode !== 'setup' ? null : $this->inside->make('POST /v1/setup_intents', [
             ...($customer === null ? [] : ['customer' => $customer]),
             ...array_intersect_key($cart->data('setup_intent_data'), array_flip(self::PASSED_ON['setup_intent_data'])),

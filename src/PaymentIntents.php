@@ -71,7 +71,8 @@ final class PaymentIntents implements Endpoints
             'allowed_payment_method_types', 'mandate_data', 'payment_method_data', 'payment_method_options',
         ]);
 
-        $amount = $params->amount('amount', $params->required('amount'));
+        $amount = $params->required('amount');
+        $amount = $amount === '0' ? throw StripeError::nothingToPay() : $params->amount('amount', $amount);
         $currency = $this->currency($params, $params->required('currency'));
 
         $payment = new PaymentIntent(
@@ -95,6 +96,10 @@ final class PaymentIntents implements Endpoints
         $payment->types->ensureFor($params, $currency, $payment->captureMethod, $payment->customer);
 
         $confirm = $params->boolean('confirm');
+        if ($confirm) {
+            $this->ensureReturnUrl($payment, $params);
+        }
+        $this->ensureChargeable($amount, $currency, $params, $request->account());
         foreach ($confirm ? [] : ['mandate_data', 'off_session', 'return_url'] as $name) {
             if ($params->has($name)) {
                 throw StripeError::onlyWhenConfirming($name);
@@ -107,9 +112,6 @@ final class PaymentIntents implements Endpoints
             throw $params->unsupported('confirm=true without a payment_method');
         }
 
-        if ($confirm) {
-            $this->ensureReturnUrl($payment, $params);
-        }
         $new = clone $payment;
         $this->usePaymentMethod($payment, $params);
         $this->payments[$payment->id] = $payment;
@@ -197,7 +199,11 @@ final class PaymentIntents implements Endpoints
 
         // Everything is read before anything changes, so that a refused update leaves the payment as it was.
         $amount = $params->string('amount');
-        $amount = $amount === null ? $payment->amount : $params->amount('amount', $amount);
+        $amount = match ($amount) {
+            null => $payment->amount,
+            '0' => throw StripeError::nothingToPay()->about($payment, $version),
+            default => $params->amount('amount', $amount),
+        };
         $currency = $this->currency($params, $params->string('currency') ?? $payment->currency);
         $captureMethod = $params->oneOf('capture_method', ['automatic', 'automatic_async', 'manual']) ?? $payment->captureMethod;
         $description = $params->string('description') ?? $payment->description;
@@ -210,6 +216,9 @@ final class PaymentIntents implements Endpoints
         $customer = $this->vault->customerFrom($params, $payment->account) ?? $payment->customer;
         if ($payment->customer !== null && $customer !== $payment->customer) {
             throw StripeError::unexpectedState($payment, $version, 'The customer of a PaymentIntent cannot change once it is set.');
+        }
+        if ($params->has('amount') || $params->has('currency')) {
+            $this->ensureChargeable($amount, $currency, $params, $payment->account, fn (StripeError $error): StripeError => $error->about($payment, $version));
         }
         $types = $payment->types->with($params);
         $types->ensureFor($params, $currency, $captureMethod, $customer);
@@ -433,6 +442,7 @@ final class PaymentIntents implements Endpoints
         if ($amount > $payment->amountCapturable) {
             throw StripeError::captureTooLarge($amount, $payment, $version);
         }
+        $this->ensureChargeable($amount, $payment->currency, $params, $payment->account, fn (StripeError $error): StripeError => $error->about($payment, $version));
 
         $terms = $this->terms($payment, $params);
 
@@ -766,6 +776,27 @@ final class PaymentIntents implements Endpoints
         }
 
         return $currency;
+    }
+
+    /**
+     * Refuses an amount that Stripe does not charge.
+     *
+     * @link https://docs.stripe.com/currencies#minimum-and-maximum-charge-amounts
+     *
+     * @param  (Closure(StripeError): StripeError)|null  $describe  Adds the payment to the error, when there is one already.
+     */
+    private function ensureChargeable(int $amount, string $currency, Parameters $params, ?string $account, ?Closure $describe = null): void
+    {
+        try {
+            ChargeLimits::ensure($amount, $currency);
+        } catch (StripeError $error) {
+            $card = $params->string('payment_method');
+            if ($card !== null && $card !== '') {
+                $this->vault->find($card, $account, $params); // Stripe looks for the card first. Checked in Stripe test mode on 2026-12-29.
+            }
+
+            throw $describe === null ? $error : $describe($error);
+        }
     }
 
     private function find(string $id, RecordedRequest $request): PaymentIntent

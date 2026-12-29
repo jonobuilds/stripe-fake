@@ -369,6 +369,26 @@ final class StripeError extends Exception
             ->about($payment, $version)->stored(ErrorStorage::Saved);
     }
 
+    /**
+     * The code, the message and whether there is a param come from Stripe test mode, checked on 2026-12-29. The same idempotency key gives
+     * the error again.
+     *
+     * @link https://docs.stripe.com/error-codes#amount-too-small
+     * @link https://docs.stripe.com/error-codes#amount-too-large
+     *
+     * @param  'amount_too_large'|'amount_too_small'  $code
+     */
+    public static function outsideLimits(string $code, string $message, ?string $param = null): self
+    {
+        return self::invalidRequest(400, $code, $message, $param)->stored(ErrorStorage::Saved);
+    }
+
+    /** What Stripe says about a payment of 0. Checked in Stripe test mode on 2026-12-29. */
+    public static function nothingToPay(): self
+    {
+        return self::invalidRequest(400, 'parameter_invalid_integer', 'The amount must be greater than or equal to the minimum charge amount allowed for your account and the currency set (https://docs.stripe.com/currencies#minimum-and-maximum-charge-amounts).  If you want to save a Payment Method for future use without an immediate payment, use a Setup Intent instead: https://docs.stripe.com/payments/setup-intents', 'amount');
+    }
+
     /** The codes and params differ by kind of mistake in Stripe test mode, checked on 2026-12-28. */
     public static function badCaptureAmount(string $given, PaymentIntent $payment, ApiVersion $version): self
     {

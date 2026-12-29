@@ -41,11 +41,11 @@ it('never charges a card that belongs to another customer', function (?Closure $
 ])->with([
     'create' => [fn (string $card, array $extra) => stripe()->paymentIntents->create(confirmed($card, $extra))],
     'confirm' => [function (string $card, array $extra) {
-        $id = stripe()->paymentIntents->create($extra + ['amount' => 1, 'currency' => 'gbp'])->id;
+        $id = stripe()->paymentIntents->create($extra + ['amount' => 100, 'currency' => 'gbp'])->id;
         stripe()->paymentIntents->confirm($id, ['payment_method' => $card, 'return_url' => 'https://shop.test']);
     }],
     'update' => [function (string $card, array $extra) {
-        $id = stripe()->paymentIntents->create($extra + ['amount' => 1, 'currency' => 'gbp'])->id;
+        $id = stripe()->paymentIntents->create($extra + ['amount' => 100, 'currency' => 'gbp'])->id;
         stripe()->paymentIntents->update($id, ['payment_method' => $card]);
     }],
     'set up' => [fn (string $card, array $extra) => stripe()->setupIntents->create($extra + ['payment_method' => $card])],
@@ -143,7 +143,7 @@ it('stops the test rather than guess', function (Closure $call, string $names) {
     }, 'pm_card_authenticationRequiredOnSetup'],
     'a card that an unfinished payment already names' => [function () {
         $card = stripe()->paymentMethods->retrieve('pm_card_visa')->id;
-        stripe()->paymentIntents->create(['amount' => 1, 'currency' => 'gbp', 'payment_method' => $card]);
+        stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp', 'payment_method' => $card]);
         stripe()->paymentIntents->create(confirmed($card));
     }, 'unfinished'],
 ]);
@@ -152,7 +152,7 @@ it('stops the test rather than guess', function (Closure $call, string $names) {
 it('never uses a card that was removed after the payment or setup was created', function (Closure $remove, Closure $use) {
     $id = customer();
     $card = savedCard($id);
-    $payment = stripe()->paymentIntents->create(['amount' => 1, 'currency' => 'gbp', 'customer' => $id, 'payment_method' => $card])->id;
+    $payment = stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp', 'customer' => $id, 'payment_method' => $card])->id;
     $setup = stripe()->setupIntents->create(['customer' => $id, 'payment_method' => $card])->id;
     $remove($id, $card);
 
@@ -171,16 +171,16 @@ it('never uses a card that was removed after the payment or setup was created', 
 ]);
 
 it('leaves a payment as it was when an update is refused', function () {
-    $payment = stripe()->paymentIntents->create(['amount' => 1, 'currency' => 'gbp'])->id;
-    thrownBy(fn () => stripe()->paymentIntents->update($payment, ['customer' => customer(), 'payment_method' => savedCard(customer()), 'amount' => 5]));
+    $payment = stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp'])->id;
+    thrownBy(fn () => stripe()->paymentIntents->update($payment, ['customer' => customer(), 'payment_method' => savedCard(customer()), 'amount' => 500]));
 
     $later = stripe()->paymentIntents->retrieve($payment);
-    expect($later->customer)->toBeNull()->and($later->amount)->toBe(1)->and($later->payment_method)->toBeNull();
+    expect($later->customer)->toBeNull()->and($later->amount)->toBe(100)->and($later->payment_method)->toBeNull();
 });
 
 it('can add the customer and the wish to save the card later', function () {
     $id = customer();
-    $payment = stripe()->paymentIntents->create(['amount' => 1, 'currency' => 'gbp'])->id;
+    $payment = stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp'])->id;
     stripe()->paymentIntents->update($payment, ['customer' => $id]);
     $paid = stripe()->paymentIntents->confirm($payment, ['payment_method' => 'pm_card_visa', 'setup_future_usage' => 'on_session', 'return_url' => 'https://shop.test']);
 
@@ -191,7 +191,7 @@ it('can add the customer and the wish to save the card later', function () {
 it('takes a removed card off the payment when it is confirmed', function () {
     $id = customer();
     $card = savedCard($id);
-    $payment = stripe()->paymentIntents->create(['amount' => 1, 'currency' => 'gbp', 'customer' => $id, 'payment_method' => $card])->id;
+    $payment = stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp', 'customer' => $id, 'payment_method' => $card])->id;
     stripe()->paymentMethods->detach($card);
 
     $error = thrownBy(fn () => stripe()->paymentIntents->confirm($payment, ['return_url' => 'https://shop.test']));
@@ -268,7 +268,7 @@ it('refuses the card of a deleted customer', function (Closure $use) {
 ]);
 
 it('refuses a new card for a payment whose customer was deleted', function () {
-    $payment = stripe()->paymentIntents->create(['amount' => 1, 'currency' => 'gbp', 'customer' => $customer = customer()]);
+    $payment = stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp', 'customer' => $customer = customer()]);
     stripe()->customers->delete($customer);
 
     $error = thrownBy(fn () => stripe()->paymentIntents->confirm($payment->id, ['payment_method' => 'pm_card_visa', 'return_url' => 'https://shop.test']));
@@ -302,7 +302,7 @@ it('sets up a new card for a deleted customer', function () {
 
 it('refuses a payment whose customer was deleted, and leaves it as it was', function () {
     $id = customer();
-    $payment = stripe()->paymentIntents->create(['amount' => 1, 'currency' => 'gbp', 'customer' => $id, 'payment_method' => savedCard($id)]);
+    $payment = stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp', 'customer' => $id, 'payment_method' => savedCard($id)]);
     stripe()->customers->delete($id);
 
     $error = thrownBy(fn () => stripe()->paymentIntents->confirm($payment->id, ['return_url' => 'https://shop.test']));
@@ -314,7 +314,7 @@ it('refuses a payment whose customer was deleted, and leaves it as it was', func
 });
 
 it('describes the payment when it is confirmed with the card of another customer', function () {
-    $payment = stripe()->paymentIntents->create(['amount' => 1, 'currency' => 'gbp', 'customer' => customer()]);
+    $payment = stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp', 'customer' => customer()]);
 
     $error = thrownBy(fn () => stripe()->paymentIntents->confirm($payment->id, ['payment_method' => savedCard(customer()), 'return_url' => 'https://shop.test']));
 
@@ -324,7 +324,7 @@ it('describes the payment when it is confirmed with the card of another customer
 });
 
 it('does not let a deleted customer pay in the browser', function () {
-    $payment = stripe()->paymentIntents->create(['amount' => 1, 'currency' => 'gbp', 'customer' => $id = customer()])->id;
+    $payment = stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp', 'customer' => $id = customer()])->id;
     stripe()->customers->delete($id);
 
     expect(fn () => $this->fake->browser($payment)->pays())->toThrow(StripeFakeException::class, 'deleted');

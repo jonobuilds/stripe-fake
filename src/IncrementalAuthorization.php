@@ -71,6 +71,7 @@ final readonly class IncrementalAuthorization implements Endpoints
                 throw $refused('The increase is more than 500 USD and more than 500%.');
             }
         }
+        ChargeLimits::ensure($amount, $payment->currency);
         $terms = $this->payments->terms($payment, Parameters::ofPage($request));
 
         $payment->increases++;

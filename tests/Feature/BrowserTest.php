@@ -104,7 +104,7 @@ it('explains an action that the customer could not take', function (callable $ac
         $fake->browser($id)->pays();
     }, 'completesAuthentication'],
     'manual confirmation' => [fn ($fake) => $fake->browser(
-        stripe()->paymentIntents->create(['amount' => 1, 'currency' => 'gbp', 'confirmation_method' => 'manual'])->id
+        stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp', 'confirmation_method' => 'manual'])->id
     )->pays(), 'confirmation_method'],
 ]);
 

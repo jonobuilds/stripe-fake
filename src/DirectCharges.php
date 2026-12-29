@@ -68,6 +68,10 @@ final readonly class DirectCharges implements Endpoints
             throw StripeError::noSuchCustomer($customer, 400, 'customer');
         }
 
+        if (is_string($given['currency']) && ChargeLimits::isTooSmall($given['amount'], $given['currency'])) {
+            ChargeLimits::ensure($given['amount'], $given['currency'], 'amount');
+        }
+
         throw match (true) {
             $source === null => StripeError::noCardToChargeDirectly(),
             $customer === null => $this->alone($source, $request),

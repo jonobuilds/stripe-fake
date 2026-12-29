@@ -138,6 +138,7 @@ final readonly class PaymentLinks implements Endpoints
         $id = Id::make('plink');
         $lines = is_array($given['line_items'] ?? null) ? $given['line_items'] : [];
         $basket = $this->reader->read($lines, $request->account(), for: BasketKind::PaymentLink, metadata: null);
+        ChargeLimits::ensureLink($basket->total(), $basket->currency()); // Also for a subscription, unlike in Checkout. Checked in Stripe test mode on 2026-12-29.
 
         return [
             ...$given,

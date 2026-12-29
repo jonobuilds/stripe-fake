@@ -88,7 +88,7 @@ it('expands every object of a list', function () {
 
 it('leaves null as it is, and shows a deleted customer as deleted', function () {
     $customer = customer();
-    $id = stripe()->paymentIntents->create(['amount' => 1, 'currency' => 'gbp', 'customer' => $customer])->id;
+    $id = stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp', 'customer' => $customer])->id;
     stripe()->customers->delete($customer);
 
     $payment = stripe()->paymentIntents->retrieve($id, ['expand' => ['customer', 'payment_method.customer', 'latest_charge', 'automatic_payment_methods']]);
