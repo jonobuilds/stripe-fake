@@ -156,7 +156,7 @@ final readonly class SubscriptionTimes
             throw new StripeFakeException("The subscription {$this->id} goes on after its period, because it is not set to end then. Use ".($subscription->status === 'trialing' ? 'trialEnds()' : 'renews()').'.');
         }
 
-        return $this->billing->endWithPeriod($subscription);
+        return $this->renewals->end($subscription);
     }
 
     /**

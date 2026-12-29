@@ -61,6 +61,12 @@ final readonly class TimePassing
             $all[] = $this->announcement($subscription);
             $all[] = $this->next($subscription);
         }
+        foreach ($this->billing->subscriptions($customer->account) as $subscription) {
+            $last = $subscription->latestInvoice;
+            if ($subscription->customer === $customer->id && $subscription->hasEnded() && $last?->isDraft() === true && $last->isCollecting && $last->nextAttemptAt !== null) {
+                $all[] = [$last->nextAttemptAt, fn () => $this->renewals->pass($subscription, (int) $last->nextAttemptAt)];
+            }
+        }
         $all = array_filter($all, fn (?array $one): bool => $one !== null && $one[0] <= $until);
         usort($all, fn (array $one, array $other): int => $one[0] <=> $other[0]);
 
@@ -112,7 +118,7 @@ final readonly class TimePassing
 
         return [$subscription->periodEnd, fn () => match (true) {
             $subscription->status === 'trialing' => $this->renewals->endTrial($subscription),
-            $subscription->endsWithPeriod() => $this->billing->endWithPeriod($subscription),
+            $subscription->endsWithPeriod() => $this->renewals->end($subscription),
             default => $this->renewals->renew($subscription),
         }];
     }

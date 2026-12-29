@@ -109,7 +109,7 @@ final class StripeFake
         $shippingRates = new ShippingRates($library, $events);
         $checkout = new Checkout($library, $vault, $billing, $paymentIntents, $setupIntents, $subscriptions, $basketReader, $discounts, $shippingRates, $events, $inside, $accounts);
         $paymentLinks = new PaymentLinks($library, $events, $basketReader, $shippingRates, $checkout);
-        $renewals = new Renewals($vault, $periods, $billing, $paymentIntents, $setupIntents, $events, $discounts);
+        $renewals = new Renewals($vault, $periods, $billing, $paymentIntents, $setupIntents, $events, $discounts, $catalogue);
         $schedules = new SubscriptionSchedules($library, $vault, $catalogue, $billing, $subscriptions, $renewals, $taxRates, $events);
         $invoiceItems = new InvoiceItems($vault, $catalogue, $billing, $planReader, $events, $discounts, $taxRates);
         $endpoints = [

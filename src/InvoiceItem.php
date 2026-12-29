@@ -61,6 +61,12 @@ final class InvoiceItem
     /** Whether it is the credit at the end of a subscription. */
     public bool $isLast = false;
 
+    /**
+     * Whether it waited until its subscription ended. Its line then names the subscription item no more, and in the classic billing mode
+     * the subscription neither. Checked in Stripe test mode on 2026-12-29.
+     */
+    public bool $isLeftOver = false;
+
     /** @var array<string, mixed>|null */
     private ?array $creditedItems = null;
 

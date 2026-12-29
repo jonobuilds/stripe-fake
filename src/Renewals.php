@@ -26,6 +26,7 @@ final readonly class Renewals
         private SetupIntents $setups,
         private Events $events,
         private Discounts $discounts,
+        private Catalogue $catalogue,
         public Waiting $waiting = new Waiting,
     ) {}
 
@@ -191,13 +192,52 @@ final readonly class Renewals
         }
     }
 
+    /**
+     * The last period of a subscription is over. What was used in it, and what waited for the next invoice, comes on a last one, which
+     * Stripe collects an hour later.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/cancel#handle-invoice-items-when-canceling-subscriptions
+     *
+     * @return WebhookEvent customer.subscription.deleted
+     */
+    public function end(Subscription $subscription): WebhookEvent
+    {
+        $this->pass($subscription, $subscription->periodEnd - 1);
+        $customer = $this->customer($subscription);
+        $wasTrial = $subscription->status === 'trialing';
+        $event = $this->billing->endWithPeriod($subscription);
+        $waiting = $this->billing->waitingFor($subscription);
+        foreach ($waiting as $item) {
+            $item->isLast = true;
+            $item->isLeftOver = true;
+        }
+        // What was used in a trial costs nothing, and Stripe makes no invoice for it. Checked in Stripe test mode on 2026-12-29.
+        $usage = $wasTrial ? [] : $this->catalogue->lastUsage($subscription, $subscription->periodEnd);
+        $lines = [...PlanChanges::newestFirst($waiting, $subscription->isClassic()), ...$usage];
+        if ($lines === []) {
+            return $event;
+        }
+        $invoice = Invoice::ofChange($subscription, $customer, 'subscription_cycle', $lines);
+        $subscription->latestInvoice = $invoice;
+        $this->billing->addInvoice($invoice);
+        $invoice->collectLater();
+        $this->events->record('invoice.created', $invoice);
+        $this->discounts->use($invoice);
+        if ($this->waiting->isOn) {
+            return $event; // Time goes on, and pass() comes to it.
+        }
+        $invoice->isSent() ? $this->finish($invoice, $customer) : $this->collect($subscription, $invoice, $customer, null);
+
+        return $event;
+    }
+
     /** @link https://docs.stripe.com/billing/subscriptions/trials */
     public function endTrial(Subscription $subscription): void
     {
         $withoutCard = $this->card($subscription) === null ? $subscription->whenTrialEndsWithoutCard : null;
         $isSent = $subscription->collectionMethod === 'send_invoice';
         if ($subscription->endsWithPeriod() || ($withoutCard === 'cancel' && ! $isSent)) {
-            $this->billing->endWithPeriod($subscription);
+            $this->end($subscription);
         } elseif ($withoutCard === 'pause' && ! $isSent) {
             $before = clone $subscription;
             $subscription->pause();
@@ -324,6 +364,9 @@ final readonly class Renewals
 
     private function becomePastDue(Subscription $subscription): void
     {
+        if ($subscription->hasEnded()) {
+            return;
+        }
         $before = clone $subscription;
         $subscription->status = 'past_due';
         $this->events->changed('customer.subscription.updated', $before, $subscription);

@@ -117,7 +117,12 @@ final class InvoiceLine
         $withoutTax = $this->amount() - $sums->inside($this->id);
         $discounts = array_map(fn (array $one): array => ['amount' => $one['amount'], 'discount' => $one['discount']->id], $sums->discounts[$this->id]);
         $item = $this->item instanceof InvoiceItem ? $this->item : null;
-        $ofSubscription = $item === null ? $this->item : $item->subscriptionItem;
+        $subscription = $item?->isLeftOver && $this->subscription?->isClassic() ? null : $this->subscription;
+        $ofSubscription = match (true) {
+            $item === null => $this->item,
+            $item->isLeftOver => null,
+            default => $item->subscriptionItem,
+        };
         $unitAmount = $this->unitAmount();
         $isProration = $item !== null && $item->isProration;
         $credited = ['credited_items' => $item?->credits?->line()];
@@ -142,7 +147,7 @@ final class InvoiceLine
             'price' => $price->toArray($version),
             'proration' => $isProration,
             'proration_details' => $credited,
-            'subscription' => $this->subscription?->id,
+            'subscription' => $subscription?->id,
             ...($ofSubscription === null ? [] : ['subscription_item' => $ofSubscription->id]),
             'tax_amounts' => self::taxAmounts($sums->taxes[$this->id]),
             'tax_rates' => TaxRates::show($this->item->taxRates, $version),
@@ -162,9 +167,9 @@ final class InvoiceLine
             'parent' => $ofSubscription === null ? [
                 'invoice_item_details' => [
                     'invoice_item' => $this->item->id,
-                    'proration' => false,
+                    'proration' => $isProration,
                     'proration_details' => $credited,
-                    'subscription' => $this->subscription?->id,
+                    'subscription' => $subscription?->id,
                 ],
                 'subscription_item_details' => null,
                 'type' => 'invoice_item_details',
@@ -174,7 +179,7 @@ final class InvoiceLine
                     'invoice_item' => $item?->id,
                     'proration' => $isProration,
                     'proration_details' => $credited,
-                    'subscription' => $this->subscription?->id,
+                    'subscription' => $subscription?->id,
                     'subscription_item' => $ofSubscription->id,
                 ],
                 'type' => 'subscription_item_details',

@@ -347,7 +347,7 @@ final class SubscriptionSchedules implements Endpoints
             $this->events->record('subscription_schedule.expiring', $schedule);
         }
         if ($schedule->text('end_behavior') === 'cancel') {
-            $this->billing->endWithPeriod($subscription);
+            $this->renewals->end($subscription);
             $this->endAsCompleted($schedule, $end);
 
             return;
