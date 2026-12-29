@@ -140,33 +140,42 @@ final class MeterEvents implements Endpoints
     }
 
     /**
-     * Stripe answers before it looks at the events, and drops those that are wrong. The fake fails the test instead.
+     * Stripe answers before it looks up the meters and customers, and drops an event with a wrong one. The fake fails the test instead.
+     * The errors come from Stripe test mode, checked on 2026-12-29.
      *
      * @link https://docs.stripe.com/api/v2/billing/meter-event-sessions/create-async
      */
     private function stream(RecordedRequest $request, ApiVersion $version): Response
     {
-        $token = $this->tokens[(string) $request->header('Authorization')] ?? null;
-        if ($token === null || $token['ends'] <= time()) {
-            throw new StripeFakeException('The meter event stream takes the authentication_token of a meter event session as its API key, which works for '.self::TOKEN_MINUTES.' minutes. Create one with v2->billing->meterEventSession->create().');
+        $key = (string) $request->header('Authorization');
+        $token = $this->tokens[$key] ?? throw (preg_match('/^Bearer [sr]k_/', $key) === 1
+            ? self::refusedToken('access_token_required', 'A meter event stream session token is required to access this endpoint. You need to use https://docs.stripe.com/api/v2/billing/meter-event-stream/create to create a session token and access this endpoint.')
+            : self::refusedToken('invalid_access_token', 'You provided a malformed meter event stream session token, ensure you provided the full token in the Authorization header. See https://docs.stripe.com/api/v2/billing/meter-event-stream/create.'));
+        if ($token['ends'] <= time()) {
+            throw new StripeFakeException('The authentication_token of a meter event session works for '.self::TOKEN_MINUTES.' minutes, and this one is older. Create a new one with v2->billing->meterEventSession->create().');
         }
         if ($request->account() !== null && $request->account() !== $token['account']) {
             throw new StripeFakeException('The meter event session of this token was made for another account than the one in stripe_account.');
         }
+        $given = JsonInput::read($request, $version, self::PATH.'meter_event_stream');
+        $events = is_array($given['events'] ?? null) ? $given['events'] : [];
+        if (count($events) > self::PER_REQUEST) {
+            throw StripeError::invalidFields(['events' => 'Field must have at most '.self::PER_REQUEST.' elements']);
+        }
         try {
-            $given = JsonInput::read($request, $version, self::PATH.'meter_event_stream');
-            $events = is_array($given['events'] ?? null) ? $given['events'] : [];
-            if (count($events) > self::PER_REQUEST) {
-                throw new StripeFakeException('The meter event stream takes up to '.self::PER_REQUEST.' events in one request, and this one has '.count($events).'.');
-            }
             foreach ($events as $event) {
                 $this->report(is_array($event) ? $event : [], $token['account'], $version);
             }
         } catch (StripeError $error) {
-            throw new StripeFakeException("Stripe refuses this stream, or drops an event in it later: {$error->getMessage()}");
+            throw new StripeFakeException("Stripe accepts this stream, but drops an event in it later: {$error->getMessage()}");
         }
 
         return new Response(200, []);
+    }
+
+    private static function refusedToken(string $code, string $message): StripeError
+    {
+        return StripeError::belowV2(401, $code, $message, ['type' => 'invalid_request_error', 'user_message' => 'An error has occurred.']);
     }
 
     /** Which part of the payload a meter reads. */

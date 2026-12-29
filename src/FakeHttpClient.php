@@ -40,6 +40,7 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
         private readonly Expansion $expansion,
         private readonly Events $events,
         private readonly OutcomeQueue $failures,
+        private readonly Accounts $accounts,
         private readonly IdempotencyKeys $idempotencyKeys = new IdempotencyKeys,
     ) {
         $routes = array_merge(...array_map(fn (Endpoints $some): array => $some->routes(), $endpoints));
@@ -160,12 +161,15 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
         // The endpoints that can expand what they return never see this parameter.
         $endpoint = $this->endpoint(Expansion::isOffered($request) && ! $isBelowV2 ? $request->without('expand') : $request) ?? throw UnsupportedRequest::endpoint($request->method, $request->path);
 
-        if ($request->header('Stripe-Context') !== null) {
+        if ($request->header('Stripe-Context') !== null && ! $request->takesContext()) {
             throw UnsupportedRequest::detail($request->method, $request->path, 'the Stripe-Context header');
         }
         // https://docs.stripe.com/connect/authentication "which begins with the prefix acct_"
         if ($request->account() !== null && preg_match('/^acct_[A-Za-z0-9]+$/', $request->account()) !== 1) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'a Stripe-Account header that is not an account ID');
+            throw UnsupportedRequest::detail($request->method, $request->path, 'a Stripe-Account or Stripe-Context header that is not an account ID');
+        }
+        if ($request->account() !== null) {
+            $request->takesContext() ? $this->accounts->ensureOpen($request->account()) : $this->accounts->ensureUsable($request->account());
         }
 
         $sent = (string) $request->header('Stripe-Version');
@@ -186,6 +190,14 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
 
             return $this->expansion->apply($names, $endpoint($version), $request, $version);
         });
+
+        if ($isBelowV2 && $request->idempotencyKey !== null && in_array($request->method, ['POST', 'DELETE'], true) && ! str_starts_with($request->path, '/v2/billing/')) {
+            return $this->idempotencyKeys->answerBelowV2($request->idempotencyKey, $request, $answer, function (string $made) use ($request, $version): ?Response {
+                $show = $this->endpoint($request->reading($made));
+
+                return $show === null ? null : $show($version);
+            });
+        }
 
         // Keys only matter for POST: https://docs.stripe.com/api/idempotent_requests
         // Those of usage below /v2 count every request, also with a key that was used before. Checked in Stripe test mode on 2026-12-29.

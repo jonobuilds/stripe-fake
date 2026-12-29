@@ -10,11 +10,13 @@ use Stripe\ApiRequestor;
 use Stripe\Billing\Meter;
 use Stripe\Checkout\Session;
 use Stripe\Event;
+use Stripe\Exception\ApiErrorException;
 use Stripe\Invoice;
 use Stripe\PaymentIntent;
 use Stripe\StripeClient;
 use Stripe\StripeObject;
 use Stripe\Subscription;
+use Stripe\Util\ApiVersion;
 
 require_once __DIR__.'/Time.php';
 
@@ -245,4 +247,74 @@ function meter(string $formula = 'sum'): Meter
 function used(string $customer, int $value, array $more = []): void
 {
     stripe()->billing->meterEvents->create(['event_name' => 'calls', 'payload' => ['stripe_customer_id' => $customer, 'value' => (string) $value], ...$more]);
+}
+
+/** @return array{string|null, string} Code and message. */
+function refusedBelowV2(Closure $call): array
+{
+    $error = thrownBy($call);
+    expect($error)->toBeInstanceOf(ApiErrorException::class)->and($error->getHttpStatus())->toBe(400);
+
+    return [$error->getJsonBody()['error']['code'], $error->getJsonBody()['error']['message']];
+}
+
+/** @return array<array-key, mixed> */
+function belowV2(string $method, string $path, ?array $params = null, array $options = []): array
+{
+    return json_decode(stripe()->rawRequest($method, $path, $params, $options)->body, true);
+}
+
+/** Older releases require an object_id in their documentation, but Stripe does not. */
+function thinEvents(string $query = ''): array
+{
+    return belowV2('get', "/v2/core/events{$query}");
+}
+
+/** @param  callable(array<string, mixed>): bool  $isIt */
+function firstThinEvent(callable $isIt): array
+{
+    return array_values(array_filter(thinEvents('?limit=100')['data'], $isIt))[0];
+}
+
+/** @return array{int, string|null, string} */
+function errorBelowV2(Closure $call): array
+{
+    $error = thrownBy($call);
+    expect($error)->toBeInstanceOf(ApiErrorException::class);
+    $body = $error->getJsonBody()['error'];
+
+    return [$error->getHttpStatus(), $body['code'] ?? null, $body['message']];
+}
+
+function neededBelowV2(array $account): array
+{
+    return array_column($account['requirements']['entries'], 'description');
+}
+
+const ALL_OF_ACCOUNT = ['configuration.customer', 'configuration.merchant', 'configuration.recipient', 'defaults', 'future_requirements', 'identity', 'requirements'];
+
+/** What a business in Great Britain that takes card payments and gets transfers sends. */
+function businessBelowV2(array $more = []): array
+{
+    return array_replace_recursive([
+        'contact_email' => 'sam@example.com', 'display_name' => 'Books', 'dashboard' => 'none', 'identity' => ['country' => 'gb'],
+        'defaults' => ['responsibilities' => ['fees_collector' => 'application', 'losses_collector' => 'stripe']],
+        'configuration' => [
+            'merchant' => ['capabilities' => ['card_payments' => ['requested' => true]]],
+            'recipient' => ['capabilities' => ['stripe_balance' => ['stripe_transfers' => ['requested' => true]]]],
+        ],
+    ], $more);
+}
+
+function accountBelowV2(array $more = [], array $include = ALL_OF_ACCOUNT): array
+{
+    return belowV2('post', '/v2/core/accounts', [...businessBelowV2($more), 'include' => $include]);
+}
+
+/** Skips a test on the versions of Stripe before this one. */
+function onlySince(string $version): void
+{
+    if ($version > ApiVersion::CURRENT) {
+        test()->markTestSkipped("Stripe has this since {$version}.");
+    }
 }

@@ -641,7 +641,7 @@ it('calls the money of a bank debit a payment in the balance', function () {
 
 // https://docs.stripe.com/connect/destination-charges
 it('changes how a raised payment is shared', function (array $before, array $change, ?int $fee, ?int $amount) {
-    $seller = stripe()->accounts->create(['type' => 'express'])->id;
+    $seller = test()->fake->connectAccount()->id;
     $id = increasable(extra: array_merge_recursive(['transfer_data' => ['destination' => $seller]], $before));
     $raised = stripe()->paymentIntents->incrementAuthorization($id, ['amount' => 1500] + $change);
     stripe()->paymentIntents->capture($id);

@@ -6,6 +6,7 @@ namespace JonoBuilds\StripeFake;
 
 use CURLFile;
 use SensitiveParameter;
+use stdClass;
 use Stripe\Stripe;
 use Stripe\Util\Util;
 
@@ -65,7 +66,7 @@ final readonly class RecordedRequest
         if ($method === 'POST' && str_starts_with($path, '/v2/')) {
             // Null unsets something there: https://docs.stripe.com/api-v2-overview
             // What cannot be JSON, such as text that is not UTF-8, leaves stripe-php's request without a body.
-            $form = json_decode((string) json_encode(Util::objectsToIds($params, true)), true);
+            $form = self::plain(json_decode((string) json_encode(Util::objectsToIds($params, true))));
         } else {
             parse_str(is_array($wire) ? Util::encodeParameters($wire) : '', $form);
         }
@@ -77,9 +78,17 @@ final readonly class RecordedRequest
             headers: $named,
             idempotencyKey: $key,
             configuredRetries: $retries,
-            wouldHaveAutomaticIdempotencyKey: $method === 'POST' && $key === null && ($looksAtClient ? /** @phpstan-ignore ternary.alwaysTrue */ $retries : Stripe::getMaxNetworkRetries()) > 0,
+            wouldHaveAutomaticIdempotencyKey: $key === null && (str_starts_with($path, '/v2/') ? $method !== 'GET' : $method === 'POST' && ($looksAtClient ? /** @phpstan-ignore ternary.alwaysTrue */ $retries : Stripe::getMaxNetworkRetries()) > 0),
             uploads: $uploads,
         );
+    }
+
+    /** Arrays instead of objects, except for an empty object: Stripe refuses an empty list in its place. */
+    private static function plain(mixed $json): mixed
+    {
+        $values = $json instanceof stdClass ? get_object_vars($json) : $json;
+
+        return is_array($values) && ($values !== [] || is_array($json)) ? array_map(self::plain(...), $values) : $json;
     }
 
     /**
@@ -140,10 +149,27 @@ final readonly class RecordedRequest
         return self::find($this->headers, $name);
     }
 
+    /** The request that reads what this one made, with the same fields. */
+    public function reading(string $id): self
+    {
+        return new self('GET', "{$this->path}/{$id}", array_intersect_key($this->params, ['include' => 1]), $this->headers, null, $this->configuredRetries, false);
+    }
+
     /** The connected account that the request was made for, or null for your own. */
     public function account(): ?string
     {
-        return $this->header('Stripe-Account');
+        // "The `Stripe-Context` header supersedes the `Stripe-Account` header." https://docs.stripe.com/context
+        return ($this->takesContext() ? $this->header('Stripe-Context') : null) ?? $this->header('Stripe-Account');
+    }
+
+    /**
+     * Whether Stripe-Context names the account that a request is for.
+     *
+     * @link https://docs.stripe.com/context
+     */
+    public function takesContext(): bool
+    {
+        return preg_match('#^/v2/(money_management|test_helpers/money_management|core/vault)/#', $this->path) === 1;
     }
 
     /** @param  array<string, string>  $headers */

@@ -97,7 +97,16 @@ $stripe->requiresShippingAddress();                          // completes() then
 $stripe->disputePayment($paymentId, 'product_not_received')->isLost(); // or isWon()
 $stripe->warnOfFraud($paymentId);
 $stripe->subscriptionSchedule($scheduleId)->phaseEnds();
-$stripe->connectedAccount($accountId)->finishesOnboarding(); // or needsInformation() or disconnects()
+$stripe->connectedAccount($accountId)->finishesOnboarding(); // or needsInformation() or disconnects(). Also for accounts of /v2/core/accounts
+// Until then, payments on the account and transfers to it are refused, as at Stripe. connectAccount() makes one that is ready.
+$from = $stripe->hasFinancialAccount(['usd' => 50000]);      // for payouts of /v2/money_management. Returns its ID
+$stripe->payoutIntent($payoutIntentId)->posts();             // or starts(), fails() or isReturned()
+$stripe->outboundPayment($outboundPaymentId)->posts();       // or isReviewed(), fails() or isReturned()
+$stripe->inboundTransfer($transferId)->succeeds();           // or fails() or isReturned()
+$stripe->catalogueImport($importId)->succeeds();             // or starts(), succeedsWithErrors() or fails()
+$stripe->claimableSandbox($sandboxId)->isClaimed();          // then finishesOnboarding() and installsApp(). Or expires()
+$stripe->accountEvaluation($evaluationId)->finds('user_multi_accounting', 'highest');
+$stripe->hasAccountSignal($accountId, 'fraudulent_merchant', 'elevated');
 $stripe->fundsBecomeAvailable();
 $stripe->payout($payoutId)->arrives();                       // or fails()
 $stripe->chargesTax(20);                                     // for the Stripe Tax API
@@ -117,6 +126,8 @@ $this->call('POST', '/stripe/webhook', server: [
     'CONTENT_TYPE' => 'application/json',
 ], content: $webhook->payload)->assertOk();
 ```
+
+If the application takes thin events, put `v1.` before the type: `$stripe->lastEvent('v1.payment_intent.succeeded')`.
 
 Send the same event twice as well, because Stripe can. For an event that the fake does not build, use `$stripe->customEvent('issuing_card.created', ['id' => 'ic_123', 'object' => 'issuing.card'])`.
 

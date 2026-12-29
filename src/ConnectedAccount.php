@@ -16,10 +16,14 @@ final readonly class ConnectedAccount
 
     /**
      * The owner has given Stripe everything on the page of the account link, and Stripe has checked it. The capabilities
-     * that you asked for become active. Stripe sends account.updated and capability.updated.
+     * that you asked for become active. Stripe sends account.updated and capability.updated, or for an account that you
+     * only send payouts to, the events of /v2.
      */
     public function finishesOnboarding(): void
     {
+        if ($this->accounts->approveRecipient($this->id)) {
+            return;
+        }
         $this->accounts->onboard($this->accounts->find($this->id));
     }
 

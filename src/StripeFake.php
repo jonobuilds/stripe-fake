@@ -34,6 +34,14 @@ final class StripeFake
         private readonly Tax $tax,
         private readonly Balance $balance,
         private readonly Events $events,
+        private readonly ThinEvents $thinEvents,
+        private readonly MoneyAccounts $money,
+        private readonly OutboundPayments $outboundPayments,
+        private readonly PayoutIntents $payoutIntents,
+        private readonly InboundTransfers $inboundTransfers,
+        private readonly CatalogueImports $catalogueImports,
+        private readonly ClaimableSandboxes $claimableSandboxes,
+        private readonly Signals $signals,
         private readonly OutcomeQueue $requestFailures,
         private readonly ?ClientInterface $previousClient,
         private readonly ?StreamingClientInterface $previousStreamingClient,
@@ -60,6 +68,7 @@ final class StripeFake
         $previousStreaming = self::currentClient('streamingHttpClient', '_streamingHttpClient');
 
         $events = new Events;
+        $thinEvents = new ThinEvents($events);
         $vault = new Vault($events);
         $billing = new Billing($vault, $events);
         $library = new Library;
@@ -73,7 +82,7 @@ final class StripeFake
         $tokens = new ConfirmationTokens($library, $vault);
         $cash = new CashBalances($library, $vault, $events);
         $paymentIntents = new PaymentIntents($vault, $events, $billing, $connect, $tokens, $cash);
-        $setupIntents = new SetupIntents($vault, $events, $billing, $library, $tokens);
+        $setupIntents = new SetupIntents($vault, $events, $billing, $library, $tokens, $accounts);
         $disputes = new Disputes($library, $events, $balance, $paymentIntents);
         $events->afterPayment = $disputes->follow(...);
         $refunds = new Refunds($paymentIntents, $events, $balance, $connect, $disputes);
@@ -114,12 +123,32 @@ final class StripeFake
         $renewals = new Renewals($vault, $periods, $billing, $paymentIntents, $setupIntents, $events, $discounts, $catalogue);
         $schedules = new SubscriptionSchedules($library, $vault, $catalogue, $billing, $subscriptions, $renewals, $taxRates, $events);
         $invoiceItems = new InvoiceItems($vault, $catalogue, $billing, $planReader, $events, $discounts, $taxRates);
+        $moneyObjects = new MoneyObjects($library, $thinEvents);
+        $money = new MoneyAccounts($moneyObjects);
+        $payoutMethods = new PayoutMethods($moneyObjects);
+        $outboundPayments = new OutboundPayments($moneyObjects, $money, $payoutMethods, new PayoutCapabilities($library));
+        $payoutIntents = new PayoutIntents($moneyObjects, $money, $outboundPayments);
+        $inboundTransfers = new InboundTransfers($moneyObjects, $money, $payoutMethods);
+        $catalogueImports = new CatalogueImports($moneyObjects, $thinEvents);
+        $claimableSandboxes = new ClaimableSandboxes($moneyObjects);
+        $signals = new Signals($library, $thinEvents);
         $endpoints = [
             $paymentIntents,
             $refunds,
             new Customers($vault, $events, $billing, $discounts, $library, $taxIds, $cash),
             $taxIds,
             new EventEndpoints($library, $events),
+            $thinEvents,
+            new EventDestinations($library, $thinEvents),
+            new CoreAccounts($library, $events, $thinEvents, $accounts),
+            $money,
+            $payoutMethods,
+            $outboundPayments,
+            $payoutIntents,
+            $inboundTransfers,
+            $catalogueImports,
+            $claimableSandboxes,
+            $signals,
             new Files($library, $events),
             new ValueLists($library, $events),
             new Plans($catalogue, $events),
@@ -177,6 +206,7 @@ final class StripeFake
             new Expansion($paymentIntents, $billing, $library),
             $events,
             $requestFailures,
+            $accounts,
         );
         ApiRequestor::setHttpClient($client);
         ApiRequestor::setStreamingHttpClient($client);
@@ -198,6 +228,14 @@ final class StripeFake
             $tax,
             $balance,
             $events,
+            $thinEvents,
+            $money,
+            $outboundPayments,
+            $payoutIntents,
+            $inboundTransfers,
+            $catalogueImports,
+            $claimableSandboxes,
+            $signals,
             $requestFailures,
             $previous instanceof ClientInterface ? $previous : null,
             $previousStreaming instanceof StreamingClientInterface ? $previousStreaming : null,
@@ -314,6 +352,70 @@ final class StripeFake
     public function connectedAccount(string $id): ConnectedAccount
     {
         return new ConnectedAccount($this->accounts, $id);
+    }
+
+    /**
+     * A financial account that you opened in the Stripe Dashboard, where payouts to other people come from.
+     *
+     * @link https://docs.stripe.com/global-payouts/send-money
+     *
+     * @param  array<string, int>  $balance  What it holds in minor units by currency, such as ['usd' => 10000].
+     * @param  string  $country  The two-letter code of the country that it is in.
+     */
+    public function hasFinancialAccount(array $balance = ['usd' => 0], string $country = 'US'): string
+    {
+        return $this->money->open($balance, $country, null)->id;
+    }
+
+    /** What the bank does with a payout from a financial account. */
+    public function outboundPayment(string $id): OutboundPaymentTimes
+    {
+        return new OutboundPaymentTimes($this->outboundPayments, $this->outboundPayments->named($id)->id);
+    }
+
+    /** What Stripe and the bank do with a payout intent. */
+    public function payoutIntent(string $id): PayoutIntentTimes
+    {
+        return new PayoutIntentTimes($this->payoutIntents, $this->outboundPayments, $this->payoutIntents->named($id)->id);
+    }
+
+    /** What the bank does with a transfer into a financial account. */
+    public function inboundTransfer(string $id): InboundTransferTimes
+    {
+        return new InboundTransferTimes($this->inboundTransfers, $this->inboundTransfers->named($id)->id);
+    }
+
+    /** What Stripe finds in the file of a product catalogue import. */
+    public function catalogueImport(string $id): CatalogueImportTimes
+    {
+        return new CatalogueImportTimes($this->catalogueImports, $this->catalogueImports->named($id)->id);
+    }
+
+    /** What a user does with a claimable sandbox. */
+    public function claimableSandbox(string $id): ClaimableSandboxTimes
+    {
+        return new ClaimableSandboxTimes($this->claimableSandboxes, $this->claimableSandboxes->named($id)->id);
+    }
+
+    /** What Stripe finds out for an account evaluation. */
+    public function accountEvaluation(string $id): AccountEvaluationTimes
+    {
+        return new AccountEvaluationTimes($this->signals, $this->signals->named($id)->id);
+    }
+
+    /**
+     * Stripe finds something out about an account below /v2 without being asked.
+     *
+     * @link https://docs.stripe.com/api/v2/signals/account-signals
+     *
+     * @param  string  $signal  Such as fraudulent_merchant.
+     * @param  string  $risk  low, normal, elevated, highest or unknown.
+     * @param  float|null  $likelihood  Between 0 and 100. Stripe leaves it out for some accounts.
+     * @return string The ID of the signal.
+     */
+    public function hasAccountSignal(string $account, string $signal, string $risk, ?float $likelihood = null): string
+    {
+        return $this->signals->signal(['account' => $account], null, $signal, $risk, $likelihood)->id;
     }
 
     /**
@@ -442,11 +544,11 @@ final class StripeFake
      *
      * @link https://docs.stripe.com/api/events/types
      *
-     * @param  string  $type  Such as 'payment_intent.succeeded'.
+     * @param  string  $type  Such as 'payment_intent.succeeded', or 'v1.payment_intent.succeeded' for the thin event about it.
      */
     public function lastEvent(string $type): WebhookEvent
     {
-        return $this->events->last($type);
+        return preg_match('/^v[12]\./', $type) === 1 ? $this->thinEvents->last($type) : $this->events->last($type);
     }
 
     /** @return list<WebhookEvent> Every event so far, in order. Stripe does not promise to deliver them in order. */

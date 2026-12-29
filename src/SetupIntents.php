@@ -32,6 +32,7 @@ final class SetupIntents implements Endpoints
         private readonly Billing $billing,
         private readonly Library $library,
         private readonly ConfirmationTokens $tokens,
+        private readonly Accounts $accounts,
         public readonly OutcomeQueue $outcomes = new OutcomeQueue,
     ) {}
 
@@ -325,6 +326,17 @@ final class SetupIntents implements Endpoints
         // A new card can still be set up for a deleted customer. Checked in Stripe test mode on 2026-12-28.
         if ($card->isDetached || $card->isOrphaned) {
             throw StripeError::detachedCardInSetup($setup, $version);
+        }
+        if ($this->accounts->takesNoPayments($setup->account)) {
+            $setup->start();
+            $setup->fail(StripeError::chargesDisabledError());
+            if ($isNew) {
+                $this->events->record('setup_intent.created', $setup);
+            }
+            $this->note($setup, 'failed', $card);
+            $this->events->setup($setup);
+
+            throw StripeError::chargesDisabled($setup, $version);
         }
         if ($card->type() === PaymentTypes::BANK_ACCOUNT) {
             return $this->attemptWithBank($setup, $card, $params, $version, $isNew);

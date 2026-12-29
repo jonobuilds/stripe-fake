@@ -55,6 +55,34 @@ final class IdempotencyKeys
         return $response;
     }
 
+    /**
+     * Below /v2, a repeated request that made something shows it as it is now, and any other is done again. A request that failed is not
+     * remembered. Checked in Stripe test mode on 2026-12-29.
+     *
+     * @link https://docs.stripe.com/api-v2-overview#idempotency
+     *
+     * @param  callable(): Response  $execute
+     * @param  callable(string): (Response|null)  $show  Reads what has this ID, where Stripe has an endpoint for that.
+     */
+    public function answerBelowV2(string $key, RecordedRequest $request, callable $execute, callable $show): Response
+    {
+        // "They use the same idempotency key for the same API"
+        $slot = "v2 {$request->account()} {$request->method} {$request->path} {$key}";
+        $fingerprint = $this->fingerprint($request);
+        $first = $this->answers[$slot] ?? null;
+        if ($first !== null && $first['request'] !== $fingerprint) {
+            throw StripeError::reusedKeyBelowV2($key);
+        }
+        $id = $first['response']->body['id'] ?? null;
+        if ($first !== null && is_string($id) && ! str_contains($request->path, $id)) {
+            return $show($id) ?? $first['response'];
+        }
+        $response = $execute();
+        $this->answers[$slot] = ['request' => $fingerprint, 'response' => $response, 'isCertain' => true];
+
+        return $response;
+    }
+
     private function fingerprint(RecordedRequest $request): string
     {
         $params = $request->params;
