@@ -1,5 +1,10 @@
 arabic.font, devanagari.font and thai.font hold parts of Noto Sans Arabic, Noto Sans Devanagari and Noto Sans Thai, under other names and
 without their hinting. The .php files beside them hold measures of their letters.
+
+bengali.font, ethiopic.font, gujarati.font, gurmukhi.font, kannada.font, khmer.font, lao.font, malayalam.font, myanmar.font, odia.font,
+sinhala.font, tamil.font, telugu.font and thaana.font hold parts of the Noto Sans font of the same name (odia.font of Noto Sans Oriya), and
+tibetan.font a part of Noto Serif Tibetan, in the same way. The .php files beside them hold measures of their letters and the rules by
+which the letters change and move.
 https://notofonts.github.io
 
 hebrew.font holds a part of DejaVu Sans. Its licence is in ../letters.txt.
@@ -7,6 +12,13 @@ hebrew.font holds a part of DejaVu Sans. Its licence is in ../letters.txt.
 Copyright 2022 The Noto Project Authors (https://github.com/notofonts/arabic)
 Copyright 2022 The Noto Project Authors (https://github.com/notofonts/devanagari)
 Copyright 2022 The Noto Project Authors (https://github.com/notofonts/thai)
+Copyright 2015 Google Inc. All Rights Reserved. (Ethiopic, Myanmar)
+Copyright 2016 Google Inc. All Rights Reserved. (Khmer, Sinhala)
+Copyright 2017 Google Inc. All Rights Reserved. (Bengali, Lao, Tamil)
+Copyright 2018 Google Inc. All Rights Reserved. (Kannada, Malayalam, Thaana)
+Copyright 2018 Google LLC. All Rights Reserved. (Tibetan)
+Copyright 2019 Google Inc. All Rights Reserved. (Gujarati, Gurmukhi)
+Copyright 2019 Google LLC. All Rights Reserved. (Odia, Telugu)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:

@@ -382,7 +382,7 @@ final readonly class SellerReports
         krsort($months);
         $file = $seller->told('file');
         if (isset($months[$file])) {
-            $pdf = (new Pdf)->row(Words::in('Tax invoice for {month}', ['month' => Words::month((int) strtotime("{$file}-01 UTC"))]), size: 20, isBold: true)->row('Made by stripe-fake for a test. This is no real invoice.', size: 9)->space()
+            $pdf = (new Pdf)->row(Words::in('Tax invoice for {month}', ['month' => Words::month((int) strtotime("{$file}-01 UTC"))]), size: 20, isBold: true)->row(Words::in('Made by stripe-fake for a test. This is no real invoice.'), size: 9)->space()
                 ->row(Words::in('Business').': '.(Html::text($seller->account->values, 'business_profile.name') ?: $seller->account->id))->space();
             foreach ($months[$file] as $currency => $fee) {
                 $pdf->row(Words::in('Stripe processing fees'), Html::money($fee, $currency));

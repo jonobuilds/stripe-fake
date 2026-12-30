@@ -32,7 +32,7 @@ final readonly class BankScreen
         Words::speak('auto');
         $isPayment = $of instanceof PaymentIntent;
         if (($of->nextAction['type'] ?? null) !== 'verify_with_microdeposits') {
-            return Html::say('There is nothing to verify', "The status is {$of->status}.");
+            return Html::say('There is nothing to verify', Words::in('The status is {status}.', ['status' => $of->status]));
         }
         $areAmounts = Html::text($of->nextAction, 'verify_with_microdeposits.microdeposit_type') === 'amounts';
         $problem = null;
@@ -54,10 +54,10 @@ final readonly class BankScreen
         $fields = $areAmounts
             ? '<div class="pair">'.Html::field('First amount, in cents', 'first', Html::text($form, 'first'), ['inputmode' => 'numeric', 'placeholder' => '32']).Html::field('Second amount, in cents', 'second', Html::text($form, 'second'), ['inputmode' => 'numeric', 'placeholder' => '45']).'</div>'
             : Html::field('Code on your bank statement', 'code', Html::text($form, 'code'), ['placeholder' => 'SM11AA', 'autocomplete' => 'off']);
-        $hint = $areAmounts ? '32 and 45 are right, 10 and 11 too many attempts, and 40 and 41 too late.' : 'SM11AA is right, SM33CC too many attempts, and SM44DD too late.';
+        $hint = $areAmounts ? '32 and 45 are right, 10 and 11 are too many attempts, and 40 and 41 are too late.' : 'SM11AA is right, SM33CC is too many attempts, and SM44DD is too late.';
 
         return Html::page('Verify your bank account', '<div class="box"><h1>'.Html::in('Verify your bank account').'</h1><p>'.Html::in($areAmounts ? 'We sent two small amounts to your account.' : 'We sent a small amount to your account. Its description has a code that begins with SM.').'</p>'
-            .Html::problem($problem)."<form method=\"post\">{$fields}<p class=\"soft\" lang=\"en\" dir=\"ltr\">{$hint}</p><button class=\"main wide\">".Html::in('Verify').'</button></form></div>', isNarrow: true);
+            .Html::problem($problem)."<form method=\"post\">{$fields}<p class=\"soft\">".Html::in($hint)."</p><button class=\"main wide\">".Html::in('Verify').'</button></form></div>', isNarrow: true);
     }
 
     public function mandate(Record $mandate): Answer
@@ -86,7 +86,7 @@ final readonly class BankScreen
         Words::speak('auto');
         $told = $payment->nextAction['display_bank_transfer_instructions'] ?? null;
         if (! is_array($told) || $payment->customer === null) {
-            return Html::say('There is nothing to transfer', "The status is {$payment->status}.");
+            return Html::say('There is nothing to transfer', Words::in('The status is {status}.', ['status' => $payment->status]));
         }
         $problem = null;
         if ($method === 'POST') {
