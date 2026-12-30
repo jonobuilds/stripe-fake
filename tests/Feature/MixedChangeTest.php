@@ -317,36 +317,28 @@ it('takes a billing mode in a preview from 2025-06-30.basil on', function () {
     }
 })->skip(fn () => ! Version::has('Invoice', 'createPreview'), 'This release has no such endpoint.');
 
-it('says what a preview does not do', function (string $named, Closure $change) {
+// Checked in Stripe test mode on 2026-12-30.
+it('refuses an end now in a preview together with another change', function (Closure $more, string $param) {
     $subscription = subscribe();
-    $details = $change($subscription);
-    $isNew = isset($details['items']);
+    $error = thrownBy(fn () => PlanStories::preview(stripe(), ['subscription' => $subscription->id], ['cancel_now' => true] + $more()));
 
-    saysUnsupported($named, fn () => PlanStories::preview(stripe(), [$isNew ? 'customer' : 'subscription' => $isNew ? $subscription->customer : $subscription->id], $details));
+    expect($error)->toBeInstanceOf(InvalidRequestException::class)
+        ->and($error->getStripeParam())->toBe(Version::isBefore('2025-03-31.basil') ? "subscription_{$param}" : "subscription_details[{$param}]");
 })->with([
-    'a new one that ends now' => ['the end of a new subscription', fn () => ['items' => [['price' => monthly()]], 'cancel_now' => true]],
-    'a new one that ends with its period' => ['the end of a new subscription', fn () => ['items' => [['price' => monthly()]], 'cancel_at_period_end' => true]],
-    'a new one that ends on a day' => ['the end of a new subscription', fn () => ['items' => [['price' => monthly()]], 'cancel_at' => Time::$frozenAt + 5 * DAY]],
-    'an end now with an anchor' => ['with billing_cycle_anchor', fn () => ['cancel_now' => true] + anchoredNow()],
-    'an end now and on a day' => ['with cancel_at', fn () => ['cancel_now' => true, 'cancel_at' => Time::$frozenAt + 5 * DAY]],
-    'an end now and with the period' => ['with cancel_at_period_end', fn () => ['cancel_now' => true, 'cancel_at_period_end' => true]],
-    'an end now with a date' => ['with proration_date', fn () => ['cancel_now' => true, 'proration_date' => Time::$frozenAt]],
-    'an end now with a trial' => ['with trial_end', fn () => ['cancel_now' => true, 'trial_end' => Time::$frozenAt + 5 * DAY]],
+    'an anchor' => [fn () => anchoredNow(), 'billing_cycle_anchor'],
+    'a day' => [fn () => ['cancel_at' => Time::$frozenAt + 5 * DAY], 'cancel_at'],
+    'the period' => [fn () => ['cancel_at_period_end' => true], 'cancel_at_period_end'],
+    'a trial' => [fn () => ['trial_end' => Time::$frozenAt + 5 * DAY], 'cancel_now'],
 ]);
 
-it('starts a trial only in a subscription that is active and has no price by usage', function (string $named, Closure $make) {
-    $subscription = $make();
+it('starts no trial in a subscription that is unpaid', function () {
+    $subscription = subscribe();
+    changeCard($subscription, BROKEN);
+    $this->fake->subscription($subscription->id)->failsToRenew();
+    $this->fake->subscription($subscription->id)->stopsRetrying('unpaid');
 
-    saysUnsupported($named, fn () => updated($subscription, ['trial_end' => Time::$frozenAt + 40 * DAY]));
-})->with([
-    'past due' => ['past_due', function () {
-        $subscription = subscribe();
-        changeCard($subscription, BROKEN);
-
-        return updated($subscription, toPrice($subscription, monthly(3000)) + ['proration_behavior' => 'always_invoice']);
-    }],
-    'by usage' => ['metered prices', fn () => meteredPlan('classic', Version::isBefore('2025-03-31.basil') ? [] : callMeter())[0]],
-]);
+    saysUnsupported('unpaid', fn () => updated($subscription, ['trial_end' => Time::$frozenAt + 60 * DAY]));
+});
 
 it('reads a preview only on the API version that made it', function () {
     $preview = stripe()->invoices->createPreview(['subscription' => subscribe()->id]);

@@ -73,13 +73,13 @@ final class Usage
             return [InvoiceLine::ofNothing($subscription, $item->used(0), $product, ['start' => self::firstStart($subscription, $item), 'end' => self::edge($item, $subscription->periodEnd)])];
         }
 
-        return $subscription->hasBegun ? $this->until($subscription, $item, $product, $subscription->previousStart(), $subscription->periodStart) : [];
+        return $subscription->hasBegun ? $this->until($subscription, $item, $product, $subscription->previousStartOf($item), $subscription->periodStart) : [];
     }
 
     /** @return list<InvoiceLine> What was used in the current period of a subscription that ends then. */
     public function lastLines(Subscription $subscription, SubscriptionItem $item, string $product, int $end): array
     {
-        return $this->until($subscription, $item, $product, $subscription->periodStart, $end, isEnd: true);
+        return $this->until($subscription, $item, $product, $subscription->periodOf($item)['start'], $end, isEnd: true);
     }
 
     /**
@@ -105,7 +105,7 @@ final class Usage
         // With the classic billing mode, the first period of all has no edge.
         $start = $subscription->isClassic() && $from <= $subscription->created ? self::firstStart($subscription, $item) : self::edge($item, $from);
         $end = $isEnd ? ($item->price->meter === null ? $to : self::edge($item, $to + 59)) : self::edge($item, $to);
-        $isFree = $subscription->trialEnd !== null && $to <= $subscription->trialEnd;
+        $isFree = $subscription->isFree($from, $to);
         $period = ['start' => $start, 'end' => $end];
 
         // Even a tiered price costs nothing in a trial. Checked with test clocks on 2026-12-28.
@@ -115,7 +115,7 @@ final class Usage
         }
 
         return $isFree
-            ? [InvoiceLine::ofNothing($subscription, $item->used(0), $product, $period, isTrial: true)]
+            ? [InvoiceLine::ofNothing($subscription, $item->used($used), $product, $period, isTrial: true)]
             : InvoiceLine::ofPeriod($subscription, $item->used($used), $product, $period);
     }
 

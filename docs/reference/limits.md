@@ -37,7 +37,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 - Usage or an invoice that costs more than Stripe counts, 99,999,999,999,999 in the smallest unit of the currency. The test stops where Stripe does not document what happens then.
 - `payment_behavior=error_if_incomplete` or `pending_if_incomplete` for a change that an `unpaid` subscription is billed for at once. Stripe collects nothing from such a subscription, and does not say how these end. The test stops.
-- Prices with different intervals in one subscription, a trial that begins while a subscription is `past_due` or has metered prices, and `proration_date` when you resume one. The test stops.
+- A trial that begins while a subscription is `unpaid`. Stripe does not document what happens to its draft invoices, and the account used for the comparison never has such a subscription. The test stops.
 
 ### Tax
 

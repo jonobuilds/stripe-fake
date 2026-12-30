@@ -87,9 +87,9 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | Situation | What the fake answers | Why it is uncertain |
 | --- | --- | --- |
 | The line that takes what rounding leaves with automatic tax, when several have the same tax | the first ones | Stripe test mode did not always choose the same one |
-| `percentage` of the tax rate that Stripe makes for a country in which you collect no tax | 0 | Stripe knows the rate there, and the fake does not. The tax is 0 in both |
-| Automatic tax outside Great Britain and Germany, in states and cities, and with other percentages than 20 | one tax for each line, with the same rounding. A city has the whole percentage, with that of its state | the account used for the comparison collects tax in Great Britain only. Stripe can also show several taxes of one line |
-| `taxability_reason` of a product with a tax code of its own | `zero_rated`, `product_exempt` or `reduced_rated`, by the percentage and the type of the tax | only `zero_rated` in Great Britain was compared |
+| `percentage` of the tax rate that Stripe makes for a country or state in which you collect no tax | 0 | Stripe knows the rate there, and the fake does not. The tax is 0 in both |
+| Automatic tax outside Great Britain, Germany and the United States | one tax for each line, with the same rounding. A city has the whole percentage, with that of its state | the accounts used for the comparison collect tax in Great Britain, California and New York only |
+| `taxability_reason` of a product with a tax code of its own | `zero_rated`, `product_exempt` or `reduced_rated`, by the percentage and the type of the tax | only `zero_rated` in Great Britain and `product_exempt` in California were compared |
 | Goods for a customer abroad, sold from a country in which you collect tax | `not_collecting` | Stripe test mode said `zero_rated` for a customer in Germany and a seller in Great Britain, because it is an export. The tax is 0 in both |
 | `taxability_reason` of a calculation of the Stripe Tax API for a customer abroad | `not_collecting` | Stripe test mode said `not_subject_to_tax` for a seller in the United States and a customer in Great Britain, and named the place of the seller. The tax is 0 in both |
 | The tax rate of a place in the United States | one tax with the percentage and the type that your test gives | Stripe can show the taxes of a state, a county, a city and a district one by one |

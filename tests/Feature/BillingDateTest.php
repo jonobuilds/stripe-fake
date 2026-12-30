@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
@@ -100,11 +99,16 @@ it('refuses a billing date that does not fit', function (array $extra, ?string $
     'an end in the past' => [['cancel_at' => time() - DAY], null],
 ]);
 
-it('does not guess what a billing date means for a trial', function () {
-    $error = thrownBy(fn () => stripe()->subscriptions->create(atSeven(['billing_cycle_anchor' => time() + 5 * DAY, 'trial_period_days' => 3])));
-    StripeFake::finish();
+// Checked in Stripe test mode on 2026-12-30.
+it('bills a part of a period between a trial and a billing date', function () {
+    $day = time() + 5 * DAY;
+    $subscription = stripe()->subscriptions->create(atSeven(['billing_cycle_anchor' => $day, 'trial_period_days' => 3]));
+    expect([$subscription->status, $subscription->billing_cycle_anchor, periodOf($subscription)[1]])->toBe(['trialing', $day, time() + 3 * DAY]);
 
-    expect($error)->toBeInstanceOf(UnsupportedRequest::class);
+    $this->fake->subscription($subscription->id)->trialEnds();
+
+    expect(periodOf(again($subscription)))->toBe([time() + 3 * DAY, $day])
+        ->and(thrownBy(fn () => stripe()->subscriptions->create(atSeven(['billing_cycle_anchor' => $day, 'trial_period_days' => 6])))->getStripeParam())->toBe('trial_end');
 });
 
 it('ends on the chosen day', function () {

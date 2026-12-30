@@ -107,7 +107,7 @@ final readonly class SubscriptionItems implements Endpoints
         }
         $plan = $this->reader->withOptions($subscription, $items, $params, $version);
 
-        $this->changes->ensurePossible(clone $subscription, $subscription->periodEnd, $plan, $params, $version);
+        $this->changes->ensurePossible(clone $subscription, $subscription->ends(), $plan, $params, $version);
 
         $after = clone $subscription;
         $after->items = $plan->items;

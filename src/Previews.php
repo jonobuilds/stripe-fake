@@ -185,7 +185,7 @@ final readonly class Previews implements Endpoints
         if ($subscription->endsWithPeriod() || $subscription->hasEnded() || $subscription->status === 'paused') {
             throw StripeError::nothingUpcoming();
         }
-        $isOther = $change->items[0]->price->recurring !== $subscription->items[0]->price->recurring;
+        $isOther = Subscription::shortestOf($change->items)->price->recurring !== Subscription::shortestOf($subscription->items)->price->recurring;
         $from = $change->changes($subscription) ? $subscription->now() : null;
         $subscription->items = $change->items;
         $start = $subscription->periodStart;
@@ -315,8 +315,11 @@ final readonly class Previews implements Endpoints
     private function ofNew(Customer $customer, Parameters $params, Parameters $details, string $prefix, ApiVersion $version, bool $isRecurring): Invoice
     {
         $now = max([Clock::now(), ...array_map(fn (Subscription $other): int => $other->now(), array_values($this->billing->running($customer->id)))]); // Their subscriptions share one time.
-        if ($details->boolean("{$prefix}cancel_now") || $details->boolean("{$prefix}cancel_at_period_end") || $details->notEmpty("{$prefix}cancel_at") !== null) {
-            throw $details->unsupported('the end of a new subscription in a preview');
+        if ($details->boolean("{$prefix}cancel_now")) { // This and the next one were checked in Stripe test mode on 2026-12-30.
+            throw StripeError::refusedValue('A new subscription does not end now.', $details->name("{$prefix}cancel_now"));
+        }
+        if ($details->has("{$prefix}proration_date")) {
+            throw StripeError::refusedValue('proration_date is for a preview of a subscription that exists.', 'proration_date');
         }
         $mode = BillingMode::read($details, $version);
         $items = $this->reader->newItems($details, $customer, $now, $mode, "{$prefix}items", $params->string('currency') ?? $customer->currency); // Checked in Stripe test mode on 2026-12-29.
@@ -326,12 +329,17 @@ final readonly class Previews implements Endpoints
         }
         $subscription = $this->reduced(new Subscription($customer->id, $items[0]->price->currency, $items, $now, $trialEnd, $customer->account, $mode), $params, $details, $prefix, $version);
         $subscription->automaticTax?->ensureFits($items, $subscription->taxRates);
+        $this->terms->endNew($subscription, $details, $version, $prefix);
 
         if ($isRecurring) {
             self::keepLasting($subscription);
         }
         $waiting = $isRecurring ? [] : PlanChanges::newestFirst($this->billing->waitingFor($subscription));
-        $preview = Invoice::preview($subscription, $customer, 'subscription_create', [...$waiting, ...$this->catalogue->invoiceLines($subscription)], ['start' => $now, 'end' => $now], isLater: false, from: $now);
+        $lines = $this->periods->firstLines($subscription, $details->string("{$prefix}proration_behavior") !== 'none', $version);
+        if ($lines === []) {
+            throw StripeError::nothingUpcoming();
+        }
+        $preview = Invoice::preview($subscription, $customer, 'subscription_create', [...$waiting, ...$lines], ['start' => $now, 'end' => $now], isLater: false, from: $now);
         $preview->isRecurring = $isRecurring;
 
         return $preview;
@@ -341,7 +349,7 @@ final readonly class Previews implements Endpoints
     private function reduced(Subscription $real, Parameters $params, Parameters $details, string $prefix, ApiVersion $version): Subscription
     {
         $subscription = clone $real;
-        $subscription->discounts = $this->discounts->readFor($params, Purchase::of($real), $version, $real->discounts);
+        $subscription->discounts = $this->discounts->readFor($params, Purchase::of($real), $version, $real->discounts, isPreview: true);
         $subscription->taxRates = $this->taxRates->read($details, "{$prefix}default_tax_rates", $real->account, $real->taxRates);
         $subscription->automaticTax = $this->taxRates->automatic($params, $real->automaticTax);
         $subscription->ownDiscounts();
@@ -362,9 +370,8 @@ final readonly class Previews implements Endpoints
             return $paused;
         }
         $subscription->automaticTax?->ensureFits($change->items, $subscription->taxRates);
-        $oldEnd = $subscription->periodEnd;
-        $this->terms->end($subscription, $details, $prefix);
-        $moved = $this->changes->moveEnd($subscription, $oldEnd, $change->proration !== 'none', $version);
+        $oldEnds = $subscription->ends();
+        $this->terms->end($subscription, $details, $version, $prefix);
         // The flexible billing mode has nothing to prorate when a subscription ends with its period.
         $isMoved = $real->ending() !== $subscription->ending() && ($subscription->isClassic() || ! $subscription->cancelsAtPeriodEnd);
         $from = $planned === null && ($isMoved || $change->changes($real)) ? $change->from ?? $real->now() : null;
@@ -380,9 +387,8 @@ final readonly class Previews implements Endpoints
                 $full = $this->catalogue->invoiceLines($subscription);
             }
         } else {
-            [$new, $full] = $this->changes->prorate($subscription, $change, $version);
+            [$new, $full] = $this->changes->prorate($subscription, $oldEnds, $change, $version);
         }
-        $new = [...$moved, ...$new];
         if ($full !== [] || ($new !== [] && $change->proration === 'always_invoice')) {
             $lines = [...$this->changes->withWaiting($subscription, $new, $change, startsPeriod: $full !== []), ...$full];
 
@@ -399,7 +405,7 @@ final readonly class Previews implements Endpoints
             $subscription->startNextPeriod();
             $next = $this->periods->lines($subscription, $version);
         }
-        $lines = [...($planned === null ? $this->changes->together($subscription, $new, $waiting) : PlanChanges::newestFirst([...$waiting, ...$new])), ...$next];
+        $lines = Periods::withPartsFirst($planned === null ? $this->changes->together($subscription, $new, $waiting, isRenewal: true) : PlanChanges::newestFirst([...$waiting, ...$new]), $next);
         if ($lines === []) {
             throw StripeError::nothingUpcoming();
         }
@@ -495,11 +501,9 @@ final readonly class Previews implements Endpoints
 
                 continue;
             }
-            $end = $subscription->periodEnd;
-            $this->terms->end($subscription, $this->ofPhase($subscription, $phase['changes']));
-            $moved = $this->changes->moveEnd($subscription, $end, $change->proration !== 'none', $version);
-            [$prorations, $full] = $this->changes->prorate($subscription, $change, $version);
-            $prorations = [...$moved, ...$prorations];
+            $ends = $subscription->ends();
+            $this->terms->end($subscription, $this->ofPhase($subscription, $phase['changes']), $version);
+            [$prorations, $full] = $this->changes->prorate($subscription, $ends, $change, $version);
             foreach ($subscription->isClassic() ? $prorations : [] as $item) { // There a credit does not name a line that is on no invoice yet.
                 $item->credits = array_filter($new, fn (InvoiceItem $other): bool => $item->credits?->isFor($other) === true) === [] ? $item->credits : null;
             }
@@ -529,12 +533,12 @@ final readonly class Previews implements Endpoints
     {
         $params = $this->ofPhase($subscription, $phase['changes']);
         $change = $this->reader->change($subscription, $params, $version);
-        $isPeriod = $subscription->periodEnd === $phase['start'] && $change->trialEnd === null && ($subscription->status === 'trialing' || $change->items[0]->price->recurring === $subscription->items[0]->price->recurring);
+        $isPeriod = $subscription->periodEnd === $phase['start'] && $change->trialEnd === null && ! $change->restarts && ($subscription->status === 'trialing' || Subscription::shortestOf($change->items)->price->recurring === Subscription::shortestOf($subscription->items)->price->recurring);
         $changed = clone $subscription;
         $changed->moveTo($phase['start']);
         $changed = $this->reduced($changed, $params, $params, '', $version);
         if ($isPeriod) {
-            $this->terms->end($changed, $params);
+            $this->terms->end($changed, $params, $version);
             $changed->items = $change->items;
             $changed->ownDiscounts();
         }
@@ -557,12 +561,10 @@ final readonly class Previews implements Endpoints
      */
     private function ofEnd(Subscription $subscription, Customer $customer, PlanChange $change, Subscription $real, Parameters $details, string $prefix): Invoice
     {
-        if ($details->has("{$prefix}items")) {
-            throw StripeError::refusedValue('A subscription that ends now has no other items.', $details->name("{$prefix}cancel_now"));
-        }
-        foreach (['billing_cycle_anchor', 'cancel_at', 'cancel_at_period_end', 'proration_date', 'trial_end'] as $name) {
+        // Which of the two Stripe names was checked in Stripe test mode on 2026-12-30. It ignores a proration_date.
+        foreach (['items' => 'cancel_now', 'trial_end' => 'cancel_now', 'billing_cycle_anchor' => 'billing_cycle_anchor', 'cancel_at' => 'cancel_at', 'cancel_at_period_end' => 'cancel_at_period_end'] as $name => $param) {
             if ($details->has("{$prefix}{$name}")) {
-                throw $details->unsupported("{$details->name("{$prefix}cancel_now")} with {$name}");
+                throw StripeError::refusedValue("A subscription that ends now takes no {$name}.", $details->name("{$prefix}{$param}"));
             }
         }
         $credits = $change->proration === 'none' ? [] : $this->changes->creditsAtEnd($subscription);
