@@ -141,7 +141,7 @@ final class Refund
 
     /**
      * Stripe adds the reference later, which a refund that was pending does not say. Checked in Stripe test mode on 2026-12-29 and 2026-12-30 for the money that it releases, and for refunds of payments that
-     * are not by card. That of iDEAL has none, and those of Klarna, Pay by Bank and TWINT were not compared. Bizum, MB WAY,
+     * are not by card. Those of iDEAL and Pay by Bank have none, and that of TWINT was not compared. Bizum, MB WAY,
      * Multibanco and Pix were checked on 2026-12-30, and the other newer types follow the specification.
      *
      * @return array<string, mixed>|null
@@ -155,7 +155,7 @@ final class Refund
             $this->isByCard() => ['card' => $this->ofCard(), 'type' => 'card'],
             $type === 'paypal' => ['paypal' => ['network_decline_code' => null, ...$sent], 'type' => 'paypal'],
             $type === 'bizum' => ['bizum' => $sent, 'type' => 'bizum'],
-            $type === 'afterpay_clearpay' => [$type => new stdClass, 'type' => $type],
+            $type === 'afterpay_clearpay', $type === 'klarna' => [$type => new stdClass, 'type' => $type],
             $this->status !== 'succeeded' => null,
             isset(self::DESTINATIONS[$type]) => [self::DESTINATIONS[$type] => $sent, 'type' => self::DESTINATIONS[$type]],
             in_array($type, self::WITHOUT_REFERENCE, true) => [$type => new stdClass, 'type' => $type],

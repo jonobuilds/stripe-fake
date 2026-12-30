@@ -152,14 +152,17 @@ final class RedirectMethods
         'bancontact' => 'payment_method_provider_decline',
         'eps' => 'payment_method_provider_decline',
         'p24' => 'payment_intent_authentication_failure',
+        'pay_by_bank' => 'payment_intent_payment_attempt_failed',
         'paypal' => 'payment_intent_authentication_failure',
         'twint' => 'payment_method_provider_decline',
+        'wechat_pay' => 'payment_method_provider_decline',
     ];
 
     /** The same for a setup. Checked in Stripe test mode on 2026-12-30. */
     private const SETUP_REFUSALS = [
         'bancontact' => 'payment_method_provider_decline',
         'ideal' => 'payment_method_customer_decline',
+        'klarna' => 'payment_method_customer_decline',
         'paypal' => 'setup_intent_authentication_failure',
         'twint' => 'setup_intent_authentication_failure',
     ];
@@ -175,7 +178,7 @@ final class RedirectMethods
     ];
 
     /** Those that then leave no charge. */
-    private const WITHOUT_CHARGE = ['ideal', 'p24'];
+    private const WITHOUT_CHARGE = ['ideal', 'klarna', 'p24'];
 
     /** @return list<string> */
     public static function types(): array
@@ -299,7 +302,11 @@ final class RedirectMethods
         return [
             'type' => self::leavesCharge($type) ? 'card_error' : 'invalid_request_error',
             'code' => $code,
-            ...(self::leavesCharge($type) ? ['decline_code' => 'generic_decline'] : []),
+            ...match (true) {
+                $type === 'klarna' => ['decline_code' => 'klarna_payment_declined'],
+                $type === 'wechat_pay' => ['decline_code' => 'partner_generic_decline'],
+                default => self::leavesCharge($type) ? ['decline_code' => 'generic_decline'] : [],
+            },
             'message' => self::MESSAGES[$code],
             'payment_method_type' => $type,
         ];
@@ -423,6 +430,7 @@ final class RedirectMethods
     public static function charge(PaymentMethod $method, string $transaction, bool $isPaid, bool $isTaken): array|stdClass
     {
         $later = $isTaken ? $transaction : null;
+        $country = $isPaid ? $method->billingDetails->address()['country'] ?? null : null;
 
         return match ($method->type()) {
             // Checked in Stripe test mode: afterpay_clearpay, alipay, bizum, blik, kakao_pay, multibanco, naver_pay, payco, pix, samsung_pay, satispay
@@ -453,7 +461,7 @@ final class RedirectMethods
             'promptpay' => ['reference' => null],
             'swish' => ['fingerprint' => $method->fingerprint(), 'payment_reference' => null, 'verified_phone_last4' => null],
             'upi' => ['vpa' => null],
-            'wechat_pay' => ['fingerprint' => $method->fingerprint(), 'location' => null, 'reader' => null, 'transaction_id' => $later],
+            'wechat_pay' => ['fingerprint' => null, 'transaction_id' => null],
             'amazon_pay', 'revolut_pay' => ['funding' => ['type' => null], 'transaction_id' => $transaction],
             'bancontact' => [
                 ...($isPaid ? ['bank_code' => 'VAPE', 'bank_name' => 'VAN DE PUT & CO', 'bic' => 'VAPEBE22'] : ['bank_code' => null, 'bank_name' => null, 'bic' => null]),
@@ -465,7 +473,10 @@ final class RedirectMethods
             ],
             'eps' => ['bank' => null, 'verified_name' => $isPaid ? 'Jenny Rosen' : null],
             'ideal' => ['bank' => 'rabobank', 'bic' => 'RABONL2U', 'generated_sepa_debit' => $method->generatedAccount, 'generated_sepa_debit_mandate' => $method->generatedAccount === null ? null : $method->mandate, 'iban_last4' => '5264', 'transaction_id' => "test_{$transaction}", 'verified_name' => 'John Smith'],
-            'klarna' => ['payer_details' => null, 'payment_method_category' => null, 'preferred_locale' => null], // Which of its offers the customer chose is not known here.
+            // The customer chooses one of its offers there. Here it is always the same one, and a method that was saved pays at once.
+            'klarna' => ['payer_details' => $country === null ? null : ['address' => ['country' => $country]], 'payment_method_category' => match (true) {
+                ! $isPaid => null, $method->setUpFor !== null => 'pay_now', default => 'pay_in_installments'
+            }, 'preferred_locale' => $country === null ? null : "en-{$country}"],
             'p24' => ['bank' => 'ing', 'reference' => 'P24-000-000-000', 'verified_name' => 'Jenny Rosen'],
             'paypal' => [
                 'country' => $isPaid ? 'FR' : null,

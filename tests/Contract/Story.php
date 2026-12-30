@@ -228,9 +228,14 @@ final class Story
         }
         $action = $intent->next_action?->toArray() ?? [];
         $details = $action[$action['type']];
-        preg_match('/ data-message="([^"]+)"/', self::open($details['url'] ?? $details['data']), $page);
-        $links = (array) json_decode((string) base64_decode($page[1] ?? '', true), true);
-        self::open((string) $links[$approves ? 'redirect_url_success' : 'redirect_url_failure']);
+        $address = (string) ($details['url'] ?? $details['data']);
+        if (array_intersect(['klarna', 'pay_by_bank'], $intent->payment_method_types) !== []) { // They have pages of their own.
+            self::inBrowser('approve.mjs', $address, $approves ? 'approve' : 'refuse');
+        } else {
+            preg_match('/ data-message="([^"]+)"/', self::open($address), $page);
+            $links = (array) json_decode((string) base64_decode($page[1] ?? '', true), true);
+            self::open((string) ($links[$approves ? 'redirect_url_success' : 'redirect_url_failure'] ?? $links[$approves ? 'notify_url_success' : 'notify_url_failure']));
+        }
         $service = $intent instanceof PaymentIntent ? $this->stripe->paymentIntents : $this->stripe->setupIntents;
         $this->soon(fn () => $service->retrieve($intent->id), fn ($now): bool => ! in_array($now->status, ['processing', 'requires_action'], true));
         sleep(2); // Until the rest has followed.
@@ -247,12 +252,17 @@ final class Story
 
             return;
         }
-        $command = ['node', dirname(__DIR__).'/Browser/authenticate.mjs', (string) $intent->next_action?->redirect_to_url?->url, $succeeds ? 'complete' : 'fail'];
+        self::inBrowser('authenticate.mjs', (string) $intent->next_action?->redirect_to_url?->url, $succeeds ? 'complete' : 'fail');
+        sleep(2); // Until the rest has followed.
+    }
+
+    private static function inBrowser(string $script, string $address, string $answer): void
+    {
+        $command = ['node', dirname(__DIR__).'/Browser/'.$script, $address, $answer];
         exec(implode(' ', array_map(escapeshellarg(...), $command)).' 2>&1', $output, $status);
         if ($status !== 0) {
-            throw new RuntimeException('The page of the bank could not be answered: '.implode(PHP_EOL, $output));
+            throw new RuntimeException('The page could not be answered: '.implode(PHP_EOL, $output));
         }
-        sleep(2); // Until the rest has followed.
     }
 
     /** Follows a link as far as Stripe goes, and not back to the shop. */
