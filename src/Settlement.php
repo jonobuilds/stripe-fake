@@ -87,6 +87,19 @@ final class Settlement
             : throw new StripeFakeException("settlesIn('".self::$currency."') has no exchange rate for {$currency}. Add one, or null when your account keeps {$currency}.");
     }
 
+    /** @return list<string> Your own currency, and those that it has a rate for. */
+    public static function currencies(): array
+    {
+        $rates = array_keys(array_filter(self::$rates, fn (?float $rate): bool => $rate !== null));
+
+        return self::$currency === null || $rates === [] ? [] : array_values(array_unique([self::$currency, ...$rates]));
+    }
+
+    public static function knows(string $currency): bool
+    {
+        return in_array($currency, self::currencies(), true);
+    }
+
     /** Whether the test named a currency with settlesIn(). */
     public static function isOn(): bool
     {

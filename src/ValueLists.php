@@ -7,7 +7,7 @@ namespace JonoBuilds\StripeFake;
 use Closure;
 
 /**
- * Lists of e-mail addresses, countries and so on, which the rules of Radar use. The fake carries out no rules.
+ * Lists of e-mail addresses, countries and so on, which the rules of Radar use.
  *
  * Checked in Stripe test mode on 2026-12-28.
  *

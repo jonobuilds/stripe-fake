@@ -252,6 +252,9 @@ final readonly class Expansion
         if ($field === 'tiers') {
             return $this->tiers($id, $account) === [];
         }
+        if ("{$kind}.{$field}" === 'charge.outcome.rule') { // No rule was about it. Checked in Stripe test mode on 2026-12-30.
+            return true;
+        }
         $record = is_string($id) ? $this->library->record($kind, $id, $account) : null;
 
         return $record !== null && Specification::has($kind, $field, $version) && ! isset($record->values[$field]);

@@ -639,6 +639,11 @@ final class Checkout implements Deadlines, Endpoints
         if ($method !== null && is_string($details['wallet'] ?? null)) { // From a button of the elements.
             $method->wallet = $details['wallet'];
         }
+        if ($card !== null && $method !== null && $this->isStopped($session, $cart, $method)) { // The page says that the card was declined, and stays open.
+            $this->attempt($id, $card, $details, $this->payments->blockOnPage(...));
+
+            return;
+        }
         $customer = $this->customer($session, $cart, $billing, $details);
 
         $done = match ($session->text('mode')) {
@@ -680,6 +685,23 @@ final class Checkout implements Deadlines, Endpoints
             $invoice->isAttempted = true;
             $this->events->changed('invoice.updated', $before, $invoice);
         }
+    }
+
+    /** Whether a rule of Radar stops the payment, or the first one of a subscription. */
+    private function isStopped(Record $session, Cart $cart, PaymentMethod $method): bool
+    {
+        if ($session->text('mode') === 'setup' || $cart->basket->total() === 0) {
+            return false;
+        }
+        $payment = $cart->payment === null ? new PaymentIntent($cart->basket->total(), $cart->basket->currency(), 'automatic', 'automatic', null, $session->account) : clone $cart->payment;
+        $data = $cart->data('payment_intent_data');
+        $payment->isFromCheckout = true;
+        $payment->customer = $session->text('customer');
+        $payment->metadata = is_array($data['metadata'] ?? null) ? $data['metadata'] : [];
+        $payment->description = is_string($data['description'] ?? null) ? $data['description'] : null;
+        $payment->shipping = $cart->sentTo === null ? null : ShippingDetails::entered($cart->sentTo);
+
+        return $this->payments->wouldBlock($payment, $method);
     }
 
     /** Whether the page has this way to pay. When the session names no types, the fake cannot know which ones the account has, and takes every one. */
@@ -1047,6 +1069,7 @@ final class Checkout implements Deadlines, Endpoints
             ...($isPlan ? ['capture_method' => 'automatic', 'description' => 'Subscription creation', 'setup_future_usage' => 'off_session'] : []), // Checked in Stripe test mode on 2026-12-29.
         ], $session->account, $cart->version);
         $payment = $this->payments->onAnyAccount($id) ?? throw new StripeFakeException("The payment {$id} is gone.");
+        $payment->isFromCheckout = true;
         $payment->automaticPaymentMethods = null; // Checkout shows the methods itself.
         $payment->amountDetails = $isPlan ? [] : self::amountDetails($payment, $cart);
 

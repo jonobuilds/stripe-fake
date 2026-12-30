@@ -59,6 +59,7 @@ final class StripeFake
         private readonly MoneyAccounts $money,
         private readonly OutboundPayments $outboundPayments,
         private readonly ExchangeRates $exchangeRates,
+        private readonly Radar $radar,
         private readonly PayoutFees $payoutFees,
         private readonly PayoutIntents $payoutIntents,
         private readonly InboundTransfers $inboundTransfers,
@@ -162,7 +163,10 @@ final class StripeFake
         $tokens = new ConfirmationTokens($library, $vault);
         $cash = new CashBalances($library, $vault, $events);
         $sharedTokens = new SharedPaymentTokens($vault, $events);
-        $paymentIntents = new PaymentIntents($vault, $events, $billing, $connect, $tokens, $cash, $sharedTokens, $delays);
+        $radar = new Radar($library, $vault, $rateList = new ExchangeRateList($exchangeRates = new ExchangeRates));
+        $library->shelve('rule', $radar->named(...)); // As versions before 2026-10-28.endive call it.
+        $library->shelve('radar.rule', $radar->named(...));
+        $paymentIntents = new PaymentIntents($vault, $events, $billing, $connect, $tokens, $cash, $sharedTokens, $delays, $radar);
         $setupIntents = new SetupIntents($vault, $events, $billing, $library, $tokens, $accounts);
         $disputes = new Disputes($library, $events, $balance, $paymentIntents);
         $events->afterPayment = function (PaymentIntent $payment) use ($disputes, $billing): void {
@@ -225,7 +229,7 @@ final class StripeFake
         $moneyObjects = new MoneyObjects($library, $thinEvents);
         $money = new MoneyAccounts($moneyObjects);
         $payoutMethods = new PayoutMethods($moneyObjects);
-        $outboundPayments = new OutboundPayments($moneyObjects, $money, $payoutMethods, new PayoutCapabilities($library), $exchangeRates = new ExchangeRates, $payoutFees = new PayoutFees);
+        $outboundPayments = new OutboundPayments($moneyObjects, $money, $payoutMethods, new PayoutCapabilities($library), $exchangeRates, $payoutFees = new PayoutFees);
         $payoutIntents = new PayoutIntents($moneyObjects, $money, $outboundPayments);
         $inboundTransfers = new InboundTransfers($moneyObjects, $money, $payoutMethods);
         $catalogueImports = new CatalogueImports($moneyObjects, $thinEvents);
@@ -277,6 +281,8 @@ final class StripeFake
             $treasury,
             $flows,
             new ValueLists($library, $events),
+            $radar,
+            $rateList,
             new Plans($catalogue, $events),
             new UsageRecords($library, $billing, $usage),
             $meters,
@@ -366,6 +372,7 @@ final class StripeFake
             $money,
             $outboundPayments,
             $exchangeRates,
+            $radar,
             $payoutFees,
             $payoutIntents,
             $inboundTransfers,
@@ -824,8 +831,8 @@ final class StripeFake
     }
 
     /**
-     * The exchange rate for payouts from a financial account that change the currency, and for purchases with issued cards in another one. Without
-     * one, those fail the test.
+     * The exchange rate for payouts from a financial account that change the currency, for purchases with issued cards in another one, for Radar
+     * rules about an amount, and for the list of exchange rates. Without one, those fail the test.
      *
      * @link https://docs.stripe.com/global-payouts/send-money
      *
@@ -960,6 +967,32 @@ final class StripeFake
         $this->disputes->review($this->disputes->chargeOf($payment));
 
         return $this->lastEvent('review.opened');
+    }
+
+    /**
+     * A rule of Radar, in the language of the Dashboard, such as "Block if :card_country: = 'FR'". It decides about every payment by card from
+     * now on.
+     *
+     * @link https://docs.stripe.com/radar/rules/reference
+     *
+     * @return string Its ID, which the charge names as outcome.rule.
+     */
+    public function hasRadarRule(string $rule): string
+    {
+        return $this->radar->add($rule)->id;
+    }
+
+    /**
+     * What Radar knows about the payments from now on, and the fake cannot, such as the risk score or the country of the IP address. The next
+     * call replaces it, and an empty one takes it back.
+     *
+     * @link https://docs.stripe.com/radar/rules/supported-attributes
+     *
+     * @param  array<string, string|int|float|bool|null>  $attributes  By name, such as ['risk_score' => 80]. Null is for what Radar does not know either.
+     */
+    public function radarSees(array $attributes): void
+    {
+        $this->radar->see($attributes);
     }
 
     /** What the bank does with a payout: it arrives, or fails. */

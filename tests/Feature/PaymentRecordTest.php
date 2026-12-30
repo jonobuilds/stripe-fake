@@ -34,7 +34,7 @@ function reported(string $customer, int $amount = 1000, ?string $outcome = 'guar
     ]);
 }
 
-function openFor(string $customer, int $amount = 1000): Invoice
+function billFor(string $customer, int $amount = 1000): Invoice
 {
     $invoice = stripe()->invoices->create(['customer' => $customer, 'currency' => 'gbp', 'auto_advance' => false]);
     stripe()->invoiceItems->create(['customer' => $customer, 'invoice' => $invoice->id, 'amount' => $amount, 'currency' => 'gbp']);
@@ -43,7 +43,7 @@ function openFor(string $customer, int $amount = 1000): Invoice
 }
 
 it('pays an invoice with a cheque', function () {
-    $invoice = openFor($customer = member(null));
+    $invoice = billFor($customer = member(null));
     $record = reported($customer);
     $events = listenTo(fn () => stripe()->invoices->attachPayment($invoice->id, ['payment_record' => $record->id]));
     $paid = stripe()->invoices->retrieve($invoice->id, ['expand' => ['payments', 'amount_paid_off_stripe']]);
@@ -66,7 +66,7 @@ it('makes a subscription active once its first invoice is paid elsewhere', funct
 });
 
 it('tells when a payment record of an open invoice fails', function () {
-    $invoice = openFor($customer = member(null));
+    $invoice = billFor($customer = member(null));
     $record = reported($customer, outcome: null);
     stripe()->invoices->attachPayment($invoice->id, ['payment_record' => $record->id]);
     $events = listenTo(fn () => stripe()->paymentRecords->reportPaymentAttemptFailed($record->id, ['failed_at' => time()]));
@@ -100,7 +100,7 @@ it('knows the custom payment methods that a test names', function () {
 });
 
 it('refunds the attached payment of an invoice with a credit note', function () {
-    $invoice = openFor($customer = member());
+    $invoice = billFor($customer = member());
     $payment = stripe()->paymentIntents->create(confirmed(extra: ['amount' => 1000, 'customer' => $customer]));
     stripe()->invoices->attachPayment($invoice->id, ['payment_intent' => $payment->id]);
     stripe()->creditNotes->create(['invoice' => $invoice->id, 'amount' => 300, 'refund_amount' => 300]);
