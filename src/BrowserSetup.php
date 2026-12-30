@@ -59,7 +59,7 @@ final readonly class BrowserSetup
         CardDecline::ensureSupported($declineCode);
 
         $setup = $this->start();
-        $setup->fail(CardDecline::error($declineCode));
+        $setup->fail(CardDecline::error($declineCode), $this->setups->methodOf($setup));
         $this->setups->announce($setup);
     }
 
@@ -81,6 +81,9 @@ final readonly class BrowserSetup
     public function completesAuthentication(): void
     {
         $setup = $this->waitingForAuthentication();
+        if ($this->setups->typeOf($setup) === PaymentTypes::CARD) {
+            $setup->authentication = ThreeDSecure::details(isPassed: true);
+        }
         $this->setups->authenticated($setup);
     }
 
@@ -88,17 +91,15 @@ final readonly class BrowserSetup
     public function failsAuthentication(): void
     {
         $setup = $this->waitingForAuthentication();
-        if (RedirectMethods::isKnown($this->setups->typeOf($setup))) {
-            $this->setups->refuse($setup);
-
-            return;
+        $type = $this->setups->typeOf($setup);
+        if ($type === PaymentTypes::CARD) {
+            $setup->authentication = ThreeDSecure::details(isPassed: false);
         }
-        $setup->fail([
+        $this->setups->refuse($setup, RedirectMethods::isKnown($type) ? RedirectMethods::setupRefusal($type) : [
             'type' => 'invalid_request_error',
             'code' => 'setup_intent_authentication_failure',
-            'message' => 'The payment method failed authentication.',
+            'message' => 'The latest attempt to set up the payment method has failed because authentication failed.',
         ]);
-        $this->setups->announce($setup);
     }
 
     private function start(?string $account = null): SetupIntent

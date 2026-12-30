@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
+use Stripe\Exception\InvalidRequestException;
 
 beforeEach(function () {
     $this->fake = StripeFake::install();
@@ -72,10 +73,19 @@ it('pays with a confirmation token, once', function () {
 })->skip(! Version::has('ConfirmationToken'), 'Confirmation tokens are newer than this version.');
 
 it('saves a card with a confirmation token, once', function () {
-    $token = stripe()->testHelpers->confirmationTokens->create(['payment_method' => 'pm_card_visa', 'return_url' => 'https://shop.test'])->id;
+    $token = stripe()->testHelpers->confirmationTokens->create(['payment_method' => 'pm_card_visa', 'return_url' => 'https://shop.test', 'setup_future_usage' => 'off_session'])->id;
     $setup = stripe()->setupIntents->create(['customer' => customer()])->id;
 
     expect(stripe()->setupIntents->confirm($setup, ['confirmation_token' => $token])->status)->toBe('succeeded')
         ->and(stripe()->confirmationTokens->retrieve($token)->setup_intent)->toBe($setup)
         ->and(thrownBy(fn () => stripe()->setupIntents->create(['confirm' => true, 'confirmation_token' => $token]))->getHttpStatus())->toBe(400);
 })->skip(! Version::has('ConfirmationToken'), 'Confirmation tokens are newer than this version.');
+
+// Stripe test mode, checked on 2026-12-30.
+it('refuses to save a card with a confirmation token that was made for something else', function (array $given) {
+    $token = stripe()->testHelpers->confirmationTokens->create(['payment_method' => 'pm_card_visa', 'return_url' => 'https://shop.test'] + $given)->id;
+    $error = thrownBy(fn () => stripe()->setupIntents->create(['customer' => customer(), 'confirm' => true, 'confirmation_token' => $token]));
+
+    expect($error)->toBeInstanceOf(InvalidRequestException::class)->and($error->getError()->param)->toBe('setup_future_usage')
+        ->and(stripe()->confirmationTokens->retrieve($token)->setup_intent)->toBeNull();
+})->with([[[]], [['setup_future_usage' => 'on_session']]])->skip(! Version::has('ConfirmationToken'), 'Confirmation tokens are newer than this version.');

@@ -138,7 +138,7 @@ it('says when the customer did not approve saving it', function (string $type, s
     ['paypal', 'setup_intent_authentication_failure', 'generic_decline'],
     ['ideal', 'payment_method_customer_decline', null],
     ['bancontact', 'payment_method_provider_decline', 'generic_decline'],
-    ['klarna', 'setup_attempt_failed', 'generic_decline'],
+    ['klarna', 'payment_method_customer_decline', 'generic_decline'],
 ]);
 
 it('waits while the customer has left the page', function () {

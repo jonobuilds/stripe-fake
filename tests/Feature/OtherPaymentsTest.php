@@ -631,11 +631,12 @@ it('names what it does not know about other ways to pay', function (Closure $cal
     'authentication of a bank account' => [fn () => test()->fake->browserSetup(savedBankAccount()->id)->completesAuthentication(), 'microdeposits'],
 ]);
 
-it('takes euros by a German bank transfer', function () {
-    $payment = byBankTransfer(customer(), ['currency' => 'eur', 'payment_method_options' => ['customer_balance' => ['funding_type' => 'bank_transfer', 'bank_transfer' => ['type' => 'eu_bank_transfer', 'eu_bank_transfer' => ['country' => 'DE']]]]]);
+it('takes euros by bank transfer in some countries', function (string $country) {
+    $payment = byBankTransfer(customer(), ['currency' => 'eur', 'payment_method_options' => ['customer_balance' => ['funding_type' => 'bank_transfer', 'bank_transfer' => ['type' => 'eu_bank_transfer', 'eu_bank_transfer' => ['country' => $country]]]]]);
+    $instructions = $payment->next_action->display_bank_transfer_instructions;
 
-    expect($payment->next_action->display_bank_transfer_instructions->type)->toBe('eu_bank_transfer');
-});
+    expect([$instructions->type, $instructions->financial_addresses[0]->iban->country])->toBe(['eu_bank_transfer', $country]);
+})->with(['DE', 'FR', 'IE', 'NL']);
 
 it('refuses a direct charge for an account that does not exist', function () {
     expect(refusal(fn () => stripe()->charges->create(['amount' => 1000, 'currency' => 'gbp', 'source' => 'tok_visa', 'transfer_data' => ['destination' => 'acct_nope']])))->toBe([400, 'resource_missing', 'destination']);

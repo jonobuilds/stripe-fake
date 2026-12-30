@@ -58,8 +58,10 @@ final class ForBrowser
         if (array_key_exists('allowed_payment_method_types', $shown)) {
             $shown['excluded_payment_method_types'] = $intent['excluded_payment_method_types'] ?? null;
         }
-        if (is_array($shown[$problem] ?? null)) {
-            $shown[$problem] = self::explained($shown[$problem]);
+        $error = $shown[$problem] ?? null;
+        if (is_array($error)) {
+            $refused ??= $error['payment_method'] ?? null;
+            $shown[$problem] = self::explained(array_diff_key($error, ['payment_method' => 1])); // A page sees less of it.
             if (is_array($refused)) {
                 $shown[$problem] += ['payment_method' => self::method(Library::named($refused)) + ['shared_payment_granted_token' => null]] + ($problem === 'last_payment_error' ? ['payment_method_type' => $refused['type'] ?? null] : []);
             }

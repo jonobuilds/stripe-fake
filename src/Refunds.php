@@ -317,6 +317,7 @@ final class Refunds implements Deadlines, Endpoints
         if (isset($refund->failure['failure_balance_transaction'])) {
             // Checked in Stripe test mode on 2026-12-30.
             $this->balance->move('return', $refund->failure['failure_balance_transaction'], 'refund_failure', $refund->id, $refund->amount, $refund->payment->currency, "Credit for failed refund {$refund->id}", $refund->payment->account, undoes: $refund->balanceTransaction);
+            $this->events->charge($refund->payment, isSilent: true); // Only the refund has an event. Checked in Stripe test mode on 2026-12-30.
         }
     }
 

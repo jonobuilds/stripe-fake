@@ -54,7 +54,7 @@ final class SetupIntents implements Endpoints
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
         $sent = $request;
-        $request = $this->tokens->replace($request, 'setup_intent');
+        $request = $this->tokens->replace($request, 'setup_intent', is_string($request->params['usage'] ?? null) ? $request->params['usage'] : 'off_session');
         $params = Parameters::read($request, $version, self::CREATE, [
             'automatic_payment_methods', 'confirm', 'customer', 'description', 'metadata', 'payment_method',
             'attach_to_self', 'payment_method_types', 'return_url', 'usage', 'allowed_payment_method_types', 'mandate_data', 'payment_method_data', 'payment_method_options', 'flow_directions', 'use_stripe_sdk',
@@ -124,7 +124,7 @@ final class SetupIntents implements Endpoints
     public function confirm(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
         $sent = $request;
-        $request = $this->tokens->replace($request, 'setup_intent');
+        $request = $this->tokens->replace($request, 'setup_intent', $this->find($id, $request)->usage);
         $params = Parameters::read($request, $version, self::CONFIRM, ['mandate_data', 'payment_method', 'payment_method_data', 'payment_method_options', 'return_url', 'use_stripe_sdk'], undocumented: ['use_stripe_sdk']);
         $setup = $this->find($id, $request);
         $isWaiting = false;
@@ -227,11 +227,15 @@ final class SetupIntents implements Endpoints
         $this->billing->setupChanged($setup);
     }
 
-    /** The customer turned it down on the page of the provider. */
-    public function refuse(SetupIntent $setup): void
+    /**
+     * The customer turned it down on the page of the bank or the provider.
+     *
+     * @param  array<string, mixed>  $error
+     */
+    public function refuse(SetupIntent $setup, array $error): void
     {
         $method = $this->vault->card($setup->paymentMethod);
-        $setup->fail(RedirectMethods::setupRefusal($this->typeOf($setup)));
+        $setup->fail($error, $method);
         $this->note($setup, 'failed', $method);
         $this->events->setup($setup);
         $this->billing->setupChanged($setup);
@@ -297,7 +301,7 @@ final class SetupIntents implements Endpoints
         $setup->status = 'requires_confirmation';
         if ($method->type() !== 'paypal') {
             $setup->start();
-            $setup->fail(self::MISSING_MANDATE);
+            $setup->fail(self::MISSING_MANDATE, $method);
         }
         $this->events->record('setup_intent.created', $setup);
         if ($method->type() !== 'paypal') {
@@ -348,11 +352,11 @@ final class SetupIntents implements Endpoints
             return;
         }
         $type = $card?->type() ?? PaymentTypes::CARD;
-        $isFailed = $status === 'failed'; // Stripe test mode then says nothing about the card. Checked on 2026-12-28.
+        $isFailed = $status === 'failed'; // Stripe test mode says nothing about the card then, nor while it waits. Checked on 2026-12-28 and 2026-12-30.
         if ($card?->presented !== null) {
             $details = $card->presented->inSetupAttempt() + ($isFailed ? [] : ['emv_auth_data' => '8A023030']);
         } else {
-            $details = $card === null || $isFailed || $type !== PaymentTypes::CARD ? [] : $card->inSetupAttempt($setup->hadSavedCard ? 'unchecked' : 'pass');
+            $details = $card === null || $status !== 'succeeded' || $type !== PaymentTypes::CARD ? [] : $card->inSetupAttempt($setup->hadSavedCard ? 'unchecked' : 'pass');
         }
         $this->library->add(new Record('setup_attempt', $setup->latestAttempt, $setup->account, [
             ...($setup->isForSelf === null ? [] : ['attach_to_self' => $setup->isForSelf]),
@@ -363,9 +367,9 @@ final class SetupIntents implements Endpoints
                 $type === PaymentTypes::PRESENT => [$type => $details, 'type' => $type],
                 PaymentTypes::isDebit($type) => [$type => new stdClass, 'type' => $type],
                 RedirectMethods::isKnown($type) => [$type => $card === null ? new stdClass : RedirectMethods::inSetupAttempt($card, $status === 'succeeded'), 'type' => $type],
-                default => ['card' => $details + array_fill_keys(['brand', 'checks', 'country', 'exp_month', 'exp_year', 'fingerprint', 'funding', 'last4', 'network', 'three_d_secure', 'wallet'], null), 'type' => 'card'],
+                default => ['card' => $details + ['three_d_secure' => $setup->authentication] + array_fill_keys(['brand', 'checks', 'country', 'exp_month', 'exp_year', 'fingerprint', 'funding', 'last4', 'network', 'three_d_secure', 'wallet'], null), 'type' => 'card'],
             },
-            'setup_error' => $isFailed ? $setup->lastSetupError : null,
+            'setup_error' => $isFailed ? $setup->lastError(ApiVersion::newest()) : null, // Shown in the version of each request.
             'setup_intent' => $setup->id,
             'status' => $status,
             'usage' => $setup->usage,
@@ -387,7 +391,7 @@ final class SetupIntents implements Endpoints
         $generated = $this->vault->generateCard($card, $presented, $setup->usage, $allowRedisplay);
         $code = $presented->declineCode ?? TestCards::decline($testCard);
         if ($code !== null) {
-            $setup->fail(CardDecline::error($code));
+            $setup->fail(CardDecline::error($code), $card);
             $this->note($setup, 'failed', $card);
             $this->events->setup($setup);
 
@@ -398,6 +402,11 @@ final class SetupIntents implements Endpoints
         $setup->succeed();
         $this->vault->save($generated->id, $setup->usage, $setup->customer);
         $this->announce($setup);
+    }
+
+    public function methodOf(SetupIntent $setup): ?PaymentMethod
+    {
+        return $this->vault->card($setup->paymentMethod);
     }
 
     /**
@@ -426,7 +435,7 @@ final class SetupIntents implements Endpoints
 
     public function typeOf(SetupIntent $setup): string
     {
-        return $setup->types->of($this->vault->card($setup->paymentMethod));
+        return $setup->types->of($this->methodOf($setup));
     }
 
     /**
@@ -521,7 +530,7 @@ final class SetupIntents implements Endpoints
         }
         if ($this->accounts->takesNoPayments($setup->account)) {
             $setup->start();
-            $setup->fail(StripeError::chargesDisabledError());
+            $setup->fail(StripeError::chargesDisabledError(), $card);
             if ($isNew) {
                 $this->events->record('setup_intent.created', $setup);
             }
@@ -544,7 +553,7 @@ final class SetupIntents implements Endpoints
                 $setup->lastSetupError = $error;
                 $this->events->record('setup_intent.created', $setup);
             }
-            $setup->fail($error);
+            $setup->fail($error, $card);
             $this->note($setup, 'failed', $card);
             $this->events->setup($setup);
 
@@ -598,7 +607,7 @@ final class SetupIntents implements Endpoints
             if ($isNew) {
                 $this->events->record('setup_intent.created', $setup);
             }
-            $setup->fail($refused->error);
+            $setup->fail($refused->error, $account);
             $this->announce($setup);
 
             throw $refused->about($setup, $version);

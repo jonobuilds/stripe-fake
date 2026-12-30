@@ -168,8 +168,8 @@ final class Checkout implements Deadlines, Endpoints
 
         $id = 'cs_test_'.bin2hex(random_bytes(29));
         $session = new Record('checkout.session', $id, $request->account(), [
-            ...$own,
             ...$this->values($cart, $id, $known),
+            ...$own,
             'shipping_options' => array_map(fn (Record $rate): array => ['shipping_amount' => ShippingRates::amount($rate, $basket->currency()), 'shipping_rate' => $rate->id], $shipping),
             'setup_intent' => $setup,
         ]);
@@ -632,7 +632,7 @@ final class Checkout implements Deadlines, Endpoints
         $this->ensureStillValid($session, $cart);
         $this->ensureCanCharge($session, $cart);
         $isFree = $session->text('mode') === 'payment' && $cart->basket->total() === 0;
-        $method = $card === null || $isFree ? null : $this->newCard($card, $billing, $session);
+        $method = $card === null || $isFree ? null : $this->newCard($card, $billing, $session, $details);
         if ($method !== null && is_string($details['wallet'] ?? null)) { // From a button of the elements.
             $method->wallet = $details['wallet'];
         }
@@ -659,6 +659,7 @@ final class Checkout implements Deadlines, Endpoints
                 'tax_exempt' => $session->text('mode') === 'setup' ? null : $customer->taxExempt ?? 'none',
                 'tax_ids' => is_array($details['tax_id'] ?? null) ? [$details['tax_id']] : [],
             ],
+            ...($session->text('customer') === null && $customer !== null ? ['collected_information' => ['shipping_details' => null]] : []),
             ...self::shownShipping($cart, self::names($details, $cart)),
             ...(isset($details['consent']) ? ['consent' => $details['consent']] : []), // Only the page of the local server asks for it.
             'custom_fields' => self::filledIn($session->map('custom_fields'), is_array($details['custom_fields'] ?? null) ? $details['custom_fields'] : []),
@@ -804,8 +805,8 @@ final class Checkout implements Deadlines, Endpoints
             RedirectMethods::isKnown($method) ? $this->payments->refuse($payment) : $payment->fail([
                 'type' => 'invalid_request_error',
                 'code' => 'payment_intent_authentication_failure',
-                'message' => 'The payment method failed authentication.',
-            ]);
+                'message' => 'The provided PaymentMethod has failed authentication. You can provide payment_method_data or a new PaymentMethod to attempt to fulfill this PaymentIntent again.',
+            ], $this->vault->card($payment->paymentMethod));
         });
     }
 
@@ -834,7 +835,7 @@ final class Checkout implements Deadlines, Endpoints
         $payment = $isPlan && $customer !== null && self::startsUnpaid($cart)
             ? $this->unpaidStart($session, $cart, $customer)
             : $cart->payment ?? $this->newPayment($session, $cart, $customer?->id);
-        $payment->paymentMethod = $this->newCard($method, $this->billingDetails($session, $details), $session)->id;
+        $payment->paymentMethod = $this->newCard($method, $this->billingDetails($session, $details), $session, $details)->id;
         $fail($payment);
         $this->payments->announce($payment);
         if ($cart->subscription !== null) {
@@ -916,13 +917,17 @@ final class Checkout implements Deadlines, Endpoints
         return new BillingDetails($contact, array_filter(Library::named($address), is_string(...)));
     }
 
-    private function newCard(string $name, BillingDetails $billing, Record $session): PaymentMethod
+    /** @param  array<string, mixed>  $details */
+    private function newCard(string $name, BillingDetails $billing, Record $session, array $details): PaymentMethod
     {
         $saved = $this->savedCard($name, $session);
         if ($saved !== null) {
             return $saved;
         }
         $card = $this->vault->makeCard($name, $session->account);
+        if (is_array($typed = $details['expiry'] ?? null) && is_int($typed[0] ?? null) && is_int($typed[1] ?? null)) {
+            [$card->expiryMonth, $card->expiryYear] = $typed;
+        }
         $card->billingDetails = RedirectMethods::details($card->type(), $billing);
         $card->bank = $card->type() === 'fpx' ? 'maybank2u' : null;
 
@@ -996,10 +1001,6 @@ final class Checkout implements Deadlines, Endpoints
         }
         $payment->paymentMethod = $card->id;
         $payment->types = $payment->types->including($card->type());
-        if (RedirectMethods::isKnown($card->type())) { // Until the customer comes back, it waits for them. Checked in Stripe test mode on 2026-12-29.
-            $payment->requireAction(null, NextAction::leave($card->type(), $payment->id, 'https://checkout.stripe.com'));
-            $this->payments->announce($payment);
-        }
         $this->charge($payment, $card, $session);
         if ($invoice !== null) {
             $payment->invoice = $invoice;
@@ -1020,6 +1021,7 @@ final class Checkout implements Deadlines, Endpoints
             $this->payments->debit($payment, $method);
             $this->awaited[$payment->id] = $session;
         } else {
+            $this->payments->askOnPage($payment, $method);
             $this->payments->succeed($payment);
         }
         $this->payments->announce($payment);
@@ -1202,11 +1204,44 @@ final class Checkout implements Deadlines, Endpoints
 
             return [];
         }
-        $this->setups->outcomes->instead(new PlannedOutcome(Outcome::Succeeds), fn (): array => $this->inside->call(
-            'POST /v1/setup_intents/{id}/confirm', ['payment_method' => $card->id ?? '', 'return_url' => 'https://checkout.stripe.com'], $session->account, $cart->version, $session->text('setup_intent') ?? '',
-        ));
+        $asks = $card !== null && TestCards::onPage($card->testCard, false)->outcome === Outcome::RequiresAction;
+        $this->trySetup($session, $cart, $card, new PlannedOutcome($asks ? Outcome::RequiresAction : Outcome::Succeeds));
+        if ($asks) {
+            (new BrowserSetup($this->setups, $session->text('setup_intent') ?? ''))->completesAuthentication();
+        }
 
         return [];
+    }
+
+    private function trySetup(Record $session, Cart $cart, ?PaymentMethod $card, PlannedOutcome $outcome): void
+    {
+        $this->setups->outcomes->instead($outcome, fn (): array => $this->inside->call(
+            'POST /v1/setup_intents/{id}/confirm', ['payment_method' => $card->id ?? '', 'return_url' => 'https://checkout.stripe.com'], $session->account, $cart->version, $session->text('setup_intent') ?? '',
+        ));
+    }
+
+    /**
+     * The bank turned down saving the card, or the customer did not authenticate it. The page stays open. Compared with Stripe's page on 2026-12-30.
+     *
+     * @param  string|null  $declineCode  Null when the customer did not authenticate it.
+     * @param  array<string, mixed>  $details
+     */
+    public function failToSave(string $id, string $method, ?string $declineCode, array $details): void
+    {
+        $session = $this->open($id);
+        $this->see($id);
+        $setup = new BrowserSetup($this->setups, $session->text('setup_intent') ?? '');
+        if (RedirectMethods::isKnown($method)) {
+            $setup->leaves($method);
+        } else {
+            $card = $this->newCard($method, $this->billingDetails($session, $details), $session, $details);
+            try {
+                $this->trySetup($session, $this->carts[$id], $card, $declineCode === null ? new PlannedOutcome(Outcome::RequiresAction) : new PlannedOutcome(Outcome::Declines, $declineCode));
+            } catch (StripeError) {
+                return; // The page shows it.
+            }
+        }
+        $setup->failsAuthentication();
     }
 
     private function giveDiscounts(Record $session, Cart $cart, ?Customer $customer): void

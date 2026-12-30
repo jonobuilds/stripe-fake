@@ -87,8 +87,10 @@ read -rs "STRIPE_CONTRACT_TEST_KEY?Stripe test key: " && export STRIPE_CONTRACT_
 composer test:contract
 ```
 
+Some stories open Stripe's own pages in a browser, to authenticate a card, to approve Klarna or to use Checkout and the customer portal. They need Node.js, and `npm ci` and `npx playwright install chromium` in `tests/Browser`.
+
 Events are read from Stripe's Events API, so no public webhook address is needed. A key with restricted access also needs to be able to read events.
 
 The stories about automatic tax are skipped unless the account has Stripe Tax with a registration in the United Kingdom only.
 
-They do not check connected accounts, which were compared by hand below `/v2`, nor application fees and transfers, which were compared by hand too, the Stripe Tax API, webhook endpoints, a refund that fails later, card payments in the browser, card payments that stay `processing`, an expired authorisation, which takes days, a failed connection or a rate limit.
+They do not check connected accounts, which were compared by hand below `/v2`, nor application fees and transfers, which were compared by hand too, the Stripe Tax API, webhook endpoints, card payments that stay `processing`, an expired authorisation, which takes days, a failed connection or a rate limit.

@@ -119,6 +119,9 @@ final class Charge
     /** Why the saved card was used without the customer. Null for every other payment. */
     private readonly ?string $credentialUsage;
 
+    /** @var array<string, string|null>|null What the bank of the customer said about them, when it asked. */
+    private readonly ?array $authentication;
+
     /** Follows the payment until the application changes it here. */
     public ?string $receiptEmail;
 
@@ -166,6 +169,7 @@ final class Charge
             $payment->invoice?->subscription === null => 'unscheduled',
             default => 'recurring',
         };
+        $this->authentication = $payment->isAuthenticated && $card->type() === PaymentTypes::CARD ? [...ThreeDSecure::details(isPassed: true), 'exemption_indicator' => null] : null;
         $this->description = $payment->description;
         $this->receiptEmail = $payment->receiptEmail;
         $this->metadata = $payment->metadata;
@@ -550,10 +554,10 @@ final class Charge
             'network' => $brand,
             'network_token' => ['used' => false],
             'overcapture' => ['maximum_amount_capturable' => $this->mostCapturable(), 'status' => $this->mayTakeMore ? 'available' : 'unavailable'],
-            'three_d_secure' => null,
+            'three_d_secure' => $this->authentication,
             'wallet' => $this->card->inWallet(),
             'authorization_code' => $this->failure === null ? '123456' : null,
-            'electronic_commerce_indicator' => '07',
+            'electronic_commerce_indicator' => $this->authentication === null ? ThreeDSecure::NOT_VOUCHED : ThreeDSecure::VOUCHED,
             'network_transaction_id' => '123456789012345',
             'regulated_status' => 'unregulated',
             'transaction_link_id' => null,

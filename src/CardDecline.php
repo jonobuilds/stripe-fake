@@ -61,6 +61,15 @@ final class CardDecline
         'pin_try_exceeded' => 'Allowable number of PIN tries exceeded.',
     ];
 
+    private const ON_PAGE = [
+        'generic_decline' => 'Your card was declined. Try another card.',
+        'insufficient_funds' => 'Your card has insufficient funds. Try a different card.',
+        'expired_card' => 'Your card has expired.',
+        'incorrect_cvc' => 'Your card’s security code is incorrect.',
+        'processing_error' => 'An error occurred while processing your card. Try again in a bit.',
+        'card_velocity_exceeded' => 'Your card was declined for making repeated attempts too frequently.',
+    ];
+
     /**
      * Stripe does not charge a card again by itself after one of these.
      *
@@ -84,6 +93,12 @@ final class CardDecline
                 .'or the documentation does not say how the error reports it. See https://docs.stripe.com/declines/codes'
             );
         }
+    }
+
+    /** What the page of Checkout says. Compared with Stripe's page on 2026-12-30 for the codes that have a test card. */
+    public static function onPage(string $declineCode): string
+    {
+        return self::ON_PAGE[$declineCode] ?? 'Your card was declined.';
     }
 
     /** @return array<string, string> */
