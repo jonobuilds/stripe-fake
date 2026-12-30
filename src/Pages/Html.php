@@ -75,9 +75,10 @@ final class Html
         for(const b of document.querySelectorAll('[data-card]'))b.addEventListener('click',()=>{const f=b.closest('form');f.elements.number.value=b.dataset.card;f.elements.expiry.value='12/'+String(new Date().getFullYear()+3).slice(2);f.elements.cvc.value='123';});
         for(const i of document.querySelectorAll('[data-send]'))i.addEventListener('change',()=>i.form.requestSubmit(i.form.querySelector('[value='+i.dataset.send+']')));
         try{const n=new Intl.DisplayNames(['en'],{type:'region'});for(const s of document.querySelectorAll('select[data-countries]')){const o=[...s.options].filter(o=>o.value);for(const c of o)c.textContent=n.of(c.value);o.sort((a,b)=>a.textContent.localeCompare(b.textContent)).forEach(c=>s.append(c));}}catch{}
+        if(parent!==window){const tell=()=>parent.postMessage({stripeFake:'height',height:document.body.offsetHeight},'*');new ResizeObserver(tell).observe(document.body);tell();const d=document.querySelector('[data-done]');if(d)parent.postMessage({stripeFake:'complete',go:d.dataset.done||null},'*');}
         JS;
 
-    private const COUNTRIES = 'AD AE AF AG AI AL AM AO AQ AR AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CD CF CG CH CI CK CL CM CN CO CR CV CW CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HN HR HT HU ID IE IL IM IN IO IQ IS IT JE JM JO JP KE KG KH KI KM KN KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MK ML MM MN MO MQ MR MS MT MU MV MW MX MY MZ NA NC NE NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PY QA RE RO RS RU RW SA SB SC SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SZ TA TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG US UY UZ VA VC VE VG VN VU WF WS XK YE YT ZA ZM ZW';
+    public const COUNTRIES = 'AD AE AF AG AI AL AM AO AQ AR AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CD CF CG CH CI CK CL CM CN CO CR CV CW CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HN HR HT HU ID IE IL IM IN IO IQ IS IT JE JM JO JP KE KG KH KI KM KN KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MK ML MM MN MO MQ MR MS MT MU MV MW MX MY MZ NA NC NE NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PY QA RE RO RS RU RW SA SB SC SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SZ TA TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG US UY UZ VA VC VE VG VN VU WF WS XK YE YT ZA ZM ZW';
 
     /** @param  string  $body  Whose texts were escaped. */
     public static function page(string $title, string $body, int $status = 200, bool $isNarrow = false): Answer
@@ -99,6 +100,18 @@ final class Html
     public static function say(string $title, string $text, ?string $link = null, string $linkText = 'Continue', int $status = 200): Answer
     {
         return self::page($title, '<div class="box"><h1>'.self::e($title).'</h1><p>'.self::e($text).'</p>'.($link !== null && self::opens($link) ? '<a class="button main" href="'.self::e($link).'">'.self::e($linkText).'</a>' : '').'</div>', $status, true);
+    }
+
+    /** The same page, for a frame inside a page of the application. */
+    public static function inFrame(Answer $page): Answer
+    {
+        return new Answer($page->status, $page->body, str_replace("frame-ancestors 'none'", 'frame-ancestors *', $page->headers));
+    }
+
+    /** The last page in a frame. stripe.js then tells the application, or leaves for the address. */
+    public static function done(?string $address): Answer
+    {
+        return self::page('Thank you', '<div class="box" data-done="'.self::e($address ?? '').'"><h1>Thank you</h1><p>Your order is complete.</p></div>', isNarrow: true);
     }
 
     /** Another page, which the browser asks for with GET. */

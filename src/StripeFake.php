@@ -6,7 +6,9 @@ namespace JonoBuilds\StripeFake;
 
 use JonoBuilds\StripeFake\Exceptions\LiveKeyRefused;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\Pages\CheckoutElements;
 use JonoBuilds\StripeFake\Pages\Pages;
+use JonoBuilds\StripeFake\Pages\StripeJs;
 use ReflectionProperty;
 use SensitiveParameter;
 use Stripe\ApiRequestor;
@@ -55,6 +57,7 @@ final class StripeFake
         private readonly Reports $reports,
         private readonly Outbox $outbox,
         private readonly Pages $pages,
+        private readonly StripeJs $stripeJs,
         private readonly Calendar $calendar,
         private readonly TimePassing $timePassing,
         private readonly OutcomeQueue $requestFailures,
@@ -317,6 +320,7 @@ final class StripeFake
             $reports,
             new Outbox($library, $events, $thinEvents),
             new Pages($library, $billing, $checkout, $paymentLinks, $paymentIntents, $setupIntents, $events, $inside),
+            new StripeJs($library, $vault, $paymentIntents, $setupIntents, $inside, new CheckoutElements($library, $checkout)),
             new Calendar(new Clock, [$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), $sharedTokens, $quotes, $disputes, $balance, $payouts, $topUps, $issuedPurchases, $reports, $flows]),
             $timePassing,
             $requestFailures,
@@ -407,6 +411,31 @@ final class StripeFake
     public function pages(): Pages
     {
         return $this->pages;
+    }
+
+    /**
+     * What the stand-in for Stripe's JavaScript asks for.
+     *
+     * @internal
+     *
+     * @param  array<string, mixed>  $asked
+     * @return string The answer as JSON.
+     */
+    public function answerBrowser(#[SensitiveParameter] array $asked): string
+    {
+        $this->catchUp();
+
+        return $this->client->fromBrowser(fn (ApiVersion $version): array => $this->stripeJs->answer($asked, $version));
+    }
+
+    /**
+     * Whether a client secret on a page belongs to this fake.
+     *
+     * @internal
+     */
+    public function knowsSecret(#[SensitiveParameter] string $secret): bool
+    {
+        return $this->stripeJs->knows($secret);
     }
 
     /**

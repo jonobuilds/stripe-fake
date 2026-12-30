@@ -382,6 +382,12 @@ final class Events
         $this->version ??= ApiVersion::from(StripePhpVersion::CURRENT);
     }
 
+    /** That of the last request, or null before the first one. */
+    public function latestVersion(): ?ApiVersion
+    {
+        return $this->version;
+    }
+
     public function version(): ApiVersion
     {
         return $this->version ?? throw new StripeFakeException('Nothing can happen in Stripe before the first request of a test.');

@@ -192,6 +192,8 @@ The pages take Stripe's [test cards](https://docs.stripe.com/testing#cards) with
 
 They work in a browser test too, for example with Playwright, and cause the same events as at Stripe. They are plain pages of stripe-fake, with other fields and texts than Stripe's, so a test that clicks through them does not work on Stripe's own pages.
 
+For a card form in your own application, or Checkout embedded in it, see [Card forms in a browser](/guide/card-forms).
+
 A page opens without a key. It is gone once the test ends or the server stops. [What the fake does not support](/reference/limits#checkout-and-pages) lists what the pages leave out.
 
 ## Letting time run <Badge type="info" text="Since 0.12.0" /> {#letting-time-run}

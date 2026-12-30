@@ -8,8 +8,10 @@ use JonoBuilds\StripeFake\ApiVersion;
 use JonoBuilds\StripeFake\ChargeLimits;
 use JonoBuilds\StripeFake\Clock;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\Library;
 use JonoBuilds\StripeFake\PageAddresses;
 use JonoBuilds\StripeFake\Pages\Html;
+use JonoBuilds\StripeFake\Pages\StripeJs;
 use JonoBuilds\StripeFake\StripeFake;
 use JsonException;
 use ReflectionMethod;
@@ -102,6 +104,12 @@ final class Server
         if (PageAddresses::isPage($path)) {
             return $this->show($path, $request);
         }
+        if (preg_match('#^/(?:(v3)/?|([a-z0-9]+)/stripe\.js)$#', $path, $match) === 1) {
+            return new Answer(200, StripeJs::script($match[2] ?? $match[1], $this->address), ['Content-Type' => 'text/javascript; charset=utf-8', 'Cache-Control' => 'no-store']);
+        }
+        if ($path === '/_fake/elements') {
+            return $this->answerPage($request);
+        }
 
         $key = $request->key();
         if ($key === '') {
@@ -158,6 +166,65 @@ final class Server
         }
 
         return $this->gone();
+    }
+
+    /**
+     * What stripe.js asks from a page of the application, which is at another address than the server. It has a publishable key, as with
+     * Stripe, and can do no more than that allows.
+     */
+    private function answerPage(Request $request): ?Answer
+    {
+        $headers = ['Content-Type' => 'application/json', 'Access-Control-Allow-Origin' => '*'];
+        if ($request->method !== 'POST') {
+            return new Answer($request->method === 'OPTIONS' ? 200 : 405, '{}', $headers + ['Access-Control-Allow-Headers' => 'content-type', 'Access-Control-Allow-Methods' => 'POST']);
+        }
+        try {
+            $asked = json_decode($request->body, true, flags: JSON_THROW_ON_ERROR);
+            $asked = is_array($asked) ? Library::named($asked) : [];
+            $key = $this->secretKeyFor(Html::text($asked, 'key'), array_filter([Html::text($asked, 'secret'), Html::text($asked, 'customerSession')], fn (string $secret): bool => $secret !== ''));
+
+            return new Answer(200, $this->as($key, fn (StripeFake $fake): string => $fake->answerBrowser($asked)), $headers);
+        } catch (ApiConnectionException) {
+            return null;
+        } catch (JsonException|StripeFakeException $problem) {
+            return new Answer(200, json_encode(['error' => ['type' => 'api_error', 'code' => 'stripe_fake_problem', 'message' => $problem->getMessage()]], JSON_THROW_ON_ERROR), $headers);
+        } catch (Throwable $bug) {
+            return new Answer(200, json_encode(['error' => ['type' => 'api_error', 'code' => 'stripe_fake_problem', 'message' => $bug::class.': '.$bug->getMessage().' in '.basename($bug->getFile()).':'.$bug->getLine()]], JSON_THROW_ON_ERROR), $headers);
+        }
+    }
+
+    /**
+     * The secret key of the application whose page this is. A client secret says it. Without one, the publishable key does: pk_test_shop
+     * goes with sk_test_shop, and the keys of a real account begin alike.
+     *
+     * @param  array<string>  $secrets
+     */
+    private function secretKeyFor(string $publishable, #[SensitiveParameter] array $secrets): string
+    {
+        foreach ($this->fakes as $key => $fake) {
+            foreach ($secrets as $secret) {
+                if ($fake->knowsSecret($secret)) {
+                    return (string) $key;
+                }
+            }
+        }
+        if (preg_match('/^pk_test_(.+)$/', $publishable, $match) !== 1) {
+            throw new StripeFakeException(str_starts_with($publishable, 'pk_live_') ? 'stripe-fake refuses live keys. Use a test key.' : 'This is no publishable test key. Use one such as pk_test_shop, with sk_test_shop on your server.');
+        }
+        foreach (["sk_test_{$match[1]}", "rk_test_{$match[1]}"] as $key) {
+            if (isset($this->fakes[$key])) {
+                return $key;
+            }
+        }
+        $account = strlen($match[1]) > 40 ? substr($match[1], 0, 16) : null;
+        $keys = array_map(strval(...), array_keys($this->fakes));
+        $own = $account === null ? [] : array_values(array_filter($keys, fn (string $key): bool => substr($key, strlen('sk_test_'), 16) === $account));
+
+        return match (true) {
+            count($own) === 1 => $own[0],
+            count($keys) === 1 => $keys[0],
+            default => "sk_test_{$match[1]}",
+        };
     }
 
     private function gone(): Answer

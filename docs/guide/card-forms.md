@@ -1,0 +1,178 @@
+---
+description: Click through your own card form in a browser test, with Stripe Elements or embedded Checkout and no Stripe account.
+---
+
+# Card forms in a browser <Badge type="info" text="Since 0.13.0" />
+
+## Introduction
+
+A card form made with Stripe Elements, or Checkout embedded in your page, needs Stripe's own script from `js.stripe.com`. That script only talks to Stripe, so it does not work with a fake.
+
+The [local server](/guide/local-server) has a script to use in its place. Your application calls the same functions and gets the same kind of answers, and a browser test can type a card, press your button and see what your customer sees. Nothing leaves your computer.
+
+This needs version 0.4.0 or later of the npm package.
+
+::: warning Only for tests
+The script is written for stripe-fake and is not made by Stripe. It accepts [test cards](https://docs.stripe.com/testing#cards) only. Never load it in production.
+:::
+
+## Loading the script
+
+First [start the server](/guide/local-server#starting-the-server), and let your application's server use its address in place of `https://api.stripe.com`. Then give the browser the script, in one of two ways.
+
+### In a browser test
+
+Leave your application as it is. When the page asks for `js.stripe.com`, let the test answer with the script of the server. This is how it looks in Playwright:
+
+```js [checkout.spec.js]
+import { test, expect } from '@playwright/test'
+
+const server = 'http://127.0.0.1:12111'
+
+test.beforeEach(async ({ page }) => {
+  await page.route('https://js.stripe.com/**', async (route) => {
+    const { pathname } = new URL(route.request().url())
+    await route.fulfill({ response: await route.fetch({ url: server + pathname }) })
+  })
+})
+
+test('a customer pays', async ({ page }) => {
+  await page.goto('http://localhost:3000/checkout')
+
+  const form = page.frameLocator('iframe[title="Secure payment input frame"]')
+  await form.getByLabel('Card number').fill('4242424242424242')
+  await form.getByLabel('Expiration date').fill('12 / 34')
+  await form.getByLabel('Security code').fill('123')
+  await form.getByLabel('ZIP code').fill('12345')
+  await page.getByRole('button', { name: 'Pay' }).click()
+
+  await expect(page.getByText('Thank you')).toBeVisible()
+})
+```
+
+This works with `loadStripe` from `@stripe/stripe-js`, with `@stripe/react-stripe-js`, and with a script tag.
+
+### In your application
+
+To click through the form by hand, change the address of the script while you develop:
+
+```html
+<script src="http://127.0.0.1:12111/endive/stripe.js"></script>
+```
+
+The path is the one that Stripe uses, so `/v3/` works too. If your application calls `loadStripe`, put this tag before your own code. `loadStripe` uses a script that is already there.
+
+If your application sends a `Content-Security-Policy`, allow the address of the server in `script-src`, `connect-src` and `frame-src`.
+
+## Choosing the keys
+
+The page has a publishable key and your server a secret key. Give both the same ending, so that the server knows that they belong together:
+
+| Where | Key |
+| --- | --- |
+| Your server | `sk_test_shop` |
+| The page | `pk_test_shop` |
+
+When each test has [a key of its own](/guide/local-server#one-key-for-each-test), its page needs the publishable key that goes with it. With a client secret, any publishable test key works. The two test keys of a real Stripe account also find each other.
+
+## Testing what can go wrong
+
+The number of the card decides what happens, as in Stripe's test mode:
+
+| Card number | What happens |
+| --- | --- |
+| `4242 4242 4242 4242` | The payment succeeds. |
+| `4000 0000 0000 9995` | It is declined with `insufficient_funds`. |
+| `4000 0027 6000 3184` | The bank asks the customer to authenticate. |
+
+When you click through the form by hand, "Fill in a test card" below it has more of them.
+
+A test can also plan the outcome on the server, and then type any test card. This declines the next payment:
+
+```js
+await fetch('http://127.0.0.1:12111/_fake', {
+  method: 'POST',
+  headers: { Authorization: 'Bearer sk_test_shop' },
+  body: JSON.stringify([['nextConfirmation'], ['declines', 'lost_card']]),
+})
+```
+
+### Bank authentication
+
+A window opens over your page, with a button for each answer. It is in a frame inside a frame:
+
+```js
+const bank = page
+  .frameLocator('body > div > iframe[name^="__privateStripeFrame"]')
+  .frameLocator('#challengeFrame')
+
+await bank.getByRole('button', { name: 'Complete' }).click() // or 'Fail'
+```
+
+Klarna, iDEAL and other methods with a page of their own go to a page of the server, and then back to your `return_url`.
+
+## Stripe Elements
+
+These elements work, in every way that Stripe has for loading them:
+
+| Element | What it takes |
+| --- | --- |
+| `payment` | Cards, saved cards, direct debits, and methods with a page of their own, such as Klarna. As tabs or as an accordion. |
+| `card`, or `cardNumber`, `cardExpiry` and `cardCvc` | A card. |
+| `iban` | A bank account for SEPA Direct Debit. |
+| `address`, `linkAuthentication` | An address, or an email address. |
+| `expressCheckout`, `paymentRequestButton` | Nothing. They say that the customer has no wallet. |
+
+You can pass a `clientSecret`, or a `mode`, `amount` and `currency` when you create the payment later. `confirmPayment`, `confirmSetup`, `confirmCardPayment`, `createPaymentMethod`, `createConfirmationToken`, `createToken` and `handleNextAction` answer as Stripe's do, and your server gets the same webhooks.
+
+The colours, fonts and rules in `appearance` are applied, but the elements are plain and don't look like Stripe's. Don't compare screenshots of them with the real ones.
+
+### Payment methods
+
+The Payment Element shows cards only, unless your payment names other types. The fake does not know which methods you have switched on in your Dashboard:
+
+```bash
+curl http://127.0.0.1:12111/v1/payment_intents -u sk_test_shop: \
+    -d amount=5000 -d currency=eur \
+    -d "allowed_payment_method_types[]=card" -d "allowed_payment_method_types[]=klarna"
+```
+
+The parameter is `payment_method_types` in versions of the API that have no `allowed_payment_method_types`.
+
+### Saved cards
+
+Pass the client secret of a customer session, as at Stripe. The element shows the cards of that customer whose `allow_redisplay` is `always`.
+
+## Checkout in your own page
+
+### Embedded Checkout
+
+A session with the `ui_mode` `embedded_page`, or `embedded` in older versions of the API, opens inside your page with `createEmbeddedCheckoutPage` or `initEmbeddedCheckout`. It is the same page as [the one that Checkout sends customers to](/guide/local-server#pages-in-a-browser), in a frame with the name `embedded-checkout`:
+
+```js
+const checkout = page.frameLocator('iframe[name="embedded-checkout"]')
+await checkout.getByLabel('Email').fill('ada@example.com')
+```
+
+Afterwards it goes to your `return_url`, or calls `onComplete` when `redirect_on_completion` says so.
+
+### Checkout with elements
+
+A session with the `ui_mode` `elements`, or `custom` in older versions, works with `initCheckoutElementsSdk` and `initCheckout`, and with `CheckoutElementsProvider` in React. Your page can show the order, use promotion codes, choose a shipping option, and confirm.
+
+Every payment method asks the customer in a window here, also those that have a page of their own at Stripe. Automatic tax is added when the customer pays, and not shown before.
+
+## What is missing
+
+- Apple Pay, Google Pay and Link.
+- The elements `currencySelector`, `taxId`, `terms`, `auBankAccount`, those of single banks, and those for issued cards.
+- Connecting a bank account through Financial Connections. Type the numbers of a [test account](https://docs.stripe.com/testing#non-card-payments) instead.
+- In Checkout with elements: changing quantities, optional items, tax IDs, and paying with a saved card.
+- Other languages. The texts are in English, whatever the `locale`.
+- Embedded components for Connect, which have another script.
+
+The script never guesses. When your page uses something that it does not have, it throws an `IntegrationError` that names it, and you see it in the console of the browser.
+
+::: info Compared with Stripe
+The script follows Stripe's documentation and the types of its npm package. It was not compared with the real script payment by payment, so try your form once in Stripe's test mode before you release it.
+:::

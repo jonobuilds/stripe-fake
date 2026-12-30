@@ -35,6 +35,17 @@ php -d phar.readonly=0 tools/pack-server.php /tmp/php/sapi/micro/micro.sfx strip
 
 The workflow `server.yml` does this for macOS and Linux, and makes the npm packages. The tests in `rust` look for `stripe-fake` in your `PATH`, or use the server at `STRIPE_FAKE_URL`.
 
+## Browser tests
+
+The local server has a stand-in for Stripe.js, in `src/Pages/stripe.js`. `tests/Browser` clicks through card forms and embedded Checkout with Playwright, in a page with a script tag and in a React application:
+
+```bash
+cd tests/Browser
+npm install
+npx playwright install chromium
+npm test
+```
+
 ## Contract tests
 
 These run the same scenarios against Stripe test mode and the fake, and fail where the two differ. They are not part of the normal suite.
