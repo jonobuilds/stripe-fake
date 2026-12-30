@@ -27,9 +27,11 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 
 | Situation | What the fake answers | Why it is uncertain |
 | --- | --- | --- |
-| Payments that the customer approved or turned down, except by Afterpay, Alipay, Amazon Pay, Bancontact, EPS, iDEAL, Kakao Pay, Klarna, Naver Pay, Pay by Bank, PAYCO, PayPal, Przelewy24, Revolut Pay, Samsung Pay, Satispay, TWINT and WeChat Pay | they follow the documentation and those eighteen | the account used for the comparison does not have the others, or their test pages could not be completed. What happens until the customer goes there was compared |
-| `affirm`, `alma`, `boleto`, `cashapp`, `crypto`, `fpx`, `grabpay`, `konbini`, `mobilepay`, `oxxo`, `paynow`, `paypay`, `payto`, `promptpay`, `sequra`, `sunbit`, `swish` and `zip` | they follow the documentation and Stripe's specification | the account used for the comparison does not have them |
-| Saving Cash App, Korean cards and Link, and paying with them later | they follow the documentation, and Klarna, PayPal and the others that were compared | their test pages could not be completed, or the account does not have them |
+| Payments that the customer approved or turned down by `affirm`, `alma`, `billie`, `boleto`, `crypto`, `grabpay`, `konbini`, `link`, `mobilepay`, `paynow`, `paypay`, `payto`, `pix`, `promptpay`, `sequra` and `swish` | they follow the documentation and the others, which were compared | the accounts used for the comparison do not have them, or their test pages could not be completed |
+| `alma`, `boleto`, `grabpay`, `konbini`, `mobilepay`, `paynow`, `paypay`, `payto`, `promptpay`, `sequra` and `swish` | they follow the documentation and Stripe's specification | the accounts used for the comparison do not have them |
+| `payment_intent.amount_capturable_updated` for a payment by Cash App | sent once | Stripe test mode sends it once or twice |
+| When a voucher of Boleto or Konbini expires | at the end of a day in Brazil or Japan | it follows the documentation. OXXO was compared |
+| Saving Link, and paying with it later | it follows the documentation, and Klarna, PayPal and the others that were compared | its test page could not be completed |
 | A later payment with a saved PayPal or similar method that the provider turns down | it fails with `payment_method_provider_decline` | Stripe has no test payment method for it. Later payments that succeed were compared |
 | PayPal saved with `setup_future_usage=on_session` | it can only be charged while the customer is there | Stripe test mode answered with an error of its own |
 
@@ -77,6 +79,9 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | Automatic tax outside Great Britain and Germany, in states and cities, and with other percentages than 20 | one tax for each line, with the same rounding. A city has the whole percentage, with that of its state | the account used for the comparison collects tax in Great Britain only. Stripe can also show several taxes of one line |
 | `taxability_reason` of a product with a tax code of its own | `zero_rated`, `product_exempt` or `reduced_rated`, by the percentage and the type of the tax | only `zero_rated` in Great Britain was compared |
 | Goods for a customer abroad, sold from a country in which you collect tax | `not_collecting` | Stripe test mode said `zero_rated` for a customer in Germany and a seller in Great Britain, because it is an export. The tax is 0 in both |
+| `taxability_reason` of a calculation of the Stripe Tax API for a customer abroad | `not_collecting` | Stripe test mode said `not_subject_to_tax` for a seller in the United States and a customer in Great Britain, and named the place of the seller. The tax is 0 in both |
+| The tax rate of a place in the United States | one tax with the percentage and the type that your test gives | Stripe can show the taxes of a state, a county, a city and a district one by one |
+| A tax registration that ends in the second in which it began | allowed, because a test takes no time | Stripe refuses it |
 | Automatic tax that a connected account owes | the tax that `chargesTax()` says, like for your own account | the account used for the comparison has no connected account that is ready for it |
 | Automatic tax without a tax code on the product | it is taxed | Stripe refuses it when the tax settings have no default tax code either |
 
@@ -107,7 +112,7 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | Reversing a transfer from an account [without reserves](/reference/api/connect#has-no-reserves), also with a refund | `balance_insufficient` | Stripe documents that it fails, and not the code. The account used for the comparison has reserves |
 | The time of an automatic payout from a connected account, and of a weekly or monthly one | 00:30 UTC, as for a daily payout of the account used for the comparison | only a daily payout was seen |
 | Payouts by card, RTP and Fedwire to the US | allowed | Stripe allows them for a sender in the US, and the account used for the comparison is in Great Britain |
-| Cancelling, reversing or failing a payout, and top-ups | they follow the documentation | not possible in the account used for the comparison |
+| Cancelling, reversing or failing a payout, and a top-up that fails | they follow the documentation | not possible in the accounts used for the comparison. Top-ups that arrive or are cancelled were compared |
 | A question of a bank that becomes a chargeback | a new status of the same dispute | not possible in test mode |
 
 ## Other products
@@ -149,7 +154,9 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | Expanding an unknown name below an object that is null, such as `customer.nonsense` | 400 | Stripe reports it only when the object is there |
 | The `type` of a rate limit error | `invalid_request_error` | the code and the header are documented, the type is not |
 | Catalogue imports, claimable sandboxes and account signals | they follow the documentation | only the errors for unknown IDs were compared |
-| The Stripe Tax API, reviews, webhook endpoints, domains, payment method configurations and balance settings | they follow the documentation | comparing them would have changed the settings of a real account |
+| Reviews | they follow the documentation | no test card of Stripe opens one. Only the errors for an unknown ID were compared |
+| A webhook endpoint with a local address, such as `http://localhost` | allowed | Stripe refuses it. The [local server](/guide/local-server) needs it to send events to your computer |
+| A purchase that an endpoint for `issuing_authorization.request` answers | it follows the documentation | the accounts used for the comparison do not have Issuing |
 | `/v2/billing` on the API versions before 2026-01-28.clover | the same as on that version | Stripe's specification leaves `/v2` out before it |
 
 ## Error messages
