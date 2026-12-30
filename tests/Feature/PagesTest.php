@@ -456,3 +456,22 @@ it('takes a promotion code in the customer portal', function () {
         ->and($changed->items->data[0]->price->id)->toBe($big->id)
         ->and($changed->discounts)->toHaveCount(1);
 });
+
+it('writes a PDF in most alphabets', function () {
+    $server = new Server;
+    $customer = stripeApi($server, 'POST', '/v1/customers', ['email' => 'zoe@example.com', 'name' => 'Žofie Привет Ελλάς']);
+    $invoice = stripeApi($server, 'POST', '/v1/invoices', ['customer' => $customer->id, 'collection_method' => 'send_invoice', 'days_until_due' => 30, 'currency' => 'eur']);
+    stripeApi($server, 'POST', '/v1/invoiceitems', ['customer' => $customer->id, 'invoice' => $invoice->id, 'amount' => 100, 'currency' => 'eur', 'description' => 'コーヒー']);
+    $plain = browse($server, openInvoice($server)->invoice_pdf)->body;
+    $file = browse($server, stripeApi($server, 'POST', "/v1/invoices/{$invoice->id}/finalize")->invoice_pdf)->body;
+
+    preg_match('/startxref\n(\d+)\n/', $file, $start);
+    preg_match_all('/^(\d{10}) 00000 n $/m', $file, $places);
+    foreach ($places[1] as $number => $place) {
+        expect(substr($file, (int) $place, 10))->toStartWith(($number + 1).' 0 obj');
+    }
+    expect($file)->toContain('/StripeFakeSans')->toContain('UniJIS-UTF16-H')->toContain('<'.strtoupper(bin2hex(mb_convert_encoding('コーヒー', 'UTF-16BE'))).'>')
+        ->and(substr($file, (int) $start[1], 4))->toBe('xref')
+        // Only a file that needs the font carries it.
+        ->and(strlen($plain))->toBeLessThan(5000);
+});

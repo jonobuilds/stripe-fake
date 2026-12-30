@@ -18,6 +18,7 @@ final readonly class RecordedRequest
      * @param  array<array-key, mixed>  $params  Decoded from the form encoding, so scalars are strings as they are on the wire. Below /v2, a POST is JSON and keeps its types.
      * @param  array<string, string>  $headers
      * @param  array<string, array{name: string, size: int}>  $uploads  The files that were uploaded, by parameter.
+     * @param  array<string, string>  $contents  What is in those that the local server got.
      */
     private function __construct(
         public string $method,
@@ -30,14 +31,7 @@ final readonly class RecordedRequest
         /** True when the real client would have added an idempotency key of its own. The fake does not. */
         public bool $wouldHaveAutomaticIdempotencyKey,
         public array $uploads = [],
-        /**
-         * What is in the files that the local server got, by parameter.
-         *
-         * @internal
-         *
-         * @var array<string, string>
-         */
-        public array $contents = [],
+        private array $contents = [],
     ) {}
 
     /**
@@ -159,6 +153,16 @@ final readonly class RecordedRequest
     public function with(array $params): self
     {
         return new self($this->method, $this->path, $this->params + $params, $this->headers, $this->idempotencyKey, $this->configuredRetries, $this->wouldHaveAutomaticIdempotencyKey, $this->uploads, $this->contents);
+    }
+
+    /**
+     * What is in a file that the local server got, or null in a PHP test.
+     *
+     * @internal
+     */
+    public function content(string $param): ?string
+    {
+        return $this->contents[$param] ?? null;
     }
 
     public function header(string $name): ?string
