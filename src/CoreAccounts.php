@@ -52,6 +52,9 @@ final class CoreAccounts implements Endpoints
     /** The customers that accounts are too. */
     public ?AccountCustomers $customers = null;
 
+    /** Whether a person is being carried over between /v1 and /v2, which must not go back. */
+    private bool $isSharing = false;
+
     private readonly CorePersons $persons;
 
     private readonly AccountTokens $tokens;
@@ -66,12 +69,127 @@ final class CoreAccounts implements Endpoints
         $this->persons = new CorePersons($library, $thinEvents, $this, $this->tokens);
         $accounts->watch(function (Record $changed, Closure $change): void {
             $account = $this->library->onAnyAccount(self::KIND, $changed->id);
-            $account === null ? $change() : $this->follow($account, $change, false);
+            $account === null || $account->is('closed') ? $change() : $this->follow($account, function () use ($account, $changed, $change): void {
+                $before = $changed->values;
+                $wanted = $this->wantedInV1($changed);
+                $change();
+                $account->values = SharedAccounts::belowV2($before, $changed->values, $account->values);
+                $this->carryCapabilities($account, $wanted, $this->wantedInV1($changed));
+            }, false);
         }, function (Record $known): ?array {
             $account = $this->library->onAnyAccount(self::KIND, $known->id);
 
-            return $account === null ? null : AccountNeeds::inV1(AccountNeeds::of($account->values, $this->persons->representative($account)?->values, $this->library->records('bank_account', $known->id) !== []));
-        }, fn (Record $gone) => $this->tell($gone, 'disconnected', '', isAsked: false));
+            return $account === null || $account->is(SharedAccounts::FROM_V1) ? null : AccountNeeds::inV1(AccountNeeds::of($account->values, $this->persons->representative($account)?->values, $this->library->records('bank_account', $known->id) !== []));
+        }, fn (Record $gone) => $this->tell($gone, 'disconnected', '', isAsked: false), $this->adopt(...));
+        $accounts->end = $this->end(...);
+        $accounts->sharePerson = function (Record $person, bool $isGone): void {
+            $account = $this->library->onAnyAccount(self::KIND, (string) $person->account);
+            if ($account !== null) {
+                $this->share(fn () => $this->persons->share($account, $person, $isGone));
+            }
+        };
+    }
+
+    /**
+     * An account that was made with /v1 is one below /v2 too.
+     *
+     * @link https://docs.stripe.com/connect/accounts-v2/migrate-integration
+     */
+    private function adopt(Record $known, bool $isNew): void
+    {
+        $controller = $known->map('controller');
+        $account = new Record(self::KIND, $known->id, null, [
+            SharedAccounts::FROM_V1 => true, 'applied_configurations' => [], 'closed' => false, 'created' => JsonInput::moment($known->created), 'dashboard' => Tree::get($controller, 'stripe_dashboard.type'),
+            'defaults' => ['responsibilities' => [
+                'fees_collector' => Tree::get($controller, 'fees.payer') === 'account' ? 'stripe' : Tree::get($controller, 'fees.payer'),
+                'losses_collector' => Tree::get($controller, 'losses.payments'),
+            ]],
+            'metadata' => [], 'wanted' => [],
+        ]);
+        $account->values = SharedAccounts::belowV2([], $known->values, $account->values);
+        $this->library->add($account);
+        $this->carryCapabilities($account, [], $this->wantedInV1($known), $known->text('type') === 'standard');
+        foreach ($this->library->records('person', $known->id) as $person) {
+            $this->share(fn () => $this->persons->share($account, $person, false));
+        }
+        if ($isNew) {
+            $this->tellOfNew($account);
+        }
+    }
+
+    /** @return list<string> */
+    private function wantedInV1(Record $known): array
+    {
+        return array_values(array_filter(array_map(fn (Record $capability): ?string => $capability->is('requested') ? $capability->text('id') : null, $this->library->records('capability', $known->id))));
+    }
+
+    /**
+     * @param  array<int, string>  $names  Of capabilities in /v1.
+     * @return list<string>
+     */
+    private static function inV2(array $names): array
+    {
+        return array_values(array_map(fn (string $name): string => $name === 'transfers' ? 'stripe_balance.stripe_transfers' : $name, $names));
+    }
+
+    /** @return list<string> The capabilities to take payments that /v1 and /v2 both know. */
+    private function sharedCapabilities(): array
+    {
+        $versions = ApiVersion::cases();
+
+        return array_values(array_filter(array_keys(Tree::map(Specification::inside(self::KIND, 'configuration', $versions[count($versions) - 1]), 'merchant.1.capabilities.1')), is_string(...)));
+    }
+
+    /**
+     * An account takes payments with every capability of /v1 but transfers, which is for one that you pay. A standard one takes payments anyway.
+     *
+     * @param  list<string>  $before
+     * @param  list<string>  $after
+     */
+    private function carryCapabilities(Record $account, array $before, array $after, bool $isMerchant = false): void
+    {
+        $known = $this->sharedCapabilities();
+        foreach (['merchant' => fn (string $name): bool => in_array($name, $known, true), 'recipient' => fn (string $name): bool => $name === 'transfers'] as $configuration => $isOne) {
+            $new = array_filter(array_diff($after, $before), $isOne);
+            $gone = array_filter(array_diff($before, $after), $isOne);
+            if ($new === [] && $gone === [] && ! ($configuration === 'merchant' && $isMerchant)) {
+                continue;
+            }
+            $wanted = array_diff(Tree::words($account->values, "wanted.{$configuration}"), self::inV2($gone), self::inV2($new));
+            $account->values = Library::named(Tree::set($account->values, "wanted.{$configuration}", [...array_values($wanted), ...self::inV2($new)]));
+            $applied = self::applied($account);
+            if (! in_array($configuration, $applied, true) && ($new !== [] || $isMerchant)) {
+                $account->values['applied_configurations'] = array_values(array_intersect(self::CONFIGURATIONS, [...$applied, $configuration]));
+                $account->values = Library::named(Tree::set($account->values, "configuration.{$configuration}.applied", true));
+            }
+        }
+    }
+
+    /**
+     * What is carried over from /v1 to /v2, or back, does not return.
+     *
+     * @param  Closure(): void  $carry
+     */
+    private function share(Closure $carry): void
+    {
+        if ($this->isSharing) {
+            return;
+        }
+        $this->isSharing = true;
+        try {
+            $carry();
+        } finally {
+            $this->isSharing = false;
+        }
+    }
+
+    /** A person below /v2 who was made, changed or deleted. */
+    public function sharePerson(Record $account, Record $person, bool $isGone = false): void
+    {
+        $known = $this->library->onAnyAccount('account', $account->id);
+        if ($known !== null) {
+            $this->share(fn () => $this->accounts->sharePerson($known, $person, $isGone));
+        }
     }
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -99,13 +217,7 @@ final class CoreAccounts implements Endpoints
     /** One that your platform can use. A closed one can only be read. */
     public function find(string $id, RecordedRequest $request, bool $isChanged = false): Record
     {
-        if ($request->account() !== null) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'a request for a connected account (stripe_account)');
-        }
         $account = $this->library->onAnyAccount(self::KIND, $id);
-        if ($account === null && $this->library->onAnyAccount('account', $id) !== null) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'an account that was made with /v1/accounts or connectedAccount()');
-        }
 
         return $account !== null && ! ($isChanged && $account->is('closed')) ? $account : throw StripeError::forbiddenBelowV2($id);
     }
@@ -113,11 +225,8 @@ final class CoreAccounts implements Endpoints
     private function list(RecordedRequest $request, ApiVersion $version): Response
     {
         $given = JsonInput::read($request, $version, 'GET '.self::PATH);
-        if ($request->account() !== null) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'a request for a connected account (stripe_account)');
-        }
         $wanted = Tree::words($given, 'applied_configurations');
-        $found = array_filter(array_reverse($this->library->records(self::KIND, null)), fn (Record $account): bool => array_diff($wanted, self::applied($account)) === []
+        $found = array_filter(array_reverse($this->library->records(self::KIND, $request->account())), fn (Record $account): bool => array_diff($wanted, self::applied($account)) === []
             && ($given['closed'] ?? false) === $account->is('closed'));
 
         return TokenPage::of(array_map(fn (Record $account): array => $this->shown($account, [], $version), $found), $request, $given);
@@ -127,10 +236,7 @@ final class CoreAccounts implements Endpoints
     private function create(RecordedRequest $request, ApiVersion $version): Response
     {
         $given = $this->read($request, $version, 'POST '.self::PATH);
-        if ($request->account() !== null) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'a request for a connected account (stripe_account)');
-        }
-        $account = new Record(self::KIND, 'acct_'.substr(Id::make(''), 1, 16), null, [
+        $account = new Record(self::KIND, 'acct_'.substr(Id::make(''), 1, 16), $request->account(), [
             'applied_configurations' => [], 'closed' => false, 'created' => JsonInput::moment(Clock::now()), 'metadata' => [], 'wanted' => [],
         ]);
         $this->change($account, $given, $request);
@@ -547,34 +653,19 @@ final class CoreAccounts implements Endpoints
             'losses' => ['payments' => Tree::get($values, 'defaults.responsibilities.losses_collector') ?? 'application'],
             'requirement_collection' => self::collector($values),
             'stripe_dashboard' => ['type' => $values['dashboard'] ?? 'none'],
-        ]], $account->id);
-        $merchant = Tree::map($values, 'configuration.merchant');
-        $currency = Tree::get($values, 'defaults.currency');
-        $terms = Tree::get($values, 'identity.attestations.terms_of_service.account.date');
-        $known->values = [
-            'business_profile' => [
-                'mcc' => $merchant['mcc'] ?? null,
-                'name' => Tree::get($values, 'defaults.profile.doing_business_as'),
-                'product_description' => Tree::get($values, 'defaults.profile.product_description'),
-                'support_email' => Tree::get($merchant, 'support.email'),
-                'support_phone' => Tree::get($merchant, 'support.phone'),
-                'support_url' => Tree::get($merchant, 'support.url'),
-                'url' => Tree::get($values, 'defaults.profile.business_url'),
-            ],
-            'business_type' => Tree::get($values, 'identity.entity_type') ?? ($known->is('is_ready') ? $known->text('business_type') : null),
-            'country' => Tree::get($values, 'identity.country') ?? $known->text('country'),
-            'default_currency' => is_string($currency) ? strtolower($currency) : $known->text('default_currency'),
-            'email' => $account->text('contact_email'),
-            'metadata' => $account->map('metadata'),
-            'settings' => array_replace_recursive($known->map('settings'), [
-                'dashboard' => ['display_name' => $account->text('display_name')],
-                'payments' => ['statement_descriptor' => Tree::get($merchant, 'statement_descriptor.descriptor')],
-            ]),
-            'tos_acceptance' => ['date' => is_string($terms) ? strtotime($terms) : null],
-        ] + $known->values;
+        ]], $account->id, $account->account);
+        $isNew = $known->map('metadata') === [] && ! $known->is('is_shared');
+        $type = $known->text('business_type');
+        $known->values = ['is_shared' => true] + SharedAccounts::inV1($values, $known->values);
+        $known->values['business_type'] ??= $known->is('is_ready') ? $type : null;
+        foreach ($isNew ? $this->library->records(CorePersons::KIND, $account->id) : [] as $person) {
+            $this->sharePerson($account, $person);
+        }
+        $this->accounts->showIndividual($known);
         $this->accounts->allow($known, array_values(array_filter([
             ...Tree::map($values, 'wanted.merchant'),
             in_array('stripe_balance.stripe_transfers', Tree::map($values, 'wanted.recipient'), true) ? 'transfers' : null,
+            ...array_diff($this->wantedInV1($known), $this->sharedCapabilities(), ['transfers']),
         ], is_string(...))));
         $this->refresh($account);
     }
@@ -601,7 +692,7 @@ final class CoreAccounts implements Endpoints
         }
         $this->end($account);
 
-        return new Response(200, $this->shown($account, $given, $version));
+        return new Response(200, $this->shown($account, $given, $version, true));
     }
 
     /** Closed by a request, or because its customer was deleted. */
@@ -763,7 +854,7 @@ final class CoreAccounts implements Endpoints
     {
         $this->thinEvents->record(self::KIND.($part === '' ? '' : "[{$part}]").".{$what}", [
             'id' => $account->id, 'type' => self::KIND, 'url' => self::PATH."/{$account->id}".($part === '' ? '' : "?include={$part}"),
-        ], null, $data, $changes, $isAsked);
+        ], $account->account, $data, $changes, $isAsked);
     }
 
     /**
@@ -827,13 +918,17 @@ final class CoreAccounts implements Endpoints
      * @param  array<array-key, mixed>  $given
      * @return array<string, mixed>
      */
-    private function shown(Record $account, array $given, ApiVersion $version): array
+    private function shown(Record $account, array $given, ApiVersion $version, bool $isEnding = false): array
     {
+        if ($account->is('closed') && ! $isEnding) {
+            // Checked in Stripe test mode on 2026-12-30. The answer to the request that closes an account still shows them.
+            return (new Record(self::KIND, $account->id, null, ['metadata' => null] + array_intersect_key($account->values, ['applied_configurations' => 1, 'closed' => 1, 'created' => 1])))->toArray($version);
+        }
         $include = Tree::map($given, 'include');
         $known = $this->library->onAnyAccount('account', $account->id);
         $configuration = [];
         foreach (self::CONFIGURATIONS as $name) {
-            if (in_array("configuration.{$name}", $include, true) && Tree::map($account->values, "configuration.{$name}") !== []) {
+            if (in_array("configuration.{$name}", $include, true) && Tree::get($account->values, "configuration.{$name}.applied") !== null) {
                 $configuration[$name] = $this->configuration($account, $name, $known);
             }
         }
@@ -848,7 +943,7 @@ final class CoreAccounts implements Endpoints
         foreach (self::SECTIONS as $section) {
             $parts[$section] = in_array($section, $include, true) ? $parts[$section] : null;
         }
-        $shown = new Record(self::KIND, $account->id, null, ['rejection' => $account->values['rejection'] ?? null] + $parts + array_diff_key($values, ['wanted' => 1, 'is_checked' => 1, 'asked_prefix' => 1, 'asked_sequence' => 1]));
+        $shown = new Record(self::KIND, $account->id, null, ['rejection' => $account->values['rejection'] ?? null] + $parts + array_diff_key($values, [SharedAccounts::FROM_V1 => 1, 'wanted' => 1, 'is_checked' => 1, 'asked_prefix' => 1, 'asked_sequence' => 1]));
 
         return $shown->toArray($version);
     }

@@ -136,8 +136,7 @@ describe('accounts below v2', function () {
 
         expect($account->toArray())->toMatchArray(['type' => 'none', 'country' => 'GB', 'default_currency' => 'gbp', 'email' => 'sam@example.com', 'capabilities' => ['card_payments' => 'inactive', 'transfers' => 'inactive']])
             ->and($account->controller->toArray())->toEqualCanonicalizing(['fees' => ['payer' => 'application'], 'is_controller' => true, 'losses' => ['payments' => 'stripe'], 'requirement_collection' => 'stripe', 'stripe_dashboard' => ['type' => 'none'], 'type' => 'application'])
-            ->and($account->requirements->currently_due)->toContain('tos_acceptance.date', 'tos_acceptance.ip', 'external_account')
-            ->and(thrownBy(fn () => stripe()->accounts->update($id, ['email' => 'x@example.com'])))->toBeInstanceOf(UnsupportedRequest::class);
+            ->and($account->requirements->currently_due)->toContain('tos_acceptance.date', 'tos_acceptance.ip', 'external_account');
 
         stripe()->accounts->createExternalAccount($id, ['external_account' => 'btok_gb']);
         expect(neededBelowV2(belowV2('get', "/v2/core/accounts/{$id}?include[0]=requirements")))->not->toContain('external_account');
@@ -485,4 +484,114 @@ it('goes on with the next person when one is deleted between two pages', functio
 
     expect($page['data'][0]['id'])->toBe($ids[3])
         ->and(belowV2('get', $page['next_page_url'])['data'][0]['id'])->toBe($ids[1]);
+});
+
+// https://docs.stripe.com/connect/accounts-v2/migrate-integration Checked in Stripe test mode on 2026-12-30 with an account that was made below /v2.
+describe('one account in v1 and v2', function () {
+    beforeEach(fn () => onlySince('2025-12-15'));
+
+    it('changes an account made below v2 with v1', function () {
+        $id = accountBelowV2(['defaults' => ['responsibilities' => ['losses_collector' => 'application']], 'identity' => ['entity_type' => 'company', 'business_details' => ['registered_name' => 'Rides Ltd', 'id_numbers' => [['type' => 'gb_crn', 'value' => '12345678']]]]])['id'];
+        expect(stripe()->accounts->retrieve($id)->company->toArray())->toMatchArray(['name' => 'Rides Ltd', 'tax_id_provided' => true, 'directors_provided' => false]);
+
+        stripe()->accounts->update($id, [
+            'email' => 'new@example.com', 'metadata' => ['a' => '1'], 'business_profile' => ['mcc' => '5734', 'name' => 'Rides', 'support_address' => ['line1' => 'Y street']],
+            'company' => ['name' => 'Rides Two', 'phone' => '+442071838750', 'directors_provided' => true], 'capabilities' => ['link_payments' => ['requested' => true]],
+            'settings' => ['payments' => ['statement_descriptor' => 'TWO TWO'], 'branding' => ['secondary_color' => '#445566'], 'card_payments' => ['statement_descriptor_prefix' => 'TWO', 'decline_on' => ['cvc_failure' => true]]],
+            'tos_acceptance' => ['date' => 1798660800, 'ip' => '8.8.8.8'],
+        ]);
+
+        $account = belowV2('get', "/v2/core/accounts/{$id}?".http_build_query(['include' => ALL_OF_ACCOUNT]));
+        $merchant = $account['configuration']['merchant'];
+        expect($account)->toMatchArray(['contact_email' => 'new@example.com', 'metadata' => ['a' => '1']])
+            ->and($account['defaults']['profile']['doing_business_as'])->toBe('Rides')
+            ->and($account['identity']['business_details'])->toMatchArray(['registered_name' => 'Rides Two', 'phone' => '+442071838750'])
+            ->and($account['identity']['attestations']['persons_provided']['directors'])->toBeTrue()
+            ->and($account['identity']['attestations']['terms_of_service']['account'])->toMatchArray(['date' => '2026-12-30T20:00:00.000Z', 'ip' => '8.8.8.8'])
+            ->and($merchant)->toMatchArray(['mcc' => '5734'])
+            ->and($merchant['statement_descriptor'])->toMatchArray(['descriptor' => 'TWO TWO', 'prefix' => 'TWO'])
+            ->and($merchant['branding']['secondary_color'])->toBe('#445566')
+            ->and($merchant['card_payments']['decline_on'])->toBe(['avs_failure' => false, 'cvc_failure' => true])
+            ->and($merchant['support']['address']['line1'])->toBe('Y street')
+            ->and($merchant['capabilities']['link_payments']['status'])->toBe('restricted')
+            ->and(array_column(belowV2('get', "/v2/core/events?object_id={$id}&limit=50")['data'], 'type'))->toContain('v2.core.account[identity].updated', 'v2.core.account[configuration.merchant].updated', 'v2.core.account[defaults].updated');
+    });
+
+    it('shares people, who have an ID of their own in v1', function () {
+        $id = accountBelowV2()['id'];
+        $below = belowV2('post', "/v2/core/accounts/{$id}/persons", ['given_name' => 'Jenny', 'surname' => 'Rosen', 'date_of_birth' => ['day' => 1, 'month' => 2, 'year' => 1980], 'relationship' => ['owner' => true, 'percent_ownership' => '25.5']]);
+        $person = stripe()->accounts->allPersons($id)->data[0];
+        expect($person->toArray())->toMatchArray(['first_name' => 'Jenny', 'last_name' => 'Rosen', 'dob' => ['day' => 1, 'month' => 2, 'year' => 1980]])
+            ->and($person->relationship->percent_ownership)->toBe(25.5)
+            ->and($person->id)->not->toBe($below['id']);
+
+        stripe()->accounts->updatePerson($id, $person->id, ['first_name' => 'Jen']);
+        $other = stripe()->accounts->createPerson($id, ['first_name' => 'Bob', 'relationship' => ['director' => true]]);
+        $all = belowV2('get', "/v2/core/accounts/{$id}/persons")['data'];
+        expect(array_column($all, 'given_name'))->toEqualCanonicalizing(['Bob', 'Jen'])
+            ->and(belowV2('get', "/v2/core/accounts/{$id}/persons/{$below['id']}")['given_name'])->toBe('Jen')
+            ->and(array_slice(errorBelowV2(fn () => belowV2('get', "/v2/core/accounts/{$id}/persons/{$person->id}")), 0, 2))->toBe([404, 'invalid_object_id']);
+
+        belowV2('delete', "/v2/core/accounts/{$id}/persons/{$below['id']}");
+        expect(array_column(stripe()->accounts->allPersons($id)->toArray()['data'], 'id'))->toBe([$other->id]);
+
+        stripe()->accounts->deletePerson($id, $other->id);
+        expect(belowV2('get', "/v2/core/accounts/{$id}/persons")['data'])->toBe([]);
+    });
+
+    it('rejects and unrejects with v1', function () {
+        $id = accountBelowV2(['defaults' => ['responsibilities' => ['losses_collector' => 'application']]])['id'];
+
+        stripe()->accounts->reject($id, ['reason' => 'fraud_other']);
+        expect(belowV2('get', "/v2/core/accounts/{$id}")['rejection'])->toBe(['platform_rejection' => ['reason' => 'fraud_other']]);
+
+        stripe()->accounts->unreject($id);
+        expect(belowV2('get', "/v2/core/accounts/{$id}")['rejection'])->toBeNull();
+    });
+
+    it('closes an account that v1 deletes, unless it is a customer', function () {
+        $id = accountBelowV2()['id'];
+        stripe()->accounts->delete($id);
+        $gone = belowV2('get', "/v2/core/accounts/{$id}?include[0]=identity");
+        expect($gone)->toMatchArray(['closed' => true, 'applied_configurations' => ['recipient', 'merchant'], 'contact_email' => null, 'dashboard' => null, 'display_name' => null, 'identity' => null, 'metadata' => null]);
+
+        $customer = accountBelowV2(['configuration' => ['customer' => new stdClass]])['id'];
+        expect(thrownBy(fn () => stripe()->accounts->delete($customer))->getMessage())->toContain('must be closed by the v2/core/accounts/:id/close endpoint');
+    });
+
+    // Not checked in Stripe test mode: Stripe did not make such an account available below /v2 within half an hour.
+    it('uses an account made with v1 below v2', function () {
+        $id = stripe()->accounts->create(['type' => 'custom', 'country' => 'GB', 'email' => 'sam@example.com', 'business_type' => 'individual', 'individual' => ['first_name' => 'Sam'], 'capabilities' => ['transfers' => ['requested' => true]], 'metadata' => ['a' => '1']])->id;
+        $account = belowV2('get', "/v2/core/accounts/{$id}?".http_build_query(['include' => ALL_OF_ACCOUNT]));
+
+        expect($account)->toMatchArray(['applied_configurations' => ['recipient'], 'contact_email' => 'sam@example.com', 'dashboard' => 'none', 'metadata' => ['a' => '1']])
+            ->and($account['defaults']['responsibilities'])->toMatchArray(['fees_collector' => 'application_custom', 'losses_collector' => 'application', 'requirements_collector' => 'application'])
+            ->and($account['identity'])->toMatchArray(['country' => 'GB', 'entity_type' => 'individual'])
+            ->and($account['identity']['individual']['given_name'])->toBe('Sam')
+            ->and($account['configuration']['recipient']['capabilities']['stripe_balance']['stripe_transfers']['status'])->toBe('restricted')
+            ->and(array_column(belowV2('get', "/v2/core/events?object_id={$id}&limit=50")['data'], 'type'))->toContain('v2.core.account.created')
+            ->and(array_column(belowV2('get', '/v2/core/accounts')['data'], 'id'))->toBe([$id]);
+
+        belowV2('post', "/v2/core/accounts/{$id}", ['configuration' => ['customer' => new stdClass], 'identity' => ['individual' => ['given_name' => 'Kim']]]);
+        expect(stripe()->accounts->retrieve($id)->toArray())->toMatchArray(['type' => 'custom', 'capabilities' => ['transfers' => 'inactive']])
+            ->and(stripe()->accounts->retrieve($id)->individual->first_name)->toBe('Kim')
+            ->and(stripe()->customers->all()->data[0]->customer_account)->toBe($id);
+    });
+
+    it('uses a connected account that a test has', function () {
+        $id = $this->fake->connectAccount()->id;
+
+        expect(belowV2('get', "/v2/core/accounts/{$id}"))->toMatchArray(['applied_configurations' => ['recipient', 'merchant'], 'dashboard' => 'express'])
+            ->and(stripe()->accounts->retrieve($id)->charges_enabled)->toBeTrue();
+    });
+
+    it('reads and makes accounts for a connected account', function () {
+        $id = accountBelowV2()['id'];
+        $as = ['stripe_context' => $id];
+        $own = belowV2('post', '/v2/core/accounts', ['contact_email' => 'x@example.com'], $as)['id'];
+
+        expect(belowV2('get', "/v2/core/accounts/{$id}", options: $as)['id'])->toBe($id)
+            ->and(array_column(belowV2('get', '/v2/core/accounts', options: $as)['data'], 'id'))->toBe([$own])
+            ->and(array_column(belowV2('get', '/v2/core/accounts')['data'], 'id'))->toBe([$id]);
+    });
 });

@@ -160,6 +160,11 @@ final class StripeError extends Exception
     }
 
     /** An account below /v2 that only is a customer, on /v1. Checked in Stripe test mode on 2026-12-29. */
+    public static function onlyClosedBelowV2(): self
+    {
+        return self::invalidRequest(400, null, 'This Merchant is linked to a v2 Account with additional Configurations, and must be closed by the v2/core/accounts/:id/close endpoint.');
+    }
+
     public static function missingConfiguration(): self
     {
         return self::invalidRequest(400, 'v2_account_missing_configuration', 'This V2 account must have either a merchant configuration and/or a recipient configuration with the stripe_balance.stripe_transfers capability requested to use this endpoint.');
