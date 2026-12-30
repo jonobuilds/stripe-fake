@@ -39,6 +39,10 @@ final readonly class PortalScreen
      */
     public function answer(Record $session, string $method, array $query, array $form): Answer
     {
+        Words::speak($session->text('locale'));
+        if (Words::isFromRight()) {
+            Words::speak('en'); // The portal of Stripe has neither Arabic nor Hebrew.
+        }
         try {
             return $method === 'POST' ? $this->act($session, $form) : $this->show($session, $query);
         } catch (Refused|StripeFakeException|StripeError $problem) {
@@ -177,27 +181,27 @@ final readonly class PortalScreen
         $cards = $this->cards($session);
         $default = Html::text($customer, 'invoice_settings.default_payment_method');
         $subscriptions = $this->subscriptions($session);
-        $written = $this->top($session).Html::problem($problem).($notice === null ? '' : '<p class="notice" role="status">'.Html::e($notice).'</p>').'<h2>Subscriptions</h2>';
+        $written = $this->top($session).Html::problem($problem).($notice === null ? '' : '<p class="notice" role="status">'.Html::e(Words::in($notice)).'</p>').'<h2>'.Html::e(Words::in('Subscriptions')).'</h2>';
         foreach ($subscriptions as $subscription) {
             $written .= $this->subscriptionBox($session, $subscription, $cards);
         }
-        $written .= $subscriptions === [] ? '<p class="soft">There is no subscription.</p>' : '';
+        $written .= $subscriptions === [] ? '<p class="soft">'.Html::e(Words::in('There is no subscription.')).'</p>' : '';
         if ($this->isEnabled($session, 'payment_method_update')) {
-            $written .= '<h2>Payment methods</h2><div class="box">'.($cards === [] ? '<p class="soft">None is saved.</p>' : '<ul class="rows">');
+            $written .= '<h2>'.Html::e(Words::in('Payment methods')).'</h2><div class="box">'.($cards === [] ? '<p class="soft">'.Html::e(Words::in('None is saved.')).'</p>' : '<ul class="rows">');
             foreach ($cards as $id => $card) {
-                $buttons = $id === $default ? '<span class="soft">Default</span>' : Html::button('Make default', 'default', ['card' => $id]);
+                $buttons = $id === $default ? '<span class="soft">'.Html::e(Words::in('Default')).'</span>' : Html::button('Make default', 'default', ['card' => $id]);
                 $buttons .= $id === $default && $subscriptions !== [] ? '' : Html::button('Remove', 'remove', ['card' => $id]);
                 $written .= '<li class="row"><span>'.Html::e(self::cardName($card)).'</span><span class="actions">'.$buttons.'</span></li>';
             }
-            $written .= ($cards === [] ? '' : '</ul>').'<a class="button" href="?view=card">Add a payment method</a></div>';
+            $written .= ($cards === [] ? '' : '</ul>').'<a class="button" href="?view=card">'.Html::e(Words::in('Add a payment method')).'</a></div>';
         }
         if ($this->isEnabled($session, 'customer_update')) {
-            $written .= '<h2>Billing details</h2><div class="box"><dl>';
+            $written .= '<h2>'.Html::e(Words::in('Billing details')).'</h2><div class="box"><dl>';
             foreach (['name' => 'Name', 'email' => 'Email', 'phone' => 'Phone'] as $field => $name) {
                 $written .= Html::text($customer, $field) === '' ? '' : Html::row($name, Html::text($customer, $field));
             }
             $address = implode(', ', array_filter(array_map(fn (string $line): string => Html::text($customer, "address.{$line}"), ['line1', 'line2', 'city', 'state', 'postal_code', 'country'])));
-            $written .= ($address === '' ? '' : Html::row('Address', $address)).'</dl><div class="actions"><a class="button" href="?view=details">Change details</a></div></div>';
+            $written .= ($address === '' ? '' : Html::row('Address', $address)).'</dl><div class="actions"><a class="button" href="?view=details">'.Html::e(Words::in('Change details')).'</a></div></div>';
         }
         if ($this->isEnabled($session, 'invoice_history')) {
             $written .= $this->invoices($session);
@@ -220,15 +224,15 @@ final readonly class PortalScreen
         $isEnding = Tree::get($subscription, 'cancel_at_period_end') === true || Html::number($subscription, 'cancel_at') > 0;
         $end = Html::number($subscription, 'items.data.0.current_period_end');
         $written .= '<p>'.Html::e(match (true) {
-            $isEnding => 'Ends on '.Html::date(Html::number($subscription, 'cancel_at') ?: $end),
-            Html::text($subscription, 'status') === 'trialing' => 'Free until '.Html::date(Html::number($subscription, 'trial_end')),
-            Html::text($subscription, 'status') === 'active' => 'Renews on '.Html::date($end),
-            Html::text($subscription, 'status') === 'paused' => 'Paused since '.Html::date(Html::number($subscription, 'status_details.paused.transitioned_at')),
-            default => 'Status: '.str_replace('_', ' ', Html::text($subscription, 'status')),
+            $isEnding => Words::in('Ends on {date}', ['date' => Html::date(Html::number($subscription, 'cancel_at') ?: $end)]),
+            Html::text($subscription, 'status') === 'trialing' => Words::in('Free until {date}', ['date' => Html::date(Html::number($subscription, 'trial_end'))]),
+            Html::text($subscription, 'status') === 'active' => Words::in('Renews on {date}', ['date' => Html::date($end)]),
+            Html::text($subscription, 'status') === 'paused' => Words::in('Paused since {date}', ['date' => Html::date(Html::number($subscription, 'status_details.paused.transitioned_at'))]),
+            default => Words::in('Status').': '.str_replace('_', ' ', Html::text($subscription, 'status')),
         }).'</p>';
         $own = Html::text($subscription, 'default_payment_method');
         if ($own !== '' && isset($cards[$own]) && $this->isEnabled($session, 'payment_method_update')) {
-            $written .= '<p class="soft">Paid with '.Html::e(self::cardName($cards[$own])).', whatever your default payment method is.</p>';
+            $written .= '<p class="soft">'.Html::e(Words::language() === 'en' ? 'Paid with '.self::cardName($cards[$own]).', whatever your default payment method is.' : Words::in('Paid with').' '.self::cardName($cards[$own])).'</p>';
         }
         $written .= '<div class="actions">';
         if ($own !== '' && $this->isEnabled($session, 'payment_method_update')) {
@@ -242,10 +246,10 @@ final readonly class PortalScreen
         $written = str_replace('<div class="actions">', $this->aboutPause($session, $subscription).'<div class="actions">', $written).$this->pauseButtons($session, $subscription);
         $isPaused = Html::text($subscription, 'status') === 'paused';
         if ($this->isEnabled($session, 'subscription_update') && $canChange && ! $isPaused && ! $isEnding && count(Tree::map($subscription, 'items.data')) === 1) {
-            $written .= '<a class="button" href="?view=update&amp;subscription='.$id.'">Change plan</a>';
+            $written .= '<a class="button" href="?view=update&amp;subscription='.$id.'">'.Html::e(Words::in('Change plan')).'</a>';
         }
         if ($this->isEnabled($session, 'subscription_cancel') && ($canChange || $isPaused)) {
-            $written .= $isEnding ? Html::button('Do not cancel', 'renew', ['subscription' => $id]) : '<a class="button" href="?view=cancel&amp;subscription='.$id.'">Cancel subscription</a>';
+            $written .= $isEnding ? Html::button('Do not cancel', 'renew', ['subscription' => $id]) : '<a class="button" href="?view=cancel&amp;subscription='.$id.'">'.Html::e(Words::in('Cancel subscription')).'</a>';
         }
 
         return "{$written}</div></div>";
@@ -257,11 +261,15 @@ final readonly class PortalScreen
         foreach (Tree::map($this->ask($session, 'GET /v1/invoices', ['customer' => $session->text('customer'), 'limit' => 100]), 'data') as $invoice) {
             if (Html::text($invoice, 'hosted_invoice_url') !== '') {
                 $written .= '<li class="row"><a href="/i/'.Html::e(Html::text($invoice, 'id')).'">'.Html::e(Html::date(Html::number($invoice, 'created'))).'</a><span>'
-                    .Html::e(Html::money(Html::number($invoice, 'total'), Html::text($invoice, 'currency')).', '.Html::text($invoice, 'status')).'</span></li>';
+                    .Html::e(Html::money(Html::number($invoice, 'total'), Html::text($invoice, 'currency')).', '.(Words::language() === 'en' ? Html::text($invoice, 'status') : Words::in(match (Html::text($invoice, 'status')) {
+                        'paid' => 'Paid',
+                        'void' => 'Void',
+                        default => 'Not paid yet',
+                    }))).'</span></li>';
             }
         }
 
-        return '<h2>Invoices</h2><div class="box">'.($written === '' ? '<p class="soft">There is none yet.</p>' : "<ul class=\"rows\">{$written}</ul>").'</div>';
+        return '<h2>'.Html::e(Words::in('Invoices')).'</h2><div class="box">'.($written === '' ? '<p class="soft">'.Html::e(Words::in('There is none yet.')).'</p>' : "<ul class=\"rows\">{$written}</ul>").'</div>';
     }
 
     /** @param  array<array-key, mixed>  $form */
@@ -326,12 +334,12 @@ final readonly class PortalScreen
         foreach (['name' => 'Name', 'email' => 'Email', 'phone' => 'Phone'] as $field => $name) {
             $written .= in_array($field, $allowed, true) ? Html::field($name, $field, Html::text($known, $field), $field === 'email' ? ['type' => 'email'] : [], $field === 'email') : '';
         }
-        $written .= in_array('address', $allowed, true) ? '<h2>Billing address</h2>'.Html::address('address', Tree::map($known, 'address')) : '';
-        $written .= in_array('shipping', $allowed, true) ? '<h2>Delivery address</h2>'.Html::field('Name', 'shipping[name]', Html::text($known, 'shipping.name')).Html::address('shipping[address]', Tree::map($known, 'shipping.address')) : '';
+        $written .= in_array('address', $allowed, true) ? '<h2>'.Html::e(Words::in('Billing address')).'</h2>'.Html::address('address', Tree::map($known, 'address')) : '';
+        $written .= in_array('shipping', $allowed, true) ? '<h2>'.Html::e(Words::in('Delivery address')).'</h2>'.Html::field('Name', 'shipping[name]', Html::text($known, 'shipping.name')).Html::address('shipping[address]', Tree::map($known, 'shipping.address')) : '';
         if (in_array('tax_id', $allowed, true)) {
             $written .= '<h2>Tax IDs</h2>';
             foreach ($this->taxIds($session) as $id => $taxId) {
-                $written .= '<label class="choice"><input type="checkbox" name="remove_tax[]" value="'.Html::e($id).'"><span>Remove '.Html::e(TaxIdForm::nameOf(Html::text($taxId, 'type')).' '.Html::text($taxId, 'value')).'</span></label>';
+                $written .= '<label class="choice"><input type="checkbox" name="remove_tax[]" value="'.Html::e($id).'"><span>'.Html::e(Words::in('Remove').' '.TaxIdForm::nameOf(Html::text($taxId, 'type')).' '.Html::text($taxId, 'value')).'</span></label>';
             }
             $written .= TaxIdForm::fields(Html::text($form, 'tax_id.type'), Html::text($form, 'tax_id.value'), false);
         }
@@ -374,18 +382,18 @@ final readonly class PortalScreen
         $this->ensureEnabled($session, 'subscription_cancel');
         $features = Tree::map($this->features($session), 'subscription_cancel');
         $isAtEnd = Html::text($features, 'mode') !== 'immediately' && Html::text($subscription, 'status') !== 'paused'; // A paused one has no period left.
-        $written = Html::problem($problem).'<p>'.Html::e($this->namesOf($session, $subscription)).'</p><p>'.($isAtEnd ? 'You can use it until '.Html::e(Html::date(Html::number($subscription, 'items.data.0.current_period_end'))).'.' : 'It ends at once.').'</p>';
+        $written = Html::problem($problem).'<p>'.Html::e($this->namesOf($session, $subscription)).'</p><p>'.($isAtEnd ? Html::e(Words::in('You can use it until {date}.', ['date' => Html::date(Html::number($subscription, 'items.data.0.current_period_end'))])) : Html::e(Words::in('It ends at once.'))).'</p>';
         if (Tree::get($features, 'cancellation_reason.enabled') === true) {
-            $written .= '<fieldset><legend>Why are you cancelling? <span class="soft">(optional)</span></legend>';
+            $written .= '<fieldset><legend>'.Html::e(Words::in('Why are you cancelling?')).' <span class="soft">('.Html::e(Words::in('optional')).')</span></legend>';
             foreach (Tree::words($features, 'cancellation_reason.options') as $reason) {
-                $written .= '<label class="choice"><input type="radio" name="feedback" value="'.Html::e($reason).'"><span>'.Html::e(self::REASONS[$reason] ?? $reason).'</span></label>';
+                $written .= '<label class="choice"><input type="radio" name="feedback" value="'.Html::e($reason).'"><span>'.Html::e(Words::in(self::REASONS[$reason] ?? $reason)).'</span></label>';
             }
-            $written .= '</fieldset><div class="field"><label for="comment">Anything else? <span class="soft">(optional)</span></label><textarea id="comment" name="comment" rows="3"></textarea></div>';
+            $written .= '</fieldset><div class="field"><label for="comment">'.Html::e(Words::in('Anything else?')).' <span class="soft">('.Html::e(Words::in('optional')).')</span></label><textarea id="comment" name="comment" rows="3"></textarea></div>';
         }
         $offer = $this->offer($session);
 
         return $this->form($session, 'Cancel your subscription', 'cancel', Html::hidden(['subscription' => Html::text($subscription, 'id')]).$written
-            .($offer === null ? '' : '<p class="notice">Stay, and get '.Html::e($offer).'. <button name="do" value="stay">Keep my subscription</button></p>'), 'Cancel subscription');
+            .($offer === null ? '' : '<p class="notice">'.Html::e(Words::language() === 'en' ? "Stay, and get {$offer}." : Words::in('Discount').": {$offer}").' <button name="do" value="stay">'.Html::e(Words::in('Keep my subscription')).'</button></p>'), 'Cancel subscription');
     }
 
     /**
@@ -430,8 +438,8 @@ final readonly class PortalScreen
         if ($isPaused && Tree::map($subscription, 'pending_update') !== []) {
             return '<p>It goes on once <a href="/i/'.Html::e(Html::text($subscription, 'latest_invoice')).'">this invoice</a> is paid.</p>';
         }
-        $resumesAt = Html::text($entry, 'resume.status.type') === 'scheduled' ? 'Goes on again on '.Html::date(Html::number($entry, 'resume.resume_at')).'.' : '';
-        $pausesAt = Html::text($entry, 'pause.status.type') === 'scheduled' ? 'Pauses on '.Html::date(Html::number($entry, 'pause.pause_at')).'.' : '';
+        $resumesAt = Html::text($entry, 'resume.status.type') === 'scheduled' ? Words::in('Goes on again on {date}.', ['date' => Html::date(Html::number($entry, 'resume.resume_at'))]) : '';
+        $pausesAt = Html::text($entry, 'pause.status.type') === 'scheduled' ? Words::in('Pauses on {date}.', ['date' => Html::date(Html::number($entry, 'pause.pause_at'))]) : '';
 
         return $resumesAt.$pausesAt === '' ? '' : '<p>'.Html::e(trim("{$pausesAt} {$resumesAt}")).'</p>';
     }
@@ -443,7 +451,7 @@ final readonly class PortalScreen
 
         return match (true) {
             ! $this->isEnabled($session, 'subscription_pause') => '',
-            self::whyNoPause($subscription) === null => '<a class="button" href="?view=pause&amp;subscription='.$id.'">Pause subscription</a>',
+            self::whyNoPause($subscription) === null => '<a class="button" href="?view=pause&amp;subscription='.$id.'">'.Html::e(Words::in('Pause subscription')).'</a>',
             self::canResume($subscription) => Html::button('Resume now', 'resume', ['subscription' => $id]),
             Html::text($this->plannedPause($session, $subscription), 'pause.status.type') === 'scheduled' => Html::button('Remove upcoming pause', 'unpause', ['subscription' => $id]),
             default => '',
@@ -465,16 +473,16 @@ final readonly class PortalScreen
             throw new Refused($why);
         }
         $end = Html::number($subscription, 'items.data.0.current_period_end');
-        $written = Html::problem($problem).'<p>'.Html::e($this->namesOf($session, $subscription)).'</p><p>It pauses on '.Html::e(Html::date($end)).', at the end of what you have paid for.</p>';
+        $written = Html::problem($problem).'<p>'.Html::e($this->namesOf($session, $subscription)).'</p><p>'.Html::e(Words::language() === 'en' ? 'It pauses on '.Html::date($end).', at the end of what you have paid for.' : Words::in('Pauses on {date}.', ['date' => Html::date($end)])).'</p>';
         $durations = $this->durations($session);
         if ($durations === null) {
-            $written .= '<p>It stays paused until you resume it.</p>';
+            $written .= '<p>'.Html::e(Words::in('It stays paused until you resume it.')).'</p>';
         } else {
-            $written .= '<fieldset><legend>For how long?</legend>';
+            $written .= '<fieldset><legend>'.Html::e(Words::in('For how long?')).'</legend>';
             foreach ($durations as $place => [$interval, $count]) {
-                $written .= '<label class="choice"><input type="radio" name="duration" value="'.$place.'"'.($place === 0 ? ' checked' : '').'><span>'.Html::e($count === 1 ? "1 {$interval}" : "{$count} {$interval}s").'</span><span>until '.Html::e(Html::date(Price::after($end, $interval, $count))).'</span></label>';
+                $written .= '<label class="choice"><input type="radio" name="duration" value="'.$place.'"'.($place === 0 ? ' checked' : '').'><span>'.Html::e(Words::language() !== 'en' ? '' : ($count === 1 ? "1 {$interval}" : "{$count} {$interval}s")).'</span><span>'.Html::e(Words::in('until {date}', ['date' => Html::date(Price::after($end, $interval, $count))])).'</span></label>';
             }
-            $written .= '</fieldset><p class="soft">On that day we charge your default payment method, and your subscription goes on.</p>';
+            $written .= '</fieldset>'.(Words::language() === 'en' ? '<p class="soft">On that day we charge your default payment method, and your subscription goes on.</p>' : '');
         }
 
         return $this->form($session, 'Pause your subscription', 'pause', Html::hidden(['subscription' => Html::text($subscription, 'id')]).$written, 'Pause subscription');
@@ -561,7 +569,7 @@ final readonly class PortalScreen
         }
         $found = $this->ask($session, 'GET /v1/coupons/{id}', [], $coupon);
 
-        return Html::text($found, 'percent_off') !== '' ? Html::text($found, 'percent_off').'% off' : Html::money(Html::number($found, 'amount_off'), Html::text($found, 'currency')).' off';
+        return Html::text($found, 'percent_off') !== '' ? Html::text($found, 'percent_off').'%'.(Words::language() === 'en' ? ' off' : '') : Html::money(Html::number($found, 'amount_off'), Html::text($found, 'currency')).(Words::language() === 'en' ? ' off' : '');
     }
 
     /** @param  array<array-key, mixed>  $subscription */
@@ -609,9 +617,9 @@ final readonly class PortalScreen
         $chosen = Html::text($form, 'price') === '' ? $now : Html::text($form, 'price');
         $written = Html::problem($problem);
         if (in_array('price', $allowed, true)) {
-            $written .= '<fieldset><legend>Choose a plan</legend>';
+            $written .= '<fieldset><legend>'.Html::e(Words::in('Choose a plan')).'</legend>';
             foreach ($this->offered($session) as $id => [$product, $price]) {
-                $written .= '<label class="choice"><input type="radio" name="price" value="'.Html::e($id).'"'.($id === $chosen ? ' checked' : '').'><span>'.Html::e($product).($id === $now ? ' <span class="soft">(current)</span>' : '').'</span><span>'.Html::e($this->priceOf($price, 1)).'</span></label>';
+                $written .= '<label class="choice"><input type="radio" name="price" value="'.Html::e($id).'"'.($id === $chosen ? ' checked' : '').'><span>'.Html::e($product).($id === $now ? ' <span class="soft">('.Html::e(Words::in('current')).')</span>' : '').'</span><span>'.Html::e($this->priceOf($price, 1)).'</span></label>';
             }
             $written .= '</fieldset>';
         }
@@ -668,7 +676,7 @@ final readonly class PortalScreen
         $item = Tree::map($change, 'items.0');
         $found = $this->ask($session, 'GET /v1/prices/{id}', [], Html::text($item, 'price'));
         $written = Html::problem($problem).'<dl>'.Html::row('Now', $this->namesOf($session, $subscription).', '.$this->priceOf(Tree::get($subscription, 'items.data.0.price'), Html::number($subscription, 'items.data.0.quantity')))
-            .Html::row($isLater ? 'From '.Html::date(Html::number($subscription, 'items.data.0.current_period_end')) : 'From now on', $this->product($session, Html::text($found, 'product')).', '.$this->priceOf($found, Html::number($item, 'quantity')));
+            .Html::row($isLater ? Words::in('From {date}', ['date' => Html::date(Html::number($subscription, 'items.data.0.current_period_end'))]) : 'From now on', $this->product($session, Html::text($found, 'product')).', '.$this->priceOf($found, Html::number($item, 'quantity')));
         try {
             $preview = $isLater ? ['amount_due' => 0, 'currency' => Html::text($found, 'currency')] : $this->ask($session, 'POST /v1/invoices/create_preview', [
                 'customer' => $session->text('customer'), 'subscription' => Html::text($subscription, 'id'), 'subscription_details' => array_intersect_key($change, ['items' => 1, 'proration_behavior' => 1, 'billing_cycle_anchor' => 1, 'trial_end' => 1]),
@@ -813,7 +821,7 @@ final readonly class PortalScreen
         }
         $price = $this->ask($session, 'GET /v1/prices/{id}', [], Html::text($phases[1] ?? null, 'items.0.price'));
 
-        return 'Changes to '.$this->product($session, Html::text($price, 'product')).', '.$this->priceOf($price, Html::number($phases[1] ?? null, 'items.0.quantity')).', on '.Html::date(Html::number($phases[1] ?? null, 'start_date')).'.';
+        return (Words::language() === 'en' ? 'Changes to ' : '').$this->product($session, Html::text($price, 'product')).', '.$this->priceOf($price, Html::number($phases[1] ?? null, 'items.0.quantity')).', '.(Words::language() === 'en' ? 'on '.Html::date(Html::number($phases[1] ?? null, 'start_date')).'.' : Words::in('From {date}', ['date' => Html::date(Html::number($phases[1] ?? null, 'start_date'))]));
     }
 
     /** After what a flow was for, the customer goes where the application wants them. */
@@ -842,9 +850,9 @@ final readonly class PortalScreen
     {
         $isFlow = Html::text($session->map('flow'), 'type') !== '';
         $return = $this->returnTo($session);
-        $back = $isFlow ? ($return !== null && Html::opens($return) ? '<p><a href="'.Html::e($return).'">Back</a></p>' : '') : '<p><a href="?view=home">Back</a></p>';
+        $back = $isFlow ? ($return !== null && Html::opens($return) ? '<p><a href="'.Html::e($return).'">'.Html::e(Words::in('Back')).'</a></p>' : '') : '<p><a href="?view=home">'.Html::e(Words::in('Back')).'</a></p>';
 
-        return Html::page($title, "{$back}<div class=\"box\"><h1>".Html::e($title).'</h1><form method="post" action="'.$this->path($session).'">'.Html::hidden(['view' => $do === 'review' ? 'update' : $do])."{$fields}<button class=\"main wide\" name=\"do\" value=\"{$do}\">".Html::e($button).'</button></form></div>', isNarrow: true);
+        return Html::page($title, "{$back}<div class=\"box\"><h1>".Html::e(Words::in($title)).'</h1><form method="post" action="'.$this->path($session).'">'.Html::hidden(['view' => $do === 'review' ? 'update' : $do])."{$fields}<button class=\"main wide\" name=\"do\" value=\"{$do}\">".Html::e(Words::in($button)).'</button></form></div>', isNarrow: true);
     }
 
     private function top(Record $session): string
@@ -852,7 +860,7 @@ final readonly class PortalScreen
         $return = $this->returnTo($session);
         $headline = Html::text($this->configuration($session)->map('business_profile'), 'headline');
 
-        return ($return !== null && Html::opens($return) ? '<p><a href="'.Html::e($return).'">Back</a></p>' : '').'<h1>'.Html::e($headline === '' ? 'Your billing' : $headline).'</h1>';
+        return ($return !== null && Html::opens($return) ? '<p><a href="'.Html::e($return).'">'.Html::e(Words::in('Back')).'</a></p>' : '').'<h1>'.Html::e($headline === '' ? Words::in('Your billing') : $headline).'</h1>';
     }
 
     private function returnTo(Record $session): ?string
@@ -941,13 +949,13 @@ final readonly class PortalScreen
         $last4 = Html::text($card, "{$type}.last4");
         $name = $type === 'card' ? ucfirst(Html::text($card, 'card.brand')) : CardForm::nameOf($type);
 
-        return $name.($last4 === '' ? '' : " ending in {$last4}");
+        return $last4 === '' ? $name : Words::in('{name} ending in {digits}', ['name' => $name, 'digits' => $last4]);
     }
 
     /** @param  array<array-key, mixed>  $subscription */
     private function namesOf(Record $session, array $subscription): string
     {
-        return implode(' and ', array_map(fn (mixed $item): string => $this->nameOf($session, $item), Tree::map($subscription, 'items.data')));
+        return implode(Words::language() === 'en' ? ' and ' : ', ', array_map(fn (mixed $item): string => $this->nameOf($session, $item), Tree::map($subscription, 'items.data')));
     }
 
     private function nameOf(Record $session, mixed $item): string
@@ -969,10 +977,12 @@ final readonly class PortalScreen
         $currency = Html::text($price, 'currency');
         $interval = Html::interval(is_array($price) ? $price['recurring'] ?? null : null);
         if (Html::text($price, 'unit_amount') === '') {
-            return "Billed {$interval}";
+            return Words::language() === 'en' ? "Billed {$interval}" : "{$interval}, ".Words::in('by usage');
         }
 
-        return Html::money(Html::number($price, 'unit_amount') * max(1, $quantity), $currency)." {$interval}".($quantity > 1 ? " for {$quantity}" : '');
+        $written = Html::money(Html::number($price, 'unit_amount') * max(1, $quantity), $currency)." {$interval}";
+
+        return $quantity > 1 ? Words::in('{price} for {count}', ['price' => $written, 'count' => $quantity]) : $written;
     }
 
     /**

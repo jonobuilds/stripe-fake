@@ -1,0 +1,19 @@
+siječnja | veljače | ožujka | travnja | svibnja | lipnja | srpnja | kolovoza | rujna | listopada | studenoga | prosinca
+{day}. {month} {year}.
+E-pošta | Telefon | Telefonski broj | Ime | Ime i prezime | Ime | Prezime | Naziv tvrtke | Adresa | Drugi redak adrese | Mjesto | Savezna država ili regija | Poštanski broj | Država | Odaberite | neobavezno
+Broj kartice | Datum isteka | Sigurnosni kod | Ime na kartici | Vrsta poreznog broja | Porezni broj | Banka | Broj računa | Plaćanje | Način plaćanja | Kartica | {name} koja završava na {digits}
+Dostava | Način dostave | Adresa za dostavu | Adresa za naplatu | Podaci za naplatu | Količina | Valuta | Međuzbroj | Popust | Porez | Ukupno | Za plaćanje sada | Za plaćanje | Promotivni kod
+Spremi | Ukloni | Dodaj | Ažuriraj | Primijeni | Nastavi | Natrag | Potvrdi | Odobri | Odbij | Plati u ovoj valuti | Prikaži porez | Nastavi
+Prvi dan je besplatan. | Prvih {count} dana je besplatno. | Besplatno do {date} | dnevno | tjedno | mjesečno | godišnje | svakih {count} dana | svakih {count} tjedana | svakih {count} mjeseci | svakih {count} godina | prema potrošnji | {price} za {count}
+Spremi ovu karticu za moje sljedeće plaćanje ovdje | Slažem se s uvjetima usluge | Šaljite mi novosti i ponude | Spremi podatke o plaćanju za buduće kupnje | Dodajte narudžbi | Odaberite iznos
+Započni | Plati {amount} | Pretplati se i plati {amount} | Rezerviraj za {amount} | Doniraj {amount} | Dovrši narudžbu
+Spremite način plaćanja | Pretplatite se na {name} | Vaša narudžba | Sada se ništa ne naplaćuje. | Porez ovisi o vašoj adresi. | Hvala | Vaša je narudžba dovršena. | Već ste platili | Ova je stranica istekla
+Ispunite ovo polje: {name} | Ova adresa e-pošte nije valjana. | Vaša je kartica odbijena. | Na kartici nema dovoljno sredstava. | Vaša je kartica istekla. | Broj kartice nije valjan. | Broj kartice nije potpun. | Datum isteka nije potpun. | Datum isteka već je prošao. | Sigurnosni kod nije potpun. | Ovo polje nije potpuno. | Odaberite banku. | Dopunite podatke o plaćanju. | Nismo uspjeli provjeriti vašu karticu. Pokušajte ponovno ili upotrijebite drugu. | Niste odobrili plaćanje. Pokušajte ponovno ili odaberite drugi način plaćanja.
+Provjerite svoju karticu | Plati putem {name} | Spremi {name} za kasnija plaćanja | Za plaćanje: {amount} | Za spremanje za kasnija plaćanja. | Nakon slanja trebat ćete odobriti plaćanje putem {name}.
+Račun {number} | Račun u PDF-u | Potvrda | Odobrenje {number} | Platite ovaj račun | Plaćeno | Još nije plaćeno | Poništeno | Novac je na putu | Dospijeva {date} | Datum | Dospijeće | Za | Stavke | Odobrenja | Saldo kupca | Plaćeno dana | Način plaćanja | Vraćeno | Status | {start} do {end}
+Vaša naplata | Pretplate | Nema nijedne pretplate. | Načini plaćanja | Nijedan nije spremljen. | Zadano | Postavi kao zadano | Dodaj način plaćanja | Promijeni podatke | Računi | Još nema nijednog.
+Završava {date} | Obnavlja se {date} | Pauzirano od {date} | Promijeni plan | Promijenite svoj plan | Odaberite plan | trenutačni | Potvrdite promjenu | Sada | Od sada | Od {date} | Vaš sljedeći račun
+Otkaži pretplatu | Otkažite svoju pretplatu | Nemoj otkazati | Možete je koristiti do {date}. | Završava odmah. | Zašto otkazujete? | Još nešto? | Zadrži moju pretplatu
+Preskupa je | Trebam više značajki | Pronašao sam drugu uslugu | Ne koristim je dovoljno | Korisnička podrška nije bila dovoljno dobra | Preteška je za korištenje | Kvaliteta nije bila dovoljno dobra | Drugi razlog
+Pauziraj pretplatu | Pauzirajte svoju pretplatu | Koliko dugo? | do {date} | Ostaje pauzirana dok je ne nastavite. | Nastavi sada | Nastavlja se {date}. | Pauzira se {date}.
+Vaš način plaćanja je spremljen. | Način plaćanja je uklonjen. | Vaši su podaci spremljeni. | Vaša se pretplata nastavlja. | Vaša je pretplata otkazana. | Vaša je pretplata promijenjena. | Vaša će pretplata biti pauzirana.

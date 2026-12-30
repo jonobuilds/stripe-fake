@@ -1,0 +1,19 @@
+januára | februára | marca | apríla | mája | júna | júla | augusta | septembra | októbra | novembra | decembra
+{day}. {month} {year}
+E-mail | Telefón | Telefónne číslo | Meno | Celé meno | Krstné meno | Priezvisko | Názov firmy | Adresa | Druhý riadok adresy | Mesto | Štát alebo región | PSČ | Krajina | Vybrať | nepovinné
+Číslo karty | Dátum platnosti | Bezpečnostný kód | Meno na karte | Typ daňového čísla | Daňové číslo | Banka | Číslo účtu | Platba | Spôsob platby | Karta | {name} končiaca na {digits}
+Doručenie | Spôsob doručenia | Dodacia adresa | Fakturačná adresa | Fakturačné údaje | Množstvo | Mena | Medzisúčet | Zľava | Daň | Spolu | Zaplatiť teraz | Na zaplatenie | Zľavový kód
+Uložiť | Odstrániť | Pridať | Aktualizovať | Použiť | Pokračovať | Späť | Potvrdiť | Schváliť | Odmietnuť | Zaplatiť v tejto mene | Zobraziť daň | Pokračovať
+Prvý deň je zadarmo. | Prvých {count} dní je zadarmo. | Zadarmo do {date} | za deň | za týždeň | za mesiac | za rok | každých {count} dní | každých {count} týždňov | každých {count} mesiacov | každých {count} rokov | podľa využitia | {price} za {count}
+Uložiť túto kartu na moju ďalšiu platbu tu | Súhlasím s podmienkami služby | Posielajte mi novinky a ponuky | Uložiť platobné údaje na budúce nákupy | Pridať k objednávke | Zvoľte sumu
+Začať | Zaplatiť {amount} | Predplatiť a zaplatiť {amount} | Rezervovať za {amount} | Darovať {amount} | Dokončiť objednávku
+Uložiť platobnú metódu | Predplatiť {name} | Vaša objednávka | Teraz sa nič nestrhne. | Daň závisí od vašej adresy. | Ďakujeme | Vaša objednávka je dokončená. | Už ste zaplatili | Platnosť tejto stránky vypršala
+Vyplňte toto pole: {name} | Táto e-mailová adresa nie je platná. | Vaša karta bola zamietnutá. | Na karte nie je dosť peňazí. | Platnosť vašej karty vypršala. | Číslo karty nie je platné. | Číslo karty nie je úplné. | Dátum platnosti nie je úplný. | Dátum platnosti už uplynul. | Bezpečnostný kód nie je úplný. | Toto pole nie je úplné. | Vyberte banku. | Doplňte platobné údaje. | Vašu kartu sa nepodarilo overiť. Skúste to znova alebo použite inú. | Platbu ste neschválili. Skúste to znova alebo zvoľte iný spôsob platby.
+Overte svoju kartu | Zaplatiť cez {name} | Uložiť {name} na neskoršie platby | Na zaplatenie: {amount} | Na uloženie pre neskoršie platby. | Po odoslaní budete požiadaní o schválenie platby cez {name}.
+Faktúra {number} | Faktúra v PDF | Potvrdenie o platbe | Dobropis {number} | Zaplatiť túto faktúru | Zaplatené | Zatiaľ nezaplatené | Stornované | Peniaze sú na ceste | Splatnosť {date} | Dátum | Splatnosť | Komu | Položky | Dobropisy | Zostatok zákazníka | Zaplatené dňa | Spôsob platby | Vrátené | Stav | {start} až {end}
+Vaša fakturácia | Predplatné | Nemáte žiadne predplatné. | Platobné metódy | Žiadna nie je uložená. | Predvolená | Nastaviť ako predvolenú | Pridať platobnú metódu | Zmeniť údaje | Faktúry | Zatiaľ žiadne nie sú.
+Končí {date} | Obnoví sa {date} | Pozastavené od {date} | Zmeniť program | Zmeňte svoj program | Vyberte program | súčasný | Potvrďte zmenu | Teraz | Odteraz | Od {date} | Vaša ďalšia faktúra
+Zrušiť predplatné | Zrušte svoje predplatné | Nerušiť | Môžete ho používať do {date}. | Končí okamžite. | Prečo rušíte? | Ešte niečo? | Ponechať predplatné
+Je príliš drahé | Potrebujem viac funkcií | Našiel som inú službu | Nepoužívam ho dosť | Zákaznícka podpora nebola dosť dobrá | Je príliš zložité na používanie | Kvalita nebola dosť dobrá | Iný dôvod
+Pozastaviť predplatné | Pozastavte svoje predplatné | Na ako dlho? | do {date} | Zostane pozastavené, kým ho neobnovíte. | Obnoviť teraz | Pokračuje {date}. | Pozastaví sa {date}.
+Vaša platobná metóda bola uložená. | Platobná metóda bola odstránená. | Vaše údaje boli uložené. | Vaše predplatné pokračuje. | Vaše predplatné bolo zrušené. | Vaše predplatné bolo zmenené. | Vaše predplatné bude pozastavené.

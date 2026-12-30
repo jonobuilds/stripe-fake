@@ -83,7 +83,12 @@ final readonly class StripeJs
      */
     public static function script(string $release, string $address): string
     {
-        return strtr((string) file_get_contents(__DIR__.'/stripe.js'), [
+        $script = (string) file_get_contents(__DIR__.'/stripe.js');
+        $texts = array_values(array_filter(Words::texts(), fn (string $text): bool => str_contains($script, "'{$text}'") || str_contains($script, "\"{$text}\"")));
+
+        return strtr($script, [
+            "'__WORDS__'" => json_encode(Words::everywhere($texts), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
+            "'__SHARED__'" => json_encode(Words::shared(), JSON_THROW_ON_ERROR),
             "'__RELEASE__'" => $release === 'v3' ? '3' : json_encode($release, JSON_THROW_ON_ERROR),
             '__COUNTRIES__' => Html::COUNTRIES,
             "'__NAMES__'" => json_encode(CardForm::NAMES, JSON_THROW_ON_ERROR),
@@ -128,6 +133,8 @@ final readonly class StripeJs
     {
         $account = Html::text($asked, 'account');
         $account = $account === '' ? null : $account;
+        $locale = Html::text($asked, 'locale');
+        Words::speak($locale === '' ? 'en' : $locale);
 
         return match (Html::text($asked, 'do')) {
             'open' => $this->open($asked, $account, $version),

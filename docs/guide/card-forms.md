@@ -236,7 +236,7 @@ Some of what the components show is the fake's own:
 - What Stripe has withdrawn or replaced: giropay and Sofort, sources, and orders. Also `initializePricing`, because the fake has no pricing policies.
 - Tokens of an account or a person with `createToken`. Send what is in them from your server.
 - Saving BLIK, Boleto, crypto, Pix, PayTo and UPI, which need an agreement of their own.
-- Other languages, and the look of Stripe. The texts are in English, whatever the `locale`.
+- The look of Stripe. The elements are plain, unless you give them an `appearance`.
 - `dynamic_last4` of a wallet, which is null, and the number of a physical card that you issued.
 
 The script never guesses. When your page uses something that it does not have, it throws an `IntegrationError` that names it, and you see it in the console of the browser.

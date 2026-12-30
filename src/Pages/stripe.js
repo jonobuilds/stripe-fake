@@ -31,8 +31,32 @@
     const refuse = (message) => {
         throw new IntegrationError(message);
     };
+
+    /* ---------------------------------------------------------------- Its languages */
+
+    const WORDS = '__WORDS__';
+    const SHARED = '__SHARED__';
+    let language = 'en';
+    /** Errors of the server that a customer reads. */
+    const LOCAL = [
+        'Your card has been declined.', 'Your card was declined.', 'Your card was declined. You can call your bank for details.', 'Your card has insufficient funds. Try a different card.', 'Your card has expired.', 'A processing error occurred.',
+        "Your card's security code is incorrect.", 'We are unable to authenticate your payment method. Please choose a different payment method and try again.', 'This field is incomplete.',
+    ];
+    /** Takes a locale of Stripe's. With "auto" or without one, the browser says which language it is. */
+    const speak = (locale) => {
+        const name = (locale === undefined || locale === 'auto' ? navigator.language : locale).toLowerCase();
+        const known = [name, name.split('-')[0]].flatMap((one) => Object.keys(WORDS).filter((other) => other.toLowerCase() === (SHARED[one] ?? one).toLowerCase()));
+        language = known[0] ?? 'en';
+    };
+    /** A text in the language of the page, or as it is where there is none. */
+    const t = (text, values = {}) => {
+        const found = language === 'en' ? text : WORDS[language][text] ?? (/^Your .+ is incomplete\.$/.test(text) ? WORDS[language]['This field is incomplete.'] : text);
+
+        return Object.entries(values).reduce((written, [name, value]) => written.replace(`{${name}}`, () => value), found);
+    };
+
     const isMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-    const validation = (code, message) => ({type: 'validation_error', code, message});
+    const validation = (code, message) => ({type: 'validation_error', code, message: t(message)});
     /** Without what is empty, however deep. */
     const filled = (value) => {
         if (!isMap(value)) {
@@ -145,6 +169,7 @@
             if (!page || !view || !page.body) {
                 return;
             }
+            Object.assign(page.documentElement, {lang: language, dir: ['ar', 'he'].includes(language) ? 'rtl' : 'ltr'});
             const sheet = new view.CSSStyleSheet();
             sheet.replaceSync(STYLE);
             page.adoptedStyleSheets = [sheet];
@@ -253,7 +278,8 @@
 
     /** One input, with its label and what is wrong with it. */
     class Field {
-        constructor({name, id, label, placeholder, spoken, check, format, value = '', options, isOptional = false, isBare = false, onchange, ...attributes}) {
+        constructor({name, id, label: named, placeholder: hint, spoken: said, check, format, value = '', options, isOptional = false, isBare = false, onchange, ...attributes}) {
+            const [label, placeholder, spoken] = [named, hint, said].map((text) => (typeof text === 'string' ? t(text) : text));
             this.name = name;
             this.format = format ?? ((text) => text);
             this.check = check ?? (() => null);
@@ -263,7 +289,7 @@
             this.label = label ? h('label', {class: 'Label', for: id}, label) : null;
             const given = {name, id, placeholder, 'aria-label': spoken, 'aria-invalid': 'false', 'aria-required': isOptional ? null : 'true', class: isBare ? null : 'Input', ...attributes};
             this.input = options
-                ? h('select', given, options.map(([code, text]) => h('option', {value: code}, text)))
+                ? h('select', given, options.map(([code, text]) => h('option', {value: code}, code === '' ? t(text) : text)))
                 : h('input', {type: 'text', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', ...given});
             this.input.value = this.format(value);
             this.error = h('p', {class: 'Error', role: 'alert', id: id ? `${id}-error` : null});
@@ -324,7 +350,7 @@
 
     const countryNames = () => {
         try {
-            const names = new Intl.DisplayNames(['en'], {type: 'region'});
+            const names = new Intl.DisplayNames([language], {type: 'region'});
 
             return (code) => names.of(code);
         } catch {
@@ -334,7 +360,7 @@
     const countries = (codes) => {
         const nameOf = countryNames();
 
-        return codes.map((code) => [code, nameOf(code)]).sort(([, one], [, other]) => one.localeCompare(other));
+        return codes.map((code) => [code, nameOf(code)]).sort(([, one], [, other]) => one.localeCompare(other, language));
     };
     const postcodeOf = (country) => (country === 'US' ? 'ZIP code' : 'Postal code');
     const checkPostcode = (country) => (text) => {
@@ -807,13 +833,13 @@
         }
 
         _tabs() {
-            this._heads = Object.fromEntries(this._ways.map((type) => [type, h('button', {type: 'button', role: 'tab', id: `${type}-tab`, value: type, class: 'Tab', 'data-testid': type, 'aria-controls': `${type}-panel`, onclick: () => this._choose(type)}, NAMES[type])]));
+            this._heads = Object.fromEntries(this._ways.map((type) => [type, h('button', {type: 'button', role: 'tab', id: `${type}-tab`, value: type, class: 'Tab', 'data-testid': type, 'aria-controls': `${type}-panel`, onclick: () => this._choose(type)}, t(NAMES[type]))]));
             for (const type of this._ways) {
                 const node = this._panels[type].node;
                 Object.entries({id: `${type}-panel`, role: 'tabpanel', 'aria-labelledby': `${type}-tab`}).forEach(([name, value]) => node.setAttribute(name, value));
             }
 
-            return [h('div', {class: 'tabs', role: 'tablist', 'aria-label': 'Payment method'}, Object.values(this._heads)), ...this._ways.map((type) => this._panels[type].node)];
+            return [h('div', {class: 'tabs', role: 'tablist', 'aria-label': t('Payment method')}, Object.values(this._heads)), ...this._ways.map((type) => this._panels[type].node)];
         }
 
         _accordion() {
@@ -826,7 +852,7 @@
                         this._choose(type);
                     }
                 };
-                this._heads[type] = h('div', {role: 'button', tabindex: '0', 'data-value': type, 'data-testid': type, onclick: press, onkeydown: press}, NAMES[type]);
+                this._heads[type] = h('div', {role: 'button', tabindex: '0', 'data-value': type, 'data-testid': type, onclick: press, onkeydown: press}, t(NAMES[type]));
 
                 return h('div', {class: 'AccordionItem'}, this._heads[type], this._panels[type].node);
             }));
@@ -866,7 +892,7 @@
         _saveBox(about) {
             this._save = about.maySave ? {input: h('input', {type: 'checkbox', name: 'savePaymentMethod', id: 'payment-savePaymentMethodInput'})} : null;
             if (this._save) {
-                this._save.node = h('label', {class: 'choice'}, this._save.input, h('span', {}, 'Save payment details for future purchases'));
+                this._save.node = h('label', {class: 'choice'}, this._save.input, h('span', {}, t('Save payment details for future purchases')));
             }
 
             return this._save?.node ?? null;
@@ -930,7 +956,7 @@
                 nodes.push(fields.tax_id.node);
             }
             if (type !== 'card' && type !== 'sepa_debit' && !ACCOUNT_FIELDS[type]) {
-                nodes.push(h('p', {class: 'soft'}, WALLETS[type] || type === 'link' ? `Another step will appear to pay with ${NAMES[type]}.` : `After submission, you will be asked to approve the payment with ${NAMES[type]}.`));
+                nodes.push(h('p', {class: 'soft'}, WALLETS[type] || type === 'link' ? t('Another step will appear to pay with {name}.', {name: NAMES[type]}) : t('After submission, you will be asked to approve the payment with {name}.', {name: NAMES[type]})));
             }
             // The bank account behind these two is saved, and Stripe wants to know whose it is.
             const wanted = [...(NEEDED[type] ?? []), ...(this._about.saves && ['ideal', 'bancontact'].includes(type) ? ['name', 'email'] : [])].filter((name, place, all) => all.indexOf(name) === place && !this._isElsewhere(name));
@@ -954,7 +980,7 @@
                 const fit = () => {
                     const country = fields.country?.value ?? defaults.address?.country ?? HOMES[type] ?? 'US';
                     fields.postal_code.check = checkPostcode(country);
-                    fields.postal_code.label.textContent = postcodeOf(country);
+                    fields.postal_code.label.textContent = t(postcodeOf(country));
                     fields.postal_code.input.placeholder = country === 'US' ? '12345' : '';
                     fields.postal_code.show(type !== 'card' || ['US', 'CA', 'PR'].includes(country));
                 };
@@ -1171,7 +1197,7 @@
                 const country = map.country.value;
                 makeRegion(country, value);
                 map.postcode.check = checkPostcode(country);
-                map.postcode.label.textContent = postcodeOf(country);
+                map.postcode.label.textContent = t(postcodeOf(country));
                 map.postcode.show(!WITHOUT_POSTCODE.includes(country));
             };
             fit(address.state ?? '');
@@ -1290,7 +1316,7 @@
             this._isAsked = checkout._known?._asksForTerms === true;
             this._problem = h('p', {class: 'Error', role: 'alert'});
             if (this._isAsked) {
-                this._root.append(h('label', {class: 'choice'}, box, h('span', {}, 'I agree to the terms of service')), this._problem);
+                this._root.append(h('label', {class: 'choice'}, box, h('span', {}, t('I agree to the terms of service'))), this._problem);
             }
         }
 
@@ -1320,7 +1346,7 @@
             const draw = () => {
                 const {currencyOptions, currency} = checkout._known ?? {};
                 const buttons = (currencyOptions ?? []).map((one) => h('button', {type: 'button', class: one.currency === currency ? 'main' : null, 'aria-pressed': String(one.currency === currency), onclick: () => checkout._ask({do: 'session_currency', currency: one.currency})}, `${one.currency.toUpperCase()} ${one.amount}`));
-                this._root.replaceChildren(...(buttons.length === 0 ? [] : [h('div', {class: 'actions', role: 'group', 'aria-label': 'Currency'}, buttons)]));
+                this._root.replaceChildren(...(buttons.length === 0 ? [] : [h('div', {class: 'actions', role: 'group', 'aria-label': t('Currency')}, buttons)]));
             };
             checkout._watch(draw);
             draw();
@@ -1391,15 +1417,15 @@
                 const row = (name, {amount}) => h('p', {class: 'soft'}, `${name}: ${amount}`);
                 order.replaceChildren(
                     ...session.lineItems.map((line) => row(`${line.name}${line.quantity > 1 ? ` × ${line.quantity}` : ''}`, line.subtotal)),
-                    ...[['Discount', 'discount'], ['Delivery', 'shippingRate'], ['Tax', 'taxExclusive']].filter(([, name]) => session.total[name].minorUnitsAmount > 0).map(([label, name]) => row(label, session.total[name])),
-                    ...(session.optionalItems ?? []).map((item) => h('label', {class: 'choice'}, h('input', {type: 'checkbox', checked: item.isSelected, onchange: () => tell({do: 'session_optional', price: item.priceId, isAdded: !item.isSelected})}), h('span', {}, `Add ${item.name}, ${item.unitAmount.amount}`))),
-                    ...(session.shippingOptions.length < 2 ? [] : [h('div', {role: 'radiogroup', 'aria-label': 'Delivery option'}, session.shippingOptions.map((option) => h('label', {class: 'choice'}, h('input', {type: 'radio', name: 'shippingOption', value: option.id, checked: option.id === session.shipping?.shippingOption.id, onchange: () => tell({do: 'session_shipping', rate: option.id})}), h('span', {}, `${option.displayName}, ${option.amount}`))))]),
+                    ...[['Discount', 'discount'], ['Delivery', 'shippingRate'], ['Tax', 'taxExclusive']].filter(([, name]) => session.total[name].minorUnitsAmount > 0).map(([label, name]) => row(t(label), session.total[name])),
+                    ...(session.optionalItems ?? []).map((item) => h('label', {class: 'choice'}, h('input', {type: 'checkbox', checked: item.isSelected, onchange: () => tell({do: 'session_optional', price: item.priceId, isAdded: !item.isSelected})}), h('span', {}, `${t('Add')} ${item.name}, ${item.unitAmount.amount}`))),
+                    ...(session.shippingOptions.length < 2 ? [] : [h('div', {role: 'radiogroup', 'aria-label': t('Delivery option')}, session.shippingOptions.map((option) => h('label', {class: 'choice'}, h('input', {type: 'radio', name: 'shippingOption', value: option.id, checked: option.id === session.shipping?.shippingOption.id, onchange: () => tell({do: 'session_shipping', rate: option.id})}), h('span', {}, `${option.displayName}, ${option.amount}`))))]),
                 );
-                pay.textContent = session._mode === 'setup' ? 'Save' : `${session._mode === 'subscription' ? 'Subscribe and pay' : 'Pay'} ${session.total.total.amount}`;
+                pay.textContent = session._mode === 'setup' ? t('Save') : t(session._mode === 'subscription' ? 'Subscribe and pay {amount}' : 'Pay {amount}', {amount: session.total.total.amount});
             };
             checkout._watch(draw);
             draw();
-            this._root.append(order, ...(known._takesCodes && features.promotionCodeCollection !== 'never' ? [h('div', {class: 'pair'}, code.node, h('button', {type: 'button', onclick: () => tell({do: 'session_code', code: code.value})}, 'Apply'))] : []), ...nodes, problem, pay);
+            this._root.append(order, ...(known._takesCodes && features.promotionCodeCollection !== 'never' ? [h('div', {class: 'pair'}, code.node, h('button', {type: 'button', onclick: () => tell({do: 'session_code', code: code.value})}, t('Apply')))] : []), ...nodes, problem, pay);
         }
 
         _state() {
@@ -2043,7 +2069,7 @@
 
     /** The question that a bank asks on the page. */
     const askBank = (what, by = 'card') => askInWindow(
-        by === 'card' ? 'Authenticate your card' : `Pay with ${by}`,
+        by === 'card' ? t('Authenticate your card') : t('Pay with {name}', {name: by}),
         [what, `stripe-fake: here the page of ${by === 'card' ? 'the bank' : by} would open. Choose what the customer does there.`],
         [['approve', 'Complete', 'test-source-authorize-3ds'], ['refuse', 'Fail', 'test-source-fail-3ds']],
     );
@@ -2053,7 +2079,7 @@
     const askVoucher = (action, what, by) => {
         const number = action[action.type]?.[VOUCHERS[action.type]];
 
-        return askInWindow(`Pay with ${by}`, [what, ...(number ? [`Number: ${number}`] : []), 'stripe-fake: the customer takes this voucher along and pays later, or never.'], [['later', 'Close'], ['approve', 'Pay the voucher now']]);
+        return askInWindow(t('Pay with {name}', {name: by}), [what, ...(number ? [`Number: ${number}`] : []), 'stripe-fake: the customer takes this voucher along and pays later, or never.'], [['later', 'Close'], ['approve', 'Pay the voucher now']]);
     };
 
     /* ---------------------------------------------------------------- Wallets */
@@ -2079,10 +2105,10 @@
         const total = h('p', {});
         const list = h('div', {});
         const problem = h('p', {class: 'Error', role: 'alert'});
-        const pay = h('button', {type: 'button', class: 'main'}, isCard || amount !== undefined ? 'Pay' : 'Continue');
+        const pay = h('button', {type: 'button', class: 'main'}, isCard || amount !== undefined ? t('Pay {amount}', {amount: ''}).trim() : t('Continue'));
         const rateOf = () => shown.rates.find((rate) => rate.id === shown.chosen);
         const draw = () => {
-            total.textContent = shown.amount === undefined || shown.amount === null ? 'To save it for later payments.' : `To pay: ${money(shown.amount, currency)}`;
+            total.textContent = shown.amount === undefined || shown.amount === null ? t('To save it for later payments.') : t('To pay: {amount}', {amount: money(shown.amount, currency)});
             list.replaceChildren(
                 ...shown.lines.map((line) => h('p', {class: 'soft'}, `${line.name ?? line.label}: ${money(line.amount, currency)}`)),
                 ...(shown.rates.length === 0 ? [] : [h('div', {role: 'radiogroup', 'aria-label': 'Shipping'}, shown.rates.map((rate) => h('label', {class: 'choice'}, h('input', {type: 'radio', name: 'rate', value: rate.id, checked: rate.id === shown.chosen, onchange: () => {
@@ -2161,7 +2187,7 @@
 
     const money = (amount, currency) => {
         try {
-            const format = new Intl.NumberFormat('en', {style: 'currency', currency});
+            const format = new Intl.NumberFormat(language, {style: 'currency', currency});
 
             return format.format(amount / 10 ** format.resolvedOptions().maximumFractionDigits);
         } catch {
@@ -2521,6 +2547,7 @@
             if (key.startsWith('pk_live_')) {
                 refuse('stripe-fake refuses live keys. Use a test key.');
             }
+            speak(options.locale);
             this._key = key;
             this._account = options.stripeAccount;
         }
@@ -2528,9 +2555,14 @@
         async _ask(what) {
             try {
                 // Without a type of its own, a browser does not ask the server first.
-                const answer = await fetch(`${SERVER}/_fake/elements`, {method: 'POST', body: JSON.stringify({key: this._key, account: this._account, ...what})});
+                const answer = await fetch(`${SERVER}/_fake/elements`, {method: 'POST', body: JSON.stringify({key: this._key, account: this._account, locale: language, ...what})});
 
-                return await answer.json();
+                const told = await answer.json();
+                if (told.error && LOCAL.includes(told.error.message)) {
+                    told.error.message = t(told.error.message);
+                }
+
+                return told;
             } catch {
                 return {error: {type: 'api_connection_error', message: `There is no answer from stripe-fake at ${SERVER}. Check that it runs, and that the Content-Security-Policy of the page allows it.`}};
             }
@@ -2541,6 +2573,10 @@
         _registerWrapper() {}
 
         elements(options = {}) {
+            if (options.locale !== undefined) {
+                speak(options.locale);
+            }
+
             return new Elements(this, {...options});
         }
 
@@ -2581,7 +2617,7 @@
             if (['verify_with_microdeposits', 'display_bank_transfer_instructions'].includes(action.type)) {
                 return result;
             }
-            const what = intent.amount === undefined ? 'To save it for later payments.' : `To pay: ${money(intent.amount, intent.currency)}`;
+            const what = intent.amount === undefined ? t('To save it for later payments.') : t('To pay: {amount}', {amount: money(intent.amount, intent.currency)});
             const by = Object.entries(ACTIONS).find(([start]) => action.type.startsWith(start))?.[1];
             const how = action.type in VOUCHERS ? await askVoucher(action, what, NAMES[by]) : await askBank(what, action.type === 'use_stripe_sdk' ? 'card' : NAMES[by] ?? 'the app');
 

@@ -189,6 +189,7 @@ final readonly class Pages
     private function authenticate(PaymentIntent|SetupIntent $of, string $method, array $form): Answer
     {
         $name = $of instanceof PaymentIntent ? 'payment_intent' : 'setup_intent';
+        Words::speak('auto');
         $shown = $of->toArray($this->events->version());
         $type = $of instanceof PaymentIntent ? $this->payments->methodOf($of)?->type() ?? 'card' : $this->setups->typeOf($of);
         $back = Html::text($shown, 'next_action.redirect_to_url.return_url');
@@ -197,7 +198,7 @@ final readonly class Pages
             return Html::say('There is nothing to approve', 'The status is '.$of->status.'.');
         }
         if ($method !== 'POST') {
-            return CardForm::approve(RedirectMethods::isKnown($type) ? $type : 'card', $of instanceof PaymentIntent ? 'To pay: '.Html::money($of->amount, $of->currency) : 'To save it for later payments.', takesMoney: $of instanceof PaymentIntent);
+            return CardForm::approve(RedirectMethods::isKnown($type) ? $type : 'card', $of instanceof PaymentIntent ? Words::in('To pay: {amount}', ['amount' => Html::money($of->amount, $of->currency)]) : Words::in('To save it for later payments.'), takesMoney: $of instanceof PaymentIntent);
         }
         $browser = $of instanceof PaymentIntent ? new Browser($this->payments, $of->id) : new BrowserSetup($this->setups, $of->id);
         try {

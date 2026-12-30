@@ -1,0 +1,19 @@
+January | February | March | April | May | June | July | August | September | October | November | December
+{day} {month} {year}
+Email | Phone | Phone number | Name | Full name | First name | Last name | Business name | Address | Address line 2 | Town or city | State or region | Postcode | Country | Choose | optional
+Card number | Expiry date | Security code | Name on the card | Kind of tax ID | Tax ID | Bank | Account number | Payment | How to pay | Card | {name} ending in {digits}
+Delivery | Delivery option | Delivery address | Billing address | Billing details | Quantity | Currency | Subtotal | Discount | Tax | Total | To pay now | To pay | Promotion code
+Save | Remove | Add | Update | Apply | Continue | Back | Confirm | Approve | Refuse | Pay in this currency | Show the tax | Go on
+The first day is free. | The first {count} days are free. | Free until {date} | per day | per week | per month | per year | every {count} days | every {count} weeks | every {count} months | every {count} years | by usage | {price} for {count}
+Save this card for my next payment here | I agree to the terms of service | Send me news and offers | Save payment details for future purchases | Add to your order | Choose what to pay
+Start | Pay {amount} | Subscribe and pay {amount} | Book for {amount} | Donate {amount} | Complete order
+Save a payment method | Subscribe to {name} | Your order | No money is taken now. | Tax is added from your address. | Thank you | Your order is complete. | You have paid already | This page has expired
+Fill in this field: {name} | This is no valid email address. | Your card was declined. | Your card has insufficient funds. | Your card has expired. | Your card number is invalid. | Your card number is incomplete. | The expiry date is incomplete. | The expiry date is in the past. | The security code is incomplete. | This field is incomplete. | Please select a bank. | Please complete your payment details. | We could not authenticate your card. Try again, or use another one. | You did not approve the payment. Try again, or choose another way to pay.
+Authenticate your card | Pay with {name} | Save {name} for later payments | To pay: {amount} | To save it for later payments. | After submission, you will be asked to approve the payment with {name}.
+Invoice {number} | Invoice as a PDF | Receipt | Credit note {number} | Pay this invoice | Paid | Not paid yet | Void | The money is on its way | Due on {date} | Date | Due | To | What it is for | Credit notes | Customer balance | Paid on | Paid with | Refunded | Status | {start} to {end}
+Your billing | Subscriptions | There is no subscription. | Payment methods | None is saved. | Default | Make default | Add a payment method | Change details | Invoices | There is none yet.
+Ends on {date} | Renews on {date} | Paused since {date} | Change plan | Change your plan | Choose a plan | current | Confirm the change | Now | From now on | From {date} | Your next invoice
+Cancel subscription | Cancel your subscription | Do not cancel | You can use it until {date}. | It ends at once. | Why are you cancelling? | Anything else? | Keep my subscription
+It is too expensive | I need more features | I found another service | I do not use it enough | The customer service was not good enough | It is too hard to use | The quality was not good enough | Another reason
+Pause subscription | Pause your subscription | For how long? | until {date} | It stays paused until you resume it. | Resume now | Goes on again on {date}. | Pauses on {date}.
+Your payment method was saved. | The payment method was removed. | Your details were saved. | Your subscription goes on. | Your subscription was cancelled. | Your subscription was changed. | Your subscription will be paused.

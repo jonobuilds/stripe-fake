@@ -198,6 +198,21 @@ The pages take Stripe's [test cards](https://docs.stripe.com/testing#cards) with
 
 On the Checkout page <Badge type="info" text="Since 0.14.0" /> the customer can change quantities, add optional items, choose a currency, give a tax ID, see the tax for their address, and pay with a saved card or save a new one. For a direct debit they choose whether the test account pays. In the portal they can change their tax IDs and use a promotion code, and a change waits until the end of the period when `schedule_at_period_end` says so. With `subscription_pause` they can pause a subscription at the end of its period, take that back, and resume it early.
 
+### Languages <Badge type="info" text="Since 0.14.0" /> {#languages}
+
+The pages for customers are in the 38 languages of Stripe's Checkout, with dates and amounts as each language writes them. Arabic and Hebrew run from right to left.
+
+| Page | Its language |
+| --- | --- |
+| Checkout and payment links | The `locale` of the session. |
+| Customer portal | The `locale` of the session. As at Stripe, there is no Arabic or Hebrew. |
+| Invoices and receipts | The first of the customer's `preferred_locales`. |
+| PDFs of invoices, credit notes and quotes | The first of the customer's `preferred_locales`, or English. |
+
+Without one of these, or with `auto`, a page follows the browser. Names that you give, such as those of products and custom fields, stay as they are. The words are stripe-fake's own, so don't look for Stripe's exact texts in a test.
+
+### In a browser test {#in-a-browser-test}
+
 They work in a browser test too, for example with Playwright, and cause the same events as at Stripe. They are plain pages of stripe-fake, with other fields and texts than Stripe's, so a test that clicks through them does not work on Stripe's own pages.
 
 For a card form in your own application, or Checkout embedded in it, see [Card forms in a browser](/guide/card-forms).
