@@ -57,6 +57,7 @@ final class StripeFake
         private readonly ThinEvents $thinEvents,
         private readonly MoneyAccounts $money,
         private readonly OutboundPayments $outboundPayments,
+        private readonly ExchangeRates $exchangeRates,
         private readonly PayoutIntents $payoutIntents,
         private readonly InboundTransfers $inboundTransfers,
         private readonly CatalogueImports $catalogueImports,
@@ -196,7 +197,7 @@ final class StripeFake
         $moneyObjects = new MoneyObjects($library, $thinEvents);
         $money = new MoneyAccounts($moneyObjects);
         $payoutMethods = new PayoutMethods($moneyObjects);
-        $outboundPayments = new OutboundPayments($moneyObjects, $money, $payoutMethods, new PayoutCapabilities($library));
+        $outboundPayments = new OutboundPayments($moneyObjects, $money, $payoutMethods, new PayoutCapabilities($library), $exchangeRates = new ExchangeRates);
         $payoutIntents = new PayoutIntents($moneyObjects, $money, $outboundPayments);
         $inboundTransfers = new InboundTransfers($moneyObjects, $money, $payoutMethods);
         $catalogueImports = new CatalogueImports($moneyObjects, $thinEvents);
@@ -295,7 +296,7 @@ final class StripeFake
             new Search($library),
         ];
         $inside->use($endpoints);
-        $calendar->watch([$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), $refunds, $sharedTokens, $quotes, $disputes, $balance, $payouts, $automaticPayouts, $topUps, $issuedPurchases, $reports, $flows, $credits]);
+        $calendar->watch([$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), $refunds, $sharedTokens, $quotes, $disputes, $balance, $payouts, $automaticPayouts, $topUps, $issuedPurchases, $reports, $flows, $credits, $payoutIntents, $outboundPayments]);
         $client = new FakeHttpClient(
             $endpoints,
             new Expansion($paymentIntents, $billing, $library),
@@ -328,6 +329,7 @@ final class StripeFake
             $thinEvents,
             $money,
             $outboundPayments,
+            $exchangeRates,
             $payoutIntents,
             $inboundTransfers,
             $catalogueImports,
@@ -729,6 +731,18 @@ final class StripeFake
     public function hasFinancialAccount(array $balance = ['usd' => 0], string $country = 'US'): string
     {
         return $this->money->open($balance, $country, null)->id;
+    }
+
+    /**
+     * The exchange rate for payouts from a financial account that change the currency. Without one, such a payout fails the test.
+     *
+     * @link https://docs.stripe.com/global-payouts/send-money
+     *
+     * @param  string  $rate  How much of the second currency one of the first makes, such as '0.9200'.
+     */
+    public function hasExchangeRate(string $from, string $to, string $rate): void
+    {
+        $this->exchangeRates->set($from, $to, $rate);
     }
 
     /** What the bank does with a payout from a financial account. */
