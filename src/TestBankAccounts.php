@@ -34,6 +34,9 @@ final class TestBankAccounts
         PaymentTypes::BANK_ACCOUNT => '000123456789',
         PaymentTypes::BACS => '00012345',
         PaymentTypes::SEPA => 'DE89370400440532013000',
+        PaymentTypes::ACSS => '000123456789',
+        PaymentTypes::AU_BECS => '000123456',
+        PaymentTypes::NZ_BANK_ACCOUNT => '0000000',
     ];
 
     /** It waits for microdeposits. By itself it fails a few seconds later, but until then they can be confirmed. */
@@ -144,6 +147,16 @@ final class TestBankAccounts
         return null;
     }
 
+    /** @return array<string, string> The accounts that a customer can choose, with what comes of a debit. */
+    public static function choices(string $type): array
+    {
+        $names = $type === PaymentTypes::SEPA
+            ? ['pm_sepaDebit_success_de', 'pm_sepaDebit_failed_de', 'pm_sepaDebit_insufficientFunds_de', 'pm_sepaDebit_mandateRevoked_de']
+            : array_filter(array_keys(self::ACCOUNTS), fn (string $name): bool => self::type($name) === $type && ! self::isUnverified($name) && ! str_ends_with($name, 'Delayed'));
+
+        return array_map(fn (?string $problem): string => $problem === null ? 'Pays' : self::MESSAGES[$problem], array_combine($names, array_map(self::problem(...), $names)));
+    }
+
     /** One of the types in PaymentTypes. */
     public static function type(string $name): string
     {
@@ -211,7 +224,11 @@ final class TestBankAccounts
         return self::details($account) + match (self::type($account->testCard)) {
             PaymentTypes::ACSS, PaymentTypes::AU_BECS, PaymentTypes::BACS, PaymentTypes::NZ_BANK_ACCOUNT => [],
             PaymentTypes::SEPA => ['generated_from' => $account->generatedFrom + ['charge' => null, 'setup_attempt' => null]],
-            default => ['financial_connections_account' => null, 'networks' => ['preferred' => 'ach', 'supported' => ['ach']], 'status_details' => new stdClass],
+            default => [
+                'financial_connections_account' => $account->connected?->id,
+                'networks' => ['preferred' => 'ach', 'supported' => ['ach']],
+                'status_details' => $account->isBlocked ? ['blocked' => ['network_code' => null, 'reason' => 'tokenized_account_number_deactivated']] : new stdClass,
+            ],
         };
     }
 
@@ -260,10 +277,10 @@ final class TestBankAccounts
 
         return [
             'account_holder_type' => 'individual',
-            'account_type' => 'checking',
-            'bank_name' => 'STRIPE TEST BANK',
+            'account_type' => $account->connected?->text('subcategory') === 'savings' ? 'savings' : 'checking',
+            'bank_name' => $account->connected === null ? 'STRIPE TEST BANK' : $account->connected->text('institution_name'),
             'fingerprint' => $account->fingerprint(),
-            'last4' => self::ACCOUNTS[$name][0],
+            'last4' => $account->connected === null ? self::ACCOUNTS[$name][0] : $account->connected->text('last4'),
             'routing_number' => '110000000', // Stripe's own routing number for tests.
         ];
     }

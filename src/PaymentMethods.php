@@ -30,7 +30,7 @@ final readonly class PaymentMethods implements Endpoints
 
     private const DETACH = 'POST /v1/payment_methods/{payment_method}/detach';
 
-    public function __construct(private Vault $vault, private Events $events, private Billing $billing) {}
+    public function __construct(private Vault $vault, private Events $events, private Billing $billing, private FinancialConnections $connections) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -50,8 +50,11 @@ final readonly class PaymentMethods implements Endpoints
     /** @link https://docs.stripe.com/api/payment_methods/create */
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::CREATE, ['allow_redisplay', 'billing_details', 'card', 'customer', 'metadata', 'type']);
+        $params = Parameters::read($request, $version, self::CREATE, ['allow_redisplay', 'billing_details', 'card', 'customer', 'metadata', 'type', 'us_bank_account']);
         $params->required('type');
+        if ($params->string('type') === PaymentTypes::BANK_ACCOUNT && $params->has('us_bank_account')) {
+            return new Response(200, $this->makeConnected($request, $params)->toArray($version));
+        }
         $type = $params->oneOf('type', [PaymentTypes::CARD, ...RedirectMethods::types()]) ?? PaymentTypes::CARD;
         if ($params->has('customer')) {
             throw StripeError::customerOfNewCard();
@@ -77,6 +80,22 @@ final readonly class PaymentMethods implements Endpoints
         $card->metadata = Metadata::merge([], $metadata);
 
         return new Response(200, $card->toArray($version));
+    }
+
+    /** From a bank account that the customer connected with Financial Connections. */
+    private function makeConnected(RecordedRequest $request, Parameters $params): PaymentMethod
+    {
+        if ($params->has('customer')) {
+            throw StripeError::customerOfNewCard();
+        }
+        $id = $params->nested('us_bank_account', ['financial_connections_account'])->required('financial_connections_account');
+        $redisplay = $params->oneOf('allow_redisplay', self::REDISPLAY);
+        $metadata = Metadata::merge([], $params->map('metadata'));
+        $method = $this->connections->paymentMethod($id, (new BillingDetails)->with($params), $request->account());
+        $method->allowRedisplay = $redisplay ?? $method->allowRedisplay;
+        $method->metadata = $metadata;
+
+        return $method;
     }
 
     /** A payment method that has no details of its own before the customer uses it. */
@@ -173,7 +192,7 @@ final readonly class PaymentMethods implements Endpoints
     {
         $params = Parameters::read($request, $version, self::DETACH, []);
         $card = $this->vault->find($id, $request->account(), $params, isInPath: true);
-        if ($card->customer === null) {
+        if ($card->customer === null && ! $card->isOwn) {
             throw StripeError::notAttached($id);
         }
         $this->vault->detach($card);
@@ -220,7 +239,7 @@ final readonly class PaymentMethods implements Endpoints
             }
         }
         $year = (int) $year < 100 ? 2000 + (int) $year : (int) $year;
-        [$thisYear, $thisMonth] = [(int) date('Y'), (int) date('n')];
+        [$thisYear, $thisMonth] = [(int) date('Y', Clock::now()), (int) date('n', Clock::now())];
         if ($year > $thisYear + 20) {
             throw $params->unsupported("the exp_year {$year}, which is so far away that Stripe may refuse it");
         }

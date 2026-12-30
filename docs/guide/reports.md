@@ -37,6 +37,16 @@ $client->reporting->reportRuns->retrieve($run->id)->result->size; // 33
 The fake knows the file, but serves no content at its `url`. Fake that download in the way that you fake other HTTP requests.
 :::
 
+## What a report takes <Badge type="info" text="Since 0.14.0" />
+
+The fake refuses a column that the report does not have, a parameter that it does not take, and an interval that ends before it starts. All of that was compared with Stripe test mode, for all 91 types of report.
+
+There is data from 2020 until the last whole hour. At Stripe it begins on the day that your account was made. To test that, say when:
+
+```php
+$stripe->reportType('balance.summary.1')->hasData(from: strtotime('2026-12-01'));
+```
+
 ## Reports that fail
 
 ```php
@@ -65,5 +75,5 @@ The fake does not run the SQL. This part follows Stripe's documentation only.
 
 ## What is not supported
 
-- The names of the `columns` that you ask for, which are not checked. The fake says that every report has data since 2020.
-- Saved queries of Sigma, because they are made in the Dashboard.
+- What is in a report. Your test gives the CSV, and the fake only counts its size. A file is downloaded from `files.stripe.com`, which stripe-php does not do.
+- Saved queries of Sigma, for which stripe-php has no method, and running SQL.

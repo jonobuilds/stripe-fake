@@ -24,6 +24,8 @@ final readonly class Identity implements Endpoints
 
     public const REPORT = 'identity.verification_report';
 
+    private const FLOW = 'identity.verification_flow';
+
     private const PATH = '/v1/identity/verification_';
 
     /** What takes the place of personal details. @link https://docs.stripe.com/identity/how-sessions-work#redacting-a-verificationsession */
@@ -38,12 +40,12 @@ final readonly class Identity implements Endpoints
 
     private Resource $reports;
 
-    public function __construct(private Library $library, private Events $events)
+    public function __construct(private Library $library, private Events $events, private Files $files)
     {
         $this->sessions = new Resource(
             $library, $events, self::SESSION, self::PATH.'sessions', 'vs', 'session',
             create: $this->create(...), without: ['update'], called: 'VerificationSession', announced: ['created'],
-            handled: ['provided_details', 'return_url', 'verification_flow'],
+            handled: ['provided_details', 'return_url'],
             filters: ['client_reference_id' => 'client_reference_id', 'related_customer' => 'related_customer', 'related_customer_account' => 'related_customer_account', 'status' => 'status'],
         );
         $this->reports = new Resource(
@@ -73,30 +75,68 @@ final readonly class Identity implements Endpoints
      */
     private function create(array $given, RecordedRequest $request): array
     {
-        if (isset($given['verification_flow'])) { // It is made in the dashboard, so the fake cannot know what it asks for.
-            throw UnsupportedRequest::detail($request->method, $request->path, 'the verification_flow parameter');
+        $flow = $given['verification_flow'] ?? null;
+        if (is_string($flow)) {
+            $checks = $this->library->record(self::FLOW, $flow, null)?->map('checks') ?? throw StripeError::noSuch(400, 'VerificationFlow', $flow, 'verification_flow');
         }
-        if (! isset($given['type'])) {
+        if (isset($given['type']) === is_string($flow)) {
             throw StripeError::rule('Send exactly one of type and verification_flow.');
-        }
-        foreach (['related_customer_account', 'related_person'] as $name) {
-            if (isset($given[$name])) {
-                throw UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter");
-            }
         }
         $customer = $given['related_customer'] ?? null;
         if (is_string($customer) && $this->library->find('customer', $customer, $request->account()) === null) {
             throw StripeError::noSuchCustomer($customer, 400, 'related_customer');
         }
-        $url = $given['return_url'] ?? null;
-        if (is_string($url) && parse_url($url, PHP_URL_SCHEME) === null) {
-            throw StripeError::rule('The return_url needs a scheme, such as https.', 'return_url', 'url_invalid');
+        $this->ensurePerson($given['related_person'] ?? null);
+        $customerAccount = $given['related_customer_account'] ?? null;
+        if (is_string($customerAccount)) {
+            CoreAccounts::ensureCustomer($this->library, $customerAccount, 'related_customer_account');
         }
+        StripeError::ensureReturnUrl($given['return_url'] ?? null, needsHttps: false);
         self::ensureEmail($given);
+        if (is_string($flow) && isset($given['options'])) {
+            throw UnsupportedRequest::detail($request->method, $request->path, 'the options parameter together with verification_flow');
+        }
         $id = Id::make('vs');
+        $given['_provided'] = $given['provided_details'] ?? null;
         unset($given['provided_details'], $given['return_url']);
 
-        return [...$given, ...self::access($id), 'id' => $id, 'status' => 'requires_input', 'options' => self::options([], $given)];
+        return [
+            ...$given, ...self::access($id), 'id' => $id, 'status' => 'requires_input',
+            ...(isset($checks) ? ['type' => 'verification_flow', 'options' => self::shown($checks), '_checks' => $checks] : ['options' => self::options([], $given)]),
+        ];
+    }
+
+    /**
+     * The options as Stripe shows them. A check without any has an empty object.
+     *
+     * @param  array<array-key, mixed>  $checks
+     * @return array<array-key, mixed>
+     */
+    private static function shown(array $checks): array
+    {
+        return array_map(fn (mixed $options): mixed => $options === [] ? new stdClass : $options, $checks);
+    }
+
+    /** What a session of this flow checks. */
+    public function addFlow(Record $flow): string
+    {
+        return $this->library->add($flow)->id;
+    }
+
+    /** The errors about the account were checked in Stripe test mode on 2026-12-30. */
+    private function ensurePerson(mixed $given): void
+    {
+        if (! is_array($given)) {
+            return;
+        }
+        $account = is_string($given['account'] ?? null) ? $given['account'] : throw StripeError::missingParameter('related_person[account]');
+        $person = is_string($given['person'] ?? null) ? $given['person'] : throw StripeError::missingParameter('related_person[person]');
+        if ($this->library->onAnyAccount('account', $account) === null) {
+            throw StripeError::rule("Your platform has no connected account {$account}.");
+        }
+        if ($this->library->record('person', $person, $account) === null) {
+            throw StripeError::noSuch(400, 'person', $person, 'related_person[person]');
+        }
     }
 
     /** @link https://docs.stripe.com/api/identity/verification_sessions/update */
@@ -112,6 +152,9 @@ final readonly class Identity implements Endpoints
             throw StripeError::rule("This VerificationSession has the status {$status}. Only its metadata can change, because the rest needs the status requires_input.");
         }
         self::ensureEmail($given);
+        if (isset($given['provided_details'])) {
+            $session->values['_provided'] = $given['provided_details'];
+        }
         unset($given['provided_details']);
         $values = Input::merge($session->values, array_diff_key($given, ['options' => 1]));
         $session->values = [...$values, 'options' => self::options($session->map('options'), $given + ['type' => $session->text('type')])];
@@ -150,12 +193,17 @@ final readonly class Identity implements Endpoints
             $this->events->record(self::SESSION.'.redacted', $session);
             $report = $this->library->record(self::REPORT, $session->text('last_verification_report') ?? '', $request->account());
             if ($report !== null) {
+                foreach ($this->library->records('file', $request->account()) as $file) {
+                    if ($file->text('_report') === $report->id) {
+                        $file->values = [...$file->values, 'size' => 0, 'url' => null]; // Its content is gone.
+                    }
+                }
                 $report->values = Library::named(self::hide($report->values));
             }
             $session->values = [
                 ...Library::named(self::hide($session->values)),
                 'status' => $status === 'verified' ? 'verified' : 'canceled',
-                'client_secret' => null, 'url' => null, 'metadata' => [], 'redaction' => ['status' => 'processing'],
+                'client_secret' => null, 'url' => null, 'metadata' => [], 'redaction' => ['status' => 'processing'], '_provided' => null,
             ];
         }
 
@@ -170,6 +218,12 @@ final readonly class Identity implements Endpoints
     public function named(string $id): ?Record
     {
         return $this->library->onAnyAccount(self::SESSION, $id);
+    }
+
+    /** Stripe says that this takes up to 7 days. The event about it was sent when the application asked. */
+    public function finishRedaction(Record $session): void
+    {
+        $session->values['redaction'] = ['status' => 'redacted'];
     }
 
     /** The person sent what Stripe asked for. */
@@ -206,13 +260,39 @@ final readonly class Identity implements Endpoints
     /** @param  array<string, mixed>  $checks */
     private function report(Record $session, array $checks): Record
     {
-        return $this->library->add(new Record(self::REPORT, Id::make('vr'), $session->account, [
-            ...$checks,
+        $id = Id::make('vr');
+
+        return $this->library->add(new Record(self::REPORT, $id, $session->account, [
+            ...$this->withPictures($checks, $session, $id),
             'client_reference_id' => $session->text('client_reference_id'),
             'options' => $session->values['options'] ?? new stdClass,
             'type' => $session->text('type'),
+            'verification_flow' => $session->text('verification_flow'),
             'verification_session' => $session->id,
         ]));
+    }
+
+    /**
+     * The person took these. A passport has one side.
+     *
+     * @link https://docs.stripe.com/identity/access-verification-results
+     *
+     * @param  array<string, mixed>  $checks
+     * @return array<string, mixed>
+     */
+    private function withPictures(array $checks, Record $session, string $report): array
+    {
+        $take = fn (string $purpose): string => $this->files->picture($session->account, $purpose, $report)->id;
+        $document = $checks['document'] ?? null;
+        if (is_array($document)) {
+            $files = ($document['type'] ?? null) === 'passport' ? [$take('identity_document')] : [$take('identity_document'), $take('identity_document')];
+            $checks['document'] = $document + ['files' => $files];
+            if (is_array($checks['selfie'] ?? null)) {
+                $checks['selfie'] += ['document' => $files[0], 'selfie' => $take('selfie')];
+            }
+        }
+
+        return $checks;
     }
 
     /** @param  array<string, mixed>  $values */

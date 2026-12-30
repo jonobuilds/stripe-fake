@@ -135,6 +135,18 @@ final class DebitStories
         };
 
         return [
+            'save a bank account for the own account' => function (Story $story): void {
+                $setups = $story->stripe->setupIntents;
+                $mandate = ['mandate_data' => ['customer_acceptance' => ['type' => 'offline']]];
+                $setup = $story->tell('save', fn () => $setups->create(['attach_to_self' => true, 'confirm' => true, 'payment_method' => 'pm_usBankAccount_success'] + $mandate + self::of('us_bank_account')));
+                $story->tell('its payment method', fn () => $story->stripe->paymentMethods->retrieve($setup->payment_method));
+                $story->tell('save it again', fn () => $setups->create(['attach_to_self' => true, 'confirm' => true, 'payment_method' => $setup->payment_method] + $mandate + self::of('us_bank_account')));
+                $story->tell('detach', fn () => $story->stripe->paymentMethods->detach($setup->payment_method));
+                $story->tell('a card', fn () => $setups->create(['attach_to_self' => true, 'confirm' => true, 'payment_method' => 'pm_card_visa'] + self::of('card')));
+                $story->tell('for a customer', fn () => $setups->create(['attach_to_self' => true, 'customer' => $story->customer(null)] + self::of('us_bank_account')));
+                $other = $story->tell('not for itself', fn () => $setups->create(['attach_to_self' => false] + self::of('us_bank_account')));
+                $story->tell('for itself after all', fn () => $setups->update($other->id, ['attach_to_self' => true]));
+            },
             'more payments on another page' => function (Story $story) use ($has, $details): void {
                 $stripe = $story->stripe;
                 foreach (['alipay' => 'gbp', 'afterpay_clearpay' => 'gbp', 'kakao_pay' => 'krw', 'naver_pay' => 'krw', 'payco' => 'krw', 'samsung_pay' => 'krw', 'satispay' => 'eur', 'wechat_pay' => 'gbp'] as $type => $currency) {

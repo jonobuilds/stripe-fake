@@ -12,13 +12,15 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
  *
  * @internal
  */
-final class Refunds implements Endpoints
+final class Refunds implements Deadlines, Endpoints
 {
     private const CREATE = 'POST /v1/refunds';
 
     private const UPDATE = 'POST /v1/refunds/{refund}';
 
     private const CANCEL = 'POST /v1/refunds/{refund}/cancel';
+
+    private const DAY = 24 * 60 * 60;
 
     /** @var array<string, Refund> */
     private array $refunds = [];
@@ -65,14 +67,14 @@ final class Refunds implements Endpoints
         if ($type === PaymentTypes::CASH) {
             throw $params->unsupported("a refund of a payment by {$type}, which goes to the cash of the customer,");
         }
+        if ($type === PaymentTypes::INTERAC) { // "You can't create refunds in the API or in the Dashboard for these payments."
+            throw StripeError::rule('A payment by Interac is refunded on a reader, with the card that paid. Use refund_payment of the reader.');
+        }
         $amount = $this->refundable($payment, $amount, $params);
 
         $isReversing = $params->boolean('reverse_transfer');
         $isRefundingFee = $params->boolean('refund_application_fee');
-        if ($payment->latestCharge !== null) {
-            $this->disputes->ensureRefundable($payment->latestCharge);
-            Connect::ensureRefundable($payment->latestCharge, $amount, $isReversing, $isRefundingFee);
-        }
+        $this->ensurePossible($payment, $amount, $isReversing, $isRefundingFee);
 
         $planned = $this->outcomes->take();
         if ($planned?->outcome === Outcome::IsRejected) {
@@ -85,7 +87,54 @@ final class Refunds implements Endpoints
         // Without a card the bank or the provider gets the money later. Checked in Stripe test mode on 2026-12-29.
         if (! $refund->isByCard() || $planned?->outcome === Outcome::StaysPending || ($planned === null && $this->payments->cardOf($payment) === TestCards::PENDING_REFUND)) {
             $refund->status = 'pending';
+            $refund->wasPending = true;
+            $refund->isStuck = $planned !== null;
         }
+        $this->give($refund, $isReversing, $isRefundingFee);
+
+        return new Response(200, $refund->toArray($version), isLost: $planned?->outcome === Outcome::SucceedsButLosesResponse);
+    }
+
+    /**
+     * What a refund on a reader would give back. The card is not there yet.
+     *
+     * @link https://docs.stripe.com/api/terminal/readers/refund_payment
+     */
+    public function onReader(RecordedRequest $request): PendingRefund
+    {
+        $params = Parameters::ofPage($request);
+        $payment = $this->payment($params, $request);
+        if (($payment->latestCharge?->type() ?? PaymentTypes::CARD) !== PaymentTypes::INTERAC) {
+            throw StripeError::rule('Only a payment of type interac_present is refunded on a reader. Create a refund for any other payment.');
+        }
+        $given = $params->string('amount');
+        $amount = $this->refundable($payment, $given === null ? null : $params->amount('amount', $given), $params);
+        $pending = new PendingRefund($payment, $amount, Metadata::merge([], $params->map('metadata')), $params->boolean('reverse_transfer'), $params->boolean('refund_application_fee'));
+        $this->ensurePossible($payment, $amount, $pending->isReversing, $pending->isRefundingFee);
+
+        return $pending;
+    }
+
+    /** The customer held the card that paid against the reader. */
+    public function giveOnReader(PendingRefund $pending): Refund
+    {
+        $refund = new Refund($pending->payment, $pending->amount, null, $pending->metadata);
+        $this->give($refund, $pending->isReversing, $pending->isRefundingFee);
+
+        return $refund;
+    }
+
+    private function ensurePossible(PaymentIntent $payment, int $amount, bool $isReversing, bool $isRefundingFee): void
+    {
+        if ($payment->latestCharge !== null) {
+            $this->disputes->ensureRefundable($payment->latestCharge);
+            Connect::ensureRefundable($payment->latestCharge, $amount, $isReversing, $isRefundingFee);
+        }
+    }
+
+    private function give(Refund $refund, bool $isReversing, bool $isRefundingFee): void
+    {
+        $payment = $refund->payment;
         $this->refunds[$refund->id] = $refund;
         $charge = $payment->latestCharge;
         if ($charge !== null) {
@@ -95,7 +144,7 @@ final class Refunds implements Endpoints
             if ($refund->isByCard()) {
                 $this->events->charge($payment);
             }
-            $this->balance->add($refund->balanceTransaction, 'refund', $refund->id, -$amount, $payment->currency, $refund->about(), $payment->account, $charge->isAvailable);
+            $this->balance->add($refund->balanceTransaction, 'refund', $refund->id, -$refund->amount, $payment->currency, $refund->about(), $payment->account, $charge->isAvailable);
         }
         $this->events->refundCreated($refund);
         if ($charge !== null && ! $refund->isByCard()) {
@@ -104,8 +153,6 @@ final class Refunds implements Endpoints
         if ($charge !== null) {
             $this->disputes->wasRefunded($charge);
         }
-
-        return new Response(200, $refund->toArray($version), isLost: $planned?->outcome === Outcome::SucceedsButLosesResponse);
     }
 
     /** @link https://docs.stripe.com/api/refunds/retrieve */
@@ -150,6 +197,59 @@ final class Refunds implements Endpoints
         }
 
         throw StripeError::refundNotCancelable($this->find($id, $request));
+    }
+
+    /** @param  callable(Refund): void  $change */
+    public function change(Refund $refund, callable $change): ?WebhookEvent
+    {
+        $before = clone $refund;
+        $change($refund);
+        if ($refund->failure !== $before->failure) {
+            $this->returned($refund);
+        }
+
+        return $this->events->refundChanged($before, $refund);
+    }
+
+    /**
+     * What the bank does later. The seconds and minutes are those of Stripe test mode on 2026-12-30. In live mode a reference takes up to
+     * seven business days.
+     *
+     * @link https://docs.stripe.com/refunds
+     */
+    public function deadlines(): array
+    {
+        $all = [];
+        foreach ($this->refunds as $refund) {
+            $next = $this->next($refund);
+            if ($next !== null) {
+                $all[] = [$refund->created + $next[0], fn () => $this->change($refund, $next[1])];
+            }
+        }
+
+        return $all;
+    }
+
+    /** @return array{int, Closure(Refund): void}|null After how many seconds what happens. */
+    private function next(Refund $refund): ?array
+    {
+        $succeeds = function (Refund $refund): void {
+            $refund->status = 'succeeded';
+        };
+        $refers = fn (Refund $refund) => $refund->refer();
+        $isLate = ! $refund->isRelease && $refund->isByCard() && $this->payments->cardOf($refund->payment) === TestCards::REFUND_FAILS;
+
+        return match (true) {
+            // "If your balance remains insufficient for 45 days, the refund fails"
+            $refund->isStuck && $refund->status === 'pending' => [45 * self::DAY, fn (Refund $refund) => $refund->fail('insufficient_funds')],
+            $refund->status === 'pending' => [$refund->isByCard() ? 120 : 5, $succeeds],
+            $refund->status !== 'succeeded' || $refund->reference !== null || ! $refund->isByCard() => null,
+            $isLate && $refund->hasNoReference => [127, fn (Refund $refund) => $refund->fail('expired_or_canceled_card')],
+            $isLate => [125, function (Refund $refund): void {
+                $refund->hasNoReference = true;
+            }],
+            default => [$refund->wasPending ? 245 : ($refund->isRelease ? 120 : 3), $refers],
+        };
     }
 
     /** @return array<string, Refund> By ID, oldest first. */

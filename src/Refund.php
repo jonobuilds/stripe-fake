@@ -34,6 +34,18 @@ final class Refund
     /** @var array{failure_reason: string, failure_balance_transaction: string}|null */
     public ?array $failure = null;
 
+    /** What banks find it by, for the customer who asks where the money is. */
+    public ?string $reference = null;
+
+    /** Whether the bank says that there will be no reference. */
+    public bool $hasNoReference = false;
+
+    /** Whether it did not go through at once. */
+    public bool $wasPending = false;
+
+    /** Whether nobody has the money for it, so that Stripe waits. */
+    public bool $isStuck = false;
+
     /** What it took back from the connected account that had got the money. */
     public ?string $transferReversal = null;
 
@@ -65,6 +77,19 @@ final class Refund
         $description = $this->payment->latestCharge?->description;
 
         return 'REFUND FOR CHARGE'.($description === null ? '' : " ({$description})");
+    }
+
+    /**
+     * The number that the bank gave it: of the refund, or of the reversal when the money was only held. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/refunds#tracing-refunds
+     */
+    public function refer(): void
+    {
+        $this->reference = str_pad((string) (crc32($this->id) % 1_000_000), 6, '0', STR_PAD_LEFT);
+        if (! $this->isRelease) {
+            $this->reference = '7'.str_pad((string) (crc32(strrev($this->id)) % 1_000_000_000), 9, '0', STR_PAD_LEFT).$this->reference;
+        }
     }
 
     /** @link https://docs.stripe.com/refunds#failed-refunds The money comes back to the business. */
@@ -108,14 +133,14 @@ final class Refund
             'payment_method' => match (true) {
                 ! $this->isByCard() => null,
                 // Stripe names a card that is no payment method. Checked in Stripe test mode on 2026-12-29.
-                $this->payment->latestCharge?->type() === PaymentTypes::PRESENT => 'card_'.substr(hash('sha256', $this->payment->id), 0, 24),
+                PaymentTypes::isPresent($this->payment->latestCharge?->type() ?? '') => 'card_'.substr(hash('sha256', $this->payment->id), 0, 24),
                 default => $this->payment->paymentMethod,
             },
         ], $version);
     }
 
     /**
-     * Stripe adds the reference later. Checked in Stripe test mode on 2026-12-29 for the money that it releases, and for refunds of payments that
+     * Stripe adds the reference later, which a refund that was pending does not say. Checked in Stripe test mode on 2026-12-29 and 2026-12-30 for the money that it releases, and for refunds of payments that
      * are not by card. That of iDEAL has none, and those of Klarna, Pay by Bank and TWINT were not compared. Bizum, MB WAY,
      * Multibanco and Pix were checked on 2026-12-30, and the other newer types follow the specification.
      *
@@ -127,8 +152,7 @@ final class Refund
         $sent = ['reference' => $this->status === 'succeeded' ? strtoupper(substr(hash('sha256', $this->id), 0, 7)) : null, 'reference_status' => $this->status === 'succeeded' ? 'available' : 'pending'];
 
         return match (true) {
-            $this->isRelease => ['card' => ['type' => 'pending'], 'type' => 'card'],
-            $this->isByCard() => ['card' => ['reference_status' => 'pending', 'reference_type' => 'acquirer_reference_number', 'type' => 'refund'], 'type' => 'card'],
+            $this->isByCard() => ['card' => $this->ofCard(), 'type' => 'card'],
             $type === 'paypal' => ['paypal' => ['network_decline_code' => null, ...$sent], 'type' => 'paypal'],
             $type === 'bizum' => ['bizum' => $sent, 'type' => 'bizum'],
             $type === 'afterpay_clearpay' => [$type => new stdClass, 'type' => $type],
@@ -137,6 +161,20 @@ final class Refund
             in_array($type, self::WITHOUT_REFERENCE, true) => [$type => new stdClass, 'type' => $type],
             $type === 'revolut_pay' => ['revolut' => new stdClass, 'type' => 'revolut'],
             default => null,
+        };
+    }
+
+    /** @return array<string, string> */
+    private function ofCard(): array
+    {
+        return match (true) {
+            $this->reference !== null => [
+                'reference' => $this->reference, 'reference_status' => 'available',
+                ...($this->isRelease ? ['reference_type' => 'system_trace_audit_number', 'type' => 'reversal'] : ['reference_type' => 'acquirer_reference_number', 'type' => 'refund']),
+            ],
+            $this->isRelease => ['type' => 'pending'],
+            $this->wasPending => ['type' => 'refund'],
+            default => ['reference_status' => $this->hasNoReference ? 'unavailable' : 'pending', 'reference_type' => 'acquirer_reference_number', 'type' => 'refund'],
         };
     }
 }

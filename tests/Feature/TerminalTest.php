@@ -153,6 +153,95 @@ it('gets answers from a reader', function () {
     expect(contentOf('terminal.reader.action_failed')->action->failure_code)->toBe('collect_inputs_timeout');
 })->skip(Version::isBefore('2025-05-28.basil'), 'collect_inputs came with 2025-05-28.basil.');
 
+/** @param  array<string, mixed>  $extra */
+function byInterac(array $extra = []): string
+{
+    return inPerson($extra + ['currency' => 'cad', ...methodTypes('interac_present', 'card_present')]);
+}
+
+// https://docs.stripe.com/terminal/payments/regional?integration-country=CA
+it('takes and refunds a payment by Interac', function () {
+    $reader = till();
+    onReader($reader, 'process_payment_intent', ['payment_intent' => $payment = byInterac(['payment_method_options' => ['card_present' => ['capture_method' => 'manual_preferred']]])]);
+    $this->fake->reader($reader)->presentsCard('4506445006931933');
+    $paid = stripe()->paymentIntents->retrieve($payment, ['expand' => ['latest_charge', 'payment_method']]);
+
+    expect($paid->status)->toBe('succeeded')
+        ->and($paid->payment_method->type)->toBe('interac_present')
+        ->and($paid->latest_charge->payment_method_details->interac_present->last4)->toBe('1933')
+        ->and(thrownBy(fn () => stripe()->refunds->create(['payment_intent' => $payment])))->toBeInstanceOf(InvalidRequestException::class);
+
+    expect(onReader($reader, 'refund_payment', ['payment_intent' => $payment, 'amount' => 401])->action->refund_payment->amount)->toBe(401)
+        ->and(fn () => $this->fake->reader($reader)->presentsCard('4242424242424242'))->toThrow(StripeFakeException::class, 'the card that paid')
+        ->and($this->fake->reader($reader)->presentsCard()->type)->toBe('terminal.reader.action_failed') // As the documentation has it for this amount.
+        ->and(stripe()->terminal->readers->retrieve($reader)->action->refund_payment->refund ?? null)->toBeNull();
+
+    onReader($reader, 'refund_payment', ['payment_intent' => $payment, 'amount' => 400]);
+    $this->fake->reader($reader)->presentsCard();
+    $refund = stripe()->refunds->retrieve(stripe()->terminal->readers->retrieve($reader)->action->refund_payment->refund);
+
+    expect($refund->amount)->toBe(400)
+        ->and(contentOf('terminal.reader.action_succeeded')->action->type)->toBe('refund_payment')
+        ->and(fn () => onReader($reader, 'refund_payment', ['payment_intent' => $payment, 'amount' => 700]))->toThrow(InvalidRequestException::class);
+});
+
+it('takes no payment by Interac that has to wait', function () {
+    $reader = till();
+    onReader($reader, 'process_payment_intent', ['payment_intent' => $payment = byInterac(['capture_method' => 'manual'])]);
+    expect($this->fake->reader($reader)->presentsCard('4506445006931933')->type)->toBe('terminal.reader.action_failed');
+    $this->fake->reader($reader);
+    onReader($reader, 'process_payment_intent', ['payment_intent' => $payment]);
+    $this->fake->reader($reader)->presentsCard();
+
+    expect(stripe()->paymentIntents->retrieve($payment)->status)->toBe('requires_capture')
+        ->and(fn () => byInterac(['currency' => 'gbp', ...methodTypes('interac_present')]))->toThrow(InvalidRequestException::class, 'cad')
+        ->and(fn () => byInterac(['capture_method' => 'manual', ...methodTypes('interac_present')]))->toThrow(InvalidRequestException::class, 'capture_method');
+});
+
+// https://docs.stripe.com/terminal/payments/collect-card-payment?terminal-sdk-platform=server-driven#handle-errors
+it('has readers that are busy or slow', function (string $method, string $code) {
+    $reader = till();
+    $this->fake->reader($reader)->{$method}();
+    $ask = fn () => onReader($reader, 'process_payment_intent', ['payment_intent' => inPerson()]);
+
+    expect(thrownBy($ask)->getStripeCode())->toBe($code)
+        ->and($ask()->action->status)->toBe('in_progress');
+})->with([['isBusy', 'terminal_reader_busy'], ['answersTooLate', 'terminal_reader_timeout']]);
+
+// https://docs.stripe.com/terminal/features/apps-on-devices/overview
+it('puts an app on readers', function () {
+    $ask = fn (string $path, array $params = [], string $method = 'post') => stripe()->request($method, "/v1/terminal/{$path}", $params, []);
+    $file = stripe()->files->create(['purpose' => 'dispute_evidence', 'file' => fopen(__FILE__, 'r')])->id;
+    $app = $ask('device_assets', ['name' => 'Till', 'type' => 'android_apk', 'android_apk' => ['package_name' => 'com.example.till']])->id;
+    $version = $ask('device_asset_versions', ['device_asset' => $app, 'file' => $file, 'compatible_device_types' => ['stripe_s700']]);
+    $group = $ask('device_deploy_groups', ['name' => 'Alpha', 'compatible_device_types' => ['stripe_s700']])->id;
+    $deploy = fn () => $ask('deploy_plans', ['device_deploy_group' => $group, 'device_asset_versions_to_install' => [$version->id], 'mandatory_update_configuration' => ['type' => 'immediate'], 'rollout_percentages' => [10, 100]]);
+    expect($version->status)->toBe('awaiting_review')
+        ->and($deploy)->toThrow(InvalidRequestException::class, 'awaiting_review');
+
+    $this->fake->appReview($version->id)->approves();
+    $plan = $deploy();
+    expect($plan->status)->toBe('submitted')
+        ->and($ask("deploy_plans/{$plan->id}/activate")->status)->toBe('active')
+        ->and($ask("device_deploy_groups/{$group}", [], 'get')->current_device_asset_versions)->toBe([$version->id])
+        ->and($ask("deploy_plans/{$plan->id}/advance", ['target_rollout_percentage' => 100])->current_rollout_stage->rollout_percent)->toBe(100)
+        ->and($ask("deploy_plans/{$plan->id}/pause")->status)->toBe('paused')
+        ->and($ask('deploy_plans', ['status' => ['active']], 'get')->data)->toBe([])
+        ->and(fn () => $this->fake->appReview($version->id)->rejects())->toThrow(StripeFakeException::class, 'approved');
+
+    $place = stripe()->terminal->locations->create(['display_name' => 'Shop', 'address' => ['line1' => '1 High Street', 'city' => 'Leeds', 'postal_code' => 'LS1 1AA', 'country' => 'GB']])->id;
+    expect($ask("locations/{$place}", ['device_deploy_groups' => [$group]])->device_deploy_group_details->stripe_s700)->toBe($group)
+        ->and(fn () => $ask("device_deploy_groups/{$group}", [], 'delete'))->toThrow(InvalidRequestException::class, 'is in it')
+        ->and(fn () => $ask("device_assets/{$app}/archive"))->toThrow(InvalidRequestException::class, 'its version');
+    $ask("locations/{$place}", ['device_deploy_groups' => '']);
+    $ask("device_asset_versions/{$version->id}/archive");
+    expect($ask("device_deploy_groups/{$group}", [], 'delete')->deleted)->toBeTrue()
+        ->and($ask("device_assets/{$app}/archive")->status)->toBe('archived')
+        ->and(fn () => $ask("device_asset_versions/{$version->id}/unarchive"))->toThrow(InvalidRequestException::class);
+    $ask("device_assets/{$app}/unarchive");
+    expect($ask("device_asset_versions/{$version->id}/unarchive")->status)->toBe('approved');
+})->skip(Version::isBefore('2026-12-16.endive'), 'Apps on readers came with 2026-12-16.endive.');
+
 it('says what a test got wrong about a reader', function () {
     $reader = till();
 

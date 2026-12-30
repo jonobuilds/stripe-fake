@@ -27,6 +27,7 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | [`acceptsSmallAmounts()`](./setup#accepts-small-amounts) | Turns off Stripe's minimum amounts. |
 | [`requiresShippingAddress()`](./setup#requires-shipping-address) | Makes a Checkout page insist on an address. |
 | [`chargesTax()`](./setup#charges-tax) | Says what Stripe Tax and automatic tax charge. |
+| [`accountWithKey()`](./setup#account-with-key) | A second Stripe account, with a secret key of its own. |
 
 ## Checking the result
 
@@ -38,6 +39,8 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | [`captures()`](./money#captures) and [`refunds()`](./money#refunds) | Every capture and refund, on every account. |
 | [`requests()`](./money#requests) | Every request that your code made. |
 | [`lastEvent()`](./events#last-event) and [`events()`](./events#events) | The webhook events that Stripe would have sent. |
+| [`deliverWebhooks()`](./events#deliver-webhooks) | Hands every new event to your webhook route. |
+| [`webhooksHaveVersion()`](./events#webhooks-have-version) | The API version of your webhook endpoint. |
 | [`customEvent()`](./events#custom-event) | An event that you describe yourself. |
 
 ## Before your code calls Stripe
@@ -65,14 +68,17 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | --- | --- |
 | [`timePasses()`](./later#time-passes) | Time goes by, and everything that is due happens. |
 | [`timeRuns()`](./later#time-runs) and [`timeStops()`](./later#time-stops) | Time passes by itself, also faster. |
+| [`timeStartsAt()`](./later#time-starts-at) and [`timeFollows()`](./later#time-follows) | The test takes place on a fixed day, or by the clock of your application. |
 | [`retriesPayments()`](./subscriptions#retries-payments) and [`retriesPaymentsAfter()`](./subscriptions#retries-payments-after) | How often your account retries a failed payment. |
 | [`afterLastRetry()`](./subscriptions#after-last-retry) | What your account does when the last retry fails. |
 | [`lastPayment()`](./later#last-payment) | A payment that is processing settles or fails. |
-| [`lastRefund()`](./later#last-refund) | A refund fails, or a pending one succeeds. |
+| [`lastRefund()`](./later#last-refund) | A refund fails, a pending one succeeds, or one gets its reference number. |
+| [`renewCard()`](./later#renew-card) | The bank gives a customer a new card, and Stripe updates the saved one. |
 | [`disputePayment()`](./later#dispute-payment) and [`dispute()`](./later#dispute) | A cardholder disputes a payment, and the bank decides. |
 | [`warnOfFraud()`](./later#warn-of-fraud) and [`openReview()`](./later#open-review) | The bank warns of fraud, or a payment has to be reviewed. |
 | [`sharedPaymentToken()`](./later#shared-payment-token) | The token of an AI agent expires. |
 | [`fundsBecomeAvailable()`](./later#funds-become-available) | The money of payments can be used. |
+| [`paysOutAutomatically()`](./later#pays-out-automatically) | Stripe pays out by itself while time passes. |
 | [`payout()`](./later#payout) and [`topUp()`](./later#top-up) | The bank accepts or refuses a payout or top-up. |
 | [`subscription()`](./subscriptions#subscription) | Renewals, retries, trials and the end of a subscription. |
 | [`subscriptionSchedule()`](./subscriptions#subscription-schedule) | A schedule starts, and its phases end. |
@@ -82,11 +88,17 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | Method | What it does |
 | --- | --- |
 | [`reader()`](./other-products#reader) | A customer holds their card against a reader of Terminal. |
-| [`verification()`](./other-products#verification) | A person proves who they are to Identity, or fails to. |
+| [`appReview()`](./other-products#app-review) | Stripe reviews an app for your readers. |
+| [`verification()`](./other-products#verification) and [`verificationFlow()`](./other-products#verification-flow) | A person proves who they are to Identity, or fails to. |
 | [`issuedCard()`](./other-products#issued-card) and [`issuedDispute()`](./other-products#issued-dispute) | Someone pays with a card of Issuing, and disputes are decided. |
+| [`asksAboutPurchases()`](./other-products#asks-about-purchases) and [`challengesFraud()`](./other-products#challenges-fraud) | Every purchase asks your application, or the cardholder. |
+| [`issuedCardholder()`](./other-products#issued-cardholder) | Stripe needs something from a person who has a card. |
+| [`banksWith()`](./other-products#banks-with) | Payouts go to a financial account of Treasury. |
 | [`connectBank()`](./other-products#connect-bank) and [`connectedBank()`](./other-products#connected-bank) | A customer connects a bank account, and the bank answers. |
 | [`reportRun()`](./other-products#report-run) and [`runScheduledQuery()`](./other-products#run-scheduled-query) | A financial report or a query of Sigma is ready. |
+| [`reportType()`](./other-products#report-type) | Stripe has data for a report, or not. |
 | [`climateOrder()`](./other-products#climate-order) | Carbon removal is delivered, delayed or cancelled. |
+| [`climateProduct()`](./other-products#climate-product) and [`addClimateProduct()`](./other-products#add-climate-product) | Carbon removal sells out, changes its price or is new. |
 
 ## Accounts and Stripe's v2 API
 
@@ -95,6 +107,7 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | [`connectAccount()`](./connect#connect-account) | A connected account that is ready before the test. |
 | [`connectedAccount()`](./connect#connected-account) | The owner of an account finishes onboarding or disconnects. |
 | [`hasFinancialAccount()`](./v2#has-financial-account) | A financial account to pay other people from. |
+| [`hasExchangeRate()`](./v2#has-exchange-rate) | The rate for payouts that change the currency. |
 | [`payoutIntent()`](./v2#payout-intent), [`outboundPayment()`](./v2#outbound-payment) and [`inboundTransfer()`](./v2#inbound-transfer) | What the bank does with money in and out of it. |
 | [`catalogueImport()`](./v2#catalogue-import) | What Stripe finds in an import file. |
 | [`claimableSandbox()`](./v2#claimable-sandbox) | What a user does with a sandbox. |

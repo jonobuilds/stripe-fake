@@ -220,7 +220,7 @@ final readonly class ExternalAccounts implements Endpoints
     }
 
     /** The same for the same bank account, as with Stripe. */
-    private static function fingerprint(string $number): string
+    public static function fingerprint(string $number): string
     {
         return substr(hash('sha256', $number), 0, 16);
     }

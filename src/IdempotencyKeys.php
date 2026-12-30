@@ -46,7 +46,7 @@ final class IdempotencyKeys
             }
         }
 
-        if ($first !== null && json_encode($first['response']->body) !== json_encode($response->body)) {
+        if ($first !== null && self::withoutLog($first['response']) !== self::withoutLog($response)) {
             throw UnsupportedRequest::undocumentedReplay($request->method, $request->path, $key);
         }
 
@@ -81,6 +81,17 @@ final class IdempotencyKeys
         $this->answers[$slot] = ['request' => $fingerprint, 'response' => $response, 'isCertain' => true];
 
         return $response;
+    }
+
+    /** Every request has its own entry in the log, so that says nothing about whether the answers are the same. */
+    private static function withoutLog(Response $response): string
+    {
+        $body = $response->body;
+        if (is_array($body['error'] ?? null)) {
+            unset($body['error']['request_log_url']);
+        }
+
+        return (string) json_encode($body);
     }
 
     private function fingerprint(RecordedRequest $request): string

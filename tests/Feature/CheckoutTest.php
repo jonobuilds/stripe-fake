@@ -358,3 +358,15 @@ it('takes a trial of two days or two years', function (int $days): void {
 
     expect(stripe()->checkout->sessions->retrieve($id, ['expand' => ['subscription']])->subscription->status)->toBe('trialing');
 })->with([2, 730]);
+
+it('is found by the address that the application sent the customer to', function (): void {
+    $url = session()->url;
+    $this->fake->checkout($url)->completes();
+    $this->fake->checkout(session()->url.'#fid')->completes();
+
+    $link = stripe()->paymentLinks->create(['line_items' => [['price' => stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 1500, 'product_data' => ['name' => 'Mug']])->id, 'quantity' => 1]]]);
+    $this->fake->openPaymentLink($link->url.'?prefilled_email=sam%40example.com')->completes();
+
+    expect($this->fake)->toHaveCapturedTimes(3)
+        ->and(fn () => $this->fake->checkout('https://checkout.stripe.com/c/pay/cs_test_unknown')->completes())->toThrow(StripeFakeException::class);
+});

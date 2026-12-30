@@ -158,7 +158,7 @@ final readonly class Request
             $name = self::named('name', $about);
             $file = self::named('filename', $about);
             if ($name !== null && $file !== null) {
-                $uploads[$name] = new Upload(basename($file), strlen($content));
+                $uploads[$name] = new Upload(basename($file), strlen($content), $content);
             } elseif ($name !== null) {
                 $fields[] = rawurlencode($name).'='.rawurlencode($content);
             }

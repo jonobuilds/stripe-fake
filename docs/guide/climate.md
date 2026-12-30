@@ -50,7 +50,20 @@ $client->climate->orders->cancel($order->id); // throws an InvalidRequestExcepti
 
 Placing and cancelling orders was compared with Stripe test mode. What becomes of them later follows the documentation only.
 
-## What is not supported
+## Products that change <Badge type="info" text="Since 0.14.0" />
 
-- Products that sell out. `metric_tons_available` never goes down.
-- Events about products and their prices.
+An order takes its tons from `metric_tons_available`, and a cancelled one gives them back. That was compared with Stripe test mode. To let a product sell out:
+
+```php
+$stripe->climateProduct('climsku_vaulted_2026')->isSoldOut();
+$stripe->climateProduct('climsku_vaulted_2026')->hasLeft('2.5');
+```
+
+An order for more than that throws an `InvalidRequestException` with the code `amount_too_large`.
+
+Stripe also tells your application about new prices and new products:
+
+```php
+$stripe->climateProduct('climsku_vaulted_2026')->costs(['usd' => 50000]);  // climate.product.pricing_updated
+$stripe->addClimateProduct('Ocean 2030', 2030, ['usd' => 60000]);          // climate.product.created
+```

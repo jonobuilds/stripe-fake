@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
+use DateTimeInterface;
 use JonoBuilds\StripeFake\Exceptions\LiveKeyRefused;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Pages\CheckoutElements;
@@ -20,10 +22,22 @@ use Throwable;
 /** Answers every stripe-php call made in this process, without a network. */
 final class StripeFake
 {
+    /** More than this in one delivery means that the application causes its own webhooks again and again. */
+    private const MOST_WEBHOOKS = 10_000;
+
     private static ?self $installed = null;
+
+    /** How many events deliverWebhooks() has gone through. */
+    private int $delivered = 0;
+
+    private bool $isDelivering = false;
+
+    /** @var array<string, self> The other Stripe accounts of your application, by secret key. */
+    private array $others = [];
 
     private function __construct(
         private readonly FakeHttpClient $client,
+        private readonly Vault $vault,
         private readonly PaymentIntents $paymentIntents,
         private readonly Refunds $refunds,
         private readonly SetupIntents $setupIntents,
@@ -34,6 +48,7 @@ final class StripeFake
         private readonly PaymentLinks $paymentLinks,
         private readonly Accounts $accounts,
         private readonly Payouts $payouts,
+        private readonly AutomaticPayouts $automaticPayouts,
         private readonly TopUps $topUps,
         private readonly SharedPaymentTokens $sharedTokens,
         private readonly Disputes $disputes,
@@ -43,12 +58,14 @@ final class StripeFake
         private readonly ThinEvents $thinEvents,
         private readonly MoneyAccounts $money,
         private readonly OutboundPayments $outboundPayments,
+        private readonly ExchangeRates $exchangeRates,
         private readonly PayoutIntents $payoutIntents,
         private readonly InboundTransfers $inboundTransfers,
         private readonly CatalogueImports $catalogueImports,
         private readonly ClaimableSandboxes $claimableSandboxes,
         private readonly Signals $signals,
         private readonly ReaderActions $readerActions,
+        private readonly TerminalUpdates $terminalUpdates,
         private readonly Identity $identity,
         private readonly Issuing $issuing,
         private readonly IssuedPurchases $issuedPurchases,
@@ -107,10 +124,13 @@ final class StripeFake
      */
     public static function separate(?string $server = null): self
     {
-        return self::make(null, null, new PageAddresses($server));
+        $fake = self::make(null, null, new PageAddresses($server));
+        $fake->events->endpointVersions = $fake->outbox->versions(...);
+
+        return $fake;
     }
 
-    private static function make(?ClientInterface $previous, ?StreamingClientInterface $previousStreaming, PageAddresses $addresses = new PageAddresses): self
+    private static function make(?ClientInterface $previous, ?StreamingClientInterface $previousStreaming, PageAddresses $addresses = new PageAddresses, Calendar $calendar = new Calendar(new Clock)): self
     {
         $events = new Events($addresses);
         $thinEvents = new ThinEvents($events);
@@ -123,8 +143,12 @@ final class StripeFake
         $fees = new ApplicationFees($library, $events, $balance);
         $transfers = new Transfers($library, $events, $balance, $accounts, $fees);
         $connect = new Connect($library, $events, $balance, $accounts, $transfers, $fees);
-        $payouts = new Payouts($library, $events, $balance);
-        $topUps = new TopUps($library, $events, $balance);
+        $treasury = new Treasury($library, $events);
+        $flows = new TreasuryFlows($library, $events, $treasury);
+        $payouts = new Payouts($library, $events, $balance, $treasury, $flows);
+        $automaticPayouts = new AutomaticPayouts($library, $balance, $payouts);
+        $topUps = new TopUps($library, $events, $balance, $treasury, $flows);
+        $issuedMoney = new IssuedMoney($library, $balance, $treasury, $flows);
         $tokens = new ConfirmationTokens($library, $vault);
         $cash = new CashBalances($library, $vault, $events);
         $sharedTokens = new SharedPaymentTokens($vault, $events);
@@ -178,22 +202,21 @@ final class StripeFake
         $moneyObjects = new MoneyObjects($library, $thinEvents);
         $money = new MoneyAccounts($moneyObjects);
         $payoutMethods = new PayoutMethods($moneyObjects);
-        $outboundPayments = new OutboundPayments($moneyObjects, $money, $payoutMethods, new PayoutCapabilities($library));
+        $outboundPayments = new OutboundPayments($moneyObjects, $money, $payoutMethods, new PayoutCapabilities($library), $exchangeRates = new ExchangeRates);
         $payoutIntents = new PayoutIntents($moneyObjects, $money, $outboundPayments);
         $inboundTransfers = new InboundTransfers($moneyObjects, $money, $payoutMethods);
         $catalogueImports = new CatalogueImports($moneyObjects, $thinEvents);
         $claimableSandboxes = new ClaimableSandboxes($moneyObjects);
         $signals = new Signals($library, $thinEvents);
-        $identity = new Identity($library, $events);
-        $issuing = new Issuing($library, $events);
-        $issuedPurchases = new IssuedPurchases($library, $events);
-        $climate = new Climate($library, $events, $balance);
-        $connections = new FinancialConnections($library, $events);
         $files = new Files($library, $events);
+        $identity = new Identity($library, $events, $files);
+        $issuing = new Issuing($library, $events);
+        $issuedPurchases = new IssuedPurchases($library, $events, $issuedMoney, new IssuingRules);
+        $climate = new Climate($library, $events, $balance);
+        $connections = new FinancialConnections($library, $events, $vault);
         $reports = new Reports($library, $events, $files);
-        $treasury = new Treasury($library, $events);
-        $flows = new TreasuryFlows($library, $events, $treasury);
-        $readerActions = new ReaderActions($library, $events, $paymentIntents, $setupIntents);
+        $terminalUpdates = new TerminalUpdates($library, $events);
+        $readerActions = new ReaderActions($library, $events, $paymentIntents, $setupIntents, $refunds);
         $timePassing = new TimePassing($library, $vault, $billing, $renewals, $schedules, $events);
         $invoices = new Invoices($vault, $billing, $paymentIntents, $planReader, $events, $discounts, $taxRates, $accounts);
         $quotes = new Quotes($library, $vault, $billing, $subscriptions, $schedules, $basketReader, $discounts, $events, $accounts, $taxRates);
@@ -214,10 +237,12 @@ final class StripeFake
             $catalogueImports,
             $claimableSandboxes,
             $signals,
-            new Terminal($library, $events),
+            new Terminal($library, $events, $terminalUpdates),
+            $terminalUpdates,
             $readerActions,
             $identity,
             $issuing,
+            $issuedMoney,
             $issuedPurchases,
             $climate,
             $connections,
@@ -231,7 +256,7 @@ final class StripeFake
             $meters,
             new MeterEvents($meters, $library),
             new TestClocks($library, $events, $vault, $billing, $timePassing),
-            new PaymentMethods($vault, $events, $billing),
+            new PaymentMethods($vault, $events, $billing, $connections),
             $setupIntents,
             new Products($catalogue, $events),
             new Prices($catalogue, $events),
@@ -277,6 +302,7 @@ final class StripeFake
             new Search($library),
         ];
         $inside->use($endpoints);
+        $calendar->watch([$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), $refunds, $sharedTokens, $quotes, $disputes, $balance, $payouts, $automaticPayouts, $topUps, $issuedPurchases, $connections, $reports, $flows, $credits, $payoutIntents, $outboundPayments]);
         $client = new FakeHttpClient(
             $endpoints,
             new Expansion($paymentIntents, $billing, $library),
@@ -288,6 +314,7 @@ final class StripeFake
 
         return new self(
             $client,
+            $vault,
             $paymentIntents,
             $refunds,
             $setupIntents,
@@ -298,6 +325,7 @@ final class StripeFake
             $paymentLinks,
             $accounts,
             $payouts,
+            $automaticPayouts,
             $topUps,
             $sharedTokens,
             $disputes,
@@ -307,12 +335,14 @@ final class StripeFake
             $thinEvents,
             $money,
             $outboundPayments,
+            $exchangeRates,
             $payoutIntents,
             $inboundTransfers,
             $catalogueImports,
             $claimableSandboxes,
             $signals,
             $readerActions,
+            $terminalUpdates,
             $identity,
             $issuing,
             $issuedPurchases,
@@ -320,9 +350,9 @@ final class StripeFake
             $connections,
             $reports,
             new Outbox($library, $events, $thinEvents),
-            new Pages($library, $billing, $checkout, $paymentLinks, $paymentIntents, $setupIntents, $events, $inside, new Onboarding($library, $accounts, $coreAccounts)),
-            new StripeJs($library, $vault, $paymentIntents, $setupIntents, $inside, new CheckoutElements($library, $checkout)),
-            new Calendar(new Clock, [$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), $sharedTokens, $quotes, $disputes, $balance, $payouts, $topUps, $issuedPurchases, $reports, $flows, $credits]),
+            new Pages($library, $billing, $checkout, $paymentLinks, $paymentIntents, $setupIntents, $events, $inside, new Onboarding($library, $accounts, $coreAccounts, $inside, $events), $accounts),
+            new StripeJs($library, $vault, $paymentIntents, $setupIntents, $inside, new CheckoutElements($library, $checkout), $connections, $identity, $events),
+            $calendar,
             $timePassing,
             $requestFailures,
             $previous,
@@ -371,6 +401,7 @@ final class StripeFake
             ...$this->paymentIntents->captures->unused(),
             ...$this->refunds->outcomes->unused(),
             ...$this->setupIntents->outcomes->unused(),
+            ...array_merge(...array_map(fn (self $other): array => $other->problems(), array_values($this->others))),
         ];
     }
 
@@ -402,6 +433,16 @@ final class StripeFake
     public function outbox(): Outbox
     {
         return $this->outbox;
+    }
+
+    /**
+     * Something else that happens while time passes, such as another try of a webhook.
+     *
+     * @internal
+     */
+    public function expect(Deadlines $more): void
+    {
+        $this->calendar->watch([$more]);
     }
 
     /**
@@ -477,6 +518,66 @@ final class StripeFake
     }
 
     /**
+     * Another Stripe account of your application, with everything that belongs to it. Requests with its secret key go there, and those
+     * with any other key to the first account. The accounts share the time.
+     *
+     * @link https://docs.stripe.com/get-started/account/multiple-accounts
+     *
+     * @param  string  $secretKey  Such as 'sk_test_second'.
+     */
+    public function accountWithKey(#[SensitiveParameter] string $secretKey): self
+    {
+        $first = self::$installed ?? $this;
+        $key = ApiKey::from($secretKey);
+        if ($key->isLive) {
+            throw LiveKeyRefused::key($key->redacted);
+        }
+        $other = $first->others[$secretKey] ?? self::make(null, null, calendar: $first->calendar);
+        $first->others[$secretKey] = $other;
+        $first->client->others[$secretKey] = $other->client;
+
+        return $other;
+    }
+
+    /**
+     * The day on which your test takes place. Call it before anything else happens in the fake. From there the time goes on as usual.
+     *
+     * @param  DateTimeInterface|string  $time  Such as '2027-01-31 09:00'.
+     */
+    public function timeStartsAt(DateTimeInterface|string $time): void
+    {
+        if (! $this->isUntouched()) {
+            throw new StripeFakeException('Call timeStartsAt() before your application asks anything of Stripe. After that, use timePasses().');
+        }
+        $start = is_string($time) ? strtotime($time) : $time->getTimestamp();
+        if ($start === false) {
+            throw new StripeFakeException('PHP does not understand this time. Write it such as 2027-01-31 09:00.');
+        }
+        $this->calendar->clock->startAt($start);
+    }
+
+    /**
+     * From now on the time is that of your application's own clock. When a test moves that one, Stripe does everything that was due by then,
+     * at the next request or when the test asks for events or money. It never goes back, except before anything has happened.
+     *
+     * @param  callable(): DateTimeInterface  $now  Such as now(...) in Laravel.
+     */
+    public function timeFollows(callable $now): void
+    {
+        $this->catchUp();
+        if ($this->isUntouched()) {
+            $this->calendar->clock->startAt($now()->getTimestamp());
+        }
+        $this->calendar->clock->follow(fn (): int => $now()->getTimestamp());
+        $this->catchUp();
+    }
+
+    private function isUntouched(): bool
+    {
+        return $this->client->requests === [] && $this->events->sent === [] && array_filter($this->others, fn (self $other): bool => ! $other->isUntouched()) === [];
+    }
+
+    /**
      * Time goes by, and Stripe does everything that it does by itself: it renews subscriptions, tries failed payments again, ends trials, and
      * lets Checkout Sessions and holds expire. The clock of your test does not move.
      *
@@ -501,7 +602,7 @@ final class StripeFake
         $this->calendar->clock->run($speed);
     }
 
-    /** Nothing happens by itself any more. Stripe stays at the time that it has got to. */
+    /** Nothing happens by itself any more, after timeRuns() or timeFollows(). Stripe stays at the time that it has got to. */
     public function timeStops(): void
     {
         $this->calendar->clock->stop();
@@ -603,7 +704,7 @@ final class StripeFake
     /** What happens later to the refund that your application made last. */
     public function lastRefund(): LastRefund
     {
-        return new LastRefund($this->refunds, $this->events);
+        return new LastRefund($this->refunds);
     }
 
     /** What happens to a subscription as time passes: renewals, retries, and the end of a period or trial. */
@@ -648,6 +749,18 @@ final class StripeFake
     public function hasFinancialAccount(array $balance = ['usd' => 0], string $country = 'US'): string
     {
         return $this->money->open($balance, $country, null)->id;
+    }
+
+    /**
+     * The exchange rate for payouts from a financial account that change the currency. Without one, such a payout fails the test.
+     *
+     * @link https://docs.stripe.com/global-payouts/send-money
+     *
+     * @param  string  $rate  How much of the second currency one of the first makes, such as '0.9200'.
+     */
+    public function hasExchangeRate(string $from, string $to, string $rate): void
+    {
+        $this->exchangeRates->set($from, $to, $rate);
     }
 
     /** What the bank does with a payout from a financial account. */
@@ -750,6 +863,19 @@ final class StripeFake
         return new PayoutTimes($this->payouts, $id);
     }
 
+    /**
+     * While time passes, Stripe pays out what is available on the days of the payout schedule, which is every weekday unless your application
+     * changes it. Without this, the money stays until your application makes a payout.
+     *
+     * @link https://docs.stripe.com/payouts#payout-schedule
+     *
+     * @param  string|null  $account  A connected account. Your own account when null.
+     */
+    public function paysOutAutomatically(?string $account = null): void
+    {
+        $this->automaticPayouts->begin($account);
+    }
+
     /** What the bank does with a top-up: it succeeds, or fails. */
     public function topUp(string $id): TopUpTimes
     {
@@ -764,6 +890,28 @@ final class StripeFake
     public function reader(string $id): ReaderTimes
     {
         return new ReaderTimes($this->readerActions, $this->events, $this->readerActions->named($id));
+    }
+
+    /**
+     * What Stripe decides about a version of an app for your readers, which is a device asset version.
+     *
+     * @link https://docs.stripe.com/terminal/features/apps-on-devices/app-review
+     */
+    public function appReview(string $id): AppReview
+    {
+        return new AppReview($this->terminalUpdates->named($id) ?? throw new StripeFakeException("There is no device asset version {$id} in this test."));
+    }
+
+    /**
+     * Makes a verification flow, as people do in the dashboard, and returns its ID for the verification_flow parameter of a session.
+     *
+     * @link https://docs.stripe.com/identity/verification-flows
+     *
+     * @param  array{document?: array<string, mixed>, email?: array<string, mixed>, id_number?: array<string, mixed>, phone?: array<string, mixed>}  $checks  What it checks, with the options of each, such as ['document' => ['require_matching_selfie' => true], 'email' => ['require_verification' => true]].
+     */
+    public function verificationFlow(array $checks): string
+    {
+        return $this->identity->addFlow(VerificationFlow::make($checks));
     }
 
     /**
@@ -797,6 +945,29 @@ final class StripeFake
     }
 
     /**
+     * What Stripe does with a product of Climate, such as climsku_vaulted_2026.
+     *
+     * @link https://docs.stripe.com/climate/orders
+     */
+    public function climateProduct(string $id): ClimateProductTimes
+    {
+        return new ClimateProductTimes($this->climate, $this->events, $this->climate->productNamed($id));
+    }
+
+    /**
+     * Stripe sells a new product of Climate, and tells about it with a climate.product.created event.
+     *
+     * @link https://docs.stripe.com/climate/orders
+     *
+     * @param  int  $year  When the carbon is removed.
+     * @param  array<string, int>  $pricePerTon  In the smallest unit of each currency, such as ['usd' => 60000]. The fee of 3% is added to it.
+     */
+    public function addClimateProduct(string $name, int $year, array $pricePerTon, string $metricTons = '1000'): ClimateProductTimes
+    {
+        return new ClimateProductTimes($this->climate, $this->events, $this->climate->addProduct($name, $year, $pricePerTon, $metricTons));
+    }
+
+    /**
      * A customer connects a bank account on Stripe's page, for a Financial Connections session of your application.
      *
      * @link https://docs.stripe.com/financial-connections
@@ -827,6 +998,16 @@ final class StripeFake
     }
 
     /**
+     * What Stripe has for one type of financial report, such as balance.summary.1.
+     *
+     * @link https://docs.stripe.com/api/reporting/report_type/object
+     */
+    public function reportType(string $type): ReportTypeTimes
+    {
+        return new ReportTypeTimes($this->reports, $this->events, isset(ReportTypes::ALL[$type]) ? $type : throw new StripeFakeException("Stripe has no report type {$type}."));
+    }
+
+    /**
      * Sigma runs a query that you scheduled in the dashboard.
      *
      * @link https://docs.stripe.com/sigma/scheduled-queries
@@ -839,6 +1020,51 @@ final class StripeFake
         $this->reports->runQuery($title, $sql, $csv, $error);
 
         return $this->events->last('sigma.scheduled_query_run.created');
+    }
+
+    /** What Stripe finds out about someone who has a card that your application issued. */
+    public function issuedCardholder(string $id): IssuedCardholderTimes
+    {
+        return new IssuedCardholderTimes($this->issuing, $this->issuing->holderNamed($id) ?? throw new StripeFakeException("There is no cardholder {$id} in this test."));
+    }
+
+    /**
+     * Your account has real-time authorizations: every purchase with an issued card asks your application first, also one of Stripe's test helpers.
+     *
+     * Give the event to your webhook route in the function, and return what it answers, such as ['approved' => true]. Null means that there was
+     * no answer within 2 seconds. Stripe then declines, and also when it cannot read the answer.
+     *
+     * @link https://docs.stripe.com/issuing/controls/real-time-authorizations
+     *
+     * @param  (Closure(WebhookEvent): (array<string, mixed>|bool|null))|null  $answer  Null to switch it off again.
+     */
+    public function asksAboutPurchases(?Closure $answer): void
+    {
+        $this->issuedPurchases->rules->answer = $answer;
+    }
+
+    /**
+     * Your account has fraud challenges switched on: Stripe asks a cardholder in a text message about each purchase that it declined for fraud.
+     *
+     * @link https://docs.stripe.com/issuing/controls/fraud-challenges
+     */
+    public function challengesFraud(): void
+    {
+        $this->issuedPurchases->rules->challengesFraud = true;
+    }
+
+    /**
+     * The payouts of your own account go to a financial account of Treasury, and its top-ups come from there. Stripe only has that in the Dashboard.
+     *
+     * For a connected account, create an external account with the account number of its financial account.
+     *
+     * @link https://docs.stripe.com/treasury/connect/legacy/v1/moving-money/payouts
+     *
+     * @return string The ID of the bank account.
+     */
+    public function banksWith(string $financialAccount): string
+    {
+        return $this->payouts->bankWith($financialAccount);
     }
 
     /** What the card network decides about a purchase with an issued card that your application disputed. */
@@ -906,16 +1132,22 @@ final class StripeFake
         $this->checkout->requiresAddress = true;
     }
 
-    /** What a customer does on the page of a Checkout Session, such as paying. */
+    /**
+     * What a customer does on the page of a Checkout Session, such as paying.
+     *
+     * @param  string  $session  Its ID, or the address that your application sends the customer to.
+     */
     public function checkout(string $session): CheckoutPage
     {
-        return new CheckoutPage($this->checkout, $session);
+        return new CheckoutPage($this->checkout, Checkout::idIn($session));
     }
 
     /**
      * A customer opens a payment link, which gives them a Checkout Session of their own. Its ID is in the "id" of the page.
      *
      * @link https://docs.stripe.com/payment-links
+     *
+     * @param  string  $link  Its ID, or its address.
      */
     public function openPaymentLink(string $link): CheckoutPage
     {
@@ -935,6 +1167,81 @@ final class StripeFake
         $this->catchUp();
 
         return preg_match('/^v[12]\./', $type) === 1 ? $this->thinEvents->last($type) : $this->events->last($type);
+    }
+
+    /**
+     * Hands every event since the last call to your webhook route, in order, also those that your application causes meanwhile.
+     *
+     * When your route or an assertion throws, the next call begins with the same event again, as Stripe does with a failed webhook.
+     *
+     * @link https://docs.stripe.com/webhooks
+     *
+     * @param  callable(SignedWebhook, WebhookEvent): mixed  $deliver  Sends one to your application.
+     * @param  string  $secret  The signing secret that your application checks with.
+     * @param  list<string>  $types  Those that your endpoint listens to, such as 'invoice.paid'. All of them when it is ['*'].
+     * @return list<WebhookEvent> The delivered ones.
+     */
+    public function deliverWebhooks(callable $deliver, #[SensitiveParameter] string $secret = 'whsec_test', array $types = ['*']): array
+    {
+        $this->catchUp();
+        if ($this->isDelivering) {
+            return []; // The call that is going on does it.
+        }
+        $this->isDelivering = true;
+        $done = [];
+        try {
+            for (; $this->delivered < count($this->events->sent); $this->delivered++) {
+                $event = $this->events->sent[$this->delivered];
+                if (! in_array('*', $types, true) && ! in_array($event->type, $types, true)) {
+                    continue;
+                }
+                if (count($done) === self::MOST_WEBHOOKS) {
+                    throw new StripeFakeException('Your application causes a new webhook with every one that it gets, such as an update of the object that the webhook is about.');
+                }
+                $deliver($event->signedWith($secret), $event);
+                $done[] = $event;
+            }
+        } finally {
+            $this->isDelivering = false;
+        }
+
+        return $done;
+    }
+
+    /**
+     * The API version of your webhook endpoint, when it is not the one that your application makes its requests with. Events have it from now on.
+     *
+     * @link https://docs.stripe.com/webhooks/versioning
+     *
+     * @param  string  $version  Such as '2025-03-31.basil'.
+     */
+    public function webhooksHaveVersion(string $version): void
+    {
+        $this->events->received = ApiVersion::tryFrom($version) ?? throw new StripeFakeException(sprintf("stripe-fake supports the API versions %s, and not '%s'.", ApiVersion::supported(), $version));
+    }
+
+    /**
+     * The bank gave a customer a new card, and the card network told Stripe. Your application made no request.
+     *
+     * @link https://docs.stripe.com/payments/cards/overview#automatic-card-updates
+     *
+     * @param  string|null  $last4  The end of the new number. The same number when null.
+     * @return WebhookEvent payment_method.automatically_updated.
+     */
+    public function renewCard(string $paymentMethod, int $expMonth, int $expYear, ?string $last4 = null): WebhookEvent
+    {
+        $card = $this->vault->card($paymentMethod);
+        if ($card === null || $card->type() !== PaymentTypes::CARD || $card->customer === null) {
+            throw new StripeFakeException("{$paymentMethod} is not a card that a customer of this test has saved.");
+        }
+        if ($expMonth < 1 || $expMonth > 12 || $expYear < 2000 || preg_match('/^\d{4}$/', $last4 ?? '0000') !== 1) {
+            throw new StripeFakeException('A card has a month from 1 to 12, a year with four digits and, when its number is new, the last four digits of that.');
+        }
+        $before = clone $card;
+        [$card->expiryMonth, $card->expiryYear, $card->renewedAs] = [$expMonth, $expYear, $last4 ?? $card->renewedAs];
+        $this->events->changed('payment_method.automatically_updated', $before, $card);
+
+        return $this->lastEvent('payment_method.automatically_updated');
     }
 
     /** @return list<WebhookEvent> Every event so far, in order. Stripe does not promise to deliver them in order. */

@@ -17,7 +17,7 @@ final readonly class Lists implements Endpoints
 {
     /** What each list contains, and which field each filter looks at. */
     private const LISTS = [
-        '/v1/balance_transactions' => ['balance_transaction', ['currency' => 'currency', 'payout' => 'payout', 'source' => 'source', 'type' => 'type']],
+        '/v1/balance_transactions' => ['balance_transaction', ['currency' => 'currency', 'payout' => '', 'source' => 'source', 'type' => 'type']],
         '/v1/charges' => ['charge', ['customer' => 'customer', 'payment_intent' => 'payment_intent', 'transfer_group' => 'transfer_group']],
         '/v1/customers' => ['customer', ['email' => 'email', 'test_clock' => 'test_clock']],
         '/v1/invoice_payments' => ['invoice_payment', ['invoice' => 'invoice', 'status' => 'status', 'payment' => 'payment']],
@@ -37,7 +37,11 @@ final readonly class Lists implements Endpoints
     {
         $routes = [];
         foreach (self::LISTS as $path => [$kind, $filters]) {
-            $routes["GET {$path}"] = fn (RecordedRequest $request, ApiVersion $version): Response => $this->list($request, $version, "GET {$path}", $kind, $filters);
+            $routes["GET {$path}"] = fn (RecordedRequest $request, ApiVersion $version): Response => $this->list(
+                $request, $version, "GET {$path}", $kind, $filters,
+                // Only the filter knows which payout has the money of a transaction.
+                fn (array $object, array $given): bool => ! isset($given['payout']) || $this->library->record($kind, is_string($object['id']) ? $object['id'] : '', $request->account())?->text('payout') === $given['payout'],
+            );
         }
         $routes['GET /v1/charges/{id}/refunds'] = fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->list(
             $request, $version, 'GET /v1/charges/{id}/refunds', 'refund', [], fn (array $refund): bool => $refund['charge'] === $id,
@@ -49,9 +53,10 @@ final readonly class Lists implements Endpoints
     /**
      * @param  array<string, string>  $filters  The field that each parameter looks at. Empty when $isWanted looks at it.
      * @param  (Closure(array<string, mixed>, array<string, mixed>): bool)|null  $isWanted  Given the object, and the parameters.
+     * @param  (Closure(array<string, mixed>, array<string, mixed>): mixed)|null  $order  The time by which the list is in order, when that is not the one at which the objects were made.
      * @param  string|null  $owner  The connected account that has them, when the path names it.
      */
-    public function list(RecordedRequest $request, ApiVersion $version, string $endpoint, string $kind, array $filters, ?Closure $isWanted = null, ?string $owner = null): Response
+    public function list(RecordedRequest $request, ApiVersion $version, string $endpoint, string $kind, array $filters, ?Closure $isWanted = null, ?string $owner = null, ?Closure $order = null): Response
     {
         $given = Input::read($request, $version, $endpoint);
         $all = [];
@@ -67,6 +72,11 @@ final readonly class Lists implements Endpoints
             if (isset(self::NAMES[$name]) && is_string($value) && $this->library->find($name, $value, $request->account()) === null && ! ($kind === 'charge' && $name === 'payment_intent')) {
                 throw StripeError::noSuch(self::NAMES[$name], $name, $value, $name);
             }
+        }
+
+        if ($order !== null) {
+            $time = fn (object $shown): mixed => $order(Library::named((array) $shown), $given);
+            uasort($all, fn (object $one, object $other): int => $time($other) <=> $time($one)); // Keeps the newest first where the time is the same.
         }
 
         return Page::inOrder(

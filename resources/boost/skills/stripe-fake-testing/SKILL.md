@@ -49,6 +49,7 @@ $stripe->nextRefund()->staysPending();                          // status pendin
 $stripe->nextSetup()->declines('insufficient_funds');           // throws CardException
 $stripe->nextRequest()->losesConnectionBeforeSending();         // nothing charged, throws ApiConnectionException
 $stripe->nextRequest()->isRateLimited();                        // throws RateLimitException
+$stripe->nextRequest()->hasServerError();                       // a 500 of Stripe. With afterTheWork: true, the money has moved
 ```
 
 ## Act for the customer or the bank
@@ -66,9 +67,10 @@ $stripe->browserSetup($setupIntentId)->savesBankAccount('pm_bacsDebit_success');
 $stripe->lastPayment()->settles();
 $stripe->lastPayment()->failsToSettle();                          // lastPayment($paymentIntentId) when several are processing
 $stripe->lastRefund()->fails('lost_or_stolen_card');
+$stripe->renewCard($paymentMethodId, 4, 2031, '1881');            // the bank replaced the card: payment_method.automatically_updated
 ```
 
-Time does not pass in a test either. `subscription()` moves one subscription on:
+Time does not pass in a test either, until `$stripe->timePasses('1 month')`. With `$stripe->timeFollows(now(...))`, the fake follows the clock of Laravel instead, so `$this->travel(1)->month()` is enough. `$stripe->timeStartsAt('2027-01-31')` chooses the first day. `subscription()` moves one subscription on:
 
 ```php
 $subscription = $stripe->subscription($subscriptionId);
@@ -114,7 +116,7 @@ $stripe->accountEvaluation($evaluationId)->finds('user_multi_accounting', 'highe
 $stripe->hasAccountSignal($accountId, 'fraudulent_merchant', 'elevated');
 $stripe->sharedPaymentToken($tokenId)->expires();            // a shared payment token of an AI agent. A preview of Stripe
 $stripe->reader($readerId)->presentsCard();                  // Terminal, after processPaymentIntent(). Or declines(), cancels(), losesConnection(), entersInputs()
-$stripe->verification($sessionId)->verifies(['first_name' => 'Ada']); // Identity. Or submits() or fails('document_expired')
+$stripe->verification($sessionId)->verifies(['first_name' => 'Ada']); // Identity. Or submits(), fails('document_expired') or isAbandoned()
 $stripe->issuedCard($cardId)->requests(5000);                // Issuing. Returns issuing_authorization.request. Then answers(true) or timesOut()
 $stripe->issuedDispute($disputeId)->isWon();                 // or isLost()
 $bank = $stripe->connectBank($connectionsSessionId);         // Financial Connections. Then $bank->refreshesBalance(6000) and others
@@ -129,7 +131,16 @@ Read what they sent with `$stripe->lastEvent('invoice.payment_failed')` or `$str
 
 ## Test a webhook
 
-Nothing is delivered. Sign the event with the secret that the application checks, and send it to the route.
+Nothing is delivered until the test asks for it. `deliverWebhooks` hands every event since the last call to the route, in order, also the ones that the application causes meanwhile:
+
+```php
+$stripe->deliverWebhooks(fn ($webhook) => $this->call('POST', '/stripe/webhook', server: [
+    'HTTP_STRIPE_SIGNATURE' => $webhook->signature,
+    'CONTENT_TYPE' => 'application/json',
+], content: $webhook->payload)->assertOk(), config('services.stripe.webhook_secret'));
+```
+
+For a single event, sign it with the secret that the application checks, and send it to the route.
 
 ```php
 $webhook = $stripe->lastEvent('payment_intent.succeeded')->signedWith(config('services.stripe.webhook_secret'));

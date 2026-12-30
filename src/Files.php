@@ -8,7 +8,7 @@ use Closure;
 
 /**
  * Files that your application uploads, such as the evidence for a dispute, and links to them. The fake keeps their names
- * and sizes, not what is in them.
+ * and sizes, and the local server what is in them too.
  *
  * Checked in Stripe test mode on 2026-12-28.
  *
@@ -72,6 +72,7 @@ final readonly class Files implements Endpoints
             'size' => $upload['size'],
             'title' => null,
             'type' => self::TYPES[$ending] ?? ($ending === '' ? null : $ending),
+            '_content' => $request->content('file'),
         ]);
         $link = is_array($given['file_link_data'] ?? null) ? $given['file_link_data'] : [];
         if (($link['create'] ?? null) === true) {
@@ -85,6 +86,14 @@ final readonly class Files implements Endpoints
     public function make(?string $account, string $purpose, string $filename, string $title, int $size, ?int $expiresAt): Record
     {
         return $this->keep(Id::make('file'), $account, ['expires_at' => $expiresAt, 'filename' => $filename, 'purpose' => $purpose, 'size' => $size, 'title' => $title, 'type' => 'csv']);
+    }
+
+    /** A picture that a person took on Stripe's page. */
+    public function picture(?string $account, string $purpose, string $report): Record
+    {
+        $id = Id::make('file');
+
+        return $this->keep($id, $account, ['expires_at' => null, 'filename' => "{$id}.png", 'purpose' => $purpose, 'size' => 1024, 'title' => null, 'type' => 'png', '_report' => $report]);
     }
 
     /** @param  array<string, mixed>  $values */
@@ -104,8 +113,10 @@ final readonly class Files implements Endpoints
     private function link(array $given, ?string $account): array
     {
         $file = is_string($given['file'] ?? null) ? $given['file'] : '';
-        if ($this->library->record('file', $file, $account) === null) {
-            throw StripeError::noSuch(400, 'file', $file, 'file');
+        $record = $this->library->record('file', $file, $account) ?? throw StripeError::noSuch(400, 'file', $file, 'file');
+        // https://docs.stripe.com/identity/access-verification-results
+        if ($record->text('_report') !== null && (! is_int($given['expires_at'] ?? null) || $given['expires_at'] > Clock::now() + 30)) {
+            throw StripeError::rule('A link to a picture of a document or a face has to expire within 30 seconds.', 'expires_at');
         }
         if (is_int($given['expires_at'] ?? null) && $given['expires_at'] <= Clock::now()) {
             throw StripeError::rule('expires_at has to be in the future.', 'expires_at');

@@ -94,9 +94,7 @@ final readonly class TaxIds implements Endpoints
     /** @param  array<array-key, mixed>  $owner */
     public function draw(string $type, string $value, ?string $customer, ?string $account, array $owner = [], string $param = 'value'): Record
     {
-        if (preg_match(self::PATTERNS[$type] ?? '/./', $value) !== 1) {
-            throw StripeError::rule("The value is not a valid tax ID of the type {$type}.", $param, 'tax_id_invalid');
-        }
+        self::ensureValid($type, $value, $param);
 
         return new Record('tax_id', Id::make('txi'), $account, [
             'country' => $type === 'eu_vat' ? substr($value, 0, 2) : strtoupper(substr($type, 0, 2)),
@@ -106,6 +104,13 @@ final readonly class TaxIds implements Endpoints
             'value' => $value,
             'verification' => ['status' => in_array($type, self::VERIFIED, true) ? 'pending' : 'unavailable', 'verified_address' => null, 'verified_name' => null],
         ]);
+    }
+
+    public static function ensureValid(string $type, string $value, string $param): void
+    {
+        if (preg_match(self::PATTERNS[$type] ?? '/./', $value) !== 1) {
+            throw StripeError::rule("The value is not a valid tax ID of the type {$type}.", $param, 'tax_id_invalid');
+        }
     }
 
     /** Stripe only sends events about the tax IDs of customers. */

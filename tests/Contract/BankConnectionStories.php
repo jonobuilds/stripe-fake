@@ -35,6 +35,34 @@ final class BankConnectionStories
                 $story->tell('unknown account', fn () => $accounts->retrieve('fca_nope'));
                 $story->tell('accounts of an unknown session', fn () => $accounts->all(['session' => 'fcsess_nope']));
             },
+            'connect a bank account with a mistake' => function (Story $story): void {
+                $customer = $story->customer(null);
+                $sessions = $story->stripe->financialConnections->sessions;
+                foreach (['nope', 'http://localhost', 'https://', 'ftp://example.com', 'https://example.com/a b'] as $url) {
+                    $story->tell("return to {$url}", fn () => $sessions->create(['account_holder' => ['type' => 'customer', 'customer' => $customer], 'permissions' => ['balances'], 'return_url' => $url]));
+                }
+                $method = fn (array $params) => fn () => $story->stripe->paymentMethods->create($params + ['type' => 'us_bank_account', 'us_bank_account' => ['financial_connections_account' => 'fca_nope']]);
+                $story->tell('pay with an unknown account', $method(['billing_details' => ['name' => 'Jenny Rosen']]));
+                $story->tell('pay without a name', $method([]));
+                if (! Version::isBefore('2026-02-25')) {
+                    $story->tell('unknown account of a customer', fn () => $sessions->create(['account_holder' => ['type' => 'customer', 'customer_account' => 'acct_nope'], 'permissions' => ['balances']]));
+                }
+            },
+            'ask for a report with a mistake' => function (Story $story): void {
+                $day = intdiv(time(), 86400) * 86400 - 2 * 86400;
+                $ask = fn (string $type, array $parameters) => fn () => $story->stripe->reporting->reportRuns->create(['report_type' => $type, 'parameters' => $parameters]);
+                $days = ['interval_start' => $day, 'interval_end' => $day + 86400];
+                $story->tell('unknown column', $ask('balance.summary.1', $days + ['columns' => ['category', 'nope']]));
+                $story->tell('column of another report', $ask('balance.summary.1', $days + ['columns' => ['charge_id']]));
+                $story->tell('unknown column without an interval', $ask('balance.summary.1', ['columns' => ['nope']]));
+                $story->tell('a category that it does not take', $ask('balance.summary.1', $days + ['reporting_category' => 'charge']));
+                $story->tell('unknown category', $ask('balance_change_from_activity.itemized.3', $days + ['reporting_category' => 'nope']));
+                $story->tell('unknown timezone', $ask('balance.summary.1', $days + ['timezone' => 'Mars/Base']));
+                $story->tell('the end before the start', $ask('balance.summary.1', ['interval_start' => $day + 86400, 'interval_end' => $day]));
+                $story->tell('no time between', $ask('balance.summary.1', ['interval_start' => $day, 'interval_end' => $day]));
+                $story->tell('unknown account', $ask('connected_account_balance.summary.1', $days + ['connected_account' => 'acct_nope']));
+                $story->tell('no payout', $ask('payout_reconciliation.by_id.itemized.4', []));
+            },
             'ask for a report' => function (Story $story): void {
                 $runs = $story->stripe->reporting->reportRuns;
                 $day = intdiv(time(), 86400) * 86400 - 2 * 86400;

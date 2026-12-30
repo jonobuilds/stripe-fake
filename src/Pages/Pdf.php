@@ -7,8 +7,10 @@ namespace JonoBuilds\StripeFake\Pages;
 use JonoBuilds\StripeFake\Server\Answer;
 
 /**
- * A plain document of rows, each with a text on the left and perhaps one on the right. It has the fonts that every reader brings along,
- * so it writes the letters of Western European languages only.
+ * A plain document of rows, each with a text on the left and perhaps one on the right. Western European letters have a font that every
+ * reader brings along. For Greek, Cyrillic, Armenian, Georgian, Vietnamese and the rest of Latin the file has a font of its own, and for
+ * Chinese, Japanese and Korean it names one that the reader has or finds a replacement for. What goes from right to left, or joins its
+ * letters, becomes a question mark.
  *
  * @internal
  *
@@ -25,8 +27,19 @@ final class Pdf
     /** How wide the letters are that amounts and dates have, in thousandths of the size. Others count as a digit. */
     private const WIDTHS = [' ' => 278, ',' => 278, '.' => 278, '-' => 333, 'i' => 222, 'l' => 222, 'j' => 222, 't' => 278, 'r' => 333, 'm' => 833, 'M' => 833, 'I' => 278];
 
+    /** The fonts of Adobe for these languages, with how they number their letters. PDF 32000-1:2008, 9.7.5.2. */
+    private const EASTERN = [
+        'F4' => ['STSong-Light', 'UniGB-UTF16-H', 'GB1', 2], 'F5' => ['HeiseiKakuGo-W5', 'UniJIS-UTF16-H', 'Japan1', 2], 'F6' => ['HYGoThic-Medium', 'UniKS-UTF16-H', 'Korea1', 1],
+    ];
+
     /** @var list<string> */
     private array $pages = [];
+
+    /** @var array<string, true> The fonts that the text needs besides Helvetica. */
+    private array $fonts = [];
+
+    /** @var array{size: int, box: string, letters: array<int, array{int, int}>}|null */
+    private static ?array $own = null;
 
     private string $page = '';
 
@@ -34,7 +47,11 @@ final class Pdf
 
     public function row(string $left, string $right = '', int $size = 10, bool $isBold = false): self
     {
-        $lines = explode("\n", wordwrap($left, (int) (($right === '' ? 1000 : 700) / $size), "\n", true));
+        $room = ($right === '' ? self::WIDTH - 2 * self::MARGIN : 340) * 1000 / $size;
+        $lines = [];
+        foreach (explode("\n", $left) as $paragraph) {
+            $lines = [...$lines, ...$this->wrap($paragraph, $room)];
+        }
         foreach ($lines as $place => $line) {
             if ($this->y < self::MARGIN) {
                 $this->pages[] = $this->page;
@@ -42,7 +59,7 @@ final class Pdf
             }
             $this->write($line, self::MARGIN, $size, $isBold);
             if ($place === 0 && $right !== '') {
-                $this->write($right, (int) (self::WIDTH - self::MARGIN - self::width($right) * $size / 1000), $size, $isBold);
+                $this->write($right, (int) (self::WIDTH - self::MARGIN - $this->width($right) * $size / 1000), $size, $isBold);
             }
             $this->y -= (int) ($size * 1.6);
         }
@@ -60,14 +77,22 @@ final class Pdf
     public function answer(string $name): Answer
     {
         $pages = [...$this->pages, $this->page];
+        ksort($this->fonts);
+        $fonts = [];
+        $named = '';
+        foreach (array_keys($this->fonts) as $font) {
+            $first = 3 + count($fonts);
+            $named .= "/{$font} {$first} 0 R ";
+            $fonts = [...$fonts, ...$this->font($font, $first)];
+        }
+        $start = 3 + count($fonts);
         $objects = [
             '<< /Type /Catalog /Pages 2 0 R >>',
-            '<< /Type /Pages /Count '.count($pages).' /Kids ['.implode(' ', array_map(fn (int $page): string => (5 + 2 * $page).' 0 R', array_keys($pages))).'] >>',
-            '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
-            '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>',
+            '<< /Type /Pages /Count '.count($pages).' /Kids ['.implode(' ', array_map(fn (int $page): string => ($start + 2 * $page).' 0 R', array_keys($pages))).'] >>',
+            ...$fonts,
         ];
         foreach ($pages as $place => $content) {
-            $objects[] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 '.self::WIDTH.' '.self::HEIGHT.'] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents '.(6 + 2 * $place).' 0 R >>';
+            $objects[] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 '.self::WIDTH.' '.self::HEIGHT."] /Resources << /Font << {$named}>> >> /Contents ".($start + 1 + 2 * $place).' 0 R >>';
             $objects[] = '<< /Length '.strlen($content)." >>\nstream\n{$content}\nendstream";
         }
         $file = "%PDF-1.4\n";
@@ -82,14 +107,144 @@ final class Pdf
         return new Answer(200, $file, ['Content-Type' => 'application/pdf', 'Content-Disposition' => 'inline; filename="'.preg_replace('/[^A-Za-z0-9_-]+/', '-', $name).'.pdf"', 'Cache-Control' => 'no-store']);
     }
 
-    private function write(string $text, int $x, int $size, bool $isBold): void
+    /** @return non-empty-list<string> */
+    private function wrap(string $text, float $room): array
     {
-        $text = addcslashes(mb_convert_encoding($text, 'Windows-1252', 'UTF-8'), '\\()');
-        $this->page .= 'BT /F'.($isBold ? 2 : 1)." {$size} Tf {$x} {$this->y} Td ({$text}) Tj ET\n";
+        $lines = [''];
+        // Chinese and Japanese have no spaces, so a line may end after each of their letters.
+        foreach (preg_split('/(?<= )|(?=[\x{3040}-\x{30ff}\x{3400}-\x{9fff}])/u', $text) ?: [$text] as $word) {
+            $last = count($lines) - 1;
+            if ($lines[$last] !== '' && $this->width($lines[$last].rtrim($word)) > $room) {
+                $lines[++$last] = '';
+            }
+            foreach (mb_str_split($word) as $letter) { // A word can be longer than a line.
+                if ($this->width($lines[$last].$letter) > $room && $letter !== ' ') {
+                    $lines[++$last] = '';
+                }
+                $lines[$last] .= $letter;
+            }
+        }
+
+        return array_values(array_map(rtrim(...), $lines));
     }
 
-    private static function width(string $text): int
+    /**
+     * The parts of a text that share a font.
+     *
+     * @return list<array{string, string}> Each font with its part.
+     */
+    private function parts(string $text): array
     {
-        return array_sum(array_map(fn (string $letter): int => self::WIDTHS[$letter] ?? (ctype_upper($letter) ? 700 : 556), mb_str_split($text)));
+        $han = match (true) {
+            preg_match('/[\x{3040}-\x{30ff}]/u', $text) === 1 => 'F5',
+            preg_match('/[\x{1100}-\x{11ff}\x{ac00}-\x{d7af}]/u', $text) === 1 => 'F6',
+            default => 'F4',
+        };
+        $parts = [];
+        foreach (mb_str_split(mb_scrub($text, 'UTF-8')) as $letter) {
+            $code = mb_ord($letter);
+            $font = match (true) {
+                self::isWestern($letter) => 'F1',
+                isset(self::own()['letters'][$code]) => 'F3',
+                $code >= 0x2E80 && $code <= 0x9FFF, $code >= 0xAC00 && $code <= 0xD7AF, $code >= 0x1100 && $code <= 0x11FF, $code >= 0xF900 && $code <= 0xFAFF, $code >= 0xFF00 && $code <= 0xFFEF => $han,
+                default => 'F1',
+            };
+            $letter = $font === 'F1' && ! self::isWestern($letter) ? '?' : $letter;
+            $last = count($parts) - 1;
+            if ($last >= 0 && $parts[$last][0] === $font) {
+                $parts[$last][1] .= $letter;
+            } else {
+                $parts[] = [$font, $letter];
+            }
+        }
+
+        return $parts;
+    }
+
+    private static function isWestern(string $letter): bool
+    {
+        return mb_ord($letter) < 128 || mb_convert_encoding(mb_convert_encoding($letter, 'Windows-1252', 'UTF-8'), 'UTF-8', 'Windows-1252') === $letter;
+    }
+
+    /** @return array{size: int, box: string, letters: array<int, array{int, int}>} What tools/build-pdf-letters.py made. */
+    private static function own(): array
+    {
+        if (self::$own === null) {
+            /** @var array{size: int, box: string, letters: array<int, array{int, int}>} $read */
+            $read = require __DIR__.'/letters.php';
+            self::$own = $read;
+        }
+
+        return self::$own;
+    }
+
+    /** @return list<string> The objects of a font, the first of which is the font itself. */
+    private function font(string $name, int $first): array
+    {
+        if ($name === 'F1' || $name === 'F2') {
+            return ['<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica'.($name === 'F2' ? '-Bold' : '').' /Encoding /WinAnsiEncoding >>'];
+        }
+        if ($name !== 'F3') {
+            [$font, $encoding, $order, $supplement] = self::EASTERN[$name];
+
+            return [
+                "<< /Type /Font /Subtype /Type0 /BaseFont /{$font} /Encoding /{$encoding} /DescendantFonts [".($first + 1).' 0 R] >>',
+                "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /{$font} /CIDSystemInfo << /Registry (Adobe) /Ordering ({$order}) /Supplement {$supplement} >> /DW 1000 /FontDescriptor ".($first + 2).' 0 R >>',
+                "<< /Type /FontDescriptor /FontName /{$font} /Flags 4 /FontBBox [-200 -300 1100 1000] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 880 /StemV 90 >>",
+            ];
+        }
+        ['size' => $size, 'box' => $box, 'letters' => $letters] = self::own();
+        $widths = $names = '';
+        $lines = [];
+        foreach ($letters as $code => [$glyph, $width]) {
+            $widths .= "{$glyph} [{$width}] ";
+            $lines[] = sprintf('<%04X> <%04X>', $glyph, $code);
+        }
+        foreach (array_chunk($lines, 100) as $some) {
+            $names .= count($some)." beginbfchar\n".implode("\n", $some)."\nendbfchar\n";
+        }
+        $names = "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CMapName /StripeFake def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n{$names}endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend";
+        $file = (string) file_get_contents(__DIR__.'/letters.font');
+
+        return [
+            '<< /Type /Font /Subtype /Type0 /BaseFont /StripeFakeSans /Encoding /Identity-H /DescendantFonts ['.($first + 1).' 0 R] /ToUnicode '.($first + 3).' 0 R >>',
+            '<< /Type /Font /Subtype /CIDFontType2 /BaseFont /StripeFakeSans /CIDToGIDMap /Identity /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 600 /W ['.trim($widths).'] /FontDescriptor '.($first + 2).' 0 R >>',
+            "<< /Type /FontDescriptor /FontName /StripeFakeSans /Flags 4 /FontBBox [{$box}] /ItalicAngle 0 /Ascent 928 /Descent -236 /CapHeight 729 /StemV 80 /FontFile2 ".($first + 4).' 0 R >>',
+            '<< /Length '.strlen($names)." >>\nstream\n{$names}\nendstream",
+            '<< /Length '.strlen($file)." /Length1 {$size} /Filter /FlateDecode >>\nstream\n{$file}\nendstream",
+        ];
+    }
+
+    private function write(string $text, int $x, int $size, bool $isBold): void
+    {
+        $shown = '';
+        foreach ($this->parts($text) as [$font, $part]) {
+            $isOwn = $font !== 'F1';
+            $this->fonts[$font === 'F1' && $isBold ? 'F2' : $font] = true;
+            $written = match ($font) {
+                'F1' => '('.addcslashes(mb_convert_encoding($part, 'Windows-1252', 'UTF-8'), '\\()').')',
+                'F3' => '<'.implode('', array_map(fn (string $letter): string => sprintf('%04X', self::own()['letters'][mb_ord($letter)][0]), mb_str_split($part))).'>',
+                default => '<'.strtoupper(bin2hex(mb_convert_encoding($part, 'UTF-16BE', 'UTF-8'))).'>',
+            };
+            // The other fonts have no bold letters, so those get an outline.
+            $shown .= '/'.($font === 'F1' && $isBold ? 'F2' : $font)." {$size} Tf ".($isOwn && $isBold ? '2 Tr '.round($size / 40, 2).' w ' : '0 Tr ')."{$written} Tj ";
+        }
+        $this->page .= "BT {$x} {$this->y} Td {$shown}ET\n";
+    }
+
+    private function width(string $text): int
+    {
+        $width = 0;
+        foreach ($this->parts($text) as [$font, $part]) {
+            foreach (mb_str_split($part) as $letter) {
+                $width += match ($font) {
+                    'F1' => self::WIDTHS[$letter] ?? (ctype_upper($letter) ? 700 : 556),
+                    'F3' => self::own()['letters'][mb_ord($letter)][1],
+                    default => 1000,
+                };
+            }
+        }
+
+        return $width;
     }
 }

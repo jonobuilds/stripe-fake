@@ -125,3 +125,75 @@ it('refuses what cannot happen', function (Closure $happens, string $message): v
         $fake->verification($id)->verifies();
     }, 'has the status verified'],
 ]);
+
+it('checks what a flow of the dashboard says', function (): void {
+    $fake = StripeFake::install();
+    $stripe = new StripeClient('sk_test_123');
+    $flow = $fake->verificationFlow(['document' => ['require_matching_selfie' => true], 'email' => ['require_verification' => true], 'phone' => []]);
+    $session = $stripe->identity->verificationSessions->create(['verification_flow' => $flow, 'provided_details' => ['email' => 'ada@example.com']]);
+    expect($session->type)->toBe('verification_flow')->and($session->verification_flow)->toBe($flow);
+
+    $fake->verification($session->id)->fails('phone_verification_declined');
+    $fake->verification($session->id)->verifies(['phone' => '+15555550199']);
+
+    $verified = $stripe->identity->verificationSessions->retrieve($session->id, ['expand' => ['verified_outputs', 'last_verification_report']]);
+    expect($verified->verified_outputs->email)->toBe('ada@example.com')
+        ->and($verified->verified_outputs->phone)->toBe('+15555550199')
+        ->and($verified->last_verification_report->email->status)->toBe('verified')
+        ->and($verified->last_verification_report->phone->phone)->toBe('+15555550199')
+        ->and($verified->last_verification_report->selfie->status)->toBe('verified')
+        ->and($verified->last_verification_report->verification_flow)->toBe($flow)
+        ->and(isset($verified->last_verification_report->id_number))->toBeFalse()
+        ->and(fn () => $stripe->identity->verificationSessions->create(['verification_flow' => 'vf_nope']))->toThrow(InvalidRequestException::class, 'vf_nope')
+        ->and(fn () => $fake->verificationFlow(['shoes' => []]))->toThrow(StripeFakeException::class, 'cannot check shoes')
+        ->and(fn () => $fake->verificationFlow(['phone' => ['loud' => true]]))->toThrow(StripeFakeException::class, 'no option loud');
+})->skip(Version::isBefore('2024-06-20'), 'This API version has no verification flows with these checks.');
+
+it('has pictures of the document and the face', function (): void {
+    $fake = StripeFake::install();
+    $stripe = new StripeClient('rk_test_123');
+    $session = $stripe->identity->verificationSessions->create(['type' => 'document', 'options' => ['document' => ['require_matching_selfie' => true]]]);
+    $fake->verification($session->id)->verifies();
+
+    $report = $stripe->identity->verificationSessions->retrieve($session->id, ['expand' => ['last_verification_report']])->last_verification_report;
+    [$front, $back] = $report->document->files;
+    expect($stripe->files->retrieve($front)->purpose)->toBe('identity_document')
+        ->and($back)->not->toBe($front)
+        ->and($report->selfie->document)->toBe($front)
+        ->and($stripe->files->retrieve($report->selfie->selfie)->purpose)->toBe('selfie')
+        ->and($stripe->fileLinks->create(['file' => $front, 'expires_at' => time() + 20])->file)->toBe($front)
+        ->and(fn () => $stripe->fileLinks->create(['file' => $front]))->toThrow(InvalidRequestException::class, '30 seconds');
+
+    $stripe->identity->verificationSessions->redact($session->id);
+    expect($stripe->files->retrieve($front)->url)->toBeNull();
+    $fake->verification($session->id)->isRedacted();
+    expect($stripe->identity->verificationSessions->retrieve($session->id)->redaction->status)->toBe('redacted')
+        ->and(fn () => $fake->verification($session->id)->isRedacted())->toThrow(StripeFakeException::class, 'is done');
+});
+
+it('knows who a session is about', function (): void {
+    $fake = StripeFake::install();
+    $stripe = new StripeClient('sk_test_123');
+    $account = $stripe->accounts->create(['type' => 'custom', 'country' => 'US', 'business_type' => 'company'])->id;
+    $person = $stripe->accounts->createPerson($account, ['first_name' => 'Ada'])->id;
+    $sessions = $stripe->identity->verificationSessions;
+
+    expect($sessions->create(['type' => 'document', 'related_person' => ['account' => $account, 'person' => $person]])->related_person->person)->toBe($person)
+        ->and(fn () => $sessions->create(['type' => 'document', 'related_person' => ['account' => 'acct_nope', 'person' => $person]]))->toThrow(InvalidRequestException::class, 'acct_nope')
+        ->and(fn () => $sessions->create(['type' => 'document', 'related_person' => ['account' => $account, 'person' => 'person_nope']]))->toThrow(InvalidRequestException::class, 'person_nope');
+})->skip(Version::isBefore('2025-07-30'), 'This API version has no related_person.');
+
+it('waits for a person who left', function (): void {
+    $fake = StripeFake::install();
+    $sessions = (new StripeClient('sk_test_123'))->identity->verificationSessions;
+    $session = $sessions->create(['type' => 'document']);
+
+    expect($fake->verification($session->id)->isAbandoned()->type)->toBe('identity.verification_session.requires_input')
+        ->and($sessions->retrieve($session->id)->last_error->code)->toBe('abandoned');
+});
+
+it('refuses an address that nobody can return to', function (string $url): void {
+    StripeFake::install();
+
+    (new StripeClient('sk_test_123'))->identity->verificationSessions->create(['type' => 'document', 'return_url' => $url]);
+})->with(['foo', 'https://', 'ftp://x.y', 'https://example.com/a b'])->throws(InvalidRequestException::class, 'return_url');

@@ -161,3 +161,16 @@ it('takes discounts off single lines', function () {
     expect(invoiceOf($subscription)->total)->toBe(5125)
         ->and(array_map(fn ($item) => count($item->discounts), $subscription->items->data))->toBe([0, 1]);
 })->skip(Version::isBefore('2024-06-20'), 'Not in this API version.');
+
+// https://docs.stripe.com/api/quotes/pdf
+it('gives the file for the customer', function () {
+    $quote = quoted(['header' => 'For your new shop']);
+    stripe()->quotes->finalizeQuote($quote->id);
+    $file = '';
+    stripe()->quotes->pdf($quote->id, function (string $chunk) use (&$file) {
+        $file .= $chunk;
+    });
+
+    expect($file)->toStartWith('%PDF-')->toContain('For your new shop')->toContain('20.00')
+        ->and(thrownBy(fn () => stripe()->quotes->pdf('qt_none', fn () => null))->getStripeCode())->toBe('resource_missing');
+});

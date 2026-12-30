@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
+use JonoBuilds\StripeFake\Tests\Version;
 
 /** Verification sessions, as far as an application can take one without a person on Stripe's page. */
 final class IdentityStories
@@ -36,6 +37,24 @@ final class IdentityStories
                 $story->tell('cancel', fn () => $sessions->cancel($session->id));
                 $story->tell('change', fn () => $sessions->update($session->id, ['metadata' => ['x' => '2']]));
                 $story->tell('after', fn () => $sessions->retrieve($session->id));
+            },
+            'ask for a verification of someone unknown' => function (Story $story): void {
+                $sessions = $story->stripe->identity->verificationSessions;
+                foreach (['nope', 'https://', 'ftp://example.com', 'https://example.com/a b'] as $url) {
+                    $story->tell("return to {$url}", fn () => $sessions->create(['type' => 'document', 'return_url' => $url]));
+                }
+                if (! Version::isBefore('2024-06-20')) {
+                    $story->tell('unknown flow', fn () => $sessions->create(['verification_flow' => 'vf_nope']));
+                    $story->tell('a flow and a type', fn () => $sessions->create(['verification_flow' => 'vf_nope', 'type' => 'document']));
+                    $story->tell('unknown customer', fn () => $sessions->create(['type' => 'document', 'related_customer' => 'cus_nope']));
+                }
+                if (! Version::isBefore('2025-08-27')) {
+                    $story->tell('unknown account', fn () => $sessions->create(['type' => 'document', 'related_person' => ['account' => 'acct_nope', 'person' => 'person_nope']]));
+                    $story->tell('no person', fn () => $sessions->create(['type' => 'document', 'related_person' => ['account' => 'acct_nope']]));
+                }
+                if (! Version::isBefore('2026-02-25')) {
+                    $story->tell('unknown account of a customer', fn () => $sessions->create(['type' => 'document', 'related_customer_account' => 'acct_nope']));
+                }
             },
             'ask for a verification with a mistake' => function (Story $story): void {
                 $sessions = $story->stripe->identity->verificationSessions;

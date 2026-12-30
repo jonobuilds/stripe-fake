@@ -58,12 +58,14 @@ final class Html
         .wide{width:100%}
         .actions{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.75rem}
         .actions form{margin:0}
+        nav.actions{margin-bottom:1rem}
         :focus-visible{outline:3px solid var(--brand);outline-offset:2px}
         .problem{border:1px solid var(--bad);color:var(--bad);background:var(--card);border-radius:.5rem;padding:.75rem 1rem;margin:0 0 1rem;overflow-wrap:anywhere}
         .notice{background:var(--tint);border-radius:.5rem;padding:.75rem 1rem;margin:0 0 1rem}
         .first{position:absolute;width:1px;height:1px;min-height:0;padding:0;overflow:hidden;clip-path:inset(50%);border:0}
         .only{display:none}
         form:has([name=way][value=card]:checked) .for-card,form:not(:has([name=way][type=radio])) .for-card{display:block}
+        form:has([name=way][value$=_debit]:checked,[name=way][value$=_account]:checked) .for-debit{display:block}
         form:has([name=type]:checked):not(:has([name=type][value=individual]:checked)) .for-business{display:block}
         details{margin:0 0 1rem;font-size:.9375rem}
         summary{cursor:pointer;color:var(--brand);padding:.375rem 0}
@@ -77,7 +79,7 @@ final class Html
         for(const b of document.querySelectorAll('[data-fill]'))b.addEventListener('click',()=>{for(const i of b.closest('form').querySelectorAll('input,select')){if(i.type==='checkbox')i.checked=true;else if(!i.value&&i.dataset.test)i.value=i.dataset.test;else if(!i.value&&i.matches('select[required]'))i.selectedIndex=1;}});
         for(const i of document.querySelectorAll('[data-send]'))i.addEventListener('change',()=>i.form.requestSubmit(i.form.querySelector('[value='+i.dataset.send+']')));
         try{const n=new Intl.DisplayNames(['en'],{type:'region'});for(const s of document.querySelectorAll('select[data-countries]')){const o=[...s.options].filter(o=>o.value);for(const c of o)c.textContent=n.of(c.value);o.sort((a,b)=>a.textContent.localeCompare(b.textContent)).forEach(c=>s.append(c));}}catch{}
-        if(parent!==window){const tell=()=>parent.postMessage({stripeFake:'height',height:document.body.offsetHeight},'*');new ResizeObserver(tell).observe(document.body);tell();const d=document.querySelector('[data-done]');if(d)parent.postMessage({stripeFake:'complete',go:d.dataset.done||null},'*');}
+        if(parent!==window){const tell=()=>parent.postMessage({stripeFake:'height',height:document.body.offsetHeight},'*');new ResizeObserver(tell).observe(document.body);tell();const t=document.querySelector('[data-tell]');if(t)parent.postMessage({stripeFake:'tell',...JSON.parse(t.dataset.tell)},'*');const d=document.querySelector('[data-done]');if(d)parent.postMessage({stripeFake:'complete',go:d.dataset.done||null},'*');}
         JS;
 
     public const COUNTRIES = 'AD AE AF AG AI AL AM AO AQ AR AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CD CF CG CH CI CK CL CM CN CO CR CV CW CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HN HR HT HU ID IE IL IM IN IO IQ IS IT JE JM JO JP KE KG KH KI KM KN KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MK ML MM MN MO MQ MR MS MT MU MV MW MX MY MZ NA NC NE NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PY QA RE RO RS RU RW SA SB SC SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SZ TA TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG US UY UZ VA VC VE VG VN VU WF WS XK YE YT ZA ZM ZW';
@@ -127,7 +129,7 @@ final class Html
     /** A page of the server or an address of the application, which can also be one that opens an app. */
     public static function opens(string $address): bool
     {
-        return str_starts_with($address, '/') || (preg_match('#^[a-z][a-z0-9+.-]*:#i', $address) === 1 && preg_match('/^(javascript|data|vbscript|file|blob):/i', $address) !== 1);
+        return str_starts_with($address, '/') || str_starts_with($address, '?') || (preg_match('#^[a-z][a-z0-9+.-]*:#i', $address) === 1 && preg_match('/^(javascript|data|vbscript|file|blob):/i', $address) !== 1);
     }
 
     public static function e(string $text): string

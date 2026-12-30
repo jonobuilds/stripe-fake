@@ -42,6 +42,18 @@ final class StripeError extends Exception
     }
 
     /**
+     * With the address of the request in the Dashboard. An answer that is repeated for the same idempotency key keeps the first one.
+     *
+     * Checked in Stripe test mode on 2026-12-30.
+     */
+    public function loggedAs(string $request, string $account, bool $isBelowV2): self
+    {
+        $logs = "https://dashboard.stripe.com/{$account}/test/".($isBelowV2 ? 'logs/' : 'workbench/logs?object=');
+
+        return new self($this->status, $this->error + ['request_log_url' => $logs.$request], $this->storage, $this->headers);
+    }
+
+    /**
      * The code and the header are documented. The type is not, and it cannot be checked without flooding Stripe.
      *
      * @link https://docs.stripe.com/rate-limits#rate-limited-responses
@@ -54,6 +66,18 @@ final class StripeError extends Exception
             'code' => 'rate_limit',
             'message' => 'Too many requests hit the API too quickly.',
         ], headers: ['Stripe-Rate-Limited-Reason' => 'global-rate']);
+    }
+
+    /**
+     * Something went wrong at Stripe. It asks not to repeat the request, because the same key would get the same answer.
+     *
+     * @link https://docs.stripe.com/error-low-level#server-errors
+     */
+    public static function ofStripe(int $status, bool $isBelowV2): self
+    {
+        $message = 'An unknown error occurred. stripe-fake planned this.';
+
+        return new self($status, $isBelowV2 ? ['code' => 'api_error', 'message' => $message] : ['type' => 'api_error', 'message' => $message], ErrorStorage::Saved, ['Stripe-Should-Retry' => 'false']);
     }
 
     /**
@@ -406,6 +430,19 @@ final class StripeError extends Exception
     public static function invalidEmail(string $email, string $param): self
     {
         return self::invalidRequest(400, 'email_invalid', "Invalid email address: {$email}.", $param);
+    }
+
+    /** Identity takes http too, and Financial Connections only https. Checked in Stripe test mode on 2026-12-30. */
+    public static function ensureReturnUrl(mixed $url, bool $needsHttps): void
+    {
+        if (! is_string($url)) {
+            return;
+        }
+        $scheme = parse_url($url, PHP_URL_SCHEME);
+        $isValid = in_array($scheme, $needsHttps ? ['https'] : ['http', 'https'], true) && filter_var($url, FILTER_VALIDATE_URL) !== false;
+        if (! $isValid) {
+            throw self::rule('The return_url has to be a full address that begins with '.($needsHttps ? 'https' : 'http or https').'.', 'return_url', 'url_invalid');
+        }
     }
 
     /**
@@ -882,6 +919,21 @@ final class StripeError extends Exception
     public static function rule(string $message, ?string $param = null, ?string $code = null): self
     {
         return self::invalidRequest(400, $code, $message, $param)->stored(ErrorStorage::Undocumented);
+    }
+
+    /**
+     * @link https://docs.stripe.com/financial-connections/tokenized-account-numbers#ach-direct-debit-payments
+     *
+     * @return array{type: string, code: string, message: string, param: string}
+     */
+    public static function unusableBankAccountError(): array
+    {
+        return ['type' => 'invalid_request_error', 'code' => 'bank_account_unusable', 'message' => 'The bank took back the number of this bank account, so it cannot pay. Ask the customer to connect the account again.', 'param' => 'payment_method'];
+    }
+
+    public static function unusableBankAccount(): self
+    {
+        return new self(400, self::unusableBankAccountError());
     }
 
     /** The code comes from Stripe test mode, checked on 2026-12-28. */

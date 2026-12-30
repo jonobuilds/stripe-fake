@@ -122,6 +122,83 @@ final class TerminalStories
                 self::present($story, 'paid and saved', $reader);
                 self::look($story, 'paid', $payment);
             },
+            'take cards of other countries on a reader' => function (Story $story): void {
+                $reader = self::reader($story);
+                $customer = $story->customer(null);
+                foreach (['4000050360000001', '5555050360000080', '4000002500001001', '5555552500001001', '4711009900000316877', '4000008260000075', '4000002760000008'] as $number) {
+                    self::ask($story, "process {$number}", $reader, 'process_payment_intent', ['payment_intent' => $payment = self::payment($story, $customer)]);
+                    self::present($story, "present {$number}", $reader, $number);
+                    self::look($story, "paid {$number}", $payment);
+                }
+                self::ask($story, 'process eftpos', $reader, 'process_payment_intent', ['payment_intent' => $payment = self::payment($story, $customer)]);
+                self::present($story, 'eftpos', $reader, '6280000360000978');
+                self::look($story, 'not paid', $payment);
+            },
+            'ask for amounts that are declined on a reader' => function (Story $story): void {
+                $reader = self::reader($story);
+                $customer = $story->customer(null);
+                foreach ([1001, 1005, 1055, 1065, 1075, 1002] as $amount) {
+                    self::ask($story, "process {$amount}", $reader, 'process_payment_intent', ['payment_intent' => $payment = self::payment($story, $customer, ['amount' => $amount])]);
+                    self::present($story, "present {$amount}", $reader);
+                    self::look($story, "after {$amount}", $payment);
+                }
+            },
+            'raise what is on hold for a card on a reader' => function (Story $story): void {
+                $reader = self::reader($story);
+                $customer = $story->customer(null);
+                foreach (['4242424242424242', '5555555555554444'] as $number) {
+                    $payment = self::payment($story, $customer, ['capture_method' => 'manual', 'payment_method_options' => ['card_present' => ['request_incremental_authorization_support' => 'true']]]);
+                    self::ask($story, "process {$number}", $reader, 'process_payment_intent', ['payment_intent' => $payment]);
+                    self::present($story, "present {$number}", $reader, $number);
+                    $story->tell("raise {$number}", fn () => $story->stripe->paymentIntents->incrementAuthorization($payment, ['amount' => 1500]));
+                    self::look($story, "raised {$number}", $payment);
+                    $story->tell("capture {$number}", fn () => $story->stripe->paymentIntents->capture($payment));
+                }
+                self::ask($story, 'process', $reader, 'process_payment_intent', ['payment_intent' => $payment = self::payment($story, $customer, ['capture_method' => 'manual'])]);
+                self::present($story, 'present', $reader);
+                $story->tell('not raised', fn () => $story->stripe->paymentIntents->incrementAuthorization($payment, ['amount' => 1500]));
+            },
+            'hold a card on a reader when it can wait' => function (Story $story): void {
+                $reader = self::reader($story);
+                $customer = $story->customer(null);
+                $payment = self::payment($story, $customer, ['payment_method_options' => ['card_present' => ['capture_method' => 'manual_preferred']]]);
+                self::ask($story, 'process', $reader, 'process_payment_intent', ['payment_intent' => $payment]);
+                self::present($story, 'present', $reader);
+                self::look($story, 'on hold', $payment);
+                $story->tell('capture', fn () => $story->stripe->paymentIntents->capture($payment));
+            },
+            'open shops in other countries' => function (Story $story): void {
+                $terminal = $story->stripe->terminal;
+                $open = function (string $step, array $address) use ($story, $terminal): void {
+                    $place = $story->tell($step, fn () => $terminal->locations->create(['display_name' => 'Shop', 'address' => array_filter($address + self::ADDRESS, fn (?string $value): bool => $value !== null)]));
+                    $place === null || $story->remove(fn () => $terminal->locations->delete($place->id));
+                };
+                $open('Ireland', ['country' => 'IE', 'postal_code' => 'D02 X285', 'city' => null]);
+                $open('Hong Kong without a state', ['country' => 'HK', 'postal_code' => null, 'city' => null]);
+                $open('France without a postal code', ['country' => 'FR', 'postal_code' => null]);
+                $open('France', ['country' => 'FR', 'postal_code' => '75001']);
+                $open('France with letters', ['country' => 'FR', 'postal_code' => 'ABCDE']);
+                $open('Britain without letters', ['postal_code' => '12345']);
+                $open('Netherlands', ['country' => 'NL', 'postal_code' => '1012']);
+                $open('Spain without a state', ['country' => 'ES', 'postal_code' => '08001']);
+                $open('America in full', ['country' => 'US', 'postal_code' => '94111', 'state' => 'california']);
+                $open('America', ['country' => 'US', 'postal_code' => '94111', 'state' => 'ZZ']);
+                $open('Japan', ['country' => 'JP', 'postal_code' => '1500001']);
+                if (Version::isBefore('2025-09-30.clover')) { // Without addresses in kana and kanji.
+                    return;
+                }
+                $latin = ['city' => 'x', 'country' => 'JP', 'line1' => '27-15', 'postal_code' => '150-0001', 'state' => 'y', 'town' => 'z'];
+                $params = ['address_kana' => ['city' => 'シブヤ', 'state' => 'トウキヨウト', 'town' => 'ジングウマエ'] + $latin, 'address_kanji' => ['city' => '渋谷区', 'state' => '東京都', 'town' => '神宮前'] + $latin];
+                $story->tell('no name', fn () => $terminal->locations->create($params));
+                $story->tell('not in Japan', fn () => $terminal->locations->create(['address_kana' => ['country' => 'GB'] + $params['address_kana'], 'display_name_kana' => 'ミセ'] + $params));
+                $place = $story->tell('Japan in kana and kanji', fn () => $terminal->locations->create(['display_name_kana' => 'ミセ', 'display_name_kanji' => '店'] + $params));
+                $story->remove(fn () => $terminal->locations->delete($place->id));
+                $story->tell('move in Japan', fn () => $terminal->locations->update($place->id, ['address_kana' => ['line1' => '28-1'], 'display_name' => 'Shop']));
+            },
+            'find the default configuration of readers' => function (Story $story): void {
+                $terminal = $story->stripe->terminal;
+                $story->tell('list', fn () => $terminal->configurations->all(['is_account_default' => 'true']));
+            },
             ...(Version::isBefore('2025-06-30.basil') ? [] : [
                 'collect a card first and confirm later' => function (Story $story): void {
                     $story->followCharges();

@@ -154,6 +154,65 @@ final readonly class Basket
         return new self($lines, $this->discounts, $this->rates, $this->extras, $this->shipping, automaticTax: $this->automaticTax, shippingRate: $this->shippingRate);
     }
 
+    /** The same with another quantity of one line, or without that line when it is zero. */
+    public function counting(string $shown, int $quantity): self
+    {
+        $lines = [];
+        foreach ($this->lines as $line) {
+            if (self::idOf($line) !== $shown) {
+                $lines[] = $line;
+            } elseif ($quantity > 0 && $line->item instanceof InvoiceItem) {
+                $item = clone $line->item;
+                $isFree = $item->amount === 0 && $item->price->total($item->quantity) !== 0; // In a trial.
+                $item->quantity = $quantity;
+                $item->amount = $isFree ? 0 : $item->price->total($quantity);
+                $lines[] = InvoiceLine::ofItem($item, $line->id);
+            }
+        }
+
+        return new self($lines, $this->discounts, $this->rates, $this->extras, $this->shipping, automaticTax: $this->automaticTax, shippingRate: $this->shippingRate);
+    }
+
+    /** The same with the lines of another one. */
+    public function including(self $more): self
+    {
+        return new self([...$this->lines, ...$more->lines], $this->discounts, $this->rates, $this->extras + $more->extras, $this->shipping, automaticTax: $this->automaticTax, shippingRate: $this->shippingRate);
+    }
+
+    /** The same in another currency, which every price has to have. */
+    public function soldIn(string $currency): self
+    {
+        $lines = array_map(function (InvoiceLine $line) use ($currency): InvoiceLine {
+            $item = clone $line->item;
+            assert($item instanceof InvoiceItem);
+            $isFree = $item->amount === 0 && $item->price->total($item->quantity) !== 0;
+            $item->price = $item->price->in($currency) ?? $item->price;
+            $item->amount = $isFree ? 0 : $item->price->custom['preset'] ?? $item->price->total($item->quantity);
+
+            return InvoiceLine::ofItem($item, $line->id);
+        }, $this->lines);
+
+        return new self($lines, $this->discounts, $this->rates, $this->extras, $this->shippingRate === null ? $this->shipping : ShippingRates::amount($this->shippingRate, $currency), automaticTax: $this->automaticTax, shippingRate: $this->shippingRate);
+    }
+
+    /** @return array<array-key, mixed>|null Between which quantities the customer can choose, or null when they cannot. */
+    public function adjustable(string $shown): ?array
+    {
+        foreach ($this->lines as $line) {
+            $rules = $this->extras[$line->id]['adjustable_quantity'] ?? null;
+            if (self::idOf($line) === $shown && is_array($rules)) {
+                return $rules;
+            }
+        }
+
+        return null;
+    }
+
+    private static function idOf(InvoiceLine $line): string
+    {
+        return 'li_'.substr($line->id, 3);
+    }
+
     /** @return list<SubscriptionItem> What is paid again and again. */
     public function plans(): array
     {
@@ -247,7 +306,7 @@ final readonly class Basket
     {
         $shown = [];
         foreach ($this->lines as $line) {
-            $id = 'li_'.substr($line->id, 3);
+            $id = self::idOf($line);
             $taxes = $this->sums->taxes[$line->id] ?? [];
             $shown[] = $library->add(new Record('item', $id, $line->item instanceof InvoiceItem ? $line->item->account : null, [
                 'amount_discount' => $this->sums->off($line->id),

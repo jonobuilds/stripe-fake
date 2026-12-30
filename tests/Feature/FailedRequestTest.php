@@ -107,11 +107,13 @@ it('answers a rate limited request as Stripe documents', function () {
 
 it('reports a connection that was never made, not a timeout', function () {
     Stripe::setMaxNetworkRetries(2);
-    $this->fake->nextRequest()->losesConnectionBeforeSending();
+    $this->fake->nextRequest()->losesConnectionBeforeSending(times: 3);
     $error = thrownBy(fn () => customer());
 
     expect($error->getHttpStatus())->toBeNull()
-        ->and($error->getMessage())->toContain('errno '.CURLE_COULDNT_CONNECT)->toContain('before')->toContain('up to 2 times')
+        ->and($error->getMessage())->toContain('errno '.CURLE_COULDNT_CONNECT)->toContain('before')->toContain('retried 2 times')
+        ->and($this->fake->requests())->toHaveCount(3)
+        ->and(method_exists($error, 'getRetryCount') ? $error->getRetryCount() : 2)->toBe(2)
         ->and(method_exists($error, 'isTimeout') ? $error->isTimeout() : false)->toBeFalse();
 });
 
@@ -129,4 +131,33 @@ it('reports a planned failure that was never used', function () {
     expect(StripeFake::finish())->toHaveCount(2)
         ->{0}->toContain('nextRequest()->isRateLimited()')
         ->{1}->toContain('nextRequest()->losesConnectionBeforeSending()');
+});
+
+it('gets through when stripe-php has a retry left', function () {
+    Stripe::setMaxNetworkRetries(2);
+    $this->fake->nextRequest()->losesConnectionBeforeSending(times: 2);
+
+    expect(customer())->toStartWith('cus_')->and($this->fake->requests())->toHaveCount(3);
+});
+
+// https://docs.stripe.com/error-low-level#server-errors
+it('answers a server error once, and repeats it for the same key', function (int $status, bool $afterTheWork, int $captured) {
+    Stripe::setMaxNetworkRetries(2);
+    $this->fake->nextRequest()->hasServerError($status, $afterTheWork);
+    $pay = fn (string $key) => stripe()->paymentIntents->create(confirmed(), ['idempotency_key' => $key]);
+
+    expect(thrownBy(fn () => $pay('one'))->getHttpStatus())->toBe($status)
+        ->and($this->fake->requests())->toHaveCount(1) // Stripe asks not to try again.
+        ->and($this->fake->timesCaptured())->toBe($captured)
+        ->and(thrownBy(fn () => $pay('one'))->getHttpHeaders()['Idempotent-Replayed'])->toBe('true')
+        ->and($pay('two')->status)->toBe('succeeded')
+        ->and(StripeFake::finish())->toBe([]);
+})->with([[500, false, 0], [503, false, 0], [500, true, 1]]);
+
+it('has a server error for a request that only reads, and below /v2', function () {
+    $id = customer();
+    $this->fake->nextRequest()->hasServerError();
+    expect(thrownBy(fn () => stripe()->customers->retrieve($id))->getHttpStatus())->toBe(500)
+        ->and(stripe()->customers->retrieve($id)->id)->toBe($id)
+        ->and(thrownBy(fn () => $this->fake->nextRequest()->hasServerError(404))->getMessage())->toContain('not 404');
 });
