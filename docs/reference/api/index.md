@@ -32,6 +32,7 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | [`settlesIn()`](./setup#settles-in) | Names the currency of your account and the exchange rates. |
 | [`allowsOvercapture()`](./setup#allows-overcapture) | Lets your account capture more than a card holds. |
 | [`acceptsCardNumbers()`](./setup#accepts-card-numbers) | Lets your application send the numbers of test cards. |
+| [`acceptsCardTokens()`](./setup#accepts-card-tokens) | Lets your account save cards for customers from tokens. |
 | [`switchesOff()`](./setup#switches-off) | Names payment methods that your account does not have. |
 | [`locatesIpAddress()`](./setup#locates-ip-address) | Says where Stripe Tax finds an IP address. |
 | [`accountWithKey()`](./setup#account-with-key) | A second Stripe account, with a secret key of its own. |

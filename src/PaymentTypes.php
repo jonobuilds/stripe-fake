@@ -417,6 +417,7 @@ final readonly class PaymentTypes
             }
             self::ensureTakes($type, $currency, count($this->types) === 1 || $type === self::CASH ? $captureMethod : 'automatic');
         }
+        RedirectMethods::ensureKonbini($this->wantedFor('konbini'));
         if (! in_array(self::CASH, $this->types, true)) {
             return;
         }

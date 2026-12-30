@@ -29,16 +29,25 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | The event of a shared payment token that expires | always sent | documented for every token, but test mode sends it only when a payment was tried with the token |
 | A payment with a shared payment token that the customer authenticated | it goes through and uses the token up | only the payment that waits was compared |
 
+## Older cards and bank accounts
+
+| Situation | What the fake answers | Why it is uncertain |
+| --- | --- | --- |
+| [Cards that customers have as sources](/guide/saved-cards#older-cards-and-bank-accounts), once the test calls `acceptsCardTokens()` | they follow the documentation, Stripe's specification and the bank accounts, which were compared. A payment from one shows its `source`, and `payment_method` is `null` | Stripe refused card tokens for customers in all six accounts that were tried. That refusal was compared |
+
 ## Payment methods that open a page
 
 | Situation | What the fake answers | Why it is uncertain |
 | --- | --- | --- |
-| Payments that the customer approved or turned down by `alma`, `billie`, `boleto`, `crypto`, `grabpay`, `konbini`, `link`, `mobilepay`, `paynow`, `paypay`, `payto`, `pix`, `promptpay`, `sequra` and `swish` | they follow the documentation and the others, which were compared | the accounts used for the comparison do not have them, or their test pages could not be completed. The page of `crypto` needs a wallet with test coins |
-| `alma`, `boleto`, `grabpay`, `konbini`, `mobilepay`, `paynow`, `paypay`, `payto`, `promptpay`, `sequra` and `swish` | they follow the documentation and Stripe's specification | the accounts used for the comparison do not have them |
+| Payments that the customer approved or turned down by `boleto`, `crypto`, `link`, `pix`, `promptpay`, `sequra` and `swish` | they follow the documentation and the others, which were compared | the accounts used for the comparison do not have them, or their test pages could not be completed. The page of `crypto` needs a wallet with test coins |
+| `boleto`, `promptpay`, `sequra` and `swish` | they follow the documentation and Stripe's specification | Stripe refused them in every account used for the comparison, also in Singapore and France |
+| Refunds of payments by `konbini` | they wait until the customer names a bank account | Stripe asks the customer by email, and does not send such emails from a sandbox |
+| PayTo with a `bsb_number` and an `account_number` | the same as the PayID that Stripe documents with the same outcome | the comparison may not send account numbers |
+| When a mandate with the PayID `+revoke` of PayTo ends after a setup | a minute after the customer agreed | after a payment, Stripe took about a minute as well. After the one setup that was compared, it took about four minutes |
 | `payment_intent.amount_capturable_updated` for a payment by Cash App | sent once | Stripe test mode sends it once or twice |
-| When a voucher of Boleto or Konbini expires | at the end of a day in Brazil or Japan | it follows the documentation. OXXO was compared |
+| When a voucher of Boleto expires | at the end of a day in Brazil | it follows the documentation. OXXO and Konbini were compared |
 | Saving Link, and paying with it later | it follows the documentation, and Klarna, PayPal and the others that were compared | its test page could not be completed |
-| Saving `boleto`, `crypto` and `payto`, and paying with them later | they follow the documentation. Boleto is saved at once and sends a new voucher for each period, while the subscription is `past_due`. A later payment by crypto succeeds at once. PayTo refuses a payment above the limit of the mandate | the account used for the comparison does not have them |
+| Saving `boleto` and `crypto`, and paying with them later | they follow the documentation. Boleto is saved at once and sends a new voucher for each period, while the subscription is `past_due`. A later payment by crypto succeeds at once | the account used for the comparison does not have them |
 | A later payment by a saved BLIK, Pix or UPI that fails | it fails with a generic decline | Stripe gives no test values that were compared. Later payments that succeed were |
 | A later payment with a saved PayPal or similar method that the provider turns down | it fails with `payment_method_provider_decline` | Stripe has no test payment method for it. Later payments that succeed were compared |
 | PayPal saved with `setup_future_usage=on_session` | it can only be charged while the customer is there | Stripe test mode answered with an error of its own |
@@ -49,8 +58,9 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | --- | --- | --- |
 | Subscriptions by `acss_debit` after the first payment | they renew by themselves, once the first payment was confirmed for a subscription | documented like this. In Stripe test mode the first renewal failed and cancelled the subscription, because the account used for the comparison may not debit invoices this way |
 | Account numbers instead of the name of a test account | the same as the test account with that number. In the United States and Canada it waits for microdeposits | the comparison may not send account numbers |
-| Direct debits in Australia and New Zealand | they follow the documentation, and the debits in other countries | the account used for the comparison does not have them |
-| Bank transfers in Japanese yen and Mexican pesos, and bank holidays | they follow the documentation | the account used for the comparison takes them in euros, pounds and dollars only. Which payment gets the money when several wait was compared in pounds only |
+| Direct debits in New Zealand | they follow the documentation, and the debits in other countries | the account used for the comparison does not have them |
+| Bank transfers in Mexican pesos, and bank holidays | they follow the documentation | the accounts used for the comparison take them in euros, pounds, dollars and yen only. Which payment gets the money when several wait was compared in pounds and yen |
+| Refunds of bank transfers in yen | they wait until the customer names a bank account, like those in pounds | Stripe asks the customer by email, and does not send such emails from a sandbox |
 | Several open invoices and payments that one bank transfer can pay together | the fake looks for up to five that need the exact amount together. When several groups fit, it takes the smallest one, then the one with the most invoices, then the oldest | compared in 18 situations. Stripe documents the five, and not every choice between groups |
 
 ## Subscriptions and usage

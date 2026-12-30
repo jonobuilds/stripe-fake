@@ -395,6 +395,11 @@ final readonly class Renewals
         if ($this->charge($invoice, $draft, $chosen)) {
             return;
         }
+        if ($invoice->payment?->status === 'requires_confirmation' && $this->vault->card($invoice->payment->paymentMethod)?->source === null) { // Stripe does try a source again.
+            $this->endWithoutMandate($subscription, $invoice, $draft);
+
+            return;
+        }
         $invoice->fail();
         if ($invoice->payment?->isLegacyDebit === true) {
             $invoice->stopCollecting();
@@ -417,6 +422,22 @@ final readonly class Renewals
         $this->events->record('invoice.payment_failed', $invoice);
         $this->billing->markDelinquent($invoice, true);
         $this->endUnpaid($subscription, $this->billing->retries->afterLast ?? 'canceled');
+    }
+
+    /** The customer never agreed to as much as this, so Stripe does not try again. Checked in Stripe test mode on 2026-12-30 with a mandate of PayTo. */
+    private function endWithoutMandate(Subscription $subscription, Invoice $invoice, Invoice $draft): void
+    {
+        $invoice->isAttempted = true;
+        $invoice->stopCollecting();
+        $this->events->changed('invoice.updated', $draft, $invoice);
+        $this->billing->markDelinquent($invoice, true);
+        $this->events->record('invoice.payment_failed', $invoice);
+        if (! $subscription->hasEnded()) {
+            $this->billing->stopCollecting($subscription);
+            $subscription->endUnpaid();
+            $this->events->record('customer.subscription.deleted', $subscription);
+            $this->billing->tellSchedule($subscription);
+        }
     }
 
     /**

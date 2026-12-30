@@ -9,8 +9,8 @@ use stdClass;
 /**
  * The bank accounts that Stripe has for tests, and what a payment method or a charge says about them.
  *
- * Checked in Stripe test mode on 2026-12-28, those of Bacs and SEPA on 2026-12-29, and those of Canada on 2026-12-30. Of those of Australia
- * and New Zealand only the payment method was checked. How their payments go follows the documentation.
+ * Checked in Stripe test mode on 2026-12-28, those of Bacs and SEPA on 2026-12-29, and those of Canada and Australia on 2026-12-30. Of
+ * those of New Zealand only the payment method was checked. How their payments go follows the documentation.
  *
  * @internal
  *
@@ -406,7 +406,7 @@ final class TestBankAccounts
         $type = self::type($account->testCard);
         $reference = substr(hash('sha256', $mandate), 0, 32);
 
-        return self::details($account) + ($isRefused && $type === PaymentTypes::BANK_ACCOUNT ? [] : ['mandate' => $isRefused && $type !== PaymentTypes::BACS ? null : $mandate]) + (self::type($account->testCard) === PaymentTypes::BANK_ACCOUNT
+        return self::details($account) + ($isRefused && in_array($type, [PaymentTypes::BANK_ACCOUNT, PaymentTypes::AU_BECS], true) ? [] : ['mandate' => $isRefused && $type !== PaymentTypes::BACS ? null : $mandate]) + (self::type($account->testCard) === PaymentTypes::BANK_ACCOUNT
             ? ['payment_reference' => $isOver ? $reference : null]
             : ['expected_debit_date' => date('Y-m-d', $created), ...(in_array(self::type($account->testCard), [PaymentTypes::AU_BECS, PaymentTypes::NZ_BANK_ACCOUNT], true) ? [] : ['payment_reference' => $reference])]);
     }

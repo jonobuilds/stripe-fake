@@ -68,6 +68,7 @@ final class SourceStories
                 $stripe = $story->stripe;
                 $customer = $story->customer(null);
                 $bank = $story->tell('new', fn () => $stripe->customers->createSource($customer, ['source' => 'btok_us']))->id;
+                $story->pause();
                 $story->tell('as a payment method', fn () => $stripe->paymentMethods->retrieve($bank));
                 $story->tell('changed', fn () => $stripe->customers->updateSource($customer, $bank, ['account_holder_name' => 'Sam', 'account_holder_type' => 'company', 'metadata' => ['c' => 'd']]));
                 foreach (['name of a card' => ['name' => 'Sam'], 'unknown type' => ['account_holder_type' => 'nobody'], 'no name' => ['account_holder_name' => '']] as $step => $params) {
@@ -190,6 +191,17 @@ final class SourceStories
                 $story->pause();
                 $price = $stripe->prices->create(self::PRICE)->id;
                 $subscription = $story->tell('trial', fn () => $stripe->subscriptions->create(['customer' => $customer, 'items' => [['price' => $price]], 'trial_period_days' => 3, 'expand' => ['pending_setup_intent']]))->id;
+                $story->periodEnds($subscription, fn (SubscriptionTimes $times) => $times->trialEnds());
+                $story->tell('after the trial', fn () => $stripe->subscriptions->retrieve($subscription, ['expand' => ['latest_invoice']]));
+                self::payments($story, 'payment', $customer);
+            },
+            'renew with a bank account as a payment method' => function (Story $story): void {
+                $stripe = $story->stripe;
+                $customer = $story->customer(null, hasClock: true);
+                $bank = $stripe->customers->createSource($customer, ['source' => 'btok_us_verified'])->id;
+                $story->pause();
+                $price = $stripe->prices->create(self::PRICE)->id;
+                $subscription = $story->tell('trial', fn () => $stripe->subscriptions->create(['customer' => $customer, 'items' => [['price' => $price]], 'trial_period_days' => 3, 'default_payment_method' => $bank, 'expand' => ['pending_setup_intent']]))->id;
                 $story->periodEnds($subscription, fn (SubscriptionTimes $times) => $times->trialEnds());
                 $story->tell('after the trial', fn () => $stripe->subscriptions->retrieve($subscription, ['expand' => ['latest_invoice']]));
                 self::payments($story, 'payment', $customer);
