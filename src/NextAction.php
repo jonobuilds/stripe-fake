@@ -92,6 +92,17 @@ final class NextAction
     }
 
     /**
+     * Where the customer comes back to after authenticating a card, or null when Stripe.js asks them on your own page.
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/payment_intents/create#create_payment_intent-use_stripe_sdk
+     */
+    public static function returnUrl(Parameters $params, ?string $given): ?string
+    {
+        return $params->boolean('use_stripe_sdk') ? null : $given;
+    }
+
+    /**
      * @link https://docs.stripe.com/api/payment_intents/object#payment_intent_object-next_action
      * @link https://docs.stripe.com/api/setup_intents/object#setup_intent_object-next_action
      *

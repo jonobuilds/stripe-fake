@@ -169,9 +169,6 @@ final class Quotes implements Deadlines, Endpoints
         if (! $basket->isRecurring()) {
             $quote->values['invoice'] = $this->invoice($quote, $customer)->id;
         } elseif (is_numeric($start) && (int) $start > $customer->now()) {
-            if ($basket->automaticTax !== null) {
-                throw UnsupportedRequest::detail($request->method, $request->path, 'automatic_tax for a quote whose subscription starts later');
-            }
             $quote->values['subscription_schedule'] = $this->schedules->startLater($quote, $basket, (int) $start, $request, $version)->id;
         } else {
             $subscription = $this->subscribe($quote, $customer, $version);

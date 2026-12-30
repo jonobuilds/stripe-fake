@@ -186,7 +186,7 @@ final class InvoiceLine
                 ],
                 'type' => 'subscription_item_details',
             ],
-            'pretax_credit_amounts' => array_map(fn (array $one): array => $one + ['type' => 'discount'], $discounts),
+            'pretax_credit_amounts' => [...array_map(fn (array $one): array => $one + ['type' => 'discount'], $discounts), ...Credits::show($sums->credits[$this->id] ?? [])],
             'pricing' => [
                 'price_details' => ['price' => $price->id, 'product' => $price->product],
                 'type' => 'price_details',

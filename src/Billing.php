@@ -35,7 +35,7 @@ final class Billing
     /** @var (Closure(Subscription): void)|null */
     private ?Closure $follower = null;
 
-    public function __construct(private readonly Vault $vault, private readonly Events $events) {}
+    public function __construct(private readonly Vault $vault, private readonly Events $events, public readonly Retries $retries = new Retries) {}
 
     /** @param  Closure(Subscription): void  $follower  What a schedule does when its subscription has changed or ended. */
     public function onScheduled(Closure $follower): void
@@ -340,7 +340,7 @@ final class Billing
         }
         $this->markDelinquent($invoice, true);
         if ($invoice->isCollecting) {
-            $invoice->planNextAttempt();
+            $invoice->planNextAttempt($this->retries);
         }
         $this->events->changed('invoice.updated', $before, $invoice);
         $this->events->record('invoice.payment_failed', $invoice);
@@ -514,6 +514,7 @@ final class Billing
     {
         $before ??= clone $invoice;
         $invoice->void();
+        $invoice->customer->credits?->giveBack($invoice);
         $this->events->changed('invoice.updated', $before, $invoice);
         $this->events->record('invoice.voided', $invoice);
         $subscription = $invoice->subscription;
@@ -545,7 +546,7 @@ final class Billing
     public function planNextAttempt(Invoice $invoice): void
     {
         $before = clone $invoice;
-        $invoice->planNextAttempt();
+        $invoice->planNextAttempt($this->retries);
         $this->events->changed('invoice.updated', $before, $invoice);
     }
 
@@ -679,6 +680,7 @@ final class Billing
     {
         $before = clone $invoice;
         $invoice->void();
+        $invoice->customer->credits?->giveBack($invoice);
         $this->events->changed('invoice.updated', $before, $invoice);
         $this->events->record('invoice.voided', $invoice);
         $this->cancelPayment($invoice);

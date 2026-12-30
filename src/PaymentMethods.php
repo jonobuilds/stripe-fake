@@ -13,6 +13,9 @@ use Closure;
  */
 final readonly class PaymentMethods implements Endpoints
 {
+    /** Whether a page may show it to the customer again. */
+    private const REDISPLAY = ['always', 'limited', 'unspecified'];
+
     private const RETRIEVE = 'GET /v1/payment_methods/{payment_method}';
 
     private const CREATE = 'POST /v1/payment_methods';
@@ -47,7 +50,7 @@ final readonly class PaymentMethods implements Endpoints
     /** @link https://docs.stripe.com/api/payment_methods/create */
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::CREATE, ['billing_details', 'card', 'customer', 'metadata', 'type']);
+        $params = Parameters::read($request, $version, self::CREATE, ['allow_redisplay', 'billing_details', 'card', 'customer', 'metadata', 'type']);
         $params->required('type');
         $type = $params->oneOf('type', [PaymentTypes::CARD, ...RedirectMethods::types()]) ?? PaymentTypes::CARD;
         if ($params->has('customer')) {
@@ -65,10 +68,12 @@ final readonly class PaymentMethods implements Endpoints
         $token = $params->nested('card', ['token'])->required('token');
         $testCard = TestCards::fromToken($token) ?? throw $params->unsupported("the token '{$token}'");
         $billingDetails = (new BillingDetails)->with($params);
+        $redisplay = $params->oneOf('allow_redisplay', self::REDISPLAY);
         $metadata = $params->map('metadata');
 
         $card = $this->vault->makeCard($testCard, $request->account());
         $card->billingDetails = $billingDetails;
+        $card->allowRedisplay = $redisplay ?? $card->allowRedisplay;
         $card->metadata = Metadata::merge([], $metadata);
 
         return new Response(200, $card->toArray($version));
@@ -81,6 +86,7 @@ final readonly class PaymentMethods implements Endpoints
             throw $params->unsupported("the card parameter for a payment method of type {$type}");
         }
         $method = $this->vault->makeRedirect($type, $request->account(), $params, $version);
+        $method->allowRedisplay = $params->oneOf('allow_redisplay', self::REDISPLAY) ?? $method->allowRedisplay;
         $method->metadata = Metadata::merge([], $params->map('metadata'));
 
         return $method;
@@ -89,7 +95,7 @@ final readonly class PaymentMethods implements Endpoints
     /** @link https://docs.stripe.com/api/payment_methods/update */
     public function update(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::UPDATE, ['billing_details', 'card', 'metadata']);
+        $params = Parameters::read($request, $version, self::UPDATE, ['allow_redisplay', 'billing_details', 'card', 'metadata']);
         $card = $this->vault->find($id, $request->account(), $params, isInPath: true);
         if ($card->customer === null) {
             throw StripeError::cardNotSaved($id);
@@ -100,12 +106,14 @@ final readonly class PaymentMethods implements Endpoints
         // Everything is read before anything changes, so that a refused update leaves the card as it was.
         [$month, $year] = $this->expiry($card, $params->nested('card', ['exp_month', 'exp_year']));
         $billingDetails = $card->billingDetails->with($params);
+        $redisplay = $params->oneOf('allow_redisplay', self::REDISPLAY) ?? $card->allowRedisplay;
         $metadata = $params->metadata();
 
         $before = clone $card;
         $card->expiryMonth = $month;
         $card->expiryYear = $year;
         $card->billingDetails = $billingDetails;
+        $card->allowRedisplay = $redisplay;
         $card->metadata = Metadata::merge($card->metadata, $metadata);
         $this->events->changed('payment_method.updated', $before, $card);
 
@@ -115,7 +123,7 @@ final readonly class PaymentMethods implements Endpoints
     /** @link https://docs.stripe.com/api/payment_methods/list */
     public function list(RecordedRequest $request, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::LIST, [...Page::PARAMETERS, 'customer', 'type']);
+        $params = Parameters::read($request, $version, self::LIST, [...Page::PARAMETERS, 'allow_redisplay', 'customer', 'type']);
         $customer = $this->vault->customerFrom($params, $request->account()) ?? throw $params->unsupported('a list of payment methods without a customer');
 
         return $this->cardsOf($customer, $request, $params, $version);
@@ -124,7 +132,7 @@ final readonly class PaymentMethods implements Endpoints
     /** @link https://docs.stripe.com/api/payment_methods/customer_list */
     public function listOfCustomer(RecordedRequest $request, string $customer, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::LIST_OF_CUSTOMER, [...Page::PARAMETERS, 'type']);
+        $params = Parameters::read($request, $version, self::LIST_OF_CUSTOMER, [...Page::PARAMETERS, 'allow_redisplay', 'type']);
         $this->ensureCustomer($customer, $request);
 
         return $this->cardsOf($customer, $request, $params, $version);
@@ -177,10 +185,11 @@ final readonly class PaymentMethods implements Endpoints
     private function cardsOf(string $customer, RecordedRequest $request, Parameters $params, ApiVersion $version): Response
     {
         $type = $params->oneOf('type', array_values(array_diff(PaymentTypes::known(), [PaymentTypes::CASH])));
+        $redisplay = $params->oneOf('allow_redisplay', self::REDISPLAY);
 
         return Page::of(
             $this->vault->cards($request->account()),
-            fn (PaymentMethod $card): bool => $card->customer === $customer && ($type === null || $card->type() === $type),
+            fn (PaymentMethod $card): bool => $card->customer === $customer && ($type === null || $card->type() === $type) && ($redisplay === null || $card->allowRedisplay === $redisplay),
             $params,
             $request->path,
             StripeError::noSuchCardInList(...),

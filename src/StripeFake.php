@@ -6,7 +6,9 @@ namespace JonoBuilds\StripeFake;
 
 use JonoBuilds\StripeFake\Exceptions\LiveKeyRefused;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\Pages\CheckoutElements;
 use JonoBuilds\StripeFake\Pages\Pages;
+use JonoBuilds\StripeFake\Pages\StripeJs;
 use ReflectionProperty;
 use SensitiveParameter;
 use Stripe\ApiRequestor;
@@ -55,6 +57,7 @@ final class StripeFake
         private readonly Reports $reports,
         private readonly Outbox $outbox,
         private readonly Pages $pages,
+        private readonly StripeJs $stripeJs,
         private readonly Calendar $calendar,
         private readonly TimePassing $timePassing,
         private readonly OutcomeQueue $requestFailures,
@@ -131,7 +134,7 @@ final class StripeFake
         $events->afterPayment = $disputes->follow(...);
         $refunds = new Refunds($paymentIntents, $events, $balance, $connect, $disputes, $library);
         $credits = new Credits($library, $events, $vault);
-        $usage = new Usage($events, $credits);
+        $usage = new Usage($events);
         $meters = new Meters($library, $events, $billing, $usage);
         $catalogue = new Catalogue($library, $usage);
         $entitlements = new Entitlements($library, $events, $catalogue, $billing);
@@ -197,7 +200,7 @@ final class StripeFake
         $endpoints = [
             $paymentIntents,
             $refunds,
-            new Customers($vault, $events, $billing, $discounts, $library, $taxIds, $cash, $tax),
+            new Customers($vault, $events, $billing, $discounts, $library, $taxIds, $cash, $tax, $credits),
             $taxIds,
             new EventEndpoints($library, $events),
             $thinEvents,
@@ -318,7 +321,8 @@ final class StripeFake
             $reports,
             new Outbox($library, $events, $thinEvents),
             new Pages($library, $billing, $checkout, $paymentLinks, $paymentIntents, $setupIntents, $events, $inside, new Onboarding($library, $accounts, $coreAccounts)),
-            new Calendar(new Clock, [$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), $sharedTokens, $quotes, $disputes, $balance, $payouts, $topUps, $issuedPurchases, $reports, $flows]),
+            new StripeJs($library, $vault, $paymentIntents, $setupIntents, $inside, new CheckoutElements($library, $checkout)),
+            new Calendar(new Clock, [$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), $sharedTokens, $quotes, $disputes, $balance, $payouts, $topUps, $issuedPurchases, $reports, $flows, $credits]),
             $timePassing,
             $requestFailures,
             $previous,
@@ -411,6 +415,31 @@ final class StripeFake
     }
 
     /**
+     * What the stand-in for Stripe's JavaScript asks for.
+     *
+     * @internal
+     *
+     * @param  array<string, mixed>  $asked
+     * @return string The answer as JSON.
+     */
+    public function answerBrowser(#[SensitiveParameter] array $asked): string
+    {
+        $this->catchUp();
+
+        return $this->client->fromBrowser(fn (ApiVersion $version): array => $this->stripeJs->answer($asked, $version));
+    }
+
+    /**
+     * Whether a client secret on a page belongs to this fake.
+     *
+     * @internal
+     */
+    public function knowsSecret(#[SensitiveParameter] string $secret): bool
+    {
+        return $this->stripeJs->knows($secret);
+    }
+
+    /**
      * The time of this fake, which the server uses while it works for one key.
      *
      * @internal
@@ -490,6 +519,26 @@ final class StripeFake
         $this->timePassing->afterLastRetry = in_array($status, SubscriptionTimes::AFTER_RETRIES, true)
             ? $status
             : throw new StripeFakeException("When Stripe stops trying, a subscription becomes 'canceled', 'unpaid' or 'past_due', not '{$status}'.");
+    }
+
+    /**
+     * How often Stripe tries a failed payment of a subscription again, and within how many days. Without this it is eight times in two weeks.
+     *
+     * @link https://docs.stripe.com/billing/revenue-recovery/smart-retries
+     */
+    public function retriesPayments(int $times, int $withinDays): void
+    {
+        $this->billing->retries->spread($times, $withinDays);
+    }
+
+    /**
+     * For an account with a retry schedule of its own: how many days after the attempt before it each retry comes.
+     *
+     * @link https://docs.stripe.com/billing/revenue-recovery/smart-retries
+     */
+    public function retriesPaymentsAfter(int ...$days): void
+    {
+        $this->billing->retries->follow($days);
     }
 
     /** The next request of any kind, when it should fail before Stripe does anything. */

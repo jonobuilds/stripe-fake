@@ -88,8 +88,11 @@ final readonly class ConfirmationTokens implements Endpoints
         return $request->without('confirmation_token')->with(array_filter([
             'payment_method' => $token->text('card'),
             'return_url' => $token->text('return_url'),
+            'use_stripe_sdk' => 'true', // Checked in Stripe test mode on 2026-12-30.
             'setup_future_usage' => $kind === 'payment_intent' ? $token->text('setup_future_usage') : null,
-        ], fn (?string $value): bool => $value !== null));
+            'shipping' => $kind === 'payment_intent' ? $token->map('shipping') : null,
+            'mandate_data' => $token->map('mandate_data'),
+        ], fn (string|array|null $value): bool => $value !== null && $value !== []));
     }
 
     /** @param  'payment_intent'|'setup_intent'  $kind */

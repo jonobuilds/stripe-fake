@@ -65,12 +65,18 @@ final readonly class AutomaticTax
             throw self::noOwnRates();
         }
         foreach ($items as $item) {
-            if ($item->taxRates !== []) {
-                throw self::noOwnRates();
-            }
-            if ($this->tax->behaviour($item->price->taxBehaviour, $item->price->currency, $item->price->account) === null) {
-                throw StripeError::billingRule("The price {$item->price->id} has no tax_behavior, which automatic tax needs. Set it to exclusive or inclusive, or give the tax settings a default.");
-            }
+            $this->ensureFitsPrice($item->price, $item->taxRates !== []);
+        }
+    }
+
+    /** @param  bool  $hasRates  Whether it has tax rates of its own. */
+    public function ensureFitsPrice(Price $price, bool $hasRates): void
+    {
+        if ($hasRates) {
+            throw self::noOwnRates();
+        }
+        if ($this->tax->behaviour($price->taxBehaviour, $price->currency, $price->account) === null) {
+            throw StripeError::billingRule("The price {$price->id} has no tax_behavior, which automatic tax needs. Set it to exclusive or inclusive, or give the tax settings a default.");
         }
     }
 

@@ -57,7 +57,7 @@ final class SetupIntents implements Endpoints
         $request = $this->tokens->replace($request, 'setup_intent');
         $params = Parameters::read($request, $version, self::CREATE, [
             'automatic_payment_methods', 'confirm', 'customer', 'description', 'metadata', 'payment_method',
-            'payment_method_types', 'return_url', 'usage', 'allowed_payment_method_types', 'mandate_data', 'payment_method_data', 'payment_method_options', 'flow_directions',
+            'payment_method_types', 'return_url', 'usage', 'allowed_payment_method_types', 'mandate_data', 'payment_method_data', 'payment_method_options', 'flow_directions', 'use_stripe_sdk',
         ]);
         $setup = new SetupIntent(
             usage: $params->oneOf('usage', ['off_session', 'on_session']) ?? 'off_session',
@@ -122,7 +122,7 @@ final class SetupIntents implements Endpoints
     {
         $sent = $request;
         $request = $this->tokens->replace($request, 'setup_intent');
-        $params = Parameters::read($request, $version, self::CONFIRM, ['mandate_data', 'payment_method', 'payment_method_data', 'payment_method_options', 'return_url']);
+        $params = Parameters::read($request, $version, self::CONFIRM, ['mandate_data', 'payment_method', 'payment_method_data', 'payment_method_options', 'return_url', 'use_stripe_sdk'], undocumented: ['use_stripe_sdk']);
         $setup = $this->find($id, $request);
 
         if ($setup->status === 'requires_action') {
@@ -130,8 +130,10 @@ final class SetupIntents implements Endpoints
             if ($request->params === []) {
                 return new Response(200, $setup->toArray($version));
             }
-
-            throw $params->unsupported('confirming again with changes while the setup waits for authentication');
+            // Another card starts it again. Checked in Stripe test mode on 2026-12-30.
+            if (! $params->has('payment_method') || $this->typeOf($setup) !== PaymentTypes::CARD) {
+                throw $params->unsupported('confirming again with changes while the setup waits for authentication');
+            }
         }
         if ($setup->status === 'succeeded') {
             throw StripeError::unexpectedSetupState($setup, $version, 'This SetupIntent has already succeeded.');
@@ -487,7 +489,7 @@ final class SetupIntents implements Endpoints
             throw StripeError::setupDeclined($setup, $version);
         }
         if ($planned->outcome === Outcome::RequiresAction) {
-            $setup->requireAction($params->string('return_url'));
+            $setup->requireAction(NextAction::returnUrl($params, $params->string('return_url')));
         } else {
             $this->succeed($setup);
         }

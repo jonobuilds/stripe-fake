@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\CardException;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\PaymentMethod;
@@ -160,3 +161,15 @@ it('sends an event when a card changes, and none when it is made or stays the sa
         ->and(json_decode($this->fake->lastEvent('payment_method.updated')->payload, true)['data']['previous_attributes'])
         ->toBe(['billing_details' => ['name' => null], 'metadata' => ['a' => null]]);
 });
+
+// Checked in Stripe test mode on 2026-12-30.
+it('keeps whether a card may be shown again', function () {
+    $card = stripe()->paymentMethods->create(['type' => 'card', 'card' => ['token' => 'tok_visa'], 'allow_redisplay' => 'limited']);
+    $customer = stripe()->customers->create()->id;
+    stripe()->paymentMethods->attach($card->id, ['customer' => $customer]);
+
+    expect($card->allow_redisplay)->toBe('limited')
+        ->and(stripe()->customers->allPaymentMethods($customer, ['allow_redisplay' => 'always'])->data)->toBe([])
+        ->and(stripe()->paymentMethods->update($card->id, ['allow_redisplay' => 'always'])->allow_redisplay)->toBe('always')
+        ->and(stripe()->customers->allPaymentMethods($customer, ['allow_redisplay' => 'always'])->data)->toHaveCount(1);
+})->skip(fn () => Version::isBefore('2024-04-10'), 'This API version has no allow_redisplay.');

@@ -28,7 +28,8 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 - Checkout choosing a currency by where the customer is. Name it with `currency`.
 - Pages and files, such as Checkout, the customer portal, hosted invoices and PDFs, in a PHP test. Their addresses open on the [local server](/guide/local-server#pages-in-a-browser) only, and look different from Stripe's.
-- On the Checkout page of the local server: sessions with a `ui_mode` for a page of your own, which need Stripe.js, and changing quantities, optional items and tax IDs. Automatic tax is added when the customer pays, and not shown before. A direct debit uses a test account that pays.
+- On the Checkout page of the local server: changing quantities, optional items and tax IDs. Automatic tax is added when the customer pays, and not shown before. A direct debit uses a test account that pays.
+- With the [stand-in for Stripe.js](/guide/card-forms#what-is-missing): Apple Pay, Google Pay, Link, and the other elements and methods listed there. The script stops with an `IntegrationError` that names what is missing.
 - In the customer portal of the local server: pausing a subscription, promotion codes, tax IDs, and changes that wait until the end of the period.
 - On the onboarding page of the local server: choosing a country, adding a bank account of your own, uploading a document, and the other owners and directors of a company. A document or number that Stripe asks for later is accepted and not kept. Embedded onboarding, which needs Stripe.js, and the dashboards of connected accounts, such as the `url` of a login link, have no page.
 - On the PDFs of the local server: letters outside Western European alphabets.
@@ -40,7 +41,6 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - Itemised proration discounts.
 - `add_invoice_items` together with `billing_cycle_anchor` and `proration_behavior=none`. Stripe bills them with the next invoice, and the fake at once.
 - The exact share of a first period with the billing mode `classic` when a subscription starts on the 29th or 30th with `billing_cycle_anchor_config[day_of_month]=31`. Stripe counts a longer month there.
-- Billing credits on an invoice. A test that would need them stops.
 - Changing the items of a `paused` subscription, and charging at once for a change of an `unpaid` one.
 - In schedules: a trial right after another trial, a trial together with `add_invoice_items` in any phase but the first, and another trial for the phase that runs. Discounts on single lines of a quote.
 - `schedule_details` and `preview_mode=recurring` in a preview.
@@ -49,7 +49,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 ### Tax
 
-- Automatic tax in subscription schedules, for a connected account that owes it (`liability[type]=account`), with `customer_details[tax_ids]` in a preview, and by IP address. The tax is one percentage for each country, without states, cities or reduced rates for a tax code.
+- Automatic tax for a connected account that owes it (`liability[type]=account`), with `customer_details[tax_ids]` in a preview, and by IP address. The tax is one percentage for each country, without states, cities or reduced rates for a tax code.
 
 ### Payments in person
 
@@ -108,7 +108,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 Most of the fake was compared with Stripe test mode, on every [API version that the full suite runs on](/reference/versions). These follow the documentation only:
 
-- card payments and setups that the customer completes in the browser
+- card payments and setups that the customer completes in the browser, and the stand-in for Stripe.js, which follows Stripe's documentation and the types in its npm package
 - payments that stay `processing`, except direct debits
 - what the pages of the local server do, beyond the methods of the fake that they use: the customer portal, Connect onboarding, and what Checkout says after a refused authentication
 - [payment methods that open a page](/guide/payment-methods#klarna-ideal-and-others-that-open-a-page) after the customer has gone there, for Klarna, Pay by Bank, WeChat Pay and [some others](/reference/unconfirmed#payment-methods-that-open-a-page)

@@ -104,6 +104,7 @@ $webhook = $stripe->lastEvent('payment_intent.succeeded')->signedWith('whsec_tes
 | Checkout and payment links | [Checkout](https://jonobuilds.github.io/stripe-fake/guide/checkout) |
 | Payments in person, with Terminal | [Payments in person](https://jonobuilds.github.io/stripe-fake/guide/terminal) |
 | Subscriptions, trials and renewals | [Subscriptions](https://jonobuilds.github.io/stripe-fake/guide/subscriptions) |
+| Card forms with Stripe Elements, in a browser | [Card forms in a browser](https://jonobuilds.github.io/stripe-fake/guide/card-forms) |
 | Webhooks | [Webhooks](https://jonobuilds.github.io/stripe-fake/guide/webhooks) |
 | Retries and lost connections | [Connection problems](https://jonobuilds.github.io/stripe-fake/guide/connection-problems) |
 | Connected accounts | [Connect](https://jonobuilds.github.io/stripe-fake/guide/connect) |

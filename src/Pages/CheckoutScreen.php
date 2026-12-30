@@ -13,6 +13,7 @@ use JonoBuilds\StripeFake\Outcome;
 use JonoBuilds\StripeFake\PaymentTypes;
 use JonoBuilds\StripeFake\Price;
 use JonoBuilds\StripeFake\Record;
+use JonoBuilds\StripeFake\RedirectMethods;
 use JonoBuilds\StripeFake\Server\Answer;
 use JonoBuilds\StripeFake\StripeError;
 use JonoBuilds\StripeFake\TestBankAccounts;
@@ -33,9 +34,18 @@ final readonly class CheckoutScreen
     /** @param  array<array-key, mixed>  $form */
     public function answer(Record $session, string $method, array $form): Answer
     {
-        if (! str_starts_with($session->text('ui_mode') ?? '', 'hosted')) {
-            return Html::say('This session has no page', 'Its ui_mode is '.$session->text('ui_mode').', so it belongs inside your own page, with Stripe.js.', status: 404);
+        $isInFrame = str_starts_with($session->text('ui_mode') ?? '', 'embedded');
+        if (! $isInFrame && ! str_starts_with($session->text('ui_mode') ?? '', 'hosted')) {
+            return Html::say('This session has no page', 'Its ui_mode is '.$session->text('ui_mode').', so your own page shows it, with the elements of Stripe.js.', status: 404);
         }
+        $answer = $this->open($session, $method, $form);
+
+        return $isInFrame ? Html::inFrame($answer) : $answer;
+    }
+
+    /** @param  array<array-key, mixed>  $form */
+    private function open(Record $session, string $method, array $form): Answer
+    {
         if ($session->text('status') === 'complete') {
             return Html::say('You have paid already', 'This Checkout page was completed.', $this->after($session), 'Go on');
         }
@@ -120,6 +130,11 @@ final readonly class CheckoutScreen
     private function complete(Record $session, ?string $method, array $form): Answer
     {
         $this->checkout->complete($session->id, $method, $this->details($session, $form));
+        if (str_starts_with($session->text('ui_mode') ?? '', 'embedded')) {
+            $isLeaving = $session->text('redirect_on_completion') === 'always' || ($session->text('redirect_on_completion') === 'if_required' && RedirectMethods::isKnown($method ?? ''));
+
+            return Html::done($isLeaving ? CheckoutElements::returnUrl($session) : null);
+        }
 
         return Html::go($this->after($session));
     }

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
+
 /**
  * What the lines of an invoice come to with their discounts and taxes.
  *
@@ -25,12 +27,14 @@ final readonly class Sums
     /**
      * @param  array<string, list<array{discount: Discount, amount: int}>>  $discounts  By line.
      * @param  array<string, list<array{rate: Record, amount: int, taxable: int, reason: string|null}>>  $taxes  By line.
+     * @param  array<string, list<array{grant: Record, amount: int, transaction: string|null}>>  $credits  The billing credits, by line.
      */
     private function __construct(
         public array $discounts,
         public array $taxes,
         public int $subtotal,
         public int $total,
+        public array $credits,
     ) {}
 
     /**
@@ -40,8 +44,9 @@ final readonly class Sums
      * @param  array<string, int>  $known  What the only discount takes off some lines, by line.
      * @param  AutomaticTax|null  $automatic  Which finds the taxes itself when it is on.
      * @param  array{rate: Record, amount: int}|null  $shipping  What sending it costs, which only automatic tax counts. It is not in the total.
+     * @param  (Closure(InvoiceLine, int): list<array{grant: Record, amount: int, transaction: string|null}>)|null  $credit  The billing credits for a line, given what is left to pay of it.
      */
-    public static function of(array $lines, array $discounts, array $rates, array $known = [], ?AutomaticTax $automatic = null, ?array $shipping = null): self
+    public static function of(array $lines, array $discounts, array $rates, array $known = [], ?AutomaticTax $automatic = null, ?array $shipping = null, ?Closure $credit = null): self
     {
         $left = $off = $products = $ofItem = [];
         foreach ($lines as $line) {
@@ -67,6 +72,12 @@ final readonly class Sums
                 }
             }
         }
+        // After the discounts and before the taxes: https://docs.stripe.com/billing/subscriptions/usage-based/billing-credits#apply-credit-grants
+        $credits = [];
+        foreach ($lines as $line) {
+            $credits[$line->id] = $credit === null ? [] : $credit($line, $left[$line->id]);
+            $left[$line->id] -= array_sum(array_column($credits[$line->id], 'amount'));
+        }
 
         $own = [];
         foreach ($lines as $line) {
@@ -78,7 +89,7 @@ final readonly class Sums
             $added += $tax['rate']->is('inclusive') ? 0 : $tax['amount'];
         }
 
-        return new self($off, $taxes, $subtotal, array_sum($left) + $added);
+        return new self($off, $taxes, $subtotal, array_sum($left) + $added, array_filter($credits));
     }
 
     /** What the discounts take off a line. */

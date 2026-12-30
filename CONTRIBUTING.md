@@ -52,6 +52,17 @@ It needs this once:
 
 A trusted publisher can only be added to a package that exists. So the first version of a new npm package is published by hand, from the files that `server.yml` keeps with every run.
 
+## Browser tests
+
+The local server has a stand-in for Stripe.js, in `src/Pages/stripe.js`. `tests/Browser` clicks through card forms and embedded Checkout with Playwright, in a page with a script tag and in a React application:
+
+```bash
+cd tests/Browser
+npm install
+npx playwright install chromium
+npm test
+```
+
 ## Contract tests
 
 These run the same scenarios against Stripe test mode and the fake, and fail where the two differ. They are not part of the normal suite.

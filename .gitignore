@@ -6,3 +6,5 @@
 /docs/node_modules
 /docs/.vitepress/cache
 /docs/.vitepress/dist
+/tests/Browser/node_modules
+/tests/Browser/test-results

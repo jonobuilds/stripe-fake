@@ -109,6 +109,11 @@ final class SetupIntent
         $this->lastSetupError = $error;
     }
 
+    public function clientSecret(): string
+    {
+        return $this->id.'_secret_'.substr(hash('sha256', $this->id), 0, 25);
+    }
+
     /**
      * @link https://docs.stripe.com/api/setup_intents/object
      *
@@ -123,7 +128,7 @@ final class SetupIntent
             'application' => null,
             'automatic_payment_methods' => $this->automaticPaymentMethods,
             'cancellation_reason' => $this->cancellationReason,
-            'client_secret' => $this->id.'_secret_'.substr(hash('sha256', $this->id), 0, 25),
+            'client_secret' => $this->clientSecret(),
             'created' => $this->created,
             'customer' => $this->customer,
             'description' => $this->description,

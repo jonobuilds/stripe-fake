@@ -475,7 +475,7 @@ final class Checkout implements Deadlines, Endpoints
         if ($session->text('mode') === 'subscription' && self::startsUnpaid($cart) && $basket->total() > 0 && ChargeLimits::isTooSmall($basket->total(), $basket->currency())) {
             throw new StripeFakeException("stripe-fake does not support a promotion code that leaves so little to pay for the Checkout Session {$id} in this API version.");
         }
-        $cart->basket = $this->dates->shorten($basket, $cart->data('subscription_data'), $this->vault->customer($session->text('customer') ?? '', $session->account)?->now() ?? Clock::now(), $session->account, $cart->mode(), $cart->version);
+        $cart->basket = $this->shorten($session, $cart, $basket);
         if ($session->text('mode') === 'subscription' && $cart->version->isBefore(ApiVersion::March2025)) {
             // The page shows what is left to pay, and the session only once it is paid. Checked in Stripe test mode on 2026-12-29.
             $session->values['discounts'] = [['coupon' => null, 'promotion_code' => $discount->code?->id]];
@@ -483,6 +483,24 @@ final class Checkout implements Deadlines, Endpoints
             return;
         }
         $this->showBasket($session, $cart);
+    }
+
+    /** Only an application with a form of its own has a button for it. */
+    public function removePromotionCode(string $id): void
+    {
+        $session = $this->open($id);
+        $cart = $this->carts[$id];
+        if (! $session->is('allow_promotion_codes') || $cart->subscription !== null) {
+            throw new StripeFakeException("The customer has no promotion code to take off the Checkout Session {$id}.");
+        }
+        $cart->basket = $this->shorten($session, $cart, $cart->basket->with([], $cart->basket->rates, $cart->basket->shipping));
+        $this->showBasket($session, $cart);
+    }
+
+    /** With what a subscription costs until its first full period. */
+    private function shorten(Record $session, Cart $cart, Basket $basket): Basket
+    {
+        return $this->dates->shorten($basket, $cart->data('subscription_data'), $this->vault->customer($session->text('customer') ?? '', $session->account)?->now() ?? Clock::now(), $session->account, $cart->mode(), $cart->version);
     }
 
     /** The shipping counts for a minimum amount, and tax does not. Checked in Stripe test mode on 2026-12-29. */
@@ -834,8 +852,6 @@ final class Checkout implements Deadlines, Endpoints
     /** What the page shows, which older API versions keep out of the session until it is paid. */
     public function basketOf(string $id): Basket
     {
-        $this->open($id);
-
         return $this->carts[$id]->basket;
     }
 
