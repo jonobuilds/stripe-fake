@@ -122,7 +122,7 @@ final readonly class Parameters
      * An object with everything in it in the type that Stripe answers with, checked against what Stripe takes. What the request unsets is null.
      *
      * @param  array<array-key, mixed>|null  $types  From Specification. Null for what this API version does not take.
-     * @return array<string, mixed>|null  Null when the request unsets it or does not have it.
+     * @return array<string, mixed>|null Null when the request unsets it or does not have it.
      */
     public function typed(string $name, ?array $types): ?array
     {

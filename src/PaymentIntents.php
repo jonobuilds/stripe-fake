@@ -92,6 +92,7 @@ final class PaymentIntents implements Deadlines, Endpoints
             'POST /v1/payment_intents' => fn (RecordedRequest $request, ApiVersion $version): Response => $this->create($request, $version),
             'GET /v1/payment_intents/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->retrieve($request, $id, $version),
             'POST /v1/payment_intents/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->update($request, $id, $version),
+            'GET /v1/payment_intents/{id}/amount_details_line_items' => $this->listLines(...),
             'POST /v1/payment_intents/{id}/confirm' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->confirm($request, $id, $version),
             'POST /v1/payment_intents/{id}/capture' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->capture($request, $id, $version),
         ];
@@ -566,6 +567,22 @@ final class PaymentIntents implements Deadlines, Endpoints
         $payment = $this->payments[$id] ?? null;
 
         return $payment?->account === $account ? $payment : null;
+    }
+
+    /** @link https://docs.stripe.com/api/payment-line-item/list */
+    private function listLines(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        Input::read($request, $version, 'GET /v1/payment_intents/{id}/amount_details_line_items');
+        $payment = $this->named($id, $request->account()) ?? throw StripeError::noSuch(404, 'payment_intent', $id, 'intent');
+
+        return Page::inOrder(
+            array_column($payment->details->lines(), null, 'id'),
+            fn (Record $line): bool => true,
+            fn (Record $line): array => $line->toArray($version),
+            Parameters::ofPage($request),
+            $request->path,
+            fn (string $line, string $name): StripeError => StripeError::noSuch(400, 'payment_intent_amount_details_line_item', $line, $name),
+        );
     }
 
     /** @return array<string, PaymentIntent> By ID, oldest first. */

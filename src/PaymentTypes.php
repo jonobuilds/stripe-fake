@@ -561,9 +561,11 @@ final readonly class PaymentTypes
         if (! $options->has(self::CARD)) {
             return $before;
         }
+        $ofCard = Specification::options('POST /v1/payment_intents', $options->version())[self::CARD] ?? null;
+        $networks = is_array($ofCard) ? $ofCard['network'] ?? 's' : 's';
         $secure = ['request_three_d_secure' => 'e:any|automatic|challenge'];
         $given = $options->typed(self::CARD, $isSubscription
-            ? $secure + ['mandate_options' => ['amount' => 'i', 'amount_type' => 'e:fixed|maximum', 'description' => 's'], 'network' => Specification::options('POST /v1/payment_intents', $options->version())[self::CARD]['network'] ?? 's']
+            ? $secure + ['mandate_options' => ['amount' => 'i', 'amount_type' => 'e:fixed|maximum', 'description' => 's'], 'network' => $networks]
             : $secure + ['installments' => ['enabled' => 'b', 'plan' => ['?' => true, '!' => ['type'], 'count' => 'i', 'interval' => 'e:month', 'type' => 'e:bonus|fixed_count|revolving']]]);
 
         return ($given ?? []) + ($before ?? []) + ['request_three_d_secure' => 'automatic'];

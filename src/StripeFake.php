@@ -164,7 +164,6 @@ final class StripeFake
         $paymentIntents = new PaymentIntents($vault, $events, $billing, $connect, $tokens, $cash, $sharedTokens, $delays, $offers = new MethodConfigurations($library), $library);
         $setupIntents = new SetupIntents($vault, $events, $billing, $library, $tokens, $accounts, $offers);
         $disputes = new Disputes($library, $events, $balance, $paymentIntents);
-        $events->afterPayment = $disputes->follow(...);
         $refunds = new Refunds($paymentIntents, $events, $balance, $connect, $disputes, $library);
         $credits = new Credits($library, $events, $vault);
         $usage = new Usage($events, $delays);
@@ -211,6 +210,12 @@ final class StripeFake
         $pauses = new Pauses($vault, $catalogue, $periods, $billing, $paymentIntents, $setupIntents, $events, $planChanges, $discounts);
         $subscriptions = new Subscriptions($vault, $catalogue, $billing, $paymentIntents, $setupIntents, $events, $planReader, $planChanges, $periods, $terms, $pauses, $discounts, $taxRates);
         $inside = new Inside;
+        $taxAssociations = new TaxAssociations($library, $inside, $tax);
+        $events->afterPayment = function (PaymentIntent $payment) use ($disputes, $taxAssociations): void {
+            $taxAssociations->follow($payment);
+            $disputes->follow($payment);
+        };
+        $events->afterRefund = $taxAssociations->followRefund(...);
         $basketReader = new BasketReader($library, $catalogue);
         $shippingRates = new ShippingRates($library, $events);
         $checkout = new Checkout($library, $vault, $billing, $paymentIntents, $setupIntents, $subscriptions, $basketReader, $discounts, $shippingRates, $events, $inside, $accounts, new CheckoutDates($terms, $periods, $accounts), $taxRates);
@@ -296,6 +301,7 @@ final class StripeFake
             $tokens,
             $sharedTokens,
             $tax,
+            $taxAssociations,
             new TaxCodes,
             new Settings($library, $events, $offers),
             new Previews($vault, $catalogue, $billing, $planReader, $planChanges, $periods, $discounts, $taxRates, $terms, $library, $schedules, $subscriptions, $pauses, $delays, $events),

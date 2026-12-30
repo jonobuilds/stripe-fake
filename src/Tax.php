@@ -862,6 +862,18 @@ final class Tax implements Endpoints
         return ['line_items' => array_map(fn (array $part, Record $line): array => $part + ['original_line_item' => $line->id, 'reference' => 'refund_'.$line->text('reference')], $parts, $lines)] + ($ofShipping === null ? [] : ['shipping_cost' => $ofShipping + ['_reference' => 'refund_shipping']]);
     }
 
+    /** What nobody took back of a whole transaction. */
+    public function rest(Record $transaction): int
+    {
+        $shipping = $transaction->map('shipping_cost');
+        $parts = $shipping === [] ? [] : [$this->shippingLeft($transaction) + ['isInclusive' => ($shipping['tax_behavior'] ?? null) === 'inclusive']];
+        foreach ($this->linesOf($transaction) as $line) {
+            $parts[] = $this->left($line) + ['isInclusive' => $line->text('tax_behavior') === 'inclusive'];
+        }
+
+        return array_sum(array_map(fn (array $part): int => $part['amount'] + ($part['isInclusive'] ? 0 : $part['amount_tax']), $parts));
+    }
+
     /** @return list<Record> */
     private function reversalsOf(Record $transaction): array
     {

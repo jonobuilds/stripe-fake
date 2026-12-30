@@ -286,7 +286,8 @@ function nestedLinks(string $path, array $schema, array $spec, int $depth = 0): 
     $all = [];
     foreach ($depth > 4 ? [] : $schema['properties'] ?? [] as $name => $property) {
         $property = $property['items'] ?? $property;
-        $reference = $property['$ref'] ?? (count($property['anyOf'] ?? []) === 1 ? $property['anyOf'][0]['$ref'] ?? null : null);
+        $choices = array_filter(array_column($property['anyOf'] ?? [], '$ref'), fn (string $choice): bool => ! str_ends_with($choice, '_client')); // What a browser sees of it.
+        $reference = $property['$ref'] ?? (count($choices) === 1 && count($property['anyOf'] ?? []) <= 2 && array_filter($property['anyOf'] ?? [], fn (array $choice): bool => ! isset($choice['$ref'])) === [] ? $choices[array_key_first($choices)] : null);
         $part = $reference === null ? $property : $spec['components']['schemas'][basename($reference)];
         if (! isset($part['properties']) || isset($part['x-resourceId']) || isset($part['properties']['id'], $part['properties']['object'])) {
             continue;

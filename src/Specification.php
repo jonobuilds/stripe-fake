@@ -55,6 +55,7 @@ final class Specification
         'tax.calculation' => ['line_items'],
         'tax.calculation_line_item' => ['tax_breakdown'],
         'tax.transaction' => ['line_items'],
+        'three_d_secure.authentication' => ['outcome_details'],
         'treasury.financial_account' => ['features'],
         'treasury.financial_account.financial_addresses.aba' => ['account_number'],
         'treasury.received_credit.linked_flows' => ['source_flow_details'],

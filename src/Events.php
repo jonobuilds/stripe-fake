@@ -67,6 +67,9 @@ final class Events
     /** @var (Closure(PaymentIntent): void)|null What follows from a payment, such as the dispute of a test card. */
     public ?Closure $afterPayment = null;
 
+    /** @var (Closure(Refund): void)|null What follows from a refund that begins or changes. */
+    public ?Closure $afterRefund = null;
+
     /** @var (Closure(Subscription): void)|null What else happens when a subscription begins, changes or ends. */
     public ?Closure $afterSubscription = null;
 
@@ -302,6 +305,9 @@ final class Events
         if ($this->sendsRefundEvents() || $this->sendsRefundEventsElsewhere()) {
             $this->record('refund.created', $refund, new stdClass, ! $this->sendsRefundEvents());
         }
+        if ($this->afterRefund !== null) {
+            ($this->afterRefund)($refund);
+        }
     }
 
     /**
@@ -322,6 +328,9 @@ final class Events
         $type = $refund instanceof Refund && $before instanceof Refund && $refund->status === 'failed' && $before->status !== 'failed' ? 'refund.failed' : 'refund.updated';
         $event = $isForAll || $this->sendsRefundEventsElsewhere() ? $this->record($type, $refund, $shown, ! $isForAll) : null;
         $older = $this->record('charge.refund.updated', $refund, $shown);
+        if ($refund instanceof Refund && $this->afterRefund !== null) {
+            ($this->afterRefund)($refund);
+        }
 
         return $isForAll ? $event : $older;
     }

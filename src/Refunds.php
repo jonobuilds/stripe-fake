@@ -45,6 +45,7 @@ final class Refunds implements Deadlines, Endpoints
             'POST /v1/refunds' => fn (RecordedRequest $request, ApiVersion $version): Response => $this->create($request, $version),
             'GET /v1/refunds/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->retrieve($request, $id, $version),
             'POST /v1/refunds/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->update($request, $id, $version),
+            'POST /v1/test_helpers/refunds/{id}/expire' => $this->expire(...),
             'POST /v1/refunds/{id}/cancel' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->cancel($request, $id, $version),
         ];
     }
@@ -212,6 +213,27 @@ final class Refunds implements Deadlines, Endpoints
         $refund->cancel();
         $this->returned($refund);
         $this->events->refundChanged($before, $refund);
+
+        return new Response(200, $refund->toArray($version));
+    }
+
+    /**
+     * The customer did not say in time where the money should go. Stripe's errors were checked in test mode on 2026-12-30. The rest follows the
+     * documentation.
+     *
+     * @link https://docs.stripe.com/api/refunds/expire
+     */
+    private function expire(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        Input::read($request, $version, 'POST /v1/test_helpers/refunds/{id}/expire');
+        $refund = $this->received($id, $request) === null ? $this->find($id, $request) : null;
+        if ($refund === null || $refund->isByCard()) {
+            throw StripeError::refusedValue('Only the refund of a payment method that asks the customer where the money should go can expire.');
+        }
+        if ($refund->status !== 'requires_action') {
+            throw StripeError::refusedValue("Only a refund with the status requires_action can expire. This one is {$refund->status}.");
+        }
+        $this->change($refund, fn (Refund $refund) => $refund->fail('expired_or_canceled_card'));
 
         return new Response(200, $refund->toArray($version));
     }
