@@ -45,7 +45,7 @@ final class Story
 
     /** What depends on the settings of the account, on the clock of the test or on when Stripe gets round to it. */
     private const LEFT_OUT = [
-        'account_country', 'account_name', 'advice_code', 'authorization_code', 'available_on', 'balance_type', 'calculated_statement_descriptor', 'allowed_payment_method_types', 'amount_paid_off_stripe', 'doc_url', 'client_ip', 'size', 'exchange_rate', 'expected_debit_date', 'financial_addresses', 'fee', 'fee_details', 'managed_payments', 'adaptive_pricing', 'branding_settings', 'net', 'network_transaction_id', 'outcome', 'network_decline_code', 'next_payment_attempt', 'payment_details',
+        'account_country', 'account_name', 'advice_code', 'authorization_code', 'available_on', 'balance_type', 'calculated_statement_descriptor', 'allowed_payment_method_types', 'amount_paid_off_stripe', 'doc_url', 'client_ip', 'size', 'exchange_rate', 'expected_availability_date', 'expected_debit_date', 'financial_addresses', 'fee', 'fee_details', 'managed_payments', 'adaptive_pricing', 'branding_settings', 'net', 'network_transaction_id', 'outcome', 'network_decline_code', 'next_payment_attempt', 'payment_details',
         'payment_method_configuration_details', 'payment_method_options', 'payment_method_type', 'reference', 'reference_status', 'payment_method_types', 'rendering', 'test_clock', 'use_stripe_sdk',
         'last_seen_at', 'serial_number', // Of a reader.
     ];

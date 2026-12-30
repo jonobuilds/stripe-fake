@@ -22,7 +22,7 @@ final class SandboxStories
     /** @return array<string, Closure(Story): void> */
     public static function all(): array
     {
-        return [...self::settings(), ...self::taxes()];
+        return [...self::settings(), ...self::taxes(), ...self::money()];
     }
 
     /** @return array<string, Closure(Story): void> */
@@ -324,6 +324,46 @@ final class SandboxStories
                 $story->tell('part of an address', fn () => $of->update(['head_office' => ['address' => ['country' => 'US']]]));
                 $story->tell('unknown code', fn () => $of->update(['defaults' => ['tax_code' => 'txcd_1']]));
                 $story->tell('unknown behaviour', fn () => $of->update(['defaults' => ['tax_behavior' => 'nonsense']]));
+            },
+        ];
+    }
+
+    /** @return array<string, Closure(Story): void> */
+    private static function money(): array
+    {
+        return [
+            'top-up' => function (Story $story): void {
+                $of = $story->stripe->topups;
+                $made = $of->create(['amount' => 5000, 'currency' => 'usd', 'description' => 'For refunds', 'statement_descriptor' => 'TOP UP', 'transfer_group' => 'group', 'metadata' => ['a' => 'b']]);
+                $story->tell('created', fn () => $made);
+                $story->tell('changed', fn () => $of->update($made->id, ['description' => 'For payouts', 'metadata' => ['a' => '', 'c' => 'd']]));
+                $story->inTheFake(fn (StripeFake $fake) => $fake->topUp($made->id)->succeeds());
+                $done = $story->soon(fn () => $of->retrieve($made->id), fn ($now): bool => $now->status !== 'pending');
+                for ($tries = 0; $story->isReal() && $done->status === 'pending' && $tries < 60; $tries++) {
+                    sleep(2);
+                    $done = $of->retrieve($made->id);
+                }
+                $story->tell('there', fn () => $done);
+                $story->tell('its money', fn () => $story->stripe->balanceTransactions->retrieve((string) $done->balance_transaction));
+                $story->tell('canceled too late', fn () => $of->cancel($made->id));
+                $story->tell('found', fn () => $of->retrieve($made->id));
+            },
+            'top-up that is canceled' => function (Story $story): void {
+                $of = $story->stripe->topups;
+                $made = $of->create(['amount' => 1, 'currency' => 'usd']);
+                $story->tell('created', fn () => $made);
+                $story->tell('canceled', fn () => $of->cancel($made->id));
+                $story->tell('again', fn () => $of->cancel($made->id));
+                $story->tell('nothing', fn () => $of->create(['amount' => 0, 'currency' => 'usd']));
+                $story->tell('less than nothing', fn () => $of->create(['amount' => -5, 'currency' => 'usd']));
+                $story->tell('no amount', fn () => $of->create(['currency' => 'usd']));
+                $story->tell('no currency', fn () => $of->create(['amount' => 100]));
+                $story->tell('long text', fn () => $of->create(['amount' => 100, 'currency' => 'usd', 'statement_descriptor' => str_repeat('A', 16)]));
+                $story->tell('unknown', fn () => $of->retrieve('tu_doesNotExist'));
+            },
+            'review that nobody opened' => function (Story $story): void {
+                $story->tell('unknown', fn () => $story->stripe->reviews->retrieve('prv_doesNotExist'));
+                $story->tell('approved', fn () => $story->stripe->reviews->approve('prv_doesNotExist'));
             },
         ];
     }

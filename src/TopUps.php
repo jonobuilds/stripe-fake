@@ -11,7 +11,7 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 /**
  * Money that you add to your Stripe balance from a bank account.
  *
- * Follows Stripe's documentation. Only its errors were compared with Stripe test mode, which offers top-ups in few countries.
+ * Compared with Stripe test mode on 2026-12-30, except for a top-up that fails and for the days until the money comes.
  *
  * @internal
  *
@@ -51,10 +51,16 @@ final readonly class TopUps implements Deadlines, Endpoints
         if (! is_int($given['amount'] ?? null) || $given['amount'] < 1) {
             throw StripeError::notAnInteger('amount');
         }
+        if (is_string($given['statement_descriptor'] ?? null) && strlen($given['statement_descriptor']) > 15) {
+            throw StripeError::rule('The statement descriptor of a top-up can have 15 characters.', 'statement_descriptor');
+        }
         $topUp = $this->library->add(new Record('topup', Id::make('tu'), $request->account(), [
             ...$given,
             'expected_availability_date' => (intdiv(Clock::now(), 86400) + 5) * 86400,
+            'initiated_by' => 'user',
             'metadata' => Metadata::merge([], is_array($given['metadata'] ?? null) ? $given['metadata'] : []),
+            'payment_method' => Id::make('pm'),
+            'payment_method_options' => ['us_bank_account' => ['network' => 'ach']],
             'status' => 'pending',
             '_balance' => $balance,
         ]));
