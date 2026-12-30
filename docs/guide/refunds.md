@@ -48,7 +48,7 @@ Stripe can report a refund as `succeeded` and still mark it as `failed` days aft
 $stripe->lastRefund()->fails('lost_or_stolen_card');
 ```
 
-A failed refund does not count as refunded. The [`fails` method](/reference/api/later#last-refund-fails) lists every reason.
+A failed refund does not count as refunded. A payment by card cannot be refunded again afterwards, so the money has to reach your customer in another way. The [`fails` method](/reference/api/later#last-refund-fails) lists every reason.
 
 ## Reference numbers <Badge type="info" text="Since 0.14.0" /> {#reference-numbers}
 

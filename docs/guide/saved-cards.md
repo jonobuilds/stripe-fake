@@ -98,5 +98,5 @@ These test cards behave differently once they are saved:
 | --- | --- |
 | `pm_card_chargeCustomerFail` | It can be attached, but every charge is declined. |
 | `pm_card_authenticationRequired` | It always asks for authentication, so off-session charges fail with `authentication_required`. |
-| `pm_card_authenticationRequiredOnSetup` | The same, until it has been set up for off-session use. |
+| `pm_card_authenticationRequiredOnSetup` | The same, but once it has been set up for off-session use, off-session charges succeed. |
 | `pm_card_authenticationRequiredSetupForOffSession` | Off-session charges succeed, and on-session ones ask for authentication. |
