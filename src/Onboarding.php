@@ -27,8 +27,18 @@ final readonly class Onboarding
     /** Stripe has not decided yet. */
     public const CHECKING = 'checking';
 
-    /** What /v2 calls the numbers that /v1 has under one name. */
-    private const NUMBERS = ['GB' => ['company' => 'gb_crn', 'person' => 'gb_nino'], 'US' => ['company' => 'us_ein', 'person' => 'us_ssn']];
+    /**
+     * What /v2 calls the numbers that /v1 has under one name, for the countries where Stripe lists several. In the others it is the only one.
+     *
+     * @link https://docs.stripe.com/api/v2/core/accounts/create#v2_create_accounts-identity-business_details-id_numbers-type
+     */
+    private const COMPANY_NUMBERS = [
+        'AE' => 'ae_crn', 'AT' => 'at_fn', 'AU' => 'au_abn', 'BE' => 'be_cbe', 'BG' => 'bg_uic', 'CA' => 'ca_cn', 'CH' => 'ch_uid', 'CY' => 'cy_he', 'CZ' => 'cz_ico', 'DE' => 'de_hrn', 'EE' => 'ee_rk', 'ES' => 'es_cif', 'FI' => 'fi_yt',
+        'FR' => 'fr_siren', 'GB' => 'gb_crn', 'GR' => 'gr_gemi', 'HK' => 'hk_br', 'HR' => 'hr_mbs', 'HU' => 'hu_cjs', 'IE' => 'ie_crn', 'IT' => 'it_rea', 'LT' => 'lt_ccrn', 'LU' => 'lu_rcs', 'LV' => 'lv_urn', 'MT' => 'mt_crn', 'MY' => 'my_brn',
+        'NL' => 'nl_kvk', 'NZ' => 'nz_bn', 'PL' => 'pl_regon', 'RO' => 'ro_orc', 'SE' => 'se_orgnr', 'SI' => 'si_msp', 'SK' => 'sk_ico', 'TH' => 'th_crn',
+    ];
+
+    private const PERSON_NUMBERS = ['AR' => 'ar_dni', 'BD' => 'bd_nid', 'CR' => 'cr_ci', 'PK' => 'pk_cnic', 'SG' => 'sg_nric', 'TH' => 'th_pin', 'US' => 'us_ssn'];
 
     /** What somebody can be in a company, next to its representative. */
     public const ROLES = ['owner', 'director', 'executive'];
@@ -165,17 +175,58 @@ final readonly class Onboarding
             return $this->tellOfPerson($account, $person, $what, $value);
         }
         if ($account->kind === CoreAccounts::KIND) {
-            $type = self::NUMBERS[Html::text($this->known($account), 'country')]['company'] ?? null;
-            if ($name !== 'company.tax_id' || $type === null) {
-                return false;
-            }
-            $this->belowV2->give($account, ['company' => ['id_numbers' => [['type' => $type]]]], false);
-
-            return true;
+            return $this->tellOfCompany($account, $name, $value);
         }
         $this->accounts->give($account, fn () => $this->accounts->fill($account, Library::named(Tree::set([], $name, $value))), false);
 
         return true;
+    }
+
+    private function tellOfCompany(Record $account, string $name, int|string $value): bool
+    {
+        $country = Html::text($this->known($account), 'country');
+        $type = match ($name) {
+            'company.tax_id', 'company.registration_number' => self::COMPANY_NUMBERS[$country] ?? self::numbers('identity.business_details', $country)[0] ?? null,
+            'company.vat_id' => current(array_filter(self::numbers('identity.business_details', $country), fn (string $one): bool => str_ends_with($one, '_vat'))) ?: null,
+            default => null,
+        };
+        if ($type !== null) {
+            $this->belowV2->give($account, ['company' => ['id_numbers' => self::withNumber(Tree::map($account->values, 'identity.business_details.id_numbers'), $type)]], false);
+
+            return true;
+        }
+        if (preg_match('/^company\.verification\.document\.(front|back)$/', $name, $side) === 1) {
+            $documents = Tree::merge(Tree::map($account->values, 'identity.business_details.documents'), ['primary_verification' => ['type' => 'front_back', 'front_back' => [$side[1] => $value]]]);
+            $this->belowV2->give($account, ['company' => ['documents' => $documents]], false);
+
+            return true;
+        }
+        if (! CoreAccounts::takes($name)) {
+            return false;
+        }
+        $address = str_starts_with($name, 'company.address.') ? ['company' => ['address' => Tree::map($account->values, 'identity.business_details.address')]] : [];
+        $this->belowV2->give($account, Library::named(Tree::set($address, $name, $value)), false);
+
+        return true;
+    }
+
+    /** @return list<string> The names of the numbers of a country, for a company or for a person. */
+    private static function numbers(string $of, string $country): array
+    {
+        $types = explode('|', substr(Html::text(Specification::parameters('POST /v2/core/accounts', ApiVersion::newest()) ?? [], "{$of}.id_numbers.*.type"), 2));
+
+        return array_values(array_filter($types, fn (string $type): bool => $country !== '' && str_starts_with($type, strtolower($country).'_')));
+    }
+
+    /**
+     * Stripe never gives a number back, only that it is there.
+     *
+     * @param  array<array-key, mixed>  $numbers
+     * @return list<mixed>
+     */
+    private static function withNumber(array $numbers, string $type): array
+    {
+        return [...array_values(array_filter($numbers, fn (mixed $one): bool => Html::text($one, 'type') !== $type)), ['type' => $type]];
     }
 
     private function tellOfPerson(Record $account, string $id, string $what, int|string $value): bool
@@ -190,18 +241,25 @@ final readonly class Onboarding
 
             return true;
         }
-        $type = self::NUMBERS[Html::text($this->known($account), 'country')]['person'] ?? null;
-        if ($what === 'id_number' && $type !== null) {
-            $person->values['id_numbers'] = [['type' => $type]];
+        $country = Html::text($this->known($account), 'country');
+        $type = match ($what) {
+            'id_number' => self::PERSON_NUMBERS[$country] ?? self::numbers('identity.individual', $country)[0] ?? null,
+            'id_number_secondary' => $country === 'TH' ? 'th_lc' : null,
+            'ssn_last_4' => 'us_ssn_last_4',
+            default => null,
+        };
+        if ($type !== null) {
+            $person->values['id_numbers'] = self::withNumber($person->map('id_numbers'), $type);
 
             return true;
         }
-        if (preg_match('/^verification\.document\.(front|back)$/', $what, $side) !== 1) {
-            return false;
-        }
-        $person->values['documents'] = Tree::merge($person->map('documents'), ['primary_verification' => ['type' => 'front_back', 'front_back' => [$side[1] => $value]]]);
+        if (preg_match('/^verification\.(document|additional_document)\.(front|back)$/', $what, $match) === 1) {
+            $person->values['documents'] = Tree::merge($person->map('documents'), [$match[1] === 'document' ? 'primary_verification' : 'secondary_verification' => ['type' => 'front_back', 'front_back' => [$match[2] => $value]]]);
 
-        return true;
+            return true;
+        }
+
+        return $this->belowV2->tellOfPerson($person, $what, $value);
     }
 
     /**

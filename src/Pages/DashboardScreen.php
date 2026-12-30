@@ -322,7 +322,7 @@ final readonly class DashboardScreen
         $number = fn (string $path): ?int => Html::text($filters, $path) === '' ? null : Html::number($filters, $path);
         $time = fn (string $path): ?int => ($moment = strtotime(Html::text($filters, $path))) === false ? null : $moment;
         [$amount, $created, $more, $less] = [Html::number($payment, 'amount'), Html::number($payment, 'created'), $number('amount.greaterThan'), $number('amount.lessThan')];
-        $wanted = Tree::map($filters, 'status');
+        $wanted = Tree::words($filters, 'status');
         $method = Html::text($filters, 'paymentMethod');
 
         return $isBetween($amount, $number('amount.equals'), $number('amount.equals'))
