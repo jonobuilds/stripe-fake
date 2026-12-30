@@ -309,3 +309,40 @@ it('uses the real time again after a test', function () {
 
     expect(stripe()->customers->create()->created)->toBe(Time::$frozenAt);
 });
+
+it('starts on the day of the test', function () {
+    $this->fake->timeStartsAt('2027-01-31 09:00 UTC');
+    $id = subscribe()->id;
+    $this->fake->timePasses('1 month');
+
+    expect(periodOf(stripe()->subscriptions->retrieve($id))[0])->toBe(strtotime('2027-02-28 09:00 UTC'))
+        ->and(fn () => $this->fake->timeStartsAt('2027-01-31'))->toThrow(StripeFakeException::class, 'before')
+        ->and(fn () => $this->fake->timeStartsAt('whenever'))->toThrow(StripeFakeException::class);
+});
+
+it('takes a date, and refuses what is none', function () {
+    expect(fn () => $this->fake->timeStartsAt('whenever'))->toThrow(StripeFakeException::class, '2027-01-31 09:00');
+    $this->fake->timeStartsAt(new DateTimeImmutable('2020-02-29 UTC'));
+
+    expect(stripe()->customers->create()->created)->toBe(strtotime('2020-02-29 UTC'));
+});
+
+it('follows the clock of the application', function () {
+    $now = new DateTime('2025-01-31 09:00 UTC');
+    $this->fake->timeFollows(fn () => $now);
+    $id = subscribe()->id;
+    $now->modify('2025-03-01 09:00 UTC');
+
+    expect(stripe()->invoices->all(['subscription' => $id])->data)->toHaveCount(2)
+        ->and(sentAt('customer.subscription.updated'))->toBe('2025-02-28 09:00')
+        ->and(stripe()->customers->create()->created)->toBe($now->getTimestamp())
+        ->and(fn () => $this->fake->timePasses('1 day'))->toThrow(StripeFakeException::class, 'clock of your application');
+
+    $now->modify('-10 days');
+    expect(stripe()->customers->create()->created)->toBe(strtotime('2025-03-01 09:00 UTC'));
+
+    $this->fake->timeStops();
+    $now->modify('2026-01-01');
+    $this->fake->timePasses('1 day');
+    expect(stripe()->customers->create()->created)->toBe(strtotime('2025-03-02 09:00 UTC'));
+});

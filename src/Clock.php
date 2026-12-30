@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
+
 /**
  * Which time it is in a fake. That is the real time, until a test lets time pass or run.
  *
@@ -24,6 +26,9 @@ final class Clock
     /** How many seconds pass in a real one. Null when it does not run. */
     private ?float $speed = null;
 
+    /** @var (Closure(): int)|null The clock of the application, when this one follows it. */
+    private ?Closure $followed = null;
+
     /** When it began to run at this speed, in its own time. */
     private int $from = 0;
 
@@ -36,6 +41,13 @@ final class Clock
         [$before, self::$current] = [self::$current, $clock];
 
         return $before;
+    }
+
+    /** Before anything has happened, which is the only time that it can go back. */
+    public function startAt(int $time): void
+    {
+        [$this->ahead, $this->standsAt] = [$time - time(), null];
+        $this->goOn();
     }
 
     public static function now(): int
@@ -59,6 +71,8 @@ final class Clock
     {
         if ($this->speed !== null) {
             $this->run($this->speed);
+        } elseif ($this->followed !== null) {
+            $this->standsAt = $this->read();
         } else {
             $this->ahead = $this->read() - time();
             $this->standsAt = null;
@@ -67,25 +81,37 @@ final class Clock
 
     public function run(float $speed): void
     {
-        [$this->standsAt, $this->speed, $this->since] = [$this->read(), $speed, microtime(true)];
+        [$this->standsAt, $this->speed, $this->since, $this->followed] = [$this->read(), $speed, microtime(true), null];
         $this->from = $this->standsAt;
+    }
+
+    /** @param  Closure(): int  $now */
+    public function follow(Closure $now): void
+    {
+        [$this->standsAt, $this->speed, $this->followed] = [$this->read(), null, $now];
+    }
+
+    public function isFollowing(): bool
+    {
+        return $this->followed !== null;
     }
 
     public function stop(): void
     {
-        $this->speed = null;
+        [$this->speed, $this->followed] = [null, null];
         $this->goOn();
     }
 
+    /** Whether it moves without timePasses(). */
     public function isRunning(): bool
     {
-        return $this->speed !== null;
+        return $this->speed !== null || $this->followed !== null;
     }
 
     /** How far a clock that runs should be by now. */
     public function target(): int
     {
-        return $this->from + (int) ((microtime(true) - $this->since) * (float) $this->speed);
+        return $this->followed !== null ? ($this->followed)() : $this->from + (int) ((microtime(true) - $this->since) * (float) $this->speed);
     }
 
     /** How many real seconds a clock that runs needs to get to a time. */

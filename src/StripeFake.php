@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use DateTimeInterface;
 use JonoBuilds\StripeFake\Exceptions\LiveKeyRefused;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Pages\CheckoutElements;
@@ -21,6 +22,9 @@ use Throwable;
 final class StripeFake
 {
     private static ?self $installed = null;
+
+    /** @var array<string, self> The other Stripe accounts of your application, by secret key. */
+    private array $others = [];
 
     private function __construct(
         private readonly FakeHttpClient $client,
@@ -110,7 +114,7 @@ final class StripeFake
         return self::make(null, null, new PageAddresses($server));
     }
 
-    private static function make(?ClientInterface $previous, ?StreamingClientInterface $previousStreaming, PageAddresses $addresses = new PageAddresses): self
+    private static function make(?ClientInterface $previous, ?StreamingClientInterface $previousStreaming, PageAddresses $addresses = new PageAddresses, Calendar $calendar = new Calendar(new Clock)): self
     {
         $events = new Events($addresses);
         $thinEvents = new ThinEvents($events);
@@ -277,6 +281,7 @@ final class StripeFake
             new Search($library),
         ];
         $inside->use($endpoints);
+        $calendar->watch([$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), $sharedTokens, $quotes, $disputes, $balance, $payouts, $topUps, $issuedPurchases, $reports, $flows, $credits]);
         $client = new FakeHttpClient(
             $endpoints,
             new Expansion($paymentIntents, $billing, $library),
@@ -322,7 +327,7 @@ final class StripeFake
             new Outbox($library, $events, $thinEvents),
             new Pages($library, $billing, $checkout, $paymentLinks, $paymentIntents, $setupIntents, $events, $inside, new Onboarding($library, $accounts, $coreAccounts)),
             new StripeJs($library, $vault, $paymentIntents, $setupIntents, $inside, new CheckoutElements($library, $checkout)),
-            new Calendar(new Clock, [$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), $sharedTokens, $quotes, $disputes, $balance, $payouts, $topUps, $issuedPurchases, $reports, $flows, $credits]),
+            $calendar,
             $timePassing,
             $requestFailures,
             $previous,
@@ -371,6 +376,7 @@ final class StripeFake
             ...$this->paymentIntents->captures->unused(),
             ...$this->refunds->outcomes->unused(),
             ...$this->setupIntents->outcomes->unused(),
+            ...array_merge(...array_map(fn (self $other): array => $other->problems(), array_values($this->others))),
         ];
     }
 
@@ -477,6 +483,66 @@ final class StripeFake
     }
 
     /**
+     * Another Stripe account of your application, with everything that belongs to it. Requests with its secret key go there, and those
+     * with any other key to the first account. The accounts share the time.
+     *
+     * @link https://docs.stripe.com/get-started/account/multiple-accounts
+     *
+     * @param  string  $secretKey  Such as 'sk_test_second'.
+     */
+    public function accountWithKey(#[SensitiveParameter] string $secretKey): self
+    {
+        $first = self::$installed ?? $this;
+        $key = ApiKey::from($secretKey);
+        if ($key->isLive) {
+            throw LiveKeyRefused::key($key->redacted);
+        }
+        $other = $first->others[$secretKey] ?? self::make(null, null, calendar: $first->calendar);
+        $first->others[$secretKey] = $other;
+        $first->client->others[$secretKey] = $other->client;
+
+        return $other;
+    }
+
+    /**
+     * The day on which your test takes place. Call it before anything else happens in the fake. From there the time goes on as usual.
+     *
+     * @param  DateTimeInterface|string  $time  Such as '2027-01-31 09:00'.
+     */
+    public function timeStartsAt(DateTimeInterface|string $time): void
+    {
+        if (! $this->isUntouched()) {
+            throw new StripeFakeException('Call timeStartsAt() before your application asks anything of Stripe. After that, use timePasses().');
+        }
+        $start = is_string($time) ? strtotime($time) : $time->getTimestamp();
+        if ($start === false) {
+            throw new StripeFakeException('PHP does not understand this time. Write it such as 2027-01-31 09:00.');
+        }
+        $this->calendar->clock->startAt($start);
+    }
+
+    /**
+     * From now on the time is that of your application's own clock. When a test moves that one, Stripe does everything that was due by then,
+     * at the next request or when the test asks for events or money. It never goes back, except before anything has happened.
+     *
+     * @param  callable(): DateTimeInterface  $now  Such as now(...) in Laravel.
+     */
+    public function timeFollows(callable $now): void
+    {
+        $this->catchUp();
+        if ($this->isUntouched()) {
+            $this->calendar->clock->startAt($now()->getTimestamp());
+        }
+        $this->calendar->clock->follow(fn (): int => $now()->getTimestamp());
+        $this->catchUp();
+    }
+
+    private function isUntouched(): bool
+    {
+        return $this->client->requests === [] && $this->events->sent === [] && array_filter($this->others, fn (self $other): bool => ! $other->isUntouched()) === [];
+    }
+
+    /**
      * Time goes by, and Stripe does everything that it does by itself: it renews subscriptions, tries failed payments again, ends trials, and
      * lets Checkout Sessions and holds expire. The clock of your test does not move.
      *
@@ -501,7 +567,7 @@ final class StripeFake
         $this->calendar->clock->run($speed);
     }
 
-    /** Nothing happens by itself any more. Stripe stays at the time that it has got to. */
+    /** Nothing happens by itself any more, after timeRuns() or timeFollows(). Stripe stays at the time that it has got to. */
     public function timeStops(): void
     {
         $this->calendar->clock->stop();
@@ -895,16 +961,22 @@ final class StripeFake
         $this->checkout->requiresAddress = true;
     }
 
-    /** What a customer does on the page of a Checkout Session, such as paying. */
+    /**
+     * What a customer does on the page of a Checkout Session, such as paying.
+     *
+     * @param  string  $session  Its ID, or the address that your application sends the customer to.
+     */
     public function checkout(string $session): CheckoutPage
     {
-        return new CheckoutPage($this->checkout, $session);
+        return new CheckoutPage($this->checkout, Checkout::idIn($session));
     }
 
     /**
      * A customer opens a payment link, which gives them a Checkout Session of their own. Its ID is in the "id" of the page.
      *
      * @link https://docs.stripe.com/payment-links
+     *
+     * @param  string  $link  Its ID, or its address.
      */
     public function openPaymentLink(string $link): CheckoutPage
     {
