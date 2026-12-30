@@ -49,6 +49,7 @@ function signatureOf(ReflectionMethod $method): string
     $type = fn (?ReflectionType $type): string => (string) preg_replace('/[\w\\\\]+\\\\/', '', str_replace('self', 'StripeFake', (string) $type));
     $value = fn (mixed $value): string => match (true) {
         $value === null => 'null',
+        is_array($value) && array_is_list($value) => '['.implode(', ', array_map(fn (mixed $one): string => var_export($one, true), $value)).']',
         is_array($value) => '['.implode(', ', array_map(fn (mixed $one, int|string $key): string => var_export($key, true).' => '.var_export($one, true), $value, array_keys($value))).']',
         default => var_export($value, true),
     };

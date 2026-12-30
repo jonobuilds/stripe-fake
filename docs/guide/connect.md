@@ -70,6 +70,18 @@ For an `automatic_async` payment, Stripe makes the transfer and the fee a moment
 
 Stripe sends `application_fee.created` after `payment_intent.succeeded`, and so does the fake. For an `automatic_async` payment, `transfer.created` comes after it too.
 
+Reversing a transfer works even when the connected account has paid the money out already, because most platforms have connected reserves. If yours has none, call `$stripe->connectedAccount($id)->hasNoReserves()`, and the reversal fails with `balance_insufficient`.
+
+## Two platforms <Badge type="info" text="Since 0.14.0" /> {#two-platforms}
+
+An application can use two Stripe accounts, each with its own secret key. Without more, all keys share the same data. The `accountWithKey` method keeps one apart, and returns a fake for it:
+
+```php
+$second = $stripe->accountWithKey('sk_test_second');
+
+expect($second)->toHaveCaptured(2000, 'eur');
+```
+
 ## Accounts in the v2 API
 
 From stripe-php 19.1, `/v2/core/accounts` makes one account that can be a customer, take payments (`merchant`) and receive transfers (`recipient`):

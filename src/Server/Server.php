@@ -29,7 +29,8 @@ use Throwable;
  *
  * POST /_fake/webhooks sends every event of a key to an address: {"url": "http://localhost:3000/webhooks", "secret": "whsec_test"}.
  *
- * GET /_fake/webhooks answers how the deliveries went, once all have ended. POST /_fake/webhooks/retry first repeats those that failed.
+ * GET /_fake/webhooks answers how the deliveries went, once all have ended. POST /_fake/webhooks/retry first repeats those that failed, which
+ * Stripe also does by itself while time passes.
  *
  * It also shows the pages that Stripe has for customers, such as that of Checkout, to a browser. The addresses in its answers lead there.
  *
@@ -90,7 +91,14 @@ final class Server
     /** @return list<Delivery> The webhooks to send now. */
     public function due(): array
     {
-        return array_merge(...array_map(fn (Webhooks $of): array => $of->due(), array_values($this->webhooks)));
+        $due = array_merge(...array_map(fn (Webhooks $of): array => $of->due(), array_values($this->webhooks)));
+        foreach ($this->webhooks as $key => $of) {
+            if ($of->haveFailed()) {
+                $this->as((string) $key, fn () => $of->noteFailures());
+            }
+        }
+
+        return $due;
     }
 
     /** Null when the connection should break instead. */
@@ -279,7 +287,12 @@ final class Server
 
     private function webhooksOf(string $key): Webhooks
     {
-        return $this->webhooks[$key] ??= new Webhooks($this->fakeOf($key)->outbox(), $this->forwards);
+        if (! isset($this->webhooks[$key])) {
+            $fake = $this->fakeOf($key);
+            $fake->expect($this->webhooks[$key] = new Webhooks($fake->outbox(), $this->forwards));
+        }
+
+        return $this->webhooks[$key];
     }
 
     /**

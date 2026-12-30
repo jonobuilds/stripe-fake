@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\SignedWebhook;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\OpenApi;
 use JonoBuilds\StripeFake\Tests\Version;
@@ -384,4 +385,83 @@ it('sends events in the shape that the OpenAPI specification gives', function ()
             expect(OpenApi::differences((string) json_encode($object), $object->object))->toBe([]);
         }
     }
+});
+
+// An application that makes an invoice paid and then a note about it, as real ones do.
+it('delivers every event in order, also those that the application causes', function () {
+    $sent = [];
+    $deliver = function (SignedWebhook $webhook, WebhookEvent $event) use (&$sent): void {
+        $sent[] = Webhook::constructEvent($webhook->payload, $webhook->signature, 'whsec_test')->type;
+        if ($event->type === 'customer.created') {
+            stripe()->customers->update($event->decoded()->data->object->id, ['name' => 'Ada']);
+        }
+    };
+    stripe()->customers->create();
+    stripe()->products->create(['name' => 'Pro']);
+    $delivered = $this->fake->deliverWebhooks($deliver);
+
+    expect($sent)->toBe(['customer.created', 'product.created', 'customer.updated'])
+        ->and(array_map(fn (WebhookEvent $event): string => $event->type, $delivered))->toBe($sent)
+        ->and($this->fake->deliverWebhooks($deliver))->toBe([]);
+
+    stripe()->customers->create();
+    stripe()->products->create(['name' => 'Basic']);
+    expect($this->fake->deliverWebhooks(fn () => null, types: ['product.created']))->toHaveCount(1)
+        ->and($this->fake->deliverWebhooks($deliver))->toBe([]);
+});
+
+it('begins again with a webhook that the application refused', function () {
+    stripe()->customers->create();
+    stripe()->products->create(['name' => 'Pro']);
+    $sent = [];
+    $deliver = function (SignedWebhook $webhook, WebhookEvent $event) use (&$sent): void {
+        $sent[] = $event->type;
+        count($sent) === 2 && throw new RuntimeException('500');
+    };
+
+    expect(fn () => $this->fake->deliverWebhooks($deliver))->toThrow(RuntimeException::class);
+    $this->fake->deliverWebhooks($deliver);
+    expect($sent)->toBe(['customer.created', 'product.created', 'product.created']);
+});
+
+it('leaves a delivery inside another one to that', function () {
+    stripe()->customers->create();
+    stripe()->products->create(['name' => 'Pro']);
+    $sent = [];
+    $deliver = function (SignedWebhook $webhook, WebhookEvent $event) use (&$sent, &$deliver): void {
+        $sent[] = $event->type;
+        expect($this->fake->deliverWebhooks($deliver))->toBe([]);
+    };
+    $this->fake->deliverWebhooks($deliver);
+
+    expect($sent)->toBe(['customer.created', 'product.created']);
+});
+
+// https://docs.stripe.com/webhooks/versioning
+it('shows events in the version of the webhook endpoint', function () {
+    $this->fake->webhooksHaveVersion('2024-06-20');
+    stripe()->refunds->create(['payment_intent' => paid()]);
+    $event = $this->fake->lastEvent('payment_intent.succeeded')->decoded();
+
+    expect($event->api_version)->toBe('2024-06-20')
+        ->and($event->data->object)->toHaveProperty('invoice')
+        ->and(eventTypes())->not->toContain('refund.created')
+        ->and($this->fake->lastEvent('charge.refunded')->decoded()->data->previous_attributes->amount_refunded)->toBe(0)
+        ->and(fn () => $this->fake->webhooksHaveVersion('2019-01-01'))->toThrow(StripeFakeException::class, '2023-08-16');
+});
+
+// https://docs.stripe.com/payments/cards/overview#automatic-card-updates "If the card update includes a new card number, the fingerprint changes."
+it('renews a saved card', function () {
+    $id = savedCard(customer());
+    $before = stripe()->paymentMethods->retrieve($id)->card;
+    $year = (int) date('Y') + 5;
+    $event = $this->fake->renewCard($id, 6, $year, '9876');
+    $card = stripe()->paymentMethods->retrieve($id)->card;
+
+    expect([$event->type, $card->exp_month, $card->exp_year, $card->last4])->toBe(['payment_method.automatically_updated', 6, $year, '9876'])
+        ->and($card->fingerprint)->not->toBe($before->fingerprint)
+        ->and($event->decoded()->data->previous_attributes->card->last4)->toBe('4242')
+        ->and($event->decoded()->request->id)->toBeNull()
+        ->and(fn () => $this->fake->renewCard('pm_none', 1, $year))->toThrow(StripeFakeException::class, 'pm_none')
+        ->and(fn () => $this->fake->renewCard($id, 13, $year))->toThrow(StripeFakeException::class, 'month');
 });

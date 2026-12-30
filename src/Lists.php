@@ -17,7 +17,7 @@ final readonly class Lists implements Endpoints
 {
     /** What each list contains, and which field each filter looks at. */
     private const LISTS = [
-        '/v1/balance_transactions' => ['balance_transaction', ['currency' => 'currency', 'payout' => 'payout', 'source' => 'source', 'type' => 'type']],
+        '/v1/balance_transactions' => ['balance_transaction', ['currency' => 'currency', 'payout' => '', 'source' => 'source', 'type' => 'type']],
         '/v1/charges' => ['charge', ['customer' => 'customer', 'payment_intent' => 'payment_intent', 'transfer_group' => 'transfer_group']],
         '/v1/customers' => ['customer', ['email' => 'email', 'test_clock' => 'test_clock']],
         '/v1/invoice_payments' => ['invoice_payment', ['invoice' => 'invoice', 'status' => 'status', 'payment' => 'payment']],
@@ -37,7 +37,11 @@ final readonly class Lists implements Endpoints
     {
         $routes = [];
         foreach (self::LISTS as $path => [$kind, $filters]) {
-            $routes["GET {$path}"] = fn (RecordedRequest $request, ApiVersion $version): Response => $this->list($request, $version, "GET {$path}", $kind, $filters);
+            $routes["GET {$path}"] = fn (RecordedRequest $request, ApiVersion $version): Response => $this->list(
+                $request, $version, "GET {$path}", $kind, $filters,
+                // Only the filter knows which payout has the money of a transaction.
+                fn (array $object, array $given): bool => ! isset($given['payout']) || $this->library->record($kind, is_string($object['id']) ? $object['id'] : '', $request->account())?->text('payout') === $given['payout'],
+            );
         }
         $routes['GET /v1/charges/{id}/refunds'] = fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->list(
             $request, $version, 'GET /v1/charges/{id}/refunds', 'refund', [], fn (array $refund): bool => $refund['charge'] === $id,

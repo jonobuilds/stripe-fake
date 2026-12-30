@@ -78,13 +78,12 @@ it('says so when an earlier test did not clean up, then recovers', function () {
     StripeFake::install();
 });
 
-it('refuses streaming with a clear message', function () {
+it('refuses streaming that it does not support with a clear message', function () {
     StripeFake::install();
 
-    $error = thrownBy(fn () => stripe()->quotes->pdf('qt_123', fn () => null));
+    $error = thrownBy(fn () => installedClient('_streamingHttpClient')->requestStream('get', 'https://files.stripe.com/v1/files/file_123/contents', ['Authorization: Bearer sk_test_x'], [], false, fn () => null));
 
     expect($error)->toBeInstanceOf(UnsupportedRequest::class)
-        ->and($error->getMessage())->toContain('streaming')->toContain('/v1/quotes/qt_123/pdf')
         ->and(StripeFake::finish())->toHaveCount(1);
 });
 

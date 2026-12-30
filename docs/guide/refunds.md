@@ -50,6 +50,14 @@ $stripe->lastRefund()->fails('lost_or_stolen_card');
 
 A failed refund does not count as refunded. The [`fails` method](/reference/api/later#last-refund-fails) lists every reason.
 
-::: tip Stripe's test cards for refunds
-`pm_card_pendingRefund` and `pm_card_refundFail` work too. Time does not pass in a test, so call `succeeds` or `fails` yourself to finish them.
+## Reference numbers <Badge type="info" text="Since 0.14.0" /> {#reference-numbers}
+
+A customer can ask their bank for a refund by its reference number. Stripe adds that to `destination_details` a while after the refund, and sends `refund.updated`:
+
+```php
+$event = $stripe->lastRefund()->getsReference();
+```
+
+::: tip When time passes
+Refunds also move on by themselves with [`timePasses`](/guide/time): a pending one succeeds, one with `pm_card_refundFail` fails, and the refund of a card gets its reference number.
 :::

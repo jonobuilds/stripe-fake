@@ -34,6 +34,18 @@ final class StripeError extends Exception
     }
 
     /**
+     * With the address of the request in the Dashboard. An answer that is repeated for the same idempotency key keeps the first one.
+     *
+     * Checked in Stripe test mode on 2026-12-30.
+     */
+    public function loggedAs(string $request, string $account, bool $isBelowV2): self
+    {
+        $logs = "https://dashboard.stripe.com/{$account}/test/".($isBelowV2 ? 'logs/' : 'workbench/logs?object=');
+
+        return new self($this->status, $this->error + ['request_log_url' => $logs.$request], $this->storage, $this->headers);
+    }
+
+    /**
      * The code and the header are documented. The type is not, and it cannot be checked without flooding Stripe.
      *
      * @link https://docs.stripe.com/rate-limits#rate-limited-responses
@@ -46,6 +58,18 @@ final class StripeError extends Exception
             'code' => 'rate_limit',
             'message' => 'Too many requests hit the API too quickly.',
         ], headers: ['Stripe-Rate-Limited-Reason' => 'global-rate']);
+    }
+
+    /**
+     * Something went wrong at Stripe. It asks not to repeat the request, because the same key would get the same answer.
+     *
+     * @link https://docs.stripe.com/error-low-level#server-errors
+     */
+    public static function ofStripe(int $status, bool $isBelowV2): self
+    {
+        $message = 'An unknown error occurred. stripe-fake planned this.';
+
+        return new self($status, $isBelowV2 ? ['code' => 'api_error', 'message' => $message] : ['type' => 'api_error', 'message' => $message], ErrorStorage::Saved, ['Stripe-Should-Retry' => 'false']);
     }
 
     /**

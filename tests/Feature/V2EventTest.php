@@ -126,7 +126,8 @@ describe('events below v2', function () {
         $error = thrownBy(fn () => stripe()->v2->core->events->retrieve($id));
 
         expect($error->getHttpStatus())->toBe(404)
-            ->and($error->getJsonBody()['error'])->toBe(['code' => 'not_found', 'message' => "No such event: '{$id}'"]);
+            ->and($error->getJsonBody()['error'])->toMatchArray(['code' => 'not_found', 'message' => "No such event: '{$id}'"])
+            ->and($error->getJsonBody()['error']['request_log_url'])->toEndWith('/test/logs/'.$error->getRequestId());
     });
 
     // https://docs.stripe.com/events/how-events-work#thin-events

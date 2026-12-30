@@ -14,6 +14,9 @@ final class TestCards
     /** Stripe makes its refunds pending at first. */
     public const PENDING_REFUND = 'pm_card_pendingRefund';
 
+    /** Its refund succeeds, and fails some minutes later. */
+    public const REFUND_FAILS = 'pm_card_refundFail';
+
     /** Its bank refuses to hold more than at first. */
     public const NEVER_INCREASED = 'pm_card_credit_disableEnterpriseCardFeatures';
 
@@ -45,9 +48,9 @@ final class TestCards
         'pm_card_diners' => ['diners', '0004', 'credit', 'US'],
         'pm_card_jcb' => ['jcb', '0000', 'credit', 'JP'],
         'pm_card_unionpay' => ['unionpay', '0005', 'credit', 'CN'],
-        // The refund of the second one fails some minutes later. In a test, lastRefund()->fails() is that moment.
+        // The refund of the second one fails some minutes later. In a test, lastRefund()->fails() is that moment, or timePasses().
         self::PENDING_REFUND => ['visa', '7726', 'credit', 'US'],
-        'pm_card_refundFail' => ['visa', '5126', 'credit', 'US'],
+        self::REFUND_FAILS => ['visa', '5126', 'credit', 'US'],
         'pm_card_bypassPending' => ['visa', '0077', 'credit', 'US'], // Its money is available at once.
         // They answer to a higher authorisation: https://docs.stripe.com/payments/incremental-authorization#test-your-integration
         'pm_card_debit_incrementalAuthAuthorized' => ['visa', '0063', 'credit', 'US'],
@@ -109,7 +112,7 @@ final class TestCards
         '4000000000009979' => 'pm_card_visa_chargeDeclinedStolenCard',
         '4000000000000069' => 'pm_card_chargeDeclinedExpiredCard',
         '4000000000000119' => 'pm_card_chargeDeclinedProcessingError',
-        '4000000000005126' => 'pm_card_refundFail',
+        '4000000000005126' => self::REFUND_FAILS,
     ];
 
     /** The numbers that a customer types on a page. https://docs.stripe.com/testing#cards */

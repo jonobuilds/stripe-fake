@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
-use Stripe\BaseStripeClient;
+use Stripe\Stripe;
 use Stripe\StripeClient;
 
 beforeEach(function () {
@@ -88,4 +88,58 @@ it('stops the test for what it does not model', function (array $config, string 
         ->and(StripeFake::finish())->toHaveCount(1)->{0}->toContain($names);
 })->with(fn () => [
     'not an account ID' => [['stripe_account' => 'shop'], 'Stripe-Account'],
-] + (! str_contains((string) file_get_contents((string) (new ReflectionClass(BaseStripeClient::class))->getFileName()), 'stripe_context') ? [] : ['context' => [['stripe_context' => 'acct_1'], 'Stripe-Context']]));
+]);
+
+/** A request with headers that older releases of stripe-php have no option for. */
+function withHeaders(array $headers, string $key = 'sk_test_x'): array
+{
+    [$body, $status] = installedClient()->request('post', 'https://api.stripe.com/v1/customers', ["Authorization: Bearer {$key}", 'Stripe-Version: '.Stripe::getApiVersion(), ...$headers], [], false);
+
+    return [$status, json_decode($body, true)];
+}
+
+// Checked in Stripe test mode on 2026-12-30: your own account can be named too, also twice.
+it('takes the account from Stripe-Context', function () {
+    $own = stripe()->accounts->retrieve()->id;
+    $count = fn (?string $account): int => count(stripe()->customers->all([], $account === null ? [] : ['stripe_account' => $account])->data);
+
+    withHeaders(["Stripe-Context: {$own}"]);
+    withHeaders(["Stripe-Context: {$own}/{$own}"]);
+    withHeaders(['Stripe-Context: acct_1']);
+    withHeaders(['Stripe-Context: acct_1/acct_2', 'Stripe-Account: acct_3']);
+
+    expect(array_map($count, [null, 'acct_1', 'acct_2', 'acct_3']))->toBe([2, 1, 1, 0])
+        ->and($this->fake->requests()[4]->account())->toBe('acct_1/acct_2');
+});
+
+// https://docs.stripe.com/get-started/account/orgs/setup
+it('needs to know the account of an organization', function () {
+    withHeaders(['Stripe-Context: acct_shop'], 'sk_org_test_x');
+    withHeaders(['Stripe-Context: acct_shop/acct_1'], 'sk_org_test_x');
+
+    expect(stripe()->customers->all()->data)->toHaveCount(1)
+        ->and(stripe()->customers->all([], ['stripe_account' => 'acct_1'])->data)->toHaveCount(1)
+        ->and(thrownBy(fn () => withHeaders([], 'sk_org_test_x'))->getMessage())->toContain('Stripe-Context')
+        ->and(thrownBy(fn () => withHeaders(['Stripe-Context: acct_other'], 'sk_org_test_x'))->getMessage())->toContain('acct_other')
+        ->and(StripeFake::finish())->toHaveCount(2);
+});
+
+it('keeps the accounts of two secret keys apart, with one time', function () {
+    $second = $this->fake->accountWithKey('sk_test_second');
+    stripe()->customers->create(['name' => 'First']);
+    stripe('sk_test_second')->customers->create(['name' => 'Second']);
+    $trial = fn (string $key) => stripe($key)->customers->all()->data;
+
+    expect($trial('sk_test_second')[0]->name)->toBe('Second')
+        ->and($trial('sk_test_other')[0]->name)->toBe('First')
+        ->and($second->requests())->toHaveCount(2)
+        ->and($second->lastEvent('customer.created')->decoded()->data->object->name)->toBe('Second')
+        ->and($this->fake->accountWithKey('sk_test_second'))->toBe($second);
+
+    $session = stripe('sk_test_second')->checkout->sessions->create(['mode' => 'setup', 'currency' => 'gbp', 'success_url' => 'https://example.com']);
+    $this->fake->timePasses('25 hours');
+    expect(stripe('sk_test_second')->checkout->sessions->retrieve($session->id)->status)->toBe('expired');
+
+    thrownBy(fn () => stripe('sk_test_second')->request('get', '/v1/nothing', [], []));
+    expect(StripeFake::finish())->toHaveCount(1);
+});

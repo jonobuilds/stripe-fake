@@ -43,11 +43,22 @@ $client->subscriptions->retrieve($subscription->id)->status; // past_due
 
 ### The clock of your test
 
-Only the fake moves on. The clock of your application stays where it is, so move that too when your code compares dates. In Laravel:
+With `timePasses`, only the fake moves on. The clock of your application stays where it is. When your code compares dates, let the fake follow that clock instead, and move it as you always do. In Laravel:
 
 ```php
-$this->travel(31)->days();
-$stripe->timePasses('31 days');
+$stripe->timeFollows(now(...)); // since 0.14.0
+
+$this->travel(31)->days(); // Stripe does everything that is due by then
+```
+
+The fake catches up at the next request, and when you look at its events or money.
+
+### A test on a fixed day <Badge type="info" text="Since 0.14.0" /> {#a-fixed-day}
+
+Use the `timeStartsAt` method for a test that depends on the date, such as a subscription that begins on the last day of a month. Call it before anything else:
+
+```php
+$stripe->timeStartsAt('2027-01-31 09:00');
 ```
 
 Webhooks that you sign with `signedWith` still carry the real time, so your application accepts them.
@@ -65,7 +76,11 @@ Webhooks that you sign with `signedWith` still carry the real time, so your appl
 | An invoice with `auto_advance` is collected | an hour after it was made |
 | A subscription with an unpaid invoice that was sent is `past_due` | on the due date |
 | A Checkout Session expires | at its `expires_at`, normally after 24 hours |
-| A payment that is on hold is cancelled | after seven days |
+| A payment that is on hold is cancelled, or ends with the part that was captured | after seven days |
+| A refund of a card gets its reference number, and a pending refund succeeds or fails | after seconds or minutes, as in Stripe test mode. A refund that waits for money in your balance fails after 45 days |
+| Stripe pays out by itself, if you call [`paysOutAutomatically`](/guide/balance#payouts) | on the days of the payout schedule |
+| [Global Payouts](/guide/global-payouts) start, are reviewed and arrive, fail or come back, as their test account says | an instant payout after a minute, any other after a day. A planned one starts at 09:00 on its day |
+| The local server sends a failed webhook again | after half an hour, one hour and two hours |
 | A quote is cancelled, and a [shared payment token](/guide/shared-payments) expires | at its `expires_at` |
 | A direct debit is paid or fails, as its [test account](/guide/payment-methods#direct-debits) says | after five days |
 | A dispute without an answer is lost | after its deadline |
