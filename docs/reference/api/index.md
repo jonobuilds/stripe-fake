@@ -66,6 +66,7 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | --- | --- |
 | [`browser()`](./customers#browser) | Pays with Stripe.js, by card or another payment method. |
 | [`browserSetup()`](./customers#browser-setup) | Saves a card or a bank account with Stripe.js. |
+| [`browserAuthentication()`](./customers#browser-authentication) | Answers the bank for 3D Secure without a payment. |
 | [`checkout()`](./customers#checkout) | Fills in the page of a Checkout Session. |
 | [`openPaymentLink()`](./customers#open-payment-link) | Opens a payment link. |
 

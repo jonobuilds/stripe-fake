@@ -19,6 +19,8 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - Bank accounts and cards other than [Stripe's test ones](https://docs.stripe.com/testing), so that no real number ends up in a test.
 - `payment_method_options[card][moto]` for payments by phone or post, and a card saved with `usage=single_use`. Stripe refuses both unless it has allowed them for your account.
 - `mandate_options` for cards from India, whose rules depend on the bank.
+- 3D Secure without a payment that ends as `abandoned` or `informational`. Stripe does not document when that happens, and no test card does it.
+- The event `source.chargeable` that Stripe sends when a top-up names a bank account in `source`.
 - Saving `crypto` with `usage=on_session`. Stripe does not document it.
 - What Klarna makes of `on_demand` and `subscriptions`. Stripe does not show it.
 - Resolving a shared payment token for another payment processor, which gets the number of a real card, and Link Agent Wallet.
@@ -99,6 +101,7 @@ Most of the fake was compared with Stripe test mode, on every [API version that 
 - [payment methods that open a page](/guide/payment-methods#klarna-ideal-and-others-that-open-a-page) after the customer has gone there, for [some of them](/reference/unconfirmed#payment-methods-that-open-a-page)
 - `boleto`, `promptpay`, `sequra` and `swish`, direct debits in New Zealand and bank transfers in Mexican pesos, because Stripe refused them in every account used for the comparison
 - refunds of payments by `konbini` and of bank transfers in yen, because Stripe asks the customer by email and does not send such emails from a sandbox
+- refunds that expire, and the tax that a payment with a calculation records, because Stripe calculates only a few taxes a day in a sandbox
 - refunds that fail later, for other payments than by card
 - connected accounts made with `/v1/accounts`, and the fees and transfers of subscriptions, invoices, Checkout and quotes. Those of payments, and accounts below `/v2`, were compared
 - reviews, which no test card opens

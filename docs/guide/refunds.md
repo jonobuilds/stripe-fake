@@ -65,6 +65,12 @@ $stripe->lastRefund()->succeeds();
 
 Until the customer answers, your code can still cancel the refund.
 
+A customer who never answers lets the refund expire. Stripe has an endpoint for that in test mode, and so does the fake <Badge type="info" text="Since 0.15.0" />:
+
+```php
+$client->testHelpers->refunds->expire($refund->id); // failed
+```
+
 ## Refunds of direct debits
 
 Your code can refund a direct debit while it is still `processing`. The refund is `pending`. It goes on once the money arrives, and fails when the bank refuses the debit.

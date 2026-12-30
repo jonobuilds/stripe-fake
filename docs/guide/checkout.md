@@ -36,6 +36,19 @@ $stripe->checkout($session->id)->completes('pm_bacsDebit_success');
 
 After a direct debit the session is `complete` but `unpaid`. Finish it with [`lastPayment()->settles()`](/guide/payment-methods#direct-debits).
 
+### Options for each payment method <Badge type="info" text="Since 0.15.0" /> {#options-for-each-payment-method}
+
+The page follows `payment_method_options`, `excluded_payment_method_types` and `payment_method_configuration` of the session. A card that `restrictions` block, or a type that the session leaves out, stops the test:
+
+```php
+$session = $client->checkout->sessions->create([
+    // ...
+    'payment_method_options' => ['card' => ['restrictions' => ['brands_blocked' => ['american_express']]]],
+]);
+
+$stripe->checkout($session->id)->completes('pm_card_amex'); // stops the test
+```
+
 ## Sessions that are not paid
 
 Use the `declines` method when the bank turns the card down. The page stays open, so the customer can try again:
@@ -82,6 +95,26 @@ When the page asks for a shipping address and your test gives none, `completes` 
 ```php
 $stripe->requiresShippingAddress();
 ```
+
+## Changing an open session <Badge type="info" text="Since 0.15.0" /> {#changing-an-open-session}
+
+Your application can change a session while the customer looks at it. The fake checks each change as Stripe does, and the customer then pays the new total:
+
+```php
+$client->checkout->sessions->update($session->id, [
+    'shipping_options' => [['shipping_rate' => $express->id]],
+]);
+
+$stripe->checkout($session->id)->completes();
+```
+
+| Change | Which sessions |
+| --- | --- |
+| `shipping_options` | all with `mode=payment` |
+| `line_items` | those for your own page, with `ui_mode=elements`. The request gives the whole new list, and a line that is not in it is gone |
+| `payment_intent_data` | the same, with `mode=payment` |
+| `collected_information` | those with `permissions[update_shipping_details]=server_only` and `shipping_address_collection` |
+| `metadata` | all, also after the session is complete or expired |
 
 ## Subscriptions with a trial
 

@@ -15,16 +15,17 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 
 | Endpoint | What works | Notes |
 | --- | --- | --- |
-| `payment_intents` | Create, retrieve, update, list, search, `apply_customer_balance`, `cancel`, `capture`, `confirm`, `increment_authorization`, `verify_microdeposits` | Cards, direct debits (such as `bacs_debit`, `sepa_debit`, `us_bank_account`), bank transfers (`customer_balance`), and [types that open another page](/guide/payment-methods#all-the-types), such as `klarna`. What can still change after an attempt depends on the status, as at Stripe. |
+| `payment_intents` | Create, retrieve, update, list, search, `apply_customer_balance`, `cancel`, `capture`, `confirm`, `increment_authorization`, `verify_microdeposits`, `amount_details_line_items` | Cards, direct debits (such as `bacs_debit`, `sepa_debit`, `us_bank_account`), bank transfers (`customer_balance`), and [types that open another page](/guide/payment-methods#all-the-types), such as `klarna`. What can still change after an attempt depends on the status, as at Stripe. |
 | `charges` | Create, retrieve, update, list, search, `refunds`, `capture` | Payments make them. `create` is always an error, because Stripe no longer takes cards for it. |
-| `refunds` | Create, retrieve, update, list, `cancel` | `cancel` works for a refund that [waits for the customer](/guide/refunds#refunds-that-need-the-customer). For any other it is an error, as at Stripe. |
+| `refunds` | Create, retrieve, update, list, `cancel`, `test_helpers/refunds/expire` | `cancel` and `expire` work for a refund that [waits for the customer](/guide/refunds#refunds-that-need-the-customer). For any other it is an error, as at Stripe. |
 | `disputes` | Retrieve, update, list, `close` |  |
+| `three_d_secure/authentications` | Create, retrieve, list, `submit`, `cancel` | [3D Secure without a payment](/guide/payments#3d-secure-without-a-payment). |
 | `reviews` | Retrieve, list, `approve` |  |
 | `balance` | Retrieve | Fees are 0. |
 | `balance_transactions` | Retrieve, list |  |
 | `balance_settings` | Retrieve, update |  |
 | `payouts` | Create, retrieve, update, list, `cancel`, `reverse` |  |
-| `topups` | Create, retrieve, update, list, `cancel` |  |
+| `topups` | Create, retrieve, update, list, `cancel` | `source` takes the bank account token `btok_us_verified`. |
 
 ## Payment methods
 
@@ -94,7 +95,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 
 | Endpoint | What works | Notes |
 | --- | --- | --- |
-| `checkout/sessions` | Create, retrieve, update, list, `line_items`, `expire` |  |
+| `checkout/sessions` | Create, retrieve, update, list, `line_items`, `expire` | [What can change](/guide/checkout#changing-an-open-session) while a session is open. |
 | `payment_links` | Create, retrieve, update, list, `line_items` |  |
 
 ## Tax
@@ -103,6 +104,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | --- | --- | --- |
 | `tax/calculations` | Create, retrieve, `line_items` | Needs `chargesTax()`, or `chargesSalesTax()` for `tax_breakdown` of a line. |
 | `tax/transactions` | Retrieve, `line_items`, `create_from_calculation`, `create_reversal` |  |
+| `tax/associations` | `find` | The tax that a [payment with a calculation](/guide/payments#tax-of-a-payment) recorded. |
 | `tax/registrations` | Create, retrieve, update, list |  |
 | `tax/settings` | Retrieve, update |  |
 | `tax/locations` | Create, retrieve, list |  |

@@ -156,6 +156,13 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | The error of a payment with a bank account whose tokenized number ended | 400 `bank_account_unusable` | the code is documented, and the rest is not |
 | `related_person` with a person who does not exist | 400 `resource_missing` | only the errors about the account were compared |
 
+## Tax of payments
+
+| Situation | What the fake answers | Why it is uncertain |
+| --- | --- | --- |
+| The tax that a payment with `hooks[inputs][tax][calculation]` records, and takes back with a refund | it follows the documentation | Stripe calculates only a few taxes a day in a sandbox |
+| The `reference` of the tax that comes back when a refund fails | the ID of the refund with `_failed` | Stripe does not document it |
+
 ## Webhook events
 
 | Situation | What the fake answers | Why it is uncertain |
