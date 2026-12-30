@@ -8,7 +8,7 @@ use Closure;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 
 /**
- * The bank accounts that connected accounts are paid out to.
+ * The bank accounts and debit cards that connected accounts are paid out to.
  *
  * Follows Stripe's documentation. It was not compared with Stripe test mode, which needs an account that is signed up for Connect.
  *
@@ -26,7 +26,42 @@ final readonly class ExternalAccounts implements Endpoints
         'btok_us_verified_debitNotAuthorized', 'btok_us_verified_invalidCurrency', 'btok_gb',
     ];
 
-    public function __construct(private Library $library, private Events $events, private Accounts $accounts) {}
+    /** What an update can change. */
+    private const CHANGES = [
+        'bank_account' => ['account_holder_name', 'account_holder_type', 'account_type', 'default_for_currency', 'metadata'],
+        'card' => ['address_city', 'address_country', 'address_line1', 'address_line2', 'address_state', 'address_zip', 'default_for_currency', 'exp_month', 'exp_year', 'metadata', 'name'],
+    ];
+
+    public function __construct(private Library $library, private Events $events, private Accounts $accounts)
+    {
+        $library->shelve('external_account', fn (?string $account): array => self::listed($library, $account));
+    }
+
+    /**
+     * As the list has them from its end: the default ones first, and then the newest. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @return array<string, Record>
+     */
+    public static function listed(Library $library, ?string $account): array
+    {
+        $all = self::all($library, $account);
+
+        return array_filter($all, fn (Record $one): bool => ! $one->is('default_for_currency')) + $all;
+    }
+
+    /** @return array<string, Record> The bank accounts and debit cards of an account, oldest first. */
+    public static function all(Library $library, ?string $account): array
+    {
+        $all = $library->records('bank_account', $account) + $library->records('card', $account);
+        uasort($all, fn (Record $one, Record $other): int => $one->madeAt <=> $other->madeAt);
+
+        return $all;
+    }
+
+    public static function one(Library $library, string $id, ?string $account): ?Record
+    {
+        return $library->record('bank_account', $id, $account) ?? $library->record('card', $id, $account);
+    }
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -34,7 +69,7 @@ final readonly class ExternalAccounts implements Endpoints
         return [
             'POST '.self::PATH => $this->create(...),
             'GET '.self::PATH => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => (new Lists($this->library))->list(
-                $request, $version, 'GET '.self::PATH, 'bank_account', ['object' => 'object'], owner: $this->accounts->find($id, $request)->id,
+                $request, $version, 'GET '.self::PATH, 'external_account', ['object' => 'object'], owner: $this->accounts->find($id, $request)->id,
             ),
             'GET '.self::PATH.'/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id, string $bank): Response => new Response(200, $this->find($id, $bank, $request)->toArray($version)),
             'POST '.self::PATH.'/{id}' => $this->update(...),
@@ -66,19 +101,20 @@ final readonly class ExternalAccounts implements Endpoints
     public function add(Record $account, mixed $details, RecordedRequest $request, bool $isDefault, array $metadata = []): Record
     {
         $values = match (true) {
-            is_string($details) => $this->ofToken($details, $request),
+            is_string($details) => $this->ofToken($details, $account),
             is_array($details) => self::ofDetails($details, $request),
             default => throw StripeError::missingParameter('external_account'),
         };
-        $others = array_filter($this->library->records('bank_account', $account->id), fn (Record $other): bool => $other->text('currency') === $values['currency']);
+        $others = array_filter(self::all($this->library, $account->id), fn (Record $other): bool => $other->text('currency') === $values['currency']);
         $isDefault = $isDefault || $others === [];
         foreach ($isDefault ? $others : [] as $other) {
             $other->values['default_for_currency'] = false;
         }
-        $bank = $this->library->add(new Record('bank_account', Id::make('ba'), $account->id, [
+        [$kind, $prefix] = isset($values['brand']) ? ['card', 'card'] : ['bank_account', 'ba'];
+        $bank = $this->library->add(new Record($kind, Id::make($prefix), $account->id, [
+            'available_payout_methods' => ['standard'],
             ...$values,
             'account' => $account->id,
-            'available_payout_methods' => ['standard'],
             'default_for_currency' => $isDefault,
             'metadata' => Metadata::merge([], $metadata),
         ]));
@@ -90,7 +126,7 @@ final readonly class ExternalAccounts implements Endpoints
     /** "providing an external account sets it as the new default external account for its currency, and deletes the old default" */
     public function replaceDefault(Record $account, mixed $details, RecordedRequest $request): void
     {
-        $old = $this->library->records('bank_account', $account->id);
+        $old = self::all($this->library, $account->id);
         $new = $this->add($account, $details, $request, false);
         foreach ($old as $bank) {
             if ($bank->is('default_for_currency') && $bank->text('currency') === $new->text('currency')) {
@@ -106,16 +142,14 @@ final readonly class ExternalAccounts implements Endpoints
         $given = Input::read($request, $version, 'POST '.self::PATH.'/{id}');
         $bank = $this->find($id, $bankId, $request);
         foreach (array_keys($given) as $name) {
-            if (! in_array($name, ['account_holder_name', 'account_holder_type', 'account_type', 'default_for_currency', 'metadata'], true)) {
-                throw UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter for a bank account");
-            }
+            in_array($name, self::CHANGES[$bank->kind], true) || throw StripeError::unknownParameter($name); // Checked in Stripe test mode on 2026-12-30.
         }
         if (($given['default_for_currency'] ?? null) === false && $bank->is('default_for_currency')) {
             throw StripeError::rule('Make another external account the default for this currency instead.', 'default_for_currency');
         }
         $before = clone $bank;
-        $bank->values = Input::merge($bank->values, $given);
-        foreach ($bank->is('default_for_currency') ? $this->library->records('bank_account', $bank->account) : [] as $other) {
+        $bank->values = $bank->kind === 'card' ? PayoutCards::change($bank, $given) : Input::merge($bank->values, $given);
+        foreach ($bank->is('default_for_currency') ? self::all($this->library, $bank->account) : [] as $other) {
             if ($other !== $bank && $other->text('currency') === $bank->text('currency')) {
                 $other->values['default_for_currency'] = false;
             }
@@ -131,7 +165,7 @@ final readonly class ExternalAccounts implements Endpoints
         Input::read($request, $version, 'DELETE '.self::PATH.'/{id}');
         $account = $this->accounts->find($id, $request);
         $bank = $this->find($id, $bankId, $request);
-        $others = array_filter($this->library->records('bank_account', $account->id), fn (Record $other): bool => $other !== $bank && $other->text('currency') === $bank->text('currency'));
+        $others = array_filter(self::all($this->library, $account->id), fn (Record $other): bool => $other !== $bank && $other->text('currency') === $bank->text('currency'));
         if ($bank->is('default_for_currency') && ($others !== [] || $bank->text('currency') === $account->text('default_currency'))) {
             throw StripeError::rule('This is the default external account for its currency. Make another one the default before you delete it.');
         }
@@ -151,24 +185,42 @@ final readonly class ExternalAccounts implements Endpoints
 
     private function find(string $account, string $id, RecordedRequest $request): Record
     {
-        return $this->library->record('bank_account', $id, $this->accounts->find($account, $request)->id) ?? throw StripeError::noSuch(404, 'external account', $id, 'id');
+        return self::one($this->library, $id, $this->accounts->find($account, $request)->id) ?? throw StripeError::noSuch(404, 'external account', $id, 'id');
     }
 
     /** @return array<string, mixed> */
-    private function ofToken(string $token, RecordedRequest $request): array
+    private function ofToken(string $token, Record $account): array
     {
         $made = $this->library->onAnyAccount('token', $token);
         if ($made !== null && $made->map('bank_account') !== []) {
+            if ($made->is('used')) {
+                throw StripeError::rule("The token {$token} was used before, and works only once.", 'external_account', 'token_already_used');
+            }
             $made->values['used'] = true;
 
             return array_diff_key(Library::named($made->map('bank_account')), ['id' => 1, 'object' => 1]);
         }
         if (! in_array($token, self::TOKENS, true)) {
-            throw UnsupportedRequest::detail($request->method, $request->path, "the external account '{$token}', which is no test token for a bank account,");
+            return PayoutCards::ofToken($token, $account) ?? throw StripeError::noSuch(400, 'token', $token, 'external_account');
         }
 
+        return self::ofTestToken($token);
+    }
+
+    public static function isTestToken(string $token): bool
+    {
+        return in_array($token, self::TOKENS, true);
+    }
+
+    /** @return array<string, mixed> */
+    public static function ofTestToken(string $token): array
+    {
         // Checked in Stripe test mode on 2026-12-29.
-        return $token === 'btok_gb' ? ['last4' => '5432', 'routing_number' => '10-88-00', 'status' => 'new'] + self::testBank('GB', 'gbp') : self::testBank();
+        return match (true) {
+            $token === 'btok_gb' => ['last4' => '5432', 'routing_number' => '10-88-00', 'status' => 'new'] + self::testBank('GB', 'gbp'),
+            str_starts_with($token, 'btok_us_verified') => ['available_payout_methods' => ['standard', 'instant']] + self::testBank(), // On 2026-12-30.
+            default => self::testBank(),
+        };
     }
 
     /**
@@ -193,16 +245,17 @@ final readonly class ExternalAccounts implements Endpoints
 
     /**
      * @param  array<array-key, mixed>  $details
+     * @param  string  $of  The parameter that they are in.
      * @return array<string, mixed>
      */
-    public static function ofDetails(array $details, RecordedRequest $request): array
+    public static function ofDetails(array $details, RecordedRequest $request, string $of = 'external_account'): array
     {
         $text = fn (string $name): ?string => is_string($details[$name] ?? null) && $details[$name] !== '' ? $details[$name] : null;
         if (($text('object') ?? 'bank_account') !== 'bank_account') {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'a card as an external account');
+            throw UnsupportedRequest::detail($request->method, $request->path, 'the number of a card as an external account (use a test token, such as tok_visa_debit)');
         }
         foreach (['country', 'currency', 'account_number'] as $name) {
-            $text($name) ?? throw StripeError::missingParameter("external_account[{$name}]");
+            $text($name) ?? throw StripeError::missingParameter("{$of}[{$name}]");
         }
 
         return [

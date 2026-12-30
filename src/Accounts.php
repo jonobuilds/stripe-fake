@@ -372,7 +372,7 @@ final class Accounts implements Endpoints
         $account->values = $this->fields($country, $type);
         $account->values['metadata'] = [];
         $account->values['has_no_country'] = ! isset($given['country']);
-        $account->values['external_accounts'] = new Contents(fn (): array => $this->library->records('bank_account', $account->id), self::PATH."/{$account->id}/external_accounts");
+        $account->values['external_accounts'] = new Contents(fn (): array => ExternalAccounts::listed($this->library, $account->id), self::PATH."/{$account->id}/external_accounts");
         $controller = is_array($given['controller'] ?? null) ? $given['controller'] : [];
         $account->values['controller'] = [
             ...(self::CONTROLLERS[$type] ?? array_replace(self::CONTROLLERS['standard'], $controller)),
@@ -555,7 +555,7 @@ final class Accounts implements Endpoints
     private function has(Record $account, string $name): bool
     {
         if ($name === 'external_account') {
-            return $this->library->records('bank_account', $account->id) !== [];
+            return ExternalAccounts::all($this->library, $account->id) !== [];
         }
         [$first, $second] = explode('.', $name) + [1 => ''];
         if ($first === 'representative') {
@@ -695,7 +695,7 @@ final class Accounts implements Endpoints
 
     private function ensureBank(Record $account): void
     {
-        if ($this->library->records('bank_account', $account->id) === []) {
+        if (ExternalAccounts::all($this->library, $account->id) === []) {
             $bank = $this->addTestBank($account);
             if ($this->events->isListening()) {
                 $this->events->record('account.external_account.created', $bank);

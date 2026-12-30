@@ -79,7 +79,10 @@ final class Specification
      */
     public static function complete(string $kind, array $values, ApiVersion $version): array
     {
-        return self::filled(array_diff_key(self::fields($kind, $version), array_flip(self::HIDDEN[$kind] ?? [])), $values, $version, $kind);
+        // The card that an account is paid out to shows them. Checked in Stripe test mode on 2026-12-30.
+        $hidden = $kind === 'card' && isset($values['account']) ? ['customer', 'networks'] : self::HIDDEN[$kind] ?? [];
+
+        return self::filled(array_diff_key(self::fields($kind, $version), array_flip($hidden)), $values, $version, $kind);
     }
 
     /**

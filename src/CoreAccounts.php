@@ -74,7 +74,7 @@ final class CoreAccounts implements Endpoints
         }, function (Record $known): ?array {
             $account = $this->library->onAnyAccount(self::KIND, $known->id);
 
-            return $account === null ? null : AccountNeeds::inV1(AccountNeeds::of($account->values, $this->persons->representative($account)?->values, $this->library->records('bank_account', $known->id) !== []));
+            return $account === null ? null : AccountNeeds::inV1(AccountNeeds::of($account->values, $this->persons->representative($account)?->values, ExternalAccounts::all($this->library, $known->id) !== []));
         }, fn (Record $gone) => $this->tell($gone, 'disconnected', '', isAsked: false));
     }
 
