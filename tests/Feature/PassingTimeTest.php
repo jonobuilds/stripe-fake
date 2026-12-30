@@ -65,6 +65,17 @@ it('renews every subscription that is due, each on its day', function () {
         ->and(stripe()->customers->create()->created)->toBe(strtotime('2026-03-25 12:00 UTC'));
 });
 
+// https://docs.stripe.com/billing/subscriptions/webhooks The number of days is a setting of the account.
+it('announces a renewal as many days before it as the account says', function () {
+    $this->fake->announcesRenewals(daysBefore: 3);
+    subscribe();
+    $this->fake->timePasses('1 month');
+
+    expect(sentAt('invoice.upcoming'))->toBe('2026-02-12 12:00')
+        ->and(fn () => $this->fake->announcesRenewals(0))->toThrow(StripeFakeException::class, 'at least a day')
+        ->and(fn () => $this->fake->announcesRenewals(7))->toThrow(StripeFakeException::class, 'before the test creates a subscription');
+});
+
 it('leaves the invoice of a renewal a draft for an hour', function () {
     $id = subscribe()->id;
     $this->fake->timePasses('1 month');

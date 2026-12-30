@@ -184,7 +184,7 @@ final class InvoiceItem
     /** @return list<Discount> Those that are not for one invoice only. */
     public function lastingDiscounts(): array
     {
-        return array_values(array_filter($this->discounts, fn (Discount $discount): bool => ! $discount->isOnce()));
+        return Discount::lasting($this->discounts);
     }
 
     /**

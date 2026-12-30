@@ -71,6 +71,15 @@ final class Discount
         return $this->coupon->text('duration') === 'once';
     }
 
+    /**
+     * @param  list<self>  $discounts
+     * @return list<self> Those that are not for one invoice only.
+     */
+    public static function lasting(array $discounts): array
+    {
+        return array_values(array_filter($discounts, fn (self $discount): bool => ! $discount->isOnce()));
+    }
+
     public function appliesAt(int $time): bool
     {
         return $this->end === null || $this->end > $time;

@@ -541,6 +541,17 @@ final class StripeFake
         $this->billing->retries->follow($days);
     }
 
+    /**
+     * For an account with another setting for "Upcoming renewal events": how many days before a renewal invoice.upcoming comes while time
+     * passes. Without this it is seven. Say it before the test creates a subscription.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/webhooks
+     */
+    public function announcesRenewals(int $daysBefore): void
+    {
+        $this->timePassing->announceRenewals($daysBefore);
+    }
+
     /** The next request of any kind, when it should fail before Stripe does anything. */
     public function nextRequest(): NextRequest
     {

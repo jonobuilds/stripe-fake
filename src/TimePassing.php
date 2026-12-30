@@ -21,12 +21,12 @@ final class TimePassing implements Deadlines
     private const DAYS_BEFORE_TRIAL_ENDS = 3;
 
     /**
-     * A setting of the account, "Upcoming renewal events", whose standard value Stripe does not document. It was this in Stripe test mode
-     * on 2026-12-29, where a renewal within that time of the last one was not announced at all.
+     * How many days before a renewal Stripe announces it. A setting of the account, "Upcoming renewal events", whose standard value Stripe does
+     * not document. It was this in Stripe test mode on 2026-12-29, where a renewal within that time of the last one was not announced at all.
      *
      * @link https://docs.stripe.com/billing/subscriptions/webhooks
      */
-    private const DAYS_BEFORE_RENEWAL = 7;
+    private int $daysBeforeRenewal = 7;
 
     /**
      * What the settings of the account do after the last retry. Null when the test has not said so.
@@ -36,6 +36,17 @@ final class TimePassing implements Deadlines
     public ?string $afterLastRetry = null;
 
     public function __construct(private readonly Library $library, private readonly Vault $vault, private readonly Billing $billing, private readonly Renewals $renewals, private readonly SubscriptionSchedules $schedules, private readonly Events $events) {}
+
+    public function announceRenewals(int $days): void
+    {
+        if ($days < 1) {
+            throw new StripeFakeException("Stripe announces a renewal at least a day before it, not {$days} days.");
+        }
+        if ($this->billing->allSubscriptions() !== []) {
+            throw new StripeFakeException('For a subscription that is there already, Stripe follows this setting only from its next period. Say it before the test creates a subscription.');
+        }
+        $this->daysBeforeRenewal = $days;
+    }
 
     /** Everything that happens to customers without a test clock, in the time of the fake. */
     public function deadlines(): array
@@ -143,7 +154,7 @@ final class TimePassing implements Deadlines
     /** @return array{int, Closure(): mixed}|null When Stripe tells that the subscription is going to renew. */
     private function announcement(Subscription $subscription): ?array
     {
-        $time = $subscription->periodEnd - self::DAYS_BEFORE_RENEWAL * self::DAY;
+        $time = $subscription->periodEnd - $this->daysBeforeRenewal * self::DAY;
         $renews = in_array($subscription->status, ['active', 'past_due', 'trialing'], true) && ! $subscription->endsWithPeriod() && $subscription->collectionMethod === 'charge_automatically'
             && ($subscription->phaseEnd === null || $subscription->phaseEnd >= $subscription->periodEnd); // The first invoice of a phase that begins within a period is not announced. Checked in Stripe test mode on 2026-12-30.
         // A trial of exactly that long is announced as it begins, and a period of that length is not. Checked in Stripe test mode on 2026-12-29.

@@ -362,11 +362,12 @@ final class SubscriptionSchedules implements Endpoints
     /**
      * The first phase of a subscription that begins after a time, and not after another. A preview goes through it without changing anything.
      *
+     * @param  Record|null  $planned  The schedule as it would be. Null when it is as it is.
      * @return array{start: int, changes: array<string, mixed>, fees: list<mixed>}|null What an update of the subscription would have, and what it bills once.
      */
-    public function nextPhase(Subscription $subscription, int $after, int $until): ?array
+    public function nextPhase(Subscription $subscription, int $after, int $until, ?Record $planned = null): ?array
     {
-        $schedule = $subscription->schedule === null ? null : $this->library->record('subscription_schedule', $subscription->schedule, $subscription->account);
+        $schedule = $planned ?? ($subscription->schedule === null ? null : $this->library->record('subscription_schedule', $subscription->schedule, $subscription->account));
         if ($schedule === null || $schedule->text('status') !== 'active') {
             return null;
         }
@@ -390,6 +391,64 @@ final class SubscriptionSchedules implements Endpoints
     public function beginning(Record $schedule, ApiVersion $version): array
     {
         return $this->subscriptions->planInSchedule($this->opening($schedule, $version), BillingMode::shown($schedule->values) ?? BillingMode::usual($version), self::startsAt($schedule), $schedule->account, $version);
+    }
+
+    /**
+     * What a schedule would be with the details that a preview gives, or a new one. Nothing changes.
+     *
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/invoices/create_preview#create_create_preview-schedule_details
+     *
+     * @return array{Record, string} With how the change is prorated.
+     */
+    public function planned(?Record $schedule, Customer $customer, RecordedRequest $request, ApiVersion $version): array
+    {
+        $details = $request->params['schedule_details'] ?? null;
+        $details = is_array($details) ? $details : [];
+        try {
+            $given = $this->read($request->through('POST', self::PATH.'/{id}', array_diff_key($details, ['billing_mode' => 1])), $version, 'POST '.self::PATH.'/{id}');
+            $now = $schedule === null ? $customer->now() : $this->subscription($schedule)?->now() ?? $this->now($schedule);
+            if ($schedule === null) {
+                $phases = self::entries($given['phases'] ?? null);
+                $mode = BillingMode::read(Parameters::ofPage($request->through('POST', self::PATH, $details)), $version);
+                $schedule = $this->make($request->account(), $customer->id, $given, $mode, $now);
+                $start = self::time($phases[0]['start_date'] ?? throw StripeError::billingRule('The first phase of a new schedule needs a start_date.'), $now);
+                $schedule->values['phases'] = $this->phases($phases, $start, $schedule, $request, $version, $now);
+            } else {
+                $schedule = clone $schedule;
+                $schedule->values['end_behavior'] = $given['end_behavior'] ?? $schedule->values['end_behavior'];
+                $schedule->values['phases'] = isset($given['phases']) ? $this->newPhases($schedule, self::entries($given['phases']), $now, $request, $version) : $schedule->values['phases'];
+            }
+        } catch (StripeError $error) {
+            throw $error->inside('schedule_details');
+        }
+
+        return [$schedule, is_string($given['proration_behavior'] ?? null) ? $given['proration_behavior'] : 'create_prorations'];
+    }
+
+    /**
+     * What the phase that runs changes about its subscription after an update of the schedule. A preview does the same without changing anything.
+     *
+     * @return array<string, mixed>
+     */
+    public function changesNow(Record $schedule, Subscription $subscription, string $proration): array
+    {
+        [$place, $phase] = self::running($schedule, $subscription->now());
+
+        return $this->changes($schedule, $phase, $subscription, $place) + ['proration_behavior' => $proration] + self::newTrial($subscription, $phase, $subscription->now());
+    }
+
+    /** @return array{int, Phase} The phase in which a time is, with its place. */
+    private static function running(Record $schedule, int $now): array
+    {
+        $phases = self::phasesOf($schedule);
+        $place = 0;
+        while (isset($phases[$place + 1]) && self::endOf($phases[$place]) <= $now) {
+            $place++;
+        }
+
+        return [$place, $phases[$place]];
     }
 
     private function passPhase(Record $schedule, Subscription $subscription): void
@@ -454,17 +513,12 @@ final class SubscriptionSchedules implements Endpoints
     {
         $subscription = $this->subscription($schedule);
         assert($subscription !== null);
-        $phases = self::phasesOf($schedule);
-        $place = 0;
-        while (isset($phases[$place + 1]) && self::endOf($phases[$place]) <= $now) {
-            $place++;
-        }
-        $phase = $phases[$place];
+        [, $phase] = self::running($schedule, $now);
         $schedule->values['current_phase'] = ['end_date' => $phase['end_date'], 'start_date' => $phase['start_date']];
         $subscription->phaseEnd = self::endOf($phase);
         $this->isBusy = true;
         try {
-            $this->subscriptions->changeInSchedule($subscription, $this->changes($schedule, $phase, $subscription, $place) + ['proration_behavior' => $proration] + self::newTrial($subscription, $phase, $now), $version);
+            $this->subscriptions->changeInSchedule($subscription, $this->changesNow($schedule, $subscription, $proration), $version);
         } finally {
             $this->isBusy = false;
         }

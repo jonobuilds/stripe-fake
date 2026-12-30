@@ -28,6 +28,14 @@ final class StripeError extends Exception
         parent::__construct(is_string($error['message'] ?? null) ? $error['message'] : '');
     }
 
+    /** The same error for a parameter within another one. */
+    public function inside(string $name): self
+    {
+        $param = $this->error['param'] ?? null;
+
+        return is_string($param) ? new self($this->status, ['param' => $name.preg_replace('/^[^\[]+/', '[$0]', $param)] + $this->error, $this->storage, $this->headers) : $this;
+    }
+
     public function toResponse(): Response
     {
         return new Response($this->status, ['error' => $this->error], headers: $this->headers);

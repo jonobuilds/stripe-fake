@@ -130,7 +130,7 @@ final class Invoice
     public bool $isLast = false;
 
     /** Whether a preview is about the next period, and not about what a change costs now. */
-    private bool $isLater = true;
+    public bool $isLater = true;
 
     private ?int $prorationDate = null;
 
@@ -435,9 +435,16 @@ final class Invoice
         $this->automaticTax = $this->automaticTax?->at($this->customer, $this->defaultPaymentMethod ?? $this->subscription?->defaultPaymentMethod);
     }
 
+    /** Whether it is a preview of what a subscription costs every time. It leaves the balance of the customer alone. */
+    public bool $isRecurring = false;
+
     /** What the customer has to pay, after the balance that they had. */
     public function amountDue(): int
     {
+        if ($this->isRecurring) {
+            return max(0, $this->total());
+        }
+
         return $this->settled === null ? max(0, $this->total() + $this->startingBalance()) : $this->settled['due'] - $this->creditedBefore;
     }
 
@@ -786,7 +793,7 @@ final class Invoice
             'discounts' => array_column($this->discounts, 'id'),
             'due_date' => $this->dueDate,
             'effective_at' => $this->finalizedAt,
-            'ending_balance' => $this->isLast ? null : ($this->isPreview ? min(0, $total + $this->startingBalance()) : $this->settled['ending'] ?? null),
+            'ending_balance' => $this->isLast ? null : ($this->isPreview ? min(0, ($this->isRecurring ? 0 : $total) + $this->startingBalance()) : $this->settled['ending'] ?? null),
             'footer' => $this->footer,
             'from_invoice' => null,
             ...($isNameless ? [] : [

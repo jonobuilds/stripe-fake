@@ -396,7 +396,10 @@ final readonly class Renewals
     }
 
     /**
-     * Charges the card that the customer has now.
+     * Charges the card that the customer has now. After a hard decline Stripe counts its attempts, but asks the bank only once there is another
+     * card. That follows the documentation: no test card of Stripe's can be saved and then be refused that way.
+     *
+     * @link https://docs.stripe.com/billing/revenue-recovery/smart-retries#non-retryable-decline-codes
      *
      * @param  Invoice  $before  The invoice as it was, to tell what changed.
      * @return bool Whether Stripe has nothing left to do: the invoice was paid, or it waits for the customer or for the money of a bank debit.
@@ -404,7 +407,7 @@ final readonly class Renewals
     private function charge(Invoice $invoice, Invoice $before, ?PlannedOutcome $chosen): bool
     {
         $card = $this->card($this->subscription($invoice));
-        if ($card === null || $invoice->payment === null) {
+        if ($card === null || $invoice->payment === null || $invoice->payment->refusedForGood === $card->id) {
             return false;
         }
         $hasReachedBank = $this->payments->collect($invoice->payment, $card, $chosen);

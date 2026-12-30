@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
@@ -257,7 +256,7 @@ it('leaves the invoice of a renewal a draft when it comes to more than Stripe ch
     $invoice = invoiceOf(again($subscription));
     expect(again($subscription)->status)->toBe('active')
         ->and([$invoice->status, $invoice->auto_advance, $invoice->attempted, $invoice->last_finalization_error->code])->toBe(['draft', false, false, 'amount_too_large'])
-        ->and($this->fake->lastEvent('invoice.finalization_failed')->data->object->id)->toBe($invoice->id);
+        ->and($this->fake->lastEvent('invoice.finalization_failed')->decoded()->data->object->id)->toBe($invoice->id);
 
     stripe()->invoiceItems->create(['customer' => $subscription->customer, 'invoice' => $invoice->id, 'amount' => -200_000_000_000, 'currency' => 'gbp']);
     expect(stripe()->invoices->finalizeInvoice($invoice->id)->status)->toBe('open');

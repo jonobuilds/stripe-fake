@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 
 /**
  * What the next invoice of a subscription would be, now or after a change. Nothing changes.
@@ -56,7 +57,7 @@ final readonly class Previews implements Endpoints
     /** @link https://docs.stripe.com/api/invoices/upcoming?api-version=2023-08-16 */
     public function upcoming(RecordedRequest $request, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::UPCOMING, ['automatic_tax', 'coupon', 'currency', 'customer', 'customer_details', 'discounts', 'schedule', 'subscription', ...array_map(fn (string $name): string => "subscription_{$name}", self::DETAILS)]);
+        $params = Parameters::read($request, $version, self::UPCOMING, ['automatic_tax', 'coupon', 'currency', 'customer', 'customer_details', 'discounts', 'preview_mode', 'schedule', 'schedule_details', 'subscription', ...array_map(fn (string $name): string => "subscription_{$name}", self::DETAILS)]);
 
         return $this->answer($request, $params, $params, 'subscription_', $version);
     }
@@ -71,9 +72,9 @@ final readonly class Previews implements Endpoints
 
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::CREATE, ['automatic_tax', 'coupon', 'currency', 'customer', 'customer_details', 'discounts', 'schedule', 'subscription', 'subscription_details']);
+        $params = Parameters::read($request, $version, self::CREATE, ['automatic_tax', 'coupon', 'currency', 'customer', 'customer_details', 'discounts', 'preview_mode', 'schedule', 'schedule_details', 'subscription', 'subscription_details']);
         // Older API versions look for what waits, as the older endpoint does. Checked in Stripe test mode on 2026-12-29.
-        if (! $version->isBefore(ApiVersion::March2025) && ! $params->has('schedule') && ! $params->has('subscription') && ! $params->has('subscription_details')) {
+        if (! $version->isBefore(ApiVersion::March2025) && ! $params->has('schedule') && ! $params->has('schedule_details') && ! $params->has('subscription') && ! $params->has('subscription_details')) {
             throw StripeError::billingRule('A preview needs a subscription, a schedule, or the subscription_details[items] of a new one.');
         }
 
@@ -87,6 +88,7 @@ final readonly class Previews implements Endpoints
     /** @param  Parameters  $details  The change, whose names begin with the prefix. */
     private function answer(RecordedRequest $request, Parameters $params, Parameters $details, string $prefix, ApiVersion $version, bool $isKept = false): Response
     {
+        $isRecurring = self::isRecurring($params, $details, $prefix);
         $customerId = $params->notEmpty('customer');
         $customer = $customerId === null ? null : $this->vault->customer($customerId, $request->account());
         if ($customerId !== null && ($customer === null || $customer->isDeleted)) {
@@ -106,30 +108,97 @@ final readonly class Previews implements Endpoints
         if ($isOver && ! $isWithout) {
             throw StripeError::nothingUpcoming();
         }
-        if ($schedule === null && $subscription === null && $customer !== null && ! $details->has("{$prefix}items")) {
+        if ($schedule === null && $subscription === null && $customer !== null && ! $params->has('schedule_details') && ! $details->has("{$prefix}items")) {
             $subscription = array_values($this->billing->running($customer->id))[0] ?? null;
             $isWithout = $subscription === null;
         }
         if ($subscription !== null && $details->has("{$prefix}billing_mode")) {
             throw StripeError::billingRule('A preview of a subscription that exists uses the billing mode of that subscription.');
         }
+        if ($isRecurring && $subscription?->schedule !== null) {
+            throw self::recursOnly();
+        }
         $owner = $subscription->customer ?? $schedule?->text('customer');
         $customer ??= $owner === null ? null : $this->vault->customer($owner, $request->account());
         $customer = $this->described($customer, $params, $request->account()) ?? throw StripeError::missingInvoiceCustomer();
+        [$planned, $proration] = $params->has('schedule_details') && ! $isOver ? $this->schedules->planned($schedule, $customer, $request, $version) : [null, ''];
+        $schedule = $planned ?? $schedule;
+        $changes = $planned === null || $subscription === null ? $details : $this->ofPhase($subscription, $this->schedules->changesNow($planned, $subscription, $proration));
         $preview = match (true) {
+            $isRecurring && $subscription !== null => $this->ofRecurring($this->reduced($subscription, $params, $details, $prefix, $version), $customer, $this->reader->change($subscription, $details, $version, $prefix), $version),
             $isWithout => $this->ofWaiting($customer, $params, $details, $prefix, $version),
             $schedule !== null && $subscription === null => $this->ofBeginning($schedule, $customer, $version),
-            $subscription === null => $this->ofNew($customer, $params, $details, $prefix, $version),
+            $subscription === null => $this->ofNew($customer, $params, $details, $prefix, $version, $isRecurring),
+            $planned !== null => $this->ofChange($this->reduced($this->reduced($subscription, $changes, $changes, '', $version), $params, $changes, '', $version), $customer, $this->reader->change($subscription, $changes, $version), $subscription, $changes, '', $version, hasCoupon: $params->has('coupon'), planned: $planned),
             default => $this->ofChange($this->reduced($subscription, $params, $details, $prefix, $version), $customer, $this->reader->change($subscription, $details, $version, $prefix), $subscription, $details, $prefix, $version, hasCoupon: $params->has('coupon')),
         };
 
         $preview->isKept = $isKept;
+        $preview->isLater = $preview->isLater || $planned !== null; // Also when the change is billed at once. Checked in Stripe test mode on 2026-12-30.
         $body = $preview->toArray($version);
         if ($isKept) {
             $this->billing->keepPreview(new KeptPreview($preview->shownId(), $preview->account, $body, $version));
         }
 
         return new Response(200, $body);
+    }
+
+    /**
+     * Whether the preview is of what a subscription costs every time. That knows no prorations, trials, ends or schedules.
+     *
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/invoices/create_preview#create_create_preview-preview_mode
+     */
+    private static function isRecurring(Parameters $params, Parameters $details, string $prefix): bool
+    {
+        $mode = $params->string('preview_mode');
+        if (! in_array($mode, [null, 'next', 'recurring'], true)) {
+            throw StripeError::refusedValue('preview_mode takes next or recurring.', 'preview_mode');
+        }
+        if ($mode !== 'recurring') {
+            return false;
+        }
+        if ($details->has("{$prefix}billing_cycle_anchor")) {
+            throw StripeError::refusedValue('A preview of what recurs takes no billing_cycle_anchor.', $details->name("{$prefix}billing_cycle_anchor"));
+        }
+        $isMore = $params->has('schedule') || $params->has('schedule_details') || ! in_array($details->string("{$prefix}proration_behavior"), [null, 'none'], true);
+        foreach (['cancel_at', 'cancel_at_period_end', 'cancel_now', 'proration_date', 'trial_end'] as $name) {
+            $isMore = $isMore || $details->has("{$prefix}{$name}");
+        }
+
+        return $isMore ? throw self::recursOnly() : true;
+    }
+
+    private static function recursOnly(): StripeError
+    {
+        return StripeError::billingRule('A preview of what recurs has no prorations, trials, cancellations, schedules or invoice items.');
+    }
+
+    /** Without what waits, and without discounts for one invoice only. Checked in Stripe test mode on 2026-12-30. */
+    private function ofRecurring(Subscription $subscription, Customer $customer, PlanChange $change, ApiVersion $version): Invoice
+    {
+        if ($subscription->endsWithPeriod() || $subscription->hasEnded() || $subscription->status === 'paused') {
+            throw StripeError::nothingUpcoming();
+        }
+        if ($change->items[0]->price->recurring !== $subscription->items[0]->price->recurring) {
+            throw new StripeFakeException('stripe-fake does not support a preview of what recurs with another interval. Stripe shows a period without any time then.');
+        }
+        $period = ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd];
+        $from = $change->changes($subscription) ? $subscription->now() : null;
+        $subscription->items = $change->items;
+        self::keepLasting($subscription);
+        $subscription->startNextPeriod();
+        $preview = Invoice::preview($subscription, $customer, 'upcoming', $this->periods->lines($subscription, $version), $period, isLater: true, from: $from);
+        $preview->isRecurring = $preview->isUpcoming = true;
+
+        return $preview;
+    }
+
+    private static function keepLasting(Subscription $subscription): void
+    {
+        $subscription->discounts = Discount::lasting($subscription->discounts);
+        $subscription->items = array_map(fn (SubscriptionItem $item): SubscriptionItem => $item->withDiscounts(Discount::lasting($item->discounts)), $subscription->items);
     }
 
     /**
@@ -141,6 +210,13 @@ final readonly class Previews implements Endpoints
      */
     private function schedule(Parameters $params, string $prefix, ?string $account): ?Record
     {
+        if ($params->has('schedule_details')) { // Checked in Stripe test mode on 2026-12-30.
+            foreach (['subscription', 'subscription_details'] as $name) {
+                if ($params->has($name)) {
+                    throw StripeError::refusedValue("A preview takes schedule_details or {$name}, not both.", 'schedule_details');
+                }
+            }
+        }
         $id = $params->notEmpty('schedule');
         if ($id === null) {
             return null;
@@ -214,7 +290,7 @@ final readonly class Previews implements Endpoints
         return $preview;
     }
 
-    private function ofNew(Customer $customer, Parameters $params, Parameters $details, string $prefix, ApiVersion $version): Invoice
+    private function ofNew(Customer $customer, Parameters $params, Parameters $details, string $prefix, ApiVersion $version, bool $isRecurring): Invoice
     {
         $now = max([Clock::now(), ...array_map(fn (Subscription $other): int => $other->now(), array_values($this->billing->running($customer->id)))]); // Their subscriptions share one time.
         if ($details->boolean("{$prefix}cancel_now") || $details->boolean("{$prefix}cancel_at_period_end") || $details->notEmpty("{$prefix}cancel_at") !== null) {
@@ -229,7 +305,14 @@ final readonly class Previews implements Endpoints
         $subscription = $this->reduced(new Subscription($customer->id, $items[0]->price->currency, $items, $now, $trialEnd, $customer->account, $mode), $params, $details, $prefix, $version);
         $subscription->automaticTax?->ensureFits($items, $subscription->taxRates);
 
-        return Invoice::preview($subscription, $customer, 'subscription_create', [...PlanChanges::newestFirst($this->billing->waitingFor($subscription)), ...$this->catalogue->invoiceLines($subscription)], ['start' => $now, 'end' => $now], isLater: false, from: $now);
+        if ($isRecurring) {
+            self::keepLasting($subscription);
+        }
+        $waiting = $isRecurring ? [] : PlanChanges::newestFirst($this->billing->waitingFor($subscription));
+        $preview = Invoice::preview($subscription, $customer, 'subscription_create', [...$waiting, ...$this->catalogue->invoiceLines($subscription)], ['start' => $now, 'end' => $now], isLater: false, from: $now);
+        $preview->isRecurring = $isRecurring;
+
+        return $preview;
     }
 
     /** A copy with the discounts and tax rates that the request names, which nobody gets. */
@@ -244,7 +327,7 @@ final readonly class Previews implements Endpoints
         return $subscription;
     }
 
-    private function ofChange(Subscription $subscription, Customer $customer, PlanChange $change, Subscription $real, Parameters $details, string $prefix, ApiVersion $version, bool $hasCoupon): Invoice
+    private function ofChange(Subscription $subscription, Customer $customer, PlanChange $change, Subscription $real, Parameters $details, string $prefix, ApiVersion $version, bool $hasCoupon, ?Record $planned = null): Invoice
     {
         if ($real->hasEnded()) {
             throw StripeError::nothingUpcoming();
@@ -261,7 +344,7 @@ final readonly class Previews implements Endpoints
         $moved = $this->changes->moveEnd($subscription, $oldEnd, $change->proration !== 'none', $version);
         // The flexible billing mode has nothing to prorate when a subscription ends with its period.
         $isMoved = $real->ending() !== $subscription->ending() && ($subscription->isClassic() || ! $subscription->cancelsAtPeriodEnd);
-        $from = $isMoved || $change->changes($real) ? $change->from ?? $real->now() : null;
+        $from = $planned === null && ($isMoved || $change->changes($real)) ? $change->from ?? $real->now() : null;
         $waiting = $this->billing->waitingFor($real);
         if ($subscription->status === 'trialing') {
             $subscription->items = $change->items;
@@ -282,7 +365,7 @@ final readonly class Previews implements Endpoints
 
             return Invoice::preview($subscription, $customer, 'upcoming', $lines, ['start' => $subscription->periodStart, 'end' => $subscription->now()], isLater: false, from: $from);
         }
-        [$subscription, $new, $waiting, $lines] = $this->throughPhases($subscription, $real, $new, $waiting, $hasCoupon, $version);
+        [$subscription, $new, $waiting, $lines] = $this->throughPhases($subscription, $real, $new, $waiting, $hasCoupon, $version, $planned);
         if ($lines !== null) {
             return Invoice::preview($subscription, $customer, 'upcoming', $lines, ['start' => $subscription->periodStart, 'end' => $subscription->now()], isLater: true, from: $from);
         }
@@ -311,14 +394,15 @@ final readonly class Previews implements Endpoints
      *
      * @param  list<InvoiceItem>  $new  What the change of the request costs.
      * @param  list<InvoiceItem>  $waiting
+     * @param  Record|null  $planned  The schedule as the request wants it.
      * @return array{Subscription, list<InvoiceItem>, list<InvoiceItem>, list<InvoiceLine>|null} The lines when a phase makes an invoice at its start.
      */
-    private function throughPhases(Subscription $subscription, Subscription $real, array $new, array $waiting, bool $hasCoupon, ApiVersion $version): array
+    private function throughPhases(Subscription $subscription, Subscription $real, array $new, array $waiting, bool $hasCoupon, ApiVersion $version, ?Record $planned): array
     {
         $asked = $subscription->discounts;
         $lines = null;
         $time = $subscription->now();
-        while ($lines === null && ($phase = $this->schedules->nextPhase($subscription, $time, $subscription->periodEnd)) !== null) {
+        while ($lines === null && ($phase = $this->schedules->nextPhase($subscription, $time, $subscription->periodEnd, $planned)) !== null) {
             $time = $phase['start'];
             if ($subscription->discounts === $asked) {
                 $subscription->discounts = $real->discounts;

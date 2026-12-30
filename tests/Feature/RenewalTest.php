@@ -228,6 +228,32 @@ it('stays past due while the retries fail', function (Closure $retry, array $eve
     'by the test' => [fn ($times) => $times->retryFails('lost_card'), ['charge.failed', 'payment_intent.payment_failed', 'invoice.updated', 'invoice.updated', 'invoice.payment_failed']],
 ]);
 
+// https://docs.stripe.com/billing/revenue-recovery/smart-retries#non-retryable-decline-codes Not compared: no test card can be saved and then be refused this way.
+it('does not charge again after a hard decline until there is another card', function (string $declineCode) {
+    $subscription = subscribe();
+    $times = $this->fake->subscription($subscription->id);
+    $times->failsToRenew($declineCode);
+
+    $sent = listenTo(fn () => $times->retries());
+
+    expect($sent)->toBe(['invoice.updated', 'invoice.updated', 'invoice.payment_failed'])
+        ->and(progress(invoiceOf(again($subscription))))->toBe(['open', true, 2, true, true]);
+
+    changeCard($subscription, 'pm_card_mastercard');
+    $times->retries();
+
+    expect(again($subscription)->status)->toBe('active')->and(progress(invoiceOf(again($subscription))))->toBe(['paid', true, 3, false, false]);
+})->with(['lost_card', 'authentication_required', 'transaction_not_allowed']);
+
+it('charges again after a decline that may pass', function () {
+    $subscription = subscribe();
+    $times = $this->fake->subscription($subscription->id);
+    $times->failsToRenew('insufficient_funds');
+    $times->retries();
+
+    expect(again($subscription)->status)->toBe('active');
+});
+
 it('ends as the settings of the account say when Stripe stops trying', function (string $status, array $events) {
     $subscription = pastDue();
 
