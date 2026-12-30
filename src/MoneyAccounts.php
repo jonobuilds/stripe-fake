@@ -38,6 +38,9 @@ final readonly class MoneyAccounts implements Endpoints
     /** @link https://docs.stripe.com/api/v2/money-management/financial-addresses/credit */
     private const NETWORKS = ['usd' => ['ach', 'fedwire', 'rtp'], 'gbp' => ['chaps', 'fps'], 'eur' => ['sepa']];
 
+    /** How long the address of a receipt works. The documentation does not say. */
+    private const RECEIPT_LASTS = 3600;
+
     private const PARTS = ['available', 'inbound_pending', 'outbound_pending'];
 
     public function __construct(private MoneyObjects $objects) {}
@@ -45,7 +48,7 @@ final readonly class MoneyAccounts implements Endpoints
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
     {
-        $list = fn (string $kind, string $name, ?Closure $isWanted = null): Closure => fn (RecordedRequest $request, ApiVersion $version): Response => $this->objects->list($kind, 'GET '.self::PATH."/{$name}", $request, $version, $isWanted);
+        $list = fn (string $kind, string $name, ?Closure $isWanted = null, bool $hasReceipt = false): Closure => fn (RecordedRequest $request, ApiVersion $version): Response => $this->objects->list($kind, 'GET '.self::PATH."/{$name}", $request, $version, $isWanted, $hasReceipt ? fn (Record $one): array => $this->withReceipt($one, $version) : null);
         $retrieve = fn (string $kind, string $name): Closure => function (RecordedRequest $request, ApiVersion $version, string $id) use ($kind, $name): Response {
             JsonInput::read($request, $version, 'GET '.self::PATH."/{$name}/{id}");
 
@@ -82,12 +85,13 @@ final readonly class MoneyAccounts implements Endpoints
             'GET '.self::PATH.'/adjustments' => $list(MoneyObjects::MONEY.'adjustment', 'adjustments'),
             'GET '.self::PATH.'/adjustments/{id}' => $retrieve(MoneyObjects::MONEY.'adjustment', 'adjustments'),
             'GET '.self::PATH.'/transactions' => $list(self::TRANSACTION, 'transactions', fn (Record $one, array $given): bool => in_array($given['financial_account'] ?? null, [null, $one->text('financial_account')], true)
-                && (! isset($given['flow']) || in_array($given['flow'], array_diff_key($one->map('flow'), ['type' => 1]), true))),
+                && (! isset($given['flow']) || in_array($given['flow'], array_diff_key($one->map('flow'), ['type' => 1]), true)), true),
             'GET '.self::PATH.'/transactions/{id}' => function (RecordedRequest $request, ApiVersion $version, string $id): Response {
                 JsonInput::read($request, $version, 'GET '.self::PATH.'/transactions/{id}');
 
-                return new Response(200, $this->transaction($id, $request)->toArray($version));
+                return new Response(200, $this->withReceipt($this->transaction($id, $request), $version));
             },
+            'POST '.self::PATH.'/transactions/{id}/refresh_regulatory_receipt' => $this->receipt(...),
             'POST '.self::PATH.'/transactions/{id}' => $this->describe(...),
             'GET '.self::PATH.'/transaction_entries' => $list(self::ENTRY, 'transaction_entries', fn (Record $one, array $given): bool => in_array($given['transaction'] ?? null, [null, $one->text('transaction')], true)),
             'GET '.self::PATH.'/transaction_entries/{id}' => function (RecordedRequest $request, ApiVersion $version, string $id): Response {
@@ -241,10 +245,12 @@ final readonly class MoneyAccounts implements Endpoints
     /** @return array<string, mixed> */
     private function shown(Record $account, RecordedRequest $request, ApiVersion $version): array
     {
+        $storage = $account->map('storage');
         if (in_array('storage.deposit_insurance_eligibility', Tree::words($request->params, 'include'), true)) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'include with storage.deposit_insurance_eligibility');
+            // Only dollars in the United States are at a bank with deposit insurance: https://docs.stripe.com/treasury/connect/account-management/financial-accounts
+            $storage['deposit_insurance_eligibility'] = $account->text('country') === 'US' && self::holds($account, 'usd') ? [['bank_name' => 'fifth_third', 'currencies' => ['usd'], 'type' => 'fdic_passthrough']] : [];
         }
-        $shown = new Record(self::ACCOUNT, $account->id, null, ['balance' => $this->balance($account)] + $account->values);
+        $shown = new Record(self::ACCOUNT, $account->id, null, ['balance' => $this->balance($account), 'storage' => $storage] + $account->values);
 
         return $shown->toArray($version);
     }
@@ -280,7 +286,41 @@ final readonly class MoneyAccounts implements Endpoints
         $transaction->values = ['metadata' => MoneyObjects::metadata($given, $transaction)] + array_intersect_key($request->params, ['description' => 1]) + $transaction->values;
         $this->objects->tell($transaction, 'updated', self::PATH.'/transactions');
 
-        return new Response(200, $transaction->toArray($version));
+        return new Response(200, $this->withReceipt($transaction, $version));
+    }
+
+    /**
+     * "No URL will be provided unless you opt in by calling `/refresh_regulatory_receipt`."
+     *
+     * @link https://docs.stripe.com/api/v2/money-management/transactions/refresh_regulatory_receipt
+     */
+    private function receipt(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        JsonInput::read($request, $version, 'POST '.self::PATH.'/transactions/{id}/refresh_regulatory_receipt');
+        $transaction = $this->transaction($id, $request);
+        $transaction->values = ['receipt' => ['url' => 'https://payments.stripe.com/regulatory-receipts/'.Id::make('rcpt'), 'until' => Clock::now() + self::RECEIPT_LASTS]] + $transaction->values;
+
+        return new Response(200, $this->withReceipt($transaction, $version));
+    }
+
+    /** @return array<string, mixed> */
+    private function withReceipt(Record $transaction, ApiVersion $version): array
+    {
+        $receipt = $transaction->map('receipt');
+        $until = is_int($receipt['until'] ?? null) ? $receipt['until'] : null;
+        if ($until === null) {
+            return $transaction->toArray($version);
+        }
+        $status = match (true) {
+            $transaction->text('status') === 'pending' => 'pending',
+            $until <= Clock::now() => 'url_expired',
+            default => 'available',
+        };
+        $shown = new Record(self::TRANSACTION, $transaction->id, $transaction->account, ['regulatory_receipt' => [
+            'status' => $status, 'url' => $status === 'available' ? $receipt['url'] : null, 'url_expires_at' => $status === 'available' ? JsonInput::moment($until) : null,
+        ]] + $transaction->values, $transaction->created);
+
+        return $shown->toArray($version);
     }
 
     private function ensureLength(RecordedRequest $request, mixed $text, int $most, string $name): void

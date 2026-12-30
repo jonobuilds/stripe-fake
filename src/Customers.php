@@ -19,7 +19,9 @@ final readonly class Customers implements Endpoints
 
     private const ADDRESS = ['city', 'country', 'line1', 'line2', 'postal_code', 'state'];
 
-    private const MODELLED = ['balance', 'address', 'coupon', 'description', 'email', 'invoice_settings', 'metadata', 'name', 'phone', 'preferred_locales', 'promotion_code', 'shipping', 'tax', 'tax_exempt'];
+    private const INVOICES = ['custom_fields', 'default_payment_method', 'footer', 'rendering_options'];
+
+    private const MODELLED = ['balance', 'address', 'coupon', 'description', 'email', 'invoice_prefix', 'invoice_settings', 'metadata', 'name', 'next_invoice_sequence', 'phone', 'preferred_locales', 'promotion_code', 'shipping', 'tax', 'tax_exempt'];
 
     public function __construct(private Vault $vault, private Events $events, private Billing $billing, private Discounts $discounts, private Library $library, private TaxIds $taxIds, private CashBalances $cash, private Tax $tax, private Credits $credits) {}
 
@@ -34,14 +36,21 @@ final readonly class Customers implements Endpoints
         ];
     }
 
+    public function make(?string $account, ?Record $clock): Customer
+    {
+        $customer = new Customer($account, $clock);
+        $customer->taxIds = fn (): array => $this->taxIds->of($customer->id, $customer->account);
+        $customer->tax = $this->tax->of(...);
+        $customer->credits = $this->credits;
+
+        return $customer;
+    }
+
     /** @link https://docs.stripe.com/api/customers/create */
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
         $params = Parameters::read($request, $version, self::CREATE, [...self::MODELLED, 'cash_balance', 'payment_method', 'tax_id_data', 'test_clock']);
-        $customer = new Customer($request->account(), TestClocks::named($params->string('test_clock'), $this->library, $params, $request->account()));
-        $customer->taxIds = fn (): array => $this->taxIds->of($customer->id, $customer->account);
-        $customer->tax = $this->tax->of(...);
-        $customer->credits = $this->credits;
+        $customer = $this->make($request->account(), TestClocks::named($params->string('test_clock'), $this->library, $params, $request->account()));
         $given = $params->string('payment_method');
         $attached = [];
         if ($given !== null) {
@@ -99,11 +108,16 @@ final readonly class Customers implements Endpoints
         if ($this->cash->hasMoney($id, $customer->account)) {
             throw StripeError::refusedValue('This customer still has cash with Stripe, so it cannot be deleted. Refund it or use it first.'); // Checked in Stripe test mode on 2026-12-28.
         }
+        $this->remove($customer);
+
+        return new Response(200, $customer->toArray($version));
+    }
+
+    public function remove(Customer $customer): void
+    {
         $this->events->record('customer.deleted', $customer); // Stripe describes it as it was.
         $this->vault->delete($customer);
         $this->billing->customerDeleted($customer);
-
-        return new Response(200, $customer->toArray($version));
     }
 
     /** @link https://docs.stripe.com/api/customers/create#create_customer-cash_balance */
@@ -134,6 +148,7 @@ final readonly class Customers implements Endpoints
         $default = $this->defaultPaymentMethod($customer, $params, $attached);
         $ipAddress = $this->taxDetails($customer, $params, $address, $shipping, $default);
         $metadata = $params->metadata();
+        $invoicing = $this->invoicing($customer, $params);
         $text = [];
         foreach (['description', 'email', 'name', 'phone'] as $name) {
             $value = $params->string($name) ?? $customer->{$name};
@@ -157,6 +172,7 @@ final readonly class Customers implements Endpoints
         $customer->discount = $discounts[0] ?? null;
         $customer->defaultPaymentMethod = $default;
         $customer->metadata = Metadata::merge($customer->metadata, $metadata);
+        [$customer->prefix, $customer->invoices, $customer->customFields, $customer->footer, $customer->rendering] = $invoicing;
     }
 
     /**
@@ -190,6 +206,62 @@ final readonly class Customers implements Endpoints
         }
 
         return $ipAddress;
+    }
+
+    /**
+     * What their invoices look like, and how they are numbered. The errors were checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/customers/create#create_customer-invoice_settings
+     *
+     * @return array{string|null, int, list<mixed>|null, string|null, array<array-key, mixed>|null}
+     */
+    private function invoicing(Customer $customer, Parameters $params): array
+    {
+        $prefix = $params->string('invoice_prefix') ?? $customer->prefix;
+        if ($params->has('invoice_prefix')) {
+            if (preg_match('/^[A-Z0-9]{3,12}$/D', (string) $prefix) !== 1) {
+                throw StripeError::rule('Invoice number prefix must be 1–12 uppercase letters or numbers.');
+            }
+            foreach ($this->vault->customers($customer->account) as $other) {
+                if ($other !== $customer && ! $other->isDeleted && $other->invoicePrefix() === $prefix) {
+                    throw StripeError::rule("This invoice number prefix is taken by customer: {$other->id}. Please enter a different prefix.", 'invoice_prefix');
+                }
+            }
+        }
+        $next = $params->string('next_invoice_sequence');
+        if ($next !== null && preg_match('/^\d{1,9}$/D', $next) !== 1) {
+            throw StripeError::notAnInteger('next_invoice_sequence');
+        }
+        if ($next !== null && (int) $next < 1) {
+            throw StripeError::rule('This value must be greater than or equal to 1.', 'next_invoice_sequence', 'parameter_invalid_integer');
+        }
+
+        $settings = $params->nested('invoice_settings', self::INVOICES);
+        $fields = $customer->customFields;
+        if ($settings->has('custom_fields')) {
+            $fields = $settings->isEmpty('custom_fields') ? [] : array_map(fn (Parameters $one): array => ['name' => $this->atMost($one, 'name', 40), 'value' => $this->atMost($one, 'value', 140)], $settings->each('custom_fields', ['name', 'value']));
+            if (count($fields) > 4) {
+                throw StripeError::rule('Array invoice_settings[custom_fields] exceeded maximum 4 allowed elements.', 'invoice_settings[custom_fields]');
+            }
+        }
+        $footer = $settings->has('footer') ? ($settings->isEmpty('footer') ? null : $this->atMost($settings, 'footer', 5000)) : $customer->footer;
+        $rendering = $customer->rendering;
+        if ($settings->has('rendering_options')) {
+            $options = $settings->isEmpty('rendering_options') ? null : $settings->nested('rendering_options', ['amount_tax_display', 'template']);
+            if ($options?->notEmpty('template') !== null) { // Only the Dashboard makes them.
+                throw StripeError::noSuch(400, 'invoice rendering template', (string) $options->string('template'), 'invoice_settings[rendering_options][template]');
+            }
+            $rendering = $options === null ? null : ['amount_tax_display' => $options->isEmpty('amount_tax_display') ? null : $options->oneOf('amount_tax_display', ['exclude_tax', 'include_inclusive_tax']), 'template' => null];
+        }
+
+        return [$prefix, $next === null ? $customer->invoices : (int) $next - 1, $fields, $footer, $rendering];
+    }
+
+    private function atMost(Parameters $params, string $name, int $most): string
+    {
+        $value = $params->required($name);
+
+        return mb_strlen($value) <= $most ? $value : throw StripeError::rule('Invalid string: '.mb_substr($value, 0, 4).'...'.mb_substr($value, -4)."; must be at most {$most} characters", $params->name($name));
     }
 
     /**
@@ -240,7 +312,7 @@ final readonly class Customers implements Endpoints
      */
     private function defaultPaymentMethod(Customer $customer, Parameters $params, array $attached): ?string
     {
-        $given = $params->map('invoice_settings', ['default_payment_method'])['default_payment_method'] ?? null;
+        $given = $params->map('invoice_settings', self::INVOICES)['default_payment_method'] ?? null;
         if ($given === null) {
             return $customer->defaultPaymentMethod;
         }

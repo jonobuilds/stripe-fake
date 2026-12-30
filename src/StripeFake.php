@@ -242,7 +242,7 @@ final class StripeFake
         $endpoints = [
             $paymentIntents,
             $refunds,
-            new Customers($vault, $events, $billing, $discounts, $library, $taxIds, $cash, $tax, $credits),
+            $customers = new Customers($vault, $events, $billing, $discounts, $library, $taxIds, $cash, $tax, $credits),
             $taxIds,
             new EventEndpoints($library, $events),
             $thinEvents,
@@ -250,6 +250,7 @@ final class StripeFake
             $coreAccounts,
             $money,
             $payoutMethods,
+            new BankAccountSpecs,
             $outboundPayments,
             $payoutIntents,
             $inboundTransfers,
@@ -332,6 +333,7 @@ final class StripeFake
             $accounts,
             $addresses,
         );
+        $client->customers = $coreAccounts->customers = new AccountCustomers($library, $vault, $events, $customers, $tax, $coreAccounts);
 
         return new self(
             $client,

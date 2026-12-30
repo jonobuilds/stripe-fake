@@ -221,7 +221,6 @@ describe('accounts below v2', function () {
         expect(fn () => belowV2('post', '/v2/core/accounts', $given))->toThrow(UnsupportedRequest::class, $name);
         StripeFake::finish();
     })->with([
-        'a test clock' => [['configuration' => ['customer' => ['test_clock' => 'clock_1']]], 'configuration.customer.test_clock'],
         'a document' => [['identity' => ['individual' => ['documents' => ['passport' => ['files' => ['file_1'], 'type' => 'files']]]]], 'identity.individual.documents'],
         'a token of another test' => [['account_token' => 'accttok_test_1'], 'account_token'],
     ]);

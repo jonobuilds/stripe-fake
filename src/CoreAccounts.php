@@ -33,7 +33,6 @@ final class CoreAccounts implements Endpoints
 
     /** What the fake would have to act on, or look into. */
     private const UNSUPPORTED = [
-        'configuration.customer.billing.default_payment_method', 'configuration.customer.capabilities', 'configuration.customer.test_clock',
         'configuration.merchant.konbini_payments', 'configuration.merchant.paypay_payments',
         'identity.business_details.documents', 'identity.individual.documents',
     ];
@@ -55,6 +54,9 @@ final class CoreAccounts implements Endpoints
     ];
 
     private const PERSON = ['dob' => 'date_of_birth', 'first_name' => 'given_name', 'last_name' => 'surname'];
+
+    /** The customers that accounts are too. */
+    public ?AccountCustomers $customers = null;
 
     private readonly CorePersons $persons;
 
@@ -235,6 +237,7 @@ final class CoreAccounts implements Endpoints
             $new = Tree::set($new, "configuration.{$name}.applied", $isApplied);
             $new = Tree::without($new, "configuration.{$name}.capabilities");
         }
+        $new = self::withCustomer($new);
         $new['applied_configurations'] = self::applied($account) === [] ? array_values(array_intersect(self::CONFIGURATIONS, $applied)) : $applied;
         $new['wanted'] = $wanted;
         $country = Tree::get($new, 'identity.country');
@@ -243,10 +246,31 @@ final class CoreAccounts implements Endpoints
         }
         $this->ensureValid($new, $given, $request);
         $this->ensureOwnMethods($account, $given);
+        $this->customers?->ensureValid($account, $given);
         $account->values = Library::named($new);
         if ($person !== []) {
             $this->persons->represent($account, $person);
         }
+    }
+
+    /**
+     * A customer that is none any more keeps nothing, and the numbers of their invoices belong to the customer of /v1.
+     *
+     * @param  array<array-key, mixed>  $new
+     * @return array<array-key, mixed>
+     */
+    private static function withCustomer(array $new): array
+    {
+        $path = 'configuration.customer';
+        if (Tree::get($new, "{$path}.applied") === false) {
+            return Tree::set($new, $path, ['applied' => false]);
+        }
+        $new['asked_prefix'] = Tree::get($new, "{$path}.billing.invoice.prefix");
+        $new['asked_sequence'] = Tree::get($new, "{$path}.billing.invoice.next_sequence");
+        $new = Tree::without(Tree::without($new, "{$path}.billing.invoice.prefix"), "{$path}.billing.invoice.next_sequence");
+        $country = Tree::get($new, "{$path}.shipping.address.country");
+
+        return is_string($country) ? Tree::set($new, "{$path}.shipping.address.country", strtoupper($country)) : $new;
     }
 
     /**
@@ -505,6 +529,7 @@ final class CoreAccounts implements Endpoints
     /** What /v1 knows of an account that takes payments or that you pay. Checked in Stripe test mode on 2026-12-29. */
     private function sync(Record $account): void
     {
+        $this->customers?->push($account);
         if (PayoutCapabilities::isWanted($account)) {
             return;
         }
@@ -553,6 +578,7 @@ final class CoreAccounts implements Endpoints
     /** What Stripe needs changes with the persons and the bank account too. */
     public function refresh(Record $account): void
     {
+        $this->customers?->push($account);
         $known = $this->library->onAnyAccount('account', $account->id);
         if ($known !== null) {
             $this->accounts->refresh($known);
@@ -569,16 +595,39 @@ final class CoreAccounts implements Endpoints
         if (array_diff($applied, $named) !== [] || array_diff($named, $applied) !== []) {
             throw StripeError::toldBelowV2('configs_must_match_to_close', 'You must correctly specify the applied configurations on the account in order to close it.', ['param' => 'applied_configurations', 'applied_configurations' => $applied]);
         }
+        $this->end($account);
+
+        return new Response(200, $this->shown($account, $given, $version));
+    }
+
+    /** Closed by a request, or because its customer was deleted. */
+    public function end(Record $account): void
+    {
         $before = $this->plain($account);
         $account->values['closed'] = true;
-        $known = $this->library->onAnyAccount('account', $id);
+        $this->customers?->push($account);
+        $known = $this->library->onAnyAccount('account', $account->id);
         if ($known !== null) {
             $this->library->forget($known);
         }
         $this->tell($account, 'closed', '', ['before' => $before, 'after' => null]);
         $this->tell($account, 'disconnected', '');
+    }
 
-        return new Response(200, $this->shown($account, $given, $version));
+    /**
+     * The address or the phone number that a request to /v1 gave the customer. Without a business it is a person's.
+     *
+     * @param  array<string, mixed>  $changed
+     */
+    public function moves(Record $account, array $changed): void
+    {
+        $isBusiness = AccountCustomers::isBusiness($account);
+        foreach ($isBusiness ? $changed : ['entity_type' => 'individual'] as $name => $value) {
+            $account->values = Library::named(Tree::set($account->values, $isBusiness ? "identity.business_details.{$name}" : "identity.{$name}", $value));
+        }
+        if (! $isBusiness) {
+            $this->persons->represent($account, $changed);
+        }
     }
 
     /** @link https://docs.stripe.com/api/v2/core/accounts/reject */
@@ -794,7 +843,7 @@ final class CoreAccounts implements Endpoints
         foreach (self::SECTIONS as $section) {
             $parts[$section] = in_array($section, $include, true) ? $parts[$section] : null;
         }
-        $shown = new Record(self::KIND, $account->id, null, ['rejection' => $account->values['rejection'] ?? null] + $parts + array_diff_key($values, ['wanted' => 1, 'is_checked' => 1]));
+        $shown = new Record(self::KIND, $account->id, null, ['rejection' => $account->values['rejection'] ?? null] + $parts + array_diff_key($values, ['wanted' => 1, 'is_checked' => 1, 'asked_prefix' => 1, 'asked_sequence' => 1]));
 
         return $shown->toArray($version);
     }
@@ -815,6 +864,9 @@ final class CoreAccounts implements Endpoints
             }
             $wanted = [];
         }
+        if ($name === 'customer' && in_array('automatic_indirect_tax', $wanted, true) && $this->customers !== null) {
+            $capabilities['automatic_indirect_tax'] = $this->customers->status($account);
+        }
         foreach ($wanted === [] || $name === 'customer' ? [] : [...$wanted, 'stripe_balance.payouts'] as $capability) {
             $capabilities = Tree::set($capabilities, $capability, $this->status($known, $capability === 'stripe_balance.payouts' ? 'payouts_enabled' : 'charges_enabled'));
         }
@@ -828,10 +880,7 @@ final class CoreAccounts implements Endpoints
                 'statement_descriptor' => ['descriptor' => null],
                 'support' => ['address' => ['city' => null]],
             ],
-            'customer' => [
-                'automatic_indirect_tax' => ['exempt' => 'none'],
-                'billing' => ['invoice' => ['custom_fields' => [], 'next_sequence' => 1, 'prefix' => strtoupper(substr(hash('sha256', $account->id), 0, 8))]],
-            ],
+            'customer' => Tree::merge(['automatic_indirect_tax' => ['exempt' => 'none'], 'billing' => ['invoice' => ['custom_fields' => []]]], $this->customers?->shown($account) ?? []),
             default => [],
         }, $own));
     }
@@ -897,6 +946,15 @@ final class CoreAccounts implements Endpoints
             }
             $entries[] = [
                 'awaiting_action_from' => 'user', 'description' => AccountNeeds::belowV2($name), 'errors' => [], 'impact' => ['restricts_capabilities' => $restricted],
+                'minimum_deadline' => $deadline, 'reference' => null, 'requested_reasons' => [['code' => 'routine_onboarding']],
+            ];
+        }
+
+        $needed = $this->customers?->needed($account);
+        if ($needed !== null) {
+            $entries[] = [
+                'awaiting_action_from' => 'user', 'description' => $needed, 'errors' => [],
+                'impact' => ['restricts_capabilities' => [['capability' => 'automatic_indirect_tax', 'configuration' => 'customer', 'deadline' => $deadline]]],
                 'minimum_deadline' => $deadline, 'reference' => null, 'requested_reasons' => [['code' => 'routine_onboarding']],
             ];
         }

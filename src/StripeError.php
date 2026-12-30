@@ -282,6 +282,22 @@ final class StripeError extends Exception
         return self::invalidRequest($status, 'resource_missing', "No such customer: '{$id}'.", $param)->stored(ErrorStorage::Undocumented);
     }
 
+    /** The ID of an account below /v2 where the ID of a customer belongs. Checked in Stripe test mode on 2026-12-30, like the next two. */
+    public static function accountIsCustomer(string $param): self
+    {
+        return self::invalidRequest(400, null, 'The customer supplied is not valid. Accounts configured as a Customer should be provided in the customer_account field.', $param);
+    }
+
+    public static function customerNamedTwice(string $param): self
+    {
+        return self::invalidRequest(400, null, 'You may only specify one of these parameters: customer, customer_account.', $param);
+    }
+
+    public static function accountIsNoCustomer(string $param): self
+    {
+        return self::invalidRequest(400, 'v2_account_missing_configuration', 'This v2 account must be configured as a customer.', $param);
+    }
+
     /** @link https://docs.stripe.com/error-codes#resource-missing */
     public static function noSuchSetupIntent(string $id): self
     {
