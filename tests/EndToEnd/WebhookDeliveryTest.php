@@ -205,3 +205,26 @@ it('sends the webhooks of a renewal while nobody asks for anything', function ()
         proc_close($stripe['process']);
     }
 });
+
+it('goes on after a request that it cannot read', function (string $size) {
+    $broken = stream_socket_client(str_replace('http', 'tcp', $this->stripe['url']));
+    fwrite($broken, "POST /v1/customers HTTP/1.1\r\nAuthorization: Bearer sk_test_one\r\nTransfer-Encoding: chunked\r\n\r\n".str_pad("{$size};", 2044, 'a')."\r\n".str_repeat('x', 50));
+
+    expect(askRunning('GET', "{$this->stripe['url']}/_fake/health")->ok)->toBeTrue();
+})->with(['fffffffffffff800', '7fffffffffffffff', 'ffffffffffffffffffff']);
+
+it('answers others while a program does not read its answer', function () {
+    $text = str_repeat('a', 20_000_000); // More than a connection holds by itself.
+    askRunning('POST', "{$this->stripe['url']}/_fake", (string) json_encode([['respondTo', 'GET', '/v1/large', ['text' => $text]]]));
+    $slow = stream_socket_client(str_replace('http', 'tcp', $this->stripe['url']));
+    $ask = fn (string $path, string $more = ''): string => "GET {$path} HTTP/1.1\r\nAuthorization: Bearer sk_test_one\r\n{$more}\r\n";
+    fwrite($slow, $ask('/v1/large').$ask('/_fake/health', "Connection: close\r\n"));
+    usleep(200_000);
+
+    $other = askRunning('GET', "{$this->stripe['url']}/_fake/health");
+    $answers = (string) stream_get_contents($slow);
+
+    expect($other->ok)->toBeTrue()
+        ->and(substr_count($answers, 'a'))->toBeGreaterThanOrEqual(strlen($text))
+        ->and($answers)->toEndWith('{"ok":true}');
+});
