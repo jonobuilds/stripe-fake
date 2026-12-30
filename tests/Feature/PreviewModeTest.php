@@ -48,9 +48,10 @@ it('previews what recurs with another interval', function () {
     $start = $subscription->start_date;
     $yearly = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 20000, 'recurring' => ['interval' => 'year'], 'product_data' => ['name' => 'Pro']])->id;
     $preview = previewOf(['subscription' => $subscription->id, 'preview_mode' => 'recurring', 'subscription_details' => ['items' => [['id' => $subscription->items->data[0]->id, 'price' => $yearly]]]]);
-    $year = strtotime('+1 year', $start);
+    $year = strtotime('+1 year', $preview->period_start); // In older versions it counts from now, which can be a second after the subscription began.
 
-    expect([$preview->total, $preview->period_start, $preview->period_end, $preview->lines->data[0]->period->start])->toBe([20000, $start, $year, $year]);
+    expect([$preview->total, $preview->period_end, $preview->lines->data[0]->period->start])->toBe([20000, $year, $year])
+        ->and($preview->period_start)->toBeGreaterThanOrEqual($start)->toBeLessThanOrEqual(time());
 });
 
 it('previews a schedule that does not exist', function () {

@@ -44,7 +44,11 @@ final readonly class Connect
         $isDirect = $terms->destination === null && $payment->account !== null;
         // "Stripe converts the charge from the presentment currency to the connected account's settlement currency", or else to that of your platform.
         $payment->settlesIn = $payment->account === null && $terms->onBehalfOf !== null ? $this->transfers->currencyOf($terms->onBehalfOf) : null;
-        $this->balance->move('payment', $isAnother ? Id::make('txn') : $charge->balanceTransaction, PaymentTypes::isCard($charge->type()) ? 'charge' : 'payment', $charge->id, $amount + ($release->amount ?? 0), $payment->currency, $charge->description, $payment->account, $charge->isAvailable, earlier: $isAnother ? $payment->amountReceived - $amount : 0, applicationFee: $isDirect ? $fee : 0, settles: $payment->settlesIn);
+        $transaction = $isAnother ? Id::make('txn') : $charge->balanceTransaction;
+        if ($payment->captures > 0) { // One of several, which only Sigma shows.
+            $this->library->add(new Record('capture', Id::make('capture'), $payment->account, ['amount' => $amount, 'balance_transaction_id' => $transaction, 'charge_id' => $charge->id, 'created' => Clock::now(), 'currency' => $payment->currency]));
+        }
+        $this->balance->move('payment', $transaction, PaymentTypes::isCard($charge->type()) ? 'charge' : 'payment', $charge->id, $amount + ($release->amount ?? 0), $payment->currency, $charge->description, $payment->account, $charge->isAvailable, earlier: $isAnother ? $payment->amountReceived - $amount : 0, applicationFee: $isDirect ? $fee : 0, settles: $payment->settlesIn);
         if ($release !== null) {
             $this->balance->move('release', $release->balanceTransaction, 'refund', $release->id, -$release->amount, $payment->currency, $release->about(), $payment->account, $charge->isAvailable, reported: 'partial_capture_reversal', settles: $payment->settlesIn);
         }

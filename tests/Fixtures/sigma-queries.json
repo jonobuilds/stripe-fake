@@ -1,0 +1,877 @@
+[
+    {
+        "sql": "with t as (select 'a' as k, 'x' as j, 1 as n union all select 'a','y',2 union all select 'b','x',4 union all select null,'x',8) select k, j, sum(n) as s, grouping(k,j) as g from t group by rollup(k,j) order by g, k, j",
+        "rows": [
+            {
+                "k": "a",
+                "j": "x",
+                "s": "1",
+                "g": "0"
+            },
+            {
+                "k": "a",
+                "j": "y",
+                "s": "2",
+                "g": "0"
+            },
+            {
+                "k": "b",
+                "j": "x",
+                "s": "4",
+                "g": "0"
+            },
+            {
+                "k": null,
+                "j": "x",
+                "s": "8",
+                "g": "0"
+            },
+            {
+                "k": "a",
+                "j": null,
+                "s": "3",
+                "g": "1"
+            },
+            {
+                "k": "b",
+                "j": null,
+                "s": "4",
+                "g": "1"
+            },
+            {
+                "k": null,
+                "j": null,
+                "s": "8",
+                "g": "1"
+            },
+            {
+                "k": null,
+                "j": null,
+                "s": "15",
+                "g": "3"
+            }
+        ]
+    },
+    {
+        "sql": "with t as (select 'a' as k, 'x' as j, 1 as n union all select 'a','y',2 union all select 'b','x',4 union all select null,'x',8) select k, j, sum(n) as s, grouping(k) as g from t group by cube(k,j) order by s, k, j",
+        "rows": [
+            {
+                "k": "a",
+                "j": "x",
+                "s": "1",
+                "g": "0"
+            },
+            {
+                "k": "a",
+                "j": "y",
+                "s": "2",
+                "g": "0"
+            },
+            {
+                "k": null,
+                "j": "y",
+                "s": "2",
+                "g": "1"
+            },
+            {
+                "k": "a",
+                "j": null,
+                "s": "3",
+                "g": "0"
+            },
+            {
+                "k": "b",
+                "j": "x",
+                "s": "4",
+                "g": "0"
+            },
+            {
+                "k": "b",
+                "j": null,
+                "s": "4",
+                "g": "0"
+            },
+            {
+                "k": null,
+                "j": "x",
+                "s": "8",
+                "g": "0"
+            },
+            {
+                "k": null,
+                "j": null,
+                "s": "8",
+                "g": "0"
+            },
+            {
+                "k": null,
+                "j": "x",
+                "s": "13",
+                "g": "1"
+            },
+            {
+                "k": null,
+                "j": null,
+                "s": "15",
+                "g": "1"
+            }
+        ]
+    },
+    {
+        "sql": "with t as (select 'a' as k, 'x' as j, 1 as n union all select 'a','y',2 union all select 'b','x',4 union all select null,'x',8) select k, j, count(*) as s from t group by grouping sets ((k),(j),()) order by s, k, j",
+        "rows": [
+            {
+                "k": "b",
+                "j": null,
+                "s": "1"
+            },
+            {
+                "k": null,
+                "j": "y",
+                "s": "1"
+            },
+            {
+                "k": null,
+                "j": null,
+                "s": "1"
+            },
+            {
+                "k": "a",
+                "j": null,
+                "s": "2"
+            },
+            {
+                "k": null,
+                "j": "x",
+                "s": "3"
+            },
+            {
+                "k": null,
+                "j": null,
+                "s": "4"
+            }
+        ]
+    },
+    {
+        "sql": "with t as (select 'a' as k, 'x' as j, 1 as n union all select 'a','y',2 union all select 'b','x',4 union all select null,'x',8) select k, j, sum(n) from t group by k, rollup(j) order by 1,2,3",
+        "rows": [
+            {
+                "k": "a",
+                "j": "x",
+                "_col2": "1"
+            },
+            {
+                "k": "a",
+                "j": "y",
+                "_col2": "2"
+            },
+            {
+                "k": "a",
+                "j": null,
+                "_col2": "3"
+            },
+            {
+                "k": "b",
+                "j": "x",
+                "_col2": "4"
+            },
+            {
+                "k": "b",
+                "j": null,
+                "_col2": "4"
+            },
+            {
+                "k": null,
+                "j": "x",
+                "_col2": "8"
+            },
+            {
+                "k": null,
+                "j": null,
+                "_col2": "8"
+            }
+        ]
+    },
+    {
+        "sql": "with t as (select 'a' as k, 'x' as j, 1 as n union all select 'a','y',2 union all select 'b','x',4 union all select null,'x',8) select coalesce(k,'all') as u, sum(n) as s, count(k) as c from t group by rollup(k) having sum(n)>3 order by sum(n) desc",
+        "rows": [
+            {
+                "u": "all",
+                "s": "15",
+                "c": "3"
+            },
+            {
+                "u": "all",
+                "s": "8",
+                "c": "0"
+            },
+            {
+                "u": "b",
+                "s": "4",
+                "c": "1"
+            }
+        ]
+    },
+    {
+        "sql": "with t as (select 'a' as k, 'x' as j, 1 as n union all select 'a','y',2 union all select 'b','x',4 union all select null,'x',8) select k, count(*) as c from t where n>100 group by rollup(k)",
+        "rows": [
+            {
+                "k": null,
+                "c": "0"
+            }
+        ]
+    },
+    {
+        "sql": "select * from (values (1,'a'),(2,'b')) as t (n, s) order by n",
+        "rows": [
+            {
+                "n": "1",
+                "s": "a"
+            },
+            {
+                "n": "2",
+                "s": "b"
+            }
+        ]
+    },
+    {
+        "sql": "with t (n, s) as (values (1,'a'),(2,'b')) select n, s from t order by n desc",
+        "rows": [
+            {
+                "n": "2",
+                "s": "b"
+            },
+            {
+                "n": "1",
+                "s": "a"
+            }
+        ]
+    },
+    {
+        "sql": "values (1,'a')",
+        "rows": [
+            {
+                "_col0": "1",
+                "_col1": "a"
+            }
+        ]
+    },
+    {
+        "sql": "select a, b from unnest(array[1,2,3], array['x','y']) as t (a, b) order by a",
+        "rows": [
+            {
+                "a": "1",
+                "b": "x"
+            },
+            {
+                "a": "2",
+                "b": "y"
+            },
+            {
+                "a": "3",
+                "b": null
+            }
+        ]
+    },
+    {
+        "sql": "select k, v from unnest(map(array['a','b'], array[1,2])) as t (k, v) order by k",
+        "rows": [
+            {
+                "k": "a",
+                "v": "1"
+            },
+            {
+                "k": "b",
+                "v": "2"
+            }
+        ]
+    },
+    {
+        "sql": "select k, v, n from unnest(map(array['a','b'], array[1,2])) with ordinality as t (k, v, n) order by k",
+        "rows": [
+            {
+                "k": "a",
+                "v": "1",
+                "n": "1"
+            },
+            {
+                "k": "b",
+                "v": "2",
+                "n": "2"
+            }
+        ]
+    },
+    {
+        "sql": "select * from unnest(array[1,2])",
+        "rows": [
+            {
+                "_col0": "1"
+            },
+            {
+                "_col0": "2"
+            }
+        ]
+    },
+    {
+        "sql": "select * from unnest(array[1,2]) as t",
+        "rows": [
+            {
+                "_col0": "1"
+            },
+            {
+                "_col0": "2"
+            }
+        ]
+    },
+    {
+        "sql": "select * from (select 'q' as q) cross join unnest(array[1,2]) as t (x) order by x",
+        "rows": [
+            {
+                "q": "q",
+                "x": "1"
+            },
+            {
+                "q": "q",
+                "x": "2"
+            }
+        ]
+    },
+    {
+        "sql": "select a, b from unnest(array[row(1,'a'),row(2,'b')]) as t (a, b) order by a",
+        "rows": [
+            {
+                "a": "1",
+                "b": "a"
+            },
+            {
+                "a": "2",
+                "b": "b"
+            }
+        ]
+    },
+    {
+        "sql": "with t as (select 'a' as k, 'x' as j, 1 as n union all select 'a','y',2 union all select 'b','x',4 union all select null,'x',8) select k, x from t left join unnest(array[n]) as u (x) on true order by x",
+        "rows": [
+            {
+                "k": "a",
+                "x": "1"
+            },
+            {
+                "k": "a",
+                "x": "2"
+            },
+            {
+                "k": "b",
+                "x": "4"
+            },
+            {
+                "k": null,
+                "x": "8"
+            }
+        ]
+    },
+    {
+        "sql": "with t as (select 'a' as k, 'x' as j, 1 as n union all select 'a','y',2 union all select 'b','x',4 union all select null,'x',8) select k, m from t cross join lateral (select n * 2 as m) order by m",
+        "rows": [
+            {
+                "k": "a",
+                "m": "2"
+            },
+            {
+                "k": "a",
+                "m": "4"
+            },
+            {
+                "k": "b",
+                "m": "8"
+            },
+            {
+                "k": null,
+                "m": "16"
+            }
+        ]
+    },
+    {
+        "sql": "select map_agg(x, y) as m, histogram(x) as h, array_agg(y order by y desc) as a, multimap_agg(x, y) as mm, max(y, 2) as m2, min_by(x, y, 2) as mb from (values ('a',1),('b',2)) as t (x, y)",
+        "rows": [
+            {
+                "m": "{\"a\":1,\"b\":2}",
+                "h": "{\"a\":1,\"b\":1}",
+                "a": "[2,1]",
+                "mm": "{\"a\":[1],\"b\":[2]}",
+                "m2": "[2,1]",
+                "mb": "[\"a\",\"b\"]"
+            }
+        ]
+    },
+    {
+        "sql": "select timestamp '2026-01-02 00:00:00' - timestamp '2026-01-01 00:00:00' > interval '12' hour as a, interval '1' month as m, interval '90' minute as n, date '2026-01-31' + interval '1' month as d, 2 * interval '1' hour as t, sum(interval '1' day) as s",
+        "rows": [
+            {
+                "a": "true",
+                "m": "0-1",
+                "n": "0 01:30:00.000",
+                "d": "2026-02-28",
+                "t": "0 02:00:00.000",
+                "s": "1 00:00:00.000"
+            }
+        ]
+    },
+    {
+        "sql": "select interval '1' month as m, interval '90' minute as n, 2 * interval '1' hour as t, interval '1' day + interval '2' hour as u, interval '14' month as y, interval '1' day / 2 as h",
+        "rows": [
+            {
+                "m": "0-1",
+                "n": "0 01:30:00.000",
+                "t": "0 02:00:00.000",
+                "u": "1 02:00:00.000",
+                "y": "1-2",
+                "h": "0 12:00:00.000"
+            }
+        ]
+    },
+    {
+        "sql": "select map(array[1,2], array['a','b']) as m, map() as e, map_entries(map(array['a'],array[1])) as en, map_from_entries(array[row('a',1)]) as fe, map_agg(1, null) as z, cardinality(map()) as c",
+        "rows": [
+            {
+                "m": "{\"1\":\"a\",\"2\":\"b\"}",
+                "e": "{}",
+                "en": "[[\"a\",1]]",
+                "fe": "{\"a\":1}",
+                "z": "{\"1\":null}",
+                "c": "0"
+            }
+        ]
+    },
+    {
+        "sql": "with t as (select 'a' as k, 'x' as j, 1 as n union all select 'a','y',2 union all select 'b','x',4 union all select null,'x',8) select k, (select count(*) from t u where u.k = t.k) as c, exists (select 1 from t u where u.n > t.n) as e from t order by n",
+        "rows": [
+            {
+                "k": "a",
+                "c": "2",
+                "e": "true"
+            },
+            {
+                "k": "a",
+                "c": "2",
+                "e": "true"
+            },
+            {
+                "k": "b",
+                "c": "1",
+                "e": "true"
+            },
+            {
+                "k": null,
+                "c": "0",
+                "e": "false"
+            }
+        ]
+    },
+    {
+        "sql": "with t as (select 'a' as k, 'x' as j, 1 as n union all select 'a','y',2 union all select 'b','x',4 union all select null,'x',8) select sum(n) filter (where k = 'a') as a from t",
+        "rows": [
+            {
+                "a": "3"
+            }
+        ]
+    },
+    {
+        "sql": "(select 1 as a union select 2) except select 1",
+        "rows": [
+            {
+                "a": "2"
+            }
+        ]
+    },
+    {
+        "sql": "select x from (values (1),(2)) as t (x) where (x, x) in ((1,1)) ",
+        "rows": [
+            {
+                "x": "1"
+            }
+        ]
+    },
+    {
+        "sql": "select combinations(array[1,2,3], 2) as c, ngrams(array['a','b','c'], 2) as n, trim_array(array[1,2], 1) as t",
+        "rows": [
+            {
+                "c": "[[1,2],[1,3],[2,3]]",
+                "n": "[[\"a\",\"b\"],[\"b\",\"c\"]]",
+                "t": "[1]"
+            }
+        ]
+    },
+    {
+        "sql": "select sequence(5,1,-2) as q, sequence(3,1) as r, array_sort(array[3,null,1]) as o, array_distinct(array[1,null,null]) as d, array_max(array[1,null]) as m",
+        "rows": [
+            {
+                "q": "[5,3,1]",
+                "r": "[3,2,1]",
+                "o": "[1,3,null]",
+                "d": "[1,null]",
+                "m": null
+            }
+        ]
+    },
+    {
+        "sql": "select rtrim('a ') as r, trim(' a ') as t, split('a,b,c', ',', 2) as p, strpos('abab','b',2) as sp, substr('abc',-2) as su, crc32(to_utf8('a')) as cr, to_hex(to_utf8('ab')) as h, from_utf8(from_hex('6162')) as fh, url_encode('a b&c') as ue, url_extract_protocol('https://a.b/c') as up, url_extract_query('https://a.b/c?x=1') as uq, url_extract_fragment('https://a.b/c#z') as uf, url_extract_port('https://a.b:81/c') as upo",
+        "rows": [
+            {
+                "r": "a",
+                "t": "a",
+                "p": "[\"a\",\"b,c\"]",
+                "sp": "4",
+                "su": "bc",
+                "cr": "3904355907",
+                "h": "6162",
+                "fh": "ab",
+                "ue": "a+b%26c",
+                "up": "https",
+                "uq": "x=1",
+                "uf": "z",
+                "upo": "81"
+            }
+        ]
+    },
+    {
+        "sql": "select luhn_check('4242424242424242') as c",
+        "rows": [
+            {
+                "c": "true"
+            }
+        ]
+    },
+    {
+        "sql": "select substring('abc' from 2 for 1) as sf",
+        "rows": [
+            {
+                "sf": "b"
+            }
+        ]
+    },
+    {
+        "sql": "select map_union(map(array[x], array[y])) as mu, reduce_agg(y, 0, (s, z) -> s + z, (s, z) -> s + z) as r from (values ('a',1),('b',2)) as t (x, y)",
+        "rows": [
+            {
+                "mu": "{\"a\":1,\"b\":2}",
+                "r": "3"
+            }
+        ]
+    },
+    {
+        "sql": "with t as (select * from (values ('a',1,array[1,2]),('b',2,array[3]),(null,5,cast(array[] as array(integer)))) as v (k, n, l)) select k, transform(l, x -> x * n) as m, filter(l, x -> x > t.n) as f, reduce(l, 0, (s, x) -> s + x * n, s -> concat(coalesce(k, '-'), cast(s as varchar))) as r from t order by n",
+        "rows": [
+            {
+                "k": "a",
+                "m": "[1,2]",
+                "f": "[2]",
+                "r": "a3"
+            },
+            {
+                "k": "b",
+                "m": "[6]",
+                "f": "[3]",
+                "r": "b6"
+            },
+            {
+                "k": null,
+                "m": "[]",
+                "f": "[]",
+                "r": "-0"
+            }
+        ]
+    },
+    {
+        "sql": "with t as (select * from (values ('a',1,array[1,2]),('b',2,array[3]),(null,5,cast(array[] as array(integer)))) as v (k, n, l)) select t.k, z.s from t cross join lateral (select sum(u.n) as s from t u where u.n > t.n) z order by t.n",
+        "rows": [
+            {
+                "k": "a",
+                "s": "7"
+            },
+            {
+                "k": "b",
+                "s": "5"
+            },
+            {
+                "k": null,
+                "s": null
+            }
+        ]
+    },
+    {
+        "sql": "with t as (select * from (values ('a',1,array[1,2]),('b',2,array[3]),(null,5,cast(array[] as array(integer)))) as v (k, n, l)) select t.k, z.* from t cross join lateral (select u.n, u.k as k2 from t u where u.n > t.n) as z (a, b) order by t.n, a",
+        "rows": [
+            {
+                "k": "a",
+                "a": "2",
+                "b": "b"
+            },
+            {
+                "k": "a",
+                "a": "5",
+                "b": null
+            },
+            {
+                "k": "b",
+                "a": "5",
+                "b": null
+            }
+        ]
+    },
+    {
+        "sql": "with t as (select * from (values ('a',1,array[1,2]),('b',2,array[3]),(null,5,cast(array[] as array(integer)))) as v (k, n, l)) select k, x, i from t cross join unnest(l) with ordinality as u (x, i) order by n, i",
+        "rows": [
+            {
+                "k": "a",
+                "x": "1",
+                "i": "1"
+            },
+            {
+                "k": "a",
+                "x": "2",
+                "i": "2"
+            },
+            {
+                "k": "b",
+                "x": "3",
+                "i": "1"
+            }
+        ]
+    },
+    {
+        "sql": "with t as (select * from (values ('a',1,array[1,2]),('b',2,array[3]),(null,5,cast(array[] as array(integer)))) as v (k, n, l)) select k, sum(n) as s, sum(n) > 2 as big from t group by grouping sets ((k), ()) order by s * -1",
+        "rows": [
+            {
+                "k": null,
+                "s": "8",
+                "big": "true"
+            },
+            {
+                "k": null,
+                "s": "5",
+                "big": "true"
+            },
+            {
+                "k": "b",
+                "s": "2",
+                "big": "false"
+            },
+            {
+                "k": "a",
+                "s": "1",
+                "big": "false"
+            }
+        ]
+    },
+    {
+        "sql": "with t as (select * from (values ('a',1,array[1,2]),('b',2,array[3]),(null,5,cast(array[] as array(integer)))) as v (k, n, l)) select k, count(distinct x) as c, array_agg(distinct x order by x) as a from t cross join unnest(l) as u (x) group by k order by k",
+        "rows": [
+            {
+                "k": "a",
+                "c": "2",
+                "a": "[1,2]"
+            },
+            {
+                "k": "b",
+                "c": "1",
+                "a": "[3]"
+            }
+        ]
+    },
+    {
+        "sql": "select avg(d) as a, sum(d) as s, max(d) as m from (select timestamp '2026-01-03 00:00:00' - timestamp '2026-01-01 00:00:00' as d union all select timestamp '2026-01-02 00:00:00' - timestamp '2026-01-01 00:00:00') t",
+        "rows": [
+            {
+                "a": "1 12:00:00.000",
+                "s": "3 00:00:00.000",
+                "m": "2 00:00:00.000"
+            }
+        ]
+    },
+    {
+        "sql": "select e.v['id'] as id, e.v['qty'] as q from unnest(cast(json_parse('[{\"id\":\"a\",\"qty\":\"2\"}]') as array(map(varchar, varchar)))) as e (v)",
+        "rows": [
+            {
+                "id": "a",
+                "q": "2"
+            }
+        ]
+    },
+    {
+        "sql": "select id, qty from unnest(cast(json_parse('[{\"id\":\"a\",\"qty\":2}]') as array(row(id varchar, qty bigint)))) as e (id, qty)",
+        "rows": [
+            {
+                "id": "a",
+                "qty": "2"
+            }
+        ]
+    },
+    {
+        "sql": "select json_extract_scalar(v, '$.id') as id from unnest(cast(json_extract('{\"items\":[{\"id\":\"a\"},{\"id\":\"b\"}]}', '$.items') as array(json))) as e (v) order by 1",
+        "rows": [
+            {
+                "id": "a"
+            },
+            {
+                "id": "b"
+            }
+        ]
+    },
+    {
+        "sql": "with t as (select * from (values ('a',1,array[1,2]),('b',2,array[3]),(null,5,cast(array[] as array(integer)))) as v (k, n, l)) select k, cardinality(l) as c, l[1] as f from t where cardinality(l) > 0 order by l[1] desc",
+        "rows": [
+            {
+                "k": "b",
+                "c": "1",
+                "f": "3"
+            },
+            {
+                "k": "a",
+                "c": "2",
+                "f": "1"
+            }
+        ]
+    },
+    {
+        "sql": "select x, count(*) over (partition by x % 2) as c, rank() over (order by x % 2) as r, dense_rank() over (order by x % 2) as d, cume_dist() over (order by x) as cd from unnest(sequence(1, 4)) as t (x) order by x",
+        "rows": [
+            {
+                "x": "1",
+                "c": "2",
+                "r": "3",
+                "d": "2",
+                "cd": "0.25"
+            },
+            {
+                "x": "2",
+                "c": "2",
+                "r": "1",
+                "d": "1",
+                "cd": "0.5"
+            },
+            {
+                "x": "3",
+                "c": "2",
+                "r": "3",
+                "d": "2",
+                "cd": "0.75"
+            },
+            {
+                "x": "4",
+                "c": "2",
+                "r": "1",
+                "d": "1",
+                "cd": "1.0"
+            }
+        ]
+    },
+    {
+        "sql": "select date_format(d, '%Y-%m-%d') as d, count(*) as n from unnest(sequence(date '2026-01-01', date '2026-01-03')) as t (d) group by 1 order by 1",
+        "rows": [
+            {
+                "d": "2026-01-01",
+                "n": "1"
+            },
+            {
+                "d": "2026-01-02",
+                "n": "1"
+            },
+            {
+                "d": "2026-01-03",
+                "n": "1"
+            }
+        ]
+    },
+    {
+        "sql": "select d, d > date '2026-01-01' as late, date_trunc('month', d) as m, d + interval '1' day as next from unnest(sequence(date '2026-01-01', date '2026-01-02')) as t (d) order by d",
+        "rows": [
+            {
+                "d": "2026-01-01",
+                "late": "false",
+                "m": "2026-01-01",
+                "next": "2026-01-02"
+            },
+            {
+                "d": "2026-01-02",
+                "late": "true",
+                "m": "2026-01-01",
+                "next": "2026-01-03"
+            }
+        ]
+    },
+    {
+        "sql": "with t as (select * from (values ('a',1,array[1,2]),('b',2,array[3]),(null,5,cast(array[] as array(integer)))) as v (k, n, l)) select k from t where any_match(l, x -> x = 3) or n in (select max(n) from t) order by n",
+        "rows": [
+            {
+                "k": "b"
+            },
+            {
+                "k": null
+            }
+        ]
+    },
+    {
+        "sql": "select element_at(m, 'plan') as p, m['plan'] as q, map_filter(m, (a, b) -> a like 'p%') as f from (select map(array['plan','x'], array['gold','1']) as m) t",
+        "rows": [
+            {
+                "p": "gold",
+                "q": "gold",
+                "f": "{\"plan\":\"gold\"}"
+            }
+        ]
+    },
+    {
+        "sql": "with t as (select * from (values ('a',1,array[1,2]),('b',2,array[3]),(null,5,cast(array[] as array(integer)))) as v (k, n, l)) select grouping(k, n) as g, k, n from t group by cube(k, n) having grouping(k) = 1 order by n",
+        "rows": [
+            {
+                "g": "2",
+                "k": null,
+                "n": "1"
+            },
+            {
+                "g": "2",
+                "k": null,
+                "n": "2"
+            },
+            {
+                "g": "2",
+                "k": null,
+                "n": "5"
+            },
+            {
+                "g": "3",
+                "k": null,
+                "n": null
+            }
+        ]
+    },
+    {
+        "sql": "with t as (select * from (values ('a',1,array[1,2]),('b',2,array[3]),(null,5,cast(array[] as array(integer)))) as v (k, n, l)) select (k, n) as r, row(k, n)[2] as s from t order by n",
+        "rows": [
+            {
+                "r": "[\"a\",1]",
+                "s": "1"
+            },
+            {
+                "r": "[\"b\",2]",
+                "s": "2"
+            },
+            {
+                "r": "[null,5]",
+                "s": "5"
+            }
+        ]
+    },
+    {
+        "sql": "select zip(array[1,2], array['a','b']) as z, transform(array['b','a'], x -> row(x, 1)) as r, array_sort(array['b','a','B']) as s, array_join(sequence(1,3), '-') as j",
+        "rows": [
+            {
+                "z": "[[1,\"a\"],[2,\"b\"]]",
+                "r": "[[\"b\",1],[\"a\",1]]",
+                "s": "[\"B\",\"a\",\"b\"]",
+                "j": "1-2-3"
+            }
+        ]
+    }
+]

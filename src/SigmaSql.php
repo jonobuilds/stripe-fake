@@ -33,12 +33,17 @@ final class SigmaSql
     private const NOW = ['current_date', 'current_timestamp', 'data_load_time', 'localtimestamp', 'now'];
 
     /** Functions with another name in SQLite, or one that SQLite keeps for its own. */
-    private const NAMES = ['avg_if' => null, 'character_length' => 'length', 'json_array' => 'json_array_of', 'replace' => 'replace', 'substring' => 'substr', 'typeof' => 'typeof_of_trino'];
+    private const NAMES = ['character_length' => 'length', 'filter' => 'array_filter', 'json_array' => 'json_array_of', 'map' => 'map_of', 'row' => 'row_of', 'substring' => 'substr'];
 
     /** What gives a date, so that it can be compared with a time. */
     private const DATES = ['date', 'date_add', 'date_trunc', 'last_day_of_month', 'from_iso8601_date'];
 
-    private const YES_OR_NO = ['bool_and', 'bool_or', 'contains', 'every', 'regexp_like', 'starts_with'];
+    private const YES_OR_NO = [
+        'all_match', 'any_match', 'arrays_overlap', 'bool_and', 'bool_or', 'contains', 'every', 'is_finite', 'is_infinite', 'json_array_contains', 'json_exists', 'luhn_check', 'none_match', 'regexp_like', 'starts_with',
+    ];
+
+    /** Whether it is inside try(), which makes null of what cannot be. */
+    private bool $isTried = false;
 
     /** @var list<string> The tables that the query reads. */
     public array $tables = [];
@@ -49,6 +54,18 @@ final class SigmaSql
     /** @var array<string, true> What it gives a name itself. */
     private array $own = [];
 
+    /** @var array<string, true> The names that the query gives to what is true or false. */
+    private array $noted = [];
+
+    /** @var array<string, true> The names of arrays, maps and rows. */
+    private array $lists = [];
+
+    /** @var array<string, true> The names of the times between two times. */
+    private array $spans = [];
+
+    /** @var list<array{parameters: list<string>, columns: list<string>}> The functions such as x -> x + 1 that it is writing, the outer one first. */
+    private array $lambdas = [];
+
     /** @var array<string, int> The names of amounts with decimal places, as Trino's DECIMAL has them. */
     private array $places = [];
 
@@ -56,7 +73,7 @@ final class SigmaSql
      * @param  array<string, true>  $switches  The columns that are true or false.
      * @param  array<string, true>  $times  The columns with a time.
      */
-    private function __construct(private readonly int $now, private readonly array $switches, private readonly array $times) {}
+    private function __construct(private readonly int $now, private array $switches, private array $times) {}
 
     /**
      * Which tables and columns a query is about.
@@ -79,7 +96,19 @@ final class SigmaSql
     {
         $writer = new self($now, $switches, $times);
 
-        return $writer->write($writer->tree($sql), true);
+        $tokens = $writer->tree($sql);
+        if (SigmaSyntax::word($tokens[0] ?? null) === 'values') { // Alone.
+            $size = count(SigmaSyntax::split(($tokens[1][0] ?? null) === 'group' ? SigmaSyntax::tokens($tokens[1][1]) : [], ','));
+            $names = [];
+            foreach (range(0, $size - 1) as $place) {
+                array_push($names, ...($names === [] ? [] : [['sign', ',']]), ...[['name', "_col{$place}"]]);
+            }
+            $tokens = [['name', 'select'], ['sign', '*'], ['name', 'from'], ['group', $tokens], ['name', 'as'], ['name', '_values'], ['group', $names]];
+        }
+
+        $writer->write($tokens, true); // So that it knows what the names are that stand before the query that makes them.
+
+        return $writer->write($tokens, true);
     }
 
     /**
@@ -127,7 +156,9 @@ final class SigmaSql
             array_pop($tokens);
         }
 
-        return $tokens;
+        $number = 0;
+
+        return SigmaSyntax::withLambdas($tokens, $number);
     }
 
     /**
@@ -136,7 +167,7 @@ final class SigmaSql
      */
     private function write(array $tokens, bool $isOutside = false): string
     {
-        $tokens = $this->withoutUnnest($tokens);
+        $tokens = SigmaSyntax::withoutUnnest(SigmaSyntax::withoutGroupingSets($tokens));
         $out = [];
         $clause = null;
         $isOrdered = false;
@@ -159,7 +190,7 @@ final class SigmaSql
                 $isOrdered = false;
                 $clause = $word;
             }
-            if ($word === 'from' || $word === 'join') {
+            if ($word === 'from' && SigmaSyntax::word($tokens[$at - 1] ?? null) !== 'distinct' || $word === 'join') {
                 $clause = 'from';
                 $this->reads($tokens, $at + 1);
             } elseif ($kind === 'sign' && $value === ',') {
@@ -169,7 +200,12 @@ final class SigmaSql
                 }
             }
 
-            if ($word === 'order' && $follows(1, 'by')) {
+            if ($word === 'distinct' && $follows(1, 'from')) {
+                $out[] = 'distinct from';
+                $at++;
+            } elseif ($kind === 'group' && in_array(SigmaSyntax::word(SigmaSyntax::tokens($value)[0] ?? null), ['select', 'values', 'with'], true) && (self::joinsQueries($next) || self::joinsQueries($tokens[$at - 1] ?? null) || SigmaSyntax::word($tokens[$at - 1] ?? null) === 'all' && self::joinsQueries($tokens[$at - 2] ?? null))) { // SQLite takes no query between brackets there.
+                array_push($out, 'select', '*', 'from', "({$this->write(SigmaSyntax::tokens($value))})");
+            } elseif ($word === 'order' && $follows(1, 'by')) {
                 $out[] = 'order by';
                 $isOrdered = true;
                 $at++;
@@ -199,25 +235,17 @@ final class SigmaSql
             } elseif (in_array($word, ['timestamp', 'date', 'decimal', 'double', 'varchar', 'json'], true) && ($next[0] ?? null) === 'text') {
                 $out[] = $this->literal($word, is_string($next[1]) ? $next[1] : '');
                 $at++;
-            } elseif ($word === 'interval' && (($next[0] ?? null) === 'text' || in_array($next[1] ?? null, ['-', '+'], true) && ($tokens[$at + 2][0] ?? null) === 'text')) {
-                $isMinus = ($next[1] ?? null) === '-';
-                $at += in_array($next[1] ?? null, ['-', '+'], true) ? 1 : 0;
-                [$number, $unit] = [$tokens[$at + 1] ?? null, $tokens[$at + 2] ?? null];
-                $sign = array_pop($out);
-                $from = array_pop($out);
-                if ($from === null || ! in_array($sign, ['+', '-'], true) || ! is_string($number[1] ?? null) || ! is_string($unit[1] ?? null) || ! ctype_digit(trim($number[1], "'"))) {
-                    throw new StripeFakeException('an INTERVAL that is not added to a time, or taken from it');
-                }
-                $out[] = "(date_add('".rtrim(strtolower($unit[1]), 's')."', ".((($sign === '-') !== $isMinus) ? '-' : '').trim($number[1], "'").", {$from}) collate moment)";
-                $at += 2;
-            } elseif ($kind === 'sign' && $value === '-' && $this->isTime((string) end($out)) && $next !== null && ! $follows(1, 'interval')) {
-                $size = 1;
-                while (($tokens[$at + $size + 1][1] ?? null) === '.' || ($tokens[$at + $size][1] ?? null) === '.' || in_array($tokens[$at + $size + 1][0] ?? null, ['group', 'text'], true)) {
-                    $size++;
-                }
-                $from = $this->write(array_slice($tokens, $at + 1, $size));
-                $out[] = 'time_between('.array_pop($out).", {$from})";
-                $at += $size;
+            } elseif ($word === 'interval' && ($size = self::sizeOfInterval($tokens, $at)) > 0) {
+                $out[] = $this->interval(array_slice($tokens, $at, $size));
+                $at += $size - 1;
+            } elseif ($kind === 'sign' && in_array($value, ['+', '-', '*', '/', '||'], true) && $out !== [] && ($joined = $this->joined((string) end($out), $value, $right = $this->operand($tokens, $at + 1, $value))) !== null) {
+                array_pop($out);
+                $out[] = $joined;
+                $at += $right[1];
+            } elseif ($word === 'tablesample') {
+                throw new StripeFakeException('TABLESAMPLE, which gives other rows each time');
+            } elseif ($word === 'ignore' && $follows(1, 'nulls')) {
+                throw new StripeFakeException('IGNORE NULLS, which SQLite does not have');
             } elseif ($word === 'at' && $follows(1, 'time') && $follows(2, 'zone')) {
                 $out[] = 'at_timezone('.array_pop($out).', '.$this->write([$tokens[$at + 3] ?? ['name', 'null']]).')';
                 $at += 3;
@@ -236,34 +264,56 @@ final class SigmaSql
                 $out[] = 'limit '.(is_string($limit) ? $limit : '1').' offset '.(is_string($next[1] ?? null) ? $next[1] : '0');
                 $at = $count;
             } elseif ($word === 'array' && ($next[0] ?? null) === 'list') {
-                $out[] = 'json_array_of('.$this->inside($next).')';
+                $out[] = 'json_array_of('.$this->items($next).')';
                 $at++;
             } elseif ($word !== null && in_array($word, self::NOW, true)) {
                 $out[] = $word === 'current_date' ? "('".gmdate('Y-m-d', $this->now)."' collate moment)" : "'".SigmaTables::time($word === 'data_load_time' ? intdiv($this->now, 86400) * 86400 : $this->now)."'";
                 $at += ($next[0] ?? null) === 'group' ? 1 : 0;
             } elseif ($kind === 'list') {
-                $out[] = 'element_at('.array_pop($out).', '.$this->write(self::tokens($value)).')';
-            } elseif ($word !== null && ($next[0] ?? null) === 'group' && ! in_array($word, self::WORDS, true)) {
-                $out[] = $this->call($word, self::tokens($next[1]));
+                $out[] = ($this->isTried ? 'element_at(' : 'item_at(').array_pop($out).', '.$this->write(SigmaSyntax::tokens($value)).')';
+            } elseif ($kind === 'lambda') {
+                $out[] = $this->lambda(SigmaSyntax::tokens($value));
+            } elseif ($kind === 'parameter' || $kind === 'raw') {
+                $out[] = $this->held(is_string($value) ? $value : '', $kind === 'parameter');
+            } elseif ($word !== null && ($next[0] ?? null) === 'group' && (! in_array($word, self::WORDS, true) || $word === 'filter' && SigmaSyntax::word(SigmaSyntax::tokens($next[1])[0] ?? null) !== 'where')) {
+                $out[] = $this->call($word, SigmaSyntax::tokens($next[1]));
                 $at++;
+            } elseif ($kind === 'group' && $clause === 'select' && (in_array(SigmaSyntax::word($tokens[$at - 1] ?? null), ['select', 'distinct'], true) || ($tokens[$at - 1] ?? null) === ['sign', ',']) && ($next === null || $next === ['sign', ','] || in_array(SigmaSyntax::word($next), ['as', 'from'], true)) && self::has(SigmaSyntax::tokens($value), ',')) {
+                $out[] = $this->call('row', SigmaSyntax::tokens($value));
             } elseif ($kind === 'group') {
-                $out[] = '('.$this->write(self::tokens($value)).')';
+                $out[] = '('.$this->write(SigmaSyntax::tokens($value)).')';
             } elseif ($kind === 'quoted' && is_string($value)) {
                 $name = str_replace('""', '"', substr($value, 1, -1));
                 $this->names[strtolower($name)] = $name;
                 $out[] = self::quote($name);
             } elseif ($kind === 'sign' && $value === '.' || ($tokens[$at - 1][1] ?? null) === '.') {
+                if ($kind === 'name' && is_string($value) && ($field = self::field((string) end($out), $value)) !== null) { // Of a row.
+                    array_pop($out);
+                    $out[] = $field;
+
+                    continue;
+                }
+                if ($kind === 'sign' && $next !== null && is_string($next[1]) && self::field((string) end($out), $next[1]) !== null) {
+                    continue;
+                }
                 if ($kind === 'name' && is_string($value)) {
                     $this->names[strtolower($value)] = $value;
                     $value = self::quote($value);
                 }
                 $out[] = array_pop($out).(is_string($value) ? $value : '');
             } elseif ($word !== null) {
-                if (in_array($word, self::RESERVED, true)) {
-                    $value = self::quote($word);
-                }
                 if (! in_array($word, self::WORDS, true)) {
                     $this->names[$word] = $word;
+                }
+                $value = in_array($word, self::RESERVED, true) ? self::quote($word) : (string) $value;
+                if ($this->lambdas !== [] && ! in_array($word, [...self::WORDS, 'true', 'false'], true)) {
+                    while ($next === ['sign', '.'] && is_string($tokens[$at + 2][1] ?? null)) {
+                        $this->names[strtolower($tokens[$at + 2][1])] = $tokens[$at + 2][1];
+                        $value .= '.'.self::quote(trim($tokens[$at + 2][1], '"'));
+                        $at += 2;
+                        $next = $tokens[$at + 1] ?? null;
+                    }
+                    $value = $this->held($value, false);
                 }
                 $out[] = $value;
             } else {
@@ -273,70 +323,6 @@ final class SigmaSql
         $endItem();
 
         return implode(' ', $isOutside ? $this->shown($out) : $out);
-    }
-
-    /**
-     * An array as a table: SQLite calls it json_each(), and its column "value".
-     *
-     * @param  list<array{string, mixed}>  $tokens
-     * @return list<array{string, mixed}>
-     */
-    private function withoutUnnest(array $tokens): array
-    {
-        foreach ($tokens as $at => $token) {
-            if ($token[0] !== 'name' || ! is_string($token[1]) || strtolower($token[1]) !== 'unnest' || ($tokens[$at + 1][0] ?? null) !== 'group') {
-                continue;
-            }
-            $rest = array_slice($tokens, $at + 2);
-            $isNumbered = ($rest[0][1] ?? null) === 'with' || ($rest[0][1] ?? null) === 'WITH';
-            $rest = array_slice($rest, $isNumbered ? 2 : 0);
-            $rest = is_string($rest[0][1] ?? null) && strtolower($rest[0][1]) === 'as' ? array_slice($rest, 1) : $rest;
-            $columns = self::split(self::tokens($rest[1][1] ?? null), ',');
-            $table = $rest[0][1] ?? null;
-            if (! is_string($table) || ($rest[1][0] ?? null) !== 'group' || count($columns) !== ($isNumbered ? 2 : 1) || count(self::split(self::tokens($tokens[$at + 1][1]), ',')) !== 1) {
-                throw new StripeFakeException('an UNNEST that is not written as UNNEST(an array) AS a_name (a_column)');
-            }
-            $this->own[strtolower($table)] = true;
-            $tokens = [...array_slice($tokens, 0, $at), ['name', 'json_each'], $tokens[$at + 1], ['name', 'as'], $rest[0], ...array_slice($rest, 2)];
-            foreach ($columns as $place => $column) {
-                $name = strtolower(is_string($column[0][1] ?? null) ? $column[0][1] : '');
-                $tokens = self::renamed($tokens, $name, $table, $place === 0 ? [['name', $table], ['sign', '.'], ['name', 'value']] : [['group', [['name', $table], ['sign', '.'], ['name', 'key'], ['sign', '+'], ['number', '1']]]]);
-            }
-
-            return $this->withoutUnnest($tokens);
-        }
-
-        return $tokens;
-    }
-
-    /**
-     * @param  list<array{string, mixed}>  $tokens
-     * @param  list<array{string, mixed}>  $with
-     * @return list<array{string, mixed}>
-     */
-    private static function renamed(array $tokens, string $name, string $table, array $with): array
-    {
-        $done = [];
-        $isSelected = false;
-        foreach ($tokens as $at => [$kind, $value]) {
-            $word = $kind === 'name' && is_string($value) ? strtolower($value) : null;
-            $isSelected = $word === 'select' || ($isSelected && $word !== 'from');
-            $isIt = $kind === 'name' && is_string($value) && strtolower($value) === $name && ! (is_string($tokens[$at - 1][1] ?? null) && strtolower($tokens[$at - 1][1]) === 'as');
-            if ($isIt && ($tokens[$at - 1][1] ?? null) === '.') {
-                $isIt = is_string($tokens[$at - 2][1] ?? null) && strtolower($tokens[$at - 2][1]) === strtolower($table);
-                $done = $isIt ? array_slice($done, 0, -2) : $done;
-            }
-            $before = strtolower(is_string($tokens[$at - (($tokens[$at - 1][1] ?? null) === '.' ? 3 : 1)][1] ?? null) ? $tokens[$at - (($tokens[$at - 1][1] ?? null) === '.' ? 3 : 1)][1] : '');
-            $after = strtolower(is_string($tokens[$at + 1][1] ?? null) ? $tokens[$at + 1][1] : '');
-            if ($isIt && $isSelected && in_array($before, ['select', 'distinct', ','], true) && in_array($after, ['from', ','], true)) {
-                array_push($done, ...$with, ...[['name', 'as'], ['name', $value]]);
-
-                continue;
-            }
-            array_push($done, ...($isIt ? $with : [[$kind, is_array($value) ? self::renamed(self::tokens($value), $name, $table, $with) : $value]]));
-        }
-
-        return $done;
     }
 
     /**
@@ -351,11 +337,11 @@ final class SigmaSql
             return;
         }
         $name = strtolower(trim($value, '"'));
-        if ($name === 'json_each') { // From withoutUnnest().
+        if ($name === 'json_each') { // From SigmaSyntax::withoutUnnest().
             return;
         }
-        if ($name === 'unnest' || $name === 'lateral' || $name === 'table') {
-            throw new StripeFakeException(strtoupper($name).' in a way that it does not know');
+        if ($name === 'table') {
+            throw new StripeFakeException('TABLE in a way that it does not know');
         }
         $this->tables[] = $name;
         $alias = strtolower(is_string($tokens[$at + 1][1] ?? null) ? $tokens[$at + 1][1] : '');
@@ -367,12 +353,12 @@ final class SigmaSql
     /** @param  list<array{string, mixed}>  $inside */
     private function call(string $name, array $inside): string
     {
-        $arguments = self::split($inside, ',');
+        $arguments = SigmaSyntax::split($inside, ',');
         if ($name === 'cast' || $name === 'try_cast') {
-            $parts = self::split($inside, 'as');
-            $type = strtolower(implode(' ', array_map(fn (array $token): string => is_string($token[1]) ? $token[1] : '('.implode(' ', array_map(fn (array $one): string => is_string($one[1]) ? $one[1] : '', self::tokens($token[1]))).')', end($parts) ?: [])));
+            $parts = SigmaSyntax::split($inside, 'as');
+            $type = is_string($parts[1][0][1] ?? null) ? $parts[1][0][1] : '';
             $value = $this->write($parts[0]);
-            $isTry = $name === 'try_cast' ? 1 : 0;
+            $isTry = $name === 'try_cast' || $this->isTried ? 1 : 0;
             if (str_starts_with($type, 'varchar') && $this->isYesOrNo($value)) {
                 return "boolean_text({$value})";
             }
@@ -380,29 +366,266 @@ final class SigmaSql
             return $type === 'date' ? "(trino_cast({$value}, 'date', {$isTry}) collate moment)" : "trino_cast({$value}, '{$type}', {$isTry})";
         }
         if ($name === 'extract') {
-            $parts = self::split($inside, 'from');
+            $parts = SigmaSyntax::split($inside, 'from');
 
             return strtolower(is_string($parts[0][0][1] ?? null) ? $parts[0][0][1] : '').'('.$this->write($parts[1] ?? []).')';
         }
+        if ($name === 'substring' && self::has($inside, 'from')) {
+            $parts = SigmaSyntax::split($inside, 'from');
+
+            return 'substr('.$this->write($parts[0]).', '.implode(', ', array_map(fn (array $one): string => $this->write($one), SigmaSyntax::split($parts[1] ?? [], 'for'))).')';
+        }
         if ($name === 'position') {
-            $parts = self::split($inside, 'in');
+            $parts = SigmaSyntax::split($inside, 'in');
 
             return 'strpos('.$this->write($parts[1] ?? []).', '.$this->write($parts[0]).')';
         }
-        $inner = implode(', ', count($arguments) === 1 ? [$this->write($arguments[0])] : array_map(fn (array $one): string => $this->write($one), $arguments));
-        if (self::has($inside, 'order')) { // Such as array_agg(x order by y).
+        if ($name === 'typeof') {
+            return $this->typeOf($this->write($inside), $inside);
+        }
+        if ($name === 'try') {
+            $isTried = $this->isTried;
+            $this->isTried = true;
+            $value = $this->write($inside);
+            $this->isTried = $isTried;
+
+            return "({$value})";
+        }
+        $takesItems = in_array($name, ['array_agg', 'histogram', 'json_array', 'map_agg', 'multimap_agg', 'repeat', 'row'], true);
+        $inner = $takesItems ? implode(', ', array_map(fn (array $one): string => $one === [] ? '' : $this->item($this->write($one)), $arguments)) : implode(', ', count($arguments) === 1 ? [$this->write($arguments[0])] : array_map(fn (array $one): string => $this->write($one), $arguments));
+        if (self::has($inside, 'order') || self::has($inside, 'distinct')) { // Such as array_agg(x order by y).
             $inner = $this->write($inside);
         }
-        if (self::has($inside, '->')) {
-            throw new StripeFakeException("a function inside {$name}()");
-        }
+        $first = $arguments[0] === [] ? '' : $this->write($arguments[0]);
+        $isList = $this->isList($first);
+        $name = match (true) {
+            in_array($name, ['max', 'min', 'max_by', 'min_by'], true) && count($arguments) === (str_ends_with($name, '_by') ? 3 : 2) => "{$name}_of",
+            in_array($name, ['sum', 'avg'], true) && $this->isSpan($first) => 'interval_'.$name,
+            $name === 'approx_percentile' && isset($arguments[1]) && $this->isList($this->write($arguments[1])) => 'percentiles',
+            $name === 'concat' && $isList => 'array_concat',
+            $name === 'reverse' && $isList => 'array_reverse',
+            default => $name,
+        };
 
         return match (true) {
             $name === 'if' => 'case when '.$this->write($arguments[0]).' then '.$this->write($arguments[1] ?? []).' else '.(isset($arguments[2]) ? $this->write($arguments[2]) : 'null').' end',
-            $name === 'try' => "({$inner})",
-            $name === 'approx_distinct' => 'count(distinct '.$this->write($arguments[0]).')',
+            $name === 'approx_distinct' => "count(distinct {$first})",
+            str_starts_with($name, 'interval_') => "({$name}({$inner}) collate span)",
             $name === 'date_add' && count($arguments) === 3, in_array($name, self::DATES, true) => "({$name}({$inner}) collate moment)",
             default => (self::NAMES[$name] ?? $name)."({$inner})",
+        };
+    }
+
+    /**
+     * How long an interval such as INTERVAL '1' DAY is in tokens, or 0 when it is something else.
+     *
+     * @param  list<array{string, mixed}>  $tokens
+     */
+    private static function sizeOfInterval(array $tokens, int $at): int
+    {
+        $sign = in_array($tokens[$at + 1][1] ?? null, ['-', '+'], true) ? 1 : 0;
+
+        return ($tokens[$at + 1 + $sign][0] ?? null) === 'text' && SigmaSyntax::word($tokens[$at + 2 + $sign] ?? null) !== '' ? 3 + $sign : 0;
+    }
+
+    /** @param  list<array{string, mixed}>  $tokens */
+    private function interval(array $tokens): string
+    {
+        $isMinus = $tokens[1] === ['sign', '-'];
+        $number = trim(is_string($tokens[count($tokens) - 2][1]) ? $tokens[count($tokens) - 2][1] : '', "'");
+        if (! is_numeric($number)) {
+            throw new StripeFakeException("an INTERVAL of '{$number}'");
+        }
+
+        return "(interval_of('".rtrim(SigmaSyntax::word(end($tokens)), 's')."', ".($isMinus ? '-' : '')."{$number}) collate span)";
+    }
+
+    /**
+     * What stands after a sign, as SQL and as a number of tokens.
+     *
+     * @param  list<array{string, mixed}>  $tokens
+     * @return array{string, int}
+     */
+    private function operand(array $tokens, int $at, string $sign): array
+    {
+        $end = $at;
+        do {
+            $end += in_array($tokens[$end] ?? null, [['sign', '-'], ['sign', '+']], true) ? 1 : 0;
+            $word = SigmaSyntax::word($tokens[$end] ?? null);
+            $end += $word === 'interval' ? max(1, self::sizeOfInterval($tokens, $end)) : 1;
+            while (isset($tokens[$end]) && ($tokens[$end] === ['sign', '.'] || $tokens[$end - 1] === ['sign', '.'] || in_array($tokens[$end][0], ['group', 'list'], true) || $tokens[$end][0] === 'text' && in_array($word, ['date', 'timestamp', 'decimal', 'double', 'json'], true) && $tokens[$end - 1][0] === 'name')) {
+                $end++;
+            }
+            $goesOn = in_array($sign, ['+', '-'], true) && in_array($tokens[$end] ?? null, [['sign', '*'], ['sign', '/']], true); // These come first.
+            $end += $goesOn ? 1 : 0;
+        } while ($goesOn);
+        if (SigmaSyntax::word($tokens[$at] ?? null) === 'case') {
+            return ['', 0];
+        }
+        [$names, $tables] = [$this->names, $this->tables];
+        $lambdas = $this->lambdas;
+        $sql = $this->write(array_slice($tokens, $at, $end - $at));
+        [$this->names, $this->tables] = [$names + $this->names, $tables];
+        $this->lambdas = $lambdas;
+
+        return [$sql, $end - $at];
+    }
+
+    /**
+     * Two sides of a sign that SQLite does not know for times, intervals and arrays, or null when it knows this one.
+     *
+     * @param  array{string, int}  $with
+     */
+    private function joined(string $left, string $sign, array $with): ?string
+    {
+        $right = $with[0];
+        if ($right === '' || $sign === '||') {
+            return $right !== '' && ($this->isList($left) || $this->isList($right)) ? "array_concat({$this->asList($left)}, {$this->asList($right)})" : null;
+        }
+        $isSpan = $this->isSpan($left);
+        $by = $sign === '-' ? '-1' : '1';
+
+        return match (true) {
+            $sign === '*' && $isSpan => "(interval_times({$left}, {$right}) collate span)",
+            $sign === '*' && $this->isSpan($right) => "(interval_times({$right}, {$left}) collate span)",
+            $sign === '/' && $isSpan => "(interval_times({$left}, 1.0 / {$right}) collate span)",
+            $sign === '*', $sign === '/' => null,
+            $isSpan && $this->isSpan($right) => "(interval_plus({$left}, {$right}, {$by}) collate span)",
+            $this->isSpan($right) => "(time_plus({$left}, {$right}, {$by}) collate moment)",
+            $isSpan && $sign === '+' => "(time_plus({$right}, {$left}, 1) collate moment)",
+            $sign === '-' && $this->isTime($left) => "(time_between({$left}, {$right}) collate span)",
+            default => null,
+        };
+    }
+
+    /** @param  array{string, mixed}|null  $token */
+    private static function joinsQueries(?array $token): bool
+    {
+        return in_array(SigmaSyntax::word($token), ['except', 'intersect', 'union'], true);
+    }
+
+    private function asList(string $sql): string
+    {
+        return $this->isList($sql) || preg_match('/^[`\w.:]+$/', $sql) === 1 && ! is_numeric($sql) ? $sql : "json_array_of({$this->item($sql)})";
+    }
+
+    /**
+     * A function such as x -> x + 1, as its SQL and what it uses of the row.
+     *
+     * @param  list<array{string, mixed}>  $parts  What it takes, and what it gives.
+     */
+    private function lambda(array $parts): string
+    {
+        $this->lambdas[] = ['parameters' => array_map(fn (array $one): string => is_string($one[1]) ? $one[1] : '', SigmaSyntax::tokens($parts[0][1])), 'columns' => []];
+        $body = $this->item($this->write(SigmaSyntax::tokens($parts[1][1])));
+        $columns = array_pop($this->lambdas)['columns'] ?? [];
+
+        return 'lambda_of('.implode(', ', ["'".str_replace("'", "''", $body)."'", ...$columns]).')';
+    }
+
+    /** What stands in a function for something it takes, or for a column that it uses. */
+    private function held(string $name, bool $isParameter, ?int $depth = null): string
+    {
+        $depth ??= count($this->lambdas) - 1;
+        if ($depth < 0) {
+            return $name;
+        }
+        $place = $isParameter ? array_search($name, $this->lambdas[$depth]['parameters'], true) : false;
+        if ($place !== false) {
+            return ":p{$place}";
+        }
+        $outside = $this->held($name, $isParameter, $depth - 1);
+        $place = array_search($outside, $this->lambdas[$depth]['columns'], true);
+        if ($place === false) {
+            $place = count($this->lambdas[$depth]['columns']);
+            $this->lambdas[$depth]['columns'][] = $outside;
+        }
+
+        return ":c{$place}";
+    }
+
+    /** What a column of the row is called for which a function has only a mark. */
+    private function nameOf(string $sql): string
+    {
+        for ($depth = count($this->lambdas) - 1; $depth >= 0 && preg_match('/^:c(\d+)$/', $sql, $match) === 1; $depth--) {
+            $sql = $this->lambdas[$depth]['columns'][(int) $match[1]] ?? $sql;
+        }
+
+        return $sql;
+    }
+
+    /** @param  array{string, mixed}  $list */
+    private function items(array $list): string
+    {
+        return implode(', ', array_map(fn (array $one): string => $one === [] ? '' : $this->item($this->write($one)), SigmaSyntax::split(SigmaSyntax::tokens($list[1]), ',')));
+    }
+
+    /** A value as a part of an array, where true, amounts and other arrays are more than a number or text. */
+    private function item(string $sql): string
+    {
+        $places = $this->placesOf($sql);
+
+        return match (true) {
+            $places !== null => "decimal_text({$sql}, {$places})",
+            $this->isYesOrNo($sql) => "json_item({$sql}, 1)",
+            $this->isList($sql) => "json_item({$sql}, 0)",
+            default => $sql,
+        };
+    }
+
+    /** Whether something is an array, a map or a row, by how it is written. */
+    private function isList(string $sql): bool
+    {
+        $sql = $this->nameOf($sql);
+        if (preg_match('/^(?:[\w`]+\.)?`?(\w+)`?$/', $sql, $match) === 1) {
+            return isset($this->lists[strtolower($match[1])]);
+        }
+
+        return preg_match("/^trino_cast\(.*, '(?:array|json|map|row)\b[^']*', \d\)$/s", $sql) === 1 || preg_match('/^(\w+)\(.*\)$/s', $sql, $match) === 1 && in_array($match[1], SigmaLists::GIVE_LISTS, true);
+    }
+
+    /** Whether something is the time between two times, by how it is written. */
+    private function isSpan(string $sql): bool
+    {
+        $sql = $this->nameOf($sql);
+
+        return str_ends_with($sql, ' collate span)') || preg_match('/^(?:[\w`]+\.)?`?(\w+)`?$/', $sql, $match) === 1 && isset($this->spans[strtolower($match[1])]) || preg_match('/^\((.*)\)$/s', $sql, $match) === 1 && ! str_contains($match[1], ')') && $this->isSpan($match[1]);
+    }
+
+    /** What stands for a named field of CAST(... AS ROW(name type, ...)). */
+    private static function field(string $sql, string $name): ?string
+    {
+        if (preg_match("/^trino_cast\(.*, 'row ?\(([^']*)\)', \d\)$/s", $sql, $match) !== 1) {
+            return null;
+        }
+        foreach (preg_split('/,(?![^(]*\))/', $match[1]) ?: [] as $place => $field) {
+            if (strtolower(explode(' ', trim($field))[0]) === strtolower($name)) {
+                return "element_at({$sql}, ".($place + 1).')';
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * What typeof() gives.
+     *
+     * @param  list<array{string, mixed}>  $inside
+     */
+    private function typeOf(string $sql, array $inside): string
+    {
+        [$kind, $value] = count($inside) === 1 ? $inside[0] : ['', null];
+
+        return match (true) {
+            strtolower($sql) === 'null' => "'unknown'",
+            $kind === 'number' => is_string($value) && ctype_digit($value) ? "'integer'" : "'double'",
+            $kind === 'text' => "'varchar(".mb_strlen(str_replace("''", "'", substr($sql, 1, -1))).")'",
+            preg_match("/^trino_cast\(.*, '([^']+)', \d\)$/s", $sql, $match) === 1 => "'".str_replace([' ( ', ' (', ' )', ' , '], ['(', '(', ')', ','], $match[1])."'",
+            $this->isYesOrNo($sql) => "'boolean'",
+            $this->isSpan($sql) => "'interval day to second'",
+            preg_match("/^\((?:'\d{4}-\d\d-\d\d'|date\(.*\)) collate moment\)$/", $sql) === 1 => "'date'",
+            $this->isList($sql), $this->isTime($sql) => throw new StripeFakeException('typeof() of an array, a map or a time'),
+            default => "typeof_of_trino({$sql})",
         };
     }
 
@@ -433,7 +656,16 @@ final class SigmaSql
             $item = trim("{$part} {$item}");
         }
         $places = $this->placesOf($item);
-        unset($this->places[$name]);
+        $item = (string) preg_replace('/^(?:distinct|all) /i', '', $item);
+        unset($this->places[$name], $this->noted[$name], $this->switches[$name], $this->times[$name], $this->lists[$name], $this->spans[$name]);
+        match (true) {
+            $places !== null => null,
+            $this->isSpan($item) => $this->spans[$name] = true,
+            $this->isTime($item) => $this->times[$name] = true,
+            $this->isList($item) => $this->lists[$name] = true,
+            $this->isYesOrNo($item) => $this->switches[$name] = $this->noted[$name] = true,
+            default => null,
+        };
         if ($places !== null) {
             $this->places[$name] = $places;
         }
@@ -458,6 +690,8 @@ final class SigmaSql
     /** Whether something is a time, by how it is written. */
     private function isTime(string $sql): bool
     {
+        $sql = $this->nameOf($sql);
+
         return preg_match("/ collate moment\)$|^trino_cast\(.*, 'timestamp/s", $sql) === 1
             || preg_match('/^(?:[\w`]+\.)?`?(\w+)`?$/', $sql, $match) === 1 && isset($this->times[strtolower($match[1])]);
     }
@@ -480,7 +714,7 @@ final class SigmaSql
             $alias = null;
             if (str_starts_with((string) end($item), 'as `')) {
                 $alias = array_pop($item);
-            } elseif (count($item) > 1 && preg_match('/^(?:`[^`]+`|[A-Za-z_]\w*)$/', (string) end($item)) === 1 && preg_match('/^(?:end|null|true|false)$/i', (string) end($item)) !== 1 && preg_match('/[\w)`\']$/', $item[count($item) - 2]) === 1 && ! in_array(strtolower($item[count($item) - 2]), ['not', 'is', 'and', 'or', 'distinct'], true)) {
+            } elseif (count($item) > 1 && preg_match('/^(?:`[^`]+`|[A-Za-z_]\w*)$/', (string) end($item)) === 1 && preg_match('/^(?:end|null|true|false)$/i', (string) end($item)) !== 1 && preg_match('/[\w)`\']$/', $item[count($item) - 2]) === 1 && ! in_array(strtolower($item[count($item) - 2]), ['not', 'is', 'and', 'or', 'distinct', 'distinct from'], true)) {
                 $alias = 'as '.self::quote(trim((string) array_pop($item), '`'));
             }
             $sql = implode(' ', $item);
@@ -494,7 +728,8 @@ final class SigmaSql
             if ($places !== null) {
                 $alias ??= $isName ? 'as '.self::quote(end($match)) : null;
                 $sql = "decimal_text({$sql}, {$places})";
-            } elseif (! $isName && $this->isYesOrNo($sql)) {
+            } elseif ($isName ? isset($this->noted[strtolower((string) end($match))]) : $this->isYesOrNo($sql)) {
+                $alias ??= $isName ? 'as '.self::quote((string) end($match)) : null;
                 $sql = "boolean_text({$sql})";
             }
             $done[] = $start.$sql;
@@ -531,8 +766,12 @@ final class SigmaSql
     /** Whether something is true or false, by how it is written. */
     private function isYesOrNo(string $sql): bool
     {
+        $sql = $this->nameOf($sql);
         if (preg_match('/^(?:[\w`]+\.)?`?(\w+)`?$/', $sql, $match) === 1) {
             return isset($this->switches[strtolower($match[1])]) || in_array(strtolower($sql), ['true', 'false'], true);
+        }
+        if (preg_match("/^trino_cast\(.*, 'boolean', \d\)$|^(?:element|item)_at\(json_array_of\(json_item\([^()]*, 1\)/s", $sql) === 1) {
+            return true;
         }
         $plain = (string) preg_replace("/'(?:[^']|'')*'/", "''", $sql);
         do { // Only what is not between brackets or in a CASE says what the whole is.
@@ -553,7 +792,7 @@ final class SigmaSql
     private function columns(array $group): string
     {
         $names = [];
-        foreach (self::tokens($group[1]) as [$kind, $value]) {
+        foreach (SigmaSyntax::tokens($group[1]) as [$kind, $value]) {
             if (($kind === 'name' || $kind === 'quoted') && is_string($value)) {
                 $this->own[strtolower(trim($value, '"'))] = true;
                 $names[] = self::quote(trim($value, '"'));
@@ -563,47 +802,10 @@ final class SigmaSql
         return '('.implode(', ', $names).')';
     }
 
-    /** @param  array{string, mixed}  $group */
-    private function inside(array $group): string
-    {
-        return $this->write(self::tokens($group[1]));
-    }
-
     /** @param  list<array{string, mixed}>  $tokens */
     private static function has(array $tokens, string $word): bool
     {
         return array_filter($tokens, fn (array $token): bool => in_array($token[0], ['name', 'sign'], true) && is_string($token[1]) && strtolower($token[1]) === $word) !== [];
-    }
-
-    /**
-     * @param  list<array{string, mixed}>  $tokens
-     * @return non-empty-list<list<array{string, mixed}>>
-     */
-    private static function split(array $tokens, string $at): array
-    {
-        $parts = [[]];
-        foreach ($tokens as $token) {
-            if (in_array($token[0], ['name', 'sign'], true) && is_string($token[1]) && strtolower($token[1]) === $at) {
-                $parts[] = [];
-            } else {
-                $parts[count($parts) - 1][] = $token;
-            }
-        }
-
-        return $parts;
-    }
-
-    /** @return list<array{string, mixed}> */
-    private static function tokens(mixed $value): array
-    {
-        $tokens = [];
-        foreach (is_array($value) ? $value : [] as $token) {
-            if (is_array($token) && is_string($token[0] ?? null)) {
-                $tokens[] = [$token[0], $token[1] ?? null];
-            }
-        }
-
-        return $tokens;
     }
 
     /** With marks that SQLite never takes for text. */

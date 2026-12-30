@@ -132,6 +132,7 @@ final readonly class Sigma
         return match (true) {
             $value === null => null,
             $isSwitch && is_int($value) => $value === 1 ? 'true' : 'false',
+            is_float($value) && is_infinite($value) => '0.0', // Checked in Stripe test mode on 2026-12-30.
             is_float($value) => str_contains($text = (string) json_encode($value), '.') ? $text : "{$text}.0",
             is_string($value) => preg_replace('/^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}) [A-Z]\S*$/', '$1', $value), // Without the name of the zone. Checked in Stripe test mode on 2026-12-30.
             default => is_scalar($value) ? (string) $value : null,
