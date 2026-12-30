@@ -53,7 +53,7 @@ final readonly class InvoiceItems implements Endpoints
             throw StripeError::billingRule("The invoice is in {$invoice->currency}, not in {$price->currency}.");
         }
         $subscription = $this->subscription($params, $request->account(), $customer);
-        $item = new InvoiceItem($customer->id, $price, $quantity, $amount, $customer->account, $subscription?->now() ?? $customer->now());
+        $item = new InvoiceItem($customer->id, $price, $quantity, $amount, $customer->account, $subscription?->now() ?? $invoice?->now() ?? $customer->now());
         $item->clock = $customer->clock?->id;
         $item->subscription = $subscription;
         $item->description = $params->notEmpty('description') ?? $name;
@@ -284,12 +284,16 @@ final readonly class InvoiceItems implements Endpoints
     {
         $decimal = $params->string('unit_amount_decimal');
         if ($decimal !== null) {
-            return preg_match('/^[0-9]{1,8}(\.[0-9]{1,12})?$/', $decimal) === 1 ? $decimal : throw $params->unsupported("the unit_amount_decimal {$decimal}");
+            return preg_match('/^[0-9]{1,14}(\.[0-9]{1,12})?$/', $decimal) === 1 ? $decimal : throw $params->unsupported("the unit_amount_decimal {$decimal}");
         }
         $name = $params->has('amount') ? 'amount' : 'unit_amount';
         $amount = $params->string($name) ?? '0';
 
-        return preg_match('/^-?[0-9]{1,13}$/', $amount) === 1 ? (string) (int) $amount : throw StripeError::notAnInteger($name);
+        return match (true) {
+            preg_match('/^-?[0-9]{1,18}$/', $amount) !== 1 => throw StripeError::notAnInteger($name),
+            (int) $amount < -99_999_999_999_999 => throw $params->unsupported("the {$name} {$amount}"),
+            default => (string) (int) $amount,
+        };
     }
 
     /**

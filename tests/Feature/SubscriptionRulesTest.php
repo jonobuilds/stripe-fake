@@ -273,5 +273,4 @@ it('names what it does not support instead of guessing', function (Closure $call
     StripeFake::finish();
 })->with([
     'other ways to pay' => [fn () => subscribe(extra: ['payment_settings' => ['payment_method_types' => ['card', 'acss_debit']]]), 'payment_method_types'],
-    'plan of a subscription' => [fn () => stripe()->subscriptions->retrieve(subscribe()->id, ['expand' => ['items.data.plan']]), 'items.data.plan'],
 ]);

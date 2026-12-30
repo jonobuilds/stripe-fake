@@ -86,6 +86,12 @@ final class InvoiceLine
         return $this->part->amount ?? ($this->item instanceof InvoiceItem ? $this->item->amount : 0);
     }
 
+    /** What is left after the discounts that a proration itemizes. */
+    public function net(): int
+    {
+        return $this->item instanceof InvoiceItem && $this->part === null ? $this->item->net() : $this->amount();
+    }
+
     public function quantity(): int
     {
         return $this->part->quantity ?? $this->item->quantity;
@@ -116,10 +122,10 @@ final class InvoiceLine
      */
     public function toArray(Invoice $invoice, ApiVersion $version, Sums $sums): array
     {
-        $withoutTax = $this->amount() - $sums->inside($this->id);
+        $withoutTax = $this->net() - $sums->inside($this->id);
         $discounts = array_map(fn (array $one): array => ['amount' => $one['amount'], 'discount' => $one['discount']->id], $sums->discounts[$this->id]);
         $item = $this->item instanceof InvoiceItem ? $this->item : null;
-        $subscription = $item?->isLeftOver && $this->subscription?->isClassic() ? null : $this->subscription;
+        $subscription = $invoice->isApart || ($item?->isLeftOver && $this->subscription?->isClassic()) ? null : $this->subscription;
         $ofSubscription = match (true) {
             $item === null => $this->item,
             $item->isLeftOver => null,
@@ -157,8 +163,8 @@ final class InvoiceLine
             'unit_amount_excluding_tax' => match (true) {
                 $quantity === 0 => null,
                 // Stripe takes the tax of one unit off what a whole package costs. Checked in Stripe test mode on 2026-12-28.
-                $withoutTax !== $this->amount() && $price->transform !== null && ! $isProration => (string) Rounding::nearest((float) $unitAmount - $sums->inside($this->id) / $quantity),
-                $withoutTax !== $this->amount() => (string) Rounding::nearest($withoutTax / $quantity),
+                $withoutTax !== $this->net() && $price->transform !== null && ! $isProration => (string) Rounding::nearest((float) $unitAmount - $sums->inside($this->id) / $quantity),
+                $withoutTax !== $this->net() => (string) Rounding::nearest($withoutTax / $quantity),
                 default => $unitAmount,
             },
             'invoice' => match (true) {
@@ -198,7 +204,10 @@ final class InvoiceLine
         ], $version);
 
         // The specification still lists the subscription, but Stripe test mode has it in the parent alone. Checked on 2026-12-28.
-        return $version->isBefore(ApiVersion::March2025) ? $line : array_diff_key($line, ['subscription' => 1]);
+        // Its plan is in no specification, and older versions show it. Checked on 2026-12-30.
+        return $version->isBefore(ApiVersion::March2025)
+            ? $line + ['plan' => $price->recurring === null ? null : Plans::of($price)->toArray($version)]
+            : array_diff_key($line, ['subscription' => 1]);
     }
 
     /**

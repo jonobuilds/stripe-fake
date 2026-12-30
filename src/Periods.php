@@ -48,6 +48,14 @@ final readonly class Periods
         if (! $isProrated && $subscription->isClassic() && $subscription->cancelAt === $subscription->periodEnd) {
             return $this->catalogue->invoiceLines($subscription);
         }
+        if (! $isProrated && $subscription->isClassic()) { // A change gives back what nobody billed. Checked in Stripe test mode on 2026-12-30.
+            $off = $this->discountsOf($subscription);
+            foreach ($subscription->items as $item) {
+                if (! $item->isMetered()) {
+                    $subscription->remember($item->id, new Debit($item->price, $item->quantity, $this->catalogue->nameOf($item->price), ['start' => $subscription->startDate, 'end' => $subscription->periodEnd], $subscription->length(), null, discounts: $off[$item->id]));
+                }
+            }
+        }
 
         return $isProrated ? [...$this->parts($subscription, $subscription->startDate, $subscription->periodEnd, $version), ...$this->usage($subscription)] : [];
     }
@@ -84,43 +92,63 @@ final readonly class Periods
             $parts = $subscription->partsOf($start, $end);
             if ($subscription->isClassic()) {
                 $amount = array_sum(array_map(fn (array $part): int => $subscription->isFromPage
-                    ? self::share($item->costs(), $part['end'] - $part['start'], $part['length']) - self::share($off[$item->id], $part['end'] - $part['start'], $part['length'])
-                    : self::share($item->costs() - $off[$item->id], $part['end'] - $part['start'], $part['length']), $parts));
-                $lines[] = $this->part($subscription, $item, $amount, $start, $end, $subscription->length(), $off[$item->id], $isMore);
+                    ? self::share($item->costs(), $part['end'] - $part['start'], $part['length']) - self::share(self::off($off[$item->id]), $part['end'] - $part['start'], $part['length'])
+                    : self::share($item->costs() - self::off($off[$item->id]), $part['end'] - $part['start'], $part['length']), $parts));
+                $lines[] = $this->part($subscription, $item, $amount, [], $start, $end, $subscription->length(), $off[$item->id], $isMore);
 
                 continue;
             }
             foreach ($parts as $part) {
                 $time = $part['end'] - $part['start'];
-                $amount = self::share($item->costs(), $time, $part['length']) - self::share($off[$item->id], $time, $part['length']);
-                $lines[] = $this->part($subscription, $item, $amount, $part['start'], $part['end'], $part['length'], $off[$item->id], $isMore);
+                $lines[] = $this->part($subscription, $item, self::share($item->costs(), $time, $part['length']), self::shares($off[$item->id], $time, $part['length']), $part['start'], $part['end'], $part['length'], $off[$item->id], $isMore);
             }
         }
 
         return $lines;
     }
 
-    private function part(Subscription $subscription, SubscriptionItem $item, int $amount, int $start, int $end, int $length, int $off, bool $isMore): InvoiceLine
+    /**
+     * @param  list<array{discount: Discount, amount: int}>  $discounts  What they take off the amount.
+     * @param  list<array{discount: Discount, amount: int}>  $off  What they take off a whole period.
+     */
+    private function part(Subscription $subscription, SubscriptionItem $item, int $amount, array $discounts, int $start, int $end, int $length, array $off, bool $isMore): InvoiceLine
     {
         $product = $this->catalogue->nameOf($item->price);
         $description = 'Time on '.self::described($item->quantity, $product, $start);
-        $part = InvoiceItem::proration($subscription, $item, $item->price, $item->quantity, $amount, $description, $start, $end, null);
-        $subscription->remember($item->id, new Debit($item->price, $item->quantity, $product, ['start' => $start, 'end' => $end], $length, $part, off: $off), $isMore);
+        $part = InvoiceItem::proration($subscription, $item, $item->price, $item->quantity, $amount, $description, $start, $end, null, $discounts);
+        $subscription->remember($item->id, new Debit($item->price, $item->quantity, $product, ['start' => $start, 'end' => $end], $length, $part, discounts: $off), $isMore);
 
         return InvoiceLine::ofItem($part);
     }
 
-    /** @return array<string, int> What the discounts take off each item in a whole period. */
+    /** @param  list<array{discount: Discount, amount: int}>  $discounts */
+    public static function off(array $discounts): int
+    {
+        return array_sum(array_column($discounts, 'amount'));
+    }
+
+    /**
+     * The same discounts for a part of the time. The flexible billing mode rounds each of them. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @param  list<array{discount: Discount, amount: int}>  $discounts
+     * @return list<array{discount: Discount, amount: int}>
+     */
+    public static function shares(array $discounts, int $part, int $whole, int $sign = 1): array
+    {
+        return array_map(fn (array $one): array => ['amount' => $sign * self::share($one['amount'], $part, $whole)] + $one, $discounts);
+    }
+
+    /** @return array<string, list<array{discount: Discount, amount: int}>> What each discount takes off each item in a whole period. */
     public function discountsOf(Subscription $subscription): array
     {
         $lines = $this->catalogue->invoiceLines($subscription);
         $sums = Sums::of($lines, $subscription->discounts, []);
-        $off = [];
+        $ofItem = [];
         foreach ($lines as $line) {
-            $off[$line->item->id] = ($off[$line->item->id] ?? 0) + $sums->off($line->id);
+            $ofItem[$line->item->id][] = $line;
         }
 
-        return $off;
+        return array_map($sums->discountsOf(...), $ofItem);
     }
 
     /** Rounded to the nearest unit of the currency. */

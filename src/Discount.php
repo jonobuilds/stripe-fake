@@ -71,6 +71,15 @@ final class Discount
         return $this->coupon->text('duration') === 'once';
     }
 
+    /**
+     * @param  list<self>  $discounts
+     * @return list<self> Those that are not for one invoice only.
+     */
+    public static function lasting(array $discounts): array
+    {
+        return array_values(array_filter($discounts, fn (self $discount): bool => ! $discount->isOnce()));
+    }
+
     public function appliesAt(int $time): bool
     {
         return $this->end === null || $this->end > $time;
@@ -90,6 +99,19 @@ final class Discount
         $percent = $this->coupon->values['percent_off'] ?? null;
 
         return is_numeric($percent) ? Rounding::nearest($sum * $percent / 100) : min($sum, self::amountOff($this->coupon, $currency) ?? 0);
+    }
+
+    /**
+     * What it takes off a part of a price: its percentage of what is left of it, or that part of its own amount.
+     *
+     * @param  int  $left  What earlier discounts leave of the part.
+     * @param  int  $off  What it takes off the whole price.
+     */
+    public function ofPart(int $left, int $off, int $part, int $whole): int
+    {
+        $percent = $this->coupon->values['percent_off'] ?? null;
+
+        return is_numeric($percent) ? Rounding::nearest($left * $percent / 100) : Periods::share($off, $part, $whole);
     }
 
     /**

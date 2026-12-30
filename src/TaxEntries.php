@@ -228,6 +228,8 @@ final readonly class TaxEntries
         $amount = $line['amount'] ?? 0;
         $rate = $line['_rate'] ?? 0.0;
         $country = is_string($address['country'] ?? null) ? $address['country'] : '';
+        $state = is_string($line['_state'] ?? null) ? $line['_state'] : null;
+        $city = is_string($line['_city'] ?? null) ? $line['_city'] : null;
 
         return $this->amounts([
             ...$common,
@@ -238,7 +240,7 @@ final readonly class TaxEntries
             '_line' => $line['id'] ?? null,
             '_lineMetadata' => $line['metadata'] ?? [],
         ], $currency, is_int($amount) ? $amount : 0, is_int($tax) ? $tax : 0, $line['tax_behavior'] === 'inclusive', is_string($line['_reason'] ?? null) ? $line['_reason'] : 'standard_rated', [
-            'country' => $country, 'jurisdiction' => Tax::countryName($country), 'jurisdiction_level' => 'country', 'percentage' => is_numeric($rate) ? (float) $rate : 0.0, 'tax_type' => $line['_type'] ?? 'vat',
+            'country' => $country, 'jurisdiction' => $city ?? $state ?? Tax::countryName($country), 'jurisdiction_level' => $city !== null ? 'multiple' : ($state !== null ? 'state' : 'country'), 'state' => $state, 'percentage' => is_numeric($rate) ? (float) $rate : 0.0, 'tax_type' => $line['_type'] ?? 'vat',
         ]);
     }
 
@@ -292,7 +294,7 @@ final readonly class TaxEntries
     private function amounts(array $row, string $currency, int $amount, int $tax, bool $isInclusive, string $reason, array $rate): array
     {
         $net = $isInclusive ? $amount - $tax : $amount;
-        $isTaxed = $reason === 'standard_rated';
+        $isTaxed = in_array($reason, Tax::TAXED, true);
         $type = is_string($rate['tax_type'] ?? null) ? $rate['tax_type'] : 'vat';
         $country = is_string($rate['country'] ?? null) ? $rate['country'] : '';
         $filing = Accounts::currencyOf($country);
@@ -304,6 +306,8 @@ final readonly class TaxEntries
         return [
             ...$row,
             'country_code' => $country,
+            'state_code' => $rate['state'] ?? null,
+            '_state' => $rate['state'] ?? $row['_state'],
             'currency' => $currency,
             'determination_method' => 'engine_calculated',
             'filing_currency' => $filing,

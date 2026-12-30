@@ -129,3 +129,12 @@ it('writes a number in the same way with other settings of PHP', function () {
         ini_set('serialize_precision', (string) $before);
     }
 });
+
+it('reads the tax of a state', function () {
+    $this->fake->chargesTax(6.5, 'sales_tax', 'US', 'WA');
+    $calculation = stripe()->tax->calculations->create(['currency' => 'usd', 'line_items' => [['amount' => 1000, 'reference' => 'tea']], 'customer_details' => ['address' => ['country' => 'US', 'state' => 'WA', 'postal_code' => '98101', 'line1' => '1 Main St', 'city' => 'Seattle'], 'address_source' => 'shipping']]);
+    stripe()->tax->transactions->createFromCalculation(['calculation' => $calculation->id, 'reference' => 'order_1']);
+
+    expect(askSigma($this->fake, 'select t.reference, d.jurisdiction_level, d.jurisdiction_state, d.amount_taxable, d.amount_tax from tax_transactions t join tax_transaction_jurisdiction_details d on d.tax_transaction_id = t.id'))
+        ->toBe([['reference' => 'order_1', 'jurisdiction_level' => 'state', 'jurisdiction_state' => 'WA', 'amount_taxable' => '1000', 'amount_tax' => '65']]);
+});

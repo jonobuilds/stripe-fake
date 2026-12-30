@@ -8,6 +8,7 @@ use Closure;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Dispute;
 use Stripe\StripeClient;
+use Stripe\StripeObject;
 
 /** Stories about disputes, usage, credits and the smaller things that an application asks Stripe for. */
 final class OtherStories
@@ -93,6 +94,38 @@ final class OtherStories
                 $story->tell('deleted', fn () => $plans->delete($made->id));
                 $story->tell('gone', fn () => $plans->retrieve($made->id));
                 $story->tell('price gone', fn () => $story->stripe->prices->retrieve($made->id));
+            },
+            'plan of a subscription' => function (Story $story): void {
+                $stripe = $story->stripe;
+                $customer = $story->customer();
+                $tiered = $stripe->prices->create(['currency' => 'gbp', 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => self::NAME], 'billing_scheme' => 'tiered', 'tiers_mode' => 'graduated', 'tiers' => [['up_to' => 5, 'unit_amount' => 100], ['up_to' => 'inf', 'unit_amount' => 50]]])->id;
+                $meter = Version::isBefore('2023-10-16') ? null : $stripe->billing->meters->create(['display_name' => self::NAME, 'event_name' => 'stripe_fake_'.bin2hex(random_bytes(4)), 'default_aggregation' => ['formula' => 'sum']])->id;
+                $meter === null || $story->remove(fn () => $stripe->billing->meters->deactivate($meter));
+                $metered = SubscriptionScenarios::price($stripe, ['recurring' => ['interval' => 'month', 'usage_type' => 'metered'] + ($meter === null ? [] : ['meter' => $meter])]);
+                $fee = $stripe->prices->create(['currency' => 'gbp', 'unit_amount' => 500, 'product_data' => ['name' => self::NAME]])->id;
+                foreach (['with a fee' => ['items' => [['price' => SubscriptionScenarios::price($stripe), 'quantity' => 3]], 'add_invoice_items' => [['price' => $fee]]], 'tiered' => ['items' => [['price' => $tiered, 'quantity' => 7]]], 'by usage' => ['items' => [['price' => $metered]]], 'two' => ['items' => [['price' => $tiered], ['price' => $metered]]]] as $name => $params) {
+                    $subscription = $stripe->subscriptions->create(['customer' => $customer] + $params);
+                    $ofItem = function (StripeObject $of): array {
+                        $shown = $of->toArray();
+                        $plan = $shown['plan'] ?? null;
+                        is_array($plan) && ksort($plan);
+
+                        return [array_key_exists('plan', $shown), $shown['quantity'] ?? null, $plan === null ? null : array_values(array_diff(array_keys($plan), Version::isBefore('2023-10-16') ? ['meter'] : [])), $plan['amount'] ?? null, $plan['tiers_mode'] ?? null, is_array($plan['product'] ?? null)];
+                    };
+                    $story->tell($name, fn () => [$ofItem($subscription), array_map($ofItem, $subscription->items->data)]);
+                    $lines = fn (string ...$more): array => $subscription->latest_invoice === null ? [] : array_map($ofItem, $stripe->invoices->retrieve((string) $subscription->latest_invoice, ['expand' => $more])->lines->data);
+                    $story->tell("{$name}, its lines", fn () => $lines());
+                    foreach (['plan', 'plan.product', 'plan.tiers', 'items.data.plan.tiers', 'plan.nothing'] as $more) {
+                        $story->tell("{$name}, {$more}", function () use ($ofItem, $stripe, $subscription, $more): array {
+                            $found = $stripe->subscriptions->retrieve($subscription->id, ['expand' => [$more]]);
+
+                            return array_map($ofItem, [$found, ...$found->items->data]);
+                        });
+                    }
+                    $story->tell("{$name}, plan of its lines", fn () => $lines('lines.data.plan'));
+                }
+                $stripe->invoiceItems->create(['customer' => $customer, 'amount' => 100, 'currency' => 'gbp']);
+                $story->tell('items', fn () => array_map($ofItem, $stripe->invoiceItems->all(['customer' => $customer, 'expand' => ['data.plan']])->data));
             },
             'file and its link' => function (Story $story): void {
                 $made = $story->tell('uploaded', fn () => $story->stripe->files->create(['purpose' => 'dispute_evidence', 'file' => fopen(__DIR__.'/receipt.png', 'r')]));

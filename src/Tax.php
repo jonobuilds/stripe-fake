@@ -46,12 +46,18 @@ final class Tax implements Endpoints
     /** Where a country alone does not say which tax applies, and what else does. See https://docs.stripe.com/tax/customer-locations */
     private const MORE_THAN_COUNTRY = ['US' => ['postal_code'], 'CA' => ['postal_code', 'state'], 'IN' => ['postal_code', 'state']];
 
-    /** @var array<string, array{float, string}> The percentage and the type of the tax, by country. That of every other country has an empty key. */
+    /** What Stripe calculates a tax for, even when it comes to nothing. See https://docs.stripe.com/api/tax/calculations/object */
+    public const TAXED = ['reduced_rated', 'standard_rated', 'zero_rated'];
+
+    /** @var array<string, array{percentage: float, type: string, country: string|null, state: string|null, city: string|null, code: string|null}> What the test said, once for each place and tax code. */
     private array $rates = [];
+
+    /** @var array<string, array{country: string, state: string|null}|null> Where IP addresses are, as the test said. */
+    private array $addresses = [];
 
     public function __construct(private readonly Library $library, private readonly Events $events, private readonly Vault $vault, private readonly Catalogue $catalogue) {}
 
-    public function charge(float $percentage, string $type, ?string $country = null): void
+    public function charge(float $percentage, string $type, ?string $country = null, ?string $state = null, ?string $city = null, ?string $code = null): void
     {
         if ($percentage < 0 || $percentage > 100) {
             throw new StripeFakeException("A tax of {$percentage}% is not possible. Give a percentage from 0 to 100, such as 20.");
@@ -59,7 +65,19 @@ final class Tax implements Endpoints
         if ($country !== null && preg_match('/^[A-Z]{2}$/', $country) !== 1) {
             throw new StripeFakeException("The country '{$country}' is unknown. Use a two-letter code, such as GB.");
         }
-        $this->rates[$country ?? ''] = [$percentage, $type];
+        if ($country === null && ($state !== null || $city !== null)) {
+            throw new StripeFakeException('A state or a city needs its country, such as US.');
+        }
+        if ($city !== null && $state === null && isset(self::MORE_THAN_COUNTRY[$country])) {
+            throw new StripeFakeException("A city in {$country} needs its state too.");
+        }
+        if ($state !== null && preg_match('/^[A-Z0-9]{1,3}$/', $state) !== 1) {
+            throw new StripeFakeException("The state '{$state}' is unknown. Use its code without the country, such as WA.");
+        }
+        if ($code !== null && ! str_starts_with($code, 'txcd_')) {
+            throw new StripeFakeException("'{$code}' is not a tax code of Stripe, such as txcd_35010000.");
+        }
+        $this->rates[implode('|', [$country, $state, mb_strtolower((string) $city), $code])] = ['percentage' => $percentage, 'type' => $type, 'country' => $country, 'state' => $state, 'city' => $city, 'code' => $code];
     }
 
     public static function nameOf(string $type): string
@@ -72,12 +90,83 @@ final class Tax implements Endpoints
         return self::COUNTRIES[$country] ?? $country;
     }
 
-    /** Automatic tax for something that is new, before Stripe knows where the customer is. */
-    public function automatic(): AutomaticTax
+    public function findIpAddress(string $address, ?string $country, ?string $state): void
+    {
+        if (filter_var($address, FILTER_VALIDATE_IP) === false) {
+            throw new StripeFakeException("'{$address}' is not an IP address.");
+        }
+        if ($country === null ? $state !== null : preg_match('/^[A-Z]{2}$/', $country) !== 1) {
+            throw new StripeFakeException('Give a two-letter country, such as GB, and a state only together with it.');
+        }
+        $this->addresses[$address] = $country === null ? null : ['country' => $country, 'state' => $state];
+    }
+
+    /**
+     * Automatic tax for something that is new, before Stripe knows where the customer is.
+     *
+     * @param  string|null  $liable  The connected account that owes the tax. Your own account when null.
+     */
+    public function automatic(?string $liable = null): AutomaticTax
     {
         $this->ensureKnown();
 
-        return new AutomaticTax($this);
+        return new AutomaticTax($this, liable: $liable);
+    }
+
+    /**
+     * What the test said for a place and a tax code. The tax code counts first, and then the closest place.
+     *
+     * @param  array{country: string|null, state: string|null, city: string|null}  $place
+     * @return array{percentage: float, type: string, country: string|null, state: string|null, city: string|null, code: string|null}|null
+     */
+    private function rate(array $place, ?string $code): ?array
+    {
+        $found = null;
+        $most = -1;
+        foreach ($this->rates as $rate) {
+            $fits = ($rate['country'] === null || $rate['country'] === $place['country']) && ($rate['state'] === null || $rate['state'] === $place['state'])
+                && ($rate['city'] === null || mb_strtolower($rate['city']) === mb_strtolower((string) $place['city'])) && ($rate['code'] === null || $rate['code'] === $code);
+            $closeness = ($rate['code'] === null ? 0 : 8) + ($rate['city'] === null ? 0 : 4) + ($rate['state'] === null ? 0 : 2) + ($rate['country'] === null ? 0 : 1);
+            if ($fits && $closeness > $most) {
+                [$found, $most] = [$rate, $closeness];
+            }
+        }
+
+        return $found;
+    }
+
+    /**
+     * How something is taxed in a place, and why.
+     *
+     * Which reason comes first was checked in Stripe test mode on 2026-12-29, and that of a tax code without tax in Great Britain on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/tax/zero-tax
+     *
+     * @param  array{country: string|null, state: string|null, city: string|null}  $place
+     * @return array{reason: string, percentage: float, type: string, state: string|null, city: string|null}
+     */
+    private function treat(array $place, ?string $code, string $exempt): array
+    {
+        $rate = $code === self::NOT_TAXABLE ? $this->rate($place, null) : $this->rate($place, $code);
+        $reason = match (true) {
+            $exempt === 'reverse' => 'reverse_charge',
+            ! $this->isCollecting($place) => 'not_collecting',
+            $exempt === 'exempt' => 'customer_exempt',
+            $code === self::NOT_TAXABLE => 'not_collecting',
+            $rate === null => throw new StripeFakeException('The fake does not know the tax on '.($code ?? 'something without a tax code').' in '.implode(', ', array_filter($place)).', where you collect tax. Say so with $stripe->chargesTax(), without a taxCode or a city to cover everything else there.'),
+            $rate['code'] === null => 'standard_rated',
+            $rate['percentage'] === 0.0 => $rate['type'] === 'sales_tax' ? 'product_exempt' : 'zero_rated',
+            $rate['percentage'] < ($this->rate($place, null)['percentage'] ?? 0.0) => 'reduced_rated',
+            default => 'standard_rated',
+        };
+
+        return [
+            'reason' => $reason,
+            'percentage' => $code === self::NOT_TAXABLE ? 0.0 : $rate['percentage'] ?? 0.0,
+            'type' => $rate['type'] ?? 'vat',
+            'state' => $rate['state'] ?? null,
+            'city' => $rate['city'] ?? null,
+        ];
     }
 
     private function ensureKnown(): void
@@ -94,18 +183,36 @@ final class Tax implements Endpoints
      *
      * @link https://docs.stripe.com/tax/customer-locations#address-hierarchy-invoicing
      *
-     * @return array{country: string, state: string|null, source: string}|null
+     * @return array{country: string, state: string|null, city: string|null, source: string}|null
      */
     public function locate(Customer $customer, ?string $card = null): ?array
     {
         $found = $this->place($customer->shipping['address'] ?? null, 'shipping_destination')
             ?? $this->place($customer->address, 'billing_address')
             ?? $this->place($this->vault->card($card ?? $customer->defaultPaymentMethod)?->place(), 'payment_method');
-        if ($found === null && $customer->ipAddress !== null) {
-            throw new StripeFakeException("stripe-fake does not know where the IP address {$customer->ipAddress} is. Give the customer {$customer->id} an address.");
+
+        return $found ?? ($customer->ipAddress === null ? null : $this->placeOf($customer->ipAddress, $customer));
+    }
+
+    /**
+     * Stripe looks an IP address up, and finds nothing for one of a private network. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/tax/customer-locations#ip-address-accuracy
+     *
+     * @return array{country: string, state: string|null, city: null, source: string}|null
+     */
+    private function placeOf(string $ipAddress, Customer $customer): ?array
+    {
+        if (array_key_exists($ipAddress, $this->addresses)) {
+            $place = $this->addresses[$ipAddress];
+
+            return $place === null ? null : $place + ['city' => null, 'source' => 'ip_address'];
+        }
+        if (filter_var($ipAddress, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+            return null;
         }
 
-        return $found;
+        throw new StripeFakeException("stripe-fake does not know where the IP address {$ipAddress} is. Say so with \$stripe->locatesIpAddress('{$ipAddress}', 'GB'), or give the customer {$customer->id} an address.");
     }
 
     public function hasCountry(Customer $customer, ?string $card = null): bool
@@ -115,7 +222,7 @@ final class Tax implements Endpoints
         return array_filter($addresses, fn (mixed $address): bool => is_array($address) && is_string($address['country'] ?? null)) !== [];
     }
 
-    /** @return array{country: string, state: string|null, source: string}|null Null when the address does not say enough. */
+    /** @return array{country: string, state: string|null, city: string|null, source: string}|null Null when the address does not say enough. */
     public function place(mixed $address, string $source): ?array
     {
         $country = is_array($address) ? $address['country'] ?? null : null;
@@ -130,7 +237,9 @@ final class Tax implements Endpoints
             return null;
         }
 
-        return ['country' => $country, 'state' => is_string($address['state'] ?? null) ? $address['state'] : null, 'source' => $source];
+        [$state, $city] = array_map(fn (string $name): ?string => is_string($address[$name] ?? null) && $address[$name] !== '' ? $address[$name] : null, ['state', 'city']);
+
+        return ['country' => $country, 'state' => $state, 'city' => $city, 'source' => $source];
     }
 
     /**
@@ -147,18 +256,29 @@ final class Tax implements Endpoints
         return [
             'automatic_tax' => match (true) {
                 $place === null => 'unrecognized_location',
-                $this->isCollecting($place['country']) => 'supported',
+                $this->isCollecting($place) => 'supported',
                 default => 'not_collecting',
             },
             'ip_address' => $customer->ipAddress,
-            'location' => $place,
+            'location' => $place === null ? null : array_diff_key($place, ['city' => 1]),
             'provider' => 'stripe',
         ];
     }
 
-    private function isCollecting(?string $country): bool
+    /**
+     * Whether you collect tax in a place. Where only states were named, the address has to say which one it is in.
+     *
+     * @param  array{country: string|null, state: string|null, ...}  $place
+     */
+    private function isCollecting(array $place): bool
     {
-        return isset($this->rates['']) || isset($this->rates[$country ?? '']);
+        $here = array_filter($this->rates, fn (array $rate): bool => $rate['country'] === null || $rate['country'] === $place['country']);
+        $states = array_filter(array_column($here, 'state'));
+        if ($states !== [] && ($place['state'] === null || preg_match('/^[A-Z0-9]{1,3}$/', $place['state']) !== 1)) {
+            throw new StripeFakeException("The tax in {$place['country']} depends on the state here, and the address of the customer does not have the code of one. Stripe knows it by the postal code, and the fake does not. Add the state, such as {$states[array_key_first($states)]}.");
+        }
+
+        return array_filter($here, fn (array $rate): bool => $rate['state'] === null || $rate['state'] === $place['state']) !== [];
     }
 
     /**
@@ -183,53 +303,41 @@ final class Tax implements Endpoints
     }
 
     /**
-     * Why a tax is what it is. Which reason comes first was checked in Stripe test mode on 2026-12-29.
-     *
-     * @link https://docs.stripe.com/tax/zero-tax
-     */
-    public function reason(?string $country, ?string $code, string $exempt): string
-    {
-        return match (true) {
-            $exempt === 'reverse' => 'reverse_charge',
-            ! $this->isCollecting($country) => 'not_collecting',
-            $exempt === 'exempt' => 'customer_exempt',
-            $code === self::NOT_TAXABLE => 'not_collecting',
-            default => 'standard_rated',
-        };
-    }
-
-    /**
-     * The tax rate that Stripe makes for a country. It is not active, no list has it, and Stripe uses it again.
+     * The tax rate that Stripe makes for a place. It is not active, no list has it, and Stripe uses it again.
      *
      * Checked in Stripe test mode on 2026-12-29. For a country in which you do not collect tax, Stripe knows the percentage and the fake does not.
+     * The taxes of a state and its city are one rate, as Stripe's documentation says of invoices. That was not compared.
      *
-     * @param  array{country: string, state: string|null, source: string}  $place
+     * @link https://docs.stripe.com/tax/calculating#tax-breakdowns
+     *
+     * @param  array{country: string, state: string|null, city: string|null, ...}  $place
+     * @return array{rate: Record, reason: string}
      */
-    public function rateOf(array $place, bool $isInclusive, string $reason, ?string $code, ?string $account): Record
+    public function on(array $place, bool $isInclusive, ?string $code, string $exempt, ?string $account): array
     {
-        [$percentage, $type] = $this->rates[$place['country']] ?? $this->rates[''] ?? [0.0, 'vat'];
-        $percentage = $code === self::NOT_TAXABLE ? 0.0 : $percentage;
+        ['reason' => $reason, 'percentage' => $percentage, 'type' => $type, 'state' => $state, 'city' => $city] = $this->treat($place, $code, $exempt);
         $values = [
             'active' => false,
             'country' => $place['country'],
             'display_name' => self::nameOf($type),
-            'effective_percentage' => $reason === 'standard_rated' ? $percentage : 0.0,
+            'effective_percentage' => in_array($reason, self::TAXED, true) ? $percentage : 0.0,
             'inclusive' => $isInclusive,
-            'jurisdiction' => self::countryName($place['country']),
-            'jurisdiction_level' => 'country',
+            'jurisdiction' => $city ?? $state ?? self::countryName($place['country']),
+            'jurisdiction_level' => $city !== null ? 'multiple' : ($state !== null ? 'state' : 'country'),
             'metadata' => [],
             'percentage' => $percentage,
             'rate_type' => 'percentage',
+            'state' => $state,
             'tax_type' => $type,
             '_isByStripe' => true,
         ];
         foreach ($this->library->records('tax_rate', $account) as $rate) {
             if ($rate->values === $values) {
-                return $rate;
+                return ['rate' => $rate, 'reason' => $reason];
             }
         }
 
-        return $this->library->add(new Record('tax_rate', Id::make('txr'), $account, $values));
+        return ['rate' => $this->library->add(new Record('tax_rate', Id::make('txr'), $account, $values)), 'reason' => $reason];
     }
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -267,8 +375,8 @@ final class Tax implements Endpoints
         $this->ensureKnown();
         $details = $this->customer($given, $request);
         $address = is_array($details['address'] ?? null) ? $details['address'] : [];
-        $country = is_string($address['country'] ?? null) ? $address['country'] : null;
-        [$percentage, $type] = $this->rates[$country ?? ''] ?? $this->rates[''] ?? [0.0, 'vat'];
+        [$country, $state, $city] = array_map(fn (string $name): ?string => is_string($address[$name] ?? null) && $address[$name] !== '' ? $address[$name] : null, ['country', 'state', 'city']);
+        $place = ['country' => $country, 'state' => $state, 'city' => $city];
         $exempt = match ($details['taxability_override']) {
             'customer_exempt' => 'exempt',
             'reverse_charge' => 'reverse',
@@ -277,13 +385,14 @@ final class Tax implements Endpoints
         $lines = [];
         $breakdown = [];
         $sums = ['amount' => 0, 'exclusive' => 0, 'inclusive' => 0];
-        $add = function (array $item, string $code) use (&$breakdown, &$sums, $percentage, $type, $country, $exempt, $address): array {
+        $add = function (array $item, string $code) use (&$breakdown, &$sums, $place, $exempt, $address): array {
             $isInclusive = ($item['tax_behavior'] ?? 'exclusive') === 'inclusive';
-            $why = $this->reason($country, $code, $exempt);
-            $rate = $why === 'standard_rated' ? $percentage : 0.0;
+            ['reason' => $why, 'percentage' => $rate, 'type' => $type, 'state' => $state, 'city' => $city] = $this->treat($place, $code, $exempt);
+            $isTaxed = in_array($why, self::TAXED, true);
+            $rate = $isTaxed ? $rate : 0.0;
             $amount = is_int($item['amount'] ?? null) ? $item['amount'] : 0;
             $tax = Rounding::nearest($isInclusive ? $amount - $amount / (1 + $rate / 100) : $amount * $rate / 100);
-            $key = "{$why} {$isInclusive}";
+            $key = "{$why} {$rate} {$isInclusive}";
             $breakdown[$key] ??= [
                 'amount' => 0,
                 'inclusive' => $isInclusive,
@@ -292,11 +401,11 @@ final class Tax implements Endpoints
                 'taxable_amount' => 0,
             ];
             $breakdown[$key]['amount'] += $tax;
-            $breakdown[$key]['taxable_amount'] += $why !== 'standard_rated' ? 0 : ($isInclusive ? $amount - $tax : $amount); // Checked in Stripe test mode on 2026-12-29.
+            $breakdown[$key]['taxable_amount'] += ! $isTaxed ? 0 : ($isInclusive ? $amount - $tax : $amount); // Checked in Stripe test mode on 2026-12-29.
             $sums['amount'] += $amount + ($isInclusive ? 0 : $tax);
             $sums[$isInclusive ? 'inclusive' : 'exclusive'] += $tax;
 
-            return ['amount' => $amount, 'amount_tax' => $tax, 'tax_behavior' => $isInclusive ? 'inclusive' : 'exclusive', 'tax_code' => $code, '_rate' => $rate, '_reason' => $why, '_type' => $type];
+            return ['amount' => $amount, 'amount_tax' => $tax, 'tax_behavior' => $isInclusive ? 'inclusive' : 'exclusive', 'tax_code' => $code, '_rate' => $rate, '_reason' => $why, '_type' => $type, '_state' => $state, '_city' => $city];
         };
         foreach (is_array($given['line_items'] ?? null) ? $given['line_items'] : [] as $position => $item) {
             $item = is_array($item) ? $item : [];

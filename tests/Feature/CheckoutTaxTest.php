@@ -187,6 +187,6 @@ it('previews the tax', function () {
         ->and($preview($tax + ['customer' => shopper(null)])->automatic_tax->status)->toBe('requires_location_inputs')
         ->and($preview($tax + ['customer' => shopper(), 'customer_details' => ['address' => ['country' => 'DE']]])->total)->toBe(1000)
         ->and($preview($tax + ['customer_details' => ['address' => ['country' => 'GB']]])->total)->toBe(1200)
-        ->and($preview($tax + ['customer_details' => ['address' => ['country' => 'GB'], 'tax_exempt' => 'exempt']])->total)->toBe(1000);
-    saysUnsupported('customer_details[tax_ids]', fn () => $preview($tax + ['customer_details' => ['address' => ['country' => 'GB'], 'tax_ids' => [['type' => 'gb_vat', 'value' => 'GB123456789']]]]));
+        ->and($preview($tax + ['customer_details' => ['address' => ['country' => 'GB'], 'tax_exempt' => 'exempt']])->total)->toBe(1000)
+        ->and($preview($tax + ['customer_details' => ['address' => ['country' => 'GB'], 'tax_ids' => [['type' => 'gb_vat', 'value' => 'GB123456789']]]])->total)->toBe(1200);
 });
