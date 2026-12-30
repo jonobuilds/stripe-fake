@@ -667,11 +667,11 @@ final class SetupIntents implements Endpoints
     {
         $given = $params->string('payment_method');
         if ($params->has('payment_method_data')) {
-            $data = $params->nested('payment_method_data', ['billing_details', 'type']);
+            $data = $params->nested('payment_method_data', ['billing_details', 'type', 'us_bank_account']);
             $data->required('type');
-            $type = $given === null ? $data->oneOf('type', RedirectMethods::types()) : throw $params->unsupported('payment_method_data together with payment_method');
+            $type = $given === null ? $data->oneOf('type', [PaymentTypes::BANK_ACCOUNT, ...RedirectMethods::types()]) : throw $params->unsupported('payment_method_data together with payment_method');
             self::ensureSaves((string) $type, $setup->usage, $params);
-            $given = $this->vault->makeRedirect((string) $type, $setup->account, $data, $version)->id;
+            $given = $this->vault->makeFromData((string) $type, $setup->account, $data, $version)->id;
         }
         if ($given !== null) {
             if ($given !== $setup->paymentMethod) {

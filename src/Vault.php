@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 
 /**
@@ -19,7 +20,25 @@ final class Vault
     /** @var array<string, PaymentMethod> */
     private array $cards = [];
 
+    /**
+     * Makes a payment method from a bank account of Financial Connections.
+     *
+     * @var (Closure(string, BillingDetails, string|null): PaymentMethod)|null
+     */
+    public ?Closure $connected = null;
+
     public function __construct(private readonly Events $events) {}
+
+    /** What the payment_method_data of a request is about. */
+    public function makeFromData(string $type, ?string $account, Parameters $data, ApiVersion $version): PaymentMethod
+    {
+        if ($type !== PaymentTypes::BANK_ACCOUNT || $this->connected === null) {
+            return $this->makeRedirect($type, $account, $data, $version);
+        }
+        $id = $data->nested('us_bank_account', ['financial_connections_account'])->required('financial_connections_account');
+
+        return ($this->connected)($id, (new BillingDetails)->with($data), $account);
+    }
 
     public function addCustomer(Customer $customer): void
     {

@@ -159,6 +159,17 @@ final readonly class ConnectedBankTimes
         return $this->last('account_numbers_updated');
     }
 
+    /**
+     * The token that stripe.collectBankAccountToken() gives in the browser. Add it to a connected account as its external account. That one stops
+     * working when the number of this bank account ends.
+     *
+     * @link https://docs.stripe.com/js/financial_connections/collect_bank_account_token
+     */
+    public function givesToken(): string
+    {
+        return $this->connections->token($this->account)->id;
+    }
+
     /** The customer disconnected it on Stripe's page. */
     public function isDisconnected(): WebhookEvent
     {

@@ -173,3 +173,42 @@ it('says that an account will be lost', function () {
 it('refuses an address without https', function (string $url) {
     stripe()->financialConnections->sessions->create(['account_holder' => ['type' => 'customer', 'customer' => stripe()->customers->create()->id], 'permissions' => ['balances'], 'return_url' => $url]);
 })->with(['foo', 'http://localhost', 'https://'])->throws(InvalidRequestException::class, 'return_url');
+
+it('pays and saves with a connected bank account in payment_method_data', function () {
+    $bank = bank($this->fake);
+    $data = ['type' => 'us_bank_account', 'us_bank_account' => ['financial_connections_account' => $bank->id], 'billing_details' => ['name' => 'Jenny Rosen']];
+    $mandate = ['customer_acceptance' => ['type' => 'offline']];
+    $never = ['automatic_payment_methods' => ['enabled' => true, 'allow_redirects' => 'never']];
+    $payment = stripe()->paymentIntents->create($never + ['amount' => 1000, 'currency' => 'usd', 'payment_method_data' => $data, 'mandate_data' => $mandate, 'confirm' => true]);
+    $method = stripe()->paymentMethods->retrieve($payment->payment_method);
+    expect($payment->status)->toBe('processing')
+        ->and($method->us_bank_account->financial_connections_account)->toBe($bank->id)
+        ->and($method->billing_details->name)->toBe('Jenny Rosen');
+
+    $setup = stripe()->setupIntents->create($never + ['payment_method_data' => $data, 'mandate_data' => $mandate, 'confirm' => true]);
+    expect($setup->status)->toBe('succeeded');
+});
+
+// https://docs.stripe.com/financial-connections/tokenized-account-numbers#external-bank-accounts
+it('stops payouts to a connected bank account whose number ends', function () {
+    $bank = bank($this->fake);
+    $account = $this->fake->connectAccount()->id;
+    $external = stripe()->accounts->createExternalAccount($account, ['external_account' => $bank->givesToken(), 'default_for_currency' => true]);
+    expect([$external->status, $external->last4])->toBe(['new', stripe()->financialConnections->accounts->retrieve($bank->id)->last4]);
+
+    $bank->hasTokenizedNumber('deactivated');
+    $status = fn (): string => stripe()->accounts->retrieveExternalAccount($account, $external->id)->status;
+    $event = $this->fake->lastEvent('account.external_account.updated')->decoded();
+    expect($status())->toBe('tokenized_account_number_deactivated')
+        ->and($event->account)->toBe($account)
+        ->and($event->data->previous_attributes->status)->toBe('new');
+
+    $as = ['stripe_account' => $account];
+    stripe()->paymentIntents->create(['amount' => 1000, 'currency' => 'usd', 'payment_method' => 'pm_card_bypassPending', 'confirm' => true, 'automatic_payment_methods' => ['enabled' => true, 'allow_redirects' => 'never']], $as);
+    $payout = stripe()->payouts->create(['amount' => 500, 'currency' => 'usd', 'destination' => $external->id], $as)->id;
+    $this->fake->payout($payout)->arrives();
+    expect(stripe()->payouts->retrieve($payout, [], $as)->failure_code)->toBe('invalid_account_number');
+
+    $bank->hasTokenizedNumber();
+    expect($status())->toBe('new');
+});

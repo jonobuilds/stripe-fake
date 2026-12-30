@@ -76,6 +76,9 @@ final readonly class Payouts implements Deadlines, Endpoints
         } catch (StripeError) {
             return; // The money stays until the account has a bank account for it.
         }
+        if ($bank->text('status') === FinancialConnections::ENDED) {
+            return; // "This account will need to be reverified to continue using it for money movement."
+        }
         $included = array_filter($this->library->records('balance_transaction', $account), fn (Record $one): bool => $one->text('balance_type') === Balance::PAYMENTS && $one->text('currency') === $currency && $one->text('status') === 'available' && $one->text('payout') === null);
         $payout = $this->make($amount, $currency, $bank->id, $account, ['description' => 'STRIPE PAYOUT', 'metadata' => [], 'method' => 'standard', 'source_type' => 'card'], [
             'arrival_date' => intdiv(Clock::now(), 86400) * 86400, 'automatic' => true, 'reconciliation_status' => 'completed', 'status' => 'in_transit',
@@ -236,6 +239,11 @@ final readonly class Payouts implements Deadlines, Endpoints
         $target = $this->target($payout);
         if ($target !== null && ! $this->treasury->isReachable($target)) {
             $this->fail($id, 'account_closed', BankFailures::message('account_closed'));
+
+            return;
+        }
+        if ($this->library->record('bank_account', (string) $payout->text('destination'), $payout->account)?->text('status') === FinancialConnections::ENDED) {
+            $this->fail($id, 'invalid_account_number', BankFailures::message('invalid_account_number'));
 
             return;
         }

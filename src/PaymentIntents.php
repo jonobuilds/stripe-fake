@@ -1190,9 +1190,9 @@ final class PaymentIntents implements Deadlines, Endpoints
         $given = $params->string('payment_method');
         $data = null;
         if ($params->has('payment_method_data')) {
-            $data = $params->nested('payment_method_data', ['billing_details', 'fpx', 'type']);
+            $data = $params->nested('payment_method_data', ['billing_details', 'fpx', 'type', 'us_bank_account']);
             $data->required('type');
-            $given = $given === null ? $data->oneOf('type', [PaymentTypes::CASH, ...RedirectMethods::types()]) : throw $params->unsupported('payment_method_data together with payment_method');
+            $given = $given === null ? $data->oneOf('type', [PaymentTypes::CASH, PaymentTypes::BANK_ACCOUNT, ...RedirectMethods::types()]) : throw $params->unsupported('payment_method_data together with payment_method');
         }
         if ($given === null) {
             $this->checkMandate($payment->paymentMethod, $params);
@@ -1204,7 +1204,7 @@ final class PaymentIntents implements Deadlines, Endpoints
             $method = match (true) {
                 $data === null => $this->vault->find($given, $payment->account, $params),
                 $given === PaymentTypes::CASH => $data->has('billing_details') ? throw $data->unsupported('billing_details with customer_balance') : $this->vault->makeCard($given, $payment->account),
-                default => $this->vault->makeRedirect($given, $payment->account, $data, $version),
+                default => $this->vault->makeFromData($given, $payment->account, $data, $version),
             };
             if ($payment->invoice !== null) {
                 if (! RedirectMethods::isKnown($method->type()) || $payment->setupFutureUsage !== null) { // An invoice that was sent can be paid in more ways.
