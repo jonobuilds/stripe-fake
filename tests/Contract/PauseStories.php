@@ -138,8 +138,8 @@ final class PauseStories
             $stripe = $story->stripe;
             $customer = $story->customer(null, hasClock: true);
             $id = $stripe->subscriptions->create(['customer' => $customer, 'items' => [['price' => SubscriptionScenarios::price($stripe)]], 'trial_period_days' => 7, 'trial_settings' => ['end_behavior' => ['missing_payment_method' => 'cancel']]])->id;
-            $stripe->invoiceItems->create(['customer' => $customer, 'currency' => 'gbp', 'amount' => 700, 'description' => 'Of the customer']);
-            $stripe->invoiceItems->create(['customer' => $customer, 'subscription' => $id, 'currency' => 'gbp', 'amount' => $amount, 'description' => 'Of the subscription']);
+            $stripe->invoiceItems->create(['customer' => $customer, 'currency' => 'gbp', 'amount' => 700]);
+            $stripe->invoiceItems->create(['customer' => $customer, 'subscription' => $id, 'currency' => 'gbp', 'amount' => $amount]);
             $story->periodEnds($id, fn (SubscriptionTimes $times) => $times->trialEnds());
             PlanStories::look($story, 'after the trial', $id);
             $story->tell('invoices', fn () => $stripe->invoices->all(['customer' => $customer]));

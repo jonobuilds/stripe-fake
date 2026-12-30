@@ -59,7 +59,7 @@ final class SmallAmountStories
                 $invoice = $story->stripe->invoices->all(['customer' => $customer, 'limit' => 1])->data[0]->id;
                 $story->tell('its invoice', fn () => $story->stripe->invoices->retrieve($invoice));
                 $story->tell('final after all', fn () => $story->stripe->invoices->finalizeInvoice($invoice));
-                $story->stripe->invoiceItems->create(['customer' => $customer, 'invoice' => $invoice, 'amount' => -1_000_000_000_000, 'currency' => 'gbp', 'description' => 'Less']);
+                $story->stripe->invoiceItems->create(['customer' => $customer, 'invoice' => $invoice, 'amount' => -1_000_000_000_000, 'currency' => 'gbp']);
                 $story->tell('final when it is less', fn () => $story->stripe->invoices->finalizeInvoice($invoice));
                 PlanStories::look($story, 'after that', $subscription->id);
             };

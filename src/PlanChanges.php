@@ -124,7 +124,7 @@ final readonly class PlanChanges
 
             return $this->bill($subscription, $before, $change, $lines, [...$fees, ...$prorations], $params, $version);
         }
-        foreach ([...$fees, ...$prorations] as $item) {
+        foreach ($subscription->isClassic() ? [...$prorations, ...$fees] : [...$fees, ...$prorations] as $item) { // The invoice shows the newest first.
             $this->discounts->replace([], $item->discounts, $subscription->now());
             $this->billing->addItem($item);
         }

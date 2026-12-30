@@ -48,6 +48,14 @@ final readonly class Periods
         if (! $isProrated && $subscription->isClassic() && $subscription->cancelAt === $subscription->periodEnd) {
             return $this->catalogue->invoiceLines($subscription);
         }
+        if (! $isProrated && $subscription->isClassic()) { // A change gives back what nobody billed. Checked in Stripe test mode on 2026-12-30.
+            $off = $this->discountsOf($subscription);
+            foreach ($subscription->items as $item) {
+                if (! $item->isMetered()) {
+                    $subscription->remember($item->id, new Debit($item->price, $item->quantity, $this->catalogue->nameOf($item->price), ['start' => $subscription->startDate, 'end' => $subscription->periodEnd], $subscription->length(), null, discounts: $off[$item->id]));
+                }
+            }
+        }
 
         return $isProrated ? [...$this->parts($subscription, $subscription->startDate, $subscription->periodEnd, $version), ...$this->usage($subscription)] : [];
     }

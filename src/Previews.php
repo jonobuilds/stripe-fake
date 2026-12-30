@@ -127,7 +127,7 @@ final readonly class Previews implements Endpoints
         $preview = match (true) {
             $isRecurring && $subscription !== null => $this->ofRecurring($this->reduced($subscription, $params, $details, $prefix, $version), $customer, $this->reader->change($subscription, $details, $version, $prefix), $version),
             $isWithout => $this->ofWaiting($customer, $params, $details, $prefix, $version),
-            $schedule !== null && $subscription === null => $this->ofBeginning($schedule, $customer, $version),
+            $schedule !== null && $subscription === null => $this->ofBeginning($schedule, $customer, $version, isPlanned: $planned !== null),
             $subscription === null => $this->ofNew($customer, $params, $details, $prefix, $version, $isRecurring),
             $planned !== null => $this->ofChange($this->reduced($this->reduced($subscription, $changes, $changes, '', $version), $params, $changes, '', $version), $customer, $this->reader->change($subscription, $changes, $version), $subscription, $changes, '', $version, hasCoupon: $params->has('coupon'), planned: $planned),
             default => $this->ofChange($this->reduced($subscription, $params, $details, $prefix, $version), $customer, $this->reader->change($subscription, $details, $version, $prefix), $subscription, $details, $prefix, $version, hasCoupon: $params->has('coupon')),
@@ -234,10 +234,14 @@ final readonly class Previews implements Endpoints
     }
 
     /** The first invoice of a schedule that starts later. Checked in Stripe test mode on 2026-12-30. */
-    private function ofBeginning(Record $schedule, Customer $customer, ApiVersion $version): Invoice
+    private function ofBeginning(Record $schedule, Customer $customer, ApiVersion $version, bool $isPlanned): Invoice
     {
         [$subscription, , $lines] = $this->schedules->beginning($schedule, $version);
         $start = SubscriptionSchedules::startsAt($schedule);
+        if ($isPlanned && $subscription->isClassic()) { // What waits comes first then.
+            $waits = fn (InvoiceLine $line): bool => $line->item instanceof InvoiceItem && $line->item->subscription === null;
+            $lines = [...array_values(array_filter($lines, $waits)), ...array_values(array_filter($lines, fn (InvoiceLine $line): bool => ! $waits($line)))];
+        }
 
         return $lines === [] ? throw StripeError::nothingUpcoming() : Invoice::preview($subscription, $customer, 'upcoming', $lines, ['start' => $start, 'end' => $start], isLater: true);
     }
@@ -386,7 +390,7 @@ final readonly class Previews implements Endpoints
             $subscription->startNextPeriod();
             $next = $this->periods->lines($subscription, $version);
         }
-        $lines = [...$this->changes->together($subscription, $new, $waiting), ...$next];
+        $lines = [...($planned === null ? $this->changes->together($subscription, $new, $waiting) : PlanChanges::newestFirst([...$waiting, ...$new])), ...$next];
         if ($lines === []) {
             throw StripeError::nothingUpcoming();
         }
@@ -420,7 +424,8 @@ final readonly class Previews implements Endpoints
             $old = $subscription->items;
             [$subscription, $change, $isPeriod] = $this->enter($subscription, $phase, $version);
             if ($isPeriod) {
-                $waiting = [...$waiting, ...$this->subscriptions->feesWithPeriod($subscription, $phase['fees'], $old, $change->items, $version)];
+                $fees = $this->subscriptions->feesWithPeriod($subscription, $phase['fees'], $old, $change->items, $version);
+                $waiting = $subscription->isClassic() ? [...$fees, ...$waiting] : [...$waiting, ...$fees];
                 break;
             }
             $change = $change->later($this->subscriptions->feesOf($subscription, $phase['fees'], $version));
@@ -439,7 +444,8 @@ final readonly class Previews implements Endpoints
             foreach ($subscription->isClassic() ? $prorations : [] as $item) { // There a credit does not name a line that is on no invoice yet.
                 $item->credits = array_filter($new, fn (InvoiceItem $other): bool => $item->credits?->isFor($other) === true) === [] ? $item->credits : null;
             }
-            $new = [...$new, ...PlanChanges::feesNow($subscription, $change), ...$prorations];
+            $fees = PlanChanges::feesNow($subscription, $change);
+            $new = $subscription->isClassic() ? [...$new, ...$prorations, ...$fees] : [...$new, ...$fees, ...$prorations]; // Checked in Stripe test mode on 2026-12-30.
             if ($this->changes->isBilledNow($subscription, $change, $prorations, $full)) {
                 $lines = [...$this->changes->withWaiting($subscription, $new, $change, startsPeriod: $full !== []), ...$full];
             }

@@ -215,7 +215,7 @@ final class ModeStories
                 $story->periodEnds($subscription->id, fn ($times) => $times->renews());
                 PlanStories::look($story, 'after the renewal', $subscription->id);
             }),
-            'migrate to itemized discounts' => function (Story $story): void {
+            ...(Version::isBefore('2025-09-30.clover') ? [] : ['migrate to itemized discounts' => function (Story $story): void {
                 $stripe = $story->stripe;
                 $customer = $story->customer(hasClock: true);
                 $coupon = $story->coupon(['percent_off' => 33.3, 'duration' => 'forever']);
@@ -231,7 +231,7 @@ final class ModeStories
                 $story->tell('back', $to('included'));
                 $story->tell('more', fn () => $stripe->subscriptions->update($subscription->id, ['items' => [['id' => $subscription->items->data[0]->id, 'quantity' => 2]], 'proration_behavior' => 'always_invoice']));
                 PlanStories::look($story, 'after more', $subscription->id);
-            },
+            }]),
             'migrate a subscription that has a schedule' => self::story(self::mode('classic'), function (Story $story, Subscription $subscription): void {
                 $stripe = $story->stripe;
                 foreach (['classic', 'flexible'] as $type) {

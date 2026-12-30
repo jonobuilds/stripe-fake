@@ -192,6 +192,19 @@ final class Invoice
     /** @var list<array<string, mixed>> The tax IDs of the customer when the invoice became final. */
     private array $taxIdsThen = [];
 
+    /** @return list<Discount> With those of its lines, each once. */
+    public function allDiscounts(): array
+    {
+        $all = [];
+        foreach ([$this->discounts, ...array_map(fn (InvoiceLine $line): array => $line->item->discounts, $this->lines)] as $discounts) {
+            foreach ($discounts as $discount) {
+                $all[$discount->id] = $discount;
+            }
+        }
+
+        return array_values($all);
+    }
+
     /** @return list<array<string, mixed>> */
     private function taxIdsNow(): array
     {
