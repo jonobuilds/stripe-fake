@@ -94,10 +94,42 @@ it('tries a failed renewal again, and then does what the account says', function
     $this->fake->timePasses('32 days');
     expect(statusOf($subscription->id))->toBe('past_due');
 
-    $this->fake->timePasses('10 days');
+    $this->fake->timePasses('15 days');
 
-    expect(statusOf($subscription->id))->toBe($status)->and(counted()['invoice.payment_failed'])->toBe(5);
+    expect(statusOf($subscription->id))->toBe($status)->and(counted()['invoice.payment_failed'])->toBe(9);
 })->with([[null, 'canceled'], ['unpaid', 'unpaid'], ['past_due', 'past_due']]);
+
+it('retries as often as the account says', function (Closure $says, array $days) {
+    $subscription = subscribe();
+    stripe()->customers->update($subscription->customer, ['invoice_settings' => ['default_payment_method' => savedCard($subscription->customer, BROKEN)]]);
+    $says($this->fake);
+    $this->fake->timePasses('60 days');
+    $failed = array_map(fn ($event): int => $event->created, array_reverse(stripe()->events->all(['type' => 'invoice.payment_failed', 'limit' => 100])->data));
+
+    expect(statusOf($subscription->id))->toBe('canceled')->and(array_map(fn (int $time): float => ($time - $failed[0]) / DAY, $failed))->toEqual([0, ...$days]);
+})->with([
+    'four times in a week' => [fn (StripeFake $fake) => $fake->retriesPayments(4, withinDays: 7), [1.75, 3.5, 5.25, 7]],
+    'on days of its own' => [fn (StripeFake $fake) => $fake->retriesPaymentsAfter(3, 5, 7), [3, 8, 15]],
+]);
+
+it('refuses a retry schedule that Stripe does not have', function (Closure $says) {
+    expect(fn () => $says($this->fake))->toThrow(StripeFakeException::class, 'retr');
+    StripeFake::finish();
+})->with([
+    'too often' => [fn (StripeFake $fake) => $fake->retriesPayments(9, withinDays: 14)],
+    'too many of its own' => [fn (StripeFake $fake) => $fake->retriesPaymentsAfter(1, 1, 1, 1)],
+    'none' => [fn (StripeFake $fake) => $fake->retriesPaymentsAfter()],
+]);
+
+// Checked with a test clock on 2026-12-30.
+it('retries the invoices of several periods, each on its own days', function () {
+    $customer = member();
+    $id = stripe()->subscriptions->create(['customer' => $customer, 'items' => [['price' => weekly()]]])->id;
+    stripe()->customers->update($customer, ['invoice_settings' => ['default_payment_method' => savedCard($customer, BROKEN)]]);
+    $this->fake->timePasses('22 days');
+    $attempts = fn (): array => array_map(fn ($invoice): int => $invoice->attempt_count, stripe()->invoices->all(['subscription' => $id])->data);
+    expect(statusOf($id))->toBe('canceled')->and($attempts())->toBe([1, 4, 9, 1]);
+});
 
 it('charges a new card at the next retry, also at the last one', function (int $days) {
     $subscription = subscribe();
@@ -108,7 +140,7 @@ it('charges a new card at the next retry, also at the last one', function (int $
     $this->fake->timePasses('3 days');
 
     expect(statusOf($subscription->id))->toBe('active')->and($this->fake)->toHaveCapturedTimes(2);
-})->with(['the first' => 32, 'the last' => 38]);
+})->with(['the first' => 32, 'the last' => 43]);
 
 it('lets a test clock know what comes after the last retry', function () {
     $this->fake->afterLastRetry('unpaid');
@@ -123,7 +155,7 @@ it('lets a test clock know what comes after the last retry', function () {
     $this->fake->timePasses('45 days');
     expect(statusOf($id))->toBe('active')->and($this->fake)->toHaveCapturedTimes(1);
 
-    stripe()->testHelpers->testClocks->advance($clock, ['frozen_time' => $start + 42 * DAY]);
+    stripe()->testHelpers->testClocks->advance($clock, ['frozen_time' => $start + 47 * DAY]);
     expect(statusOf($id))->toBe('unpaid');
 });
 
@@ -215,7 +247,7 @@ it('collects an invoice that advances by itself', function (string $card, string
 
     expect(stripe()->invoices->retrieve($invoice)->status)->toBe($status)->and(stripe()->invoices->retrieve($invoice)->attempt_count)->toBe($attempts)
         ->and(stripe()->invoices->retrieve($invoice)->next_payment_attempt)->toBeNull();
-})->with(['a good card' => ['pm_card_visa', 'paid', 1], 'a bad one' => [BROKEN, 'open', 5]]);
+})->with(['a good card' => ['pm_card_visa', 'paid', 1], 'a bad one' => [BROKEN, 'open', 9]]);
 
 it('leaves an invoice alone that does not advance', function () {
     $customer = member();

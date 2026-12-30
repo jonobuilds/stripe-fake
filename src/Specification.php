@@ -268,7 +268,7 @@ final class Specification
      */
     private static function known(array $fields, array $values, string $of): array
     {
-        $fields = array_diff_key($fields, array_flip(self::HIDDEN[$of] ?? []));
+        $fields = array_diff_key($fields, self::hiddenIn($of, $values));
         $known = [];
         foreach ($values as $name => $value) {
             if (isset($fields[$name])) {
@@ -350,6 +350,17 @@ final class Specification
 
         return $fields === null
             ? array_map(fn (mixed $entry): mixed => self::shown($entry, null, $version, $of), $value)
-            : ($value === [] ? [] : self::filled(array_diff_key($fields, array_flip(self::HIDDEN[$of] ?? [])), $value, $version, $of));
+            : ($value === [] ? [] : self::filled(array_diff_key($fields, self::hiddenIn($of, $value)), $value, $version, $of));
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $values
+     * @return array<string, int>
+     */
+    private static function hiddenIn(string $of, array $values): array
+    {
+        $hidden = array_flip(self::HIDDEN[$of] ?? []);
+
+        return isset($values['credit_balance_transaction']) ? array_diff_key($hidden, ['credit_balance_transaction' => 0]) : $hidden; // Of billing credits, once an invoice is final.
     }
 }

@@ -119,7 +119,7 @@ $stripe->chargesTax(20, country: 'GB'); // in one country
 public function chargesTax(float $percentage, string $type = 'vat', ?string $country = null): void
 ```
 
-It applies to tax calculations, and to `automatic_tax` on invoices, subscriptions, Checkout, payment links and quotes. Tax rates that your code creates itself do not need it.
+It applies to tax calculations, and to `automatic_tax` on invoices, subscriptions, subscription schedules, Checkout, payment links and quotes. Tax rates that your code creates itself do not need it.
 
 Call it once for each country in which you collect tax. Customers in other countries then pay no tax (`not_collecting`).
 

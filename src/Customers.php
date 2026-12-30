@@ -21,7 +21,7 @@ final readonly class Customers implements Endpoints
 
     private const MODELLED = ['balance', 'address', 'coupon', 'description', 'email', 'invoice_settings', 'metadata', 'name', 'phone', 'preferred_locales', 'promotion_code', 'shipping', 'tax', 'tax_exempt'];
 
-    public function __construct(private Vault $vault, private Events $events, private Billing $billing, private Discounts $discounts, private Library $library, private TaxIds $taxIds, private CashBalances $cash, private Tax $tax) {}
+    public function __construct(private Vault $vault, private Events $events, private Billing $billing, private Discounts $discounts, private Library $library, private TaxIds $taxIds, private CashBalances $cash, private Tax $tax, private Credits $credits) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -41,6 +41,7 @@ final readonly class Customers implements Endpoints
         $customer = new Customer($request->account(), TestClocks::named($params->string('test_clock'), $this->library, $params, $request->account()));
         $customer->taxIds = fn (): array => $this->taxIds->of($customer->id, $customer->account);
         $customer->tax = $this->tax->of(...);
+        $customer->credits = $this->credits;
         $given = $params->string('payment_method');
         $attached = [];
         if ($given !== null) {

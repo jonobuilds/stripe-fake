@@ -62,6 +62,21 @@ final class UnpaidStories
                 $story->tell('yearly without proration', fn () => $story->stripe->subscriptions->update($subscription->id, $change + ['proration_behavior' => 'none']));
                 PlanStories::look($story, 'after that', $subscription->id);
             }),
+            'let every retry fail' => function (Story $story): void {
+                $customer = $story->customer(hasClock: true);
+                $id = $story->stripe->subscriptions->create(['customer' => $customer, 'items' => [['price' => SubscriptionScenarios::price($story->stripe)]]])->id;
+                $story->chooseCard('pm_card_chargeCustomerFail');
+                $story->periodEnds($id, fn (SubscriptionTimes $times) => $times->failsToRenew());
+                PlanStories::look($story, 'failed', $id);
+                $story->daysPass(15, $id, function (SubscriptionTimes $times): void { // This account cancels after the last of eight.
+                    for ($retry = 1; $retry < 8; $retry++) {
+                        $times->retryFails();
+                    }
+                    $times->stopsRetrying('canceled');
+                });
+                $story->tell('over', fn () => $story->stripe->subscriptions->retrieve($id)->status);
+                $story->tell('invoice', fn () => array_map(fn ($invoice): array => [$invoice->status, $invoice->attempt_count, $invoice->next_payment_attempt], $story->stripe->invoices->all(['customer' => $customer])->data));
+            },
             'let a changed subscription expire' => self::story(function (Story $story, Subscription $subscription) {
                 $subscriptions = $story->stripe->subscriptions;
                 $dearer = SubscriptionScenarios::price($story->stripe, ['unit_amount' => 2000]);

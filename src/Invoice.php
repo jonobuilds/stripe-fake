@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 
 /**
@@ -29,9 +30,6 @@ final class Invoice
     public readonly ?string $account;
 
     private const HOUR = 60 * 60;
-
-    /** Stripe chooses the time of each retry. This is the fake's own: https://docs.stripe.com/billing/revenue-recovery/smart-retries */
-    private const UNTIL_NEXT_ATTEMPT = 48 * self::HOUR;
 
     /** @var 'draft'|'open'|'paid'|'uncollectible'|'void'|'deleted' */
     public string $status = 'draft';
@@ -200,9 +198,29 @@ final class Invoice
     /** A copy keeps the balance that its customer had. */
     private bool $countsBalance = true;
 
+    /** @var array<string, list<array{grant: Record, amount: int, transaction: string|null}>>|null The billing credits of each line, fixed when it is finalised. Before that they follow the customer. */
+    private ?array $credited = null;
+
     public function __clone()
     {
+        $this->credited ??= $this->credits() === null ? null : $this->sums()->credits; // A copy says how it was, also when the credits are used after it.
         $this->customer = clone $this->customer;
+    }
+
+    /** @return (Closure(InvoiceLine, int): list<array{grant: Record, amount: int, transaction: string|null}>)|null */
+    private function credits(): ?Closure
+    {
+        $known = $this->credited;
+
+        return $known === null
+            ? $this->customer->credits?->sharing($this)
+            : fn (InvoiceLine $line): array => $known[$line->id] ?? [];
+    }
+
+    /** @return array{start: int, end: int} */
+    public function period(): array
+    {
+        return $this->period;
     }
 
     /**
@@ -401,7 +419,7 @@ final class Invoice
     /** With the discounts and taxes of every line. */
     public function sums(): Sums
     {
-        return Sums::of($this->lines, $this->discounts, $this->taxRates, automatic: $this->automaticTax, shipping: $this->shippingRate === null ? null : ['rate' => $this->shippingRate, 'amount' => $this->shipping()]);
+        return Sums::of($this->lines, $this->discounts, $this->taxRates, automatic: $this->automaticTax, shipping: $this->shippingRate === null ? null : ['rate' => $this->shippingRate, 'amount' => $this->shipping()], credit: $this->credits());
     }
 
     /**
@@ -524,6 +542,8 @@ final class Invoice
             throw new StripeFakeException("The invoice {$this->id} has automatic tax, and nobody knows where the customer {$this->customer->id} is. stripe-fake does not support that here. Give the customer an address.");
         }
         $this->finalizationError = null;
+        $finalizedAt = $this->reason === 'manual' ? $this->now() : $this->nextAttemptAt ?? $this->now();
+        $this->credited = $this->customer->credits?->apply($this, $finalizedAt);
         $sum = $this->total() + $this->startingBalance();
         if (ChargeLimits::isTooLarge($sum)) {
             throw new StripeFakeException("The invoice {$this->id} comes to {$sum}, which is more than Stripe charges. What Stripe does with it by itself is not documented, so stripe-fake does not support it.");
@@ -534,16 +554,16 @@ final class Invoice
         $this->customerThen = $this->customerNow();
         $this->status = 'open';
         $this->number = $number;
-        $this->finalizedAt = $this->reason === 'manual' ? $this->now() : $this->nextAttemptAt ?? $this->now();
+        $this->finalizedAt = $finalizedAt;
         if ($this->reason !== 'manual') {
             $this->nextAttemptAt = null;
         }
         $this->subscription?->moveTo($this->finalizedAt);
     }
 
-    public function planNextAttempt(): void
+    public function planNextAttempt(Retries $retries): void
     {
-        $this->nextAttemptAt = $this->now() + self::UNTIL_NEXT_ATTEMPT;
+        $this->nextAttemptAt = $this->now() + $retries->gapAfter($this->attemptCount);
     }
 
     public function stopCollecting(): void
@@ -732,6 +752,7 @@ final class Invoice
         $total = $this->total();
         $discounts = array_map(fn (array $one): array => ['amount' => $one['amount'], 'discount' => $one['discount']->id], $sums->totalDiscounts());
         $taxes = $sums->totalTaxes();
+        $credits = array_merge(...array_values(array_map(Credits::show(...), $sums->credits)));
 
         $invoice = Specification::only('invoice', [
             'id' => $this->shownId(),
@@ -826,7 +847,7 @@ final class Invoice
                 'subscription_details' => ['metadata' => (object) $this->subscriptionMetadata, 'subscription' => $this->subscription->id, ...($this->prorationDate !== null ? ['subscription_proration_date' => $this->prorationDate] : [])],
                 'type' => 'subscription_details',
             ]),
-            'total_pretax_credit_amounts' => array_map(fn (array $one): array => $one + ['type' => 'discount'], $discounts),
+            'total_pretax_credit_amounts' => [...array_map(fn (array $one): array => $one + ['type' => 'discount'], $discounts), ...$credits],
             'total_taxes' => InvoiceLine::taxes($taxes),
         ], $version);
 
