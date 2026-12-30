@@ -61,6 +61,16 @@ it('puts a fee after the days before the chosen billing date', function () {
     expect(array_column(invoiceOf($subscription)->lines->data, 'amount'))->toBe([300, 500]);
 });
 
+it('keeps a fee for the first bill when nothing is billed before it', function () {
+    $fee = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 500, 'product_data' => ['name' => 'Setup']])->id;
+    $subscription = stripe()->subscriptions->create(atSeven(['billing_cycle_anchor' => time() + 5 * DAY, 'proration_behavior' => 'none', 'add_invoice_items' => [['price' => $fee]]]));
+    expect(stripe()->invoiceItems->all(['customer' => $subscription->customer, 'pending' => true])->data[0]->amount)->toBe(500);
+
+    $this->fake->subscription($subscription->id)->renews();
+
+    expect(invoiceOf(again($subscription))->total)->toBe(1200);
+});
+
 it('bills on a day of the month', function () {
     $subscription = subscribe('pm_card_visa', ['billing_cycle_anchor_config' => ['day_of_month' => 1]]);
 

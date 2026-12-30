@@ -141,7 +141,7 @@ it('takes other changes of an unpaid subscription', function () {
 it('names what Stripe does not document about an unpaid subscription', function () {
     $subscription = givenUpAsUnpaid();
 
-    $error = thrownBy(fn () => changePrice($subscription, 3000, ['proration_behavior' => 'always_invoice']));
+    $error = thrownBy(fn () => changePrice($subscription, 3000, ['proration_behavior' => 'always_invoice', 'payment_behavior' => 'pending_if_incomplete']));
     StripeFake::finish();
 
     expect($error)->toBeInstanceOf(UnsupportedRequest::class)
@@ -214,16 +214,16 @@ it('is active when its latest invoice is voided and a paid one comes before the 
     expect(again($subscription)->status)->toBe('active');
 });
 
-it('names a change of the items of a paused subscription as unsupported', function () {
+it('changes the items of a paused subscription, and bills nothing', function () {
     $customer = stripe()->customers->create()->id;
     $subscription = stripe()->subscriptions->create(['customer' => $customer, 'items' => [['price' => monthly()]], 'trial_period_days' => 5, 'trial_settings' => ['end_behavior' => ['missing_payment_method' => 'pause']]]);
     $this->fake->subscription($subscription->id)->trialEnds();
 
     $status = again($subscription)->status;
-    $error = thrownBy(fn () => changePrice($subscription, 3000));
-    StripeFake::finish();
+    changePrice($subscription, 3000);
+    $now = again($subscription);
 
-    expect($status)->toBe('paused')
-        ->and($error)->toBeInstanceOf(UnsupportedRequest::class)
-        ->and($error->getMessage())->toContain('paused');
+    expect([$status, $now->status])->toBe(['paused', 'paused'])
+        ->and($now->items->data[0]->price->unit_amount)->toBe(3000)
+        ->and($now->latest_invoice)->toBe($subscription->latest_invoice);
 });

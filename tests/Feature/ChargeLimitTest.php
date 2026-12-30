@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
@@ -249,10 +248,28 @@ it('shares a large discount without losing a penny', function () {
         ->and(array_sum(array_map(fn ($line): int => $line->discount_amounts[0]->amount, $invoice->lines->data)))->toBe(499_999_999_999);
 });
 
-it('names a renewal that comes to more than Stripe charges', function () {
+// https://docs.stripe.com/invoicing/integration/workflow-transitions#finalization-failure Checked in Stripe test mode on 2026-12-30.
+it('leaves the invoice of a renewal a draft when it comes to more than Stripe charges', function () {
     $subscription = subscribe(extra: ['items' => [['price' => monthly(1_100_000_000_000)]], 'trial_period_days' => 5]);
+    $this->fake->subscription($subscription->id)->trialEnds();
 
-    expect(fn () => $this->fake->subscription($subscription->id)->trialEnds())->toThrow(StripeFakeException::class, 'more than Stripe charges');
+    $invoice = invoiceOf(again($subscription));
+    expect(again($subscription)->status)->toBe('active')
+        ->and([$invoice->status, $invoice->auto_advance, $invoice->attempted, $invoice->last_finalization_error->code])->toBe(['draft', false, false, 'amount_too_large'])
+        ->and($this->fake->lastEvent('invoice.finalization_failed')->decoded()->data->object->id)->toBe($invoice->id);
+
+    stripe()->invoiceItems->create(['customer' => $subscription->customer, 'invoice' => $invoice->id, 'amount' => -200_000_000_000, 'currency' => 'gbp']);
+    expect(stripe()->invoices->finalizeInvoice($invoice->id)->status)->toBe('open');
+});
+
+it('counts no more than Stripe does', function () {
+    $most = 'Amount must be no more than £999,999,999,999.99';
+    $trial = fn (array $items): Closure => fn () => subscribe(extra: ['items' => $items, 'trial_period_days' => 5]);
+
+    expect($trial([['price' => monthly(99_999_999_999_999)]])()->status)->toBe('trialing')
+        ->and(refusalOf($trial([['price' => monthly(100), 'quantity' => 1_000_000_000_000]])))->toBe(['amount_too_large', $most, null])
+        ->and(refusalOf($trial([['price' => monthly(99_999_999_999_999)], ['price' => monthly(1)]])))->toBe(['amount_too_large', $most, null])
+        ->and($trial([['price' => monthly(0), 'quantity' => 1_000_000_000_000_000]])()->items->data[0]->quantity)->toBe(1_000_000_000_000_000);
 });
 
 it('accepts small amounts when the test says so', function () {

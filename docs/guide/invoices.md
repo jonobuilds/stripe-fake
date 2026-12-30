@@ -55,9 +55,23 @@ To charge tax in one country only, name it. Customers in countries that you do n
 $stripe->chargesTax(20, country: 'GB');
 ```
 
+A state, a city or a [tax code](https://docs.stripe.com/tax/tax-codes) can have its own percentage. For a city, give the whole one:
+
+```php
+$stripe->chargesTax(6.5, 'sales_tax', 'US', state: 'WA');
+$stripe->chargesTax(10.35, 'sales_tax', 'US', state: 'WA', city: 'Seattle');
+$stripe->chargesTax(0, country: 'GB', taxCode: 'txcd_35010000'); // books
+```
+
 ### Where the customer is
 
 As at Stripe, the tax depends on where the customer is. Stripe looks at their shipping address, then their billing address, then their card. An address in the United States needs a postal code.
+
+A customer without an address can have an IP address in `tax[ip_address]`. The fake cannot look it up, so say where it is:
+
+```php
+$stripe->locatesIpAddress('8.8.8.8', 'US', 'CA');
+```
 
 A Checkout page asks for the address, so give it one:
 

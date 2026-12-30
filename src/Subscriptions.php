@@ -90,7 +90,7 @@ final readonly class Subscriptions implements Endpoints
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
         $params = Parameters::read($request, $version, self::CREATE, self::FOR_NEW);
-        [$subscription, $customer, $invoice] = $this->draw($params, $request->account(), $version, $this->vault->timeOf($params->string('customer'), $request->account()));
+        [$subscription, $customer, $invoice, $fees] = $this->draw($params, $request->account(), $version, $this->vault->timeOf($params->string('customer'), $request->account()));
         $behaviour = $this->paymentBehaviour($params);
         if ($invoice !== null && $subscription->collectionMethod === 'send_invoice') {
             $this->startWithDraft($subscription, $customer, $invoice);
@@ -101,7 +101,10 @@ final readonly class Subscriptions implements Endpoints
             return $this->orLeaveWaiting($invoice, fn (): Response => $this->startWithPayment($subscription, $customer, $invoice, $behaviour, $params->boolean('off_session'), $params, $version));
         }
 
-        return $this->orLeaveWaiting($invoice, fn (): Response => $this->startWithoutPayment($subscription, $customer, $invoice, $behaviour, $params, $version));
+        $response = $this->orLeaveWaiting($invoice, fn (): Response => $this->startWithoutPayment($subscription, $customer, $invoice, $behaviour, $params, $version));
+        array_map($this->billing->addItem(...), $fees);
+
+        return $response;
     }
 
     /**
@@ -124,7 +127,7 @@ final readonly class Subscriptions implements Endpoints
         }
     }
 
-    /** @return array{Subscription, Customer, Invoice|null} What a request describes, before anything is charged. */
+    /** @return array{Subscription, Customer, Invoice|null, list<InvoiceItem>} What a request describes, before anything is charged, and the fees that wait for a later invoice. */
     private function draw(Parameters $params, ?string $account, ApiVersion $version, int $now, ?BillingMode $mode = null): array
     {
         $customer = $this->customer($params, $account);
@@ -161,9 +164,17 @@ final readonly class Subscriptions implements Endpoints
 
         $fees = $this->reader->fees($params, $subscription);
         $this->ensureTaxable($subscription, $customer, [...$items, ...$fees]);
+        if (! $isProrated && $fees !== [] && $this->periods->firstLines($subscription, false, $version) === []) {
+            foreach ($fees as $fee) { // They wait for the first bill, and keep the time until then. Checked in Stripe test mode on 2026-12-30.
+                $fee->subscription = $subscription;
+                $fee->period = ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd];
+            }
+
+            return [$subscription, $customer, null, $fees];
+        }
         $invoice = $this->firstInvoice($subscription, $customer, $fees, $isProrated, $version, $this->billing->waitingFor($subscription));
 
-        return [$subscription, $customer, $invoice];
+        return [$subscription, $customer, $invoice, []];
     }
 
     /**
@@ -265,22 +276,40 @@ final readonly class Subscriptions implements Endpoints
      * What a phase bills once when it begins together with a period.
      *
      * @param  list<mixed>  $fees  Its add_invoice_items.
+     * @param  list<SubscriptionItem>  $old  Those before the phase.
      * @param  non-empty-list<SubscriptionItem>  $items  Those of the phase.
      * @return list<InvoiceItem>
      */
-    public function feesWithPeriod(Subscription $subscription, array $fees, array $items, ApiVersion $version): array
+    public function feesWithPeriod(Subscription $subscription, array $fees, array $old, array $items, ApiVersion $version): array
     {
-        $new = Parameters::read(self::request('/v1/subscriptions', ['add_invoice_items' => $fees], $subscription->account), $version, self::CREATE, self::FOR_NEW);
-        $read = $this->reader->fees($new, $subscription);
+        $read = $this->feesOf($subscription, $fees, $version);
         foreach ($read as $fee) {
             $fee->subscription = $subscription;
-            // The classic billing mode gives them the period that is over. Checked in Stripe test mode on 2026-12-28.
-            $fee->period = $subscription->isClassic()
+            // The classic billing mode gives them the period that is over, and so does the flexible one when the phase has the same items. Checked in Stripe test mode on 2026-12-30.
+            $fee->period = $subscription->isClassic() || (! $subscription->isTrialPeriod() && self::bill($old) === self::bill($items))
                 ? ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd]
                 : ['start' => $subscription->periodEnd, 'end' => $items[0]->price->periodEnd($subscription->periodEnd)];
         }
 
         return $read;
+    }
+
+    /**
+     * @param  list<SubscriptionItem>  $items
+     * @return list<array{string, int}>
+     */
+    private static function bill(array $items): array
+    {
+        return array_map(fn (SubscriptionItem $item): array => [$item->price->id, $item->quantity], $items);
+    }
+
+    /**
+     * @param  list<mixed>  $fees  As add_invoice_items has them.
+     * @return list<InvoiceItem>
+     */
+    public function feesOf(Subscription $subscription, array $fees, ApiVersion $version): array
+    {
+        return $this->reader->fees(Parameters::read(self::request('/v1/subscriptions', ['add_invoice_items' => $fees], $subscription->account), $version, self::CREATE, self::FOR_NEW), $subscription);
     }
 
     /** @param  array<string, mixed>  $given */
@@ -400,11 +429,12 @@ final readonly class Subscriptions implements Endpoints
      * What a phase of a schedule changes. An invoice for it waits for an hour.
      *
      * @param  array<string, mixed>  $given  What an update of the subscription would have.
+     * @param  list<mixed>  $fees  Its add_invoice_items.
      */
-    public function changeInSchedule(Subscription $subscription, array $given, ApiVersion $version): void
+    public function changeInSchedule(Subscription $subscription, array $given, ApiVersion $version, array $fees = []): void
     {
         $request = self::request("/v1/subscriptions/{$subscription->id}", $given, $subscription->account);
-        $this->makeChange($subscription, Parameters::read($request, $version, self::UPDATE, self::FOR_CHANGE), $version, isLater: true);
+        $this->makeChange($subscription, Parameters::read($request, $version, self::UPDATE, self::FOR_CHANGE), $version, isLater: true, fees: $this->feesOf($subscription, $fees, $version));
     }
 
     /**
@@ -425,12 +455,14 @@ final readonly class Subscriptions implements Endpoints
         $subscription->items = $plan->items;
         $subscription->ownDiscounts();
         $this->discounts->replace($subscription->isClassic() ? $before->allDiscounts() : [], $subscription->allDiscounts(), $subscription->now(), isSwapped: isset($given['coupon']));
-        foreach ($this->feesWithPeriod($subscription, $fees, $plan->items, $version) as $fee) {
+        foreach ($this->feesWithPeriod($subscription, $fees, $before->items, $plan->items, $version) as $fee) {
+            $this->discounts->replace([], $fee->discounts, $subscription->now());
             $this->billing->addItem($fee);
         }
     }
 
-    private function makeChange(Subscription $subscription, Parameters $params, ApiVersion $version, bool $isLater = false): Response
+    /** @param  list<InvoiceItem>  $fees */
+    private function makeChange(Subscription $subscription, Parameters $params, ApiVersion $version, bool $isLater = false, array $fees = []): Response
     {
         // A copy goes first, so that a refused update leaves the subscription as it was.
         $changed = clone $subscription;
@@ -461,7 +493,7 @@ final readonly class Subscriptions implements Endpoints
         // With the flexible billing mode, Stripe says nothing about a discount that a list leaves out. Only a single coupon or code takes the place of another one.
         // Checked in Stripe test mode on 2026-12-28.
         $this->discounts->replace($subscription->isClassic() ? $before->allDiscounts() : [], $after->allDiscounts(), $subscription->now(), isSwapped: $params->has('coupon') || $params->has('promotion_code'));
-        $isLost = $this->changes->apply($subscription, $before, $isLater ? $plan->later() : $plan, $params, $version) || $isLost;
+        $isLost = $this->changes->apply($subscription, $before, $isLater ? $plan->later($fees) : $plan, $params, $version) || $isLost;
 
         return new Response(200, $subscription->toArray($version), isLost: $isLost);
     }
@@ -506,7 +538,7 @@ final readonly class Subscriptions implements Endpoints
     }
 
     /**
-     * From now on the flexible billing mode decides, also for what was billed before. There is no way back.
+     * From now on the flexible billing mode decides, also for what was billed before. There is no way back. Items that wait itemize their discounts too.
      *
      * @link https://docs.stripe.com/api/subscriptions/migrate
      */
@@ -515,11 +547,17 @@ final readonly class Subscriptions implements Endpoints
         Input::read($request, $version, self::MIGRATE);
         $mode = BillingMode::named(Parameters::ofPage($request));
         $subscription = $this->billing->subscription($id, $request->account()) ?? throw StripeError::noSuch(404, 'subscription', $id, 'subscription');
-        if ($subscription->mode === $mode) {
+        if ($subscription->mode === BillingMode::Itemized && Parameters::ofPage($request)->nested('billing_mode', null)->nested('flexible', ['proration_discounts'])->string('proration_discounts') === 'included') {
+            throw StripeError::refusedValue('A subscription that itemizes the discounts of prorations goes on doing so.');
+        }
+        if ($subscription->mode === $mode || $subscription->mode === BillingMode::Itemized) {
             return new Response(200, $subscription->toArray($version)); // Without an event, and with the time of the first migration.
         }
         $before = clone $subscription;
-        [$subscription->mode, $subscription->modeSince] = [$mode, $subscription->now()];
+        [$subscription->mode, $subscription->modeSince] = [$mode, $subscription->isClassic() ? $subscription->now() : $subscription->modeSince];
+        foreach ($mode === BillingMode::Itemized ? $this->billing->waitingFor($subscription) : [] as $item) {
+            $item->itemize();
+        }
         $this->events->changed('customer.subscription.updated', $before, $subscription);
         $this->billing->tellSchedule($subscription);
 
@@ -699,6 +737,7 @@ final readonly class Subscriptions implements Endpoints
         $this->billing->applyBalance($invoice);
         foreach ($invoice->lines() as $line) {
             if ($line->item instanceof InvoiceItem && $this->billing->item($line->item->id, $subscription->account) === null) {
+                $this->discounts->replace([], $line->item->discounts, $subscription->now());
                 $this->billing->addItem($line->item);
             }
         }
