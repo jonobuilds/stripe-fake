@@ -42,7 +42,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - Itemised proration discounts.
 - `add_invoice_items` together with `billing_cycle_anchor` and `proration_behavior=none`. Stripe bills them with the next invoice, and the fake at once.
 - The exact share of a first period with the billing mode `classic` when a subscription starts on the 29th or 30th with `billing_cycle_anchor_config[day_of_month]=31`. Stripe counts a longer month there.
-- Changing the items of a `paused` subscription, and charging at once for a change of an `unpaid` one.
+- Charging at once for a change of an `unpaid` subscription.
 - In schedules: a trial right after another trial, a trial together with `add_invoice_items` in any phase but the first, and another trial for the phase that runs. Discounts on single lines of a quote.
 - `schedule_details` and `preview_mode=recurring` in a preview.
 - `invoice.upcoming` before a new phase of a schedule. Nothing says so when a test clock passes that day.

@@ -24,6 +24,9 @@ final readonly class Subscriptions implements Endpoints
 
     private const RESUME = 'POST /v1/subscriptions/{id}/resume';
 
+    /** @link https://docs.stripe.com/api/subscriptions/pause */
+    public const PAUSE = 'POST /v1/subscriptions/{id}/pause';
+
     private const MIGRATE = 'POST /v1/subscriptions/{id}/migrate';
 
     private const LIST = 'GET /v1/subscriptions';
@@ -80,6 +83,7 @@ final readonly class Subscriptions implements Endpoints
             'POST /v1/subscriptions' => fn (RecordedRequest $request, ApiVersion $version): Response => $this->create($request, $version),
             'GET /v1/subscriptions/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->retrieve($request, $id, $version),
             'POST /v1/subscriptions/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->update($request, $id, $version),
+            'POST /v1/subscriptions/{id}/pause' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->pause($request, $id, $version),
             'POST /v1/subscriptions/{id}/resume' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->resume($request, $id, $version),
             self::MIGRATE => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->migrate($request, $id, $version),
             'DELETE /v1/subscriptions/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->cancel($request, $id, $version),
@@ -532,9 +536,47 @@ final readonly class Subscriptions implements Endpoints
         if ($subscription->hasEnded()) {
             throw StripeError::noSuchSubscription($id);
         }
-        $this->pauses->resume($subscription, $this->reader->resumption($subscription, $params, $version), $params, $version);
+        if ($subscription->schedule !== null) { // Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::billingRule("The subscription {$id} belongs to the schedule {$subscription->schedule}. Resume it with the pause_schedules of that.");
+        }
+        $this->pauses->resume($subscription, $this->reader->resumption($subscription, $params, $version), ($given['payment_behavior'] ?? null) === 'resume_on_payment_success', $params, $version);
 
         return new Response(200, $subscription->toArray($version));
+    }
+
+    /**
+     * It pauses at once. The errors come from Stripe test mode, checked on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/subscriptions/pause
+     */
+    private function pause(RecordedRequest $request, string $id, ApiVersion $version): Response
+    {
+        $given = Input::read($request, $version, self::PAUSE);
+        $subscription = $this->find($id, $request);
+        if ($subscription->hasEnded()) {
+            throw StripeError::noSuchSubscription($id);
+        }
+        if ($subscription->schedule !== null) {
+            throw StripeError::billingRule("The subscription {$id} belongs to the schedule {$subscription->schedule}. Pause it with the pause_schedules of that.");
+        }
+        self::ensureCanPause($subscription);
+        $this->pauses->pause($subscription, PauseTerms::of($given));
+
+        return new Response(200, $subscription->toArray($version));
+    }
+
+    /** What a pause asks of a subscription, also when a schedule makes it. Checked in Stripe test mode on 2026-12-30. */
+    public static function ensureCanPause(Subscription $subscription): void
+    {
+        if ($subscription->isClassic()) {
+            throw StripeError::billingRule('Only a subscription with the flexible billing mode can be paused. Migrate it first.');
+        }
+        if ($subscription->collectionMethod === 'send_invoice') {
+            throw StripeError::billingRule('A subscription with collection_method=send_invoice cannot be paused.');
+        }
+        if (! in_array($subscription->status, ['active', 'past_due'], true)) {
+            throw StripeError::billingRule("Only a subscription that is active or past due can be paused. This one is {$subscription->status}.");
+        }
     }
 
     /**

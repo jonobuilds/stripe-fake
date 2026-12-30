@@ -247,7 +247,7 @@ public function ends(): WebhookEvent
 
 ### subscriptionSchedule() <Badge type="info" text="Since 0.5.0" /> {#subscription-schedule}
 
-The `subscriptionSchedule` method moves a [subscription schedule](https://docs.stripe.com/billing/subscriptions/subscription-schedules) on in time. Pass it the ID of the schedule, and call one of the two methods below on what it returns:
+The `subscriptionSchedule` method moves a [subscription schedule](https://docs.stripe.com/billing/subscriptions/subscription-schedules) on in time. Pass it the ID of the schedule, and call one of the methods below on what it returns:
 
 ```php
 $stripe->subscriptionSchedule($schedule->id)->phaseEnds();
@@ -268,6 +268,36 @@ $stripe->subscriptionSchedule($schedule->id)->starts();
 ```php [Signature]
 public function starts(): void
 ```
+
+### subscriptionSchedule()->pauses() <Badge type="info" text="Since 0.14.0" /> {#schedule-pauses}
+
+The `pauses` method goes to the `pause_at` in the [`pause_schedules`](/guide/subscriptions#pausing) of the schedule. The subscription is `paused`:
+
+```php
+$stripe->subscriptionSchedule($schedule->id)->pauses();
+```
+
+```php [Signature]
+public function pauses(): void
+```
+
+**Throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception) when no pause is next.
+
+### subscriptionSchedule()->resumes() <Badge type="info" text="Since 0.14.0" /> {#schedule-resumes}
+
+The `resumes` method goes to the `resume_at`. Stripe charges the card, and the subscription goes on:
+
+```php
+$stripe->subscriptionSchedule($schedule->id)->resumes();
+```
+
+```php [Signature]
+public function resumes(): void
+```
+
+When the card is declined, the subscription stays `paused` until its invoice is paid. With `payment_behavior=resume_on_payment_attempt`, your application has to pay that invoice itself.
+
+**Throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception) when no resume is next.
 
 ### subscriptionSchedule()->phaseEnds() <Badge type="info" text="Since 0.5.0" /> {#schedule-phase-ends}
 

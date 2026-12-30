@@ -79,6 +79,10 @@ Stripe does not always do what its documentation says. These cases were found by
 | Paying for a change at once without a card | the change is refused, but the canceled payment stays |
 | Leaving a discount out of the list `discounts` | from 2025-09-30.clover no `customer.discount.deleted` is sent |
 | A paused subscription whose invoice is paid | `customer.subscription.resumed` still says `trialing` |
+| Resuming a subscription that paused on request, with `proration_behavior=none` | a new period is billed in full when the unused time was given back, and not at all otherwise |
+| Resuming a paused subscription when its customer has no card, with `resume_on_payment_success` | the request is refused, but the payment that Stripe made for it stays, `canceled` |
+| Marking the invoice of a resume `uncollectible` | the subscription goes on, and `customer.subscription.updated` comes twice |
+| `cancel_at` of a subscription whose schedule ends with `cancel` | null while a pause or a resume is still ahead |
 | `quantity` on a subscription itself | not documented, but it works for a subscription with one item and the billing mode `classic`. Laravel Cashier sends it |
 | `end_behavior` of a schedule | `none` and `renew` are in the specification, and Stripe refuses both: 400 without a code |
 | Setting `cancel_at` before the end of a trial, with the billing mode `classic` | shortens the trial. Taking `cancel_at` away again does not bring the old end back |

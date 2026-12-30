@@ -62,6 +62,18 @@ final class Subscription
 
     public ?int $pausedAt = null;
 
+    /** Whether the application paused it, and not the end of a trial without a card. */
+    public bool $isPausedOnRequest = false;
+
+    /** As it goes on once its latest invoice is paid, with what that bills. */
+    public ?self $resumption = null;
+
+    /** Whether it goes on as past due when the payment for that fails, instead of staying paused. */
+    public bool $resumesOnAttempt = false;
+
+    /** Until when it went on without a bill, because the application wanted no prorations. That counts as billed once more. */
+    public ?int $unbilledUntil = null;
+
     /** The day on which it ends, whatever its period. */
     public ?int $cancelAt = null;
 
@@ -277,7 +289,7 @@ final class Subscription
     /** The current period is over when the subscription is. */
     private function fitPeriod(): void
     {
-        $this->periodEnd = min($this->cancelAt ?? PHP_INT_MAX, $this->isTrialPeriod() ? $this->trialEnd ?? PHP_INT_MAX : PHP_INT_MAX, $this->boundary($this->periods));
+        $this->periodEnd = min($this->isPausedOnRequest ? $this->pausedAt ?? PHP_INT_MAX : PHP_INT_MAX, $this->cancelAt ?? PHP_INT_MAX, $this->isTrialPeriod() ? $this->trialEnd ?? PHP_INT_MAX : PHP_INT_MAX, $this->boundary($this->periods));
     }
 
     /** @return array{bool, int|null} When it is going to end. */
@@ -410,11 +422,12 @@ final class Subscription
     /** The period that was its last one is over. */
     public function reachPeriodEnd(): void
     {
+        $end = $this->status === 'paused' ? $this->cancelAt ?? $this->periodEnd : $this->periodEnd; // A pause does not move that day. Checked in Stripe test mode on 2026-12-30.
         $this->status = 'canceled';
-        $this->endedAt = $this->periodEnd;
-        $this->canceledAt ??= $this->periodEnd;
+        $this->endedAt = $end;
+        $this->canceledAt ??= $end;
         $this->cancellationReason = 'cancellation_requested';
-        $this->moveTo($this->periodEnd);
+        $this->moveTo($end);
     }
 
     /** The first payment was not made in time. One that was set to end still says so. Checked in Stripe test mode on 2026-12-29. */
@@ -440,6 +453,19 @@ final class Subscription
         $this->moveTo($this->periodEnd);
         $this->status = 'paused';
         $this->pausedAt = $this->periodEnd;
+    }
+
+    /**
+     * The application paused it. The period ends there, and the subscription still knows how long it was.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/pause
+     */
+    public function stop(): void
+    {
+        $this->status = 'paused';
+        $this->pausedAt = $this->now();
+        $this->isPausedOnRequest = true;
+        $this->fitPeriod();
     }
 
     public function previousStart(): int
@@ -511,8 +537,17 @@ final class Subscription
     /** It goes on after a pause: from now, or with the days that it had. */
     public function resume(?int $anchor): void
     {
+        $wasStopped = $this->isPausedOnRequest;
+        $this->isPausedOnRequest = false;
         if ($anchor !== null) {
             $this->restart($anchor);
+        } elseif ($wasStopped) { // In the period that it was in, or in the one that has come since then. Checked in Stripe test mode on 2026-12-30.
+            while ($this->boundary($this->periods) <= $this->now()) {
+                $this->previousStart = $this->periodStart;
+                $this->periodStart = $this->boundary($this->periods);
+                $this->periods++;
+            }
+            $this->fitPeriod();
         } else {
             do {
                 $this->previousStart = $this->periodStart;
@@ -523,6 +558,10 @@ final class Subscription
         }
         $this->status = 'active';
         $this->pausedAt = $this->pendingUpdate = null;
+        foreach ($this->resumption->items ?? [] as $billed) {
+            $this->items = array_map(fn (SubscriptionItem $item): SubscriptionItem => $item->id === $billed->id ? $item->billedAs($billed) : $item, $this->items);
+        }
+        $this->resumption = null;
     }
 
     /** What was billed after a time is given back already. */
@@ -685,7 +724,7 @@ final class Subscription
             'invoice_settings' => ['account_tax_ids' => null, 'custom_fields' => null, 'description' => null, 'footer' => null, 'issuer' => $this->issuer],
             'managed_payments' => ['enabled' => false],
             ...($this->status === 'paused' ? ['status_details' => ['paused' => [
-                'subscription' => ['type' => 'trial_end_without_payment_method'],
+                'subscription' => ['type' => $this->isPausedOnRequest ? 'pause_requested' : 'trial_end_without_payment_method'],
                 'transitioned_at' => $this->pausedAt,
                 'type' => 'subscription',
             ]]] : []),

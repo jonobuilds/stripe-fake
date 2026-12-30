@@ -190,14 +190,15 @@ final class StripeFake
         $library->shelve('subscription', $billing->subscriptions(...));
         $requestFailures = new OutcomeQueue;
         $terms = new SubscriptionTerms($planReader, $accounts);
-        $subscriptions = new Subscriptions($vault, $catalogue, $billing, $paymentIntents, $setupIntents, $events, $planReader, $planChanges, $periods, $terms, new Pauses($vault, $catalogue, $periods, $billing, $paymentIntents, $setupIntents, $events), $discounts, $taxRates);
+        $pauses = new Pauses($vault, $catalogue, $periods, $billing, $paymentIntents, $setupIntents, $events, $planChanges, $discounts);
+        $subscriptions = new Subscriptions($vault, $catalogue, $billing, $paymentIntents, $setupIntents, $events, $planReader, $planChanges, $periods, $terms, $pauses, $discounts, $taxRates);
         $inside = new Inside;
         $basketReader = new BasketReader($library, $catalogue);
         $shippingRates = new ShippingRates($library, $events);
         $checkout = new Checkout($library, $vault, $billing, $paymentIntents, $setupIntents, $subscriptions, $basketReader, $discounts, $shippingRates, $events, $inside, $accounts, new CheckoutDates($terms, $periods, $accounts), $taxRates);
         $paymentLinks = new PaymentLinks($library, $events, $basketReader, $shippingRates, $checkout, $taxRates);
         $renewals = new Renewals($vault, $periods, $billing, $paymentIntents, $setupIntents, $events, $discounts, $catalogue);
-        $schedules = new SubscriptionSchedules($library, $vault, $catalogue, $billing, $subscriptions, $renewals, $taxRates, $events);
+        $schedules = new SubscriptionSchedules($library, $vault, $catalogue, $billing, $subscriptions, $renewals, $taxRates, $events, $pauses);
         $invoiceItems = new InvoiceItems($vault, $catalogue, $billing, $planReader, $events, $discounts, $taxRates);
         $moneyObjects = new MoneyObjects($library, $thinEvents);
         $money = new MoneyAccounts($moneyObjects);
@@ -278,7 +279,7 @@ final class StripeFake
             $tax,
             new TaxCodes,
             new Settings($library, $events),
-            new Previews($vault, $catalogue, $billing, $planReader, $planChanges, $periods, $discounts, $taxRates, $terms, $library, $schedules, $subscriptions, $events),
+            new Previews($vault, $catalogue, $billing, $planReader, $planChanges, $periods, $discounts, $taxRates, $terms, $library, $schedules, $subscriptions, $pauses, $events),
             new CustomerBalanceTransactions($vault, $events),
             $balance,
             $accounts,
@@ -710,7 +711,7 @@ final class StripeFake
     /** What happens to a subscription as time passes: renewals, retries, and the end of a period or trial. */
     public function subscription(string $id): SubscriptionTimes
     {
-        return new SubscriptionTimes($this->billing, $this->renewals, $this->events, $id);
+        return new SubscriptionTimes($this->billing, $this->renewals, $this->events, $this->schedules, $id);
     }
 
     /** What happens to a subscription schedule as time passes: it starts, and its phases end. */

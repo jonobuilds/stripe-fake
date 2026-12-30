@@ -183,7 +183,7 @@ With `pending_if_incomplete`, a payment that fails leaves the old plan in place.
 
 To find out beforehand what a change will cost, use `invoices->createPreview()`, or `invoices->upcoming()` before stripe-php 17. A preview can also show what it costs to end the subscription, with `cancel_at`, `cancel_at_period_end` or `cancel_now`. To preview a change that is planned for later, see [Schedules](#schedules).
 
-You can also pause and resume subscriptions, set them to end on a date, add discounts and tax rates, and send their invoices by email.
+You can also [pause and resume](#pausing) subscriptions, set them to end on a date, add discounts and tax rates, and send their invoices by email.
 
 ## Schedules
 
@@ -203,6 +203,27 @@ $preview->total; // the price of the next phase
 ```
 
 A preview of the subscription itself gives the same answer. A schedule that has not started yet previews its first invoice.
+
+## Pausing
+
+`subscriptions->pause()` pauses a subscription at once, and `resume()` brings it back. To plan both, give the schedule of the subscription `pause_schedules`:
+
+```php
+$schedule = $client->subscriptionSchedules->create([
+    'from_subscription' => $subscription->id,
+    'pause_schedules' => [[
+        'pause' => ['pause_at' => ['type' => 'timestamp', 'timestamp' => $periodEnd]],
+        'resume' => ['resume_at' => ['type' => 'duration', 'duration' => ['interval' => 'month', 'interval_count' => 1]]],
+    ]],
+]);
+
+$stripe->subscriptionSchedule($schedule->id)->pauses();
+$stripe->subscriptionSchedule($schedule->id)->resumes();
+```
+
+`pauses()` goes to the day of the pause, and `resumes()` to the day on which the subscription is to go on. Stripe then charges the card. When that fails, the subscription stays `paused` until its invoice is paid.
+
+Pausing needs API version 2026-09-30.endive or later, and in a schedule 2026-10-28.endive. The subscription needs the billing mode `flexible`.
 
 ## Billing modes
 

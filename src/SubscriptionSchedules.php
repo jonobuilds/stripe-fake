@@ -28,7 +28,7 @@ final class SubscriptionSchedules implements Endpoints
     /** Stripe announces the end of the last phase this long before. See https://docs.stripe.com/api/events/types#event_types-subscription_schedule.expiring */
     private const WEEK = 7 * 24 * self::HOUR;
 
-    private const HANDLED = ['billing_mode', 'customer', 'default_settings', 'end_behavior', 'expand', 'from_subscription', 'metadata', 'phases', 'proration_behavior', 'start_date'];
+    private const HANDLED = ['billing_mode', 'customer', 'default_settings', 'end_behavior', 'expand', 'from_subscription', 'metadata', 'pause_schedules', 'phases', 'proration_behavior', 'start_date'];
 
     private const SETTINGS = ['automatic_tax', 'billing_cycle_anchor', 'collection_method', 'default_payment_method', 'description', 'invoice_settings'];
 
@@ -49,6 +49,7 @@ final class SubscriptionSchedules implements Endpoints
         private readonly Renewals $renewals,
         private readonly TaxRates $taxRates,
         private readonly Events $events,
+        private readonly Pauses $pauses,
     ) {
         $billing->onScheduled($this->follow(...));
     }
@@ -86,6 +87,8 @@ final class SubscriptionSchedules implements Endpoints
         $start = self::time($given['start_date'] ?? throw StripeError::billingRule('A schedule needs a start_date.'), $now);
         $schedule = $this->make($request->account(), $customer, $given, BillingMode::read(Parameters::ofPage($request), $version));
         $schedule->values['phases'] = $this->phases($phases, $start, $schedule, $request, $version);
+        $schedule->values['pause_schedules'] = PauseSchedules::read($given['pause_schedules'] ?? null, null, $start, null);
+        PauseSchedules::ensureFits($schedule->values, $start, null);
         $this->ensureTaxFits($schedule->values, $owner, $start);
         $this->library->add($schedule);
         if ($start > $now) {
@@ -120,6 +123,7 @@ final class SubscriptionSchedules implements Endpoints
             ], self::named($given['default_settings'] ?? null)),
             'end_behavior' => $given['end_behavior'] ?? 'release',
             'metadata' => Metadata::merge([], is_array($given['metadata'] ?? null) ? $given['metadata'] : []),
+            'pause_schedules' => [],
             'phases' => [],
             'status' => 'not_started',
             'test_clock' => $owner?->clock?->id,
@@ -135,7 +139,7 @@ final class SubscriptionSchedules implements Endpoints
     {
         $subscription = $this->billing->subscription($id, $request->account()) ?? throw StripeError::noSuch(400, 'subscription', $id, 'from_subscription');
         // "If you set billing_mode when using from_subscription, Stripe returns an error." https://docs.stripe.com/billing/subscriptions/billing-mode
-        if (array_diff(array_keys($given), ['from_subscription', 'metadata', 'expand']) !== []) {
+        if (array_diff(array_keys($given), ['from_subscription', 'metadata', 'pause_schedules', 'expand']) !== []) {
             throw StripeError::billingRule('With from_subscription, a new schedule takes no phases, settings or billing mode. Update it afterwards.');
         }
         if ($subscription->schedule !== null || $subscription->hasEnded()) {
@@ -150,18 +154,38 @@ final class SubscriptionSchedules implements Endpoints
         if ($subscription->isTrialPeriod() && ! $subscription->endsWithPeriod()) { // A period follows the trial. Checked in Stripe test mode on 2026-12-29.
             $phases[] = $this->phaseOf($subscription, $subscription->periodEnd, $subscription->items[0]->price->periodEnd($subscription->periodEnd));
         }
+        $pauses = PauseSchedules::read($given['pause_schedules'] ?? null, null, $subscription->now(), $subscription, isNew: true);
+        $entry = PauseSchedules::of(['pause_schedules' => $pauses]);
+        if ($entry !== null) { // The last phase goes on until then. Checked in Stripe test mode on 2026-12-30.
+            $last = count($phases) - 1;
+            $phases[$last]['end_date'] = max(self::endOf($phases[$last]), PauseSchedules::timeOf($entry['pause'], 'pause_at'), PauseSchedules::timeOf($entry['resume'] ?? [], 'resume_at'));
+        }
         $schedule->values = [
+            'pause_schedules' => $pauses,
             'phases' => $phases,
-            'current_phase' => ['end_date' => $subscription->periodEnd, 'start_date' => $subscription->periodStart],
+            'current_phase' => ['end_date' => $phases[0]['end_date'], 'start_date' => $subscription->periodStart],
             'status' => 'active',
             'subscription' => $id,
         ] + $schedule->values;
+        PauseSchedules::ensureFits($schedule->values, $subscription->now(), $subscription);
+        $pausesNow = $entry !== null && $subscription->status !== 'paused' && PauseSchedules::timeOf($entry['pause'], 'pause_at') <= $subscription->now();
+        if ($pausesNow) {
+            Subscriptions::ensureCanPause($subscription);
+        }
         $this->library->add($schedule);
         $before = clone $subscription;
         $subscription->schedule = $schedule->id;
-        $subscription->phaseEnd = $subscription->periodEnd;
-        $this->events->changed('customer.subscription.updated', $before, $subscription);
-        $this->events->record('subscription_schedule.created', $schedule);
+        $subscription->phaseEnd = self::endOf($phases[0]);
+        if ($pausesNow) {
+            $this->pauses->pause($subscription, PauseSchedules::termsOf($entry['pause']), isLater: true, before: $before, tell: function () use ($schedule): void {
+                PauseSchedules::mark($schedule, 'pause', 'succeeded');
+                $this->events->record('subscription_schedule.created', $schedule);
+            });
+        } else {
+            $this->events->changed('customer.subscription.updated', $before, $subscription);
+            $this->events->record('subscription_schedule.created', $schedule);
+        }
+        $this->pauseNow($schedule, $subscription, clone $schedule);
 
         return new Response(200, $schedule->toArray($version));
     }
@@ -199,6 +223,9 @@ final class SubscriptionSchedules implements Endpoints
         $this->ensureGoesOn($schedule, 'change');
         $before = clone $schedule;
         $now = $this->subscription($schedule)?->now() ?? $this->now($schedule);
+        if ($this->subscription($schedule)?->resumption !== null) { // Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::billingRule('The subscription of this schedule waits for its payment to go on. Pay or void that invoice first.');
+        }
         $values = Input::merge($schedule->values, array_intersect_key($given, ['default_settings' => 1, 'metadata' => 1]));
         $values['end_behavior'] = $given['end_behavior'] ?? $values['end_behavior'];
         if (isset($given['phases'])) {
@@ -211,6 +238,11 @@ final class SubscriptionSchedules implements Endpoints
         if ($owner !== null && (isset($given['phases']) || isset(self::named($given['default_settings'] ?? null)['automatic_tax']))) {
             $this->ensureTaxFits($values, $owner, $now);
         }
+        $starts = self::startOf(Library::named(self::entries($values['phases'])[0]));
+        if (array_key_exists('pause_schedules', $given)) {
+            $values['pause_schedules'] = PauseSchedules::read($given['pause_schedules'], $schedule, $this->subscription($schedule) === null ? max($now, $starts) : $now, $this->subscription($schedule));
+        }
+        PauseSchedules::ensureFits($values, $this->subscription($schedule) === null ? max($now, $starts) : $now, $this->subscription($schedule));
         $schedule->values = $values;
         $first = self::phasesOf($schedule)[0];
         if ($schedule->text('subscription') === null) {
@@ -220,7 +252,10 @@ final class SubscriptionSchedules implements Endpoints
         } else {
             $this->applyNow($schedule, $now, is_string($given['proration_behavior'] ?? null) ? $given['proration_behavior'] : 'create_prorations', $version);
         }
-        $this->events->changed('subscription_schedule.updated', $before, $schedule);
+        $subscription = $this->subscription($schedule);
+        if ($subscription === null || ! $this->pauseNow($schedule, $subscription, $before)) { // That tells of the whole update.
+            $this->events->changed('subscription_schedule.updated', $before, $schedule);
+        }
 
         return new Response(200, $schedule->toArray($version));
     }
@@ -360,6 +395,172 @@ final class SubscriptionSchedules implements Endpoints
     }
 
     /**
+     * When the schedule of a subscription pauses it, or lets it go on.
+     *
+     * @return int|null Null when it does neither.
+     */
+    public function nextPause(Subscription $subscription): ?int
+    {
+        $schedule = $subscription->schedule === null ? null : $this->library->record('subscription_schedule', $subscription->schedule, $subscription->account);
+        $next = $schedule === null ? null : PauseSchedules::next($schedule, $subscription);
+
+        return $next === null ? null : max($next[1], $subscription->now());
+    }
+
+    /** Whether a phase begins at a time. Stripe then changes the subscription before it goes on. Checked in Stripe test mode on 2026-12-30. */
+    public function hasPhaseAt(Subscription $subscription, int $time): bool
+    {
+        return $this->nextPhase($subscription, $time - 1, $time) !== null;
+    }
+
+    /**
+     * The next step of pause_schedules happens at its time.
+     *
+     * @param  string|null  $only  Refuses another one: pause or resume.
+     */
+    public function passPause(string $id, ?string $only = null): void
+    {
+        $schedule = $this->onAnyAccount($id);
+        $subscription = $this->subscription($schedule);
+        $next = $subscription === null ? null : PauseSchedules::next($schedule, $subscription);
+        if ($subscription === null || $next === null || ($only !== null && $next[0] !== $only)) {
+            throw new StripeFakeException("The schedule {$id} has no ".($only ?? 'pause')." that comes next. Its status is {$schedule->text('status')}.");
+        }
+        if ($only !== null) { // Whatever comes before it happens too.
+            $this->passUntil($schedule, $subscription, $next[1]);
+            $next = PauseSchedules::next($schedule, $subscription);
+        }
+        if ($next !== null) {
+            $this->takeStep($schedule, $subscription, clone $schedule, max($next[1], $subscription->now()));
+        }
+        if ($only !== null) {
+            $this->renewals->pass($subscription, $subscription->now() + self::HOUR); // An invoice for the pause waits that long.
+        }
+    }
+
+    /** The periods and phases until a time. Those that begin at it come after a pause, and a phase comes before a subscription goes on. */
+    private function passUntil(Record $schedule, Subscription $subscription, int $time): void
+    {
+        while ($subscription->phaseEnd !== null && ($subscription->phaseEnd < $time || ($subscription->phaseEnd === $time && $subscription->status === 'paused' && $this->hasPhaseAt($subscription, $time)))) {
+            $this->endPhase($schedule->id);
+        }
+        while ($subscription->status !== 'paused' && ! $subscription->hasEnded() && $subscription->periodEnd < $time) {
+            $subscription->status === 'trialing' ? $this->renewals->endTrial($subscription) : $this->renewals->renew($subscription);
+        }
+        $this->renewals->pass($subscription, $time);
+    }
+
+    /** What an update wants to happen at once. */
+    private function pauseNow(Record $schedule, Subscription $subscription, Record $before): bool
+    {
+        $next = PauseSchedules::next($schedule, $subscription);
+        if ($next === null || $next[0] === 'settle' || $next[1] > $subscription->now()) {
+            return false;
+        }
+        if ($next[0] === 'pause') {
+            Subscriptions::ensureCanPause($subscription);
+        }
+        $this->takeStep($schedule, $subscription, $before, $subscription->now());
+
+        return true;
+    }
+
+    /**
+     * Pauses the subscription, or lets it go on.
+     *
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/pause/schedules
+     *
+     * @param  Record  $before  The schedule as it was, to tell what changed.
+     * @param  Subscription|null  $previous  The subscription as it was, when a phase began at the same time.
+     */
+    private function takeStep(Record $schedule, Subscription $subscription, Record $before, int $time, ?Subscription $previous = null): void
+    {
+        $entry = PauseSchedules::of($schedule->values);
+        $step = PauseSchedules::next($schedule, $subscription)[0] ?? null;
+        if ($entry === null || $step === null) {
+            return;
+        }
+        $subscription->moveTo($time);
+        $wasBusy = $this->isBusy;
+        $this->isBusy = true;
+        try {
+            match ($step) {
+                'pause' => $this->pause($schedule, $subscription, $before, PauseSchedules::termsOf($entry['pause']), $entry['resume'] === null),
+                'resume' => $this->resume($schedule, $subscription, $before, $entry['resume'] ?? [], $previous ?? clone $subscription),
+                'settle' => $this->settlePause($schedule, $subscription, $before),
+            };
+        } finally {
+            $this->isBusy = $wasBusy;
+        }
+    }
+
+    private function pause(Record $schedule, Subscription $subscription, Record $before, PauseTerms $terms, bool $isLast): void
+    {
+        $previous = clone $subscription;
+        try {
+            Subscriptions::ensureCanPause($subscription);
+        } catch (StripeError $error) {
+            PauseSchedules::mark($schedule, 'pause', 'error', message: $error->getMessage());
+            $this->events->changed('subscription_schedule.updated', $before, $schedule);
+
+            return;
+        }
+        if ($isLast) {
+            $this->planEnd($schedule, $subscription);
+        }
+        $this->pauses->pause($subscription, $terms, isLater: true, before: $previous, tell: function () use ($schedule, $before): void {
+            PauseSchedules::mark($schedule, 'pause', 'succeeded');
+            $this->events->changed('subscription_schedule.updated', $before, $schedule);
+        });
+    }
+
+    /** @param  array<string, mixed>  $resume */
+    private function resume(Record $schedule, Subscription $subscription, Record $before, array $resume, Subscription $previous): void
+    {
+        $phases = self::phasesOf($schedule);
+        $isOver = self::endOf($phases[count($phases) - 1]) <= $subscription->now() && $schedule->text('end_behavior') !== 'cancel';
+        $this->planEnd($schedule, $subscription);
+        $tell = function (string $status, ?string $code = null, ?string $message = null) use ($schedule, $subscription, $before, $isOver): void {
+            PauseSchedules::mark($schedule, 'resume', $status, $code, $message);
+            if ($isOver) { // Its last phase ends then too, and a single event tells of both.
+                $before->values['current_phase'] = null; // Without an event of its own.
+                $this->letGo($subscription);
+                $schedule->values = self::released($schedule, $subscription->now());
+            }
+            $this->events->changed('subscription_schedule.updated', $before, $schedule);
+        };
+        try {
+            $this->pauses->goOn($subscription, PauseSchedules::change($subscription, $resume), PauseSchedules::isOnPayment($resume), null, $this->events->version(), $tell, $previous);
+        } catch (StripeError $error) {
+            $tell('error', 'missing_customer_source', $error->getMessage());
+            $this->events->changed('customer.subscription.updated', $previous, $subscription);
+        }
+        if ($isOver) {
+            $this->events->record('subscription_schedule.released', $schedule);
+        }
+    }
+
+    /** The last pause or resume is there, and the subscription ends with the schedule. */
+    private function planEnd(Record $schedule, Subscription $subscription): void
+    {
+        $phases = self::phasesOf($schedule);
+        if ($schedule->text('end_behavior') === 'cancel' && $this->current($schedule) === count($phases) - 1) {
+            $subscription->cancelOn(self::endOf($phases[count($phases) - 1]));
+        }
+    }
+
+    /** The subscription went on or its invoice was voided, which Stripe writes on the schedule only once time goes on. Checked in Stripe test mode on 2026-12-30. */
+    private function settlePause(Record $schedule, Subscription $subscription, Record $before): void
+    {
+        $subscription->status === 'paused'
+            ? PauseSchedules::mark($schedule, 'resume', 'error', 'subscription_pause_invoice_voided', 'The invoice with which the subscription was to go on is void.')
+            : PauseSchedules::mark($schedule, 'resume', 'succeeded');
+        $this->events->changed('subscription_schedule.updated', $before, $schedule);
+    }
+
+    /**
      * The first phase of a subscription that begins after a time, and not after another. A preview goes through it without changing anything.
      *
      * @param  Record|null  $planned  The schedule as it would be. Null when it is as it is.
@@ -415,10 +616,16 @@ final class SubscriptionSchedules implements Endpoints
                 $schedule = $this->make($request->account(), $customer->id, $given, $mode, $now);
                 $start = self::time($phases[0]['start_date'] ?? throw StripeError::billingRule('The first phase of a new schedule needs a start_date.'), $now);
                 $schedule->values['phases'] = $this->phases($phases, $start, $schedule, $request, $version, $now);
+                $schedule->values['pause_schedules'] = PauseSchedules::read($given['pause_schedules'] ?? null, null, max($now, $start), null);
+                PauseSchedules::ensureFits($schedule->values, max($now, $start), null);
             } else {
                 $schedule = clone $schedule;
                 $schedule->values['end_behavior'] = $given['end_behavior'] ?? $schedule->values['end_behavior'];
                 $schedule->values['phases'] = isset($given['phases']) ? $this->newPhases($schedule, self::entries($given['phases']), $now, $request, $version) : $schedule->values['phases'];
+                if (array_key_exists('pause_schedules', $given)) {
+                    $schedule->values['pause_schedules'] = PauseSchedules::read($given['pause_schedules'], $schedule, $now, $this->subscription($schedule));
+                }
+                PauseSchedules::ensureFits($schedule->values, $now, $this->subscription($schedule));
             }
         } catch (StripeError $error) {
             throw $error->inside('schedule_details');
@@ -435,8 +642,9 @@ final class SubscriptionSchedules implements Endpoints
     public function changesNow(Record $schedule, Subscription $subscription, string $proration): array
     {
         [$place, $phase] = self::running($schedule, $subscription->now());
+        $changes = $this->changes($schedule, $phase, $subscription, $place);
 
-        return $this->changes($schedule, $phase, $subscription, $place) + ['proration_behavior' => $proration] + self::newTrial($subscription, $phase, $subscription->now());
+        return $subscription->status === 'paused' ? $changes : $changes + ['proration_behavior' => $proration] + self::newTrial($subscription, $phase, $subscription->now());
     }
 
     /** @return array{int, Phase} The phase in which a time is, with its place. */
@@ -456,20 +664,35 @@ final class SubscriptionSchedules implements Endpoints
         $phases = self::phasesOf($schedule);
         $place = $this->current($schedule);
         $end = self::endOf($phases[$place]);
-        while ($subscription->periodEnd < $end && ! $subscription->hasEnded()) {
-            $this->renewals->renew($subscription);
+        $next = $phases[$place + 1] ?? null;
+        while (! $subscription->hasEnded()) {
+            $step = PauseSchedules::next($schedule, $subscription);
+            $renewal = $subscription->status === 'paused' ? PHP_INT_MAX : $subscription->periodEnd;
+            if ($step !== null && $step[1] <= min($renewal, $end) && ($step[1] < $end || $step[0] !== 'resume' || $next === null)) {
+                $this->takeStep($schedule, $subscription, clone $schedule, max($step[1], $subscription->now()));
+            } elseif ($renewal < $end) {
+                $this->renewals->renew($subscription);
+            } else {
+                break;
+            }
         }
-        if ($subscription->hasEnded()) {
+        if ($subscription->hasEnded() || $schedule->text('status') !== 'active') {
             return;
         }
-        $next = $phases[$place + 1] ?? null;
         if ($next !== null) {
             $this->enter($schedule, $subscription, $next, $place + 1);
 
             return;
         }
-        if ($subscription->periodEnd === $end && $end - self::WEEK >= self::startOf($phases[$place])) { // Not when it ends within a period, checked with a test clock.
+        if (($subscription->periodEnd === $end || $subscription->status === 'paused') && $end - self::WEEK >= self::startOf($phases[$place])) { // Not when it ends within a period, checked with a test clock.
             $this->events->record('subscription_schedule.expiring', $schedule);
+        }
+        if ($schedule->text('end_behavior') === 'cancel' && $subscription->status === 'paused') { // Checked in Stripe test mode on 2026-12-30.
+            $this->renewals->end($subscription);
+            $schedule->values['current_phase'] = null; // Without an event of its own.
+            $this->endAsCanceled($schedule, $end);
+
+            return;
         }
         if ($schedule->text('end_behavior') === 'cancel') {
             $this->renewals->end($subscription);
@@ -477,7 +700,7 @@ final class SubscriptionSchedules implements Endpoints
 
             return;
         }
-        if ($subscription->periodEnd === $end) {
+        if ($subscription->periodEnd === $end && $subscription->status !== 'paused') {
             $this->renewals->renew($subscription, atItsStart: fn () => $this->letGo($subscription));
         } else {
             $this->renewals->pass($subscription, $end);
@@ -499,6 +722,21 @@ final class SubscriptionSchedules implements Endpoints
         $schedule->values['current_phase'] = ['end_date' => $phase['end_date'], 'start_date' => $start];
         $subscription->phaseEnd = self::endOf($phase);
         $price = $this->catalogue->price($this->priceOf($phase), $schedule->account);
+        if ($subscription->status === 'paused') { // What it changes counts once the subscription goes on. Checked in Stripe test mode on 2026-12-30.
+            $this->renewals->pass($subscription, $start);
+            $step = PauseSchedules::next($schedule, $subscription);
+            $previous = clone $subscription;
+            $change = fn () => $this->subscriptions->changeInSchedule($subscription, $this->changes($schedule, $phase, $subscription, $place), $version, $this->fees($phase));
+            if ($step === null || $step[0] !== 'resume' || $step[1] > $start) {
+                $change();
+
+                return;
+            }
+            $this->events->without('customer.subscription.updated', $change); // A single event tells of the phase and the resume.
+            $this->takeStep($schedule, $subscription, clone $schedule, $start, $previous);
+
+            return;
+        }
         if ($trial === [] && $subscription->periodEnd === $start && $price?->recurring === $subscription->items[0]->price->recurring) {
             $this->renewals->renew($subscription, atItsStart: fn () => $this->subscriptions->changeWithPeriod($subscription, $params, $this->fees($phase), $version));
         } else {
@@ -640,9 +878,10 @@ final class SubscriptionSchedules implements Endpoints
         );
     }
 
+    /** Stripe writes the end on the subscription once no pause and no resume is ahead. Checked in Stripe test mode on 2026-12-30. */
     private function endsWith(Record $schedule, int $place): bool
     {
-        return $schedule->text('end_behavior') === 'cancel' && ! isset(self::phasesOf($schedule)[$place + 1]);
+        return $schedule->text('end_behavior') === 'cancel' && ! isset(self::phasesOf($schedule)[$place + 1]) && ! PauseSchedules::isAhead($schedule);
     }
 
     /**
@@ -815,15 +1054,21 @@ final class SubscriptionSchedules implements Endpoints
 
     private function endAsReleased(Record $schedule, Record $before, int $now): void
     {
-        $schedule->values = [
+        $schedule->values = self::released($schedule, $now);
+        $this->events->changed('subscription_schedule.updated', $before, $schedule);
+        $this->events->record('subscription_schedule.released', $schedule);
+    }
+
+    /** @return array<string, mixed> */
+    private static function released(Record $schedule, int $now): array
+    {
+        return [
             'status' => 'released',
             'released_at' => $now,
             'released_subscription' => $schedule->text('subscription'),
             'subscription' => null,
             'current_phase' => null,
         ] + $schedule->values;
-        $this->events->changed('subscription_schedule.updated', $before, $schedule);
-        $this->events->record('subscription_schedule.released', $schedule);
     }
 
     /**

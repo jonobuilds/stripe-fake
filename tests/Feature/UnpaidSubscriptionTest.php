@@ -213,17 +213,3 @@ it('is active when its latest invoice is voided and a paid one comes before the 
 
     expect(again($subscription)->status)->toBe('active');
 });
-
-it('names a change of the items of a paused subscription as unsupported', function () {
-    $customer = stripe()->customers->create()->id;
-    $subscription = stripe()->subscriptions->create(['customer' => $customer, 'items' => [['price' => monthly()]], 'trial_period_days' => 5, 'trial_settings' => ['end_behavior' => ['missing_payment_method' => 'pause']]]);
-    $this->fake->subscription($subscription->id)->trialEnds();
-
-    $status = again($subscription)->status;
-    $error = thrownBy(fn () => changePrice($subscription, 3000));
-    StripeFake::finish();
-
-    expect($status)->toBe('paused')
-        ->and($error)->toBeInstanceOf(UnsupportedRequest::class)
-        ->and($error->getMessage())->toContain('paused');
-});

@@ -315,6 +315,7 @@ final class Billing
             $this->events->record('invoice.payment_failed', $invoice);
             $this->events->changed('invoice.updated', $before, $invoice);
             $this->markDelinquent($invoice, true);
+            $this->attemptFailed($invoice);
             if (! $invoice->isFirst() && $invoice->isCollecting && $invoice->nextAttemptAt === null) {
                 $this->planNextAttempt($invoice); // The customer did not authenticate the payment, so Stripe goes on trying.
             }
@@ -432,6 +433,22 @@ final class Billing
         if ($subscription === null) {
             return;
         }
+        if ($subscription->resumption !== null && $subscription->latestInvoice === $invoice) {
+            if ($invoice->status === 'void') {
+                $this->dropResumption($subscription);
+            } else {
+                $previous = clone $subscription;
+                $this->endPause($subscription, $invoice, 'active');
+                if ($invoice->status === 'uncollectible') { // Stripe tells of the status twice then.
+                    $once = clone $subscription;
+                    [$once->status, $once->pausedAt, $once->isPausedOnRequest] = [$previous->status, $previous->pausedAt, $previous->isPausedOnRequest];
+                    $this->events->changed('customer.subscription.updated', $once, $subscription);
+                }
+            }
+            $this->markDelinquent($invoice, false);
+
+            return;
+        }
         if ($subscription->goal !== null && $invoice->status !== 'paid') {
             return; // It can still be paid. Checked in Stripe test mode on 2026-12-28.
         }
@@ -449,6 +466,40 @@ final class Billing
             $this->events->changed('customer.subscription.updated', $previous, $subscription);
         }
         $this->markDelinquent($invoice, false);
+    }
+
+    /**
+     * The invoice with which a paused subscription goes on is settled, or the application tried to collect it. Nothing is owed any more for one
+     * that is uncollectible either. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/pause#resume
+     *
+     * @param  'active'|'past_due'  $status
+     */
+    private function endPause(Subscription $subscription, Invoice $invoice, string $status): void
+    {
+        $previous = clone $subscription;
+        $subscription->resume($subscription->pendingUpdate['anchor'] ?? null);
+        $subscription->status = $status;
+        $subscription->wasBilledWith($invoice);
+        $this->events->changed('customer.subscription.updated', $previous, $subscription);
+        $this->events->record('customer.subscription.resumed', $subscription);
+        $this->events->record('customer.subscription.pending_update_applied', $subscription);
+    }
+
+    private function dropResumption(Subscription $subscription): void
+    {
+        $subscription->pendingUpdate = $subscription->resumption = null;
+        $this->events->record('customer.subscription.pending_update_expired', $subscription);
+    }
+
+    /** The application tried to collect the invoice with which a paused subscription goes on, and that failed. */
+    public function attemptFailed(Invoice $invoice): void
+    {
+        $subscription = $invoice->subscription;
+        if ($subscription?->resumption !== null && $subscription->resumesOnAttempt && $subscription->latestInvoice === $invoice) {
+            $this->endPause($subscription, $invoice, 'past_due');
+        }
     }
 
     /** @return list<Invoice> Those that the same subscription got after this one, without the voided ones. */
@@ -516,7 +567,7 @@ final class Billing
         if (! $isInTime) {
             $subscription->moveTo($subscription->pendingUpdate['expires'] ?? $subscription->now());
         }
-        $subscription->pendingUpdate = $subscription->goal = null;
+        $subscription->pendingUpdate = $subscription->goal = $subscription->resumption = null;
         if ($subscription->latestInvoice !== null) {
             $this->void($subscription->latestInvoice);
         }

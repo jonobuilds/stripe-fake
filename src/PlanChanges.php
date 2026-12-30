@@ -107,6 +107,10 @@ final readonly class PlanChanges
         }
         if ($subscription->status === 'paused') {
             $subscription->items = $change->items;
+            foreach (self::feesNow($subscription, $change) as $fee) {
+                $this->discounts->replace([], $fee->discounts, $subscription->now());
+                $this->billing->addItem($fee);
+            }
             $this->events->changed('customer.subscription.updated', $before, $subscription);
 
             return false;
@@ -348,6 +352,37 @@ final readonly class PlanChanges
         }
 
         return $credits;
+    }
+
+    /**
+     * What is billed and given back when a subscription pauses now, oldest first. What is given back is not billed any more.
+     *
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/pause
+     *
+     * @return list<InvoiceItem>
+     */
+    public function creditsOfPause(Subscription $subscription, PauseTerms $terms): array
+    {
+        $from = match ($terms->unusedFrom) {
+            'item_current_period_start' => $subscription->periodStart,
+            'none' => null,
+            default => $subscription->now(),
+        };
+        $items = [];
+        foreach ($subscription->items as $item) {
+            $items = [...$items, ...match (true) {
+                $item->isMetered() => $terms->billsUsage ? [$this->catalogue->usageOfRemoved($subscription, $item)] : [],
+                $from !== null => $this->credits($subscription, $item, $from, [$subscription->periodEnd, $subscription->length()], isOlder: false),
+                default => [],
+            }];
+        }
+        if ($from !== null) {
+            $subscription->cutDebits($from);
+        }
+
+        return $items;
     }
 
     /**

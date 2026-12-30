@@ -175,11 +175,15 @@ final class TimePassing implements Deadlines
         if ($subscription->status === 'incomplete') {
             return [$subscription->created + Billing::TIME_TO_START, fn () => $this->billing->expire($subscription)];
         }
+        if ($subscription->status === 'paused') {
+            return $this->nextInPause($subscription);
+        }
+        $pause = $this->schedules->nextPause($subscription);
+        if ($pause !== null && $pause <= min($subscription->periodEnd, $subscription->phaseEnd ?? PHP_INT_MAX, $this->attempt($subscription)->nextAttemptAt ?? PHP_INT_MAX, $subscription->latestInvoice?->isDraft() === true ? $subscription->latestInvoice->nextAttemptAt ?? PHP_INT_MAX : PHP_INT_MAX)) {
+            return [$pause, fn () => $this->events->inTimeOf($subscription, fn () => $this->schedules->passPause((string) $subscription->schedule))];
+        }
         if ($subscription->pendingUpdate !== null && $subscription->pendingUpdate['expires'] <= $subscription->periodEnd) {
             return [$subscription->pendingUpdate['expires'], fn () => $this->billing->dropPendingUpdate($subscription)];
-        }
-        if ($subscription->status === 'paused') {
-            return null;
         }
         $warning = $subscription->periodEnd - self::DAYS_BEFORE_TRIAL_ENDS * self::DAY;
         // A shorter trial was announced when it began.
@@ -205,6 +209,45 @@ final class TimePassing implements Deadlines
             $subscription->endsWithPeriod() => $this->renewals->end($subscription),
             default => $this->renewals->renew($subscription),
         }];
+    }
+
+    /**
+     * Its periods stand still. Its invoices, its schedule and the day of its end do not.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/pause
+     *
+     * @return array{int, Closure(): mixed}|null
+     */
+    private function nextInPause(Subscription $subscription): ?array
+    {
+        $attempt = $this->attempt($subscription);
+        $pause = $this->schedules->nextPause($subscription);
+        $steps = [];
+        if ($subscription->pendingUpdate !== null) {
+            $steps[] = [$subscription->pendingUpdate['expires'], fn () => $this->billing->dropPendingUpdate($subscription)];
+        }
+        foreach ($this->billing->invoices($subscription->account) as $invoice) {
+            if ($invoice->subscription === $subscription && $invoice->isDraft() && $invoice->isCollecting && $invoice->nextAttemptAt !== null) {
+                $steps[] = [$invoice->nextAttemptAt, fn () => $this->renewals->pass($subscription, (int) $invoice->nextAttemptAt)];
+            }
+        }
+        if ($attempt?->nextAttemptAt !== null) {
+            $steps[] = [$attempt->nextAttemptAt, fn () => $this->tryAgain($attempt, $subscription)];
+        }
+        if ($pause !== null && ! $this->schedules->hasPhaseAt($subscription, $pause)) {
+            $steps[] = [$pause, fn () => $this->events->inTimeOf($subscription, fn () => $this->schedules->passPause((string) $subscription->schedule))];
+        }
+        if ($subscription->phaseEnd !== null) {
+            $steps[] = [$subscription->phaseEnd, fn () => $this->schedules->endPhase((string) $subscription->schedule)];
+        } elseif ($subscription->cancelAt !== null) {
+            $steps[] = [$subscription->cancelAt, fn () => $this->renewals->end($subscription)];
+        }
+        if ($pause !== null) {
+            $steps[] = [$pause, fn () => $this->events->inTimeOf($subscription, fn () => $this->schedules->passPause((string) $subscription->schedule))];
+        }
+        usort($steps, fn (array $one, array $other): int => $one[0] <=> $other[0]);
+
+        return $steps[0] ?? null;
     }
 
     private function tryAgain(Invoice $invoice, Subscription $subscription): void

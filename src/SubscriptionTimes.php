@@ -21,7 +21,7 @@ final readonly class SubscriptionTimes
     public const AFTER_RETRIES = ['canceled', 'unpaid', 'past_due'];
 
     /** @internal */
-    public function __construct(private Billing $billing, private Renewals $renewals, private Events $events, private string $id) {}
+    public function __construct(private Billing $billing, private Renewals $renewals, private Events $events, private SubscriptionSchedules $schedules, private string $id) {}
 
     /**
      * The period is over and the next one starts. Stripe makes an invoice and charges the card, which decides how that
@@ -54,6 +54,7 @@ final readonly class SubscriptionTimes
         if ($subscription->phaseEnd !== null && $time >= $subscription->phaseEnd) {
             throw $this->phaseEndsFirst($subscription);
         }
+        $this->ensureNoPause($subscription, $time);
         $this->happens(fn () => $this->renewals->pass($subscription, $time));
     }
 
@@ -265,7 +266,18 @@ final readonly class SubscriptionTimes
     /** One whose schedule has nothing to do before the period is over. */
     private function withoutPhaseEnd(Subscription $subscription): Subscription
     {
+        $this->ensureNoPause($subscription, $subscription->periodEnd);
+
         return $subscription->phaseEnd !== null && $subscription->phaseEnd <= $subscription->periodEnd ? throw $this->phaseEndsFirst($subscription) : $subscription;
+    }
+
+    private function ensureNoPause(Subscription $subscription, int $until): void
+    {
+        $pause = $this->schedules->nextPause($subscription);
+        if ($pause !== null && $pause <= $until) {
+            $isPaused = $subscription->status === 'paused';
+            throw new StripeFakeException("The schedule {$subscription->schedule} ".($isPaused ? 'lets the subscription go on' : 'pauses the subscription')." {$this->id} first. Use subscriptionSchedule('{$subscription->schedule}')->".($isPaused ? 'resumes()' : 'pauses()').'.');
+        }
     }
 
     private function phaseEndsFirst(Subscription $subscription): StripeFakeException

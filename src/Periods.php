@@ -71,14 +71,15 @@ final readonly class Periods
      * Each item that is not billed by usage, for a time that is not one full period. The flexible billing mode bills every period in it apart.
      *
      * @param  bool  $isMore  Whether the time before it was billed already.
+     * @param  string|null  $only  The ID of a single item.
      * @return list<InvoiceLine>
      */
-    public function parts(Subscription $subscription, int $start, int $end, ApiVersion $version, bool $isMore = false): array
+    public function parts(Subscription $subscription, int $start, int $end, ApiVersion $version, bool $isMore = false, ?string $only = null): array
     {
         $off = $this->discountsOf($subscription);
         $lines = [];
         foreach ($subscription->items as $item) {
-            if ($item->isMetered()) {
+            if ($item->isMetered() || ($only !== null && $item->id !== $only)) {
                 continue;
             }
             $parts = $subscription->partsOf($start, $end);

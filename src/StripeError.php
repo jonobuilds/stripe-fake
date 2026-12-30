@@ -848,6 +848,13 @@ final class StripeError extends Exception
             ->stored(ErrorStorage::Undocumented);
     }
 
+    /** Checked in Stripe test mode on 2026-12-30. */
+    public static function noCardToResume(): self
+    {
+        return self::invalidRequest(400, 'resource_missing', 'This customer has no default payment method, so the subscription cannot go on. Attach a card and make it the default.')
+            ->stored(ErrorStorage::Undocumented);
+    }
+
     /** Neither a code nor a param. Checked in Stripe test mode on 2026-12-28. */
     public static function directChargesEnded(string $instead): self
     {

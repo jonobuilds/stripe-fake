@@ -65,7 +65,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 
 | Endpoint | What works | Notes |
 | --- | --- | --- |
-| `subscriptions` | Create, retrieve, update, delete, list, search, `discount`, `migrate`, `resume` | `delete` cancels it. |
+| `subscriptions` | Create, retrieve, update, delete, list, search, `discount`, `migrate`, `pause`, `resume` | `delete` cancels it. |
 | `subscription_items` | Create, retrieve, update, delete, list, `usage_record_summaries`, `usage_records` | Usage is reported before stripe-php 17. |
 | `subscription_schedules` | Create, retrieve, update, list, `cancel`, `release` |  |
 | `invoices` | Create, retrieve, update, delete, list, search, `upcoming`, `lines`, `create_preview`, `add_lines`, `attach_payment`, `finalize`, `mark_uncollectible`, `pay`, `remove_lines`, `send`, `update_lines`, `void` |  |
