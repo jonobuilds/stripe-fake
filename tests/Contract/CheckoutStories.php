@@ -6,6 +6,8 @@ namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
 use JonoBuilds\StripeFake\Tests\Version;
+use Stripe\Checkout\Session;
+use Stripe\PaymentLink;
 
 /** Stories about Checkout, payment links, shipping rates and the customer portal. */
 final class CheckoutStories
@@ -307,6 +309,116 @@ final class CheckoutStories
                 $story->tell('unknown', fn () => $stripe->paymentLinks->retrieve('plink_doesNotExist'));
                 $story->tell('unknown price', fn () => $stripe->paymentLinks->create(['line_items' => [['price' => 'price_doesNotExist', 'quantity' => 1]]]));
                 $story->tell('without lines', fn () => $stripe->paymentLinks->create([]));
+            },
+            'payment link that is partly filled in' => function (Story $story): void {
+                $of = $story->stripe->paymentLinks;
+                $price = $story->stripe->prices->create(['currency' => 'gbp', 'unit_amount' => 1500, 'product_data' => ['name' => 'stripe-fake contract test']])->id;
+                $rate = fn (string $currency): string => $story->stripe->shippingRates->create(['display_name' => 'Post', 'type' => 'fixed_amount', 'fixed_amount' => ['amount' => 350, 'currency' => $currency]])->id;
+                $make = function (array $params) use ($of, $price, $story): PaymentLink {
+                    $link = $of->create($params + ['line_items' => [['price' => $price, 'quantity' => 1]]]);
+                    $story->remove(fn () => $of->update($link->id, ['active' => false]));
+
+                    return $link;
+                };
+                $field = ['key' => 'size', 'label' => ['type' => 'custom', 'custom' => 'Size'], 'type' => 'text'];
+                $invoice = fn (?array $data, bool $isOn = true): array => ['invoice_creation' => ['enabled' => $isOn] + ($data === null ? [] : ['invoice_data' => $data])];
+                $story->tell('made with fields', fn () => $make(['custom_fields' => [$field, ['key' => 'age', 'type' => 'numeric', 'numeric' => ['minimum_length' => 2]] + $field]]));
+                $story->tell('made with an invoice', fn () => $make($invoice(['footer' => 'Thanks'])));
+                $story->tell('made with terms', fn () => $make(['consent_collection' => ['terms_of_service' => 'none']]));
+                $story->tell('made for a payment with a trial', fn () => $make(['subscription_data' => ['trial_period_days' => 5]]));
+                $id = $make([])->id;
+                foreach ([
+                    'fields' => ['custom_fields' => [$field, ['key' => 'age', 'type' => 'numeric', 'optional' => true] + $field]],
+                    'a list to choose from' => ['custom_fields' => [['type' => 'dropdown', 'dropdown' => ['options' => [['label' => 'Large', 'value' => 'l']]]] + $field]],
+                    'no fields' => ['custom_fields' => ''],
+                    'invoice' => $invoice(null),
+                    'invoice with a footer' => $invoice(['footer' => 'Thanks', 'metadata' => ['a' => 'b'], 'rendering_options' => ['amount_tax_display' => 'exclude_tax']]),
+                    'invoice with a description too' => $invoice(['description' => 'Mugs', 'metadata' => ['c' => 'd']]),
+                    'no invoice' => $invoice(null, false),
+                    'metadata of the payment' => ['payment_intent_data' => ['metadata' => ['a' => 'b']]],
+                    'other metadata of the payment' => ['payment_intent_data' => ['metadata' => ['c' => 'd']]],
+                    'text' => ['custom_text' => ['submit' => ['message' => 'Hello']]],
+                    'after' => ['after_completion' => ['type' => 'hosted_confirmation']],
+                    'subscription data' => ['subscription_data' => ['description' => 'Tea']],
+                    ...(Version::isBefore('2026-08-26.dahlia') ? [] : [ // The specification has no such update before.
+                        'shipping' => ['shipping_options' => [['shipping_rate' => $rate('gbp')]]],
+                        'shipping in euros' => ['shipping_options' => [['shipping_rate' => $rate('eur')]]],
+                        'unknown shipping' => ['shipping_options' => [['shipping_rate' => 'shr_doesNotExist']]],
+                        'no shipping' => ['shipping_options' => ''],
+                        'terms' => ['consent_collection' => ['payment_method_reuse_agreement' => ['position' => 'auto']]],
+                    ]),
+                    ...(Version::isBefore('2024-06-20') ? [] : [
+                        'tax ID' => ['tax_id_collection' => ['enabled' => true]],
+                        'no tax ID' => ['tax_id_collection' => ['enabled' => false]],
+                    ]),
+                    ...(Version::isBefore('2023-10-16') ? [] : [
+                        'description of the payment' => ['payment_intent_data' => ['description' => 'Mugs']],
+                        'another text' => ['custom_text' => ['after_submit' => ['message' => 'Bye']]],
+                        'a limit' => ['restrictions' => ['completed_sessions' => ['limit' => 5]]],
+                        'a higher limit' => ['restrictions' => ['completed_sessions' => ['limit' => 7]]],
+                        'a limit of nothing' => ['restrictions' => ['completed_sessions' => ['limit' => 0]]],
+                        'no limit' => ['restrictions' => ''],
+                    ]),
+                    ...(Version::isBefore('2025-10-29.clover') ? [] : [
+                        'name of a business' => ['name_collection' => ['business' => ['enabled' => true]]],
+                        'name of a person too' => ['name_collection' => ['individual' => ['enabled' => true, 'optional' => true]]],
+                        'the same again' => ['name_collection' => ['individual' => ['enabled' => true]]],
+                        'without the person' => ['name_collection' => ['individual' => ['enabled' => false]]],
+                        'optional but off' => ['name_collection' => ['business' => ['enabled' => false, 'optional' => true]]],
+                        'no names' => ['name_collection' => ''],
+                    ]),
+                ] as $step => $change) {
+                    $story->tell($step, fn () => $of->update($id, $change));
+                }
+            },
+            'payment link for a plan that is partly filled in' => function (Story $story): void {
+                $of = $story->stripe->paymentLinks;
+                $make = function (array $data) use ($of, $story): PaymentLink {
+                    $link = $of->create(['line_items' => [['price' => SubscriptionScenarios::price($story->stripe), 'quantity' => 1]]] + ($data === [] ? [] : ['subscription_data' => $data]));
+                    $story->remove(fn () => $of->update($link->id, ['active' => false]));
+
+                    return $link;
+                };
+                $story->tell('made with metadata', fn () => $make(['metadata' => ['a' => 'b']]));
+                $id = $story->tell('made', fn () => $make([]))->id;
+                foreach ([
+                    'metadata' => ['metadata' => ['a' => 'b']],
+                    'other metadata' => ['metadata' => ['c' => 'd']],
+                    ...(Version::isBefore('2025-02-24.acacia') ? [] : [
+                        'trial' => ['trial_period_days' => 5],
+                        'no trial' => ['trial_period_days' => ''],
+                        'trial of no days' => ['trial_period_days' => 0],
+                    ]),
+                    ...(Version::isBefore('2023-10-16') ? [] : [
+                        'end of a trial' => ['trial_settings' => ['end_behavior' => ['missing_payment_method' => 'cancel']]],
+                        ...(Version::isBefore('2026-10-28.endive') ? [] : ['footer' => ['invoice_settings' => ['footer' => 'Thanks']]]),
+                        'issuer' => ['invoice_settings' => ['issuer' => ['type' => 'self']]],
+                    ]),
+                ] as $step => $data) {
+                    $story->tell($step, fn () => $of->update($id, ['subscription_data' => $data]));
+                }
+            },
+            'checkout session that is partly filled in' => function (Story $story): void {
+                $create = fn (array $params): Session => $story->stripe->checkout->sessions->create($params + ['mode' => 'payment', 'line_items' => [self::MUGS], 'success_url' => 'https://example.com']);
+                $story->tell('terms', fn () => $create(['consent_collection' => ['terms_of_service' => 'none']]));
+                $story->tell('no tax ID', fn () => $create(['tax_id_collection' => ['enabled' => false]]));
+                if (Version::isBefore('2025-09-30.clover')) {
+                    return;
+                }
+                foreach (['business' => ['business' => ['enabled' => true]], 'person' => ['individual' => ['enabled' => false]], 'both' => ['business' => ['enabled' => true], 'individual' => ['enabled' => true, 'optional' => true]], 'optional but off' => ['business' => ['enabled' => false, 'optional' => true]]] as $step => $names) {
+                    $story->tell("name of {$step}", fn () => $create(['name_collection' => $names]));
+                }
+                $icon = ['type' => 'url', 'url' => 'https://example.com/icon.png'];
+                foreach ([
+                    'nothing' => null, 'background' => ['background_color' => '#112233'], 'border' => ['border_style' => 'pill'], 'button' => ['button_color' => '#ABCDEF'], 'name' => ['display_name' => 'Shop'],
+                    'font' => ['font_family' => 'roboto'], 'icon' => ['icon' => $icon], 'logo' => ['logo' => $icon], 'color that is none' => ['background_color' => 'red'], 'no color' => ['button_color' => ''], 'no border' => ['border_style' => ''],
+                ] as $step => $branding) {
+                    $story->tell("look: {$step}", function () use ($branding, $create): array {
+                        $shown = $create($branding === null ? [] : ['branding_settings' => $branding])->branding_settings->toArray();
+
+                        return ['look' => isset($branding['display_name']) ? $shown : array_diff_key($shown, ['display_name' => 1])]; // Else it is the name of the account.
+                    });
+                }
             },
             'shipping rates' => function (Story $story): void {
                 $rates = $story->stripe->shippingRates;
