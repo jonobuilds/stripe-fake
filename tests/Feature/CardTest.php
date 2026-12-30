@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\CardException;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\PaymentMethod;
@@ -171,4 +172,4 @@ it('keeps whether a card may be shown again', function () {
         ->and(stripe()->customers->allPaymentMethods($customer, ['allow_redisplay' => 'always'])->data)->toBe([])
         ->and(stripe()->paymentMethods->update($card->id, ['allow_redisplay' => 'always'])->allow_redisplay)->toBe('always')
         ->and(stripe()->customers->allPaymentMethods($customer, ['allow_redisplay' => 'always'])->data)->toHaveCount(1);
-});
+})->skip(fn () => Version::isBefore('2024-04-10'), 'This API version has no allow_redisplay.');
