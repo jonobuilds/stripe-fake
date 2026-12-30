@@ -32,6 +32,18 @@ final readonly class Mandates implements Endpoints
         }];
     }
 
+    public function onAnyAccount(string $id): ?Record
+    {
+        foreach ($this->vault->accounts() as $account) {
+            $found = $this->all($account)[$id] ?? null;
+            if ($found !== null) {
+                return $found;
+            }
+        }
+
+        return null;
+    }
+
     /** @return array<string, Record> By ID. */
     public function all(?string $account): array
     {

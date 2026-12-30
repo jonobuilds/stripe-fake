@@ -130,6 +130,10 @@ You can pass a `clientSecret`, or a `mode`, `amount` and `currency` when you cre
 
 The colours, fonts and rules in `appearance` are applied, but the elements are plain and don't look like Stripe's. Don't compare screenshots of them with the real ones.
 
+### Languages <Badge type="info" text="Since 0.14.0" /> {#languages}
+
+The elements speak the languages of Stripe.js. Name one with `Stripe(key, { locale: 'de' })` or `stripe.elements({ locale: 'de' })`. Without it, or with `auto`, they follow the browser. The labels, the amounts and the errors for customers change, and Arabic and Hebrew run from right to left. In English the labels and errors are Stripe's. In the other languages the words are stripe-fake's own, so find a field in a test by its name, such as `input[name="number"]`. Two groups of elements on one page share a language.
+
 ### Payment methods
 
 The Payment Element shows cards only, unless your payment names other types. The fake does not know which methods you have switched on in your Dashboard:
@@ -235,7 +239,6 @@ Some of what the components show is the fake's own:
 - The PIN of an issued card (`issuingCardPinDisplay`), which is encrypted for Stripe alone, and adding a card to the wallet of a phone (`issuingAddToWalletButton`).
 - What Stripe has withdrawn or replaced: giropay and Sofort, sources, and orders. Also `initializePricing`, because the fake has no pricing policies.
 - Tokens of an account or a person with `createToken`. Send what is in them from your server.
-- Saving BLIK, Boleto, crypto, Pix, PayTo and UPI, which need an agreement of their own.
 - The look of Stripe. The elements are plain, unless you give them an `appearance`.
 - `dynamic_last4` of a wallet, which is null, and the number of a physical card that you issued.
 

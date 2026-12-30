@@ -150,7 +150,7 @@ $client->paymentIntents->verifyMicrodeposits($payment->id, ['amounts' => [32, 45
 $client->paymentIntents->verifyMicrodeposits($payment->id, ['descriptor_code' => 'SM11AA']); // or this
 ```
 
-In Canada there are only amounts, and the customer has three attempts. The payment is then `processing`, and you finish it with `lastPayment()->settles()`. An account that waits for microdeposits has to be verified before it can be attached to a customer or pay an invoice.
+In Canada there are only amounts, and the customer has three attempts. On the [local server](/guide/local-server#pages-in-a-browser) <Badge type="info" text="Since 0.14.0" /> the customer can type them on the page at `hosted_verification_url`. The payment is then `processing`, and you finish it with `lastPayment()->settles()`. An account that waits for microdeposits has to be verified before it can be attached to a customer or pay an invoice.
 
 ## Klarna, iDEAL and others that open a page
 

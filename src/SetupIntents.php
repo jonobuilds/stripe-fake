@@ -438,7 +438,7 @@ final class SetupIntents implements Endpoints
         $setup->start();
         $setup->paymentMethod = $account->id;
         $setup->mandate = RedirectMethods::hasMandate($account->type()) ? Id::make('mandate') : null;
-        $this->succeed($setup);
+        $account->isUnverified() ? $setup->waitForMicrodeposits($account->type() === PaymentTypes::ACSS) : $this->succeed($setup);
         $this->announce($setup);
     }
 

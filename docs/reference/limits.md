@@ -25,8 +25,8 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 - Checkout converting a price to a currency that it has no `currency_options` for, as Adaptive Pricing does. The rates are Stripe's own.
 - Pages and files, such as Checkout, the customer portal, hosted invoices and PDFs, in a PHP test. Their addresses open on the [local server](/guide/local-server#pages-in-a-browser) only, and look different from Stripe's.
-- The pages for sellers in other languages: Connect onboarding, the dashboard and the embedded components of Connect are in English. So is what stripe-fake says about itself. The pages for customers speak [the languages of Stripe](/guide/local-server#languages).
-- On the Checkout page of the local server: verifying a US bank account by microdeposits. A bank account there is always verified at once.
+- The pages for sellers in other languages: Connect onboarding, the dashboard and the embedded components of Connect are in English, like the pages for microdeposits, mandates and bank transfers. So is what stripe-fake says about itself. The pages for customers speak [the languages of Stripe](/guide/local-server#languages).
+- A subscription in Checkout by a bank account that waits for microdeposits. Stripe does not say how the subscription begins. A payment and a saved account work.
 - With the [stand-in for Stripe.js](/guide/card-forms#what-is-missing): some elements and methods, which are listed there. The script stops with an `IntegrationError` that names what is missing.
 - On the onboarding page of the local server: numbers that Stripe has no name for below `/v2`, such as the one of a person in Australia. The page takes them, and an account made with `/v2/core/accounts` does not show them.
 - The full Stripe Dashboard. A dashboard link opens the smaller one that Express accounts have, and its parts are there as [embedded components](/guide/card-forms#connect-components).

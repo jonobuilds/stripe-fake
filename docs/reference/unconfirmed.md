@@ -85,6 +85,7 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | Quantities, optional items, currencies, tax IDs and saved cards that a customer chooses on a Checkout page | they follow the documentation | only a browser can do it |
 | A pause in the customer portal | a subscription schedule with `pause_schedules`, which is released when the customer takes the pause back | only a browser can do it |
 | A change in the customer portal that waits until the end of the period | a subscription schedule with a second phase, which takes effect without proration | only a browser can do it |
+| `checkout.session.async_payment_failed` when a customer does not verify their bank account | it is sent when the payment fails | Stripe documents the event, and not this reason for it |
 | What a customer types into a Checkout page | what Stripe answered to the page's own endpoint | Stripe does not document that endpoint |
 | The amount that Stripe suggests for a `custom_unit_amount` without a `preset` | 0, until your test calls `choosesAmount()` | Stripe shows an amount of its own |
 

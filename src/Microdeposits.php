@@ -33,7 +33,7 @@ final readonly class Microdeposits implements Endpoints
     /** @link https://docs.stripe.com/payments/acss-debit/accept-a-payment?payment-ui=direct-api#web-verify-with-microdeposits "three failed verification attempts" */
     private const ATTEMPTS_IN_CANADA = 3;
 
-    public function __construct(private PaymentIntents $payments, private SetupIntents $setups, private Vault $vault) {}
+    public function __construct(private PaymentIntents $payments, private SetupIntents $setups, private Vault $vault, private Checkout $checkout) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -117,6 +117,9 @@ final readonly class Microdeposits implements Endpoints
         if ($intent instanceof PaymentIntent) {
             $account === null ? $this->payments->process($intent) : $this->payments->debit($intent, $account); // An account can still have a limit.
             $this->payments->announce($intent);
+            if ($intent->status === 'requires_payment_method') {
+                $this->checkout->paymentEnded($intent);
+            }
         } else {
             $this->setups->succeed($intent);
             $this->setups->announce($intent);
@@ -154,6 +157,7 @@ final readonly class Microdeposits implements Endpoints
         } elseif ($account !== null) {
             $intent->decline($error + ['payment_method_type' => $account->type()], $account);
             $this->payments->announce($intent);
+            $this->checkout->paymentEnded($intent);
         }
     }
 }

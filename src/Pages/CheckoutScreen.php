@@ -167,7 +167,7 @@ final readonly class CheckoutScreen
         $way = Html::text($form, 'way');
         $method = match (true) {
             $way === '' || $way === PaymentTypes::CARD => CardForm::read($form),
-            PaymentTypes::isDebit($way) => array_key_exists(Html::text($form, "account.{$way}"), TestBankAccounts::choices($way)) ? Html::text($form, "account.{$way}") : TestBankAccounts::SUCCESS[$way],
+            PaymentTypes::isDebit($way) => array_key_exists(Html::text($form, "account.{$way}"), self::accounts($session, $way)) ? Html::text($form, "account.{$way}") : TestBankAccounts::SUCCESS[$way],
             default => $way,
         };
         $card = $this->checkout->testCardOf($session->id, $method);
@@ -531,11 +531,17 @@ final readonly class CheckoutScreen
         foreach ($ways as $way) {
             $written .= '<label class="choice"><input type="radio" name="way" value="'.$way.'"'.($way === $chosen ? ' checked' : '').'><span>'.Html::e(CardForm::nameOf($way)).(PaymentTypes::isDebit($way) ? ' <span class="soft">(a test account, whose money comes later)</span>' : '').'</span></label>';
             if (PaymentTypes::isDebit($way)) {
-                $accounts .= Html::select('Test account for '.CardForm::nameOf($way), "account[{$way}]", TestBankAccounts::choices($way), Html::text($form, "account.{$way}") ?: TestBankAccounts::SUCCESS[$way]);
+                $accounts .= Html::select('Test account for '.CardForm::nameOf($way), "account[{$way}]", self::accounts($session, $way), Html::text($form, "account.{$way}") ?: TestBankAccounts::SUCCESS[$way]);
             }
         }
 
         return "{$written}</fieldset>".($accounts === '' ? '' : "<div class=\"only for-debit\">{$accounts}</div>").(in_array(PaymentTypes::CARD, $ways, true) ? '<div class="only for-card">'.Html::card($form).Html::field('Name on the card', 'name', Html::text($form, 'name'), ['autocomplete' => 'cc-name', 'data-late' => 1]).'</div>' : '');
+    }
+
+    /** @return array<string, string> The test accounts to choose from. Stripe does not say how a subscription begins while it waits for microdeposits. */
+    private static function accounts(Record $session, string $way): array
+    {
+        return TestBankAccounts::choices($way) + ($way === PaymentTypes::BANK_ACCOUNT && $session->text('mode') !== 'subscription' ? ['pm_usBankAccount_failMicrodeposits' => 'Waits until the customer verifies it with microdeposits'] : []);
     }
 
     private function shipping(Record $session): string
