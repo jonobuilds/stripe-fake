@@ -249,3 +249,17 @@ it('starts a trial with a saved payment method', function () {
     // Stripe asks for a setup all the same, and the payment does not need it. Checked in Stripe test mode on 2026-12-30.
     expect([$subscription->status, $subscription->pending_setup_intent->status, $this->fake->captured('gbp')])->toBe(['trialing', 'requires_confirmation', 1000]);
 });
+
+// https://docs.stripe.com/payments/pix/set-up-future-payments and checked in Stripe test mode on 2026-12-30.
+it('saves Pix with a QR code that expires at midnight in Brazil, and charges it later', function () {
+    $details = ['type' => 'pix', 'billing_details' => ['name' => 'Ada', 'email' => 'ada@example.com', 'tax_id' => '000.000.000-00']];
+    $setup = stripe()->setupIntents->create(['payment_method_data' => $details, 'customer' => $customer = customer(), 'confirm' => true, 'return_url' => 'https://example.com'] + AGREED_LATER + methodTypes('pix'));
+    $expires = $setup->next_action->pix_display_qr_code->expires_at;
+
+    expect($expires - $setup->created)->toBeGreaterThan(0)->toBeLessThanOrEqual(24 * 60 * 60)
+        ->and((new DateTimeImmutable("@{$expires}"))->setTimezone(new DateTimeZone('America/Sao_Paulo'))->format('H:i:s'))->toBe('00:00:00');
+
+    $this->fake->browserSetup($setup->id)->completesAuthentication();
+    $payment = stripe()->paymentIntents->create(['currency' => 'brl'] + laterBy('pix', $customer, $setup->payment_method));
+    expect($payment->status)->toBe('processing');
+})->skip(Version::isBefore('2026-05-27'), 'Older versions do not know saved Pix in every part.');
