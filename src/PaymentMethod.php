@@ -83,6 +83,12 @@ final class PaymentMethod
     /** The usage it was set up for: off_session, on_session, or null when it was not set up. */
     public ?string $setUpFor = null;
 
+    /** The usage that it was set up for on your platform, which shared it with a connected account. */
+    public ?string $setUpBefore = null;
+
+    /** It was shared before a customer had it, so none can get it. */
+    public bool $isNeverSaved = false;
+
     /** The end of the number that the bank gave to the renewed card. */
     public ?string $renewedAs = null;
 
@@ -157,6 +163,31 @@ final class PaymentMethod
         // @link https://docs.stripe.com/payments/ach-direct-debit/accept-a-payment?payment-ui=direct-api
         // @link https://docs.stripe.com/payments/acss-debit/accept-a-payment?payment-ui=direct-api
         return ! $this->isVerified && (TestBankAccounts::isUnverified($this->testCard) || ($this->holder !== null && in_array($this->type(), [PaymentTypes::BANK_ACCOUNT, PaymentTypes::ACSS], true)));
+    }
+
+    /** Whether the customer has authenticated it for payments without them. */
+    public function isSetUp(): bool
+    {
+        return ($this->setUpFor ?? $this->setUpBefore) === 'off_session';
+    }
+
+    /**
+     * The one that a connected account gets. It is not linked to this one.
+     *
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/connect/direct-charges-multiple-accounts
+     */
+    public function sharedWith(string $account): self
+    {
+        $shared = new self($this->testCard, $account, $this->billingDetails);
+        foreach (['bank', 'connected', 'expiryMonth', 'expiryYear', 'holder', 'isChecked', 'isVerified', 'renewedAs', 'wallet'] as $name) {
+            $shared->{$name} = $this->{$name};
+        }
+        $shared->setUpBefore = $this->setUpFor ?? $this->setUpBefore; // "The cloned PaymentMethod inherits the setup performed on your platform account."
+        $shared->isNeverSaved = $this->customer === null;
+
+        return $shared;
     }
 
     /** @link https://docs.stripe.com/api/payment_methods/detach It is permanent. */

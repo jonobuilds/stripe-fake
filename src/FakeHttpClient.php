@@ -53,6 +53,7 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
         private readonly Events $events,
         private readonly OutcomeQueue $failures,
         private readonly Accounts $accounts,
+        private readonly OAuth $oauth,
         private readonly PageAddresses $pages = new PageAddresses,
         private readonly IdempotencyKeys $idempotencyKeys = new IdempotencyKeys,
     ) {
@@ -130,6 +131,11 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
             $id = Id::make('req'); // https://docs.stripe.com/api/request_ids
 
             try {
+                $account = $this->oauth->accountOf(self::keyIn($headers));
+                if ($account !== null && $account !== $this->accounts->ownId()) {
+                    $request = $request->withContext($account);
+                    array_splice($this->requests, -1, 1, [$request]);
+                }
                 $response = $this->answer($request, $id, $request->wouldHaveAutomaticIdempotencyKey ? $key : $request->idempotencyKey);
             } catch (StripeError $error) {
                 $response = $this->logged($error, $id, $request)->toResponse();
@@ -264,7 +270,8 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
             $request->isAboutMoney() ? $this->accounts->ensureOpen($request->account()) : $this->accounts->ensureUsable($request->account());
         }
 
-        $sent = (string) $request->header('Stripe-Version');
+        // The endpoints that connect accounts are the same in every version.
+        $sent = (string) ($request->header('Stripe-Version') ?? (str_starts_with($request->path, '/oauth/') ? ApiVersion::newest()->value : ''));
 
         $version = ApiVersion::tryFrom($sent) ?? SharedPaymentTokens::versionOf($request) ?? throw UnsupportedRequest::apiVersion($sent, ApiVersion::supported());
 

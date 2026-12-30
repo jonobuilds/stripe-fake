@@ -38,7 +38,29 @@ final class StripeError extends Exception
 
     public function toResponse(): Response
     {
+        if (isset($this->error['oauth'])) {
+            return new Response($this->status, array_filter(['error' => $this->error['oauth'], 'error_description' => $this->error['message'] ?? null], fn (mixed $value): bool => $value !== null));
+        }
+
         return new Response($this->status, ['error' => $this->error], headers: $this->headers);
+    }
+
+    /**
+     * The endpoints that connect accounts have errors of their own. stripe-php makes an exception of its own from each.
+     *
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/connect/oauth-reference#post-token-errors
+     */
+    public static function oauth(int $status, string $code, ?string $description = null): self
+    {
+        return new self($status, ['oauth' => $code] + ($description === null ? [] : ['message' => $description]));
+    }
+
+    /** @link https://docs.stripe.com/error-codes#api-key-expired */
+    public static function expiredKey(string $redacted): self
+    {
+        return self::invalidRequest(401, 'api_key_expired', "Expired API Key provided: {$redacted}.");
     }
 
     /**

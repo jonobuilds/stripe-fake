@@ -8,6 +8,7 @@ use JonoBuilds\StripeFake\ApiVersion;
 use JonoBuilds\StripeFake\ChargeLimits;
 use JonoBuilds\StripeFake\Clock;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\Id;
 use JonoBuilds\StripeFake\Library;
 use JonoBuilds\StripeFake\PageAddresses;
 use JonoBuilds\StripeFake\Pages\Html;
@@ -59,6 +60,9 @@ final class Server
 
     /** @var array<string, Webhooks> By API key. */
     private array $webhooks = [];
+
+    /** @var array<string, string> The links that somebody agreed to on the page, by the code that they got. The key of the platform that uses it is not known before. */
+    private array $agreed = [];
 
     /** @var array<string, float> When something happens by itself for a key, for those whose time runs. */
     private array $alarms = [];
@@ -126,6 +130,9 @@ final class Server
         if (PageAddresses::isPage($path)) {
             return $this->show($path, $request);
         }
+        if (preg_match('#^/(express/)?oauth/(v2/)?authorize$#', $path) === 1) {
+            return $this->askToConnect($request);
+        }
         if (preg_match('#^/(?:(v3)/?|([a-z0-9]+)/stripe\.js)$#', $path, $match) === 1) {
             return new Answer(200, StripeJs::script($match[2] ?? $match[1], $this->address), ['Content-Type' => 'text/javascript; charset=utf-8', 'Cache-Control' => 'no-store']);
         }
@@ -145,6 +152,10 @@ final class Server
         }
 
         try {
+            $token = $key;
+            foreach (isset($this->fakes[$key]) ? [] : $this->fakes as $platform => $fake) {
+                $key = $fake->gave($token) ? (string) $platform : $key;
+            }
             if ($path === '/_fake' && $request->method === 'DELETE') {
                 $problems = isset($this->fakes[$key]) ? $this->fakes[$key]->problems() : [];
                 ($this->webhooks[$key] ?? null)?->forget();
@@ -166,7 +177,7 @@ final class Server
             Words::hear('');
             $answer = $this->as($key, fn (StripeFake $fake): Answer => $path === '/_fake'
                 ? Answer::json(200, ['result' => $this->callInTime($fake, json_decode($request->body, true, flags: JSON_THROW_ON_ERROR))])
-                : $this->askStripe($fake, $request, $key));
+                : $this->askStripe($fake, $request, $token));
 
             return $request->method === 'POST' && str_starts_with($path, '/v1/test_helpers/issuing/authorizations') ? $this->onceDecided($answer, $request, $key) : $answer;
         } catch (ApiConnectionException) {
@@ -199,6 +210,32 @@ final class Server
             in_array($id, $fake->purchasesThatWait(), true) => null,
             default => $this->as($key, fn (): Answer => $this->askStripe($fake, new Request('GET', "/v1/issuing/authorizations/{$id}", $request->headers, ''), $key)),
         });
+    }
+
+    /**
+     * The page where the owner of an account lets a platform use it.
+     *
+     * @link https://docs.stripe.com/connect/oauth-standard-accounts
+     */
+    private function askToConnect(Request $request): Answer
+    {
+        $link = "{$this->address}{$request->target}";
+        $does = $request->method === 'POST' ? Html::text($request->params(), 'do') : '';
+        $isAgreed = $does === 'connect';
+        try {
+            $code = Id::make('ac');
+            // Also before anybody chose, so that a wrong link says so at once.
+            $back = StripeFake::separate($this->address)->oauth()->answer($link, $isAgreed, code: $code);
+        } catch (StripeFakeException $wrong) {
+            return Html::say('This link does not work', $wrong->getMessage(), status: 400);
+        }
+        if ($isAgreed) {
+            $this->agreed[$code] = $link;
+        }
+
+        return in_array($does, ['connect', 'cancel'], true) ? Html::go($back) : Html::page('Connect your account', '<div class="box"><h1>Connect your account</h1>'
+            .'<p>This application wants to use your Stripe account. If you agree, it gets a new test account that can take payments.</p>'
+            .'<div class="actions">'.Html::button('Connect my Stripe account', 'connect', isMain: true).Html::button('Cancel', 'cancel').'</div></div>', isNarrow: true);
     }
 
     /** A page needs no key. Whoever knows its address may open it, as with Stripe. */
@@ -373,6 +410,12 @@ final class Server
         $lines = [];
         foreach (array_intersect_key($headers, self::HEADERS) as $name => $value) {
             $lines[] = self::HEADERS[$name].": {$value}";
+        }
+
+        $code = Html::text($request->params(), 'code');
+        if (isset($this->agreed[$code]) && str_ends_with((string) parse_url("http://localhost{$request->target}", PHP_URL_PATH), '/oauth/token')) {
+            $fake->oauth()->answer($this->agreed[$code], true, code: $code);
+            unset($this->agreed[$code]);
         }
 
         [$body, $status, $answered] = $fake->answer($request->method, "http://localhost{$request->target}", $lines, $request->params());

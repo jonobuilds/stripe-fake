@@ -353,6 +353,9 @@ final class Vault
         if (RedirectMethods::isKnown($card->type()) && $card->setUpFor === null && ! RedirectMethods::isAttachedDirectly($card->type())) {
             throw StripeError::refusedValue("A payment method of type {$card->type()} cannot be attached to a customer".(RedirectMethods::usages($card->type()) === [] || RedirectMethods::accountOf($card->type()) !== null ? '.' : ' before it was set up. Use a SetupIntent or setup_future_usage.'));
         }
+        if ($card->isNeverSaved) {
+            throw StripeError::cardUsedBefore($card->id);
+        }
         if ($card->customer === $customer) {
             return; // Nothing changes. Checked in Stripe test mode on 2026-12-28.
         }
@@ -390,6 +393,43 @@ final class Vault
         if ($card->isSpent || $card->isUsed) {
             throw StripeError::cardUsedBefore($card->id);
         }
+    }
+
+    /**
+     * Shares a payment method of your platform with a connected account. One without a customer is used up by it, as by a payment.
+     *
+     * The rules come from Stripe test mode, checked on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/connect/direct-charges-multiple-accounts
+     */
+    public function share(Parameters $params, ?string $account): PaymentMethod
+    {
+        $customer = $this->customerFrom($params, null); // Your platform's.
+        $id = $params->string('payment_method') ?? throw StripeError::customerOfNewCard();
+        if ($account === null) {
+            throw StripeError::refusedValue('A payment method is shared with a connected account. Send its ID as the Stripe-Account header.', 'payment_method');
+        }
+        $card = $this->card($id);
+        if ($card === null || $card->account !== null) {
+            throw StripeError::noSuchPaymentMethod($id);
+        }
+        if ($card->customer === null) {
+            if ($card->isDetached) {
+                throw StripeError::cardUsedBefore($id);
+            }
+            $this->ensureUnused($card);
+        } elseif ($customer === null) {
+            throw StripeError::refusedValue('The payment method belongs to a customer. Send that customer as well.');
+        } elseif ($card->customer !== $customer) {
+            throw StripeError::cardOfAnotherCustomer($id);
+        }
+        if (! in_array($card->type(), [PaymentTypes::CARD, PaymentTypes::BANK_ACCOUNT], true)) {
+            throw StripeError::refusedValue("Payment methods of type {$card->type()} cannot be shared with a connected account.");
+        }
+        $card->isUsed = true;
+        $shared = $card->sharedWith($account);
+
+        return $this->cards[$shared->id] = $shared;
     }
 
     /** A setup was canceled, so its card has been used without anything coming of it. Checked in Stripe test mode on 2026-12-28. */
