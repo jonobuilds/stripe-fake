@@ -24,7 +24,7 @@ use Throwable;
 final class SigmaFunctions
 {
     /** Those that work with null too. For the others the result is null as soon as something is. */
-    private const WITH_NULL = ['array_join', 'boolean_text', 'concat_ws', 'json_array_of'];
+    private const WITH_NULL = ['array_join', 'boolean_text', 'concat_ws', 'decimalize_amount', 'decimalize_amount_deprecated', 'decimalize_amount_no_display', 'json_array_of', 'stringify_amount'];
 
     /** The parts of a time in date_format() of Trino, and in that of PHP. */
     private const FORMATS = [
@@ -116,7 +116,7 @@ final class SigmaFunctions
             'date_trunc' => fn (string $unit, string $time): string => self::text(self::start($unit, self::moment($time)), $time),
             'day' => $part('j'), 'day_of_month' => $part('j'), 'day_of_week' => $part('N'), 'dow' => $part('N'), 'hour' => $part('G'), 'minute' => $part('i'), 'month' => $part('n'), 'second' => $part('s'), 'week' => $part('W'), 'week_of_year' => $part('W'), 'year' => $part('Y'), 'year_of_week' => $part('o'), 'yow' => $part('o'),
             'day_of_year' => $year = fn (string $time): int => 1 + (int) self::moment($time)->format('z'), 'doy' => $year,
-            'decimalize_amount' => $decimal = fn (string $currency, float|int|string $value): float => (float) ReportContents::decimal((int) $value, strtolower($currency)), 'decimalize_amount_deprecated' => $decimal, 'decimalize_amount_no_display' => $decimal,
+            'decimalize_amount' => $decimal = fn (?string $currency, float|int|string|null $value): ?float => $value === null ? null : (float) ReportContents::decimal((int) $value, strtolower($currency ?? 'usd')) /* Without a currency it has two places too. Checked in Stripe test mode on 2026-12-30. */, 'decimalize_amount_deprecated' => $decimal, 'decimalize_amount_no_display' => $decimal,
             'decimal_text' => fn (float|int|string $value, int $places): string => number_format((float) $value, $places, '.', ''),
             'element_at' => fn (string $list, int $place): float|int|string|null => self::plain(self::items($list)[$place < 0 ? count(self::items($list)) + $place : $place - 1] ?? null),
             'exp' => fn (float|int $value): float => exp($value), 'ln' => fn (float|int $value): float => log($value), 'log10' => fn (float|int $value): float => log10($value), 'pi' => fn (): float => M_PI, 'sqrt' => fn (float|int $value): float => sqrt($value),
@@ -152,7 +152,7 @@ final class SigmaFunctions
             'split' => fn (string $text, string $at): string => (string) json_encode($at === '' ? [$text] : explode($at, $text), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
             'split_part' => fn (string $text, string $at, int $place): ?string => $at === '' ? null : explode($at, $text)[$place - 1] ?? null,
             'starts_with' => fn (string $text, string $start): int => (int) str_starts_with($text, $start),
-            'stringify_amount' => fn (string $currency, float|int|string $value, string $point = '.'): string => str_replace('.', $point, $amount($currency, $value)),
+            'stringify_amount' => fn (?string $currency, float|int|string|null $value, string $point): ?string => $value === null ? null : str_replace('.', $point, $amount($currency ?? 'usd', $value)),
             'strpos' => fn (string $text, string $what): int => ($at = mb_strpos($text, $what)) === false ? 0 : $at + 1,
             'to_iso8601' => fn (string $time): string => strlen($time) === 10 ? $time : self::moment($time)->format('Y-m-d\TH:i:s').(preg_match('/ [A-Z]\S*$/', $time) === 1 ? self::moment($time)->format('p') : ''),
             'time_between' => fn (string $to, string $from): string => self::since(self::moment($to)->getTimestamp() - self::moment($from)->getTimestamp()),

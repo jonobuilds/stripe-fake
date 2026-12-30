@@ -101,7 +101,7 @@ final readonly class ReportContents
             'ending_balance_reconciliation' => $data->effectiveAt($one) < $until && ($one->text('payout') === null || $data->paidOutAt($one) >= $until),
             'payout_reconciliation.by_id' => $isPart($one) && $one->text('payout') === ($asked['payout'] ?? null),
             'failed_payouts' => $isPart($one) && $isIn($data->paidOutAt($one)) && $this->reversal($data, $one->text('payout')) !== null,
-            default => $isPart($one) && $isIn($data->paidOutAt($one)),
+            default => $isPart($one) && $isIn($data->paidOutAt($one)) && $this->reversal($data, $one->text('payout')) === null, // The SQL that Stripe shows of this report leaves out what came back.
         });
         if (str_ends_with($family, '.summary')) {
             return $this->summary($chosen, $what === 'payouts');

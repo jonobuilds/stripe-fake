@@ -12,7 +12,7 @@ use stdClass;
 /**
  * Financial reports, and the queries that Sigma runs on a schedule.
  *
- * Reports were checked in Stripe test mode on 2026-12-29. Sigma follows the documentation, because test mode does not have it.
+ * Reports were checked in Stripe test mode on 2026-12-29. A scheduled query follows the documentation, and running its SQL was compared with Stripe on 2026-12-30.
  *
  * @internal
  *

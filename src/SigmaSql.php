@@ -49,8 +49,8 @@ final class SigmaSql
     /** @var array<string, true> What it gives a name itself. */
     private array $own = [];
 
-    /** @var array<string, list<string>> The columns of each array that it reads as a table. */
-    private array $lists = [];
+    /** @var array<string, int> The names of amounts with decimal places, as Trino's DECIMAL has them. */
+    private array $places = [];
 
     /**
      * @param  array<string, true>  $switches  The columns that are true or false.
@@ -183,9 +183,17 @@ final class SigmaSql
                 $out[] = self::quote($word).$this->columns($next);
                 $at++;
             } elseif ($word === 'as' && ($next[0] ?? null) === 'name' && is_string($next[1]) && ($tokens[$at + 2][0] ?? null) === 'group' && $clause === 'from') {
-                throw new StripeFakeException("names for the columns of {$next[1]} after its brackets. Write them in a WITH instead");
+                $this->own[strtolower($next[1])] = true;
+                $name = self::quote($next[1]);
+                $made = (string) array_pop($out);
+                if (! str_starts_with($made, '(')) {
+                    throw new StripeFakeException("names for the columns of {$next[1]}, which is a table");
+                }
+                $out[] = "(with {$name}{$this->columns($tokens[$at + 2])} as {$made} select * from {$name}) as {$name}"; // SQLite takes such names only there.
+                $at += 2;
             } elseif ($word === 'as' && in_array($next[0] ?? null, ['name', 'quoted'], true) && is_string($next[1])) {
                 $this->own[strtolower(trim($next[1], '"'))] = true;
+                $this->notePlaces($out, strtolower(trim($next[1], '"')));
                 $out[] = 'as '.self::quote(trim($next[1], '"'));
                 $at++;
             } elseif (in_array($word, ['timestamp', 'date', 'decimal', 'double', 'varchar', 'json'], true) && ($next[0] ?? null) === 'text') {
@@ -202,7 +210,7 @@ final class SigmaSql
                 }
                 $out[] = "(date_add('".rtrim(strtolower($unit[1]), 's')."', ".((($sign === '-') !== $isMinus) ? '-' : '').trim($number[1], "'").", {$from}) collate moment)";
                 $at += 2;
-            } elseif ($kind === 'sign' && $value === '-' && $this->isTime((string) end($out)) && $next !== null) {
+            } elseif ($kind === 'sign' && $value === '-' && $this->isTime((string) end($out)) && $next !== null && ! $follows(1, 'interval')) {
                 $size = 1;
                 while (($tokens[$at + $size + 1][1] ?? null) === '.' || ($tokens[$at + $size][1] ?? null) === '.' || in_array($tokens[$at + $size + 1][0] ?? null, ['group', 'text'], true)) {
                     $size++;
@@ -289,7 +297,6 @@ final class SigmaSql
                 throw new StripeFakeException('an UNNEST that is not written as UNNEST(an array) AS a_name (a_column)');
             }
             $this->own[strtolower($table)] = true;
-            $this->lists[strtolower($table)] = array_map(fn (array $column): string => is_string($column[0][1] ?? null) ? $column[0][1] : '', $columns);
             $tokens = [...array_slice($tokens, 0, $at), ['name', 'json_each'], $tokens[$at + 1], ['name', 'as'], $rest[0], ...array_slice($rest, 2)];
             foreach ($columns as $place => $column) {
                 $name = strtolower(is_string($column[0][1] ?? null) ? $column[0][1] : '');
@@ -310,11 +317,21 @@ final class SigmaSql
     private static function renamed(array $tokens, string $name, string $table, array $with): array
     {
         $done = [];
+        $isSelected = false;
         foreach ($tokens as $at => [$kind, $value]) {
+            $word = $kind === 'name' && is_string($value) ? strtolower($value) : null;
+            $isSelected = $word === 'select' || ($isSelected && $word !== 'from');
             $isIt = $kind === 'name' && is_string($value) && strtolower($value) === $name && ! (is_string($tokens[$at - 1][1] ?? null) && strtolower($tokens[$at - 1][1]) === 'as');
             if ($isIt && ($tokens[$at - 1][1] ?? null) === '.') {
                 $isIt = is_string($tokens[$at - 2][1] ?? null) && strtolower($tokens[$at - 2][1]) === strtolower($table);
                 $done = $isIt ? array_slice($done, 0, -2) : $done;
+            }
+            $before = strtolower(is_string($tokens[$at - (($tokens[$at - 1][1] ?? null) === '.' ? 3 : 1)][1] ?? null) ? $tokens[$at - (($tokens[$at - 1][1] ?? null) === '.' ? 3 : 1)][1] : '');
+            $after = strtolower(is_string($tokens[$at + 1][1] ?? null) ? $tokens[$at + 1][1] : '');
+            if ($isIt && $isSelected && in_array($before, ['select', 'distinct', ','], true) && in_array($after, ['from', ','], true)) {
+                array_push($done, ...$with, ...[['name', 'as'], ['name', $value]]);
+
+                continue;
             }
             array_push($done, ...($isIt ? $with : [[$kind, is_array($value) ? self::renamed(self::tokens($value), $name, $table, $with) : $value]]));
         }
@@ -401,6 +418,43 @@ final class SigmaSql
         return 'trino_cast('.$text.", 'timestamp', 0)";
     }
 
+    /**
+     * Remembers whether what gets a name here is an amount with decimal places.
+     *
+     * @param  list<string>  $out
+     */
+    private function notePlaces(array $out, string $name): void
+    {
+        $item = '';
+        foreach (array_reverse($out) as $part) {
+            if ($part === ',' || strtolower($part) === 'select') {
+                break;
+            }
+            $item = trim("{$part} {$item}");
+        }
+        $places = $this->placesOf($item);
+        unset($this->places[$name]);
+        if ($places !== null) {
+            $this->places[$name] = $places;
+        }
+    }
+
+    /** With how many decimal places Trino writes something, or null for a number that is no DECIMAL. */
+    private function placesOf(string $sql): ?int
+    {
+        if (preg_match('/\bdecimalize_amount/i', $sql) === 1) {
+            return 2;
+        }
+        if (preg_match("/^trino_cast\(.*, '(decimal[^']*)', \d\)$/s", $sql, $match) === 1) {
+            return SigmaFunctions::places($match[1]);
+        }
+        if (preg_match('/^(?:-?\s*\d*\s*\*?\s*(?:sum|min|max|abs|coalesce)?\(?\s*)(?:[\w`]+\.)?`?(\w+)`?[\s,\d)]*$/i', $sql, $match) === 1) {
+            return $this->places[strtolower($match[1])] ?? null;
+        }
+
+        return null;
+    }
+
     /** Whether something is a time, by how it is written. */
     private function isTime(string $sql): bool
     {
@@ -435,15 +489,13 @@ final class SigmaSql
                 $start = $match[0];
                 $sql = substr($sql, strlen($start));
             }
-            $isName = preg_match('/^(?:[\w`]+\.)?(?:`([^`]+)`|(\w+)|\*)$/', $sql) === 1 && ! is_numeric($sql) && ! in_array(strtolower($sql), ['null', 'true', 'false'], true);
-            $places = preg_match('/\bdecimalize_amount/i', $sql) === 1 ? 2 : (preg_match("/^trino_cast\(.*, '(decimal[^']*)', \d\)$/s", $sql, $match) === 1 ? SigmaFunctions::places($match[1]) : null);
+            $isName = preg_match('/^(?:[\w`]+\.)?(?:`([^`]+)`|(\w+)|\*)$/', $sql, $match) === 1 && ! is_numeric($sql) && ! in_array(strtolower($sql), ['null', 'true', 'false'], true);
+            $places = $this->placesOf($sql);
             if ($places !== null) {
+                $alias ??= $isName ? 'as '.self::quote(end($match)) : null;
                 $sql = "decimal_text({$sql}, {$places})";
             } elseif (! $isName && $this->isYesOrNo($sql)) {
                 $sql = "boolean_text({$sql})";
-            }
-            if (preg_match('/^\(?\s*`?(\w+)`?\.`?(value|key)`?(?: \+ 1\s*\))?$/', $sql, $match) === 1 && isset($this->lists[strtolower($match[1])])) {
-                $alias ??= 'as '.self::quote($this->lists[strtolower($match[1])][$match[2] === 'value' ? 0 : 1] ?? $match[2]);
             }
             $done[] = $start.$sql;
             $done[] = $alias ?? ($isName ? '' : 'as `_col'.$place.'`');

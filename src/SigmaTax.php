@@ -47,9 +47,9 @@ final readonly class SigmaTax
                 default => [[count($rows), [
                     'amount_non_taxable' => $entry['non_taxable_amount'], 'amount_tax' => $entry['tax_amount'], 'amount_taxable' => $entry['taxable_amount'], 'currency' => $entry['currency'], 'determination_method' => $entry['determination_method'],
                     'filing_amount_non_taxable' => $entry['filing_non_taxable_amount'], 'filing_amount_tax' => $entry['filing_tax_amount'], 'filing_amount_taxable' => $entry['filing_taxable_amount'], 'filing_currency' => $entry['filing_currency'], 'filing_exchange_rate' => $entry['filing_exchange_rate'],
-                    'jurisdiction_country' => $entry['country_code'], 'jurisdiction_level' => $entry['jurisdiction_level'], 'jurisdiction_name' => $entry['jurisdiction_name'], 'jurisdiction_state' => $entry['_state'], 'tax_rate_percentage' => is_numeric($entry['tax_rate']) ? 100 * (float) $entry['tax_rate'] : null,
+                    'jurisdiction_country' => $entry['country_code'], 'jurisdiction_level' => $entry['jurisdiction_level'], 'jurisdiction_name' => $entry['jurisdiction_name'], 'jurisdiction_state' => $entry['state_code'] ?? null, 'tax_rate_percentage' => is_numeric($entry['tax_rate']) ? 100 * (float) $entry['tax_rate'] : null,
                     'tax_transaction_id' => $id, 'tax_transaction_item_id' => $line, 'tax_transaction_item_type' => $isShipping ? 'tax_transaction_shipping_cost' : 'tax_transaction_line_item',
-                    'tax_type' => $entry['tax_type'], 'tax_type_display_name' => $entry['tax_name'], 'taxability' => $entry['taxability'], 'taxability_reason' => $entry['taxability_reason'],
+                    'tax_type' => $entry['tax_type'], 'tax_type_display_name' => $entry['tax_name'], 'taxability' => $entry['taxability'] === 'taxable' ? 'taxable' : 'nontaxable', 'taxability_reason' => $entry['taxability_reason'],
                 ]]],
             } as [$key, $row]) {
                 $key = json_encode($key, JSON_THROW_ON_ERROR);
