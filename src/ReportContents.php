@@ -25,6 +25,9 @@ final readonly class ReportContents
         'topup', 'topup_reversal', 'payout', 'payout_reversal', 'climate_order_purchase', 'climate_order_refund',
     ];
 
+    /** The currencies with a thousand of the smallest unit in one. */
+    private const THREE_PLACES = ['bhd', 'jod', 'kwd', 'omr', 'tnd'];
+
     private const PAYOUTS = ['payout', 'payout_reversal'];
 
     /** Columns with an amount, and what those of the tax reports have in their name. */
@@ -213,7 +216,9 @@ final readonly class ReportContents
         };
         usort($sums, fn (array $one, array $other): int => [$rank($one['reporting_category']), $one['currency']] <=> [$rank($other['reporting_category']), $other['currency']]);
 
-        return array_map(fn (array $one): array => [...$one, ...array_combine(['count', 'gross', 'fee', 'net'], $one['sums'])], $sums);
+        return array_map(fn (array $one): array => [
+            ...$one, 'count' => $one['sums'][0], 'gross' => self::decimal($one['sums'][1], $one['currency']), 'fee' => self::decimal($one['sums'][2], $one['currency']), 'net' => self::decimal($one['sums'][3], $one['currency']),
+        ], $sums);
     }
 
     /**
@@ -260,7 +265,7 @@ final readonly class ReportContents
             $of = $sums[$category] ?? ['' => 0];
             ksort($of);
             foreach ($of as $currency => $amount) {
-                $rows[] = ['category' => $category, 'description' => $description, 'net_amount' => self::money($amount, $currency), 'currency' => $currency === '' ? null : $currency];
+                $rows[] = ['category' => $category, 'description' => $description, 'net_amount' => self::decimal($amount, $currency), 'currency' => $currency === '' ? null : $currency];
             }
         }
 
@@ -302,9 +307,15 @@ final readonly class ReportContents
 
     public static function money(int $amount, string $currency): string
     {
-        $places = ChargeLimits::places($currency);
+        $places = in_array(strtolower($currency), self::THREE_PLACES, true) ? 3 : ChargeLimits::places($currency);
 
         return number_format($amount / 10 ** $places, $places, '.', '');
+    }
+
+    /** An amount in a summary, which has two decimals in every currency. Checked in Stripe test mode on 2026-12-30. */
+    public static function decimal(int $amount, string $currency): string
+    {
+        return number_format($amount / (ChargeLimits::places($currency) === 0 ? 1 : 100), 2, '.', '');
     }
 
     /** @param  list<string|null>  $cells */

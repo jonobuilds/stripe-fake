@@ -62,10 +62,10 @@ it('tells what changed the balance', function () {
 
     expect(rowsOf($this->fake, 'balance_change_from_activity.summary.1', $when))->toBe([
         ['reporting_category' => 'charge', 'currency' => 'gbp', 'count' => '1', 'gross' => '10.00', 'fee' => '0.00', 'net' => '10.00'],
-        ['reporting_category' => 'charge', 'currency' => 'jpy', 'count' => '1', 'gross' => '500', 'fee' => '0', 'net' => '500'],
+        ['reporting_category' => 'charge', 'currency' => 'jpy', 'count' => '1', 'gross' => '500.00', 'fee' => '0.00', 'net' => '500.00'],
         ['reporting_category' => 'refund', 'currency' => 'gbp', 'count' => '1', 'gross' => '-3.00', 'fee' => '0.00', 'net' => '-3.00'],
         ['reporting_category' => 'total', 'currency' => 'gbp', 'count' => '2', 'gross' => '7.00', 'fee' => '0.00', 'net' => '7.00'],
-        ['reporting_category' => 'total', 'currency' => 'jpy', 'count' => '1', 'gross' => '500', 'fee' => '0', 'net' => '500'],
+        ['reporting_category' => 'total', 'currency' => 'jpy', 'count' => '1', 'gross' => '500.00', 'fee' => '0.00', 'net' => '500.00'],
     ]);
 
     $balance = rowsOf($this->fake, 'balance.summary.2', $when + ['currency' => 'gbp']);
@@ -104,7 +104,7 @@ it('adds connected accounts together in a summary', function () {
     $this->fake->timePasses('2 hours');
     $when = ['interval_start' => $this->start, 'interval_end' => $this->start + 3600];
 
-    expect(array_column(rowsOf($this->fake, 'connected_account_balance_change_from_activity.itemized.3', $when), 'gross', 'connected_account'))->toBe(['acct_1' => '10.00', 'acct_2' => '20.00'])
+    expect(array_column(rowsOf($this->fake, 'connected_account_balance_change_from_activity.itemized.3', $when), 'gross', 'connected_account'))->toEqual(['acct_1' => '10.00', 'acct_2' => '20.00'])
         ->and(array_column(rowsOf($this->fake, 'connected_account_balance_change_from_activity.summary.1', $when), 'gross', 'reporting_category'))->toBe(['charge' => '30.00', 'total' => '30.00'])
         ->and(rowsOf($this->fake, 'connected_account_balance_change_from_activity.itemized.3', $when + ['connected_account' => 'acct_2']))->toHaveCount(1);
 });
