@@ -33,7 +33,13 @@ tools/build-static-php.sh /tmp/php
 php -d phar.readonly=0 tools/pack-server.php /tmp/php/sapi/micro/micro.sfx stripe-fake
 ```
 
-The workflow `server.yml` does this for Linux, macOS and Windows, and makes the npm packages. The tests in `rust` look for `stripe-fake` in your `PATH`, or use the server at `STRIPE_FAKE_URL`.
+The workflow `server.yml` does this, and makes the npm packages. A pull request makes only the programs that it can break:
+
+- Any change in `src`: Linux on x64.
+- The server, its pages or the Rust crate: Windows as well.
+- The build itself: all of them, also for macOS and Linux on ARM.
+
+A release always makes and tests all of them. The tests in `rust` look for `stripe-fake` in your `PATH`, or use the server at `STRIPE_FAKE_URL`.
 
 ## Publishing to npm and crates.io
 
@@ -50,7 +56,7 @@ It needs this once:
 - An environment with the name `release` in the settings of the repository, with required reviewers, and with `main` as the only branch that can use it.
 - A trusted publisher for the crate on crates.io, and for every npm package, with the workflow `publish.yml` and the environment `release`. For npm, `npx npm@latest trust github <package> --file publish.yml --repo jonobuilds/stripe-fake --env release --allow-publish` adds it. It expires when nothing is published with it within two days, so add it just before a release.
 
-A trusted publisher can only be added to a package that exists. So the first version of a new npm package is published by hand, from the files that `server.yml` keeps with every run.
+A trusted publisher can only be added to a package that exists. So the first version of a new npm package is published by hand, from the files that `server.yml` keeps with a run that made it.
 
 ## Browser tests
 
