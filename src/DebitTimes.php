@@ -22,11 +22,16 @@ final readonly class DebitTimes implements Deadlines
     {
         $all = [];
         foreach ($this->payments->everywhere() as $payment) {
+            if ($payment->status === 'processing' && $payment->processingSince !== null) { // Such as Pix.
+                $all[] = [$payment->processingSince + (int) RedirectMethods::takes((string) $this->payments->cardOf($payment)), (new LastPayment($this->payments, $this->events, $this->checkout, $payment->id))->settles(...)];
+
+                continue;
+            }
             if ($payment->status !== 'processing' || $payment->latestCharge === null) {
                 continue;
             }
             $account = $this->payments->cardOf($payment);
-            if (TestBankAccounts::isKnown($account)) {
+            if (TestBankAccounts::isKnown($account) && ! TestBankAccounts::isEndless($account)) {
                 $times = new LastPayment($this->payments, $this->events, $this->checkout, $payment->id);
                 $all[] = [$payment->latestCharge->created + self::DAYS * 86400, TestBankAccounts::pays($account) ? $times->settles(...) : $times->failsToSettle(...)];
             }

@@ -123,22 +123,31 @@ it('lets the test choose the outcome for a saved card', function () {
     expect(thrownBy($pay)->getDeclineCode())->toBe('insufficient_funds')->and($pay()->status)->toBe('succeeded');
 });
 
-// Stripe test mode, checked on 2026-12-30. The two tables on the testing page disagree.
-it('asks for authentication on session, also after the card was set up', function (string $usage, ?string $offSession) {
+// The two tables on the testing page disagree. Checked in Stripe test mode on 2026-12-30.
+it('asks for authentication on session, even when the card was set up before', function () {
     $id = customer();
-    $payment = stripe()->paymentIntents->create(['customer' => $id, 'setup_future_usage' => $usage] + confirmed('pm_card_authenticationRequiredOnSetup'));
-    $this->fake->browser($payment->id)->completesAuthentication();
-    $pay = fn (array $extra = []) => stripe()->paymentIntents->create(confirmed($payment->payment_method, ['customer' => $id] + $extra));
+    $setup = stripe()->setupIntents->create(['customer' => $id, 'confirm' => true, 'payment_method' => 'pm_card_authenticationRequiredOnSetup', 'return_url' => 'https://shop.test']);
+    $this->fake->browserSetup($setup->id)->completesAuthentication();
+    $pay = fn (array $extra) => stripe()->paymentIntents->create(confirmed($setup->payment_method, ['customer' => $id] + $extra))->status;
 
-    expect($pay()->status)->toBe('requires_action');
-    $offSession === null ? expect($pay(['off_session' => true])->status)->toBe('succeeded') : expect(thrownBy(fn () => $pay(['off_session' => true]))->getDeclineCode())->toBe($offSession);
-})->with([['off_session', null], ['on_session', 'authentication_required']]);
+    expect($pay([]))->toBe('requires_action')->and($pay(['off_session' => true]))->toBe('succeeded');
+});
 
-it('refuses a card that an unfinished payment uses', function () {
-    $card = stripe()->paymentMethods->retrieve('pm_card_threeDSecure2Required')->id;
-    stripe()->paymentIntents->create(confirmed($card));
+// Checked in Stripe test mode on 2026-12-30.
+it('asks for authentication off session when a card was set up for on-session use', function () {
+    $id = customer();
+    $card = stripe()->paymentIntents->create(['customer' => $id, 'setup_future_usage' => 'on_session'] + confirmed('pm_card_authenticationRequiredOnSetup'));
+    $this->fake->browser($card->id)->completesAuthentication();
 
-    expect(thrownBy(fn () => stripe()->paymentIntents->create(confirmed($card))))->toBeInstanceOf(InvalidRequestException::class);
+    expect(thrownBy(fn () => stripe()->paymentIntents->create(confirmed($card->payment_method, ['customer' => $id, 'off_session' => true])))->getStripeCode())->toBe('authentication_required');
+});
+
+it('takes a card of nobody for one payment only, even when that is unfinished', function () {
+    $card = stripe()->paymentMethods->retrieve('pm_card_visa')->id;
+    stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp', 'payment_method' => $card]);
+
+    expect(refusal(fn () => stripe()->paymentIntents->create(confirmed($card))))->toBe([400, null, null])
+        ->and($this->fake->timesCaptured())->toBe(0);
 });
 
 // https://docs.stripe.com/api/payment_methods/detach "can no longer be used for payments"

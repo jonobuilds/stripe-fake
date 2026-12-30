@@ -77,6 +77,8 @@ $method = $client->paymentMethods->create([
 ]);
 ```
 
+You can also name the account in `payment_method_data` of a payment or a setup, without a payment method.
+
 Its payments go like those of [Stripe's test account that succeeds](/guide/payment-methods#direct-debits).
 
 ## Accounts that are lost
@@ -111,8 +113,16 @@ $bank->hasTokenizedNumber('transactable'); // the customer connected it again
 $bank->numberExpires(days: 60);
 ```
 
+A connected account can use the bank account for its payouts. The `givesToken` method returns the token that `stripe.collectBankAccountToken()` gives in the browser:
+
+```php
+$client->accounts->createExternalAccount($account->id, [
+    'external_account' => $bank->givesToken(),
+]);
+```
+
+When the number ends, payouts to that external account fail.
+
 ## What is not supported
 
 - The account numbers themselves, which Stripe does not show either.
-- `us_bank_account[financial_connections_account]` inside `payment_method_data`. Make the payment method first.
-- What happens to an external account of a payout when its number ends.

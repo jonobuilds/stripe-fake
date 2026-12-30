@@ -170,6 +170,10 @@ jobs:
           page=$(curl -sf -u sk_test_ci: http://127.0.0.1:12111/v1/checkout/sessions -d mode=payment -d success_url=https://example.com/thanks -d 'line_items[0][quantity]=1' -d 'line_items[0][price_data][currency]=gbp' -d 'line_items[0][price_data][unit_amount]=1200' -d 'line_items[0][price_data][product_data][name]=Tea' | node -p 'JSON.parse(require("fs").readFileSync(0)).url')
           curl -sf "$page" | grep -o 'Pay £12.00'
           curl -sf -o /dev/null -w '%{redirect_url}' "$page" -d do=pay -d email=ada@example.com -d way=card -d number=4242424242424242 -d expiry=12/34 -d cvc=123 -d name=Ada | grep https://example.com/thanks
+          # The SQL of Sigma needs PHP's sqlite3 extension.
+          curl -sf -u sk_test_ci: http://127.0.0.1:12111/_fake -d '[["runScheduledQuery", "Customers", "select email from customers"]]' > /dev/null
+          file=$(curl -sf -u sk_test_ci: http://127.0.0.1:12111/v1/sigma/scheduled_query_runs | node -p 'JSON.parse(require("fs").readFileSync(0)).data[0].file.id')
+          curl -sf -u sk_test_ci: "http://127.0.0.1:12111/v1/files/$file/contents" | grep ada@example.com
           kill %1
       - name: Send webhooks from it, also to https://
         run: |

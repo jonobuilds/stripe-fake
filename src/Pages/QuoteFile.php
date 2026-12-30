@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Pages;
 
 use JonoBuilds\StripeFake\ApiVersion;
+use JonoBuilds\StripeFake\Customer;
 use JonoBuilds\StripeFake\Record;
 use JonoBuilds\StripeFake\Server\Answer;
 use JonoBuilds\StripeFake\Tree;
@@ -18,15 +19,16 @@ use JonoBuilds\StripeFake\Tree;
  */
 final readonly class QuoteFile
 {
-    public function __construct(private Record $quote) {}
+    public function __construct(private Record $quote, private ?Customer $customer) {}
 
     public function answer(): Answer
     {
+        Words::speak($this->customer->locales[0] ?? 'en');
         $shown = $this->quote->toArray(ApiVersion::newest());
         $currency = Html::text($shown, 'currency');
         $number = Html::text($shown, 'number');
         $pdf = (new Pdf)->row(trim('Quote '.$number), size: 20, isBold: true)->row('Made by stripe-fake for a test. This is no real quote.', size: 9)->space()
-            ->row('Status: '.Html::text($shown, 'status'))->row('Valid until: '.Html::date(Html::number($shown, 'expires_at')))->space();
+            ->row(Words::in('Status').': '.Html::text($shown, 'status'))->row('Valid until: '.Html::date(Html::number($shown, 'expires_at')))->space();
         foreach (['header', 'description'] as $name) {
             if (Html::text($shown, $name) !== '') {
                 $pdf->row(Html::text($shown, $name))->space();
@@ -35,7 +37,7 @@ final readonly class QuoteFile
         foreach (Tree::map($shown, 'line_items.data') as $line) {
             $pdf->row(Html::number($line, 'quantity').' x '.Html::text($line, 'description'), Html::money(Html::number($line, 'amount_total'), $currency));
         }
-        $pdf->space()->row('Total', Html::money(Html::number($shown, 'amount_total'), $currency), isBold: true);
+        $pdf->space()->row(Words::in('Total'), Html::money(Html::number($shown, 'amount_total'), $currency), isBold: true);
         if (Html::text($shown, 'footer') !== '') {
             $pdf->space()->row(Html::text($shown, 'footer'));
         }

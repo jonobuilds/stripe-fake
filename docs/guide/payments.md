@@ -61,6 +61,8 @@ $client->paymentIntents->create([
 ]);
 ```
 
+The [test cards by country](https://docs.stripe.com/testing#international-cards), such as `pm_card_br`, succeed and show their country.
+
 ## Authentication
 
 A bank can ask the customer to approve a payment, for example in their banking app. Use the `requiresAction` method to test this:
@@ -146,6 +148,23 @@ $client->paymentIntents->capture($payment->id);
 expect($stripe)->toHaveCaptured(10000, 'gbp');
 ```
 
+### Capturing more, or several times
+
+With `request_multicapture` you capture a payment in parts. The last part has `final_capture=true`, or none of the parts does and the hold expires:
+
+```php
+$client->paymentIntents->capture($payment->id, ['amount_to_capture' => 7000, 'final_capture' => false]);
+$client->paymentIntents->capture($payment->id, ['amount_to_capture' => 1000]);
+```
+
+Each part can pay a connected account, with its own `application_fee_amount` and `transfer_data[amount]`. Since 0.14.0.
+
+With `request_overcapture` you capture more than the card holds, such as for a tip. How much more is part of your agreement with Stripe, so the test names it. Since 0.14.0:
+
+```php
+$stripe->allowsOvercapture(15); // 15% more
+```
+
 ### Refused captures
 
 A hold on a card expires after some days. Use `nextCapture` to test a capture that comes too late:
@@ -167,5 +186,7 @@ $stripe->acceptsSmallAmounts();
 ```
 
 Real Stripe still refuses these amounts.
+
+Stripe compares a payment with the minimum in the currency of your account. The fake does so too once the test names that with [`settlesIn`](/reference/api/setup#settles-in).
 
 An invoice below the minimum is not charged. Its amount goes onto the customer's balance, and the next invoice takes it.

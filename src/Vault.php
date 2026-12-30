@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 
 /**
@@ -18,6 +19,13 @@ final class Vault
 
     /** @var array<string, PaymentMethod> */
     private array $cards = [];
+
+    /**
+     * Makes a payment method from a bank account of Financial Connections.
+     *
+     * @var (Closure(string, BillingDetails, string|null): PaymentMethod)|null
+     */
+    public ?Closure $connected = null;
 
     public function __construct(private readonly Events $events) {}
 
@@ -54,7 +62,7 @@ final class Vault
             return null;
         }
         if ($id === '') {
-            throw $params->unsupported('an empty customer');
+            throw StripeError::emptyParameter($params->name('customer')); // Checked in Stripe test mode on 2026-12-30.
         }
         $customer = $this->customer($id, $account);
 
@@ -66,17 +74,51 @@ final class Vault
         return $id === null ? null : $this->cards[$id] ?? null;
     }
 
+    /**
+     * What Stripe charges by itself for a subscription. A debit in Canada needs a mandate that was made for that.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/acss-debit
+     */
+    public function payer(?string $id): ?PaymentMethod
+    {
+        $method = $this->card($id);
+
+        return $method?->type() === PaymentTypes::ACSS && ! $method->paysBills ? null : $method;
+    }
+
     /** @return array<string, PaymentMethod> By ID, oldest first. */
     public function cards(?string $account): array
     {
         return array_filter($this->cards, fn (PaymentMethod $card): bool => $card->account === $account);
     }
 
+    /** @return list<string|null> The accounts that have a payment method. */
+    public function accounts(): array
+    {
+        return array_values(array_unique(array_map(fn (PaymentMethod $card): ?string => $card->account, array_values($this->cards)), SORT_REGULAR));
+    }
+
     public function makeCard(string $testCard, ?string $account, ?PresentedCard $presented = null): PaymentMethod
     {
+        $testCard = TestCards::named($testCard);
         $card = new PaymentMethod($testCard, $account, presented: $presented);
+        if ($presented === null && TestCards::isKnown($testCard)) {
+            $card->billingDetails = BillingDetails::ofTestCard($testCard);
+        }
 
         return $this->cards[$card->id] = $card;
+    }
+
+    /** A card whose number someone typed in on a reader. */
+    public function makeTyped(string $testCard, ?string $account, int $month, int $year, ?string $allowRedisplay): PaymentMethod
+    {
+        $card = $this->makeCard($testCard, $account);
+        $card->expiryMonth = $month;
+        $card->expiryYear = $year;
+        $card->isUsed = true;
+        $card->allowRedisplay = $allowRedisplay ?? $card->allowRedisplay;
+
+        return $card;
     }
 
     /**
@@ -111,13 +153,130 @@ final class Vault
             throw StripeError::refusedValue('A payment method of type link cannot be made directly. The customer uses Link on a page of Stripe or with Stripe.js.'); // Checked in Stripe test mode on 2026-12-30.
         }
         $details = (new BillingDetails)->with($params, hasTaxId: in_array($type, ['boleto', 'pix'], true));
+        if ($type === 'boleto' && $params->has($type)) {
+            $details = $details->withTaxId($params->nested($type, ['tax_id'])->required('tax_id'));
+        }
         RedirectMethods::ensureDetails($type, $details, $params);
+        $details = $type === 'pix' ? $details->withDigits() : $details;
         $bank = $type === 'fpx' ? $params->nested('fpx', ['bank'])->required('bank') : null;
+        if ($type === 'sofort') { // Checked in Stripe test mode on 2026-12-30.
+            $given = $params->has($type) ? $params->nested($type, ['country']) : throw StripeError::missingParameter($params->name($type));
+            $bank = $given->required('country');
+            if (! in_array($bank, RedirectMethods::SOFORT, true)) {
+                throw StripeError::refusedValue('sofort is for accounts in '.implode(', ', RedirectMethods::SOFORT).'.', $given->name('country'));
+            }
+        }
         $method = $this->makeCard($type, $account);
         $method->bank = $bank;
+        $method->holder = $type === 'payto' ? self::payTo($params) : null;
         $method->billingDetails = $details;
 
         return $method;
+    }
+
+    /**
+     * How a customer in Australia is found: by a PayID, or by one of Stripe's test accounts.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/payto#test-your-integration
+     *
+     * @return array<string, string|null>
+     */
+    private static function payTo(Parameters $params): array
+    {
+        $given = $params->nested('payto', ['account_number', 'bsb_number', 'pay_id']);
+        $number = $given->string('account_number');
+        if ($number !== null && ! in_array($number, ['000123456', '222222227', '333333335', '333333337', '444444447', '666666667'], true)) {
+            throw $given->unsupported('an account number that is none of https://docs.stripe.com/billing/subscriptions/payto#test-your-integration');
+        }
+
+        return ['bsb_number' => $given->string('bsb_number'), 'last4' => $number === null ? null : substr($number, -4), 'pay_id' => $given->string('pay_id')];
+    }
+
+    /** The cash that a customer has with Stripe. */
+    public function makeCash(?string $account, Parameters $params): PaymentMethod
+    {
+        $method = $this->makeCard(PaymentTypes::CASH, $account);
+        $method->billingDetails = (new BillingDetails)->with($params);
+
+        return $method;
+    }
+
+    /**
+     * A payment method that a request describes, as payment_method_data does.
+     *
+     * @param  Parameters  $params  With type, billing_details and the details of the type.
+     */
+    public function makeFromDetails(string $type, ?string $account, Parameters $params, ApiVersion $version): PaymentMethod
+    {
+        if ($type === PaymentTypes::CARD) {
+            return $this->makeFromNumber($account, $params);
+        }
+        if (! PaymentTypes::isDebit($type)) {
+            return $this->makeRedirect($type, $account, $params, $version);
+        }
+        if (! $params->has($type)) {
+            throw StripeError::missingParameter($params->name($type));
+        }
+        $given = $params->nested($type, match ($type) {
+            PaymentTypes::BANK_ACCOUNT => ['account_holder_type', 'account_number', 'account_type', 'financial_connections_account', 'routing_number'],
+            PaymentTypes::BACS => ['account_number', 'sort_code'],
+            PaymentTypes::SEPA => ['iban'],
+            PaymentTypes::AU_BECS => ['account_number', 'bsb_number'],
+            PaymentTypes::NZ_BANK_ACCOUNT => ['account_holder_name', 'account_number', 'bank_code', 'branch_code', 'suffix'],
+            default => ['account_number', 'institution_number', 'transit_number'],
+        });
+        $connected = $given->string('financial_connections_account');
+        if ($connected !== null && $this->connected !== null) {
+            return ($this->connected)($connected, (new BillingDetails)->with($params), $account);
+        }
+        $name = TestBankAccounts::fromDetails($type, $given);
+        $details = (new BillingDetails)->with($params);
+        // The documentation of each type names what a debit needs.
+        $needed = match ($type) {
+            PaymentTypes::BANK_ACCOUNT => ['name'],
+            PaymentTypes::BACS => ['name', 'email', 'address'],
+            default => ['name', 'email'],
+        };
+        foreach ($needed as $part) {
+            if (! $details->has($part)) {
+                throw $params->unsupported("a payment method of type {$type} without billing_details[{$part}], which its payments need,");
+            }
+        }
+        $method = $this->makeCard($name, $account);
+        $method->billingDetails = $details;
+        $method->holder = ['account_holder_name' => $given->string('account_holder_name'), 'account_holder_type' => $given->string('account_holder_type'), 'account_type' => $given->string('account_type')];
+
+        return $method;
+    }
+
+    /**
+     * Stripe takes the number of a card only from accounts that may handle them.
+     *
+     * @link https://support.stripe.com/questions/enabling-access-to-raw-card-data-apis
+     */
+    private function makeFromNumber(?string $account, Parameters $params): PaymentMethod
+    {
+        $given = $params->nested('card', ['cvc', 'exp_month', 'exp_year', 'number']);
+        $number = (string) preg_replace('/[\s-]+/', '', $given->required('number'));
+        if (! AccountMethods::$takesCardNumbers) {
+            throw $given->unsupported('a card number, which Stripe refuses unless your account may handle them. Use a test token, such as tok_visa, or call acceptsCardNumbers(),');
+        }
+        if (! TestCards::isNumber($number)) {
+            throw StripeError::invalidCard('incorrect_number', 'number');
+        }
+        $cvc = $given->string('cvc');
+        if ($cvc !== null && preg_match('/^[0-9]{3,4}$/', $cvc) !== 1) {
+            throw StripeError::invalidCard('invalid_cvc', 'cvc');
+        }
+        $given->required('exp_month');
+        $given->required('exp_year');
+        $card = $this->makeCard(TestCards::fromNumber($number) ?? throw $given->unsupported('a card number that is none of the common ones on https://docs.stripe.com/testing#cards'), $account);
+        [$card->expiryMonth, $card->expiryYear] = $card->expiry($given);
+        $last4 = substr($number, -4);
+        $card->renewedAs = $last4 === TestCards::details($card->testCard)[1] ? null : $last4;
+        $card->billingDetails = (new BillingDetails)->with($params);
+
+        return $card;
     }
 
     /**
@@ -127,11 +286,8 @@ final class Vault
      */
     public function find(string $id, ?string $account, Parameters $params, bool $isInPath = false): PaymentMethod
     {
-        if (TestCards::isKnown($id) || TestBankAccounts::isKnown($id)) {
+        if (TestCards::isKnown($id) || TestBankAccounts::isNamed($id)) {
             return $this->makeCard($id, $account);
-        }
-        if (preg_match('/^pm_(?!card_|usBankAccount_|bacsDebit_|sepaDebit_|acssDebit_|auBecsDebit_|nzBankAccount_)/', $id) !== 1) {
-            throw $params->unsupported("the payment method '{$id}'");
         }
         $card = $this->card($id);
 
@@ -191,7 +347,7 @@ final class Vault
             throw StripeError::refusedValue("A payment method of type {$card->type()} cannot be attached to a customer. Attach the card that was generated from it.");
         }
         if ($card->type() === PaymentTypes::CASH) {
-            throw $params->unsupported('attaching a payment method for customer_balance');
+            throw StripeError::refusedValue('A payment method of type customer_balance cannot be attached to a customer, because their cash belongs to them already.'); // Checked in Stripe test mode on 2026-12-30.
         }
         // Checked in Stripe test mode on 2026-12-30.
         if (RedirectMethods::isKnown($card->type()) && $card->setUpFor === null && ! RedirectMethods::isAttachedDirectly($card->type())) {
@@ -211,7 +367,7 @@ final class Vault
             $this->ensureUnused($card);
         }
         // https://docs.stripe.com/testing "You can't attach cards that simulate issuer declines to a Customer object."
-        $code = TestCards::decline($card->testCard);
+        $code = TestCards::declineAttached($card->testCard);
         if ($code !== null) {
             throw StripeError::cannotAttach($code);
         }
@@ -221,8 +377,8 @@ final class Vault
     }
 
     /**
-     * Without a customer a card is used only once, whatever came of it, and also while the first payment or setup waits for the
-     * customer. Checked in Stripe test mode on 2026-12-28 and 2026-12-30.
+     * Without a customer a card is used only once, whatever came of it: also by a payment or a setup that is unfinished, was canceled or is
+     * not even confirmed. Checked in Stripe test mode on 2026-12-28 and 2026-12-30.
      *
      * @link https://docs.stripe.com/payments/save-and-reuse
      */

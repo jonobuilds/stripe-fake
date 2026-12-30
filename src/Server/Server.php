@@ -12,6 +12,7 @@ use JonoBuilds\StripeFake\Library;
 use JonoBuilds\StripeFake\PageAddresses;
 use JonoBuilds\StripeFake\Pages\Html;
 use JonoBuilds\StripeFake\Pages\StripeJs;
+use JonoBuilds\StripeFake\Pages\Words;
 use JonoBuilds\StripeFake\StripeError;
 use JonoBuilds\StripeFake\StripeFake;
 use JsonException;
@@ -92,6 +93,14 @@ final class Server
     /** @return list<Delivery> The webhooks to send now. */
     public function due(): array
     {
+        foreach ($this->webhooks as $key => $of) {
+            foreach ($this->fakes[$key]->purchasesThatWait() as $id) {
+                $said = $of->answerAbout($id);
+                if ($said !== null) {
+                    $this->as((string) $key, fn (StripeFake $fake) => $fake->decidePurchase($id, ...$said));
+                }
+            }
+        }
         $due = array_merge(...array_map(fn (Webhooks $of): array => $of->due(), array_values($this->webhooks)));
         foreach ($this->webhooks as $key => $of) {
             if ($of->haveFailed()) {
@@ -149,12 +158,17 @@ final class Server
             }
 
             if ($request->method === 'GET' && preg_match('#^/v1/files/(\w+)/contents$#', $path, $match) === 1) {
+                Words::hear('');
+
                 return $this->as($key, fn (StripeFake $fake): Answer => $fake->pages()->file($match[1], $request->headers['stripe-account'] ?? null));
             }
 
-            return $this->as($key, fn (StripeFake $fake): Answer => $path === '/_fake'
+            Words::hear('');
+            $answer = $this->as($key, fn (StripeFake $fake): Answer => $path === '/_fake'
                 ? Answer::json(200, ['result' => $this->callInTime($fake, json_decode($request->body, true, flags: JSON_THROW_ON_ERROR))])
                 : $this->askStripe($fake, $request, $key));
+
+            return $request->method === 'POST' && str_starts_with($path, '/v1/test_helpers/issuing/authorizations') ? $this->onceDecided($answer, $request, $key) : $answer;
         } catch (ApiConnectionException) {
             return null;
         } catch (JsonException $wrong) {
@@ -170,9 +184,27 @@ final class Server
         }
     }
 
+    /** A purchase with an issued card waits for what the application answers to the webhook about it. */
+    private function onceDecided(Answer $answer, Request $request, string $key): Answer|Later
+    {
+        $fake = $this->fakes[$key];
+        $made = json_decode($answer->body);
+        $id = is_object($made) && is_string($made->id ?? null) ? $made->id : '';
+        if (! in_array($id, $fake->purchasesThatWait(), true)) {
+            return $answer;
+        }
+
+        return new Later(fn (): ?Answer => match (true) {
+            ($this->fakes[$key] ?? null) !== $fake => $answer, // The test is over.
+            in_array($id, $fake->purchasesThatWait(), true) => null,
+            default => $this->as($key, fn (): Answer => $this->askStripe($fake, new Request('GET', "/v1/issuing/authorizations/{$id}", $request->headers, ''), $key)),
+        });
+    }
+
     /** A page needs no key. Whoever knows its address may open it, as with Stripe. */
     private function show(string $path, Request $request): Answer
     {
+        Words::hear($request->headers['accept-language'] ?? '');
         foreach ($this->fakes as $key => $fake) {
             if ($fake->pages()->at($path) !== null) {
                 parse_str((string) parse_url("http://localhost{$request->target}", PHP_URL_QUERY), $query);

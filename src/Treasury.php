@@ -136,12 +136,12 @@ final readonly class Treasury implements Endpoints
         return ($account->map('platform_restrictions')[$direction] ?? null) === 'restricted';
     }
 
-    /** The open financial account that a bank account of payouts and top-ups is, or null when it is at another bank. */
+    /** The financial account that a bank account of payouts and top-ups is, or null when it is at another bank. */
     public function behind(Record $bank): ?Record
     {
         foreach ($this->library->everywhere(self::ACCOUNT) as $account) {
             $number = $account->text('financial_addresses.aba.account_number');
-            if ($number !== null && $account->text('status') === 'open' && ExternalAccounts::fingerprint(self::ROUTING_NUMBER." {$number}") === $bank->text('fingerprint')) {
+            if ($number !== null && ExternalAccounts::fingerprint(self::ROUTING_NUMBER." {$number}") === $bank->text('fingerprint')) {
                 return $account;
             }
         }
@@ -466,6 +466,26 @@ final readonly class Treasury implements Endpoints
         } elseif (! str_starts_with($id, 'pm_usBankAccount') && $this->library->find('payment_method', $id, $account->account) === null) {
             throw StripeError::noSuch(400, 'PaymentMethod', $id, 'forwarding_settings[payment_method]');
         }
+        $account->values['_forwards'] = [$type => $id];
+    }
+
+    /**
+     * Where money goes that reaches a closed account.
+     *
+     * @return Record|string|null Another financial account, the ID of a payment method, or nothing.
+     */
+    public function forwarding(Record $account): Record|string|null
+    {
+        $settings = $account->map('_forwards');
+        $id = $settings['financial_account'] ?? $settings['payment_method'] ?? null;
+
+        return ! is_string($id) || $account->text('status') === 'open' ? null : (isset($settings['financial_account']) ? $this->named($id) : $id);
+    }
+
+    /** Whether money can reach the account, or go on from there. */
+    public function isReachable(Record $account): bool
+    {
+        return $account->text('status') === 'open' || $this->forwarding($account) !== null;
     }
 
     /** @return array{cash: int, inbound_pending: int, outbound_pending: int} */

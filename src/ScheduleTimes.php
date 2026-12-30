@@ -23,6 +23,22 @@ final readonly class ScheduleTimes
     }
 
     /**
+     * The day of its pause has come, with everything that happens before it.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/pause/schedules
+     */
+    public function pauses(): void
+    {
+        $this->schedules->passPause($this->id, 'pause');
+    }
+
+    /** The day on which the paused subscription is to go on has come. The card decides whether it does. */
+    public function resumes(): void
+    {
+        $this->schedules->passPause($this->id, 'resume');
+    }
+
+    /**
      * The current phase is over, with every renewal in it. The next phase begins, or the schedule does what its
      * end_behavior says: it lets the subscription go, or cancels it.
      */

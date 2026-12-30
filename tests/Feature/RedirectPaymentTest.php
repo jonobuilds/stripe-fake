@@ -3,7 +3,6 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\PaymentIntent;
@@ -110,15 +109,7 @@ it('refuses a payment on another page as Stripe does', function (Closure $call, 
     'P24 without an address' => [fn () => redirected('p24', extra: ['payment_method_data' => ['type' => 'p24']]), [400, 'parameter_missing', 'payment_method_data[billing_details][email]']],
     'a P24 payment method without an address' => [fn () => stripe()->paymentMethods->create(['type' => 'p24']), [400, 'parameter_missing', 'billing_details[email]']],
     'another type' => [fn () => redirected('klarna', extra: methodTypes('card')), [400, null, null]],
-]);
-
-it('names what it does not know about payments on another page', function (Closure $call, string $named) {
-    $error = thrownBy($call);
-
-    expect($error)->toBeInstanceOf(UnsupportedRequest::class)->and($error->getMessage())->toContain($named);
-    StripeFake::finish();
-})->with([
-    'without redirects' => [fn () => stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'eur', 'confirm' => true, 'return_url' => 'https://example.com', 'payment_method_data' => ['type' => 'ideal'], 'automatic_payment_methods' => ['enabled' => true, 'allow_redirects' => 'never']]), 'allow_redirects'],
+    'without redirects' => [fn () => stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'eur', 'confirm' => true, 'return_url' => 'https://example.com', 'payment_method_data' => ['type' => 'ideal'], 'automatic_payment_methods' => ['enabled' => true, 'allow_redirects' => 'never']]), [400, null, null]],
 ]);
 
 it('has no decline codes for a payment on another page', function () {

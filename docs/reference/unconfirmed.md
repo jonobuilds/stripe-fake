@@ -12,13 +12,19 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | --- | --- | --- |
 | Raising an authorisation | it follows the documentation. Only Visa, Mastercard and American Express | the account used for the comparison may not do it. What Stripe refuses before it asks the bank was checked |
 | Capturing after the authorisation expired | 400 `charge_expired_for_capture`. The payment has the `cancellation_reason` `expired`, or `automatic` before 2025-03-31.basil | test mode cannot let an authorisation expire. `capture_charge_authorization_expired` is also documented. The error message says it is unconfirmed |
+| Changing `transfer_data` after a payment attempt | allowed until the money is taken | not documented. The other fields were compared |
 | Confirming with a card that Stripe refuses | the error describes the payment | seen in test mode only for the card of another customer, one that has paid and one that was declined |
-| Changing a payment after an attempt, while it is `processing` or when it is not by card | the test fails, except for `metadata` and `description` | only cards were compared, which are never `processing` in test mode |
-| Refunding money again after its refund failed, when the payment is not by card | the test fails | Stripe refuses it for a card. Others were not compared |
-| Expanding the charge of a payment that is `processing` | the test fails | never seen in test mode |
+| Expanding the charge of a card payment that is `processing` | the test fails | never seen in test mode |
 | The balance transaction of a charge | set as soon as the money is captured, or with `automatic_async` a minute later when [time passes](/guide/time), or once it is refunded | Stripe adds it some time after an `automatic_async` payment, and does not say when |
-| The smallest amount of a charge | the documented minimum of the charge's own currency, and none for a currency without a figure | Stripe converts the amount to the currency in which your account is paid out, and checks it there. So it can accept 9 Mexican pesos that the fake refuses, or refuse what the fake accepts. `acceptsSmallAmounts()` turns the minimum off |
-| Capturing a payment several times (`request_multicapture`) | it follows the documentation, with one balance transaction for each capture | the account used for the comparison may not do it |
+| The smallest amount of a charge | the documented minimum of the charge's own currency, and none for a currency without a figure. Once the test calls `settlesIn()`, the minimum of that currency | Stripe converts the amount to the currency in which your account is paid out, and checks it there. So without `settlesIn()` the fake can refuse 9 Mexican pesos that Stripe accepts. `acceptsSmallAmounts()` turns the minimum off |
+| Capturing a payment several times (`request_multicapture`), or for more than the hold (`request_overcapture`) | it follows the documentation, with one balance transaction for each capture. After an overcapture the payment and its charge show the higher amount | the account used for the comparison may not do it |
+| A connected account that gets a share of several captures | each capture has a transfer and a fee of its own, and the charge shows the first ones. An `application_fee_amount` that was agreed for the whole payment is taken once | Stripe documents that each capture can name them, and not what the charge shows |
+| Cancelling a payment after a part was captured, and a part below the smallest charge | the rest is released and the part is kept. The small part is refused with `amount_too_small` | not documented |
+| Several captures before API version 2025-03-31.basil | the last one adds a refund for what was not captured, as with a single capture | not documented |
+| A [conversion](/reference/api/setup#settles-in) together with a transfer to a connected account | without `on_behalf_of` the money is converted to your currency and then to the account's, and with it only to the account's. The fee is in the currency of the account | it follows the documentation. The account used for the comparison has no connected account in another currency |
+| How long a customer can answer when a refund asks for a bank account | `expires_at` is 45 days later | Stripe shows the time, and does not document how it chooses it |
+| The fee of a payment with [`chargesFees()`](/reference/api/setup#charges-fees) | one percentage and one fixed amount for every payment | your prices can differ by card, country and payment method. The rounding, conversions, refunds and disputes were compared in pounds |
+| Errors about card numbers, once the test calls `acceptsCardNumbers()` | the documented codes | the comparison may not send card numbers |
 | Several payments with a recurring [shared payment token](/guide/shared-payments) in one month | allowed, and each one up to `max_amount` | Stripe documents that limit for the whole month. Test mode does not add the payments up, and after the first one it even took one above the maximum |
 | The event of a shared payment token that expires | always sent | documented for every token, but test mode sends it only when a payment was tried with the token |
 | A payment with a shared payment token that the customer authenticated | it goes through and uses the token up | only the payment that waits was compared |
@@ -29,6 +35,8 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | --- | --- | --- |
 | Payments that the customer approved or turned down, except by Afterpay, Alipay, Amazon Pay, Bancontact, EPS, iDEAL, Kakao Pay, Klarna, Naver Pay, Pay by Bank, PAYCO, PayPal, Przelewy24, Revolut Pay, Samsung Pay, Satispay, TWINT and WeChat Pay | they follow the documentation and those eighteen | the account used for the comparison does not have the others, or their test pages could not be completed. What happens until the customer goes there was compared |
 | `affirm`, `alma`, `boleto`, `cashapp`, `crypto`, `fpx`, `grabpay`, `konbini`, `mobilepay`, `oxxo`, `paynow`, `paypay`, `payto`, `promptpay`, `sequra`, `sunbit`, `swish` and `zip` | they follow the documentation and Stripe's specification | the account used for the comparison does not have them |
+| Saving `boleto`, `crypto` and `payto`, and paying with them later | they follow the documentation. Boleto is saved at once and sends a new voucher for each period, while the subscription is `past_due`. A later payment by crypto succeeds at once. PayTo refuses a payment above the limit of the mandate | the account used for the comparison does not have them |
+| A later payment by a saved BLIK, Pix or UPI that fails | it fails with a generic decline | Stripe gives no test values that were compared. Later payments that succeed were |
 | Saving Cash App, Korean cards and Link, and paying with them later | they follow the documentation, and Klarna, PayPal and the others that were compared | their test pages could not be completed, or the account does not have them |
 | A later payment with a saved PayPal or similar method that the provider turns down | it fails with `payment_method_provider_decline` | Stripe has no test payment method for it. Later payments that succeed were compared |
 | PayPal saved with `setup_future_usage=on_session` | it can only be charged while the customer is there | Stripe test mode answered with an error of its own |
@@ -37,9 +45,11 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 
 | Situation | What the fake answers | Why it is uncertain |
 | --- | --- | --- |
-| A default bank account that cannot pay in the currency of an invoice | the test fails | not compared |
+| Subscriptions by `acss_debit` after the first payment | they renew by themselves, once the first payment was confirmed for a subscription | documented like this. In Stripe test mode the first renewal failed and cancelled the subscription, because the account used for the comparison may not debit invoices this way |
+| Account numbers instead of the name of a test account | the same as the test account with that number. In the United States and Canada it waits for microdeposits | the comparison may not send account numbers |
 | Direct debits in Australia and New Zealand | they follow the documentation, and the debits in other countries | the account used for the comparison does not have them |
-| Bank transfers in Japanese yen and Mexican pesos, and bank holidays | they follow the documentation | the account used for the comparison takes them in euros, pounds and dollars only |
+| Bank transfers in Japanese yen and Mexican pesos, and bank holidays | they follow the documentation | the account used for the comparison takes them in euros, pounds and dollars only. Which payment gets the money when several wait was compared in pounds only |
+| Several open invoices and payments that one bank transfer can pay together | the fake looks for up to five that need the exact amount together. When several groups fit, it takes the smallest one, then the one with the most invoices, then the oldest | compared in 18 situations. Stripe documents the five, and not every choice between groups |
 
 ## Subscriptions and usage
 
@@ -66,6 +76,8 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | Quantities, optional items, currencies, tax IDs and saved cards that a customer chooses on a Checkout page | they follow the documentation | only a browser can do it, and the comparison in a browser covered new cards, refused cards and authentication |
 | Promotion codes and addresses that a customer types into a Checkout page | what Stripe answered to the page's own endpoint | Stripe does not document that endpoint |
 | Adding a card in the customer portal | a setup, like that of a Checkout Session, and the card becomes the default one | Stripe's page asks for a captcha there. Cancelling and changing a plan were compared in a browser |
+| A pause in the customer portal | a subscription schedule with `pause_schedules`, which is released when the customer takes the pause back | only a browser can do it |
+| `checkout.session.async_payment_failed` when a customer does not verify their bank account | it is sent when the payment fails | Stripe documents the event, and not this reason for it |
 | The amount that Stripe suggests for a `custom_unit_amount` without a `preset` | 0, until your test calls `choosesAmount()` | Stripe shows an amount of its own |
 
 ## Tax
@@ -114,11 +126,15 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 
 | Situation | What the fake answers | Why it is uncertain |
 | --- | --- | --- |
-| [Issuing](/guide/issuing), [Treasury](/guide/treasury) and Sigma | they follow the documentation. The codes and words of many errors are guesses | the account used for the comparison does not have these products |
+| [Issuing](/guide/issuing), [Treasury](/guide/treasury) and scheduled queries of Sigma | they follow the documentation. The codes and words of many errors are guesses | the account used for the comparison does not have these products |
 | A reader that is offline or loses its connection, and a customer who cancels at the reader | the documented code | a simulated reader cannot do it |
 | The results of an [identity check](/guide/identity) | they follow the documentation | a person has to send in a document |
 | The address of a Terminal location | the fields and the format of the postal code that a country needs | compared for Great Britain, Ireland, Hong Kong, France, the Netherlands, Spain, the United States and Japan. The others follow the documentation |
-| Interac, and apps on readers | they follow the documentation | the account used for the comparison is in Great Britain, and may not install apps |
+| Interac, eftpos, card numbers typed into a reader, and apps on readers | they follow the documentation | the account used for the comparison is in Great Britain, and may not install apps |
+| What a closed financial account shows of money that it [forwards](/guide/treasury#accounts-that-were-closed) | another financial account gets the received credit itself. For a bank account, the closed one shows the money coming in and going out | not documented |
+| The `reason` of a declined purchase with a wrong or blocked [PIN](/guide/issuing#pins) | `verification_failed` and `pin_blocked`. The result of the check is not on the object | Stripe's reference has no field for it |
+| How a [report](/guide/reports) about tax names a tax other than VAT | by its name in Stripe's tax reference | the comparison had VAT of Great Britain only |
+| A time in the CSV of a query of [Sigma](/guide/reports#what-the-query-reads) | `2026-12-30 13:04:05.000` | the values of queries were compared, but not a file of a scheduled query |
 | A purchase when the Issuing balance is empty | approved until your test puts money there for the first time, and declined with `insufficient_funds` afterwards | this is a choice of the fake, so that a test without a balance works |
 | Which reason a declined purchase gets on a card that ended by itself, and on a financial account that is restricted | `spending_controls` and `not_allowed` | not documented |
 | A dispute of a purchase from a financial account that is won | the debit reversal succeeds at once | Stripe gives no time |

@@ -146,8 +146,13 @@ final readonly class BrowserKeys implements Endpoints
     private function createToken(RecordedRequest $request, ApiVersion $version): Response
     {
         $given = Input::read($request, $version, 'POST '.self::TOKENS);
-        foreach (array_diff(array_keys($given), ['cvc_update', 'pii']) as $name) {
+        foreach (array_diff(array_keys($given), ['cvc_update', 'pii', ...array_keys(DetailTokens::KINDS)]) as $name) {
             throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter (use one of Stripe's test tokens, such as tok_visa)");
+        }
+        foreach (array_keys(DetailTokens::KINDS) as $kind) {
+            if (is_array($given[$kind] ?? null)) {
+                return new Response(200, DetailTokens::make($this->library, $kind, $given[$kind], $request->account())->toArray($version));
+            }
         }
         [$prefix, $type] = match (true) {
             isset($given['cvc_update']) => ['cvctok', 'cvc_update'],

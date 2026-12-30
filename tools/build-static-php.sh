@@ -37,6 +37,17 @@ download 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03 https:
     make install_dev > /dev/null
 )
 
+# For the SQL of Sigma, on a database in memory. Its own tools make one C file of the source.
+mkdir -p sqlite
+download 41bba7dd1793db5a7c2c24de168226d30c4cc969b3d786c353afe55e49d7e5bf https://codeload.github.com/sqlite/sqlite/tar.gz/refs/tags/version-3.54.1 sqlite
+(
+    cd sqlite
+    { CC=cc ./configure --disable-shared --disable-tcl --disable-readline && make sqlite3.c; } > make.log 2>&1 || { tail -50 make.log; exit 1; }
+    ${CC:-cc} -Os -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -c sqlite3.c
+    ar rcs "$directory/libraries/lib/libsqlite3.a" sqlite3.o
+    cp sqlite3.h "$directory/libraries/include"
+)
+
 download 563b2914bab4de9c06b192021ad310a9134f426792021ba2242e2c8dc3a54d03 https://codeload.github.com/php/php-src/tar.gz/refs/tags/php-8.4.29 .
 git clone -q https://github.com/static-php/phpmicro sapi/micro
 git -C sapi/micro checkout -q fb6d497b6f4cf138ee3851a30c905d64b7b19aed
@@ -47,8 +58,9 @@ for patch in cli_checks_84 cli_static_84; do
     patch -p1 < "sapi/micro/patches/$patch.patch"
 done
 ./buildconf --force
-./configure ${build:-} --disable-all --disable-cli --disable-cgi --disable-phpdbg --enable-micro=$kind --enable-phar --enable-mbstring --disable-mbregex --enable-ctype --enable-filter --with-openssl CFLAGS=-Os \
-    OPENSSL_CFLAGS="-I$directory/libraries/include" OPENSSL_LIBS="-L$directory/libraries/lib -lssl -lcrypto"
+./configure ${build:-} --disable-all --disable-cli --disable-cgi --disable-phpdbg --enable-micro=$kind --enable-phar --enable-mbstring --disable-mbregex --enable-ctype --enable-filter --with-openssl --with-sqlite3 CFLAGS=-Os \
+    OPENSSL_CFLAGS="-I$directory/libraries/include" OPENSSL_LIBS="-L$directory/libraries/lib -lssl -lcrypto" \
+    SQLITE_CFLAGS="-I$directory/libraries/include" SQLITE_LIBS="-L$directory/libraries/lib -lsqlite3 -lm"
 make -j"$jobs" micro
 if [ "$(uname)" = Darwin ]; then
     echo 'Functions that an older macOS may not have:'
@@ -66,6 +78,8 @@ fi
     done
     printf '\n\n======== OpenSSL ========\n\n'
     cat openssl/LICENSE.txt
+    printf '\n\n======== SQLite ========\n\n'
+    cat sqlite/LICENSE.md
     if [ "$kind" = all-static ]; then
         printf '\n\n======== GNU C Library ========\n\n'
         cat /usr/share/doc/libc6/copyright /usr/share/common-licenses/LGPL-2.1

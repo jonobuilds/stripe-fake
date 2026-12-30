@@ -30,7 +30,10 @@ final readonly class Microdeposits implements Endpoints
     /** @link https://docs.stripe.com/payments/ach-direct-debit/accept-a-payment#microdeposit-verification-failure */
     private const ATTEMPTS = 10;
 
-    public function __construct(private PaymentIntents $payments, private SetupIntents $setups, private Vault $vault) {}
+    /** @link https://docs.stripe.com/payments/acss-debit/accept-a-payment?payment-ui=direct-api#web-verify-with-microdeposits "three failed verification attempts" */
+    private const ATTEMPTS_IN_CANADA = 3;
+
+    public function __construct(private PaymentIntents $payments, private SetupIntents $setups, private Vault $vault, private Checkout $checkout) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -61,12 +64,16 @@ final readonly class Microdeposits implements Endpoints
 
             throw $intent instanceof PaymentIntent ? StripeError::unexpectedState($intent, $version, $message) : StripeError::rule($message, code: 'intent_invalid_state')->about($intent, $version);
         }
+        $isInCanada = $this->isInCanada($intent);
         if ($proof === null) {
-            throw StripeError::missingParameter('descriptor_code')->about($intent, $version);
+            throw StripeError::missingParameter($isInCanada ? 'amounts' : 'descriptor_code')->about($intent, $version);
+        }
+        if ($isInCanada && isset($request->params['descriptor_code'])) {
+            throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, 'the descriptor_code of an account in Canada, whose microdeposits have amounts only,');
         }
         if (in_array($proof, self::RIGHT, true)) {
             $this->accept($intent);
-        } elseif (in_array($proof, self::TOO_LATE, true)) {
+        } elseif (in_array($proof, self::TOO_LATE, true) && ! $isInCanada) {
             $this->fail($intent, $intent instanceof PaymentIntent ? 'payment_intent_payment_attempt_expired' : 'setup_intent_setup_attempt_expired', 'Nobody confirmed the microdeposits in time.');
         } else {
             $this->refuse($intent, $version, isLast: in_array($proof, self::TOO_OFTEN, true));
@@ -108,8 +115,11 @@ final readonly class Microdeposits implements Endpoints
             $account->isVerified = true;
         }
         if ($intent instanceof PaymentIntent) {
-            $this->payments->process($intent);
+            $account === null ? $this->payments->process($intent) : $this->payments->debit($intent, $account); // An account can still have a limit.
             $this->payments->announce($intent);
+            if ($intent->status === 'requires_payment_method') {
+                $this->checkout->paymentEnded($intent);
+            }
         } else {
             $this->setups->succeed($intent);
             $this->setups->announce($intent);
@@ -118,15 +128,21 @@ final readonly class Microdeposits implements Endpoints
 
     private function refuse(PaymentIntent|SetupIntent $intent, ApiVersion $version, bool $isLast): never
     {
-        $left = self::ATTEMPTS - ++$intent->wrongMicrodeposits;
+        $isInCanada = $this->isInCanada($intent);
+        $left = ($isInCanada ? self::ATTEMPTS_IN_CANADA : self::ATTEMPTS) - ++$intent->wrongMicrodeposits;
         if (! $isLast && $left > 0) {
-            throw StripeError::rule("This is not what Stripe sent to the bank account. There are {$left} attempts left.", code: 'payment_method_microdeposit_verification_descriptor_code_mismatch')->about($intent, $version);
+            throw StripeError::rule("This is not what Stripe sent to the bank account. There are {$left} attempts left.", code: 'payment_method_microdeposit_verification_'.($isInCanada ? 'amounts' : 'descriptor_code').'_mismatch')->about($intent, $version);
         }
         $code = 'payment_method_microdeposit_verification_attempts_exceeded';
         $message = 'You have exceeded the number of allowed verification attempts.';
         $this->fail($intent, $code, $message);
 
         throw StripeError::rule($message, code: $code)->about($intent, $version);
+    }
+
+    private function isInCanada(PaymentIntent|SetupIntent $intent): bool
+    {
+        return $this->vault->card($intent->paymentMethod)?->type() === PaymentTypes::ACSS;
     }
 
     private function fail(PaymentIntent|SetupIntent $intent, string $code, string $message): void
@@ -139,8 +155,9 @@ final readonly class Microdeposits implements Endpoints
             $intent->fail($error, $account);
             $this->setups->announce($intent);
         } elseif ($account !== null) {
-            $intent->decline($error + ['payment_method_type' => PaymentTypes::BANK_ACCOUNT], $account);
+            $intent->decline($error + ['payment_method_type' => $account->type()], $account);
             $this->payments->announce($intent);
+            $this->checkout->paymentEnded($intent);
         }
     }
 }

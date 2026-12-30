@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use Stripe\Exception\CardException;
 use Stripe\Exception\InvalidRequestException;
@@ -116,12 +115,11 @@ it('keeps customers and cards on their own account', function () {
         ->and(thrownBy(fn () => stripe()->paymentIntents->create(confirmed($card)))->getStripeCode())->toBe('resource_missing');
 });
 
-it('stops the test rather than guess', function (Closure $call, string $names) {
-    expect(thrownBy($call))->toBeInstanceOf(UnsupportedRequest::class)
-        ->and(StripeFake::finish())->toHaveCount(1)->{0}->toContain($names);
+it('refuses a default payment method that the customer cannot have', function (string $method, array $refused) {
+    expect(refusal(fn () => stripe()->customers->update(customer(), ['invoice_settings' => ['default_payment_method' => $method]])))->toBe($refused);
 })->with([
-    'unknown test card' => [fn () => stripe()->paymentMethods->retrieve('pm_card_nope'), 'pm_card_nope'],
-    'default card that does not exist' => [fn () => stripe()->customers->update(customer(), ['invoice_settings' => ['default_payment_method' => 'pm_nope']]), 'default_payment_method'],
+    'none' => ['pm_nope', [400, 'resource_missing', 'invoice_settings[default_payment_method]']],
+    'a test card, which nobody has' => ['pm_card_visa', [400, null, 'payment_method']],
 ]);
 
 // The rest of this file follows what Stripe test mode did on 2026-12-28, where the documentation says nothing.

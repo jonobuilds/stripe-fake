@@ -38,7 +38,13 @@ final readonly class FinancialConnections implements Deadlines, Endpoints
     /** Stripe warns this long before a bank account or its number stops working. */
     private const WARNED_BEFORE = 30 * 86400;
 
-    public function __construct(private Library $library, private Events $events, private Vault $vault) {}
+    /** @link https://docs.stripe.com/financial-connections/tokenized-account-numbers#external-bank-accounts */
+    public const ENDED = 'tokenized_account_number_deactivated';
+
+    public function __construct(private Library $library, private Events $events, private Vault $vault)
+    {
+        $vault->connected = $this->paymentMethod(...);
+    }
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -238,6 +244,14 @@ final readonly class FinancialConnections implements Deadlines, Endpoints
                 $this->events->afterwards(fn () => $this->events->changed('payment_method.automatically_updated', $before, $method));
             }
         }
+        foreach ($this->library->everywhere('bank_account') as $bank) {
+            $status = $isBlocked ? self::ENDED : 'new';
+            if ($bank->text('_connected') === $account->id && $bank->text('status') !== $status) {
+                $before = clone $bank;
+                $bank->values['status'] = $status;
+                $this->events->afterwards(fn () => $this->events->changed('account.external_account.updated', $before, $bank));
+            }
+        }
         $end = $number['expected_expiry_date'];
         if (! $isBlocked && $end !== null && ! $account->is('_isNumberWarned') && $end - self::WARNED_BEFORE <= Clock::now()) {
             $this->warn($account, '_isNumberWarned', 'upcoming_account_number_expiry');
@@ -264,6 +278,22 @@ final readonly class FinancialConnections implements Deadlines, Endpoints
         $method->isBlocked = in_array(self::numberOf($bank)['status'], ['deactivated', 'expired'], true);
 
         return $method;
+    }
+
+    /**
+     * A token for the account, which a connected account can add as an external account.
+     *
+     * @link https://docs.stripe.com/js/financial_connections/collect_bank_account_token
+     */
+    public function token(Record $account): Record
+    {
+        return $this->library->add(new Record('token', Id::make('btok'), $account->account, [
+            'bank_account' => ['id' => Id::make('ba'), 'object' => 'bank_account', 'account_type' => $account->text('subcategory') === 'savings' ? 'savings' : 'checking', 'last4' => $account->text('last4'), 'bank_name' => $account->text('institution_name'), 'fingerprint' => ExternalAccounts::fingerprint($account->id),
+                'status' => in_array(self::numberOf($account)['status'], ['deactivated', 'expired'], true) ? self::ENDED : 'new', '_connected' => $account->id] + ExternalAccounts::testBank(),
+            'client_ip' => null,
+            'type' => 'bank_account',
+            'used' => false,
+        ]));
     }
 
     /** What was known about the account cannot be read any more. */

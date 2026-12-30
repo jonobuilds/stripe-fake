@@ -17,14 +17,15 @@ final class NextAction
      *
      * @link https://docs.stripe.com/payments/ach-direct-debit/accept-a-payment#verify-with-microdeposits
      *
+     * @param  bool  $isInCanada  Where the customer looks for two amounts, and not for a code.
      * @return array<string, mixed>
      */
-    public static function verify(string $id): array
+    public static function verify(string $id, bool $isInCanada): array
     {
         return ['type' => 'verify_with_microdeposits', 'verify_with_microdeposits' => [
             'arrival_date' => (new DateTimeImmutable('@'.Clock::now()))->setTimezone(new DateTimeZone('America/Los_Angeles'))->modify('next weekday')->setTime(0, 0)->getTimestamp(),
             'hosted_verification_url' => "https://stripe-fake.invalid/microdeposits/{$id}",
-            'microdeposit_type' => 'descriptor_code',
+            'microdeposit_type' => $isInCanada ? 'amounts' : 'descriptor_code',
         ]];
     }
 
@@ -36,6 +37,14 @@ final class NextAction
     public static function askAgent(): array
     {
         return ['type' => 'shared_payment_token_action', 'shared_payment_token_action' => new stdClass];
+    }
+
+    /** When the QR code of a Pix setup expires, which is three hours after midnight UTC. Checked in Stripe test mode on 2026-12-30. */
+    private static function midnightInBrazil(): int
+    {
+        $brazil = Clock::now() - 3 * 60 * 60;
+
+        return $brazil - $brazil % 86400 + 27 * 60 * 60;
     }
 
     /**
@@ -63,7 +72,7 @@ final class NextAction
             'oxxo' => ['oxxo_display_details', ['expires_after' => $days(3), 'hosted_voucher_url' => $page, 'number' => '12345678901234567890123456789012']],
             'paynow' => ['paynow_display_qr_code', ['data' => 'stripe-fake', 'hosted_instructions_url' => $page, ...$images]],
             'payto' => ['await_authorization', null],
-            'pix' => ['pix_display_qr_code', ['data' => 'stripe-fake', 'expires_at' => $minutes(4 * 60), 'hosted_instructions_url' => $page, ...$images]],
+            'pix' => ['pix_display_qr_code', ['data' => 'stripe-fake', 'expires_at' => str_starts_with($id, 'seti_') ? self::midnightInBrazil() : $minutes(4 * 60), 'hosted_instructions_url' => $page, ...$images]],
             'promptpay' => ['promptpay_display_qr_code', ['data' => 'stripe-fake', 'hosted_instructions_url' => $page, ...$images]],
             'swish' => ['swish_handle_redirect_or_display_qr_code', ['hosted_instructions_url' => $page, 'qr_code' => ['data' => 'stripe-fake', 'expires_at' => $minutes(3), ...$images]]],
             'upi' => ['upi_handle_redirect_or_display_qr_code', ['hosted_instructions_url' => $page, 'qr_code' => ['expires_at' => $minutes(5), ...$images]]],

@@ -48,7 +48,26 @@ Stripe can report a refund as `succeeded` and still mark it as `failed` days aft
 $stripe->lastRefund()->fails('lost_or_stolen_card');
 ```
 
-A failed refund does not count as refunded. A payment by card cannot be refunded again afterwards, so the money has to reach your customer in another way. The [`fails` method](/reference/api/later#last-refund-fails) lists every reason.
+A failed refund does not count as refunded, and Stripe takes no other refund of that payment. Give the money back in another way. The [`fails` method](/reference/api/later#last-refund-fails) lists every reason.
+
+## Refunds that need the customer <Badge type="info" text="Since 0.14.0" /> {#refunds-that-need-the-customer}
+
+Money that came by bank transfer, Boleto, Konbini or PromptPay cannot simply go back. Stripe asks the customer by email for a bank account, and the refund waits at `requires_action`. The customer needs an email address, or the refund `instructions_email`:
+
+```php
+$refund = $client->refunds->create(['payment_intent' => $payment->id]);
+
+$refund->status; // requires_action
+
+$stripe->lastRefund()->getsBankDetails(); // pending
+$stripe->lastRefund()->succeeds();
+```
+
+Until the customer answers, your code can still cancel the refund.
+
+## Refunds of direct debits
+
+Your code can refund a direct debit while it is still `processing`. The refund is `pending`. It goes on once the money arrives, and fails when the bank refuses the debit.
 
 ## Reference numbers <Badge type="info" text="Since 0.14.0" /> {#reference-numbers}
 

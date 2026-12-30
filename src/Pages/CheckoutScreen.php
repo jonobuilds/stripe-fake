@@ -31,11 +31,18 @@ use JonoBuilds\StripeFake\Tree;
  */
 final readonly class CheckoutScreen
 {
+    /** What the fields are called that a customer has to fill in. */
+    private const LABELS = [
+        'email' => 'Email', 'phone' => 'Phone', 'name' => 'Name', 'country' => 'Country', 'line1' => 'Address', 'individual_name' => 'Full name', 'business_name' => 'Business name', 'value' => 'Tax ID',
+    ];
+
     public function __construct(private Library $library, private Checkout $checkout) {}
 
     /** @param  array<array-key, mixed>  $form */
     public function answer(Record $session, string $method, array $form): Answer
     {
+        $locale = $session->text('locale');
+        Words::speak($locale === 'pt' ? 'pt-BR' : $locale); // Checkout shows Brazilian Portuguese for both.
         $isInFrame = str_starts_with($session->text('ui_mode') ?? '', 'embedded');
         if (! $isInFrame && ! str_starts_with($session->text('ui_mode') ?? '', 'hosted')) {
             return Html::say('This session has no page', 'Its ui_mode is '.$session->text('ui_mode').', so your own page shows it, with the elements of Stripe.js.', status: 404);
@@ -120,7 +127,7 @@ final readonly class CheckoutScreen
     /** @param  array<array-key, mixed>  $form */
     private function chooseAmount(Record $session, array $form): void
     {
-        $typed = str_replace(',', '', Html::text($form, 'amount'));
+        $typed = Words::typed(Html::text($form, 'amount'));
         if (preg_match('/^\d{1,9}(\.\d{1,2})?$/', $typed) !== 1) {
             throw new Refused('Type an amount, such as 25.00.');
         }
@@ -160,7 +167,7 @@ final readonly class CheckoutScreen
         $way = Html::text($form, 'way');
         $method = match (true) {
             $way === '' || $way === PaymentTypes::CARD => CardForm::read($form),
-            PaymentTypes::isDebit($way) => array_key_exists(Html::text($form, "account.{$way}"), TestBankAccounts::choices($way)) ? Html::text($form, "account.{$way}") : TestBankAccounts::SUCCESS[$way],
+            PaymentTypes::isDebit($way) => array_key_exists(Html::text($form, "account.{$way}"), self::accounts($session, $way)) ? Html::text($form, "account.{$way}") : TestBankAccounts::SUCCESS[$way],
             default => $way,
         };
         $card = $this->checkout->testCardOf($session->id, $method);
@@ -174,10 +181,10 @@ final readonly class CheckoutScreen
                 $this->checkout->failToSave($session->id, $method, $code, $this->details($session, $form));
             }
 
-            return $this->show($session, $form, CardDecline::onPage($code));
+            return $this->show($session, $form, Words::language() === 'en' ? CardDecline::onPage($code) : CardDecline::error($code)['message']);
         }
         if (CardForm::needsApproval($card, $takesMoney)) {
-            return CardForm::approve($card, $takesMoney ? 'To pay: '.$this->total($session) : 'To save it for later payments.', Html::hidden(['method' => $method] + array_diff_key($form, ['do' => 1, 'number' => 1, 'cvc' => 1])), $takesMoney);
+            return CardForm::approve($card, $takesMoney ? Words::in('To pay: {amount}', ['amount' => $this->total($session)]) : Words::in('To save it for later payments.'), Html::hidden(['method' => $method] + array_diff_key($form, ['do' => 1, 'number' => 1, 'cvc' => 1])), $takesMoney);
         }
 
         return $this->complete($session, $method, $form);
@@ -230,6 +237,8 @@ final readonly class CheckoutScreen
         $link = $this->library->onAnyAccount('payment_link', $session->text('payment_link') ?? '');
         $own = Html::text($link?->map('after_completion'), 'hosted_confirmation.custom_message');
 
+        Words::speak($session->text('locale'));
+
         return Html::say('Thank you', $own !== '' ? $own : 'Your order is complete.');
     }
 
@@ -257,7 +266,7 @@ final readonly class CheckoutScreen
         }
         foreach ($needed as $path => $what) {
             if (Html::text($form, $path) === '') {
-                throw new Refused("Fill in {$what}.");
+                throw new Refused(Words::language() === 'en' ? "Fill in {$what}." : Words::in('Fill in this field: {name}', ['name' => Words::in(self::LABELS[preg_replace('/^.*\./', '', $path)] ?? $what)]));
             }
         }
         $email = Html::text($form, 'email');
@@ -336,18 +345,18 @@ final readonly class CheckoutScreen
     private function show(Record $session, array $form, ?string $problem = null): Answer
     {
         $cancel = $session->text('cancel_url');
-        $back = $cancel !== null && Html::opens($cancel) ? '<p><a href="'.Html::e($cancel).'">Back</a></p>' : '';
+        $back = $cancel !== null && Html::opens($cancel) ? '<p><a href="'.Html::e($cancel).'">'.Html::e(Words::in('Back')).'</a></p>' : '';
         $names = array_map(fn (Record $line): string => $line->text('description') ?? '', $this->lines($session));
         $mode = $session->text('mode');
         $title = match (true) {
-            $mode === 'setup' => 'Save a payment method',
-            $mode === 'subscription' => 'Subscribe to '.implode(' and ', $names),
+            $mode === 'setup' => Words::in('Save a payment method'),
+            $mode === 'subscription' => Words::in('Subscribe to {name}', ['name' => implode(Words::language() === 'en' ? ' and ' : ', ', $names)]),
             count($names) === 1 => $names[0],
-            default => 'Your order',
+            default => Words::in('Your order'),
         };
 
         return Html::page($title, "<form method=\"post\" action=\"/c/pay/{$session->id}\"><button class=\"first\" name=\"do\" value=\"pay\" tabindex=\"-1\" aria-hidden=\"true\">Pay</button>"
-            ."<div class=\"two\"><section>{$back}<h1>".Html::e($title).'</h1>'.($mode === 'setup' ? '<p>No money is taken now.</p>' : $this->order($session, $form)).'</section>'
+            ."<div class=\"two\"><section>{$back}<h1>".Html::e($title).'</h1>'.($mode === 'setup' ? '<p>'.Html::e(Words::in('No money is taken now.')).'</p>' : $this->order($session, $form)).'</section>'
             .'<section class="box">'.Html::problem($problem).$this->form($session, $form).'</section></div></form>');
     }
 
@@ -362,8 +371,8 @@ final readonly class CheckoutScreen
             $chosen = Html::text($form, 'amount');
             $total = $basket->subtotal();
             $places = ChargeLimits::places($currency);
-            $written .= '<div class="inline">'.Html::field('Choose what to pay ('.strtoupper($currency).')', 'amount', $chosen !== '' ? $chosen : ($total > 0 ? number_format($total / 10 ** $places, $places, '.', '') : ''), ['inputmode' => 'decimal'])
-                .'<button name="do" value="amount" formnovalidate>Update</button></div>';
+            $written .= '<div class="inline">'.Html::field(Words::in('Choose what to pay').' ('.strtoupper($currency).')', 'amount', $chosen !== '' ? $chosen : ($total > 0 ? number_format($total / 10 ** $places, $places, '.', '') : ''), ['inputmode' => 'decimal'])
+                .'<button name="do" value="amount" formnovalidate>'.Html::e(Words::in('Update')).'</button></div>';
         }
         $written .= '<ul class="rows">';
         foreach ($this->lines($session) as $line) {
@@ -374,11 +383,11 @@ final readonly class CheckoutScreen
             $written .= '<li class="row"><span>'.Html::e($line->text('description') ?? '').($count > 1 ? ' <span class="soft">× '.$count.'</span>' : '')
                 .($recurring === null ? '' : '<br><span class="soft">'.Html::e($this->plan($price, $count)).'</span>').'</span><span>'.Html::e(Html::money($line->number('amount_subtotal'), $currency)).'</span></li>';
             if ($rules !== []) {
-                $written .= '<li>'.Html::field('Quantity of '.($line->text('description') ?? ''), "quantity[{$line->id}]", (string) $count, ['type' => 'number', 'min' => Html::number($rules, 'minimum'), 'max' => isset($rules['maximum']) ? Html::number($rules, 'maximum') : 99], false).'</li>';
+                $written .= '<li>'.Html::field(Words::language() === 'en' ? 'Quantity of '.($line->text('description') ?? '') : Words::in('Quantity').': '.($line->text('description') ?? ''), "quantity[{$line->id}]", (string) $count, ['type' => 'number', 'min' => Html::number($rules, 'minimum'), 'max' => isset($rules['maximum']) ? Html::number($rules, 'maximum') : 99], false).'</li>';
                 $isAdjustable = true;
             }
         }
-        $written .= '</ul>'.(isset($isAdjustable) ? '<p><button name="do" value="quantity" formnovalidate>Update quantities</button></p>' : '').$this->optional($session).$this->currencies($session).'<dl>'.Html::row('Subtotal', Html::money($basket->subtotal(), $currency));
+        $written .= '</ul>'.(isset($isAdjustable) ? '<p><button name="do" value="quantity" formnovalidate>'.Html::e(Words::language() === 'en' ? 'Update quantities' : Words::in('Update')).'</button></p>' : '').$this->optional($session).$this->currencies($session).'<dl>'.Html::row('Subtotal', Html::money($basket->subtotal(), $currency));
         $details = $basket->details();
         foreach (['amount_discount' => 'Discount', 'amount_shipping' => 'Delivery', 'amount_tax' => 'Tax'] as $name => $what) {
             $amount = Html::number($details, $name);
@@ -392,11 +401,11 @@ final readonly class CheckoutScreen
             $written .= '<p class="soft">'.Html::e($trial).'</p>';
         }
         if (Html::text($session->map('automatic_tax'), 'status') === 'requires_location_inputs') {
-            $written .= '<p class="soft">Tax is added from your address.</p>';
+            $written .= '<p class="soft">'.Html::e(Words::in('Tax is added from your address.')).'</p>';
         }
 
         return $written.($session->is('allow_promotion_codes')
-            ? '<div class="inline">'.Html::field('Promotion code', 'code', Html::text($form, 'code'), ['autocomplete' => 'off'], false).'<button name="do" value="code" formnovalidate>Apply</button></div>'
+            ? '<div class="inline">'.Html::field('Promotion code', 'code', Html::text($form, 'code'), ['autocomplete' => 'off'], false).'<button name="do" value="code" formnovalidate>'.Html::e(Words::in('Apply')).'</button></div>'
             : '');
     }
 
@@ -412,11 +421,11 @@ final readonly class CheckoutScreen
                 $name = Html::e($product instanceof Product ? $product->name : '');
                 $here = $price->in($session->text('currency') ?? '') ?? $price;
                 $written .= '<li class="row"><span>'.$name.'<br><span class="soft">'.Html::e(trim(Html::money($here->total(max(1, Html::number($item, 'quantity'))), $here->currency).' '.Html::interval($here->recurring))).'</span></span><span><button name="do" value="'
-                    .(isset($added[$price->id]) ? 'drop' : 'add').':'.Html::e($price->id).'" formnovalidate>'.(isset($added[$price->id]) ? 'Remove' : 'Add')." {$name}</button></span></li>";
+                    .(isset($added[$price->id]) ? 'drop' : 'add').':'.Html::e($price->id).'" formnovalidate>'.Html::e(Words::in(isset($added[$price->id]) ? 'Remove' : 'Add'))." {$name}</button></span></li>";
             }
         }
 
-        return $written === '' ? '' : "<h2>Add to your order</h2><ul class=\"rows\">{$written}</ul>";
+        return $written === '' ? '' : '<h2>'.Html::e(Words::in('Add to your order'))."</h2><ul class=\"rows\">{$written}</ul>";
     }
 
     private function currencies(Record $session): string
@@ -430,7 +439,7 @@ final readonly class CheckoutScreen
             $written .= '<label class="choice"><input type="radio" name="currency" data-send="currency" value="'.$currency.'"'.($currency === $session->text('currency') ? ' checked' : '').'><span>'.strtoupper($currency).'</span><span>'.Html::e(Html::money($this->checkout->basketOf($session->id)->soldIn($currency)->total(), $currency)).'</span></label>';
         }
 
-        return "<fieldset><legend>Currency</legend>{$written}<button name=\"do\" value=\"currency\" formnovalidate>Pay in this currency</button></fieldset>";
+        return '<fieldset><legend>'.Html::e(Words::in('Currency'))."</legend>{$written}<button name=\"do\" value=\"currency\" formnovalidate>".Html::e(Words::in('Pay in this currency')).'</button></fieldset>';
     }
 
     private function trial(Record $session): ?string
@@ -440,8 +449,8 @@ final readonly class CheckoutScreen
         $end = Html::number($wanted, 'trial_end');
 
         return match (true) {
-            $days > 0 => $days === 1 ? 'The first day is free.' : "The first {$days} days are free.",
-            $end > 0 => 'Free until '.Html::date($end).'.',
+            $days > 0 => $days === 1 ? Words::in('The first day is free.') : Words::in('The first {count} days are free.', ['count' => $days]),
+            $end > 0 => Words::in('Free until {date}', ['date' => Html::date($end)]).(Words::language() === 'en' ? '.' : ''),
             default => null,
         };
     }
@@ -450,7 +459,7 @@ final readonly class CheckoutScreen
     private function plan(Price $price, int $count): string
     {
         if ($price->isMetered()) {
-            return 'Billed '.Html::interval($price->recurring).', by usage';
+            return (Words::language() === 'en' ? 'Billed ' : '').Html::interval($price->recurring).', '.Words::in('by usage');
         }
 
         return Html::money($price->total(max(1, $count)), $price->currency).' '.Html::interval($price->recurring);
@@ -471,7 +480,7 @@ final readonly class CheckoutScreen
             $written .= TaxIdForm::fields(Html::text($form, 'tax_id.type'), Html::text($form, 'tax_id.value'), $this->requiresTaxId($session, $form));
         }
         if ($this->asksForShipping($session)) {
-            $written .= '<h2>Delivery</h2>'.Html::field('Name', 'shipping[name]', Html::text($form, 'shipping.name'), ['autocomplete' => 'name'])
+            $written .= '<h2>'.Html::e(Words::in('Delivery')).'</h2>'.Html::field('Name', 'shipping[name]', Html::text($form, 'shipping.name'), ['autocomplete' => 'name'])
                 .Html::address('shipping[address]', Tree::map($form, 'shipping.address'), Tree::words($session->map('shipping_address_collection'), 'allowed_countries')).$this->message($session, 'shipping_address');
         }
         $written .= $this->shipping($session);
@@ -479,18 +488,18 @@ final readonly class CheckoutScreen
             $written .= $this->customField($field, $form);
         }
         if ($this->checkout->asksForCard($session->id)) {
-            $written .= '<h2>Payment</h2>'.$this->ways($session, $form);
+            $written .= '<h2>'.Html::e(Words::in('Payment')).'</h2>'.$this->ways($session, $form);
         }
         if ($this->asksForAddress($session)) {
-            $written .= '<h2>Billing address</h2>'.Html::address('address', Tree::map($form, 'address'));
+            $written .= '<h2>'.Html::e(Words::in('Billing address')).'</h2>'.Html::address('address', Tree::map($form, 'address'));
         } elseif ($this->checkout->asksForCard($session->id)) {
             $written .= Html::shortAddress(Html::text($form, 'address.country'), Html::text($form, 'address.postal_code'));
         }
         if ($this->checkout->needsPlace($session->id)) {
-            $written .= '<p><button name="do" value="tax" formnovalidate>Show the tax</button></p>';
+            $written .= '<p><button name="do" value="tax" formnovalidate>'.Html::e(Words::in('Show the tax')).'</button></p>';
         }
         foreach (['save' => [$this->maySave($session), 'Save this card for my next payment here', ''], 'terms' => [$this->asksForTerms($session), 'I agree to the terms of service', ' required'], 'promotions' => [Html::text($session->map('consent_collection'), 'promotions') === 'auto', 'Send me news and offers', '']] as $name => [$isAsked, $text, $required]) {
-            $written .= $isAsked ? "<label class=\"choice\"><input type=\"checkbox\" name=\"{$name}\" value=\"yes\"".(Html::text($form, $name) === '' ? '' : ' checked')."{$required}><span>{$text}</span></label>" : '';
+            $written .= $isAsked ? "<label class=\"choice\"><input type=\"checkbox\" name=\"{$name}\" value=\"yes\"".(Html::text($form, $name) === '' ? '' : ' checked')."{$required}><span>".Html::e(Words::in($text)).'</span></label>' : '';
         }
 
         return $written.$this->message($session, 'terms_of_service_acceptance').'<button class="main wide" name="do" value="pay">'.Html::e($this->verb($session)).'</button>'.$this->message($session, 'submit').$this->message($session, 'after_submit');
@@ -499,13 +508,14 @@ final readonly class CheckoutScreen
     private function verb(Record $session): string
     {
         $total = $this->checkout->basketOf($session->id)->total() === 0 ? '' : $this->total($session); // Not chosen yet.
+        $of = fn (string $text): string => Words::in($text, ['amount' => $total]);
 
         return trim(match (true) {
-            $session->text('mode') === 'setup' => 'Save',
-            $session->text('mode') === 'subscription' => $this->checkout->takesMoney($session->id) ? "Subscribe and pay {$total}" : 'Start',
-            ! $this->checkout->takesMoney($session->id) => 'Complete order',
-            default => ['book' => 'Book for ', 'donate' => 'Donate '][$session->text('submit_type') ?? ''] ?? 'Pay ',
-        }.($session->text('mode') === 'payment' && $this->checkout->takesMoney($session->id) ? $total : ''));
+            $session->text('mode') === 'setup' => Words::in('Save'),
+            $session->text('mode') === 'subscription' => $this->checkout->takesMoney($session->id) ? $of('Subscribe and pay {amount}') : Words::in('Start'),
+            ! $this->checkout->takesMoney($session->id) => Words::in('Complete order'),
+            default => $of(['book' => 'Book for {amount}', 'donate' => 'Donate {amount}'][$session->text('submit_type') ?? ''] ?? 'Pay {amount}'),
+        });
     }
 
     /** @param  array<array-key, mixed>  $form */
@@ -518,22 +528,28 @@ final readonly class CheckoutScreen
         $saved = $this->checkout->savedCards($session->id);
         $all = [...array_map(fn (PaymentMethod $card): string => $card->id, $saved), ...$ways];
         $chosen = in_array(Html::text($form, 'way'), $all, true) ? Html::text($form, 'way') : $all[0];
-        $written = '<fieldset><legend>How to pay</legend>';
+        $written = '<fieldset><legend>'.Html::e(Words::in('How to pay')).'</legend>';
         foreach ($saved as $card) {
             [$brand, $last4] = TestCards::details($card->testCard);
-            $name = ucfirst($brand).' ending in '.$last4;
+            $name = Words::in('{name} ending in {digits}', ['name' => ucfirst($brand), 'digits' => $last4]);
             $written .= '<label class="choice"><input type="radio" name="way" value="'.$card->id.'"'.($card->id === $chosen ? ' checked' : '').'><span>'.Html::e($name).'</span></label>'
-                .(Html::text($session->map('saved_payment_method_options'), 'payment_method_remove') === 'enabled' ? '<p><button name="do" value="forget:'.$card->id.'" formnovalidate>Remove '.Html::e($name).'</button></p>' : '');
+                .(Html::text($session->map('saved_payment_method_options'), 'payment_method_remove') === 'enabled' ? '<p><button name="do" value="forget:'.$card->id.'" formnovalidate>'.Html::e(Words::in('Remove').' '.$name).'</button></p>' : '');
         }
         $accounts = '';
         foreach ($ways as $way) {
             $written .= '<label class="choice"><input type="radio" name="way" value="'.$way.'"'.($way === $chosen ? ' checked' : '').'><span>'.Html::e(CardForm::nameOf($way)).(PaymentTypes::isDebit($way) ? ' <span class="soft">(a test account, whose money comes later)</span>' : '').'</span></label>';
             if (PaymentTypes::isDebit($way)) {
-                $accounts .= Html::select('Test account for '.CardForm::nameOf($way), "account[{$way}]", TestBankAccounts::choices($way), Html::text($form, "account.{$way}") ?: TestBankAccounts::SUCCESS[$way]);
+                $accounts .= Html::select('Test account for '.CardForm::nameOf($way), "account[{$way}]", self::accounts($session, $way), Html::text($form, "account.{$way}") ?: TestBankAccounts::SUCCESS[$way]);
             }
         }
 
         return "{$written}</fieldset>".($accounts === '' ? '' : "<div class=\"only for-debit\">{$accounts}</div>").(in_array(PaymentTypes::CARD, $ways, true) ? '<div class="only for-card">'.Html::card($form).Html::field('Name on the card', 'name', Html::text($form, 'name'), ['autocomplete' => 'cc-name', 'data-late' => 1]).'</div>' : '');
+    }
+
+    /** @return array<string, string> The test accounts to choose from. Stripe does not say how a subscription begins while it waits for microdeposits. */
+    private static function accounts(Record $session, string $way): array
+    {
+        return TestBankAccounts::choices($way) + ($way === PaymentTypes::BANK_ACCOUNT && $session->text('mode') !== 'subscription' ? ['pm_usBankAccount_failMicrodeposits' => 'Waits until the customer verifies it with microdeposits'] : []);
     }
 
     private function shipping(Record $session): string
@@ -543,14 +559,14 @@ final readonly class CheckoutScreen
             return '';
         }
         $chosen = Html::text($session->map('shipping_cost'), 'shipping_rate');
-        $written = '<fieldset><legend>Delivery option</legend>';
+        $written = '<fieldset><legend>'.Html::e(Words::in('Delivery option')).'</legend>';
         foreach ($options as $option) {
             $rate = $this->library->onAnyAccount('shipping_rate', Html::text($option, 'shipping_rate'));
             $written .= '<label class="choice"><input type="radio" name="rate" data-send="shipping" value="'.Html::e($rate->id ?? '').'"'.($rate?->id === $chosen ? ' checked' : '').'><span>'.Html::e($rate?->text('display_name') ?? '').'</span><span>'
                 .Html::e(Html::money(Html::number($option, 'shipping_amount'), $session->text('currency') ?? '')).'</span></label>';
         }
 
-        return $written.(count($options) > 1 ? '<button name="do" value="shipping" formnovalidate>Update the total</button>' : '').'</fieldset>';
+        return $written.(count($options) > 1 ? '<button name="do" value="shipping" formnovalidate>'.Html::e(Words::language() === 'en' ? 'Update the total' : Words::in('Update')).'</button>' : '').'</fieldset>';
     }
 
     /** @param  array<array-key, mixed>  $form */
@@ -564,12 +580,18 @@ final readonly class CheckoutScreen
         if ($type === 'dropdown') {
             $options = array_column(Tree::map(is_array($field) ? $field : [], 'dropdown.options'), 'label', 'value');
 
-            return Html::select(Html::text($field, 'label.custom'), "fields[{$key}]", array_filter($options, is_string(...)), $value, $isRequired);
+            return self::named(Html::text($field, 'label.custom'), Html::select('{label}', "fields[{$key}]", array_filter($options, is_string(...)), $value, $isRequired));
         }
 
-        return Html::field(Html::text($field, 'label.custom'), "fields[{$key}]", $value, array_filter([
+        return self::named(Html::text($field, 'label.custom'), Html::field('{label}', "fields[{$key}]", $value, array_filter([
             'inputmode' => $type === 'numeric' ? 'numeric' : '', 'minlength' => Html::text($field, "{$type}.minimum_length"), 'maxlength' => Html::text($field, "{$type}.maximum_length"),
-        ], fn (string $one): bool => $one !== ''), $isRequired);
+        ], fn (string $one): bool => $one !== ''), $isRequired));
+    }
+
+    /** A field with the name that the application gave it, which no page translates. */
+    private static function named(string $label, string $field): string
+    {
+        return str_replace('{label}</label>', Html::e($label).'</label>', str_replace('{label} <span', Html::e($label).' <span', $field));
     }
 
     private function message(Record $session, string $name): string

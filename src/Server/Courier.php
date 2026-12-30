@@ -16,6 +16,9 @@ final class Courier
     /** Stripe does not say how long it waits. */
     private const SECONDS = 10;
 
+    /** But not for an answer that it needs. @link https://docs.stripe.com/issuing/controls/real-time-authorizations */
+    private const SECONDS_TO_DECIDE = 2;
+
     /**
      * By socket. The secure name is null once the connection is secure, and when it does not have to be.
      *
@@ -46,7 +49,7 @@ final class Courier
             ."Stripe-Signature: {$webhook->signature}\r\n"
             .'Content-Length: '.strlen($webhook->payload)."\r\n"
             ."Connection: close\r\n\r\n{$webhook->payload}";
-        $this->connect($delivery, $request, $address->sockets, microtime(true) + self::SECONDS, $address->secureName);
+        $this->connect($delivery, $request, $address->sockets, microtime(true) + self::secondsFor($delivery), $address->secureName);
     }
 
     /** @return list<resource> */
@@ -110,7 +113,7 @@ final class Courier
         if ($isClosed || self::isWhole($answer)) {
             $this->close($id);
             $status = self::status($answer);
-            $this->end($trip['delivery'], $status, $status === null ? 'the application closed the connection without an answer' : null);
+            $this->end($trip['delivery'], $status, $status === null ? 'the application closed the connection without an answer' : null, $answer);
 
             return;
         }
@@ -126,7 +129,7 @@ final class Courier
                 $this->close($id);
             } elseif ($until <= $now) {
                 $this->close($id);
-                $this->end($delivery, null, 'the application took longer than '.self::SECONDS.' seconds');
+                $this->end($delivery, null, 'the application took longer than '.self::secondsFor($delivery).' seconds');
             }
         }
     }
@@ -168,9 +171,14 @@ final class Courier
         unset($this->trips[$id]);
     }
 
-    private function end(Delivery $delivery, ?int $status, ?string $error): void
+    private static function secondsFor(Delivery $delivery): int
     {
-        $delivery->end($status, $error);
+        return $delivery->isQuestion() ? self::SECONDS_TO_DECIDE : self::SECONDS;
+    }
+
+    private function end(Delivery $delivery, ?int $status, ?string $error, string $response = ''): void
+    {
+        $delivery->end($status, $error, $response);
         if ($this->log !== null) {
             @fwrite($this->log, $delivery->describe()."\n");
         }

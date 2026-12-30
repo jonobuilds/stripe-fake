@@ -17,6 +17,9 @@ Stripe does not always do what its documentation says. These cases were found by
 | A payment whose card was detached before it was confirmed | 400 `payment_method_unexpected_state`, and the payment loses its card |
 | `amount_refunded` of a charge on 2023-08-16 | includes money that was authorised but never captured |
 | `description` and `metadata` of a charge | copied from the payment when the charge is made. Later changes do not reach it |
+| Another refund after one failed | 400 without a code, also for the rest of the money |
+| `error_on_requires_action` with the payment methods of your Dashboard | 400 without a code. It needs a payment that names its types |
+| Confirming a payment again while authentication waits | it keeps waiting, also with `off_session`. Stripe sends `payment_intent.requires_action` again only when `setup_future_usage` changed |
 | `last_payment_error` | gone once the payment waits for authentication or is cancelled |
 | Creating a charge without a payment | refused for every card, on every API version: 400 without a code for a token or a payment method, and 402 `missing` for a customer alone |
 | The largest amount on one card | 999,999,999,999 for every card, although the documentation gives American Express less |
@@ -31,7 +34,9 @@ Stripe does not always do what its documentation says. These cases were found by
 | Situation | What Stripe does |
 | --- | --- |
 | A card of another customer | 400 without a code. A payment without any customer gets `parameter_missing` for `source` |
-| A card that has paid or was declined, and is not attached to a customer | it cannot be used again, even for the same payment: 400 without a code |
+| A card that has paid or was declined, and is not attached to a customer | it cannot be used again, even for the same payment: 400 without a code. The same goes for one that an unfinished payment or setup names |
+| `pm_card_authenticationRequiredOnSetup` after setup | on-session payments still ask for authentication, although one of the two tables on the testing page says otherwise |
+| Setting up `pm_card_authenticationRequiredOnSetup` with `usage=on_session` | succeeds without authentication |
 | A card that was set up without a customer | it can only be attached to one: 400 without a code for anything else |
 | Choosing a default card that is not attached | 400 without a code |
 | Setting up `pm_card_chargeCustomerFail` | succeeds, although every payment is then declined |
@@ -52,6 +57,14 @@ Stripe does not always do what its documentation says. These cases were found by
 | `pm_usBankAccount_success` with `verification_method=microdeposits` | needs no microdeposits. Only `pm_usBankAccount_failMicrodeposits` waits for them |
 | Deleting a customer who still has cash | 400 without a code |
 | `latest_charge` of a payment by Bacs, in the answer that begins it | the charge. Stripe adds it a moment later, and answers null at first |
+| A direct debit that is refunded while it is `processing` | allowed. The refund is `pending`, and fails when the debit does |
+| The balance transaction of a dispute | in the currency of your account, without an `exchange_rate` |
+| A default bank account that cannot pay in the currency of a subscription or an invoice | 400 with the param `currency`. With `payment_behavior=default_incomplete` the subscription is made without it |
+| A renewal that the default bank account cannot pay in its currency | it counts as an attempt: the subscription is `past_due` and Stripe plans the next one. The payment has no charge and no error |
+| Paying an invoice with a type that its `payment_method_types` do not name | allowed for `invoices->pay()`, which adds the type |
+| A subscription by `acss_debit` that nobody has confirmed | `incomplete`, with `attempted` true and `attempt_count` 0. With `payment_behavior=error_if_incomplete`: 400 `billing_invalid_mandate` |
+| Any payment by `sofort` | 402 `payment_method_not_available`, because Stripe has discontinued it. A `giropay` payment method can still be made, and no payment takes it |
+| Paying an invoice by `acss_debit` without `mandate` | 400, after `invoice.payment_failed`, and the customer is `delinquent` |
 
 ## Customers
 
@@ -79,6 +92,10 @@ Stripe does not always do what its documentation says. These cases were found by
 | Paying for a change at once without a card | the change is refused, but the canceled payment stays |
 | Leaving a discount out of the list `discounts` | from 2025-09-30.clover no `customer.discount.deleted` is sent |
 | A paused subscription whose invoice is paid | `customer.subscription.resumed` still says `trialing` |
+| Resuming a subscription that paused on request, with `proration_behavior=none` | a new period is billed in full when the unused time was given back, and not at all otherwise |
+| Resuming a paused subscription when its customer has no card, with `resume_on_payment_success` | the request is refused, but the payment that Stripe made for it stays, `canceled` |
+| Marking the invoice of a resume `uncollectible` | the subscription goes on, and `customer.subscription.updated` comes twice |
+| `cancel_at` of a subscription whose schedule ends with `cancel` | null while a pause or a resume is still ahead |
 | `quantity` on a subscription itself | not documented, but it works for a subscription with one item and the billing mode `classic`. Laravel Cashier sends it |
 | `end_behavior` of a schedule | `none` and `renew` are in the specification, and Stripe refuses both: 400 without a code |
 | Setting `cancel_at` before the end of a trial, with the billing mode `classic` | shortens the trial. Taking `cancel_at` away again does not bring the old end back |

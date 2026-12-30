@@ -143,6 +143,44 @@ for (const [type, currency, fields, press, status] of TYPES) {
     });
 }
 
+const PERSON = {'Full name': 'Ada', Email: 'ada@example.com'};
+const HOME = {Address: 'Main 1', City: 'Rio', State: 'RJ', 'Postal code': '20000'};
+const SAVED = [
+    ['blik', {'BLIK code': '123456'}, 'Complete'],
+    ['boleto', {'CPF or CNPJ': '000.000.000-00', ...PERSON, ...HOME}, null],
+    ['crypto', {}, 'Complete'],
+    ['payto', {}, 'Complete'],
+    ['pix', {'CPF or CNPJ': '000.000.000-00', ...PERSON}, 'Complete'],
+    ['upi', {'Full name': 'Ada', ...HOME}, 'Complete'],
+];
+for (const [type, fields, press] of SAVED) {
+    test(`saves ${type} in the Payment Element`, async ({page, app, fake}) => {
+        await page.goto(app.address);
+        const customer = await fake.post('customers');
+        const setup = await fake.post('setup_intents', {customer: customer.id, allowed_payment_method_types: [type]});
+        await start(page, `
+            const elements = stripe.elements({clientSecret: given.secret});
+            elements.create('payment').mount('#one');
+            await new Promise((resolve) => { window.pay = resolve; });
+            const {setupIntent, error} = await stripe.confirmSetup({elements, confirmParams: {return_url: given.back}, redirect: 'if_required'});
+            return error?.message ?? setupIntent.status;
+        `, {secret: setup.client_secret, back: `${app.address}/thanks`});
+        await expect(paymentFields(page).getByText('stripe-fake: use test cards only')).toBeVisible();
+        for (const [label, value] of Object.entries(fields)) {
+            await paymentFields(page).getByLabel(label, {exact: true}).fill(value);
+        }
+        await page.evaluate('window.pay()');
+        if (type === 'crypto') { // The customer connects a wallet at another address.
+            await page.getByRole('button', {name: 'Approve'}).click();
+            await page.waitForURL(/thanks.*redirect_status=succeeded/);
+        } else {
+            press && await bank(page).getByRole('button', {name: press}).click();
+            expect(await answer(page)).toBe('succeeded');
+        }
+        expect(await fake.get(`setup_intents/${setup.id}?expand[]=payment_method`)).toMatchObject({status: 'succeeded', payment_method: {type, customer: customer.id}});
+    });
+}
+
 test('saves PayPal, which the customer approves on its page', async ({page, app, fake}) => {
     await page.goto(app.address);
     const customer = await fake.post('customers');
@@ -312,4 +350,16 @@ test('completes a Checkout Session with the form that has everything, and with a
         expect((await answer(page)).error).toBeUndefined();
         expect(await fake.get(`checkout/sessions/${session.id}`)).toMatchObject({status: 'complete', payment_status: 'paid'});
     }
+});
+
+test('keeps what a seller types in a token', async ({page, app, fake}) => {
+    await page.goto(app.address);
+    const [account, person] = await inPage(page, `
+        const one = await stripe.createToken('account', {business_type: 'company', company: {name: 'Pots'}, tos_shown_and_accepted: true});
+        const other = await stripe.createToken('person', {first_name: 'Ada', dob: {day: 10, month: 12, year: 1985}, relationship: {representative: true}});
+        return [one.token?.id ?? one.error.message, other.token?.id ?? other.error.message];
+    `, {});
+    const made = await fake.post('accounts', {type: 'custom', country: 'US', account_token: account});
+    expect(made).toMatchObject({business_type: 'company', company: {name: 'Pots'}});
+    expect(await fake.post(`accounts/${made.id}/persons`, {person_token: person})).toMatchObject({first_name: 'Ada', dob: {year: 1985}});
 });

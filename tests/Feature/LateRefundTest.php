@@ -5,7 +5,6 @@ declare(strict_types=1);
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
-use Stripe\Exception\InvalidRequestException;
 
 beforeEach(function () {
     $this->fake = StripeFake::install();
@@ -67,16 +66,15 @@ it('counts a pending refund against what is left', function () {
     expect(thrownBy(fn () => stripe()->refunds->create(['payment_intent' => $id]))->getStripeCode())->toBe('charge_already_refunded');
 });
 
-// Stripe test mode, checked on 2026-12-30.
-it('refunds nothing more once a refund has failed', function () {
+// Checked in Stripe test mode on 2026-12-30.
+it('takes no other refund of a payment after one failed', function () {
     $id = paid();
     stripe()->refunds->create(['payment_intent' => $id, 'amount' => 6000]);
     $this->fake->lastRefund()->fails();
 
-    $charge = stripe()->charges->retrieve(stripe()->paymentIntents->retrieve($id)->latest_charge);
-    expect(thrownBy(fn () => stripe()->refunds->create(['payment_intent' => $id, 'amount' => 3000])))->toBeInstanceOf(InvalidRequestException::class)
-        ->and(thrownBy(fn () => stripe()->refunds->create(['payment_intent' => $id])))->toBeInstanceOf(InvalidRequestException::class)
-        ->and($charge->amount_refunded)->toBe(0)->and($charge->refunded)->toBeFalse();
+    expect(refusal(fn () => stripe()->refunds->create(['payment_intent' => $id, 'amount' => 3000]))[0])->toBe(400)
+        ->and(refusal(fn () => stripe()->refunds->create(['payment_intent' => $id]))[0])->toBe(400)
+        ->and(stripe()->paymentIntents->retrieve($id, ['expand' => ['latest_charge']])->latest_charge->amount_refunded)->toBe(0);
 });
 
 it('refuses what cannot happen', function (Closure $act, string $message) {

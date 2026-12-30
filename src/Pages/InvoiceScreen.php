@@ -7,6 +7,7 @@ namespace JonoBuilds\StripeFake\Pages;
 use JonoBuilds\StripeFake\ApiVersion;
 use JonoBuilds\StripeFake\Browser;
 use JonoBuilds\StripeFake\CardDecline;
+use JonoBuilds\StripeFake\Customer;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Invoice;
 use JonoBuilds\StripeFake\Library;
@@ -36,6 +37,7 @@ final readonly class InvoiceScreen
         if ($invoice->isDraft() || $invoice->isDeleted) {
             return Html::say('This invoice has no page yet', 'It is a draft. Finalize it first.', status: 404);
         }
+        Words::speak(self::localeOf($invoice->customer));
         if ($method !== 'POST') {
             return $this->show($invoice, []);
         }
@@ -85,7 +87,7 @@ final readonly class InvoiceScreen
 
     private function approve(Invoice $invoice, PaymentIntent $payment): Answer
     {
-        return CardForm::approve('card', 'To pay: '.Html::money($payment->amount, $invoice->currency));
+        return CardForm::approve('card', Words::in('To pay: {amount}', ['amount' => Html::money($payment->amount, $invoice->currency)]));
     }
 
     /** The payment that the customer can still make on the page. */
@@ -101,11 +103,11 @@ final readonly class InvoiceScreen
     {
         $shown = $this->shown($invoice);
         $number = Html::text($shown, 'number');
-        $written = '<h1>Invoice '.Html::e($number).'</h1><p class="big">'.Html::e(Html::money($invoice->amountDue(), $invoice->currency)).'</p><p>'.Html::e($this->state($invoice)).'</p><dl>';
+        $written = '<h1>'.Html::e(Words::in('Invoice {number}', ['number' => $number])).'</h1><p class="big">'.Html::e(Html::money($invoice->amountDue(), $invoice->currency)).'</p><p>'.Html::e($this->state($invoice)).'</p><dl>';
         foreach ($this->facts($shown) as $name => $value) {
             $written .= Html::row($name, $value);
         }
-        $written .= '</dl><h2>What it is for</h2><ul class="rows">';
+        $written .= '</dl><h2>'.Html::e(Words::in('What it is for')).'</h2><ul class="rows">';
         foreach (Tree::map($shown, 'lines.data') as $line) {
             $written .= '<li class="row"><span>'.Html::e(Html::text($line, 'description')).'<br><span class="soft">'.Html::e(self::period($line)).'</span></span><span>'.Html::e(Html::money(Html::number($line, 'amount'), $invoice->currency)).'</span></li>';
         }
@@ -118,25 +120,25 @@ final readonly class InvoiceScreen
             $written .= Html::text($shown, $name) === '' ? '' : '<p class="soft">'.nl2br(Html::e(Html::text($shown, $name))).'</p>';
         }
         $charge = $invoice->payment?->latestCharge;
-        $written .= '<p><a href="/invoice/'.$invoice->id.'/pdf">Invoice as a PDF</a>'.($invoice->status === 'paid' && $charge !== null ? ' &nbsp; <a href="/receipts/payment/'.$charge->id.'">Receipt</a>' : '').'</p>';
+        $written .= '<p><a href="/invoice/'.$invoice->id.'/pdf">'.Html::e(Words::in('Invoice as a PDF')).'</a>'.($invoice->status === 'paid' && $charge !== null ? ' &nbsp; <a href="/receipts/payment/'.$charge->id.'">'.Html::e(Words::in('Receipt')).'</a>' : '').'</p>';
         if ($this->payable($invoice) === null) {
-            return Html::page("Invoice {$number}", Html::problem($problem).$written, isNarrow: true);
+            return Html::page(Words::in('Invoice {number}', ['number' => $number]), Html::problem($problem).$written, isNarrow: true);
         }
         $isWaiting = $invoice->payment?->status === 'requires_action';
 
-        return Html::page("Invoice {$number}", '<div class="two"><section>'.$written.'</section><section class="box"><h2>Pay this invoice</h2>'.Html::problem($problem)
+        return Html::page(Words::in('Invoice {number}', ['number' => $number]), '<div class="two"><section>'.$written.'</section><section class="box"><h2>'.Html::e(Words::in('Pay this invoice')).'</h2>'.Html::problem($problem)
             ."<form method=\"post\" action=\"/i/{$invoice->id}\">".($isWaiting ? '<p>The bank still waits for the customer to authenticate the card.</p>' : Html::card($form))
-            .'<button class="main wide" name="do" value="pay">'.($isWaiting ? 'Go to the bank' : 'Pay '.Html::e(Html::money($invoice->amountDue(), $invoice->currency))).'</button></form></section></div>');
+            .'<button class="main wide" name="do" value="pay">'.($isWaiting ? 'Go to the bank' : Html::e(Words::in('Pay {amount}', ['amount' => Html::money($invoice->amountDue(), $invoice->currency)]))).'</button></form></section></div>');
     }
 
     private function state(Invoice $invoice): string
     {
         return match (true) {
-            $invoice->status === 'paid' => 'Paid',
-            $invoice->status === 'void' => 'Void, so nobody has to pay it',
-            $invoice->isAwaited => 'The money is on its way',
-            $invoice->dueDate !== null => 'Due on '.Html::date($invoice->dueDate),
-            default => 'Not paid yet',
+            $invoice->status === 'paid' => Words::in('Paid'),
+            $invoice->status === 'void' => Words::language() === 'en' ? 'Void, so nobody has to pay it' : Words::in('Void'),
+            $invoice->isAwaited => Words::in('The money is on its way'),
+            $invoice->dueDate !== null => Words::in('Due on {date}', ['date' => Html::date($invoice->dueDate)]),
+            default => Words::in('Not paid yet'),
         };
     }
 
@@ -184,7 +186,7 @@ final readonly class InvoiceScreen
     {
         [$start, $end] = [Html::number($line, 'period.start'), Html::number($line, 'period.end')];
 
-        return $end > $start ? Html::date($start).' to '.Html::date($end) : '';
+        return $end > $start ? Words::in('{start} to {end}', ['start' => Html::date($start), 'end' => Html::date($end)]) : '';
     }
 
     public function file(Invoice $invoice): Answer
@@ -192,11 +194,13 @@ final readonly class InvoiceScreen
         if ($invoice->isDraft() || $invoice->isDeleted) {
             return Html::say('This invoice has no file yet', 'It is a draft. Finalize it first.', status: 404);
         }
+        // A file has no browser to ask, so without a language of the customer it is in English.
+        Words::speak(self::localeOf($invoice->customer) ?? 'en');
         $shown = $this->shown($invoice);
         $number = Html::text($shown, 'number');
-        $pdf = (new Pdf)->row('Invoice '.$number, size: 20, isBold: true)->row('Made by stripe-fake for a test. This is no real invoice.', size: 9)->space();
+        $pdf = (new Pdf)->row(Words::in('Invoice {number}', ['number' => $number]), size: 20, isBold: true)->row('Made by stripe-fake for a test. This is no real invoice.', size: 9)->space();
         foreach (['Status' => $this->state($invoice)] + $this->facts($shown) as $name => $value) {
-            $pdf->row("{$name}: {$value}");
+            $pdf->row(Words::in($name).": {$value}");
         }
         $pdf->space();
         foreach (Tree::map($shown, 'lines.data') as $line) {
@@ -205,7 +209,7 @@ final readonly class InvoiceScreen
         }
         $pdf->space();
         foreach ($this->sums($shown) as $name => $amount) {
-            $pdf->row($name, Html::money($amount, $invoice->currency), isBold: $name === 'To pay' || $name === 'Total');
+            $pdf->row(Words::in($name), Html::money($amount, $invoice->currency), isBold: $name === 'To pay' || $name === 'Total');
         }
         foreach (['description', 'footer'] as $name) {
             if (Html::text($shown, $name) !== '') {
@@ -218,17 +222,24 @@ final readonly class InvoiceScreen
 
     public function creditNote(Record $note): Answer
     {
+        Words::speak(self::localeOf($this->library->find('customer', $note->text('customer') ?? '', $note->account)) ?? 'en');
         $shown = $note->toArray(ApiVersion::newest());
         $currency = Html::text($shown, 'currency');
-        $pdf = (new Pdf)->row('Credit note '.Html::text($shown, 'number'), size: 20, isBold: true)->row('Made by stripe-fake for a test. This is no real credit note.', size: 9)->space()
-            ->row('Date: '.Html::date($note->created))->row('For invoice: '.($this->invoiceNumber($note) ?? ''))->row('Status: '.Html::text($shown, 'status'))->space();
+        $pdf = (new Pdf)->row(Words::in('Credit note {number}', ['number' => Html::text($shown, 'number')]), size: 20, isBold: true)->row('Made by stripe-fake for a test. This is no real credit note.', size: 9)->space()
+            ->row(Words::in('Date').': '.Html::date($note->created))->row((Words::language() === 'en' ? 'For invoice: ' : '').Words::in(Words::language() === 'en' ? '{number}' : 'Invoice {number}', ['number' => $this->invoiceNumber($note) ?? '']))->row(Words::in('Status').': '.Html::text($shown, 'status'))->space();
         foreach (Tree::map($shown, 'lines.data') as $line) {
             $line = $line instanceof Record ? $line->toArray(ApiVersion::newest()) : $line;
             $pdf->row(Html::text($line, 'description'), Html::money(Html::number($line, 'amount'), $currency));
         }
-        $pdf->space()->row('Total', Html::money(Html::number($shown, 'total'), $currency), isBold: true);
+        $pdf->space()->row(Words::in('Total'), Html::money(Html::number($shown, 'total'), $currency), isBold: true);
 
         return $pdf->answer('Credit-note-'.Html::text($shown, 'number'));
+    }
+
+    /** The first of the languages that the customer prefers. @link https://docs.stripe.com/invoicing/customize#customer-language */
+    private static function localeOf(mixed $customer): ?string
+    {
+        return $customer instanceof Customer ? $customer->locales[0] ?? null : null;
     }
 
     private function invoiceNumber(Record $note): ?string
@@ -248,14 +259,15 @@ final readonly class InvoiceScreen
         if ($shown === null || ! Tree::get($shown, 'paid')) {
             return Html::say('There is no receipt', 'This payment did not go through.', status: 404);
         }
+        Words::speak(self::localeOf($this->library->find('customer', $payment->customer ?? '', $payment->account)));
         $currency = $payment->currency;
         $back = Html::number($shown, 'amount_refunded');
         $method = Html::text($shown, 'payment_method_details.type');
         $last4 = Html::text($shown, "payment_method_details.{$method}.last4");
 
-        return Html::page('Receipt', '<div class="box"><h1>Receipt</h1><p class="big">'.Html::e(Html::money(Html::number($shown, 'amount_captured'), $currency)).'</p><dl>'
+        return Html::page('Receipt', '<div class="box"><h1>'.Html::e(Words::in('Receipt')).'</h1><p class="big">'.Html::e(Html::money(Html::number($shown, 'amount_captured'), $currency)).'</p><dl>'
             .Html::row('Paid on', Html::date(Html::number($shown, 'created')))
-            .Html::row('Paid with', trim(CardForm::nameOf($method).' '.($last4 === '' ? '' : "ending in {$last4}")))
+            .Html::row('Paid with', $last4 === '' ? CardForm::nameOf($method) : Words::in('{name} ending in {digits}', ['name' => CardForm::nameOf($method), 'digits' => $last4]))
             .(Html::text($shown, 'description') === '' ? '' : Html::row('For', Html::text($shown, 'description')))
             .($back === 0 ? '' : Html::row('Refunded', Html::money($back, $currency)))
             .Html::row('Payment', $payment->id).'</dl></div>', isNarrow: true);

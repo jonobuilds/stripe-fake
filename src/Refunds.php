@@ -35,6 +35,7 @@ final class Refunds implements Deadlines, Endpoints
         public readonly OutcomeQueue $outcomes = new OutcomeQueue,
     ) {
         $payments->afterRelease = fn (Refund $refund): Refund => $this->refunds[$refund->id] = $refund;
+        $payments->afterDebit = $this->debitEnded(...);
     }
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -56,7 +57,7 @@ final class Refunds implements Deadlines, Endpoints
             throw UnsupportedRequest::detail($request->method, $request->path, 'the transfer_data parameter');
         }
 
-        $params = Parameters::read($request, $version, self::CREATE, ['amount', 'charge', 'metadata', 'payment_intent', 'reason', 'refund_application_fee', 'reverse_transfer']);
+        $params = Parameters::read($request, $version, self::CREATE, ['amount', 'charge', 'instructions_email', 'metadata', 'payment_intent', 'reason', 'refund_application_fee', 'reverse_transfer']);
         $reason = $params->oneOf('reason', ['duplicate', 'fraudulent', 'requested_by_customer']);
         $metadata = $params->map('metadata');
         $given = $params->string('amount');
@@ -64,9 +65,6 @@ final class Refunds implements Deadlines, Endpoints
 
         $payment = $this->payment($params, $request);
         $type = $payment->latestCharge?->type() ?? PaymentTypes::CARD;
-        if ($type === PaymentTypes::CASH) {
-            throw $params->unsupported("a refund of a payment by {$type}, which goes to the cash of the customer,");
-        }
         if ($type === PaymentTypes::INTERAC) { // "You can't create refunds in the API or in the Dashboard for these payments."
             throw StripeError::rule('A payment by Interac is refunded on a reader, with the card that paid. Use refund_payment of the reader.');
         }
@@ -75,6 +73,9 @@ final class Refunds implements Deadlines, Endpoints
         $isReversing = $params->boolean('reverse_transfer');
         $isRefundingFee = $params->boolean('refund_application_fee');
         $this->ensurePossible($payment, $amount, $isReversing, $isRefundingFee);
+
+        $email = $payment->latestCharge === null || ! Refund::asksCustomer($type) ? null : $this->payments->emailOf($payment) ?? $params->string('instructions_email')
+            ?? throw StripeError::refusedValue("Stripe asks the customer by email where the money of a payment by {$type} should go. Give the customer an email address, or send instructions_email.");
 
         $planned = $this->outcomes->take();
         if ($planned?->outcome === Outcome::IsRejected) {
@@ -86,10 +87,12 @@ final class Refunds implements Deadlines, Endpoints
         $refund = new Refund($payment, $amount, $reason, Metadata::merge([], $metadata));
         // Without a card the bank or the provider gets the money later. Checked in Stripe test mode on 2026-12-29.
         if (! $refund->isByCard() || $planned?->outcome === Outcome::StaysPending || ($planned === null && $this->payments->cardOf($payment) === TestCards::PENDING_REFUND)) {
-            $refund->status = 'pending';
+            $refund->status = $email === null ? 'pending' : 'requires_action';
+            $refund->askedAt = $email;
             $refund->wasPending = true;
             $refund->isStuck = $planned !== null;
         }
+        $refund->waitsForCharge = $payment->status === 'processing';
         $this->give($refund, $isReversing, $isRefundingFee);
 
         return new Response(200, $refund->toArray($version), isLost: $planned?->outcome === Outcome::SucceedsButLosesResponse);
@@ -130,7 +133,7 @@ final class Refunds implements Deadlines, Endpoints
             $this->disputes->ensureRefundable($payment->latestCharge);
             Connect::ensureRefundable($payment->latestCharge, $amount, $isReversing, $isRefundingFee);
             if ($isReversing) {
-                $this->connect->ensureReturnable($payment->latestCharge, $amount, $payment->amountReceived, $this->total($payment, isFailed: false) + $amount === $payment->amountReceived);
+                $this->connect->ensureReturnable($payment->latestCharge, $amount, $this->taken($payment), $this->total($payment) + $amount === $this->taken($payment));
             }
         }
     }
@@ -142,12 +145,14 @@ final class Refunds implements Deadlines, Endpoints
         $charge = $payment->latestCharge;
         if ($charge !== null) {
             $charge->addRefund($refund);
-            $isLast = $this->total($payment, isFailed: false) === $payment->amountReceived;
-            $this->connect->giveBack($refund, $charge, $payment->amountReceived, $isLast, $isReversing, $isRefundingFee);
+            $isLast = $this->total($payment) === $this->taken($payment);
+            $this->connect->giveBack($refund, $charge, $this->taken($payment), $isLast, $isReversing, $isRefundingFee);
             if ($refund->isByCard()) {
                 $this->events->charge($payment);
             }
-            $this->balance->add($refund->balanceTransaction, 'refund', $refund->id, -$refund->amount, $payment->currency, $refund->about(), $payment->account, $charge->isAvailable);
+            if (! $refund->waitsForCharge) {
+                $this->takeFromBalance($refund, $charge);
+            }
         }
         $this->events->refundCreated($refund);
         if ($charge !== null && ! $refund->isByCard()) {
@@ -191,7 +196,7 @@ final class Refunds implements Deadlines, Endpoints
     }
 
     /** @link https://docs.stripe.com/api/refunds/cancel */
-    public function cancel(RecordedRequest $request, string $id, ApiVersion $version): never
+    public function cancel(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
         Parameters::read($request, $version, self::CANCEL, []);
 
@@ -199,7 +204,51 @@ final class Refunds implements Deadlines, Endpoints
             throw UnsupportedRequest::detail($request->method, $request->path, 'the refund of a payment that a transfer made');
         }
 
-        throw StripeError::refundNotCancelable($this->find($id, $request));
+        $refund = $this->find($id, $request);
+        if ($refund->status !== 'requires_action') {
+            throw StripeError::refundNotCancelable($refund);
+        }
+        $before = clone $refund;
+        $refund->cancel();
+        $this->returned($refund);
+        $this->events->refundChanged($before, $refund);
+
+        return new Response(200, $refund->toArray($version));
+    }
+
+    private function takeFromBalance(Refund $refund, Charge $charge): void
+    {
+        $earlier = 0;
+        foreach ($this->made() as $other) {
+            if ($other === $refund) {
+                break;
+            }
+            $earlier += $other->payment === $refund->payment && $other->counts() ? $other->amount : 0;
+        }
+        $this->balance->move('refund', $refund->balanceTransaction, 'refund', $refund->id, -$refund->amount, $refund->payment->currency, $refund->about(), $refund->payment->account, $charge->isAvailable, earlier: $earlier, settles: $refund->payment->settlesIn);
+    }
+
+    /**
+     * The money of a bank debit came, or did not, and with it the refunds that waited for it. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/payments/sepa-debit#refunds
+     */
+    private function debitEnded(PaymentIntent $payment, bool $isPaid): void
+    {
+        foreach ($this->made() as $refund) {
+            if ($refund->payment !== $payment || ! $refund->waitsForCharge || $payment->latestCharge === null) {
+                continue;
+            }
+            if ($isPaid) {
+                $refund->waitsForCharge = false;
+                $this->takeFromBalance($refund, $payment->latestCharge);
+
+                continue;
+            }
+            $before = clone $refund;
+            $refund->fail('unknown');
+            $this->events->refundChanged($before, $refund, isNamed: false);
+        }
     }
 
     /** @param  callable(Refund): void  $change */
@@ -243,6 +292,7 @@ final class Refunds implements Deadlines, Endpoints
         $isLate = ! $refund->isRelease && $refund->isByCard() && $this->payments->cardOf($refund->payment) === TestCards::REFUND_FAILS;
 
         return match (true) {
+            $refund->waitsForCharge => null, // debitEnded() tells how it goes on.
             // "If your balance remains insufficient for 45 days, the refund fails"
             $refund->isStuck && $refund->status === 'pending' => [45 * self::DAY, fn (Refund $refund) => $refund->fail('insufficient_funds')],
             $refund->status === 'pending' => [$refund->isByCard() ? 120 : 5, $succeeds],
@@ -264,8 +314,9 @@ final class Refunds implements Deadlines, Endpoints
     /** The bank sent the money of a refund back. */
     public function returned(Refund $refund): void
     {
-        if ($refund->failure !== null) {
-            $this->balance->add($refund->failure['failure_balance_transaction'], 'refund_failure', $refund->id, $refund->amount, $refund->payment->currency, "Credit for failed refund {$refund->id}", $refund->payment->account);
+        if (isset($refund->failure['failure_balance_transaction'])) {
+            // Checked in Stripe test mode on 2026-12-30.
+            $this->balance->move('return', $refund->failure['failure_balance_transaction'], 'refund_failure', $refund->id, $refund->amount, $refund->payment->currency, "Credit for failed refund {$refund->id}", $refund->payment->account, undoes: $refund->balanceTransaction);
             $this->events->charge($refund->payment, isSilent: true); // Only the refund has an event. Checked in Stripe test mode on 2026-12-30.
         }
     }
@@ -319,27 +370,26 @@ final class Refunds implements Deadlines, Endpoints
      */
     private function refundable(PaymentIntent $payment, ?int $amount, Parameters $params): int
     {
-        if ($payment->status === 'processing') {
-            throw $params->unsupported('refunding a processing payment, which depends on the payment method,');
+        $isOnItsWay = $payment->status === 'processing' && PaymentTypes::isDebit($payment->latestCharge?->type() ?? '');
+        if ($payment->status === 'processing' && ! $isOnItsWay) {
+            throw $params->unsupported('refunding a processing payment that is no direct debit');
         }
-        if ($payment->status !== 'succeeded' && $payment->amountReceived === 0) { // With multicapture a part can come back before the rest is captured.
+        if (! $isOnItsWay && $payment->status !== 'succeeded' && $payment->amountReceived === 0) { // With multicapture a part can come back before the rest is captured.
             throw StripeError::nothingToRefund($payment);
         }
         if ($payment->refundRefusal !== null) {
             throw StripeError::refundRefused($payment->refundRefusal);
         }
 
-        $failed = $this->total($payment, isFailed: true);
-        $left = $payment->amountReceived - $this->total($payment, isFailed: false);
-
-        if ($failed > 0) {
-            // Even for another part of the money. Checked in Stripe test mode on 2026-12-30, with cards.
-            throw PaymentTypes::isCard($payment->latestCharge?->type() ?? PaymentTypes::CARD)
-                ? StripeError::rule('This payment cannot be refunded because an earlier refund of it failed. Send the money to the customer in another way.')
-                : $params->unsupported('refunding a payment again after its refund failed, which Stripe does not document,');
+        // Also for money that was never refunded. Checked in Stripe test mode on 2026-12-30.
+        foreach ($this->made() as $refund) {
+            if ($refund->payment === $payment && $refund->status === 'failed') {
+                throw StripeError::refundFailedBefore((string) $payment->latestCharge?->id);
+            }
         }
+        $left = $this->taken($payment) - $this->total($payment);
         if ($left === 0) {
-            throw StripeError::refundRefused('charge_already_refunded');
+            throw $isOnItsWay && $amount === null ? StripeError::refundsPending() : StripeError::refundRefused('charge_already_refunded');
         }
         if ($amount > $left) {
             throw StripeError::refundTooLarge($amount, $left);
@@ -348,12 +398,18 @@ final class Refunds implements Deadlines, Endpoints
         return $amount ?? $left;
     }
 
-    private function total(PaymentIntent $payment, bool $isFailed): int
+    private function total(PaymentIntent $payment): int
     {
         return array_sum(array_map(
-            fn (Refund $refund): int => $refund->payment === $payment && ($refund->status === 'failed') === $isFailed ? $refund->amount : 0,
+            fn (Refund $refund): int => $refund->payment === $payment && $refund->counts() ? $refund->amount : 0,
             $this->made(),
         ));
+    }
+
+    /** All that can be refunded. A bank debit can be refunded before its money is there. */
+    private function taken(PaymentIntent $payment): int
+    {
+        return $payment->status === 'processing' ? $payment->amount : $payment->amountReceived;
     }
 
     /** What a reversed transfer looks like to the connected account. Checked in Stripe test mode on 2026-12-29. */

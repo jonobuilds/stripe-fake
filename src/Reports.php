@@ -5,13 +5,14 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
+use DateTimeZone;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use stdClass;
 
 /**
  * Financial reports, and the queries that Sigma runs on a schedule.
  *
- * Reports were checked in Stripe test mode on 2026-12-29. Sigma follows the documentation, because test mode does not have it.
+ * Reports were checked in Stripe test mode on 2026-12-29. A scheduled query follows the documentation, and running its SQL was compared with Stripe on 2026-12-30.
  *
  * @internal
  *
@@ -29,6 +30,8 @@ final readonly class Reports implements Deadlines, Endpoints
 
     private const QUERY = 'scheduled_query_run';
 
+    private const SAVED = 'sigma.sigma_api_query';
+
     private const PATH = '/v1/reporting/report_';
 
     /** The first moment that the fake has reports about: 2020-01-01. */
@@ -39,7 +42,7 @@ final readonly class Reports implements Deadlines, Endpoints
 
     private const YEAR = 365 * 86400;
 
-    public function __construct(private Library $library, private Events $events, private Files $files) {}
+    public function __construct(private Library $library, private Events $events, private Files $files, private ReportContents $contents, private Sigma $sigma) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -53,6 +56,13 @@ final readonly class Reports implements Deadlines, Endpoints
                 $this->library, $this->events, self::QUERY, '/v1/sigma/scheduled_query_runs', 'sqr', 'scheduled_query_run',
                 create: fn (array $given): array => $given, without: ['create'], called: 'scheduled query run',
             ))->routes(),
+            'POST /v1/sigma/saved_queries/{id}' => function (RecordedRequest $request, ApiVersion $version, string $id): Response {
+                $query = $this->library->record(self::SAVED, $id, $request->account()) ?? throw StripeError::noSuch(404, 'reportingqueryfile', $id, 'id');
+                $given = Parameters::read($request, $version, '', ['expand', 'name', 'sql'], ['expand', 'name', 'sql']); // stripe-php has no method for it, but Stripe's reference has.
+                $query->values = [...$query->values, 'name' => $given->string('name') ?? $query->text('name'), 'sql' => $given->string('sql') ?? $query->text('sql')];
+
+                return new Response(200, ['id' => $id, 'object' => self::SAVED, 'created' => $query->created, 'livemode' => false, ...$query->values]);
+            },
             'GET '.self::PATH.'types' => function (RecordedRequest $request, ApiVersion $version): Response {
                 Input::read($request, $version, 'GET '.self::PATH.'types');
                 $types = array_map(fn (string $id): array => $this->type($id, $request->account())->toArray($version), array_keys(ReportTypes::ALL));
@@ -76,7 +86,7 @@ final readonly class Reports implements Deadlines, Endpoints
         $deadlines = [];
         foreach ($this->library->everywhere(self::RUN) as $run) {
             if ($run->text('status') === 'pending') {
-                $deadlines[] = [$run->created + self::SECONDS, fn () => $this->finish($run, '')];
+                $deadlines[] = [$run->created + self::SECONDS, fn () => $this->finish($run)];
             }
         }
 
@@ -88,8 +98,10 @@ final readonly class Reports implements Deadlines, Endpoints
         return $this->library->onAnyAccount(self::RUN, $id);
     }
 
-    public function finish(Record $run, string $csv): void
+    /** @param  string|null  $csv  What is in it. Worked out from the test when null, as far as the fake knows the type of report. */
+    public function finish(Record $run, ?string $csv = null): void
     {
+        $csv ??= $this->contents->of($run);
         $this->change($run, [
             'status' => 'succeeded',
             'succeeded_at' => Clock::now(),
@@ -103,8 +115,9 @@ final readonly class Reports implements Deadlines, Endpoints
     }
 
     /** Sigma ran a query that someone scheduled in the dashboard. Without an error it has a result. */
-    public function runQuery(string $title, string $sql, string $csv, ?string $error): void
+    public function runQuery(string $title, string $sql, ?string $csv, ?string $error): void
     {
+        $csv ??= $error === null ? $this->sigma->run($sql, null) : '';
         $this->events->begin();
         $id = Id::make('sqr');
         $run = $this->library->add(new Record(self::QUERY, $id, null, [
@@ -118,6 +131,12 @@ final readonly class Reports implements Deadlines, Endpoints
         $this->events->afterwards(function () use ($run): void {
             $this->events->record('sigma.scheduled_query_run.created', $run);
         });
+    }
+
+    /** Someone saved a query in the dashboard. */
+    public function saveQuery(string $name, string $sql): string
+    {
+        return $this->library->add(new Record(self::SAVED, Id::make('qry'), null, ['name' => $name, 'sql' => $sql]))->id;
     }
 
     /**
@@ -171,9 +190,13 @@ final readonly class Reports implements Deadlines, Endpoints
         /** @var array<string, array{string|null, string}> $known */
         static $known = require __DIR__.'/report-columns.php';
         [$takes, $columns] = $known[$name];
-        $unknown = array_diff(array_filter(is_array($asked['columns'] ?? null) ? $asked['columns'] : [], is_string(...)), explode('|', $columns));
+        $given = array_filter(is_array($asked['columns'] ?? null) ? $asked['columns'] : [], is_string(...));
+        $unknown = array_filter($given, fn (string $column): bool => ! in_array(preg_replace('/\[.+]$/s', '[key]', $column), explode('|', $columns), true)); // Any key of the metadata.
         if ($unknown !== []) {
             throw StripeError::rule("Reports of the type {$name} have no columns called \"".implode('", "', $unknown).'". They can have: '.str_replace('|', ', ', $columns).'.');
+        }
+        if (is_string($asked['timezone'] ?? null) && ! in_array($asked['timezone'], DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC), true)) {
+            throw StripeError::refusedValue("'{$asked['timezone']}' is not a time zone. Send one such as Europe/London.", 'parameters[timezone]');
         }
         foreach ($takes === null ? [] : array_diff(array_keys($asked), explode(' ', $takes)) as $parameter) {
             throw StripeError::rule("Reports of the type {$name} do not take parameters[{$parameter}].", "parameters[{$parameter}]");

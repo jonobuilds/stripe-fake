@@ -89,6 +89,32 @@ $client->terminal->readers->refundPayment($reader->id, ['payment_intent' => $pay
 $stripe->reader($reader->id)->presentsCard(); // terminal.reader.action_succeeded
 ```
 
+A card that belongs to Visa or Mastercard as well can be saved with `setup_future_usage`, such as `4242424242424242`. The payment then shows it as `generated_card`. A card of Interac alone cannot be charged later, so it is not saved.
+
+### Two networks in Australia <Badge type="info" text="Since 0.14.0" />
+
+Many Australian cards belong to eftpos and to Visa or Mastercard. Your application can ask for one of them with `payment_method_options[card_present][routing][requested_priority]`, and otherwise the customer chooses. Pass the number of such a card, and the network that they choose:
+
+```php
+$stripe->reader($reader->id)->presentsCard('6280000360000978'); // eftpos alone
+$stripe->reader($reader->id)->presentsCard('4000050360000001', network: 'visa');
+```
+
+A payment through eftpos is captured at once, also with `capture_method` as `manual_preferred`.
+
+### Orders by phone or mail <Badge type="info" text="Since 0.14.0" />
+
+With `moto` in the `process_config`, someone types in the card of a customer who is not there. The payment or the setup has to allow `card`:
+
+```php
+$client->terminal->readers->processPaymentIntent($reader->id, [
+    'payment_intent' => $payment->id,
+    'process_config' => ['moto' => true],
+]);
+
+$stripe->reader($reader->id)->typesCard('5555555555554444');
+```
+
 ### Customers who change their mind
 
 The reader shows a cancel button when your request had `enable_customer_cancellation`. The `cancels` method presses it:
@@ -175,12 +201,14 @@ From stripe-php 24, your application can install its own app on a group of reade
 $stripe->appReview($version->id)->approves(); // or rejects()
 ```
 
+The version number and name come from the file, when it is a real APK. A plan counts the readers of its group that installed the version, and those that are offline wait until `comesOnline()`.
+
 These endpoints follow the documentation only.
 
 ## What is not supported
 
-- `terminal/refunds`, because Stripe does not document its fields. Saving a card of Interac, and the routing of eftpos.
+- `terminal/refunds`. Only the session key of Stripe's own SDK may use it, so your code cannot.
+- A card of Interac or eftpos alone in a SetupIntent, which Stripe does not document.
 - An address in Japan in only one of kana and kanji. Stripe writes the other one, and the fake cannot.
-- Whether a postal code exists, and the provinces of Italy, Spain and Hong Kong. The format of a postal code is checked.
-- How many readers have installed an app, and the version numbers inside its file.
+- Whether a postal code exists. Its format is checked.
 - Readers that you connect with one of Stripe's SDKs. The fake makes the connection token, and the rest happens outside your PHP code.
