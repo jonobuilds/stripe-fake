@@ -52,6 +52,11 @@ final readonly class EventEndpoints implements Endpoints
             throw StripeError::rule('The url of a webhook endpoint has to be a full address, such as https://example.com/webhooks.', 'url', 'url_invalid');
         }
 
+        $version = is_string($given['api_version'] ?? null) ? $given['api_version'] : null;
+        if ($version !== null && ApiVersion::tryFrom($version) === null && ! OlderVersions::has($version)) {
+            throw Exceptions\UnsupportedRequest::detail('POST', '/v1/webhook_endpoints', "the api_version {$version}, which is not one from ".OlderVersions::oldest().' to '.ApiVersion::newest()->value.',');
+        }
+
         $secret = Id::make('whsec');
 
         // Stripe shows the secret once and never says whether an endpoint is for connected accounts. "delivery" is for the Outbox, and no answer has it.
@@ -80,7 +85,7 @@ final readonly class EventEndpoints implements Endpoints
         }
         $all = [];
         foreach (array_reverse($this->events->sent) as $event) {
-            if ($event->account === $request->account()) {
+            if ($event->account === $request->account() && ! $event->isOnlyElsewhere()) {
                 $shown = $event->decoded();
                 $all[is_string($shown->id ?? null) ? $shown->id : ''] = $shown;
             }

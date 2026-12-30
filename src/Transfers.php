@@ -202,11 +202,7 @@ final readonly class Transfers implements Endpoints
         if ($amount < 1) {
             throw StripeError::notAnInteger('amount');
         }
-        $destination = $transfer->text('destination');
-        $account = $destination === null ? null : $this->library->onAnyAccount('account', $destination);
-        if ($account?->is('has_no_reserves') === true && $this->balance->in((string) $transfer->text('currency'), 'available', $destination) < $amount) {
-            throw StripeError::tooLittleBalance();
-        }
+        $this->ensureReversible($transfer, $amount);
         $reversal = $this->reverse($transfer, $amount, null, is_array($given['metadata'] ?? null) ? $given['metadata'] : []);
         if (($given['refund_application_fee'] ?? false) === true) {
             $fee = $this->fees->ofCharge((string) $transfer->text('destination_payment'));
@@ -216,6 +212,16 @@ final readonly class Transfers implements Endpoints
         }
 
         return new Response(200, $reversal->toArray($version));
+    }
+
+    /** Without connected reserves, the account needs to have the money. */
+    public function ensureReversible(Record $transfer, int $amount): void
+    {
+        $destination = $transfer->text('destination');
+        $account = $destination === null ? null : $this->library->onAnyAccount('account', $destination);
+        if ($account?->is('has_no_reserves') === true && $this->balance->in((string) $transfer->text('currency'), 'available', $destination) < $amount) {
+            throw StripeError::tooLittleBalance();
+        }
     }
 
     /**

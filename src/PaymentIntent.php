@@ -30,11 +30,11 @@ final class PaymentIntent
     /** @var array<string, mixed>|null */
     public ?array $lastPaymentError = null;
 
-    /** What the last attempt was made with, for the page of the customer. */
-    public ?string $refusedMethod = null;
-
     /** The payment method that Stripe does not try again by itself, because the bank refused it for good. */
     public ?string $refusedForGood = null;
+
+    /** What the last attempt was made with, for the page of the customer. */
+    public ?string $refusedMethod = null;
 
     /** @var array<string, mixed>|null */
     public ?array $nextAction = null;

@@ -201,7 +201,7 @@ final readonly class SubscriptionTimes
      */
     private function happens(Closure $what): mixed
     {
-        return $this->events->inTimeOf($this->running(), $what);
+        return Clock::atOnce(fn (): mixed => $this->events->inTimeOf($this->running(), $what));
     }
 
     private function inTrial(): Subscription

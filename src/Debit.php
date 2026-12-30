@@ -16,7 +16,7 @@ final readonly class Debit
     /**
      * @param  array{start: int, end: int}  $period  The time that it pays for.
      * @param  int  $length  How long the period would be if it was billed whole.
-     * @param  InvoiceItem|non-empty-list<InvoiceLine>  $source  A tiered price can have several lines.
+     * @param  InvoiceItem|non-empty-list<InvoiceLine>|null  $source  A tiered price can have several lines. Null when the time was not billed, which the classic billing mode gives back all the same.
      * @param  string|null  $invoice  The invoice of the line. An invoice item knows its own.
      * @param  list<array{discount: Discount, amount: int}>  $discounts  What each of them took off the whole period, which nobody gets back.
      * @param  list<Record>  $taxRates  Of its invoice.
@@ -28,7 +28,7 @@ final readonly class Debit
         public string $product,
         public array $period,
         public int $length,
-        private InvoiceItem|array $source,
+        private InvoiceItem|array|null $source,
         private ?string $invoice = null,
         public array $discounts = [],
         private array $taxRates = [],
@@ -76,10 +76,13 @@ final readonly class Debit
     /**
      * How the invoice item of a credit names it. The classic billing mode names an invoice item also when it is on an invoice. Checked in Stripe test mode on 2026-12-30.
      *
-     * @return array<string, mixed>
+     * @return array<string, mixed>|null
      */
-    public function creditedByItem(bool $isClassic): array
+    public function creditedByItem(bool $isClassic): ?array
     {
+        if ($this->source === null) {
+            return null;
+        }
         $line = $this->line();
 
         return ($line === null || $isClassic) && $this->source instanceof InvoiceItem
@@ -98,6 +101,6 @@ final readonly class Debit
             return ['invoice' => (string) $this->invoice, 'invoice_line_items' => array_column($this->source, 'id')];
         }
 
-        return $this->source->invoice === null ? null : ['invoice' => $this->source->invoice->id, 'invoice_line_items' => [$this->source->lineId]];
+        return $this->source?->invoice === null ? null : ['invoice' => $this->source->invoice->id, 'invoice_line_items' => [$this->source->lineId]];
     }
 }

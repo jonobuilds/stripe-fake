@@ -242,6 +242,6 @@ final class InvoiceItem
                 ? array_map(fn (string $discount): array => ['amount' => 0, 'discount' => $discount], $this->countedDiscounts)
                 : array_map(fn (array $one): array => ['amount' => $one['amount'], 'discount' => $one['discount']->id], $this->itemized)]] : []),
             'quantity_decimal' => (string) $this->quantity,
-        ], $version);
+        ], $version) + ($version->isBefore(ApiVersion::March2025) ? ['plan' => $this->price->recurring === null ? null : Plans::of($this->price)->toArray($version)] : []); // Checked in Stripe test mode on 2026-12-30.
     }
 }

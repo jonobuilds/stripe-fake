@@ -93,7 +93,7 @@ final readonly class Reports implements Deadlines, Endpoints
         $this->change($run, [
             'status' => 'succeeded',
             'succeeded_at' => Clock::now(),
-            'result' => $this->files->make($run->account, 'finance_report_run', "{$run->id}.csv", "FinanceReportRun {$run->id}", strlen($csv), Clock::now() + self::YEAR),
+            'result' => $this->files->make($run->account, 'finance_report_run', "{$run->id}.csv", "FinanceReportRun {$run->id}", $csv, Clock::now() + self::YEAR),
         ], 'succeeded');
     }
 
@@ -109,7 +109,7 @@ final readonly class Reports implements Deadlines, Endpoints
         $id = Id::make('sqr');
         $run = $this->library->add(new Record(self::QUERY, $id, null, [
             'data_load_time' => Clock::now() - Clock::now() % 86400,
-            'file' => $error === null ? $this->files->make(null, 'sigma_scheduled_query', "{$id}.csv", $title, strlen($csv), null) : null,
+            'file' => $error === null ? $this->files->make(null, 'sigma_scheduled_query', "{$id}.csv", $title, $csv, null) : null,
             'result_available_until' => Clock::now() + self::YEAR,
             'sql' => $sql,
             'status' => $error === null ? 'completed' : 'failed',

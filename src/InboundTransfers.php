@@ -18,13 +18,16 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
  * @link https://docs.stripe.com/treasury/add-funds#pull-funds-into-your-financial-account-balance
  * @link https://docs.stripe.com/api/v2/money-management/inbound-transfers
  */
-final readonly class InboundTransfers implements Endpoints
+final readonly class InboundTransfers implements Deadlines, Endpoints
 {
     private const KIND = MoneyObjects::MONEY.'inbound_transfer';
 
     private const PATH = '/v2/money_management/inbound_transfers';
 
     private const REASONS = ['bank_account_closed', 'bank_account_not_found', 'bank_debit_could_not_be_processed', 'bank_debit_not_authorized', 'insufficient_funds'];
+
+    /** "Pull funds from your external bank account: 3–5 business days" https://docs.stripe.com/treasury/add-funds */
+    private const DAYS = 5;
 
     public function __construct(private MoneyObjects $objects, private MoneyAccounts $money, private PayoutMethods $methods) {}
 
@@ -104,6 +107,29 @@ final readonly class InboundTransfers implements Endpoints
         $this->money->settle($transfer, ['inbound_pending' => -$this->value($transfer)]);
     }
 
+    /**
+     * What happens to a transfer once the bank has had its time. The numbers of accounts that fail or send a payout back do so here too.
+     *
+     * @link https://docs.stripe.com/global-payouts/testing#test-bank-account-numbers
+     */
+    public function deadlines(): array
+    {
+        $all = [];
+        foreach ($this->objects->library->everywhere(self::KIND) as $transfer) {
+            $id = Tree::get($transfer->values, 'from.payment_method.us_bank_account');
+            $method = $this->objects->library->onAnyAccount(PayoutMethods::KIND, is_string($id) ? $id : '');
+            $outcome = $method === null ? 'succeeds' : PayoutCountries::outcome($method);
+            $end = $transfer->created + self::DAYS * 86400;
+            if ($this->last($transfer) === 'bank_debit_queued') {
+                $all[] = [$end, fn () => $outcome === 'failed' ? $this->fail($transfer, 'bank_debit_could_not_be_processed') : $this->succeed($transfer)];
+            } elseif ($this->last($transfer) === 'bank_debit_succeeded' && $outcome === 'returned') {
+                $all[] = [$end + 86400, fn () => $this->return($transfer, 'bank_debit_could_not_be_processed')];
+            }
+        }
+
+        return $all;
+    }
+
     /** "The original transaction has been reversed." */
     public function return(Record $transfer, string $reason): void
     {
@@ -132,12 +158,18 @@ final readonly class InboundTransfers implements Endpoints
         $this->objects->tell($transfer, $type, self::PATH, isAsked: $isAsked);
     }
 
-    private function ensure(Record $transfer, string $last): void
+    private function last(Record $transfer): string
     {
         $history = $transfer->map('transfer_history');
         $entry = end($history);
-        if (! is_array($entry) || $entry['type'] !== $last) {
-            throw new StripeFakeException("The inbound transfer {$transfer->id} is at ".(is_array($entry) && is_string($entry['type']) ? $entry['type'] : 'nothing').", and this only happens after {$last}.");
+
+        return is_array($entry) && is_string($entry['type'] ?? null) ? $entry['type'] : 'nothing';
+    }
+
+    private function ensure(Record $transfer, string $last): void
+    {
+        if ($this->last($transfer) !== $last) {
+            throw new StripeFakeException("The inbound transfer {$transfer->id} is at {$this->last($transfer)}, and this only happens after {$last}.");
         }
     }
 

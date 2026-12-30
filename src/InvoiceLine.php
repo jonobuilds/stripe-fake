@@ -204,7 +204,10 @@ final class InvoiceLine
         ], $version);
 
         // The specification still lists the subscription, but Stripe test mode has it in the parent alone. Checked on 2026-12-28.
-        return $version->isBefore(ApiVersion::March2025) ? $line : array_diff_key($line, ['subscription' => 1]);
+        // Its plan is in no specification, and older versions show it. Checked on 2026-12-30.
+        return $version->isBefore(ApiVersion::March2025)
+            ? $line + ['plan' => $price->recurring === null ? null : Plans::of($price)->toArray($version)]
+            : array_diff_key($line, ['subscription' => 1]);
     }
 
     /**

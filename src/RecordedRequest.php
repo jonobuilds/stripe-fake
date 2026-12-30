@@ -60,8 +60,7 @@ final readonly class RecordedRequest
         // Before 22.1.0, stripe-php only looked at the setting for every client: https://github.com/stripe/stripe-php/blob/master/CHANGELOG.md
         $looksAtClient = version_compare(Stripe::VERSION, '22.1.0', '>=');
 
-        $contents = array_map(fn (Upload $upload): string => $upload->content, array_filter($params, fn (mixed $value): bool => $value instanceof Upload));
-        [$params, $uploads] = self::uploads($params);
+        [$params, $uploads, $contents] = self::uploads($params);
 
         // stripe-php's own encoder decides what reaches the wire, so 10.5 arrives here as "10.5" and is judged as Stripe would judge it.
         parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
@@ -84,7 +83,7 @@ final readonly class RecordedRequest
             configuredRetries: $retries,
             wouldHaveAutomaticIdempotencyKey: $key === null && (str_starts_with($path, '/v2/') ? $method !== 'GET' : $method === 'POST' && ($looksAtClient ? /** @phpstan-ignore ternary.alwaysTrue */ $retries : Stripe::getMaxNetworkRetries()) > 0),
             uploads: $uploads,
-            contents: array_combine(array_map(strval(...), array_keys($contents)), $contents),
+            contents: $contents,
         );
     }
 
@@ -100,15 +99,17 @@ final readonly class RecordedRequest
      * Files go to Stripe as they are, so only their names are left among the parameters.
      *
      * @param  array<array-key, mixed>  $params
-     * @return array{array<array-key, mixed>, array<string, array{name: string, size: int}>}
+     * @return array{array<array-key, mixed>, array<string, array{name: string, size: int}>, array<string, string>}
      */
     private static function uploads(array $params): array
     {
         $uploads = [];
+        $contents = [];
         foreach ($params as $name => $value) {
             if ($value instanceof Upload) {
                 $params[$name] = $value->name;
                 $uploads[(string) $name] = ['name' => $value->name, 'size' => $value->size];
+                $contents[(string) $name] = $value->content;
 
                 continue;
             }
@@ -120,11 +121,12 @@ final readonly class RecordedRequest
             if ($path !== null) {
                 $given = $value instanceof CURLFile ? $value->getPostFilename() : '';
                 $params[$name] = $given === '' ? basename($path) : $given;
-                $uploads[(string) $name] = ['name' => $params[$name], 'size' => is_file($path) ? (int) filesize($path) : 0];
+                $contents[(string) $name] = is_file($path) ? (string) file_get_contents($path) : '';
+                $uploads[(string) $name] = ['name' => $params[$name], 'size' => strlen($contents[(string) $name])];
             }
         }
 
-        return [$params, $uploads];
+        return [$params, $uploads, $contents];
     }
 
     /** @internal */
@@ -156,7 +158,7 @@ final readonly class RecordedRequest
     }
 
     /**
-     * What is in a file that the local server got, or null in a PHP test.
+     * What is in a file of this request.
      *
      * @internal
      */

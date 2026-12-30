@@ -361,6 +361,9 @@ final class SubscriptionSchedules implements Endpoints
         $start = self::startOf(self::phasesOf($schedule)[0]);
         $subscription = $this->begin($schedule, $start, $this->events->version());
         $this->events->inTimeOf($subscription, function () use ($before, $schedule, $subscription, $start): void {
+            foreach ($subscription->isClassic() ? $subscription->latestInvoice?->allDiscounts() ?? [] : [] as $discount) { // Told twice there. Checked in Stripe test mode on 2026-12-30.
+                $this->events->record('customer.discount.created', $discount);
+            }
             $this->events->changed('subscription_schedule.updated', $before, $schedule);
             if (! $this->renewals->waiting->isOn) {
                 $this->renewals->pass($subscription, max($start, $subscription->now()) + self::HOUR);

@@ -360,9 +360,8 @@ final readonly class Renewals
         $invoice->finalizationError = array_filter(array_intersect_key($error->error, ['code' => 1, 'message' => 1, 'param' => 1, 'type' => 1]));
         $this->events->changed('invoice.updated', $draft, $invoice);
         $this->events->record('invoice.finalization_failed', $invoice);
-        $before = clone $subscription;
         $subscription->needsAttention = ['failed_invoice_finalization' => ['failed_at' => $subscription->now(), 'invoice' => $invoice->id], 'reason' => 'failed_invoice_finalization'];
-        $this->events->changed('customer.subscription.updated', $before, $subscription);
+        $this->events->record('customer.subscription.updated', $subscription, ['collection_details' => null]); // Also in the API versions that do not show it.
     }
 
     private function collect(Subscription $subscription, Invoice $invoice, Customer $customer, ?PlannedOutcome $chosen): void
@@ -463,7 +462,7 @@ final readonly class Renewals
     private function giveUpSetup(Subscription $subscription): void
     {
         $setup = $subscription->pendingSetup;
-        if ($setup !== null && $subscription->isClassic()) {
+        if ($setup !== null && $subscription->isClassic() && ! $subscription->hasEnded()) {
             $subscription->pendingSetup = null; // Without an event about the subscription.
             $this->setups->giveUp($setup, 'abandoned');
         }

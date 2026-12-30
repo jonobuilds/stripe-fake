@@ -18,7 +18,7 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | Using a card again while another payment or setup with it is unfinished, or after its authentication failed | the test fails | not documented. A saved card can be used again |
 | Confirming with a card that Stripe refuses | the error describes the payment | seen in test mode only for the card of another customer, one that has paid and one that was declined |
 | Expanding the charge of a payment that is `processing`, or whose refund failed | the test fails | never seen in test mode |
-| The balance transaction of a charge | set as soon as the money is captured, or with `automatic_async` once it is refunded | Stripe adds it some time after an `automatic_async` payment |
+| The balance transaction of a charge | set as soon as the money is captured, or with `automatic_async` a minute later when [time passes](/guide/time), or once it is refunded | Stripe adds it some time after an `automatic_async` payment, and does not say when |
 | The smallest amount of a charge | the documented minimum of the charge's own currency, and none for a currency without a figure | Stripe converts the amount to the currency in which your account is paid out, and checks it there. So it can accept 9 Mexican pesos that the fake refuses, or refuse what the fake accepts. `acceptsSmallAmounts()` turns the minimum off |
 | Capturing a payment several times (`request_multicapture`) | it follows the documentation, with one balance transaction for each capture | the account used for the comparison may not do it |
 | Several payments with a recurring [shared payment token](/guide/shared-payments) in one month | allowed, and each one up to `max_amount` | Stripe documents that limit for the whole month. Test mode does not add the payments up, and after the first one it even took one above the maximum |
@@ -57,10 +57,12 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | --- | --- | --- |
 | Subscribing in another currency right after a cancelled subscription was changed | allowed | newer API versions sometimes refuse it |
 | `next_payment_attempt` after a failed renewal | 42 hours later | Stripe chooses the time of every retry. In test mode it was 41 to 45 hours later |
-| A retry after a hard decline, such as a lost card | the card is charged again and declined | Stripe's documentation says that it waits for a new card, and counts the attempt |
+| A retry after a hard decline, such as a lost card | the attempt is counted, and the card is charged again only when there is a new one | it follows the documentation. No test card of Stripe can be saved and then be refused that way |
 | The order of several billing credits on one line of a final invoice | the order in which they are used | Stripe shows them in another order each time |
 | `stopsRetrying('unpaid')` and `stopsRetrying('past_due')`, and changes, renewals, payments and the end of an unpaid subscription | they follow the documentation | the account used for the comparison cancels the subscription instead |
-| `invoice.upcoming` with a test clock | seven days before the renewal, which is what the account used for the comparison does | the number of days is a setting of your account |
+| `invoice.upcoming` with a test clock | seven days before the renewal, unless you call [`announcesRenewals()`](/reference/api/subscriptions#announces-renewals) | the number of days is a setting of your account. The one used for the comparison has seven |
+| `customer.discount.updated` when a subscription with several lasting discounts renews in the billing mode `classic` | nothing is sent | Stripe test mode sends it once or twice, as if one discount had become another, although none changed |
+| An invoice for a change of an unpaid subscription | it stays a draft | it follows the documentation, because the account used for the comparison cancels the subscription instead |
 | When things happen while [time passes](/guide/time) | retries every 42 hours and eight at most, debits after five days, holds for seven days | Stripe chooses the time of each retry. Debits depend on the bank, and holds on the card |
 | An invoice of its own with `auto_advance`, when time passes | charged after an hour, and tried again like a renewal | it follows the documentation |
 | Usage in the same minute as a change of the price | counts for the old price | Stripe counts by whole minutes, so it counts for the new price too |
@@ -83,7 +85,10 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | --- | --- | --- |
 | The line that takes what rounding leaves with automatic tax, when several have the same tax | the first ones | Stripe test mode did not always choose the same one |
 | `percentage` of the tax rate that Stripe makes for a country in which you collect no tax | 0 | Stripe knows the rate there, and the fake does not. The tax is 0 in both |
-| Automatic tax outside Great Britain and Germany, on several levels such as a state and a city, and with other percentages than 20 | one tax for the country, with the same rounding | the account used for the comparison collects tax in Great Britain only |
+| Automatic tax outside Great Britain and Germany, in states and cities, and with other percentages than 20 | one tax for each line, with the same rounding. A city has the whole percentage, with that of its state | the account used for the comparison collects tax in Great Britain only. Stripe can also show several taxes of one line |
+| `taxability_reason` of a product with a tax code of its own | `zero_rated`, `product_exempt` or `reduced_rated`, by the percentage and the type of the tax | only `zero_rated` in Great Britain was compared |
+| Goods for a customer abroad, sold from a country in which you collect tax | `not_collecting` | Stripe test mode said `zero_rated` for a customer in Germany and a seller in Great Britain, because it is an export. The tax is 0 in both |
+| Automatic tax that a connected account owes | the tax that `chargesTax()` says, like for your own account | the account used for the comparison has no connected account that is ready for it |
 | Automatic tax without a tax code on the product | it is taxed | Stripe refuses it when the tax settings have no default tax code either |
 
 ## Connect
@@ -92,7 +97,7 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | --- | --- | --- |
 | Accounts made with `/v1/accounts` | they follow the documentation, and a new account needs what the example in the API reference needs | the account used for the comparison can only make accounts below `/v2` |
 | Application fees and transfers of subscriptions, invoices, Checkout, payment links and quotes, and of several captures | they follow the documentation | only payments, transfers, reversals and refunds were compared |
-| `transfer` and `application_fee` of an `automatic_async` charge | set as soon as the money is captured, without a `charge.updated` event | Stripe adds them a moment later, and then sends that event |
+| `transfer` and `application_fee` of an `automatic_async` charge | set as soon as the money is captured. With [`hasDelays()`](/reference/api/later#has-delays), they and the balance transaction come a minute later | Stripe adds them some time later. It promises the `charge.updated` event within an hour |
 | The `description` of an application fee in the balance | null | Stripe names your application and the connected account there |
 | What Stripe asks for on an account below `/v2` | the list of an account in Great Britain | the list depends on the country and the capabilities |
 | The capabilities of an account below `/v2` that Stripe checks or has rejected, and what an account takes from an account token | they follow the documentation | not possible in the account used for the comparison |
@@ -105,9 +110,12 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | --- | --- | --- |
 | Payouts below `/v2`: balances, transactions, payout intents, checks of names, transfers in and the wording of their errors | they follow the documentation | a payout needs a bank account number, which the comparison may not send. A payout from outside the US needs a financial address, as documented for outbound payments. A payout intent whose payout method was archived, or whose recipient was closed, fails with the reason that fits best. Errors for unknown IDs, setup intents without a payout method, and what a recipient has to give Stripe were compared |
 | What happens to a payout below `/v2` when [time passes](/guide/time) | the outcome of the test account. An instant one is posted after a minute and any other after a day, and one that comes back does so a day later | Stripe gives no exact times. It names codes such as `no_account` for its test accounts, which are not among the reasons of a payout. `no_account` becomes `payout_method_does_not_exist`, `invalid_currency` becomes `payout_method_unsupported`, and the others `unknown_failure` |
+| The `expected_arrival_date` of a payout below `/v2` | a minute later for an instant one and a day later for any other | Stripe documents a range, such as one to seven days |
+| The `estimated_fees` of a payout intent | the fees of your test that fit the payout | Stripe documents their names, and not when it takes which |
+| Transfers into a financial account below `/v2` when time passes | they arrive after five days, or fail or come back as their test account does for payouts | Stripe documents three to five business days, and those test accounts for payouts only |
 | Payouts below `/v2` that change the currency | the rate of your test, locked for five minutes, and rounded to the nearest unit | Stripe does not say how it rounds, or which currencies it locks no rate for |
 | Payouts to the test account `000414141416` | refused when the bank account is added | the documentation can also mean the payout |
-| Reversing a transfer from an account [without reserves](/reference/api/connect#has-no-reserves) | `balance_insufficient` | Stripe documents that it fails, and not the code. The account used for the comparison has reserves |
+| Reversing a transfer from an account [without reserves](/reference/api/connect#has-no-reserves), also with a refund | `balance_insufficient` | Stripe documents that it fails, and not the code. The account used for the comparison has reserves |
 | The time of an automatic payout from a connected account, and of a weekly or monthly one | 00:30 UTC, as for a daily payout of the account used for the comparison | only a daily payout was seen |
 | Payouts by card, RTP and Fedwire to the US | allowed | Stripe allows them for a sender in the US, and the account used for the comparison is in Great Britain |
 | Cancelling, reversing or failing a payout, and top-ups | they follow the documentation | not possible in the account used for the comparison |
@@ -139,6 +147,7 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | Events of browser payments and setups | their `request` is empty | Stripe.js makes a request of its own, which the fake does not have |
 | Event destinations, and the thin events of objects that were not compared, such as payouts and connected accounts | they follow the documentation | an event destination changes the settings of the account |
 | `payment_method.automatically_updated` | the card with its new date and last four digits, and what was there before in `previous_attributes` | only a bank can cause it |
+| Events in an API version from before 2023-08-16 | built from the differences between the same objects in every version | Stripe only sends events in the version of an endpoint, and the comparison made none. Connected accounts, disputes and refunds look as they do in 2023-08-16. `start` of a subscription is its `start_date`, where Stripe gives the time of its last change |
 | When a failed webhook is sent again | after 30 minutes, one hour and two hours | Stripe says three times over a few hours in a sandbox, without the exact times. In live mode it tries for up to three days |
 | Webhooks from the local server | which endpoint gets an event follows the documentation. `*` stands for every type | an endpoint changes the settings of the account. Stripe leaves out types that have to be named, and does not say which |
 | Thin events that only `/v2` has, such as `v1.price.deactivated` and `v1.customer.subscription.active` | they are not made. Every event of `/v1` has its thin event | when Stripe sends them is not documented |

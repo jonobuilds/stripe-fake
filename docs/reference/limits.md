@@ -38,19 +38,15 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 ### Subscriptions and invoices
 
-- A quantity beyond 1,000,000,000,000, a price that comes to more than 10,000,000,000,000, or a renewal that comes to more than 999,999,999,999. The test stops.
-- Itemised proration discounts.
-- `add_invoice_items` together with `billing_cycle_anchor` and `proration_behavior=none`. Stripe bills them with the next invoice, and the fake at once.
-- The exact share of a first period with the billing mode `classic` when a subscription starts on the 29th or 30th with `billing_cycle_anchor_config[day_of_month]=31`. Stripe counts a longer month there.
-- Charging at once for a change of an `unpaid` subscription.
-- In schedules: a trial right after another trial, a trial together with `add_invoice_items` in any phase but the first, and another trial for the phase that runs. Discounts on single lines of a quote.
-- `schedule_details` and `preview_mode=recurring` in a preview.
-- `invoice.upcoming` before a new phase of a schedule. Nothing says so when a test clock passes that day.
-- A trial that ends without a card and with `missing_payment_method=cancel`, while invoice items wait. The test stops.
+- Usage or an invoice that costs more than Stripe counts, 99,999,999,999,999 in the smallest unit of the currency. The test stops where Stripe does not document what happens then.
+- `payment_behavior=error_if_incomplete` or `pending_if_incomplete` for a change that an `unpaid` subscription is billed for at once. Stripe collects nothing from such a subscription, and does not say how these end. The test stops.
+- Prices with different intervals in one subscription, a trial that begins while a subscription is `past_due` or has metered prices, and `proration_date` when you resume one. The test stops.
 
 ### Tax
 
-- Automatic tax for a connected account that owes it (`liability[type]=account`), with `customer_details[tax_ids]` in a preview, and by IP address. The tax is one percentage for each country, without states, cities or reduced rates for a tax code.
+- The rates of any country, state or city, and which products are exempt. Your test says so with [`chargesTax()`](/reference/api/setup#charges-tax).
+- The state or city of an address in the United States, from its postal code alone. The test stops when a rate depends on it.
+- The place of a public IP address, until your test gives it with [`locatesIpAddress()`](/reference/api/setup#locates-ip-address).
 
 ### Payments in person
 
@@ -80,32 +76,21 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 ### Connected accounts and payouts
 
-- `reverse_transfer` on a refund for a connected account [without reserves](/reference/api/connect#has-no-reserves). Only reversing the transfer itself looks at the balance.
-- Payouts below `/v2` to an account of your own. Stripe's specification has no outbound transfer below `/v2` yet. Outbound payments from Great Britain to another country, which Stripe only makes from a payout intent.
-- Payouts to bank accounts in other countries that are not [Stripe's test accounts](https://docs.stripe.com/global-payouts/testing), in another currency than that of the country, or below its minimum. Stripe does not document what it checks there, or how it refuses them. Pix and crypto wallets are missing too.
-- `estimated_fees`, `expected_arrival_date` and `receipt_url` of those payouts are null. The fees depend on the contract of your account, and Stripe gives no exact date or address.
+- Payouts below `/v2` to an account of your own, to crypto wallets and by Pix, and the `receipt_url` of a payout. Stripe has them only in its preview versions of the API, which the released stripe-php does not send.
+- Payouts to bank accounts in other countries that are not [Stripe's test accounts](https://docs.stripe.com/global-payouts/testing), in another currency than that of the country, or below its minimum, and outbound payments from Great Britain to another country. Stripe does not document how it refuses them, so the test stops. For the last one, use a payout intent.
 
 ### Time and delays
 
-- Some things do not happen when [time passes](/guide/time), because a person, a bank or a supplier decides about them: card payments that stay `processing`, purchases of an issued card, checks of Identity and orders of Climate. Settle those with their own method.
-- Transfers into a financial account below `/v2`, imports, sandboxes and signals, for which Stripe gives no times.
-- Stripe's delays. Search, meters, entitlements, subscriptions and invoices are up to date at once. Stripe says that search takes less than a minute, and not how long the others take.
+- When [time passes](/guide/time), the test still decides what a person, a bank or a supplier does: card payments that stay `processing`, purchases of an issued card, checks of Identity, orders of Climate, catalogue imports and account signals. Each has a method of its own.
 
 ### Requests
 
-- The wait between the retries of stripe-php. The fake makes them at once.
-- Streaming requests, except for the PDF of a quote. That PDF is a short one of the fake, and not the design of Stripe.
-- `request_log_url` has the address that Stripe uses, but there is no log behind it.
+- The fake makes the retries of stripe-php at once, without the wait between them, so that your tests stay fast.
+- The PDF of a quote is a short one of the fake, and not the design of Stripe. `request_log_url` has the address that Stripe uses, but there is no log behind it.
 
 ### Webhooks
 
-- The `context` of an event below `/v1`, for a connected account. Stripe has the field, and does not say what is in it. The thin events below `/v2` have it.
-- Events in an API version before 2023-08-16. An endpoint with such a version gets the version of the request.
-- The `refund.*` events of a request before API version 2024-10-28.acacia, for an endpoint with a later one. It gets `charge.refund.updated`.
-
-### Details
-
-- Some details inside objects.
+- Events in an API version before 2017-04-06. Stripe called payouts transfers then.
 
 ## Never compared with Stripe
 

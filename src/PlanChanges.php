@@ -37,8 +37,8 @@ final readonly class PlanChanges
     /**
      * Refuses a change that a subscription without a payment cannot have, before anything happens.
      *
-     * An incomplete one takes what makes no invoice and no invoice item. For an unpaid one "invoices continue to generate", so what a change
-     * costs waits for the next one, but Stripe does not say what becomes of an invoice for the change itself.
+     * An incomplete one takes what makes no invoice and no invoice item. An unpaid one "continues to generate invoices each billing period,
+     * which remain in draft status", so an invoice for a change stays a draft too.
      *
      * @link https://docs.stripe.com/billing/subscriptions/overview#subscription-statuses
      *
@@ -60,8 +60,9 @@ final readonly class PlanChanges
         if ($changed->status === 'incomplete' && ($items !== [] || $lines !== [])) {
             throw StripeError::firstPaymentIsOpen();
         }
-        if ($lines !== [] || ($change->proration === 'always_invoice' && $items !== [])) {
-            throw $params->unsupported('an invoice for a change of a subscription that is unpaid');
+        $isBilled = $lines !== [] || ($change->proration === 'always_invoice' && $items !== []);
+        if ($isBilled && in_array($change->payment, ['error_if_incomplete', 'pending_if_incomplete'], true)) {
+            throw $params->unsupported("payment_behavior={$change->payment} for a subscription that is unpaid, whose invoices nobody pays at once,");
         }
     }
 
@@ -128,7 +129,7 @@ final readonly class PlanChanges
 
             return $this->bill($subscription, $before, $change, $lines, [...$fees, ...$prorations], $params, $version);
         }
-        foreach ([...$fees, ...$prorations] as $item) {
+        foreach ($subscription->isClassic() ? [...$prorations, ...$fees] : [...$fees, ...$prorations] as $item) { // The invoice shows the newest first.
             $this->discounts->replace([], $item->discounts, $subscription->now());
             $this->billing->addItem($item);
         }
@@ -494,8 +495,10 @@ final readonly class PlanChanges
 
             throw StripeError::unknownTaxLocation();
         }
-        if ($invoice->isSent() || $change->isLater) {
-            $invoice->collectLater();
+        if ($invoice->isSent() || $change->isLater || $subscription->status === 'unpaid') {
+            if ($subscription->status !== 'unpaid') {
+                $invoice->collectLater();
+            }
             $this->settle($subscription, $before, $invoice, $change, $new, $endsTrial);
 
             return false;

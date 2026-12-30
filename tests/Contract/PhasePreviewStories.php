@@ -200,6 +200,25 @@ final class PhasePreviewStories
                 $stripe->subscriptionSchedules->create(['from_subscription' => $subscription->id]);
                 $story->tell('with a schedule', fn () => self::preview($story, $of));
             },
+            'preview what recurs with another interval' => function (Story $story): void {
+                $stripe = $story->stripe;
+                $prices = [];
+                foreach (['weekly' => ['week', 1], 'every three months' => ['month', 3], 'yearly' => ['year', 1]] as $name => [$interval, $count]) {
+                    $prices[$name] = SubscriptionScenarios::price($stripe, ['recurring' => ['interval' => $interval, 'interval_count' => $count]]);
+                }
+                foreach (['paid' => [], 'on trial' => ['trial_period_days' => 20]] as $kind => $more) {
+                    $customer = $story->customer(hasClock: true);
+                    $subscription = $stripe->subscriptions->create(['customer' => $customer, 'items' => [['price' => SubscriptionScenarios::price($stripe)]]] + $more);
+                    foreach ([0, 10] as $days) {
+                        if ($days > 0) {
+                            $story->daysPass($days, $subscription->id);
+                        }
+                        foreach ($prices as $name => $price) {
+                            $story->tell("{$name}, {$kind}, day {$days}", fn () => self::preview($story, ['subscription' => $subscription->id, 'preview_mode' => 'recurring'], ['items' => [['id' => $subscription->items->data[0]->id, 'price' => $price]]]));
+                        }
+                    }
+                }
+            },
             'preview a schedule that is not there' => function (Story $story): void {
                 $stripe = $story->stripe;
                 $customer = $story->customer(hasClock: true);

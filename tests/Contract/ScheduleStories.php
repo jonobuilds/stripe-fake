@@ -139,22 +139,24 @@ final class ScheduleStories
                     self::look($story, "after {$name}", $schedule->id);
                 }
             },
-            'schedule discounts and tax rates of single items' => function (Story $story): void {
-                $stripe = $story->stripe;
-                $customer = $story->customer(hasClock: true);
-                $price = SubscriptionScenarios::price($stripe);
-                $once = $stripe->prices->create(['currency' => 'gbp', 'unit_amount' => 500, 'product_data' => ['name' => 'stripe-fake contract test']])->id;
-                $reduced = ['discounts' => [['coupon' => $story->coupon(['percent_off' => 25, 'duration' => 'forever'])]], 'tax_rates' => [$story->taxRate()]];
-                $id = $story->tell('created', fn () => $stripe->subscriptionSchedules->create(['customer' => $customer, 'start_date' => 'now', 'phases' => [
-                    self::phase($price),
-                    self::phase($price, ['items' => [['price' => $price, 'metadata' => ['a' => 'b']] + $reduced], 'add_invoice_items' => [['price' => $once] + $reduced]]),
-                    self::phase($price),
-                ]]))->id;
-                foreach (['second', 'third'] as $step) {
-                    $story->phaseEnds($id, fn (ScheduleTimes $times) => $times->phaseEnds());
-                    self::look($story, $step, $id);
-                }
-            },
+            ...(Version::isBefore('2023-10-16') ? [] : [
+                'schedule discounts and tax rates of single items' => function (Story $story): void {
+                    $stripe = $story->stripe;
+                    $customer = $story->customer(hasClock: true);
+                    $price = SubscriptionScenarios::price($stripe);
+                    $once = $stripe->prices->create(['currency' => 'gbp', 'unit_amount' => 500, 'product_data' => ['name' => 'stripe-fake contract test']])->id;
+                    $reduced = ['discounts' => [['coupon' => $story->coupon(['percent_off' => 25, 'duration' => 'forever'])]], 'tax_rates' => [$story->taxRate()]];
+                    $id = $story->tell('created', fn () => $stripe->subscriptionSchedules->create(['customer' => $customer, 'start_date' => 'now', 'phases' => [
+                        self::phase($price),
+                        self::phase($price, ['items' => [['price' => $price, 'metadata' => ['a' => 'b']] + $reduced], 'add_invoice_items' => [['price' => $once] + $reduced]]),
+                        self::phase($price),
+                    ]]))->id;
+                    foreach (['second', 'third'] as $step) {
+                        $story->phaseEnds($id, fn (ScheduleTimes $times) => $times->phaseEnds());
+                        self::look($story, $step, $id);
+                    }
+                },
+            ]),
             'schedule with settings' => function (Story $story): void {
                 $stripe = $story->stripe;
                 $customer = $story->customer(null);

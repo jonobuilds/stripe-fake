@@ -160,7 +160,7 @@ it('takes discounts off single lines', function () {
     // Stripe drops the discount for one invoice from the plan.
     expect(invoiceOf($subscription)->total)->toBe(5125)
         ->and(array_map(fn ($item) => count($item->discounts), $subscription->items->data))->toBe([0, 1]);
-})->skip(Version::isBefore('2024-06-20'), 'Not in this API version.');
+})->skip(Version::isBefore('2023-10-16'), 'Not in this API version.');
 
 // https://docs.stripe.com/api/quotes/pdf
 it('gives the file for the customer', function () {
