@@ -162,13 +162,13 @@ it('cancels a subscription in the customer portal', function () {
 
     $home = browse($server, $portal->url);
     browse($server, $portal->url, ['do' => 'cancel', 'view' => 'cancel', 'subscription' => $subscription->id]);
-    $ending = stripeApi($server, 'GET', "/v1/subscriptions/{$subscription->id}")->cancel_at_period_end;
+    $ending = stripeApi($server, 'GET', "/v1/subscriptions/{$subscription->id}")->cancel_at;
     browse($server, $portal->url, ['do' => 'renew', 'subscription' => $subscription->id]);
 
     expect($portal->url)->toStartWith('http://127.0.0.1:12111/p/')
         ->and($home->body)->toContain('Pro')->toContain('https://shop.example/account')->toContain('Cancel subscription')
-        ->and($ending)->toBeTrue()
-        ->and(stripeApi($server, 'GET', "/v1/subscriptions/{$subscription->id}")->cancel_at_period_end)->toBeFalse();
+        ->and($ending)->toBe($subscription->items->data[0]->current_period_end)
+        ->and(stripeApi($server, 'GET', "/v1/subscriptions/{$subscription->id}")->cancel_at)->toBeNull();
 });
 
 it('keeps to what the portal allows, and to its own customer', function () {
@@ -410,7 +410,7 @@ it('changes tax IDs in the customer portal', function () {
 
 function changingPortal(Server $server, stdClass $subscription, array $products, array $update): string
 {
-    $settings = stripeApi($server, 'POST', '/v1/billing_portal/configurations', ['features' => ['subscription_update' => $update + ['enabled' => 'true', 'default_allowed_updates' => ['price', 'promotion_code'], 'products' => $products, 'proration_behavior' => 'none']]]);
+    $settings = stripeApi($server, 'POST', '/v1/billing_portal/configurations', ['features' => ['payment_method_update' => ['enabled' => 'true'], 'subscription_update' => $update + ['enabled' => 'true', 'default_allowed_updates' => ['price', 'promotion_code'], 'products' => $products, 'proration_behavior' => 'none']]]);
 
     return stripeApi($server, 'POST', '/v1/billing_portal/sessions', ['customer' => $subscription->customer, 'configuration' => $settings->id])->url;
 }
@@ -436,6 +436,24 @@ it('makes a downgrade at the end of the period in the customer portal', function
         ->and($schedule->phases[1]->items[0]->price)->toBe($cheap->id)
         ->and($home->body)->toContain('Changes to Basic')
         ->and($now()->schedule)->toBeNull();
+});
+
+it('changes to the cheaper plan once the period has ended', function () {
+    $this->fake = StripeFake::install();
+    $subscription = subscribe();
+    [$old, $cheap] = [$subscription->items->data[0]->price, stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 500, 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => 'Basic']])];
+    $settings = stripe()->billingPortal->configurations->create(['features' => ['payment_method_update' => ['enabled' => true], 'subscription_update' => [
+        'enabled' => true, 'default_allowed_updates' => ['price'], 'schedule_at_period_end' => ['conditions' => [['type' => 'decreasing_item_amount']]],
+        'products' => [['product' => $cheap->product, 'prices' => [$cheap->id]], ['product' => $old->product, 'prices' => [$old->id]]],
+    ]]]);
+    $address = stripe()->billingPortal->sessions->create(['customer' => $subscription->customer, 'configuration' => $settings->id])->url;
+    ($this->fake->pages()->at(parse_url($address, PHP_URL_PATH)))('POST', [], ['do' => 'confirm', 'subscription' => $subscription->id, 'price' => $cheap->id]);
+    $waits = again($subscription);
+    $this->fake->subscriptionSchedule($waits->schedule)->phaseEnds();
+
+    expect([$waits->items->data[0]->price->id, $waits->schedule])->toBe([$old->id, $waits->schedule])->and($waits->schedule)->not->toBeNull()
+        ->and([again($subscription)->items->data[0]->price->id, again($subscription)->schedule])->toBe([$cheap->id, null])
+        ->and(invoiceOf(again($subscription))->total)->toBe(500);
 });
 
 it('takes a promotion code in the customer portal', function () {

@@ -153,6 +153,8 @@ final readonly class CheckoutElements
             $code = $planned->code ?? 'generic_decline';
             if ($takesMoney) {
                 $this->checkout->decline($session->id, $code, $details);
+            } else {
+                $this->checkout->failToSave($session->id, $way, $code, $details);
             }
 
             return ['error' => ForBrowser::error(CardDecline::error($code)), 'session' => $this->show($session)];
@@ -165,6 +167,8 @@ final readonly class CheckoutElements
             if ($answer === 'refuse') {
                 if ($takesMoney) {
                     $this->checkout->refuse($session->id, $way, $details);
+                } else {
+                    $this->checkout->failToSave($session->id, $way, null, $details);
                 }
 
                 return ['error' => ForBrowser::error(['type' => 'invalid_request_error', 'code' => 'payment_intent_authentication_failure']), 'session' => $this->show($session)];

@@ -9,11 +9,14 @@ use JonoBuilds\StripeFake\CheckoutPage;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\RedirectMethods;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\TestCards;
 use JonoBuilds\StripeFake\Tests\OpenApi;
 use JonoBuilds\StripeFake\Tests\Version;
 use JonoBuilds\StripeFake\WebhookEvent;
 use RuntimeException;
 use Stripe\ApiResource;
+use Stripe\BillingPortal\Session as PortalSession;
+use Stripe\Checkout\Session;
 use Stripe\Collection;
 use Stripe\Event;
 use Stripe\Exception\ApiErrorException;
@@ -21,6 +24,7 @@ use Stripe\Exception\CardException;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\Exception\RateLimitException;
 use Stripe\PaymentIntent;
+use Stripe\PaymentLink;
 use Stripe\SearchResult;
 use Stripe\SetupIntent;
 use Stripe\StripeClient;
@@ -81,7 +85,7 @@ final class Story
     /** @return array<string, Closure(self): void> */
     public static function all(): array
     {
-        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...AuthenticationStories::all(), ...LateStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...CreditStories::all(), ...BillingCreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...PhasePreviewStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...DebitStories::all(), ...AutomaticTaxStories::all(), ...SharedPaymentStories::all(), ...TerminalStories::all(), ...IdentityStories::all(), ...ClimateStories::all(), ...BankConnectionStories::all()];
+        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...AuthenticationStories::all(), ...LateStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...CreditStories::all(), ...BillingCreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...BrowserStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...PhasePreviewStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...DebitStories::all(), ...AutomaticTaxStories::all(), ...SharedPaymentStories::all(), ...TerminalStories::all(), ...IdentityStories::all(), ...ClimateStories::all(), ...BankConnectionStories::all()];
     }
 
     /** @return array<string, mixed> The whole story. */
@@ -254,6 +258,48 @@ final class Story
         }
         self::inBrowser('authenticate.mjs', (string) $intent->next_action?->redirect_to_url?->url, $succeeds ? 'complete' : 'fail');
         sleep(2); // Until the rest has followed.
+    }
+
+    /**
+     * The customer types one card after the other on the page of Checkout or of a payment link, in a real browser. This needs the packages of tests/Browser.
+     *
+     * @param  list<array{string, 'complete'|'fail'|null}>  $cards  The numbers, and what the customer answers when their bank asks.
+     */
+    public function paysOnPage(Session|PaymentLink $of, array $cards): void
+    {
+        if ($this->fake === null) {
+            self::inBrowser('pay.mjs', (string) $of->url, json_encode($cards, JSON_THROW_ON_ERROR));
+            sleep(3); // Until the rest has followed.
+
+            return;
+        }
+        $id = $of instanceof PaymentLink ? $this->fake->openPaymentLink($of->id)->id : $of->id;
+        $page = $this->fake->pages()->at("/c/pay/{$id}") ?? throw new RuntimeException("The fake has no page for {$id}.");
+        $form = ['way' => 'card', 'expiry' => '12/34', 'cvc' => '123', 'name' => 'Sam', 'email' => 'sam@example.com', 'address' => ['country' => 'IE']];
+        foreach ($cards as [$number, $answer]) {
+            $page('POST', [], ['do' => 'pay', 'number' => $number] + $form);
+            if ($answer !== null) {
+                $page('POST', [], ['do' => $answer === 'fail' ? 'refuse' : 'approve', 'method' => (string) TestCards::fromNumber($number)] + $form);
+            }
+        }
+    }
+
+    /**
+     * The customer goes through one flow of the customer portal, in a real browser. This needs the packages of tests/Browser.
+     *
+     * @param  array{feedback?: string, card?: array{string, 'complete'|null}}  $does  The reason for leaving in Stripe's words for the API, or the card.
+     */
+    public function usesPortal(PortalSession $session, array $does = []): void
+    {
+        if ($this->fake === null) {
+            $words = ['too_expensive' => "It's too expensive"];
+            self::inBrowser('portal.mjs', $session->url, json_encode(array_filter(['feedback' => $words[$does['feedback'] ?? ''] ?? null] + $does), JSON_THROW_ON_ERROR));
+            sleep(3); // Until the rest has followed.
+
+            return;
+        }
+        $page = $this->fake->pages()->at((string) parse_url($session->url, PHP_URL_PATH)) ?? throw new RuntimeException('The fake has no page for this session.');
+        $page('POST', [], ['do' => str_contains((string) $session->flow?->type, 'cancel') ? 'cancel' : 'confirm', 'subscription' => $session->flow?->subscription_cancel->subscription ?? $session->flow?->subscription_update_confirm?->subscription, 'feedback' => $does['feedback'] ?? '']);
     }
 
     private static function inBrowser(string $script, string $address, string $answer): void

@@ -907,8 +907,23 @@ final class PaymentIntents implements Deadlines, Endpoints
         } elseif ($planned->outcome === Outcome::StaysProcessing) {
             $this->process($payment);
         } else {
+            if ($payment->invoice?->isPaidInCheckout === true) {
+                $this->askOnPage($payment, $card);
+            }
             $this->succeed($payment);
         }
+    }
+
+    /** On the page of Checkout the customer has just authenticated the card, or approved the payment on another page. Compared with Stripe's page on 2026-12-30. */
+    public function askOnPage(PaymentIntent $payment, PaymentMethod $method): void
+    {
+        $isElsewhere = RedirectMethods::isKnown($method->type());
+        if ($payment->isAuthenticated || (! $isElsewhere && ($method->type() !== PaymentTypes::CARD || TestCards::onPage($method->testCard, true)->outcome !== Outcome::RequiresAction))) {
+            return;
+        }
+        $payment->requireAction(null, $isElsewhere ? NextAction::leave($method->type(), $payment->id, 'https://checkout.stripe.com') : null);
+        $payment->invoice?->isPaidInCheckout === true ? $this->events->payment($payment) : $this->announce($payment); // Nobody hears of that invoice yet.
+        $payment->isAuthenticated = true;
     }
 
     /** Stripe charges a payment method such as PayPal for a renewal. */

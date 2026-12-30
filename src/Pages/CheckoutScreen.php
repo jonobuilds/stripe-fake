@@ -170,12 +170,14 @@ final readonly class CheckoutScreen
             $code = $planned->code ?? 'generic_decline';
             if ($takesMoney) {
                 $this->checkout->decline($session->id, $code, $this->details($session, $form));
+            } else {
+                $this->checkout->failToSave($session->id, $method, $code, $this->details($session, $form));
             }
 
-            return $this->show($session, $form, CardDecline::error($code)['message']);
+            return $this->show($session, $form, CardDecline::onPage($code));
         }
         if (CardForm::needsApproval($card, $takesMoney)) {
-            return CardForm::approve($card, $takesMoney ? 'To pay: '.$this->total($session) : 'To save it for later payments.', Html::hidden(['method' => $method] + array_diff_key($form, ['do' => 1, 'number' => 1, 'expiry' => 1, 'cvc' => 1])), $takesMoney);
+            return CardForm::approve($card, $takesMoney ? 'To pay: '.$this->total($session) : 'To save it for later payments.', Html::hidden(['method' => $method] + array_diff_key($form, ['do' => 1, 'number' => 1, 'cvc' => 1])), $takesMoney);
         }
 
         return $this->complete($session, $method, $form);
@@ -199,10 +201,12 @@ final readonly class CheckoutScreen
     {
         if ($this->checkout->takesMoney($session->id)) {
             $this->checkout->refuse($session->id, $method, $this->details($session, $form));
+        } else {
+            $this->checkout->failToSave($session->id, $method, null, $this->details($session, $form));
         }
 
         return $this->show($session, $form, TestCards::isKnown($this->checkout->testCardOf($session->id, $method))
-            ? 'We could not authenticate your card. Try again, or use another one.'
+            ? 'We are unable to authenticate your payment method. Please choose a different payment method and try again.'
             : 'You did not approve the payment. Try again, or choose another way to pay.');
     }
 
@@ -301,6 +305,10 @@ final readonly class CheckoutScreen
         $name = $details['business_name'] ?? $details['individual_name'] ?? null;
         if ($name !== null) {
             $details['name'] = $name;
+        }
+        $expiry = CardForm::expiry($form);
+        if ($expiry !== null) {
+            $details['expiry'] = $expiry;
         }
         if (Html::text($form, 'save') !== '' && $this->maySave($session)) {
             $details['save'] = true;

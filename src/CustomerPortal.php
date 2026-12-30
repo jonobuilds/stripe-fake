@@ -100,6 +100,9 @@ final readonly class CustomerPortal implements Endpoints
         if (is_array($reason)) {
             $features['subscription_cancel']['cancellation_reason'] = $reason + self::FEATURES['subscription_cancel']['cancellation_reason'];
         }
+        if (Tree::get($features, 'subscription_update.enabled') === true && Tree::get($features, 'payment_method_update.enabled') !== true) { // Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::billingRule('Cannot enable subscription updates while payment method update is disabled.');
+        }
         $new['features'] = $features;
         $new['features.subscription_update.products'] = is_array($features['subscription_update'] ?? null) ? $features['subscription_update']['products'] ?? null : null; // Only shown when expanded.
         if (is_array($given['login_page'] ?? null)) {
