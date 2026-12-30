@@ -379,6 +379,28 @@ final class CountryStories
                 $story->tell('its invoice', fn () => $stripe->invoices->all(['subscription' => $later->id, 'limit' => 1])->data[0]);
                 $story->tell('its later payment', fn () => $stripe->paymentIntents->retrieve(DebitStories::payment($story, $customer)));
             },
+            'payto whose mandate the customer ends' => function (Story $story) use ($who, $later): void {
+                $stripe = $story->stripe;
+                $customer = $story->customer(null, hasClock: true);
+                $payment = $stripe->paymentIntents->create(['amount' => 6000, 'currency' => 'aud', 'customer' => $customer, 'capture_method' => 'automatic', 'setup_future_usage' => 'off_session'] + $who('revoke') + self::ONLINE);
+                $story->paysElsewhere($payment);
+                $paid = $story->tell('answered', fn () => $stripe->paymentIntents->retrieve($payment->id, ['expand' => ['latest_charge']]));
+                $mandate = $paid->latest_charge->payment_method_details->payto->mandate;
+                $story->inTheFake(fn ($fake) => $fake->timePasses('1 minute'));
+                for ($tries = 0; $story->isReal() && $tries < 60 && $stripe->mandates->retrieve($mandate)->status !== 'inactive'; $tries++) {
+                    sleep(3);
+                }
+                $story->tell('its mandate', fn () => $stripe->mandates->retrieve($mandate));
+                $story->tell('saved', fn () => $stripe->paymentMethods->retrieve($paid->payment_method));
+                $story->tell('later', fn () => $stripe->paymentIntents->create($later($customer, $paid->payment_method, 6000)));
+                $there = $story->tell('while the customer is there', fn () => $stripe->paymentIntents->create(['off_session' => false, 'return_url' => 'https://example.com'] + $later($customer, $paid->payment_method, 6000)));
+                $stripe->paymentIntents->cancel($there->id); // Otherwise the bank answers by itself, sooner or later.
+                $price = $stripe->prices->create(['currency' => 'aud', 'unit_amount' => 6000, 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => self::NAME]])->id;
+                $subscription = $story->tell('on trial', fn () => $stripe->subscriptions->create(['customer' => $customer, 'default_payment_method' => $paid->payment_method, 'items' => [['price' => $price]], 'trial_period_days' => 7]));
+                $story->daysPass(8, $subscription->id, fn ($times) => $times->trialEnds());
+                $story->tell('after the trial', fn () => $stripe->subscriptions->retrieve($subscription->id));
+                $story->tell('its invoice', fn () => $stripe->invoices->all(['subscription' => $subscription->id, 'limit' => 1])->data[0]);
+            },
             'payto that was not saved' => function (Story $story) use ($who, $agree): void {
                 $stripe = $story->stripe;
                 foreach (['decline', 'expire', 'agreement_type_not_supported'] as $does) {

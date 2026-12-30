@@ -458,7 +458,7 @@ final readonly class StripeJs
         if (Html::text($details, 'tax_id') !== '') { // Of Boleto, for example.
             $data['billing_details'] = ['tax_id' => Html::text($details, 'tax_id')] + Tree::map($data, 'billing_details');
         }
-        $params = Parameters::ofPage(self::request('/v1/payment_methods', array_intersect_key($data, ['billing_details' => 1, 'fpx' => 1]), $account));
+        $params = Parameters::ofPage(self::request('/v1/payment_methods', array_intersect_key($data, ['billing_details' => 1, 'fpx' => 1, 'payto' => 1]), $account));
         if (RedirectMethods::isKnown($type)) {
             if ($type === RedirectMethods::LINK) { // Only here can it be made.
                 $method = $this->vault->makeCard($type, $account);

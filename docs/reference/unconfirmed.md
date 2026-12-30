@@ -37,7 +37,7 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | `boleto`, `promptpay`, `sequra` and `swish` | they follow the documentation and Stripe's specification | Stripe refused them in every account used for the comparison, also in Singapore and France |
 | Refunds of payments by `konbini` | they wait until the customer names a bank account | Stripe asks the customer by email, and does not send such emails from a sandbox |
 | PayTo with a `bsb_number` and an `account_number` | the same as the PayID that Stripe documents with the same outcome | the comparison may not send account numbers |
-| The PayID `+revoke` of PayTo, whose mandate ends after a minute | it pays like `+succeed`, and the mandate stays `active` | what Stripe answers to a payment after that was not compared |
+| When a mandate with the PayID `+revoke` of PayTo ends after a setup | a minute after the customer agreed | after a payment, Stripe took about a minute as well. After the one setup that was compared, it took about four minutes |
 | `payment_intent.amount_capturable_updated` for a payment by Cash App | sent once | Stripe test mode sends it once or twice |
 | When a voucher of Boleto expires | at the end of a day in Brazil | it follows the documentation. OXXO and Konbini were compared |
 | Saving Link, and paying with it later | it follows the documentation, and Klarna, PayPal and the others that were compared | its test page could not be completed |

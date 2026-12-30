@@ -53,6 +53,12 @@ final class PaymentMethod
     /** Whether each payment has to take exactly that. */
     public bool $isMandateFixed = false;
 
+    /** When that mandate came into force, if the customer agreed with a PayID or an account for tests. */
+    public ?int $mandateSince = null;
+
+    /** @var list<string> The mandates that the customer ended at their bank. */
+    public array $revokedMandates = [];
+
     /** The bank account that Stripe saved instead of it, as for iDEAL. */
     public ?string $generatedAccount = null;
 
@@ -154,6 +160,14 @@ final class PaymentMethod
     }
 
     /** Whether nobody has shown yet that this bank account is theirs. */
+    /** Whether the customer let the application take this much without them. */
+    public function allows(int $amount): bool
+    {
+        $isRevoked = $this->mandate !== null && in_array($this->mandate, $this->revokedMandates, true);
+
+        return ! $isRevoked && ($this->mandateLimit === null || ($this->isMandateFixed ? $amount === $this->mandateLimit : $amount <= $this->mandateLimit));
+    }
+
     public function isUnverified(): bool
     {
         // One that is named by its number has to be verified in the United States and in Canada.

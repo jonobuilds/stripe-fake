@@ -617,6 +617,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         $isNew = $method->mandate === null;
         if ($payment->setupFutureUsage === 'off_session') {
             $method->mandate ??= Id::make('mandate');
+            $method->mandateSince ??= Clock::now();
         }
         $payment->process($method);
         if ($isNew && $payment->latestCharge !== null) {
@@ -1140,7 +1141,7 @@ final class PaymentIntents implements Deadlines, Endpoints
 
             return;
         }
-        if ($method->mandateLimit !== null && $method->type() === 'payto' && ($payment->amount > $method->mandateLimit || $method->isMandateFixed && $payment->amount !== $method->mandateLimit)) {
+        if ($method->type() === 'payto' && ! $method->allows($payment->amount)) {
             $payment->status = 'requires_confirmation'; // Stripe does not even ask the bank. Checked in Stripe test mode on 2026-12-30.
 
             return;
@@ -1294,8 +1295,8 @@ final class PaymentIntents implements Deadlines, Endpoints
             if ($isOffSession && ! $isAgreed) {
                 throw StripeError::missingMandate($type); // Checked in Stripe test mode on 2026-12-30.
             }
-            if ($method->mandateLimit !== null && ($payment->amount > $method->mandateLimit || ($method->isMandateFixed && $payment->amount !== $method->mandateLimit))) { // Checked in Stripe test mode on 2026-12-30 with upi.
-                throw StripeError::refusedValue("The mandate of this payment method covers up to {$method->mandateLimit}. A new mandate needs mandate_data.");
+            if (! $method->allows($payment->amount)) { // Checked in Stripe test mode on 2026-12-30 with upi and payto.
+                throw StripeError::refusedValue('The mandate of this payment method does not cover this payment, because of its amount or because the customer ended it. A new mandate needs mandate_data.');
             }
             $this->chargeLater($payment, $method, $chosen, $params->unsupported(...));
 

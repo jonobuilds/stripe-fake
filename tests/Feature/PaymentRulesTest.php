@@ -187,6 +187,19 @@ it('fails payments and setups by PayTo as their PayID says', function (array $ac
 ])->skip(fn () => Version::isBefore('2026-02-25.clover'), 'Older versions do not know PayTo.');
 
 // Checked in Stripe test mode on 2026-12-30.
+it('ends a mandate of PayTo a minute after the customer agreed with the PayID for that', function (): void {
+    $setup = stripe()->setupIntents->create(AGREES_ONLINE + ['customer' => $customer = customer(), 'confirm' => true, 'payment_method_data' => ['type' => 'payto', 'payto' => ['pay_id' => 'ada+revoke@example.com'], 'billing_details' => ['name' => 'Ada']]] + methodTypes('payto'));
+    $this->fake->browserSetup($setup->id)->completesAuthentication();
+    $pay = fn () => stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'aud', 'customer' => $customer, 'confirm' => true, 'off_session' => true, 'payment_method' => $setup->payment_method] + methodTypes('payto'))->status;
+    expect($pay())->toBe('processing');
+
+    expect(listenTo(fn () => $this->fake->timePasses('1 minute')))->toContain('mandate.updated')
+        ->and(stripe()->mandates->retrieve($setup->mandate)->status)->toBe('inactive')
+        ->and(refusal($pay))->toBe([400, null, null])
+        ->and(listenTo(fn () => $this->fake->timePasses('1 hour')))->not->toContain('mandate.updated');
+})->skip(fn () => Version::isBefore('2026-02-25.clover'), 'Older versions do not know PayTo.');
+
+// Checked in Stripe test mode on 2026-12-30.
 it('ends a subscription whose renewal is above the limit of a PayTo mandate', function (): void {
     $setup = stripe()->setupIntents->create(AGREES_ONLINE + ['customer' => $customer = customer(), 'confirm' => true, 'payment_method_data' => ['type' => 'payto', 'payto' => ['pay_id' => 'ada+succeed@example.com'], 'billing_details' => ['name' => 'Ada']], 'payment_method_options' => ['payto' => ['mandate_options' => ['amount' => 1500]]]] + methodTypes('payto'));
     $this->fake->browserSetup($setup->id)->completesAuthentication();

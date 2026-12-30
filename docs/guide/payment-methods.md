@@ -328,6 +328,17 @@ You still choose between `completesAuthentication` and `failsAuthentication`, an
 
 A saved PayTo mandate has a limit, which is 25,000 AUD unless `mandate_options` names an `amount`. A later payment is `processing` for a minute, so finish it with `lastPayment()->settles()` or `failsToSettle()`. When a renewal takes more than the mandate allows, Stripe does not try it, and cancels the subscription.
 
+With `ada+revoke@example.com` the customer agrees, and then ends the mandate at their bank. Let a minute pass to see what your code does then:
+
+```php
+$stripe->browserSetup($setup->id)->completesAuthentication();
+$stripe->timePasses('1 minute'); // sends mandate.updated
+
+$client->mandates->retrieve($setup->mandate)->status; // inactive
+```
+
+Stripe then refuses a payment without the customer, and a renewal ends the subscription.
+
 ### iDEAL and Bancontact
 
 Stripe does not save these two themselves. It saves the bank account behind them, for direct debits by SEPA:

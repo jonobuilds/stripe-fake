@@ -84,7 +84,8 @@ final readonly class Mandates implements Endpoints
     private function show(string $id, PaymentMethod $method, ?array $acceptance, array $wanted, ?Charge $charge = null, bool $isPending = false, bool $isOver = false): Record
     {
         $type = $method->type();
-        $isOver = $isOver || $this->vault->card($method->id)?->isDetached === true || ($charge !== null && in_array($type, [PaymentTypes::SEPA, 'payto'], true));
+        $now = $this->vault->card($method->id);
+        $isOver = $isOver || $now?->isDetached === true || in_array($id, $now->revokedMandates ?? [], true) || ($charge !== null && in_array($type, [PaymentTypes::SEPA, 'payto'], true));
         if ($charge !== null && $type === 'payto') {
             $wanted = ['mandate_options' => ['amount' => $charge->payment->amount, 'amount_type' => 'fixed', 'payments_per_period' => 1]];
         }

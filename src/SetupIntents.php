@@ -519,6 +519,7 @@ final class SetupIntents implements Endpoints
         if ($method !== null) {
             $method->isApproved = true;
             $method->mandate = $setup->mandate;
+            $method->mandateSince = Clock::now();
             $method->mandateLimit = RedirectMethods::limit($method->type(), $setup->types->wantedFor($method->type()));
             $method->isMandateFixed = RedirectMethods::isFixed($method->type(), $setup->types->wantedFor($method->type()));
         }
