@@ -84,9 +84,11 @@ final readonly class CustomerBalanceTransactions implements Endpoints
     /** @link https://docs.stripe.com/api/customer_balance_transactions/list */
     public function list(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::LIST, Page::PARAMETERS);
+        $params = Parameters::read($request, $version, self::LIST, [...Page::PARAMETERS, 'created', 'invoice']);
+        $created = Lists::range($params, 'created');
+        $invoice = $params->notEmpty('invoice');
 
-        return Page::of($this->customer($id, $request)->balanceTransactions, fn (): bool => true, $params, $request->path, StripeError::noSuchBalanceTransaction(...), $version);
+        return Page::of($this->customer($id, $request)->balanceTransactions, fn (CustomerBalanceTransaction $one): bool => Lists::isWithin($created, $one->created) && ($invoice === null || $one->invoice === $invoice), $params, $request->path, StripeError::noSuchBalanceTransaction(...), $version);
     }
 
     private function customer(string $id, RecordedRequest $request): Customer

@@ -19,9 +19,14 @@ final readonly class Customers implements Endpoints
 
     private const ADDRESS = ['city', 'country', 'line1', 'line2', 'postal_code', 'state'];
 
-    private const MODELLED = ['balance', 'address', 'coupon', 'description', 'email', 'invoice_settings', 'metadata', 'name', 'phone', 'preferred_locales', 'promotion_code', 'shipping', 'tax', 'tax_exempt'];
+    private const MODELLED = ['balance', 'address', 'business_name', 'coupon', 'description', 'email', 'individual_name', 'invoice_prefix', 'invoice_settings', 'metadata', 'name', 'next_invoice_sequence', 'phone', 'preferred_locales', 'promotion_code', 'shipping', 'tax', 'tax_exempt'];
 
-    public function __construct(private Vault $vault, private Events $events, private Billing $billing, private Discounts $discounts, private Library $library, private TaxIds $taxIds, private CashBalances $cash, private Tax $tax, private Credits $credits) {}
+    public function __construct(private Vault $vault, private Events $events, private Billing $billing, private Discounts $discounts, private Library $library, private TaxIds $taxIds, private CashBalances $cash, private Tax $tax, private Credits $credits, private InvoiceDetails $details) {}
+
+    /** @link https://docs.stripe.com/api/customers/create#create_customer-business_name "up to *150 characters*" */
+    private const LONGEST_NAME = 150;
+
+    private const LARGEST_SEQUENCE = 1_000_000_000;
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -50,7 +55,7 @@ final readonly class Customers implements Endpoints
             $attached = [$given => $card->id];
         }
         $mode = $this->reconciliationMode($params);
-        $this->change($customer, $params, $version, $attached);
+        $this->change($customer, $params, $version, $attached, isKnown: false);
         $taxIds = array_map(
             fn (Parameters $given): Record => $this->taxIds->draw($given->required('type'), $given->required('value'), $customer->id, $customer->account, param: 'tax_id_data[0][value]'),
             $params->has('tax_id_data') ? $params->each('tax_id_data', ['type', 'value']) : [],
@@ -125,7 +130,7 @@ final readonly class Customers implements Endpoints
      *
      * @param  array<string, string>  $attached  The ID of the card that the name of a test card has just made.
      */
-    private function change(Customer $customer, Parameters $params, ApiVersion $version, array $attached = []): void
+    private function change(Customer $customer, Parameters $params, ApiVersion $version, array $attached = [], bool $isKnown = true): void
     {
         $current = $customer->discounts();
         $discounts = $version->isBefore(ApiVersion::March2025) ? $this->discounts->readFor($params, new Purchase($customer->id, $customer->account, $customer->currency, null, Clock::now()), $version, $current) : $current;
@@ -139,6 +144,13 @@ final readonly class Customers implements Endpoints
             $value = $params->string($name) ?? $customer->{$name};
             $text[$name] = $value === '' ? null : $value;
         }
+        [$businessName, $individualName] = [self::ownName($params, 'business_name', $customer->businessName), self::ownName($params, 'individual_name', $customer->individualName)];
+        $settings = $this->details->ofCustomer($customer, $params);
+        $prefix = $this->invoicePrefix($customer, $params);
+        $invoices = self::invoicesBefore($customer, $params);
+        if (! $isKnown && ! $params->has('name')) { // Only a new customer gets their name from it. Checked in Stripe test mode on 2026-12-30.
+            $text['name'] = $businessName ?? $individualName;
+        }
 
         $balance = $params->string('balance');
         if ($balance !== null && preg_match('/^-?[0-9]{1,12}$/', $balance) !== 1) {
@@ -149,6 +161,8 @@ final readonly class Customers implements Endpoints
         }
 
         [$customer->description, $customer->email, $customer->name, $customer->phone] = array_values($text);
+        [$customer->businessName, $customer->individualName] = [$businessName, $individualName];
+        [$customer->invoiceSettings, $customer->invoicePrefix, $customer->invoices] = [$settings, $prefix, $invoices];
         $customer->address = $address;
         $customer->shipping = $shipping;
         $customer->ipAddress = $ipAddress;
@@ -157,6 +171,48 @@ final readonly class Customers implements Endpoints
         $customer->discount = $discounts[0] ?? null;
         $customer->defaultPaymentMethod = $default;
         $customer->metadata = Metadata::merge($customer->metadata, $metadata);
+    }
+
+    private static function ownName(Parameters $params, string $name, ?string $current): ?string
+    {
+        return ! $params->has($name) ? $current : ($params->isEmpty($name) ? null : InvoiceDetails::text($params, $name, self::LONGEST_NAME));
+    }
+
+    /** @link https://docs.stripe.com/api/customers/update#update_customer-invoice_prefix */
+    private function invoicePrefix(Customer $customer, Parameters $params): ?string
+    {
+        $prefix = $params->notEmpty('invoice_prefix');
+        if ($prefix === null) {
+            return $customer->invoicePrefix;
+        }
+        if (preg_match('/^[A-Z0-9]{1,12}$/', $prefix) !== 1) {
+            throw StripeError::refusedValue('An invoice_prefix has 1 to 12 uppercase letters or digits.');
+        }
+        foreach ($this->vault->customers($customer->account) as $other) {
+            if ($other->id !== $customer->id && ! $other->isDeleted && $other->invoicePrefix() === $prefix) {
+                throw StripeError::refusedValue("Another customer has the invoice_prefix {$prefix} already.", 'invoice_prefix');
+            }
+        }
+
+        return $prefix;
+    }
+
+    /**
+     * The number of their last invoice, so that the next one gets the one that the request names.
+     *
+     * @link https://docs.stripe.com/api/customers/update#update_customer-next_invoice_sequence
+     */
+    private static function invoicesBefore(Customer $customer, Parameters $params): int
+    {
+        if (! $params->has('next_invoice_sequence')) {
+            return $customer->invoices;
+        }
+        $next = $params->string('next_invoice_sequence') ?? '';
+        if (preg_match('/^[0-9]{1,12}$/', $next) !== 1 || (int) $next < 1 || (int) $next > self::LARGEST_SEQUENCE) {
+            throw StripeError::notAnInteger('next_invoice_sequence');
+        }
+
+        return (int) $next > $customer->invoices ? (int) $next - 1 : throw StripeError::refusedValue("The last invoice of this customer has the number {$customer->invoices}, so the next one needs a higher one.", 'next_invoice_sequence');
     }
 
     /**
@@ -240,7 +296,7 @@ final readonly class Customers implements Endpoints
      */
     private function defaultPaymentMethod(Customer $customer, Parameters $params, array $attached): ?string
     {
-        $given = $params->map('invoice_settings', ['default_payment_method'])['default_payment_method'] ?? null;
+        $given = $params->map('invoice_settings')['default_payment_method'] ?? null;
         if ($given === null) {
             return $customer->defaultPaymentMethod;
         }

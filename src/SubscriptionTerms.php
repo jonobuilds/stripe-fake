@@ -16,6 +16,8 @@ final readonly class SubscriptionTerms
     /** @link https://docs.stripe.com/billing/subscriptions/pause-payment */
     private const WHILE_PAUSED = ['keep_as_draft', 'mark_uncollectible', 'void'];
 
+    public const LEAST_THRESHOLD = 50;
+
     public const CONFIG = ['day_of_month' => [1, 31], 'hour' => [0, 23], 'minute' => [0, 59], 'month' => [1, 12], 'second' => [0, 59]];
 
     public function __construct(private PlanReader $reader, private Accounts $accounts) {}
@@ -164,7 +166,53 @@ final readonly class SubscriptionTerms
     /** @link https://docs.stripe.com/connect/subscriptions */
     public function share(Subscription $subscription, Parameters $params): void
     {
+        $before = $subscription->shared->onBehalfOf;
         $subscription->shared = SharedRevenue::read($params->given('application_fee_percent', 'on_behalf_of', 'transfer_data'), $this->accounts, $subscription->account, $subscription->shared);
+        if ($subscription->shared->onBehalfOf !== $before) { // Its invoices come from that account. Checked in Stripe test mode on 2026-12-30.
+            $subscription->issuer = $subscription->shared->issuer();
+        }
+    }
+
+    /**
+     * What makes an invoice before the period is over. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/subscriptions/create#create_subscription-billing_thresholds
+     * @link https://docs.stripe.com/api/subscriptions/create#create_subscription-pending_invoice_item_interval
+     */
+    public function early(Subscription $subscription, Parameters $params): void
+    {
+        if ($params->isEmpty('billing_thresholds')) {
+            $subscription->billingThresholds = null;
+        } elseif ($params->has('billing_thresholds')) {
+            $given = $params->nested('billing_thresholds', ['amount_gte', 'reset_billing_cycle_anchor']);
+            $least = $this->reader->count($given, 'amount_gte');
+            if ($least !== null && $least < self::LEAST_THRESHOLD) {
+                throw StripeError::refusedValue('A threshold is at least '.self::LEAST_THRESHOLD.'.', $given->name('amount_gte'));
+            }
+            $subscription->billingThresholds = [
+                'amount_gte' => $least ?? $subscription->billingThresholds['amount_gte'] ?? null,
+                'reset_billing_cycle_anchor' => $given->has('reset_billing_cycle_anchor') ? $given->boolean('reset_billing_cycle_anchor') : $subscription->billingThresholds['reset_billing_cycle_anchor'] ?? false,
+            ];
+        }
+        if ($params->isEmpty('pending_invoice_item_interval')) {
+            $subscription->billItemsEvery(null);
+        } elseif ($params->has('pending_invoice_item_interval')) {
+            $given = $params->nested('pending_invoice_item_interval', ['interval', 'interval_count']);
+            $given->required('interval');
+            $interval = (string) $given->choice('interval', ['day', 'month', 'week', 'year']);
+            $count = $this->reader->count($given, 'interval_count') ?? 1;
+            $days = $count * ['day' => 1, 'month' => 30, 'week' => 7, 'year' => 360][$interval];
+            if ($count < 1) {
+                throw StripeError::outOfRange($given->name('interval_count'), 1, 365);
+            }
+            if ($days > 365) {
+                throw StripeError::refusedValue('What waits is billed at least once a year.', $given->name('interval_count'));
+            }
+            if ($days >= Subscription::shortestOf($subscription->items)->price->days()) {
+                throw StripeError::billingRule('pending_invoice_item_interval has to be shorter than the interval of the subscription.');
+            }
+            $subscription->billItemsEvery(['interval' => $interval, 'interval_count' => $count]);
+        }
     }
 
     /** @link https://docs.stripe.com/billing/collection-method */

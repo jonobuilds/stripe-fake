@@ -77,6 +77,21 @@ final class InvoiceLine
         return new self($item, $item->subscription, id: $id);
     }
 
+    /** The same again as an item of its own, for the revision of its invoice. Checked in Stripe test mode on 2026-12-30. */
+    public function copied(Invoice $invoice): InvoiceItem
+    {
+        $copy = new InvoiceItem($invoice->customer->id, $this->item->price, $this->quantity(), $this->amount(), $invoice->account, $invoice->now());
+        $copy->description = $this->description();
+        $copy->period = $this->period();
+        $copy->isDiscountable = $this->isDiscountable();
+        $copy->discounts = $this->item->discounts;
+        $copy->taxRates = $this->item->taxRates;
+        $copy->metadata = $this->item->metadata;
+        $copy->clock = $invoice->customer->clock?->id;
+
+        return $copy;
+    }
+
     public function description(): ?string
     {
         return $this->item instanceof InvoiceItem ? $this->item->description : $this->description;

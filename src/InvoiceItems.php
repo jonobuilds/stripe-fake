@@ -164,17 +164,20 @@ final readonly class InvoiceItems implements Endpoints
     /** @link https://docs.stripe.com/api/invoiceitems/list */
     public function list(RecordedRequest $request, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::LIST, [...Page::PARAMETERS, 'customer', 'invoice', 'pending']);
+        $params = Parameters::read($request, $version, self::LIST, [...Page::PARAMETERS, 'created', 'customer', 'invoice', 'pending']);
         $customer = $params->notEmpty('customer');
         if ($customer !== null && $this->vault->customer($customer, $request->account()) === null) {
             throw StripeError::noSuchCustomer($customer, 400, 'customer');
         }
         $invoice = $params->notEmpty('invoice');
         $pending = $params->has('pending') ? $params->boolean('pending') : null;
+        $created = Lists::range($params, 'created');
 
         return Page::of(
             $this->billing->items($request->account()),
             fn (InvoiceItem $item): bool => ($customer === null || $item->customer === $customer)
+                && ($customer !== null || $invoice !== null || $item->clock === null) // Those of a test clock are only listed for their customer. Checked in Stripe test mode on 2026-12-30.
+                && Lists::isWithin($created, $item->created)
                 && ($invoice === null || $item->invoice?->id === $invoice)
                 && ($pending === null || ($item->invoice === null) === $pending),
             $params,
@@ -182,6 +185,68 @@ final readonly class InvoiceItems implements Endpoints
             StripeError::noSuchInvoiceItem(...),
             $version,
         );
+    }
+
+    /**
+     * What a preview adds, and the items that wait as the preview wants them. Nothing of it is kept.
+     *
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/invoices/create_preview#create_create_preview-invoice_items
+     *
+     * @return array{list<InvoiceItem>, array<string, InvoiceItem>} The new ones in the order of the request, and the others by the ID of the one that waits.
+     */
+    public function forPreview(Parameters $params, Customer $customer, string $currency, int $now, ApiVersion $version): array
+    {
+        if ($params->isEmpty('invoice_items')) {
+            throw StripeError::emptyParameter('invoice_items');
+        }
+        $new = [];
+        $changed = [];
+        foreach ($params->each('invoice_items', ['amount', 'currency', 'description', 'discountable', 'discounts', 'invoiceitem', 'metadata', 'period', 'price', 'price_data', 'quantity', 'tax_behavior', 'tax_code', 'tax_rates', 'unit_amount', 'unit_amount_decimal']) as $given) {
+            $id = $given->notEmpty('invoiceitem');
+            if ($id !== null) {
+                $changed[$id] = $this->changedInPreview($id, $given, $customer, $version);
+
+                continue;
+            }
+            [$price, $quantity, $amount, $name] = $this->costs($given, $customer->account, $version, null, $currency);
+            if ($price->currency !== $currency) {
+                throw StripeError::refusedValue("The preview is in {$currency}, not in {$price->currency}.", $given->name($given->has('price') ? 'price' : 'currency'));
+            }
+            $item = new InvoiceItem($customer->id, $price, $quantity, $amount, $customer->account, $now);
+            $item->description = $given->notEmpty('description') ?? $name;
+            $item->isDiscountable = ! $given->has('discountable') || $given->boolean('discountable');
+            $item->metadata = Metadata::merge([], $given->metadata());
+            $item->period = $this->period($given) ?? $item->period;
+            $this->reduce($item, $given);
+            $new[] = $item;
+        }
+
+        return [$new, $changed];
+    }
+
+    private function changedInPreview(string $id, Parameters $given, Customer $customer, ApiVersion $version): InvoiceItem
+    {
+        $waiting = $this->billing->item($id, $customer->account);
+        if ($waiting === null || $waiting->customer !== $customer->id || $waiting->invoice !== null) {
+            throw StripeError::noSuch(400, 'invoice item', $id, $given->name('invoiceitem'));
+        }
+        if ($given->has('currency')) {
+            throw StripeError::refusedValue('An invoice item that exists has a currency already.', $given->name('currency'));
+        }
+        $item = clone $waiting;
+        $isPriced = array_filter(['amount', 'price', 'price_data', 'quantity', 'tax_behavior', 'tax_code', 'unit_amount', 'unit_amount_decimal'], $given->has(...)) !== [];
+        if ($isPriced) {
+            [$item->price, $item->quantity, $item->amount] = $this->newCosts($waiting, $given, $customer->account, $version);
+        }
+        $item->description = $given->has('description') ? ($given->isEmpty('description') ? null : $given->string('description')) : $item->description;
+        $item->isDiscountable = $given->has('discountable') ? $given->boolean('discountable') : $item->isDiscountable;
+        $item->metadata = Metadata::merge($item->metadata, $given->metadata());
+        $item->period = $this->period($given) ?? $item->period;
+        $this->reduce($item, $given);
+
+        return $item;
     }
 
     /**
@@ -196,7 +261,7 @@ final readonly class InvoiceItems implements Endpoints
         $named = $this->namedPrice($params, $account, $version, $wanted, $usual);
         $this->ensureOwnTax($params, $named);
         if ($params->has('amount') && ($params->has('quantity') || $named !== null)) {
-            throw StripeError::refusedValue('An invoice item takes an amount, or a price with a quantity, not both.', 'amount');
+            throw StripeError::refusedValue('An invoice item takes an amount, or a price with a quantity, not both.', $params->name('amount'));
         }
         if ($named !== null) {
             $quantity = $this->reader->count($params, 'quantity') ?? 1;
@@ -290,7 +355,7 @@ final readonly class InvoiceItems implements Endpoints
         $amount = $params->string($name) ?? '0';
 
         return match (true) {
-            preg_match('/^-?[0-9]{1,18}$/', $amount) !== 1 => throw StripeError::notAnInteger($name),
+            preg_match('/^-?[0-9]{1,18}$/', $amount) !== 1 => throw StripeError::notAnInteger($params->name($name)),
             (int) $amount < -99_999_999_999_999 => throw $params->unsupported("the {$name} {$amount}"),
             default => (string) (int) $amount,
         };
@@ -309,27 +374,28 @@ final readonly class InvoiceItems implements Endpoints
         if ($params->has('price_data')) {
             return $this->catalogue->priceFromData($params->nested('price_data', ['currency', 'product', 'tax_behavior', 'unit_amount', 'unit_amount_decimal']), $account);
         }
-        $id = $version->isBefore(ApiVersion::March2025) ? $params->string('price') : $params->nested('pricing', ['price'])->string('price');
+        $isOlder = $version->isBefore(ApiVersion::March2025) || $params->has('price'); // An item of a preview has the older name in every version.
+        $id = $isOlder ? $params->notEmpty('price') : $params->nested('pricing', ['price'])->string('price');
         if ($id === null) {
             return null;
         }
-        $price = $this->catalogue->price($id, $account) ?? throw StripeError::noSuchPrice($id, 'price');
+        $price = $this->catalogue->price($id, $account) ?? throw StripeError::noSuchPrice($id, $params->name('price'));
 
         if ($price->custom !== null) { // Checked in Stripe test mode on 2026-12-29.
             throw StripeError::refusedValue("The amount of the price {$id} is for a customer to choose, in Checkout or with a payment link. An invoice cannot have it.");
         }
         if ($price->recurring !== null) {
-            throw StripeError::refusedValue("The price {$id} is recurring. An invoice item takes prices for one payment.", 'price');
+            throw StripeError::refusedValue("The price {$id} is recurring. An invoice item takes prices for one payment.", $params->name('price'));
         }
         if (! $price->isActive) {
-            throw StripeError::billingRule("The price {$id} is not active, so it cannot be used for a new invoice item.", 'price');
+            throw StripeError::billingRule("The price {$id} is not active, so it cannot be used for a new invoice item.", $params->name('price'));
         }
         $currency = strtolower($params->string('currency') ?? $wanted ?? '');
         if ($currency === '') {
             return $usual === null ? $price : $price->in($usual) ?? $price;
         }
 
-        return $price->in($currency) ?? throw StripeError::refusedValue("The price {$id} is in {$price->currency}, and has no option for {$currency}.", 'price');
+        return $price->in($currency) ?? throw StripeError::refusedValue("The price {$id} is in {$price->currency}, and has no option for {$currency}.", $params->name('price'));
     }
 
     /** @return array{start: int, end: int}|null */
@@ -339,7 +405,7 @@ final readonly class InvoiceItems implements Endpoints
             return null;
         }
         $period = $params->nested('period', ['end', 'start']);
-        $start = $this->reader->count($period, 'start') ?? throw StripeError::missingParameter('period[start]');
+        $start = $this->reader->count($period, 'start') ?? throw StripeError::missingParameter($params->name('period[start]'));
         $end = $this->reader->count($period, 'end') ?? throw StripeError::missingParameter('period[end]');
 
         return ['start' => $start, 'end' => $end];

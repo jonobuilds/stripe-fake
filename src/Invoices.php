@@ -44,6 +44,7 @@ final readonly class Invoices implements Deadlines, Endpoints
         private Discounts $discounts,
         private TaxRates $taxRates,
         private Accounts $accounts,
+        private InvoiceDetails $details,
     ) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -70,8 +71,11 @@ final readonly class Invoices implements Deadlines, Endpoints
         $params = Parameters::read($request, $version, self::CREATE, [
             'application_fee_amount', 'auto_advance', 'automatic_tax', 'collection_method', 'currency', 'customer', 'days_until_due', 'default_payment_method', 'default_tax_rates', 'description', 'discounts', 'due_date',
             'footer', 'metadata',
-            'on_behalf_of', 'payment_settings', 'pending_invoice_items_behavior', 'statement_descriptor', 'subscription', 'transfer_data',
+            'from_invoice', 'on_behalf_of', 'payment_settings', 'pending_invoice_items_behavior', 'statement_descriptor', 'subscription', 'transfer_data', ...InvoiceDetails::PARAMETERS,
         ]);
+        if ($params->has('from_invoice')) {
+            return $this->revise($params, $request, $version);
+        }
         $id = $params->notEmpty('customer') ?? throw StripeError::missingInvoiceCustomer();
         $customer = $this->vault->customer($id, $request->account());
         if ($customer === null || $customer->isDeleted) {
@@ -83,14 +87,14 @@ final readonly class Invoices implements Deadlines, Endpoints
         $currency = $known ?? Settlement::currency();
         $waiting = $isIncluding || $subscription !== null ? $this->billing->waitingOf($customer, $subscription, $currency) : [];
         $invoice = Invoice::manual($customer, $currency, [], $subscription);
-        $this->change($invoice, $params, $request);
+        $this->change($invoice, $params, $request, isNew: true);
         if ($invoice->collectionMethod === 'send_invoice' && $invoice->dueDate === null) {
             throw StripeError::billingRule('An invoice that is sent needs a due_date or days_until_due.');
         }
 
         // Everything was right, so the items now move to the invoice.
         $final = Invoice::manual($customer, $currency, PlanChanges::newestFirst($waiting), $subscription);
-        $this->change($final, $params, $request);
+        $this->change($final, $params, $request, isNew: true);
         if ($known !== null) {
             $this->billing->useCurrency($customer, $currency);
         }
@@ -108,6 +112,67 @@ final readonly class Invoices implements Deadlines, Endpoints
         return new Response(200, $final->toArray($version));
     }
 
+    /**
+     * A draft that takes the place of a final invoice once it is final too. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/invoices/create#create_invoice-from_invoice
+     */
+    private function revise(Parameters $params, RecordedRequest $request, ApiVersion $version): Response
+    {
+        foreach (array_diff(array_map(strval(...), array_keys($request->params)), ['expand', 'from_invoice']) as $name) {
+            throw StripeError::refusedValue("A new invoice takes from_invoice or {$name}, not both.");
+        }
+        $given = $params->nested('from_invoice', ['action', 'invoice']);
+        if ($given->required('action') !== 'revision') {
+            throw StripeError::refusedValue('from_invoice[action] is revision.', 'from_invoice[action]');
+        }
+        $id = $given->required('invoice');
+        $original = $this->billing->invoice($id, $request->account()) ?? throw StripeError::noSuchInvoice($id, 'from_invoice[invoice]');
+        if (! in_array($original->status, ['open', 'uncollectible'], true)) {
+            throw StripeError::billingRule("Only an invoice that is open or uncollectible can be revised. This one is {$original->status}.");
+        }
+        foreach ($this->billing->invoices($request->account()) as $other) {
+            if ($other->revises === $original) {
+                throw StripeError::billingRule("The invoice {$id} has a revision already: {$other->id}.");
+            }
+        }
+        $lines = array_map(fn (InvoiceLine $line): InvoiceLine => InvoiceLine::ofItem($line->copied($original)), $original->lines());
+        $invoice = Invoice::revisionOf($original, $lines, $version);
+        $this->billing->addInvoice($invoice);
+        foreach ($lines as $line) {
+            if ($line->item instanceof InvoiceItem) {
+                $this->billing->addItem($line->item);
+            }
+        }
+        $this->events->record('invoice.created', $invoice);
+
+        return new Response(200, $invoice->toArray($version));
+    }
+
+    /** The invoice before the revision becomes void, and all earlier ones name the newest. Checked in Stripe test mode on 2026-12-30. */
+    private function replaceRevised(Invoice $revision): void
+    {
+        $original = $revision->revises;
+        if ($original === null) {
+            return;
+        }
+        if (! in_array($original->status, ['open', 'uncollectible'], true)) {
+            throw StripeError::billingRule("The invoice {$original->id} is {$original->status}, so its revision cannot become final.");
+        }
+        $before = clone $original;
+        $original->latestRevision = $revision->id;
+        $this->billing->voidInvoice($original, $before);
+    }
+
+    private function tellEarlier(Invoice $revision): void
+    {
+        for ($earlier = $revision->revises?->revises; $earlier !== null; $earlier = $earlier->revises) {
+            $before = clone $earlier;
+            $earlier->latestRevision = $revision->id;
+            $this->events->changed('invoice.updated', $before, $earlier);
+        }
+    }
+
     /** @link https://docs.stripe.com/api/invoices/retrieve */
     public function retrieve(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
@@ -123,14 +188,14 @@ final readonly class Invoices implements Deadlines, Endpoints
     {
         $params = Parameters::read($request, $version, self::UPDATE, [
             'application_fee_amount', 'auto_advance', 'automatic_tax', 'collection_method', 'days_until_due', 'default_payment_method', 'default_tax_rates', 'description', 'discounts', 'due_date', 'footer', 'metadata',
-            'on_behalf_of', 'payment_settings', 'statement_descriptor', 'transfer_data',
+            'on_behalf_of', 'payment_settings', 'statement_descriptor', 'transfer_data', ...InvoiceDetails::PARAMETERS,
         ]);
         $invoice = $this->real($id, $request);
         // Checked in Stripe test mode on 2026-12-28.
-        $changeable = ['default_payment_method', 'metadata', 'statement_descriptor', 'auto_advance', 'expand', ...(in_array($invoice->status, ['paid', 'void'], true) ? [] : ['description', 'footer'])];
+        $changeable = ['default_payment_method', 'metadata', 'statement_descriptor', 'auto_advance', 'expand', 'rendering', ...(in_array($invoice->status, ['paid', 'void'], true) ? [] : ['custom_fields', 'description', 'footer'])];
         foreach (array_diff(array_map(strval(...), array_keys($request->params)), $changeable) as $name) {
             if (! $invoice->isDraft()) {
-                throw StripeError::billingRule("An invoice that is {$invoice->status} cannot change its {$name}.", $name === 'automatic_tax' ? 'automatic_tax[enabled]' : $name);
+                throw StripeError::billingRule("An invoice that is {$invoice->status} cannot change its {$name}.", $name === 'automatic_tax' ? 'automatic_tax[enabled]' : InvoiceDetails::NAMES_WHEN_FINAL[$name] ?? $name);
             }
         }
         if ($params->has('auto_advance') && in_array($invoice->status, ['paid', 'void', 'uncollectible'], true)) {
@@ -237,7 +302,7 @@ final readonly class Invoices implements Deadlines, Endpoints
     }
 
     /** @link https://docs.stripe.com/api/invoices/pay */
-    public function pay(RecordedRequest $request, string $id, ApiVersion $version): Response
+    public function pay(RecordedRequest $request, string $id, ApiVersion $version, ?Invoice $before = null): Response
     {
         $params = Parameters::read($request, $version, self::PAY, ['mandate', 'off_session', 'paid_out_of_band', 'payment_method']);
         $invoice = $this->real($id, $request);
@@ -245,7 +310,7 @@ final readonly class Invoices implements Deadlines, Endpoints
             throw StripeError::billingRule("This invoice is {$invoice->status}, so it cannot be paid.");
         }
         Billing::ensureNotAwaited($invoice);
-        $before = clone $invoice;
+        $before ??= clone $invoice;
         $card = $this->card($invoice, $params);
         PaymentIntents::ensureCurrency($params->boolean('paid_out_of_band') ? null : $card, $invoice->currency);
         if ($params->boolean('paid_out_of_band')) {
@@ -270,7 +335,7 @@ final readonly class Invoices implements Deadlines, Endpoints
     /** @link https://docs.stripe.com/api/invoices/list */
     public function list(RecordedRequest $request, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::LIST, [...Page::PARAMETERS, 'collection_method', 'customer', 'status', 'subscription']);
+        $params = Parameters::read($request, $version, self::LIST, [...Page::PARAMETERS, 'collection_method', 'created', 'customer', 'due_date', 'status', 'subscription']);
         $customer = $params->notEmpty('customer');
         if ($customer !== null && $this->vault->customer($customer, $request->account()) === null) {
             throw StripeError::noSuchCustomer($customer, 400, 'customer');
@@ -284,10 +349,14 @@ final readonly class Invoices implements Deadlines, Endpoints
             throw StripeError::refusedValue('The status of an invoice is '.implode(', ', self::STATUSES).'.', 'status');
         }
         $method = $params->oneOf('collection_method', self::COLLECTION_METHODS);
+        [$created, $due] = [Lists::range($params, 'created'), Lists::range($params, 'due_date')];
 
         return Page::of(
             $this->billing->invoices($request->account()),
             fn (Invoice $invoice): bool => ($customer === null || $invoice->customer->id === $customer)
+                && ($customer !== null || $subscription !== null || $invoice->customer->clock === null) // Those of a test clock are only listed for their customer. Checked in Stripe test mode on 2026-12-30.
+                && Lists::isWithin($created, $invoice->created)
+                && ($due === null || ($invoice->dueDate !== null && Lists::isWithin($due, $invoice->dueDate)))
                 && ($subscription === null || $invoice->subscription?->id === $subscription)
                 && ($method === null || $invoice->collectionMethod === $method)
                 && ($status === null || $invoice->status === $status),
@@ -320,17 +389,19 @@ final readonly class Invoices implements Deadlines, Endpoints
     }
 
     /** @link https://docs.stripe.com/invoicing/integration/workflow-transitions#finalized */
-    private function makeFinal(Invoice $invoice, ?Parameters $params = null): void
+    private function makeFinal(Invoice $invoice, ?Parameters $params = null, ?Invoice $before = null): void
     {
-        $before = clone $invoice;
+        $before ??= clone $invoice;
         if ($params?->has('auto_advance') === true) {
             $this->collectByItself($invoice, $params->boolean('auto_advance'));
         }
+        $this->replaceRevised($invoice);
         $this->fixAmounts($invoice);
         if ($invoice->amountDue() === 0) {
             $invoice->pay();
             $this->billing->applyBalance($invoice);
             $this->billing->settled($invoice, $before);
+            $this->tellEarlier($invoice);
 
             return;
         }
@@ -340,6 +411,7 @@ final readonly class Invoices implements Deadlines, Endpoints
         $this->billing->applyBalance($invoice);
         $this->events->changed('invoice.updated', $before, $invoice);
         $this->events->record('invoice.finalized', $invoice);
+        $this->tellEarlier($invoice);
     }
 
     private function fixAmounts(Invoice $invoice): void
@@ -354,9 +426,9 @@ final readonly class Invoices implements Deadlines, Endpoints
             throw isset($error->error['param']) ? $error : $this->failed($invoice, $error);
         }
         if ($invoice->reason !== 'manual') {
-            $invoice->nextAttemptAt = null; // It does not wait for its hour.
+            $invoice->nextAttemptAt = $invoice->finalizesAt = null; // It does not wait for its hour.
         }
-        $invoice->finalize($invoice->customer->nextInvoiceNumber());
+        $invoice->finalize();
         $this->discounts->use($invoice);
     }
 
@@ -493,10 +565,11 @@ final readonly class Invoices implements Deadlines, Endpoints
         return $this->vault->card($invoice->defaultPaymentMethod ?? $invoice->subscription->defaultPaymentMethod ?? $invoice->customer->defaultPaymentMethod);
     }
 
-    private function change(Invoice $invoice, Parameters $params, RecordedRequest $request): void
+    private function change(Invoice $invoice, Parameters $params, RecordedRequest $request, bool $isNew = false): void
     {
+        $this->details->change($invoice, $params, $request->account(), $isNew);
         foreach (['description', 'footer', 'statement_descriptor'] as $name) {
-            if ($params->has($name)) {
+            if ($params->has($name) && ! ($isNew && $params->isEmpty($name))) {
                 $value = $params->isEmpty($name) ? null : $params->string($name);
                 match ($name) {
                     'description' => $invoice->description = $value,
@@ -546,6 +619,7 @@ final readonly class Invoices implements Deadlines, Endpoints
         if ($params->has('auto_advance')) {
             $this->collectByItself($invoice, $params->boolean('auto_advance'));
         }
+        $this->details->finalizeLater($invoice, $params);
     }
 
     /** @link https://docs.stripe.com/invoicing/integration/automatic-advancement-collection */
@@ -583,11 +657,38 @@ final readonly class Invoices implements Deadlines, Endpoints
     /** Invoices of their own that Stripe collects. Those of subscriptions are in TimePassing. */
     public function deadlines(): array
     {
+        return $this->deadlinesOf(null);
+    }
+
+    /**
+     * The same for a customer with a test clock, which shows the time of each step while it goes forward.
+     *
+     * @return list<array{int, Closure(): mixed}>
+     */
+    public function withClock(Customer $customer): array
+    {
+        $clock = $customer->clock;
+
+        return $clock === null ? [] : array_map(fn (array $one): array => [$one[0], function () use ($clock, $one): void {
+            $values = $clock->values;
+            $clock->values = ['frozen_time' => max($one[0], $clock->number('frozen_time'))] + $values;
+            try {
+                $one[1]();
+            } finally {
+                $clock->values = $values;
+            }
+        }], $this->deadlinesOf($clock, $customer));
+    }
+
+    /** @return list<array{int, Closure(): mixed}> */
+    private function deadlinesOf(?Record $clock, ?Customer $customer = null): array
+    {
         $all = [];
         foreach ($this->billing->allInvoices() as $invoice) {
             $isWaiting = $invoice->isDraft() || ($invoice->status === 'open' && ! $invoice->isSent() && ! $invoice->isAwaited && $invoice->payment?->status !== 'requires_action');
-            if ($invoice->subscription === null && $invoice->customer->clock === null && $invoice->isCollecting && $invoice->nextAttemptAt !== null && $isWaiting) {
-                $all[] = [$invoice->nextAttemptAt, fn () => $this->advance($invoice)];
+            $time = $invoice->isDraft() ? $invoice->finalizesAt() : $invoice->nextAttemptAt;
+            if ($invoice->subscription === null && $invoice->customer->clock === $clock && ($customer === null || $invoice->customer->id === $customer->id) && $invoice->isCollecting && $time !== null && $isWaiting) {
+                $all[] = [$time, fn () => $this->advance($invoice)];
             }
         }
 
@@ -602,14 +703,15 @@ final readonly class Invoices implements Deadlines, Endpoints
     private function advance(Invoice $invoice): void
     {
         $isRetry = $invoice->isAttempted;
-        $invoice->nextAttemptAt = null;
+        $before = clone $invoice;
+        $invoice->nextAttemptAt = $invoice->finalizesAt = null;
         try {
             if ($invoice->isDraft() && $invoice->isSent()) {
-                $this->makeFinal($invoice);
+                $this->makeFinal($invoice, before: $before);
                 $this->events->record('invoice.sent', $invoice);
             } else {
                 $request = RecordedRequest::fromStripePhp('POST', "/v1/invoices/{$invoice->id}/pay", $invoice->account === null ? [] : ["Stripe-Account: {$invoice->account}"], [], 0);
-                $this->pay($request, $invoice->id, $this->events->version());
+                $this->pay($request, $invoice->id, $this->events->version(), $before);
             }
         } catch (StripeError) {
             // Its events say what went wrong.

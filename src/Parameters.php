@@ -215,6 +215,18 @@ final readonly class Parameters
         };
     }
 
+    /**
+     * One of the values that Stripe takes, for a parameter of which the fake knows them all.
+     *
+     * @param  list<string>  $allowed
+     */
+    public function choice(string $name, array $allowed): ?string
+    {
+        $value = $this->notEmpty($name);
+
+        return $value === null || in_array($value, $allowed, true) ? $value : throw StripeError::refusedValue("{$this->name($name)} is one of ".implode(', ', $allowed).'.', $this->name($name));
+    }
+
     /** @param  list<string>  $allowed */
     public function oneOf(string $name, array $allowed): ?string
     {

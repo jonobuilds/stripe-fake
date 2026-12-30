@@ -17,6 +17,7 @@ final readonly class SubscriptionItem
      * @param  list<Discount>  $discounts
      * @param  list<Record>  $taxRates
      * @param  array{number: int, time: int}|null  $countsFrom  The last report of use before it got its price, and when that was. Null for its first price.
+     * @param  int|null  $usageThreshold  How much use makes an invoice before the period is over.
      */
     public function __construct(
         public Price $price,
@@ -28,6 +29,7 @@ final readonly class SubscriptionItem
         public array $discounts = [],
         public array $taxRates = [],
         public ?array $countsFrom = null,
+        public ?int $usageThreshold = null,
     ) {
         $this->id = $id ?? Id::make('si');
         $this->created = $created ?? Clock::now();
@@ -40,7 +42,7 @@ final readonly class SubscriptionItem
      */
     public function changedTo(Price $price, int $quantity, array $metadata, array $discounts, array $taxRates): self
     {
-        return new self($price, $quantity, $metadata, $this->created, $this->id, $this->debits, $discounts, $taxRates, $this->countsFrom);
+        return new self($price, $quantity, $metadata, $this->created, $this->id, $this->debits, $discounts, $taxRates, $this->countsFrom, $this->usageThreshold);
     }
 
     /**
@@ -50,19 +52,25 @@ final readonly class SubscriptionItem
      */
     public function countedFrom(int $number, int $time): self
     {
-        return new self($this->price, $this->quantity, $this->metadata, $this->created, $this->id, $this->debits, $this->discounts, $this->taxRates, ['number' => $number, 'time' => $time]);
+        return new self($this->price, $this->quantity, $this->metadata, $this->created, $this->id, $this->debits, $this->discounts, $this->taxRates, ['number' => $number, 'time' => $time], $this->usageThreshold);
     }
 
     /** @param  list<Debit>  $debits */
     public function withDebits(array $debits): self
     {
-        return new self($this->price, $this->quantity, $this->metadata, $this->created, $this->id, $debits, $this->discounts, $this->taxRates, $this->countsFrom);
+        return new self($this->price, $this->quantity, $this->metadata, $this->created, $this->id, $debits, $this->discounts, $this->taxRates, $this->countsFrom, $this->usageThreshold);
     }
 
     /** With what the same item was billed, and from when its use counts. */
     public function billedAs(self $other): self
     {
-        return new self($this->price, $this->quantity, $this->metadata, $this->created, $this->id, $other->debits, $this->discounts, $this->taxRates, $other->countsFrom);
+        return new self($this->price, $this->quantity, $this->metadata, $this->created, $this->id, $other->debits, $this->discounts, $this->taxRates, $other->countsFrom, $this->usageThreshold);
+    }
+
+    /** @link https://docs.stripe.com/api/subscriptions/create#create_subscription-items-billing_thresholds */
+    public function billedFrom(?int $usage): self
+    {
+        return new self($this->price, $this->quantity, $this->metadata, $this->created, $this->id, $this->debits, $this->discounts, $this->taxRates, $this->countsFrom, $usage);
     }
 
     /** Until when it was billed. Zero when nothing of that is left. */
@@ -123,7 +131,7 @@ final readonly class SubscriptionItem
         return Specification::only('subscription_item', [
             'id' => $this->id,
             'object' => 'subscription_item',
-            'billing_thresholds' => null,
+            'billing_thresholds' => $this->usageThreshold === null ? null : ['usage_gte' => $this->usageThreshold],
             'created' => $this->created,
             'metadata' => (object) $this->metadata,
             'price' => $this->price->toArray($version),

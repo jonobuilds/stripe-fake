@@ -35,6 +35,9 @@ final class TimePassing implements Deadlines
      */
     public ?string $afterLastRetry = null;
 
+    /** @var (Closure(Customer): list<array{int, Closure(): mixed}>)|null What happens to the invoices of a customer with a test clock that have no subscription. */
+    public ?Closure $ofInvoices = null;
+
     public function __construct(private readonly Library $library, private readonly Vault $vault, private readonly Billing $billing, private readonly Renewals $renewals, private readonly SubscriptionSchedules $schedules, private readonly Events $events) {}
 
     public function announceRenewals(int $days): void
@@ -59,15 +62,15 @@ final class TimePassing implements Deadlines
         }
         foreach ($this->billing->allSubscriptions() as $subscription) {
             if ($subscription->clock === null && ! $subscription->hasEnded()) {
-                foreach ([$this->announcement($subscription), $this->next($subscription), $this->resumption($subscription), $this->overdue($subscription)] as $one) {
+                foreach ([$this->announcement($subscription), $this->early($subscription), $this->next($subscription), $this->resumption($subscription), $this->overdue($subscription)] as $one) {
                     $all[] = $one === null ? null : $this->inTimeOf($subscription, ...$one);
                 }
             }
         }
         foreach ($this->billing->allInvoices() as $invoice) {
             $subscription = $invoice->subscription;
-            if ($subscription !== null && $subscription->clock === null && $invoice->isDraft() && $invoice->isCollecting && $invoice->nextAttemptAt !== null) {
-                $all[] = $this->inTimeOf($subscription, $invoice->nextAttemptAt, fn () => $this->renewals->pass($subscription, (int) $invoice->nextAttemptAt));
+            if ($subscription !== null && $subscription->clock === null && $invoice->isDraft() && $invoice->isCollecting && $invoice->finalizesAt() !== null) {
+                $all[] = $this->inTimeOf($subscription, $invoice->finalizesAt(), fn () => $this->renewals->pass($subscription, (int) $invoice->finalizesAt()));
             }
         }
 
@@ -90,6 +93,14 @@ final class TimePassing implements Deadlines
                 $this->renewals->waiting->isOn = false;
             }
         }];
+    }
+
+    /** @return array{int, Closure(): mixed}|null When an invoice is due before the period is over. */
+    private function early(Subscription $subscription): ?array
+    {
+        $time = $this->renewals->early->next($subscription);
+
+        return $time === null || $time >= $subscription->periodEnd ? null : [$time, fn () => $this->renewals->pass($subscription, $time)];
     }
 
     /** @return array{int, Closure(): mixed}|null When a pause of the collection ends. */
@@ -137,14 +148,16 @@ final class TimePassing implements Deadlines
         }
         foreach ($this->billing->running($customer->id) as $subscription) {
             $all[] = $this->announcement($subscription);
+            $all[] = $this->early($subscription);
             $all[] = $this->next($subscription);
         }
         foreach ($this->billing->subscriptions($customer->account) as $subscription) {
             $last = $subscription->latestInvoice;
-            if ($subscription->customer === $customer->id && $subscription->hasEnded() && $last?->isDraft() === true && $last->isCollecting && $last->nextAttemptAt !== null) {
-                $all[] = [$last->nextAttemptAt, fn () => $this->renewals->pass($subscription, (int) $last->nextAttemptAt)];
+            if ($subscription->customer === $customer->id && $subscription->hasEnded() && $last?->isDraft() === true && $last->isCollecting && $last->finalizesAt() !== null) {
+                $all[] = [$last->finalizesAt(), fn () => $this->renewals->pass($subscription, (int) $last->finalizesAt())];
             }
         }
+        $all = [...$all, ...($this->ofInvoices === null ? [] : ($this->ofInvoices)($customer))];
         $all = array_filter($all, fn (?array $one): bool => $one !== null && $one[0] <= $until);
         usort($all, fn (array $one, array $other): int => $one[0] <=> $other[0]);
 
@@ -179,7 +192,7 @@ final class TimePassing implements Deadlines
             return $this->nextInPause($subscription);
         }
         $pause = $this->schedules->nextPause($subscription);
-        if ($pause !== null && $pause <= min($subscription->periodEnd, $subscription->phaseEnd ?? PHP_INT_MAX, $this->attempt($subscription)->nextAttemptAt ?? PHP_INT_MAX, $subscription->latestInvoice?->isDraft() === true ? $subscription->latestInvoice->nextAttemptAt ?? PHP_INT_MAX : PHP_INT_MAX)) {
+        if ($pause !== null && $pause <= min($subscription->periodEnd, $subscription->phaseEnd ?? PHP_INT_MAX, $this->attempt($subscription)->nextAttemptAt ?? PHP_INT_MAX, $subscription->latestInvoice?->isDraft() === true ? $subscription->latestInvoice->finalizesAt() ?? PHP_INT_MAX : PHP_INT_MAX)) {
             return [$pause, fn () => $this->events->inTimeOf($subscription, fn () => $this->schedules->passPause((string) $subscription->schedule))];
         }
         if ($subscription->pendingUpdate !== null && $subscription->pendingUpdate['expires'] <= $subscription->periodEnd) {
@@ -193,7 +206,7 @@ final class TimePassing implements Deadlines
         // The invoice of the period that has just begun may still be a draft while Stripe goes on trying an earlier one.
         $draft = $subscription->latestInvoice;
         $attempt = $this->attempt($subscription);
-        $firstAttempt = $draft?->isDraft() === true && $draft->isCollecting ? $draft->nextAttemptAt : null;
+        $firstAttempt = $draft?->isDraft() === true && $draft->isCollecting ? $draft->finalizesAt() : null;
         if ($attempt?->nextAttemptAt !== null && $attempt->nextAttemptAt <= min($subscription->periodEnd, $subscription->phaseEnd ?? PHP_INT_MAX) && ($firstAttempt === null || $attempt->nextAttemptAt < $firstAttempt)) {
             return [$attempt->nextAttemptAt, fn () => $this->tryAgain($attempt, $subscription)];
         }
@@ -227,8 +240,8 @@ final class TimePassing implements Deadlines
             $steps[] = [$subscription->pendingUpdate['expires'], fn () => $this->billing->dropPendingUpdate($subscription)];
         }
         foreach ($this->billing->invoices($subscription->account) as $invoice) {
-            if ($invoice->subscription === $subscription && $invoice->isDraft() && $invoice->isCollecting && $invoice->nextAttemptAt !== null) {
-                $steps[] = [$invoice->nextAttemptAt, fn () => $this->renewals->pass($subscription, (int) $invoice->nextAttemptAt)];
+            if ($invoice->subscription === $subscription && $invoice->isDraft() && $invoice->isCollecting && $invoice->finalizesAt() !== null) {
+                $steps[] = [$invoice->finalizesAt(), fn () => $this->renewals->pass($subscription, (int) $invoice->finalizesAt())];
             }
         }
         if ($attempt?->nextAttemptAt !== null) {

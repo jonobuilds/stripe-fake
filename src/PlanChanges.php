@@ -160,9 +160,9 @@ final readonly class PlanChanges
     {
         foreach ($change->fees as $fee) {
             $fee->subscription = $subscription;
-            $fee->period = $subscription->isClassic() && $subscription->status === 'trialing'
-                ? ['start' => $subscription->now(), 'end' => $change->items[0]->price->periodEnd($subscription->now())]
-                : ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd];
+            $subscription->isClassic() && $subscription->status === 'trialing'
+                ? $fee->covers($subscription->now(), $change->items[0]->price->periodEnd($subscription->now()), $subscription->now())
+                : $fee->covers($subscription->periodStart, $subscription->periodEnd, $subscription->now());
         }
 
         return $change->fees;
@@ -552,7 +552,7 @@ final readonly class PlanChanges
             $subscription->restore($before);
             ChargeLimits::ensureInvoice($invoice->amountDue(), $invoice->currency, $isFlexible);
         }
-        $invoice->finalize($customer->nextInvoiceNumber());
+        $invoice->finalize();
         $undo = function () use ($subscription, $before, $invoice, $customer): void {
             $invoice->letGo();
             $customer->invoices--;

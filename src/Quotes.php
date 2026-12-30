@@ -28,7 +28,7 @@ final class Quotes implements Deadlines, Endpoints
 
     private const HANDLED = [
         'application_fee_amount', 'application_fee_percent', 'automatic_tax', 'collection_method', 'customer', 'default_tax_rates', 'description', 'discounts', 'expires_at', 'footer', 'from_quote', 'header', 'invoice_settings', 'line_items',
-        'metadata', 'on_behalf_of', 'subscription_data', 'transfer_data',
+        'metadata', 'on_behalf_of', 'subscription_data', 'test_clock', 'transfer_data',
     ];
 
     /** What an open quote still lets you change. Its price is fixed. */
@@ -57,7 +57,10 @@ final class Quotes implements Deadlines, Endpoints
 
         return [
             'POST '.self::PATH => fn (RecordedRequest $request, ApiVersion $version): Response => $this->create($request, $version),
-            'GET '.self::PATH => fn (RecordedRequest $request, ApiVersion $version): Response => (new Lists($this->library))->list($request, $version, 'GET '.self::PATH, 'quote', ['customer' => 'customer', 'status' => 'status']),
+            'GET '.self::PATH => fn (RecordedRequest $request, ApiVersion $version): Response => (new Lists($this->library))->list(
+                $request, $version, 'GET '.self::PATH, 'quote', ['customer' => 'customer', 'status' => 'status', 'test_clock' => 'test_clock'],
+                fn (array $quote, array $given): bool => isset($given['customer']) || isset($given['test_clock']) || $quote['test_clock'] === null, // Checked in Stripe test mode on 2026-12-30.
+            ),
             'GET '.self::PATH.'/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->retrieve($request, $version, $id),
             'POST '.self::PATH.'/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->update($request, $version, $id),
             'POST '.self::PATH.'/{id}/finalize' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->finalize($request, $version, $id),
@@ -313,6 +316,9 @@ final class Quotes implements Deadlines, Endpoints
         $owner = $customer === null ? null : $this->vault->customer($customer, $quote->account);
         if ($customer !== null && ($owner === null || $owner->isDeleted)) {
             throw StripeError::noSuchCustomer($customer, 400, 'customer');
+        }
+        if ($owner !== null && $owner->clock?->id !== $quote->text('test_clock')) { // Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::billingRule('A quote and its customer have the same test clock, or none.');
         }
         if (is_int($given['expires_at'] ?? null) && $given['expires_at'] <= $this->now($quote)) {
             throw StripeError::refusedValue('expires_at must be in the future.', 'expires_at');

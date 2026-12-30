@@ -27,6 +27,7 @@ final readonly class Renewals
         private Events $events,
         private Discounts $discounts,
         private Catalogue $catalogue,
+        public EarlyInvoices $early,
         public Waiting $waiting = new Waiting,
     ) {}
 
@@ -134,16 +135,11 @@ final readonly class Renewals
         if ($subscription->goal !== null && ($subscription->pendingUpdate['expires'] ?? 0) <= $time) {
             $this->billing->dropPendingUpdate($subscription);
         }
-        foreach ($this->billing->invoices($subscription->account) as $invoice) {
-            if ($invoice->subscription === $subscription && $invoice->isDraft() && $invoice->isCollecting && $invoice->nextAttemptAt !== null && $invoice->nextAttemptAt <= $time) {
-                $subscription->moveTo($invoice->nextAttemptAt);
-                if ($invoice->isSent() || $subscription->pausedCollection !== null) {
-                    $this->finish($invoice, $this->customer($subscription));
-                } else {
-                    $this->collect($subscription, $invoice, $this->customer($subscription), null);
-                }
-            }
+        while (($next = $this->early->next($subscription)) !== null && $next <= $time) {
+            $this->passDrafts($subscription, $next);
+            $this->early->bill($subscription, $next);
         }
+        $this->passDrafts($subscription, $time);
         $resumesAt = $subscription->pausedCollection['resumes_at'] ?? null;
         if ($resumesAt !== null && $resumesAt <= $time) {
             $before = clone $subscription;
@@ -160,6 +156,22 @@ final readonly class Renewals
         $subscription->moveTo($time);
     }
 
+    /** The invoices whose hour is over become final. */
+    private function passDrafts(Subscription $subscription, int $time): void
+    {
+        foreach ($this->billing->invoices($subscription->account) as $invoice) {
+            if ($invoice->subscription === $subscription && $invoice->isDraft() && $invoice->isCollecting && $invoice->finalizesAt() !== null && $invoice->finalizesAt() <= $time) {
+                $invoice->reachFinalizing();
+                $subscription->moveTo((int) $invoice->nextAttemptAt);
+                if ($invoice->isSent() || $subscription->pausedCollection !== null) {
+                    $this->finish($invoice, $this->customer($subscription));
+                } else {
+                    $this->collect($subscription, $invoice, $this->customer($subscription), null);
+                }
+            }
+        }
+    }
+
     /**
      * An invoice becomes final without charging a card: Stripe sends it, or the collection is paused.
      *
@@ -174,7 +186,7 @@ final readonly class Renewals
     private function finishAll(Invoice $invoice, Invoice $draft, Customer $customer): void
     {
         $subscription = $this->subscription($invoice);
-        $invoice->finalize($customer->nextInvoiceNumber());
+        $invoice->finalize();
         $this->billing->applyBalance($invoice);
         if ($invoice->amountDue() === 0) {
             $invoice->pay();
@@ -373,7 +385,7 @@ final readonly class Renewals
 
     private function collectAll(Subscription $subscription, Invoice $invoice, Invoice $draft, Customer $customer, ?PlannedOutcome $chosen): void
     {
-        $invoice->finalize($customer->nextInvoiceNumber());
+        $invoice->finalize();
         $this->billing->applyBalance($invoice);
         if ($invoice->amountDue() === 0) {
             $invoice->pay();

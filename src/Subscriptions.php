@@ -44,14 +44,16 @@ final readonly class Subscriptions implements Endpoints
     private const LONGEST_DESCRIPTION = 500;
 
     private const FOR_NEW = [
-        'add_invoice_items', 'application_fee_percent', 'automatic_tax', 'backdate_start_date', 'billing_mode', 'billing_cycle_anchor', 'billing_cycle_anchor_config', 'cancel_at', 'cancel_at_period_end', 'collection_method',
+        'add_invoice_items', 'application_fee_percent', 'automatic_tax', 'backdate_start_date', 'billing_mode', 'billing_cycle_anchor', 'billing_cycle_anchor_config', 'billing_thresholds', 'cancel_at', 'cancel_at_period_end', 'collection_method',
         'coupon', 'currency', 'customer', 'days_until_due', 'default_payment_method', 'default_tax_rates', 'description', 'discounts',
-        'items', 'metadata', 'off_session', 'on_behalf_of', 'payment_behavior', 'payment_settings', 'promotion_code', 'proration_behavior', 'transfer_data', 'trial_end', 'trial_period_days', 'trial_settings',
+        'invoice_settings', 'items', 'metadata', 'off_session', 'on_behalf_of', 'payment_behavior', 'payment_settings', 'pending_invoice_item_interval', 'promotion_code', 'proration_behavior', 'transfer_data', 'trial_end', 'trial_from_plan', 'trial_period_days',
+        'trial_settings',
     ];
 
     private const FOR_CHANGE = [
-        'application_fee_percent', 'automatic_tax', 'billing_cycle_anchor', 'cancel_at', 'cancel_at_period_end', 'cancellation_details', 'collection_method', 'coupon', 'days_until_due', 'default_payment_method',
-        'default_tax_rates', 'description', 'discounts', 'items', 'metadata', 'off_session', 'on_behalf_of', 'pause_collection', 'payment_behavior', 'payment_settings', 'promotion_code', 'proration_behavior', 'proration_date', 'transfer_data', 'trial_end', 'trial_settings',
+        'add_invoice_items', 'application_fee_percent', 'automatic_tax', 'billing_cycle_anchor', 'billing_thresholds', 'cancel_at', 'cancel_at_period_end', 'cancellation_details', 'collection_method', 'coupon', 'days_until_due', 'default_payment_method',
+        'default_tax_rates', 'description', 'discounts', 'invoice_settings', 'items', 'metadata', 'off_session', 'on_behalf_of', 'pause_collection', 'payment_behavior', 'payment_settings', 'pending_invoice_item_interval', 'promotion_code',
+        'proration_behavior', 'proration_date', 'transfer_data', 'trial_end', 'trial_from_plan', 'trial_settings',
     ];
 
     /** @link https://docs.stripe.com/billing/subscriptions/pending-updates-reference */
@@ -73,6 +75,8 @@ final readonly class Subscriptions implements Endpoints
         private Pauses $pauses,
         private Discounts $discounts,
         private TaxRates $taxRates,
+        private InvoiceDetails $details,
+        private Library $library,
     ) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -140,6 +144,7 @@ final readonly class Subscriptions implements Endpoints
         $trialEnd = $this->trialEnd($params, $now, $this->reader->count($params, 'backdate_start_date') ?? $now);
         $mode ??= BillingMode::read($params, $version);
         $items = $this->reader->newItems($params, $customer, $now, $mode);
+        $trialEnd = $this->trialFromPlan($params, $items, $now) ?? $trialEnd;
         $currency = $items[0]->price->currency;
         foreach ($this->billing->running($customer->id) as $other) {
             if ($other->currency !== $currency) {
@@ -154,8 +159,10 @@ final readonly class Subscriptions implements Endpoints
         $subscription->defaultPaymentMethod = $this->card($params, $params->notEmpty('default_payment_method'), $customer, $currency)?->id;
         $this->terms->collection($subscription, $params);
         $this->readSettings($subscription, $params);
+        $this->terms->early($subscription, $params);
         $this->terms->begin($subscription, $params);
         $this->terms->share($subscription, $params);
+        $this->details->changeSettings($subscription, $params);
         $this->terms->endNew($subscription, $params, $version);
 
         $subscription->taxRates = $this->taxRates->read($params, 'default_tax_rates', $account);
@@ -168,7 +175,7 @@ final readonly class Subscriptions implements Endpoints
         if (! $isProrated && $fees !== [] && $this->periods->firstLines($subscription, false, $version) === []) {
             foreach ($fees as $fee) { // They wait for the first bill, and keep the time until then. Checked in Stripe test mode on 2026-12-30.
                 $fee->subscription = $subscription;
-                $fee->period = ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd];
+                $fee->covers($subscription->periodStart, $subscription->periodEnd, $subscription->now());
             }
 
             return [$subscription, $customer, null, $fees];
@@ -338,7 +345,7 @@ final readonly class Subscriptions implements Endpoints
         $first = [];
         foreach ($fees as $fee) {
             $fee->subscription = $subscription;
-            $fee->period = ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd];
+            $fee->covers($subscription->periodStart, $subscription->periodEnd, $subscription->now());
             array_unshift($first, InvoiceLine::ofItem($fee));
         }
         if ($lines !== []) { // Without anything to bill, it all goes on waiting.
@@ -494,7 +501,7 @@ final readonly class Subscriptions implements Endpoints
         // With the flexible billing mode, Stripe says nothing about a discount that a list leaves out. Only a single coupon or code takes the place of another one.
         // Checked in Stripe test mode on 2026-12-28.
         $this->discounts->replace($subscription->isClassic() ? $before->allDiscounts() : [], $after->allDiscounts(), $subscription->now(), isSwapped: $params->has('coupon') || $params->has('promotion_code'));
-        $isLost = $this->changes->apply($subscription, $before, $isLater ? $plan->later($fees) : $plan, $params, $version) || $isLost;
+        $isLost = $this->changes->apply($subscription, $before, $isLater ? $plan->later($fees) : $plan->with($this->reader->fees($params, $subscription)), $params, $version) || $isLost;
 
         return new Response(200, $subscription->toArray($version), isLost: $isLost);
     }
@@ -603,7 +610,7 @@ final readonly class Subscriptions implements Endpoints
     /** @link https://docs.stripe.com/api/subscriptions/list */
     public function list(RecordedRequest $request, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::LIST, [...Page::PARAMETERS, 'customer', 'price', 'status']);
+        $params = Parameters::read($request, $version, self::LIST, [...Page::PARAMETERS, 'automatic_tax', 'collection_method', 'created', 'current_period_end', 'current_period_start', 'customer', 'price', 'status', 'test_clock']);
         $customer = $params->notEmpty('customer');
         if ($customer !== null && $this->vault->customer($customer, $request->account()) === null) {
             throw StripeError::noSuchCustomer($customer, 400, 'customer');
@@ -616,6 +623,14 @@ final readonly class Subscriptions implements Endpoints
         if ($status !== null && ! in_array($status, self::STATUSES, true)) {
             throw StripeError::refusedValue('A list of subscriptions takes one of these for status: '.implode(', ', self::STATUSES).'.', 'status');
         }
+        $method = $params->string('collection_method');
+        if (! in_array($method, [null, 'charge_automatically', 'send_invoice'], true)) {
+            throw StripeError::refusedValue('collection_method is charge_automatically or send_invoice.', 'collection_method');
+        }
+        $tax = $params->nested('automatic_tax', ['enabled']);
+        $isTaxed = $tax->has('enabled') ? $tax->boolean('enabled') : null;
+        $clock = TestClocks::named($params->notEmpty('test_clock'), $this->library, $params, $request->account());
+        [$created, $starts, $ends] = [Lists::range($params, 'created'), Lists::range($params, 'current_period_start'), Lists::range($params, 'current_period_end')];
         $hasStatus = fn (Subscription $subscription): bool => match ($status) {
             null => ! $subscription->hasEnded(), // "If no value is supplied, all subscriptions that have not been canceled are returned."
             'all' => true,
@@ -625,7 +640,14 @@ final readonly class Subscriptions implements Endpoints
 
         return Page::of(
             array_filter($this->billing->subscriptions($request->account()), $hasStatus),
-            fn (Subscription $subscription): bool => ($customer === null || $subscription->customer === $customer) && ($price === null || $subscription->has($price)),
+            fn (Subscription $subscription): bool => ($customer === null || $subscription->customer === $customer) && ($price === null || $subscription->has($price))
+                // Those of a test clock are only listed for that or for their customer. Checked in Stripe test mode on 2026-12-30.
+                && ($clock === null ? $customer !== null || $subscription->clock === null : $subscription->clock === $clock->id)
+                && ($method === null || $subscription->collectionMethod === $method)
+                && ($isTaxed === null || ($subscription->automaticTax !== null) === $isTaxed)
+                && Lists::isWithin($created, $subscription->created)
+                && Lists::isWithin($starts, $subscription->periodStart)
+                && Lists::isWithin($ends, $subscription->periodEnd),
             $params,
             $request->path,
             StripeError::noSuchSubscription(...),
@@ -646,7 +668,9 @@ final readonly class Subscriptions implements Endpoints
         }
         $this->terms->collection($subscription, $params);
         $this->readSettings($subscription, $params);
+        $this->terms->early($subscription, $params);
         $this->terms->share($subscription, $params);
+        $this->details->changeSettings($subscription, $params);
         $this->terms->pause($subscription, $params);
         $this->terms->end($subscription, $params, $version);
         $this->readCancellationDetails($subscription, $params);
@@ -664,7 +688,7 @@ final readonly class Subscriptions implements Endpoints
         $isTaken = $card === null || PaymentTypes::isTaken($card->type(), $invoice->currency); // Checked in Stripe test mode on 2026-12-30.
         $card = $isTaken || $behaviour !== 'default_incomplete' ? $card : null;
         ChargeLimits::ensureInvoice($invoice->amountDue(), $invoice->currency, ! $subscription->isClassic());
-        $invoice->finalize($customer->nextInvoiceNumber());
+        $invoice->finalize();
         if ($invoice->amountDue() === 0) {
             return $this->startWithBalance($subscription, $customer, $invoice, $version);
         }
@@ -767,7 +791,7 @@ final readonly class Subscriptions implements Endpoints
             $subscription->pendingSetup = $setup?->status === 'succeeded' ? null : $setup;
         }
         $subscription->status = $subscription->trialEnd === null ? 'active' : 'trialing';
-        $invoice?->finalize($customer->nextInvoiceNumber());
+        $invoice?->finalize();
         $invoice?->pay();
         $this->announceStart($subscription, $invoice, $customer);
 
@@ -886,6 +910,31 @@ final readonly class Subscriptions implements Endpoints
         };
     }
 
+    /**
+     * The trial of its plans, when the request asks for it. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/subscriptions/create#create_subscription-trial_from_plan
+     *
+     * @param  non-empty-list<SubscriptionItem>  $items
+     */
+    private function trialFromPlan(Parameters $params, array $items, int $now): ?int
+    {
+        if (! $params->boolean('trial_from_plan')) {
+            return null;
+        }
+        if ($params->has('trial_end') || $params->has('trial_period_days')) {
+            throw StripeError::billingRule('trial_from_plan=true does not go together with trial_end or trial_period_days.');
+        }
+        $days = $items[0]->price->trialDays ?? 0;
+        foreach ($items as $item) {
+            if (($item->price->trialDays ?? 0) !== $days) {
+                throw StripeError::refusedValue('The plans have trials of different lengths, so trial_from_plan does not say which one.', 'trial_from_plan');
+            }
+        }
+
+        return $days === 0 ? null : $now + $days * self::DAY;
+    }
+
     private function description(Parameters $params, ?string $description): ?string
     {
         return $description !== null && mb_strlen($description) > self::LONGEST_DESCRIPTION
@@ -942,12 +991,17 @@ final readonly class Subscriptions implements Endpoints
             throw StripeError::refusedValue("The default payment method is of type {$type}, which payment_settings[payment_method_types] does not have.", 'default_payment_method'); // Checked in Stripe test mode on 2026-12-29.
         }
 
-        $end = $params->nested('trial_settings', ['end_behavior'])->nested('end_behavior', ['missing_payment_method']);
+        $end = $params->nested('trial_settings', ['end_behavior'])->nested('end_behavior', ['billing_cycle_anchor', 'missing_payment_method']);
         $missing = $end->string('missing_payment_method');
         if ($missing !== null && ! in_array($missing, ['cancel', 'create_invoice', 'pause'], true)) {
             throw StripeError::refusedValue('missing_payment_method takes cancel, create_invoice or pause.', $end->name('missing_payment_method'));
         }
         $subscription->whenTrialEndsWithoutCard = $missing ?? $subscription->whenTrialEndsWithoutCard;
+        $subscription->anchorAfterTrial = $end->choice('billing_cycle_anchor', ['now', 'unchanged']) ?? $subscription->anchorAfterTrial;
+        $isTrial = $params->has('trial_period_days') || $params->boolean('trial_from_plan') || ! in_array($params->string('trial_end'), [null, 'now'], true);
+        if ($isTrial && $subscription->anchorAfterTrial === 'unchanged') { // Only a trial offer ends like that. Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::billingRule('trial_settings[end_behavior][billing_cycle_anchor]=unchanged is for trial offers, not for a trial of the subscription.');
+        }
     }
 
     /**

@@ -30,11 +30,11 @@ final class SubscriptionSchedules implements Endpoints
 
     private const HANDLED = ['billing_mode', 'customer', 'default_settings', 'end_behavior', 'expand', 'from_subscription', 'metadata', 'pause_schedules', 'phases', 'proration_behavior', 'start_date'];
 
-    private const SETTINGS = ['automatic_tax', 'billing_cycle_anchor', 'collection_method', 'default_payment_method', 'description', 'invoice_settings'];
+    private const SETTINGS = ['automatic_tax', 'billing_cycle_anchor', 'collection_method', 'default_payment_method', 'description', 'invoice_settings', ...PhaseShares::NAMES];
 
     private const IN_PHASE = [
         'add_invoice_items', 'automatic_tax', 'billing_cycle_anchor', 'collection_method', 'coupon', 'currency', 'default_payment_method', 'default_tax_rates', 'description', 'discounts', 'duration',
-        'end_date', 'invoice_settings', 'items', 'iterations', 'metadata', 'proration_behavior', 'start_date', 'trial', 'trial_end',
+        'end_date', 'invoice_settings', 'items', 'iterations', 'metadata', 'proration_behavior', 'start_date', 'trial', 'trial_end', ...PhaseShares::NAMES,
     ];
 
     /** Whether the schedule itself changes its subscription, so that there is nothing to follow. */
@@ -50,6 +50,7 @@ final class SubscriptionSchedules implements Endpoints
         private readonly TaxRates $taxRates,
         private readonly Events $events,
         private readonly Pauses $pauses,
+        private readonly PhaseShares $shares,
     ) {
         $billing->onScheduled($this->follow(...));
     }
@@ -87,11 +88,13 @@ final class SubscriptionSchedules implements Endpoints
         $start = self::time($given['start_date'] ?? throw StripeError::billingRule('A schedule needs a start_date.'), $now);
         $schedule = $this->make($request->account(), $customer, $given, BillingMode::read(Parameters::ofPage($request), $version));
         $schedule->values['phases'] = $this->phases($phases, $start, $schedule, $request, $version);
+        PhaseShares::ensureFit($schedule->values, $schedule->account);
         $schedule->values['pause_schedules'] = PauseSchedules::read($given['pause_schedules'] ?? null, null, $start, null);
         PauseSchedules::ensureFits($schedule->values, $start, null);
         $this->ensureTaxFits($schedule->values, $owner, $start);
         $this->library->add($schedule);
         if ($start > $now) {
+            $this->billing->useCurrency($owner, $this->currencyOf($schedule)); // Checked in Stripe test mode on 2026-12-30.
             $this->events->record('subscription_schedule.created', $schedule);
         } else {
             $this->begin($schedule, $now, $version);
@@ -120,7 +123,7 @@ final class SubscriptionSchedules implements Endpoints
                 'billing_cycle_anchor' => 'automatic',
                 'collection_method' => 'charge_automatically',
                 'invoice_settings' => ['issuer' => ['type' => 'self']],
-            ], self::named($given['default_settings'] ?? null)),
+            ], self::withIssuer(self::named($given['default_settings'] ?? null))),
             'end_behavior' => $given['end_behavior'] ?? 'release',
             'metadata' => Metadata::merge([], is_array($given['metadata'] ?? null) ? $given['metadata'] : []),
             'pause_schedules' => [],
@@ -149,7 +152,7 @@ final class SubscriptionSchedules implements Endpoints
         if ($subscription->collectionMethod === 'send_invoice') {
             $schedule->values['default_settings'] = Input::merge(Library::named($schedule->map('default_settings')), ['collection_method' => 'send_invoice', 'invoice_settings' => ['days_until_due' => $subscription->daysUntilDue]]);
         }
-        $schedule->values['default_settings'] = ['automatic_tax' => self::tax($subscription->automaticTax, $subscription->taxStoppedFor)] + $schedule->map('default_settings');
+        $schedule->values['default_settings'] = ['automatic_tax' => self::tax($subscription->automaticTax, $subscription->taxStoppedFor), ...self::sharesOf($subscription, $schedule)] + $schedule->map('default_settings');
         $phases = [$this->phaseOf($subscription, $subscription->periodStart, $subscription->periodEnd)];
         if ($subscription->isTrialPeriod() && ! $subscription->endsWithPeriod()) { // A period follows the trial. Checked in Stripe test mode on 2026-12-29.
             $phases[] = $this->phaseOf($subscription, $subscription->periodEnd, $subscription->items[0]->price->periodEnd($subscription->periodEnd));
@@ -226,6 +229,9 @@ final class SubscriptionSchedules implements Endpoints
         if ($this->subscription($schedule)?->resumption !== null) { // Checked in Stripe test mode on 2026-12-30.
             throw StripeError::billingRule('The subscription of this schedule waits for its payment to go on. Pay or void that invoice first.');
         }
+        if (is_array($given['default_settings'] ?? null)) {
+            $given['default_settings'] = self::withIssuer(self::named($given['default_settings']));
+        }
         $values = Input::merge($schedule->values, array_intersect_key($given, ['default_settings' => 1, 'metadata' => 1]));
         $values['end_behavior'] = $given['end_behavior'] ?? $values['end_behavior'];
         if (isset($given['phases'])) {
@@ -234,6 +240,7 @@ final class SubscriptionSchedules implements Endpoints
         if (! isset($given['phases'])) { // What is over is gone after any update. Checked with a test clock on 2026-12-30.
             $values['phases'] = array_values(array_filter(self::phasesOf($schedule), fn (array $phase): bool => self::endOf($phase) > $now));
         }
+        PhaseShares::ensureFit($values, $schedule->account);
         $owner = $this->vault->customer((string) $schedule->text('customer'), $schedule->account);
         if ($owner !== null && (isset($given['phases']) || isset(self::named($given['default_settings'] ?? null)['automatic_tax']))) {
             $this->ensureTaxFits($values, $owner, $now);
@@ -670,6 +677,7 @@ final class SubscriptionSchedules implements Endpoints
                 }
                 PauseSchedules::ensureFits($schedule->values, $now, $this->subscription($schedule));
             }
+            PhaseShares::ensureFit($schedule->values, $schedule->account);
         } catch (StripeError $error) {
             throw $error->inside('schedule_details');
         }
@@ -887,6 +895,7 @@ final class SubscriptionSchedules implements Endpoints
             'default_tax_rates' => array_map(fn (mixed $rate): string => $rate instanceof Record ? $rate->id : '', is_array($phase['default_tax_rates'] ?? null) ? $phase['default_tax_rates'] : []),
             'description' => $phase['description'] ?? $settings['description'] ?? '',
             'metadata' => $phase['metadata'] ?? [],
+            ...PhaseShares::terms($phase, $settings),
             ...($this->hasOneCoupon($phase, $version) ? ['coupon' => $phase['coupon'] ?? null] : ['discounts' => self::sent($phase['discounts'] ?? [])]),
         ];
     }
@@ -920,11 +929,14 @@ final class SubscriptionSchedules implements Endpoints
             if ($match === null) {
                 $items[] = ['id' => $item->id, 'deleted' => 'true'] + ($item->isMetered() && $subscription->isClassic() ? ['clear_usage' => 'true'] : []);
             } elseif (is_array($left[$match])) {
-                $kept[] = ['id' => $item->id] + ($item->isMetered() ? [] : ['quantity' => $left[$match]['quantity'] ?? 1]);
+                $threshold = $left[$match]['billing_thresholds'] ?? null;
+                $kept[] = ['id' => $item->id] + ($item->isMetered() ? [] : ['quantity' => $left[$match]['quantity'] ?? 1])
+                    + ($threshold === null && $item->usageThreshold === null ? [] : ['billing_thresholds' => $threshold ?? '']);
                 unset($left[$match]);
             }
         }
         $terms = $this->terms($schedule, $phase, $version);
+        $terms = [...array_diff_key($terms, array_flip(PhaseShares::NAMES)), ...PhaseShares::changes($terms, $subscription)];
         $terms['default_tax_rates'] = $terms['default_tax_rates'] === [] ? '' : $terms['default_tax_rates'];
         $wanted = array_key_exists('coupon', $terms) ? array_filter([$terms['coupon']]) : array_column(is_array($terms['discounts']) ? $terms['discounts'] : [], 'coupon');
         if ($wanted === array_map(fn (Discount $discount): string => $discount->coupon->id, $subscription->discounts)) {
@@ -988,14 +1000,17 @@ final class SubscriptionSchedules implements Endpoints
         $trial = is_int($phases[$place]['trial_end'] ?? null) ? $phases[$place]['trial_end'] : null;
         // The settings of the schedule follow, and a phase with settings of its own is split. Checked in Stripe test mode on 2026-12-30.
         $isTaxedOtherwise = self::isTaxedOtherwise($subscription, $schedule, $phases[$place]);
-        $isSplit = ! $this->isBusy && (self::itemsIn($new) !== self::itemsIn($phases[$place]) || $new['trial_end'] !== $trial || ($isTaxedOtherwise && isset($phases[$place]['automatic_tax'])));
-        if (! $isSplit && ! $isTaxedOtherwise) {
+        $isSplit = ! $this->isBusy && (self::itemsIn($new) !== self::itemsIn($phases[$place]) || $new['trial_end'] !== $trial || ($isTaxedOtherwise && isset($phases[$place]['automatic_tax'])) || self::isSharedOtherwise($subscription, $schedule, $phases[$place]));
+        $shares = $this->isBusy ? [] : self::sharesOf($subscription, $schedule);
+        $isOther = array_diff_key($shares, array_filter($shares, fn (mixed $value, string $name): bool => $value === ($schedule->map('default_settings')[$name] ?? null), ARRAY_FILTER_USE_BOTH)) !== [];
+        if (! $isSplit && ! $isTaxedOtherwise && ! $isOther) {
             return;
         }
         $before = clone $schedule;
         if ($isTaxedOtherwise) {
             $schedule->values['default_settings'] = ['automatic_tax' => self::tax($subscription->automaticTax, $subscription->taxStoppedFor)] + $schedule->map('default_settings');
         }
+        $schedule->values['default_settings'] = $shares + $schedule->map('default_settings');
         if ($isSplit) {
             $old = self::startOf($phases[$place]) < $now ? [self::cutTo($phases[$place], $now)] : [];
             array_splice($phases, 0, $place + 1, [...$old, $new]);
@@ -1003,6 +1018,46 @@ final class SubscriptionSchedules implements Endpoints
             $schedule->values['current_phase'] = ['end_date' => $new['end_date'], 'start_date' => $now];
         }
         $this->events->changed('subscription_schedule.updated', $before, $schedule);
+    }
+
+    /**
+     * What the settings of a schedule say about fees, transfers and thresholds when they follow the subscription.
+     *
+     * @return array<string, mixed>
+     */
+    private static function sharesOf(Subscription $subscription, Record $schedule): array
+    {
+        $settings = self::named($schedule->map('default_settings')['invoice_settings'] ?? null);
+        $isOfAccount = $subscription->shared->onBehalfOf !== null || (self::named($settings['issuer'] ?? null)['type'] ?? null) === 'account';
+
+        return [...PhaseShares::of($subscription), ...($isOfAccount ? ['invoice_settings' => ['issuer' => $subscription->issuer] + $settings] : [])];
+    }
+
+    /**
+     * Whether the fee or the transfer of the subscription was changed and not in the schedule. A phase of its own begins then, and not for a threshold or on_behalf_of. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @param  Phase  $phase  That runs.
+     */
+    private static function isSharedOtherwise(Subscription $subscription, Record $schedule, array $phase): bool
+    {
+        return array_diff_key(PhaseShares::changes(PhaseShares::terms($phase, $schedule->map('default_settings')), $subscription), ['billing_thresholds' => 1, 'on_behalf_of' => 1]) !== [];
+    }
+
+    /**
+     * Invoices for a connected account come from that account, unless the request says otherwise.
+     *
+     * @param  array<string, mixed>  $settings
+     * @return array<string, mixed>
+     */
+    private static function withIssuer(array $settings): array
+    {
+        $given = self::named($settings['invoice_settings'] ?? null);
+        if (! array_key_exists('on_behalf_of', $settings) || isset($given['issuer'])) {
+            return $settings;
+        }
+        $account = is_string($settings['on_behalf_of']) ? $settings['on_behalf_of'] : null;
+
+        return ['invoice_settings' => ['issuer' => (new SharedRevenue($account))->issuer()] + $given] + $settings;
     }
 
     /**
@@ -1198,6 +1253,8 @@ final class SubscriptionSchedules implements Endpoints
             $settings = $phase['invoice_settings'] ?? null;
             $phases[] = [
                 'add_invoice_items' => $fees,
+                ...array_fill_keys(PhaseShares::NAMES, null),
+                ...$this->shares->read($phase, "phases[{$place}]"),
                 ...(isset($phase['automatic_tax']) ? ['automatic_tax' => self::tax($this->taxRates->automaticIn($phase, $request))] : []),
                 'billing_cycle_anchor' => $phase['billing_cycle_anchor'] ?? null,
                 'collection_method' => $phase['collection_method'] ?? null,
@@ -1263,6 +1320,7 @@ final class SubscriptionSchedules implements Endpoints
         return [
             'price' => $price->id,
             ...($price->isMetered() ? [] : ['quantity' => is_int($given['quantity'] ?? null) ? $given['quantity'] : 1]),
+            ...(isset($given['billing_thresholds']) ? ['billing_thresholds' => PhaseShares::ofItem($given['billing_thresholds'], "{$param}[billing_thresholds]")] : []),
             'metadata' => $given['metadata'] ?? [],
             'tax_rates' => $this->taxRates->named(is_array($given['tax_rates'] ?? null) ? $given['tax_rates'] : [], $account, "{$param}[tax_rates]"),
             'discounts' => self::discounts($given['discounts'] ?? null),
@@ -1281,6 +1339,8 @@ final class SubscriptionSchedules implements Endpoints
 
         return [
             'add_invoice_items' => [],
+            ...PhaseShares::of($subscription),
+            ...($isChanged ? [] : ['billing_thresholds' => null, 'transfer_data' => null]), // Stripe leaves these to the settings. Checked in Stripe test mode on 2026-12-30.
             'automatic_tax' => self::tax($subscription->automaticTax, $subscription->taxStoppedFor),
             'collection_method' => $isChanged ? $subscription->collectionMethod : null,
             'coupon' => count($subscription->discounts) === 1 ? $subscription->discounts[0]->coupon->id : null,
@@ -1289,9 +1349,9 @@ final class SubscriptionSchedules implements Endpoints
             'default_tax_rates' => $subscription->taxRates,
             'discounts' => array_map(fn (Discount $discount): array => ['coupon' => $discount->coupon->id, 'discount' => null, 'promotion_code' => null], $subscription->discounts),
             'end_date' => $end,
-            'invoice_settings' => $isChanged ? ['days_until_due' => $subscription->daysUntilDue, 'issuer' => ['type' => 'self']] : null,
+            'invoice_settings' => $isChanged || $subscription->shared->onBehalfOf !== null ? ['days_until_due' => $subscription->daysUntilDue, 'issuer' => $subscription->issuer] : null,
             'items' => array_map(fn (SubscriptionItem $item): array => [
-                'price' => $item->price->id, ...($item->isMetered() ? [] : ['quantity' => $item->quantity]), 'metadata' => $item->metadata, 'tax_rates' => $item->taxRates,
+                'price' => $item->price->id, ...($item->usageThreshold === null ? [] : ['billing_thresholds' => ['usage_gte' => $item->usageThreshold]]), ...($item->isMetered() ? [] : ['quantity' => $item->quantity]), 'metadata' => $item->metadata, 'tax_rates' => $item->taxRates,
                 'discounts' => array_map(fn (Discount $discount): array => ['coupon' => $discount->coupon->id, 'discount' => null, 'promotion_code' => null], $item->discounts),
             ], $subscription->items),
             'metadata' => [],
@@ -1319,6 +1379,9 @@ final class SubscriptionSchedules implements Endpoints
         }
         if (is_array($given['default_settings'] ?? null) && isset($given['default_settings']['automatic_tax'])) {
             $given['default_settings']['automatic_tax'] = self::tax($this->taxRates->automaticIn($given['default_settings'], $request));
+        }
+        if (is_array($given['default_settings'] ?? null)) {
+            $given['default_settings'] = $this->shares->read($given['default_settings'], 'default_settings') + $given['default_settings'];
         }
         // The specification lists these too, but Stripe takes neither. Checked in Stripe test mode with 2023-08-16 and 2026-12-16.endive on 2026-12-29.
         if (in_array($given['end_behavior'] ?? null, ['none', 'renew'], true)) {
@@ -1413,6 +1476,11 @@ final class SubscriptionSchedules implements Endpoints
         $first = is_array($phase['items'] ?? null) ? $phase['items'][0] ?? null : null;
 
         return is_array($first) && is_string($first['price'] ?? null) ? $first['price'] : '';
+    }
+
+    private function currencyOf(Record $schedule): string
+    {
+        return $this->catalogue->price($this->priceOf(self::phasesOf($schedule)[0]), $schedule->account)->currency ?? '';
     }
 
     /** @return list<Phase> */

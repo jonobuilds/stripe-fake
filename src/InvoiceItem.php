@@ -23,6 +23,9 @@ final class InvoiceItem
     /** @var array{start: int, end: int} */
     public array $period;
 
+    /** @var array{start: int|null, end: int|null, isFromNow: bool}|null What a request says about the time of a fee. */
+    public ?array $chosenPeriod = null;
+
     public ?Invoice $invoice = null;
 
     public ?string $description = null;
@@ -91,6 +94,12 @@ final class InvoiceItem
         $this->lineId = Id::make('il');
         $this->created = $created ?? Clock::now();
         $this->period = ['start' => $this->created, 'end' => $this->created];
+    }
+
+    /** A fee is for this period, unless the request says otherwise. */
+    public function covers(int $start, int $end, int $now): void
+    {
+        $this->period = ['start' => $this->chosenPeriod['start'] ?? (($this->chosenPeriod['isFromNow'] ?? false) ? $now : $start), 'end' => $this->chosenPeriod['end'] ?? $end];
     }
 
     /**
@@ -226,7 +235,7 @@ final class InvoiceItem
             'customer_account' => null,
             'frozen_fields' => $this->isFrozen ? ['pricing', 'quantity', 'discounts'] : [],
             'invoicing_rules' => [],
-            ...($this->isProration ? ['net_amount' => $this->net()] : []),
+            ...($this->isProration || ! $this->isDiscountable ? ['net_amount' => $this->net()] : []),
             'parent' => $this->subscription === null || $this->isLast ? null : [
                 'subscription_details' => [
                     'subscription' => $this->subscription->id,

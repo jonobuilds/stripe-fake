@@ -30,6 +30,9 @@ final class Subscription
     /** What happens when the trial ends and there is no card. */
     public string $whenTrialEndsWithoutCard = 'create_invoice';
 
+    /** Whether the end of the trial begins a new billing cycle. */
+    public string $anchorAfterTrial = 'now';
+
     public ?string $description = null;
 
     /** @var array<array-key, mixed> */
@@ -116,8 +119,23 @@ final class Subscription
      */
     public bool $isFromPage = false;
 
+    /** @var array{amount_gte: int|null, reset_billing_cycle_anchor: bool}|null What makes an invoice before the period is over. */
+    public ?array $billingThresholds = null;
+
+    /** @var array{interval: string, interval_count: int}|null How often what waits is billed. */
+    public ?array $itemInterval = null;
+
+    /** How many of those times are over. */
+    private int $itemTimes = 0;
+
+    /** @var array<string, int> Until when the usage of each item was billed before its period is over. */
+    private array $usageBilledUntil = [];
+
     /** @var array{type: string, account?: string} Whose name is on its invoices. */
     public array $issuer = ['type' => 'self'];
+
+    /** @var array{account_tax_ids: list<string>|null, custom_fields: list<array{name: string, value: string}>|null, description: string|null, footer: string|null} What its invoices say. */
+    public array $invoiceSettings = ['account_tax_ids' => null, 'custom_fields' => null, 'description' => null, 'footer' => null];
 
     /** @var array{anchor: int|null, expires: int, trialEnd: int|null, with: list<string>}|null How it goes on once its latest invoice is paid, and what else then changes. */
     public ?array $pendingUpdate = null;
@@ -289,6 +307,52 @@ final class Subscription
             'end' => min($end, $this->isPausedOnRequest ? $this->pausedAt ?? PHP_INT_MAX : PHP_INT_MAX, $this->cancelAt ?? $this->wouldEndAt ?? PHP_INT_MAX, $this->cancelsAtPeriodEnd ? $this->periodEnd : PHP_INT_MAX),
             'length' => $end - $start,
         ];
+    }
+
+    /**
+     * From now on, what waits is billed every so often, counted from when the subscription was made. Checked with a test clock on 2026-12-30.
+     *
+     * @param  array{interval: string, interval_count: int}|null  $interval
+     */
+    public function billItemsEvery(?array $interval): void
+    {
+        if ($interval !== $this->itemInterval) {
+            $this->itemInterval = $interval;
+            for ($this->itemTimes = 0; $interval !== null && $this->itemTime($this->itemTimes + 1) <= $this->now(); $this->itemTimes++);
+        }
+    }
+
+    /** When Stripe bills what waits the next time. */
+    public function nextItemInvoice(): ?int
+    {
+        return $this->itemInterval === null || $this->hasEnded() ? null : $this->itemTime($this->itemTimes + 1);
+    }
+
+    /** @return int The time before the one that has come. */
+    public function passItemInvoice(): int
+    {
+        return $this->itemTime($this->itemTimes++);
+    }
+
+    private function itemTime(int $number): int
+    {
+        return $number === 0 || $this->itemInterval === null ? $this->created : Price::after($this->created, $this->itemInterval['interval'], $this->itemInterval['interval_count'] * $number);
+    }
+
+    /** What was used until now is on an invoice already. */
+    public function usageIsBilled(): void
+    {
+        foreach ($this->items as $item) {
+            if ($item->isMetered()) {
+                $this->usageBilledUntil[$item->id] = $this->now();
+            }
+        }
+    }
+
+    /** From when the usage of an item is still to be billed, in a time that began then. */
+    public function usageFrom(SubscriptionItem $item, int $start): int
+    {
+        return max($start, $this->usageBilledUntil[$item->id] ?? 0);
     }
 
     /** When the period of an item before its current one began, which is what its usage is billed for. */
@@ -781,7 +845,7 @@ final class Subscription
             'application_fee_percent' => $this->shared->feePercent,
             'automatic_tax' => AutomaticTax::show($this->automaticTax, $this->taxStoppedFor),
             'billing_cycle_anchor' => $this->anchor(),
-            'billing_thresholds' => null,
+            'billing_thresholds' => $this->billingThresholds,
             'cancel_at' => $this->cancelsAtPeriodEnd ? $this->periodEnd : $this->cancelAt,
             'cancel_at_period_end' => $this->cancelsAtPeriodEnd,
             'canceled_at' => $this->canceledAt,
@@ -810,7 +874,7 @@ final class Subscription
             'latest_invoice' => $this->latestInvoice?->id,
             'livemode' => false,
             'metadata' => (object) $this->metadata,
-            'next_pending_invoice_item_invoice' => null,
+            'next_pending_invoice_item_invoice' => $this->nextItemInvoice(),
             'on_behalf_of' => $this->shared->onBehalfOf,
             'pause_collection' => $this->pausedCollection,
             'payment_settings' => [
@@ -818,7 +882,7 @@ final class Subscription
                 'payment_method_types' => $this->paymentMethodTypes,
                 'save_default_payment_method' => $this->saveDefaultPaymentMethod,
             ],
-            'pending_invoice_item_interval' => null,
+            'pending_invoice_item_interval' => $this->itemInterval,
             'pending_setup_intent' => $this->pendingSetup?->id,
             'pending_update' => $this->pendingUpdate === null ? null : [
                 'billing_cycle_anchor' => $this->pendingUpdate['anchor'] === $this->anchor ? null : $this->pendingUpdate['anchor'],
@@ -839,7 +903,7 @@ final class Subscription
             'trial_end' => $this->trialEnd,
             'trial_settings' => ['end_behavior' => [
                 'missing_payment_method' => $this->whenTrialEndsWithoutCard,
-                'billing_cycle_anchor' => 'now',
+                'billing_cycle_anchor' => $this->anchorAfterTrial,
             ]],
             'trial_start' => $this->trialStart,
             'current_period_end' => $this->periodEnd,
@@ -851,7 +915,7 @@ final class Subscription
             'collection_details' => $this->needsAttention === null ? null : ['requires_attention' => $this->needsAttention],
             'customer_account' => null,
             'discounts' => array_column($this->discounts, 'id'),
-            'invoice_settings' => ['account_tax_ids' => null, 'custom_fields' => null, 'description' => null, 'footer' => null, 'issuer' => $this->issuer],
+            'invoice_settings' => [...$this->invoiceSettings, 'issuer' => $this->issuer],
             'managed_payments' => ['enabled' => false],
             ...($this->status === 'paused' ? ['status_details' => ['paused' => [
                 'subscription' => ['type' => $this->isPausedOnRequest ? 'pause_requested' : 'trial_end_without_payment_method'],

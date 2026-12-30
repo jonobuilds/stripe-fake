@@ -34,12 +34,12 @@ final readonly class PlanReader
         $currency ??= $params->string('currency');
         $currency = $currency === null ? null : strtolower($currency);
         $items = [];
-        foreach ($params->each($name, ['discounts', 'metadata', 'plan', 'price', 'price_data', 'quantity', 'tax_rates']) as $given) {
+        foreach ($params->each($name, ['billing_thresholds', 'discounts', 'metadata', 'plan', 'price', 'price_data', 'quantity', 'tax_rates']) as $given) {
             $price = $this->price($given, $account, $currency);
             $currency = $price->currency;
             $quantity = $this->quantity($given, $price, 1);
             $discounts = $this->discounts->read($given, new Purchase($customer->id, $account, $currency, $price->total($quantity), $now));
-            $items[] = new SubscriptionItem($price, $quantity, Metadata::merge([], $given->metadata()), $now, discounts: $discounts, taxRates: $this->taxRates->read($given, 'tax_rates', $account));
+            $items[] = new SubscriptionItem($price, $quantity, Metadata::merge([], $given->metadata()), $now, discounts: $discounts, taxRates: $this->taxRates->read($given, 'tax_rates', $account), usageThreshold: $this->threshold($given));
             $this->ensureFit($items, $mode);
         }
 
@@ -56,7 +56,7 @@ final readonly class PlanReader
     public function fees(Parameters $params, Subscription $subscription): array
     {
         $fees = [];
-        foreach ($params->each('add_invoice_items', ['discounts', 'metadata', 'price', 'price_data', 'quantity', 'tax_rates']) as $given) {
+        foreach ($params->each('add_invoice_items', ['discountable', 'discounts', 'metadata', 'period', 'price', 'price_data', 'quantity', 'tax_rates']) as $given) {
             $id = $given->string('price');
             $price = $given->has('price_data')
                 ? $this->catalogue->priceFromData($given->nested('price_data', ['currency', 'product', 'tax_behavior', 'unit_amount', 'unit_amount_decimal']), $subscription->account)
@@ -72,12 +72,49 @@ final readonly class PlanReader
             $fees[] = $fee = new InvoiceItem($subscription->customer, $price, $quantity, $price->total($quantity), $subscription->account, $subscription->now());
             $fee->description = $this->catalogue->nameOf($price);
             $fee->metadata = Metadata::merge([], $given->metadata());
+            $fee->isDiscountable = ! $given->has('discountable') || $given->boolean('discountable');
+            $fee->chosenPeriod = $this->periodOfFee($given);
             $fee->taxRates = $this->taxRates->read($given, 'tax_rates', $subscription->account);
             $fee->discounts = $this->discounts->read($given, new Purchase($subscription->customer, $subscription->account, $price->currency, $fee->amount, $subscription->now()));
             array_map(fn (Discount $discount): string => $discount->invoiceItem = $fee->id, $fee->discounts);
         }
 
         return $fees;
+    }
+
+    /**
+     * The time that a fee is for, when the request says it. Null for the current period, which the other types stand for too, but for now.
+     *
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/subscriptions/create#create_subscription-add_invoice_items-period
+     *
+     * @return array{start: int|null, end: int|null, isFromNow: bool}|null
+     */
+    private function periodOfFee(Parameters $given): ?array
+    {
+        if ($given->isEmpty('period')) {
+            throw StripeError::emptyParameter($given->name('period'));
+        }
+        if (! $given->has('period')) {
+            return null;
+        }
+        $period = $given->nested('period', ['end', 'start']);
+        $times = $types = [];
+        foreach (['start' => ['max_item_period_start', 'now', 'timestamp'], 'end' => ['min_item_period_end', 'timestamp']] as $side => $allowed) {
+            if (! $period->has($side)) {
+                throw StripeError::missingParameter($period->name($side));
+            }
+            $one = $period->nested($side, ['timestamp', 'type']);
+            $one->required('type');
+            $types[$side] = $one->choice('type', $allowed);
+            $times[$side] = $types[$side] === 'timestamp' ? $this->count($one, 'timestamp') ?? throw StripeError::refusedValue('type=timestamp needs a timestamp.', $one->name('timestamp')) : null;
+        }
+        if (($times['start'] === null) !== ($times['end'] === null)) {
+            throw StripeError::refusedValue('type=timestamp is for both the start and the end of a period, or for neither.', $period->name($times['start'] === null ? 'end' : 'start'));
+        }
+
+        return [...$times, 'isFromNow' => $types['start'] === 'now'];
     }
 
     /**
@@ -93,7 +130,7 @@ final readonly class PlanReader
             throw StripeError::emptyParameter($params->name("{$prefix}items"));
         }
         $items = $subscription->items;
-        foreach ($params->each("{$prefix}items", ['clear_usage', 'deleted', 'discounts', 'id', 'metadata', 'plan', 'price', 'price_data', 'quantity', 'tax_rates']) as $given) {
+        foreach ($params->each("{$prefix}items", ['billing_thresholds', 'clear_usage', 'deleted', 'discounts', 'id', 'metadata', 'plan', 'price', 'price_data', 'quantity', 'tax_rates']) as $given) {
             $id = $given->string('id');
             $isRemoved = $given->boolean('deleted');
             if ($given->boolean('clear_usage')) {
@@ -170,6 +207,7 @@ final readonly class PlanReader
             $price, $quantity, Metadata::merge([], $given->metadata()), $subscription->now(),
             discounts: $this->discounts->read($given, $this->purchase($subscription, $price, $quantity)),
             taxRates: $this->taxRates->read($given, 'tax_rates', $subscription->account),
+            usageThreshold: $this->threshold($given),
         );
     }
 
@@ -185,9 +223,24 @@ final readonly class PlanReader
             $price, $quantity, Metadata::merge($item->metadata, $given->metadata()),
             $this->discounts->read($given, $this->purchase($subscription, $price, $quantity), $item->discounts),
             $this->taxRates->read($given, 'tax_rates', $subscription->account, $item->taxRates),
-        );
+        )->billedFrom($this->threshold($given, $item->usageThreshold));
 
         return $price === $item->price ? $changed : $this->catalogue->withUsageFromNow($subscription, $changed);
+    }
+
+    /** How much use of an item makes an invoice at once. Checked in Stripe test mode on 2026-12-30. */
+    private function threshold(Parameters $given, ?int $before = null): ?int
+    {
+        if (! $given->has('billing_thresholds')) {
+            return $before;
+        }
+        if ($given->isEmpty('billing_thresholds')) {
+            return null;
+        }
+        $threshold = $given->nested('billing_thresholds', ['usage_gte']);
+        $usage = $this->count($threshold, 'usage_gte') ?? throw StripeError::missingParameter($threshold->name('usage_gte'));
+
+        return $usage < 1 ? throw StripeError::notAnInteger($threshold->name('usage_gte')) : $usage;
     }
 
     /** A price with usage records and one without them do not take each other's place. Checked in Stripe test mode on 2026-12-29, on 2024-06-20. */
@@ -317,6 +370,9 @@ final readonly class PlanReader
     private function price(Parameters $given, ?string $account, ?string $currency, ?Price $current = null): Price
     {
         $isNew = $given->has('price_data');
+        if ($isNew && $given->has('price')) { // Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::refusedValue('An item takes price or price_data, not both.', $given->name('price'));
+        }
         $named = $given->has('plan') ? 'plan' : 'price'; // The older name of the same thing.
         $param = $given->name($isNew ? 'price_data' : $named);
         if ($isNew) {
