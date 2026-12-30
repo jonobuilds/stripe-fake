@@ -227,6 +227,9 @@ final class Vault
      */
     private function ensureUnused(PaymentMethod $card, Parameters $params): void
     {
+        if ($card->isOwn) {
+            return; // Checked in Stripe test mode on 2026-12-30.
+        }
         if ($card->isSpent) {
             throw StripeError::cardUsedBefore($card->id);
         }

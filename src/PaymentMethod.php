@@ -44,6 +44,9 @@ final class PaymentMethod
     /** @var array<string, string> The charge or the attempt of a setup that this bank account was made from. */
     public array $generatedFrom = [];
 
+    /** The bank account of the Stripe account itself, for its own money. */
+    public bool $isOwn = false;
+
     /** Its customer was deleted. It still names that customer, but it can only be detached. */
     public bool $isOrphaned = false;
 

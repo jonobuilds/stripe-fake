@@ -57,7 +57,7 @@ final class SetupIntents implements Endpoints
         $request = $this->tokens->replace($request, 'setup_intent');
         $params = Parameters::read($request, $version, self::CREATE, [
             'automatic_payment_methods', 'confirm', 'customer', 'description', 'metadata', 'payment_method',
-            'payment_method_types', 'return_url', 'usage', 'allowed_payment_method_types', 'mandate_data', 'payment_method_data', 'payment_method_options', 'flow_directions', 'use_stripe_sdk',
+            'attach_to_self', 'payment_method_types', 'return_url', 'usage', 'allowed_payment_method_types', 'mandate_data', 'payment_method_data', 'payment_method_options', 'flow_directions', 'use_stripe_sdk',
         ]);
         $setup = new SetupIntent(
             usage: $params->oneOf('usage', ['off_session', 'on_session']) ?? 'off_session',
@@ -78,6 +78,8 @@ final class SetupIntents implements Endpoints
         foreach ($setup->types->namedBy === null ? [] : $setup->types->types as $type) {
             self::ensureSaves($type, $setup->usage, $params, $setup->types->namedBy);
         }
+
+        $setup->isForSelf = self::isForSelf($params, $setup);
 
         $confirm = $params->boolean('confirm');
         if (! $confirm && $params->has('mandate_data')) {
@@ -156,7 +158,7 @@ final class SetupIntents implements Endpoints
     /** @link https://docs.stripe.com/api/setup_intents/update */
     public function update(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::UPDATE, ['customer', 'description', 'metadata', 'payment_method']);
+        $params = Parameters::read($request, $version, self::UPDATE, ['attach_to_self', 'customer', 'description', 'metadata', 'payment_method']);
         $setup = $this->find($id, $request);
 
         // Which parts can still change comes from Stripe test mode, checked on 2026-12-28.
@@ -171,6 +173,13 @@ final class SetupIntents implements Endpoints
             if ($setup->customer !== null && $customer !== $setup->customer) {
                 throw StripeError::setupCustomerIsSet();
             }
+            $isForSelf = self::isForSelf($params, $setup);
+            if ($params->has('attach_to_self') && ($setup->isForSelf ?? $isForSelf) !== $isForSelf) {
+                throw StripeError::rule('attach_to_self cannot change once it is set.');
+            }
+            if ($params->has('attach_to_self') && $setup->isForSelf === null && ! $params->has('payment_method')) {
+                throw StripeError::rule('Send the payment_method together with attach_to_self.', 'attach_to_self');
+            }
             $given = $params->string('payment_method');
             $card = $given === null || $given === '' || $given === $setup->paymentMethod
                 ? $setup->paymentMethod
@@ -180,6 +189,7 @@ final class SetupIntents implements Endpoints
         }
 
         $setup->customer = $customer;
+        $setup->isForSelf = $isForSelf;
         $setup->description = $description;
         $setup->metadata = Metadata::merge($setup->metadata, $metadata);
         if ($given !== null) {
@@ -344,6 +354,7 @@ final class SetupIntents implements Endpoints
             $details = $card === null || $isFailed || $type !== PaymentTypes::CARD ? [] : $card->inSetupAttempt($setup->hadSavedCard ? 'unchecked' : 'pass');
         }
         $this->library->add(new Record('setup_attempt', $setup->latestAttempt, $setup->account, [
+            ...($setup->isForSelf === null ? [] : ['attach_to_self' => $setup->isForSelf]),
             'customer' => $setup->customer,
             'flow_directions' => $setup->directions,
             'payment_method' => $card->id ?? $setup->paymentMethod,
@@ -445,6 +456,7 @@ final class SetupIntents implements Endpoints
         }
         if ($method !== null) {
             $method->isApproved = true;
+            $method->isOwn = $setup->isForSelf === true;
             $method->mandate = $setup->mandate;
         }
         $this->vault->save($setup->paymentMethod, $setup->usage, $setup->customer);
@@ -457,6 +469,11 @@ final class SetupIntents implements Endpoints
         // A new card can still be set up for a deleted customer. Checked in Stripe test mode on 2026-12-28.
         if ($card->isDetached || $card->isOrphaned) {
             throw StripeError::detachedCardInSetup($setup, $version);
+        }
+        if ($setup->isForSelf === true && $card->type() !== 'us_bank_account') {
+            throw in_array($card->type(), [PaymentTypes::CARD, 'bacs_debit'], true)
+                ? StripeError::rule("A payment method of the type {$card->type()} cannot be attached to your own account.", code: 'payment_method_unsupported_type')
+                : $params->unsupported("attach_to_self with a payment method of the type {$card->type()}");
         }
         if ($this->accounts->takesNoPayments($setup->account)) {
             $setup->start();
@@ -595,6 +612,21 @@ final class SetupIntents implements Endpoints
         $setup->types = $setup->types->including($method->type());
 
         return $this->vault->useCard($method->id, $customer, $setup->account, $params)->id;
+    }
+
+    /**
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/setup_intents/create#create_setup_intent-attach_to_self
+     */
+    private static function isForSelf(Parameters $params, SetupIntent $setup): ?bool
+    {
+        $isForSelf = $params->has('attach_to_self') ? $params->boolean('attach_to_self') : $setup->isForSelf;
+        if ($isForSelf === true && ($setup->customer !== null || $params->has('customer'))) {
+            throw StripeError::rule('A payment method belongs either to a customer or to your own account, so send no customer together with attach_to_self.');
+        }
+
+        return $isForSelf;
     }
 
     private function usePaymentMethod(SetupIntent $setup, Parameters $params, ApiVersion $version): void

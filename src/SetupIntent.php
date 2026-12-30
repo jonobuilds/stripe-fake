@@ -36,6 +36,9 @@ final class SetupIntent
     /** @var list<string>|null Whether Treasury takes money from the bank account or sends money to it. */
     public ?array $directions = null;
 
+    /** Whether it saves a bank account for the Stripe account itself. Null when no request said so, and then an answer does not have it. */
+    public ?bool $isForSelf = null;
+
     /** What can be saved with it. */
     public PaymentTypes $types;
 
@@ -126,6 +129,7 @@ final class SetupIntent
             'object' => 'setup_intent',
             'allowed_payment_method_types' => $this->types->namedBy === 'allowed_payment_method_types' ? $this->types->types : null, // Checked in Stripe test mode on 2026-12-29.
             'application' => null,
+            ...($this->isForSelf === null ? [] : ['attach_to_self' => $this->isForSelf]),
             'automatic_payment_methods' => $this->automaticPaymentMethods,
             'cancellation_reason' => $this->cancellationReason,
             'client_secret' => $this->clientSecret(),

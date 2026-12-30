@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
+use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 
 /**
  * Money on its way in or out of a financial account: transfers, payments, what others send or take, and what goes back.
@@ -59,7 +60,9 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
 
     private const DAY = 86400;
 
-    private const NO_ADDRESS = ['city' => null, 'country' => null, 'line1' => null, 'line2' => null, 'postal_code' => null, 'state' => null];
+    private const FROM_PAYMENTS = ['balance' => 'payments', 'billing_details' => ['address' => self::NO_ADDRESS, 'email' => null, 'name' => null], 'type' => 'balance'];
+
+    public const NO_ADDRESS = ['city' => null, 'country' => null, 'line1' => null, 'line2' => null, 'postal_code' => null, 'state' => null];
 
     public function __construct(private Library $library, private Events $events, private Treasury $treasury) {}
 
@@ -157,7 +160,10 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
         } else {
             [$details, $result] = $data === null ? $this->method((string) $method, $request->account(), $network, 'destination_payment_method') : $this->bank($data, $network);
         }
-        $this->treasury->ensureFeature($account, $target === null ? "{$flow}s.{$network}" : 'intra_stripe_flows');
+        $this->treasury->ensureFeature($account, $target === null ? "{$flow}s.{$network}" : 'intra_stripe_flows', 'outbound_flows');
+        if ($target !== null && Treasury::isRestricted($target, 'inbound_flows')) {
+            throw UnsupportedRequest::detail($request->method, $request->path, 'a payment to a financial account whose platform_restrictions have inbound_flows restricted, for which Stripe documents no answer,');
+        }
         if ($amount > $this->treasury->cash($account)) {
             throw StripeError::rule("The financial account {$account->id} does not have this much money.", 'amount', 'insufficient_funds');
         }
@@ -221,6 +227,7 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
     private function post(Record $out): void
     {
         self::ensure($out, 'processing');
+        unset($out->values['_due']); // It has arrived.
         $amount = $out->number('amount');
         $this->treasury->end((string) $out->text('transaction'), self::flow($out).'_posting', 'posted', ['outbound_pending' => -$amount], $this->accountOf($out));
         $this->alter($out, ['cancelable' => false, 'status' => 'posted'] + self::at($out, 'posted_at'), 'posted');
@@ -261,7 +268,7 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
         [$account] = $this->start($given, $request);
         $method = is_string($given['origin_payment_method'] ?? null) ? $given['origin_payment_method'] : '';
         [$details, $result] = $this->method($method, $request->account(), 'ach', 'origin_payment_method');
-        $this->treasury->ensureFeature($account, 'inbound_transfers.ach');
+        $this->treasury->ensureFeature($account, 'inbound_transfers.ach', 'inbound_flows');
         $id = Id::make(self::IDS[self::INBOUND]);
         $in = $this->library->add(new Record('treasury.inbound_transfer', $id, $request->account(), [
             ...$given,
@@ -336,8 +343,12 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
     {
         $given = Input::read($request, $version, 'POST '.self::HELPERS."/{$flow}s");
         [$account, $amount] = $this->start($given, $request);
-        $this->treasury->ensureFeature($account, 'financial_addresses.aba');
         $network = is_string($given['network'] ?? null) ? $given['network'] : 'ach';
+        $direction = $flow === self::CREDIT ? 'inbound_flows' : 'outbound_flows';
+        if (Treasury::isRestricted($account, $direction) && $network !== 'us_domestic_wire') {
+            throw UnsupportedRequest::detail($request->method, $request->path, "money that others move while the platform_restrictions have {$direction} restricted, for which Stripe documents no answer,");
+        }
+        $this->treasury->ensureFeature($account, 'financial_addresses.aba');
         $from = is_array($given['initiating_payment_method_details'] ?? null) && is_array($given['initiating_payment_method_details']['us_bank_account'] ?? null) ? $given['initiating_payment_method_details']['us_bank_account'] : [];
         $details = [
             'billing_details' => self::billing(['name' => $from['account_holder_name'] ?? 'Jenny Rosen']),
@@ -354,7 +365,7 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
      * @param  array<string, mixed>  $details
      * @param  array<string, mixed>  $linked
      */
-    private function credit(Record $account, int $amount, string $description, string $network, array $details, array $linked): Record
+    public function credit(Record $account, int $amount, string $description, string $network, array $details, array $linked): Record
     {
         $id = Id::make(self::IDS[self::CREDIT]);
         $isOpen = $account->text('status') === 'open';
@@ -397,7 +408,7 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
      * @param  array<string, mixed>  $details
      * @param  array<string, mixed>  $linked
      */
-    private function debit(Record $account, int $amount, string $description, string $network, array $details, array $linked, string $entry = self::DEBIT): Record
+    public function debit(Record $account, int $amount, string $description, string $network, array $details, array $linked, string $entry = self::DEBIT): Record
     {
         $id = Id::make(self::IDS[self::DEBIT]);
         $isPaid = $linked !== [] || $amount <= $this->treasury->cash($account);
@@ -422,6 +433,20 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
         $this->events->record('treasury.received_debit.created', $debit);
 
         return $debit;
+    }
+
+    /** A payout of the payments balance arrives. @link https://docs.stripe.com/treasury/connect/legacy/v1/moving-money/payouts */
+    public function takePayout(Record $account, Record $payout): void
+    {
+        $this->credit($account, $payout->number('amount'), $payout->text('statement_descriptor') ?? 'STRIPE PAYOUT', 'stripe', self::FROM_PAYMENTS, [
+            'source_flow' => $payout->id, 'source_flow_type' => 'payout', 'source_flow_details' => ['type' => 'payout', 'payout' => $payout],
+        ]);
+    }
+
+    /** A top-up takes its money. */
+    public function payTopUp(Record $account, Record $topUp): void
+    {
+        $this->debit($account, $topUp->number('amount'), $topUp->text('statement_descriptor') ?? 'STRIPE TOP-UP', 'stripe', self::FROM_PAYMENTS, ['topup' => $topUp->id]);
     }
 
     /** @link https://docs.stripe.com/api/treasury/credit_reversals/create */
@@ -491,7 +516,7 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
         $transaction = $this->treasury->begin($account, $flow, $id, $amount, 'Reversal of '.$of->text('description'), 'open', $impact);
         $reversal = $this->library->add(new Record("treasury.{$flow}", $id, $of->account, [
             ...$given,
-            'amount' => $of->number('amount'),
+            'amount' => abs($amount),
             'currency' => 'usd',
             'financial_account' => $account->id,
             'hosted_regulatory_receipt_url' => self::receipt($id),
@@ -506,6 +531,17 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
         $of->values['linked_flows'] = [...$of->map('linked_flows'), $flow => $id];
         $of->values['reversal_details'] = [...$of->map('reversal_details'), 'restricted_reason' => 'already_reversed'];
         $this->events->record("treasury.{$flow}.created", $reversal);
+
+        return $reversal;
+    }
+
+    /** The money of a purchase with an issued card comes back at once when its dispute was won. */
+    public function giveBackDisputed(Record $debit, Record $dispute): Record
+    {
+        $amount = $dispute->number('amount');
+        $reversal = $this->reversal($debit, $this->accountOf($debit), self::DEBIT_REVERSAL, ['received_debit' => $debit->id, 'linked_flows' => ['issuing_dispute' => $dispute->id]], $amount, ['inbound_pending' => $amount], ['completed_at' => null]);
+        unset($reversal->values['_due']);
+        $this->endReversal($reversal, 'succeeded');
 
         return $reversal;
     }

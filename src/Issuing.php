@@ -169,8 +169,42 @@ final readonly class Issuing implements Endpoints
     private function changeHolder(array $given, Record $holder): array
     {
         $values = Input::merge($holder->values, $this->checkHolder($given));
+        $needed = $holder->map('requirements')['past_due'] ?? [];
+        $missing = array_values(array_filter(is_array($needed) ? $needed : [], fn (mixed $field): bool => is_string($field) && ! self::isGiven($given, $field)));
+        if ($missing !== $needed) {
+            $values['requirements'] = ['disabled_reason' => $missing === [] ? null : 'requirements.past_due', 'past_due' => $missing];
+        }
 
         return [...$values, 'spending_controls' => self::controls(is_array($given['spending_controls'] ?? null) ? $given['spending_controls'] : [], $holder->map('spending_controls'), [])];
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $given
+     * @param  string  $field  Such as individual.dob.day.
+     */
+    private static function isGiven(array $given, string $field): bool
+    {
+        $value = $given;
+        foreach (explode('.', $field === 'individual.verification.document' ? "{$field}.front" : $field) as $part) {
+            $value = is_array($value) ? $value[$part] ?? null : null;
+        }
+
+        return $value !== null;
+    }
+
+    public function holderNamed(string $id): ?Record
+    {
+        return $this->library->onAnyAccount(self::HOLDER, $id);
+    }
+
+    /** @param  list<string>  $fields */
+    public function require(Record $holder, ?string $reason, array $fields): WebhookEvent
+    {
+        $before = clone $holder;
+        $holder->values['requirements'] = ['disabled_reason' => $reason, 'past_due' => $fields];
+        $this->events->afterwards(fn () => $this->events->changed('issuing_cardholder.updated', $before, $holder));
+
+        return $this->events->last('issuing_cardholder.updated');
     }
 
     /**
@@ -199,8 +233,10 @@ final readonly class Issuing implements Endpoints
     private function card(array $given, RecordedRequest $request): array
     {
         if (isset($given['financial_account'])) {
-            $this->library->record('treasury.financial_account', is_string($given['financial_account']) ? $given['financial_account'] : '', $request->account())
-                ?? throw UnsupportedRequest::detail($request->method, $request->path, 'a financial_account that the fake does not have');
+            $this->ensureSpendable($given['financial_account'], $request->account());
+        }
+        if (isset($given['lifecycle_controls']) && $given['type'] !== 'virtual') {
+            throw StripeError::rule('Only a virtual card can have lifecycle_controls.', 'lifecycle_controls');
         }
         $currency = is_string($given['currency']) ? strtolower($given['currency']) : '';
         $replaced = $this->replaced($given, $request->account());
@@ -254,7 +290,10 @@ final readonly class Issuing implements Endpoints
             throw StripeError::rule('A cancellation_reason only goes with the status canceled.', 'cancellation_reason');
         }
         if (isset($given['financial_account'])) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'the financial_account parameter');
+            if ($card->text('financial_account') === null) {
+                throw StripeError::rule('This card spends the Issuing balance, so it cannot move to a financial account.', 'financial_account');
+            }
+            $this->ensureSpendable($given['financial_account'], $request->account());
         }
         if (isset($given['personalization_design'])) {
             $given['personalization_design'] = $this->designOf($given, $card->text('type') === 'physical', $request->account());
@@ -275,6 +314,16 @@ final readonly class Issuing implements Endpoints
             ...$values,
             'spending_controls' => self::controls(is_array($given['spending_controls'] ?? null) ? $given['spending_controls'] : [], $card->map('spending_controls'), [], $card->text('currency')),
         ];
+    }
+
+    /** @link https://docs.stripe.com/treasury/connect/legacy/v1/account-management/issuing-cards */
+    private function ensureSpendable(mixed $id, ?string $account): void
+    {
+        $id = is_string($id) ? $id : '';
+        $from = $this->library->record(Treasury::ACCOUNT, $id, $account) ?? throw StripeError::noSuch(400, 'financial account', $id, 'financial_account');
+        if ($from->text('status') !== 'open' || ($from->map('_features')['card_issuing'] ?? null) !== 'active') {
+            throw StripeError::rule("The financial account {$id} has to be open and needs the feature card_issuing for this.", 'financial_account');
+        }
     }
 
     /** @link https://docs.stripe.com/issuing/cards/replacements */

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
 use JonoBuilds\StripeFake\Exceptions\LiveKeyRefused;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Pages\CheckoutElements;
@@ -124,8 +125,11 @@ final class StripeFake
         $fees = new ApplicationFees($library, $events, $balance);
         $transfers = new Transfers($library, $events, $balance, $accounts, $fees);
         $connect = new Connect($library, $events, $balance, $accounts, $transfers, $fees);
-        $payouts = new Payouts($library, $events, $balance);
-        $topUps = new TopUps($library, $events, $balance);
+        $treasury = new Treasury($library, $events);
+        $flows = new TreasuryFlows($library, $events, $treasury);
+        $payouts = new Payouts($library, $events, $balance, $treasury, $flows);
+        $topUps = new TopUps($library, $events, $balance, $treasury, $flows);
+        $issuedMoney = new IssuedMoney($library, $balance, $treasury, $flows);
         $tokens = new ConfirmationTokens($library, $vault);
         $cash = new CashBalances($library, $vault, $events);
         $sharedTokens = new SharedPaymentTokens($vault, $events);
@@ -187,13 +191,11 @@ final class StripeFake
         $signals = new Signals($library, $thinEvents);
         $identity = new Identity($library, $events);
         $issuing = new Issuing($library, $events);
-        $issuedPurchases = new IssuedPurchases($library, $events);
+        $issuedPurchases = new IssuedPurchases($library, $events, $issuedMoney, new IssuingRules);
         $climate = new Climate($library, $events, $balance);
         $connections = new FinancialConnections($library, $events);
         $files = new Files($library, $events);
         $reports = new Reports($library, $events, $files);
-        $treasury = new Treasury($library, $events);
-        $flows = new TreasuryFlows($library, $events, $treasury);
         $terminalUpdates = new TerminalUpdates($library, $events);
         $readerActions = new ReaderActions($library, $events, $paymentIntents, $setupIntents, $refunds);
         $timePassing = new TimePassing($library, $vault, $billing, $renewals, $schedules, $events);
@@ -219,9 +221,9 @@ final class StripeFake
             new Terminal($library, $events, $terminalUpdates),
             $terminalUpdates,
             $readerActions,
-            $terminalUpdates,
             $identity,
             $issuing,
+            $issuedMoney,
             $issuedPurchases,
             $climate,
             $connections,
@@ -843,6 +845,51 @@ final class StripeFake
         $this->reports->runQuery($title, $sql, $csv, $error);
 
         return $this->events->last('sigma.scheduled_query_run.created');
+    }
+
+    /** What Stripe finds out about someone who has a card that your application issued. */
+    public function issuedCardholder(string $id): IssuedCardholderTimes
+    {
+        return new IssuedCardholderTimes($this->issuing, $this->issuing->holderNamed($id) ?? throw new StripeFakeException("There is no cardholder {$id} in this test."));
+    }
+
+    /**
+     * Your account has real-time authorizations: every purchase with an issued card asks your application first, also one of Stripe's test helpers.
+     *
+     * Give the event to your webhook route in the function, and return what it answers, such as ['approved' => true]. Null means that there was
+     * no answer within 2 seconds. Stripe then declines, and also when it cannot read the answer.
+     *
+     * @link https://docs.stripe.com/issuing/controls/real-time-authorizations
+     *
+     * @param  (Closure(WebhookEvent): (array<string, mixed>|bool|null))|null  $answer  Null to switch it off again.
+     */
+    public function asksAboutPurchases(?Closure $answer): void
+    {
+        $this->issuedPurchases->rules->answer = $answer;
+    }
+
+    /**
+     * Your account has fraud challenges switched on: Stripe asks a cardholder in a text message about each purchase that it declined for fraud.
+     *
+     * @link https://docs.stripe.com/issuing/controls/fraud-challenges
+     */
+    public function challengesFraud(): void
+    {
+        $this->issuedPurchases->rules->challengesFraud = true;
+    }
+
+    /**
+     * The payouts of your own account go to a financial account of Treasury, and its top-ups come from there. Stripe only has that in the Dashboard.
+     *
+     * For a connected account, create an external account with the account number of its financial account.
+     *
+     * @link https://docs.stripe.com/treasury/connect/legacy/v1/moving-money/payouts
+     *
+     * @return string The ID of the bank account.
+     */
+    public function banksWith(string $financialAccount): string
+    {
+        return $this->payouts->bankWith($financialAccount);
     }
 
     /** What the card network decides about a purchase with an issued card that your application disputed. */
