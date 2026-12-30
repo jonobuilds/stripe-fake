@@ -303,9 +303,10 @@ describe('in a schedule', function () {
 
     it('counts the tax of the next phase in a preview', function (array $first, array $next, int $total) {
         $schedule = scheduleWithTax([$first, $next]);
+        $preview = fn (array $of) => Version::isBefore('2024-06-20') ? stripe()->invoices->upcoming($of) : stripe()->invoices->createPreview($of);
 
-        expect(stripe()->invoices->createPreview(['schedule' => $schedule->id])->total)->toBe($total)
-            ->and(stripe()->invoices->createPreview(['subscription' => $schedule->subscription])->total)->toBe($total);
+        expect($preview(['schedule' => $schedule->id])->total)->toBe($total)
+            ->and($preview(['subscription' => $schedule->subscription])->total)->toBe($total);
 
         $this->fake->subscriptionSchedule($schedule->id)->phaseEnds();
 
