@@ -9,6 +9,7 @@ use JonoBuilds\StripeFake\BillingDetails;
 use JonoBuilds\StripeFake\Browser;
 use JonoBuilds\StripeFake\BrowserSetup;
 use JonoBuilds\StripeFake\Clock;
+use JonoBuilds\StripeFake\DetailTokens;
 use JonoBuilds\StripeFake\Events;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\FinancialConnections;
@@ -656,6 +657,22 @@ final readonly class StripeJs
     }
 
     /**
+     * As stripe-php sends it.
+     *
+     * @param  array<array-key, mixed>  $data
+     * @return array<array-key, mixed>
+     */
+    private static function written(array $data): array
+    {
+        return array_map(fn (mixed $value): mixed => match (true) {
+            is_array($value) => self::written($value),
+            is_bool($value) => $value ? 'true' : 'false',
+            is_int($value) => (string) $value,
+            default => $value,
+        }, $data);
+    }
+
+    /**
      * @param  array<string, mixed>  $own
      * @return array<string, mixed>
      */
@@ -683,8 +700,8 @@ final readonly class StripeJs
 
             return self::bankToken($id, ['last4' => substr($number, -4)] + array_intersect_key($data, array_flip(['account_holder_name', 'account_holder_type', 'country', 'currency', 'routing_number'])));
         }
-        if ($kind === 'pii' || $kind === 'cvc_update') {
-            return $this->inside->call('POST /v1/tokens', [$kind => $data], $account, $version);
+        if (in_array($kind, ['pii', 'cvc_update', ...array_keys(DetailTokens::KINDS)], true)) {
+            return $this->inside->call('POST /v1/tokens', [$kind => self::written($data)], $account, $version);
         }
         $card = Tree::map($asked, 'card');
         $name = TestCards::fromNumber((string) preg_replace('/\D+/', '', Html::text($card, 'number'))) ?? throw StripeError::notATestCard();

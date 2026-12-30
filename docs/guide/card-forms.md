@@ -170,6 +170,8 @@ The wallet opens in a window like the one for [bank authentication](#bank-authen
 
 `collectBankAccountForPayment`, `collectBankAccountForSetup` and `collectFinancialConnectionsAccounts` open a window with a bank to connect. `verifyMicrodepositsForPayment` and `verifyMicrodepositsForSetup` take the amounts `32` and `45`, as in Stripe's test mode. `verifyIdentity` opens a window that asks what the check should find.
 
+`createToken('account', …)` and `createToken('person', …)` keep what a seller types away from your server. Send the token as `account_token` or `person_token` when you make or change an account or a person.
+
 ### Saved cards
 
 Pass the client secret of a customer session, as at Stripe. The element shows the cards of that customer whose `allow_redisplay` is `always`.
@@ -238,7 +240,7 @@ Some of what the components show is the fake's own:
 
 - The PIN of an issued card (`issuingCardPinDisplay`), which is encrypted for Stripe alone, and adding a card to the wallet of a phone (`issuingAddToWalletButton`).
 - What Stripe has withdrawn or replaced: giropay and Sofort, sources, and orders. Also `initializePricing`, because the fake has no pricing policies.
-- Tokens of an account or a person with `createToken`. Send what is in them from your server.
+- Tokens from an `iban` element with `createToken`. Payouts in the fake go to Stripe's test accounts for the United States and the United Kingdom.
 - The look of Stripe. The elements are plain, unless you give them an `appearance`.
 - `dynamic_last4` of a wallet, which is null, and the number of a physical card that you issued.
 

@@ -308,13 +308,13 @@ final class Accounts implements Endpoints
     private function read(RecordedRequest $request, ApiVersion $version, string $endpoint): array
     {
         $given = Input::read($request->without('external_account'), $version, $endpoint);
-        foreach (['account_token', 'bank_account', 'documents'] as $name) {
+        foreach (['bank_account', 'documents'] as $name) {
             if (isset($given[$name])) {
                 throw UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter");
             }
         }
 
-        return [$given, $request->params['external_account'] ?? null];
+        return [DetailTokens::spend($this->library, 'account', $given, $request), $request->params['external_account'] ?? null];
     }
 
     /** @param  array<string, mixed>  $given */

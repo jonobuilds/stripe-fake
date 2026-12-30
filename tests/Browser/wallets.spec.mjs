@@ -351,3 +351,15 @@ test('completes a Checkout Session with the form that has everything, and with a
         expect(await fake.get(`checkout/sessions/${session.id}`)).toMatchObject({status: 'complete', payment_status: 'paid'});
     }
 });
+
+test('keeps what a seller types in a token', async ({page, app, fake}) => {
+    await page.goto(app.address);
+    const [account, person] = await inPage(page, `
+        const one = await stripe.createToken('account', {business_type: 'company', company: {name: 'Pots'}, tos_shown_and_accepted: true});
+        const other = await stripe.createToken('person', {first_name: 'Ada', dob: {day: 10, month: 12, year: 1985}, relationship: {representative: true}});
+        return [one.token?.id ?? one.error.message, other.token?.id ?? other.error.message];
+    `, {});
+    const made = await fake.post('accounts', {type: 'custom', country: 'US', account_token: account});
+    expect(made).toMatchObject({business_type: 'company', company: {name: 'Pots'}});
+    expect(await fake.post(`accounts/${made.id}/persons`, {person_token: person})).toMatchObject({first_name: 'Ada', dob: {year: 1985}});
+});

@@ -2893,6 +2893,9 @@
         }
 
         async createToken(source, details = {}) {
+            if (['account', 'person'].includes(source)) {
+                return this._ask({do: 'token', kind: source, data: details});
+            }
             if (source === 'pii' || source === 'bank_account') {
                 return this._ask({do: 'token', kind: source, data: source === 'pii' ? {id_number: details.personal_id_number ?? details.id_number} : details});
             }
@@ -2902,7 +2905,7 @@
                 return problem ? {error: problem} : this._ask({do: 'token', kind: source, data: {cvc: details._part.value}});
             }
             if (!(source instanceof Element) || !(source instanceof CardElement || source instanceof CardPart)) {
-                refuse(`stripe-fake can make a token from a card element, bank_account, pii or cvc_update only. It got: ${source instanceof Element ? source._type : source}.`);
+                refuse(`stripe-fake can make a token from a card element, bank_account, pii, cvc_update, account or person only. It got: ${source instanceof Element ? source._type : source}.`);
             }
             const card = this._typedCard(source, 'stripe.createToken()');
 
