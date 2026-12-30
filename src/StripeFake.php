@@ -187,6 +187,7 @@ final class StripeFake
         $planChanges = new PlanChanges($vault, $catalogue, $periods, $billing, $paymentIntents, $discounts, $events);
         $library->shelve('charge', fn (?string $account): array => $paymentIntents->charges($account) + $transfers->received($account));
         $mandates = new Mandates($vault, $paymentIntents, $setupIntents);
+        $events->findMandate = $mandates->onAnyAccount(...);
         $library->shelve('mandate', $mandates->all(...));
         $library->shelve('tax_code', fn (): array => TaxCodes::all());
         $library->shelve('customer', $vault->customers(...));

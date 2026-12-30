@@ -157,13 +157,45 @@ it('fails every payment by sofort', function (): void {
 
 // https://docs.stripe.com/payments/payto/set-up-future-payments
 it('keeps to the limit of a PayTo mandate', function (): void {
-    $setup = stripe()->setupIntents->create(AGREES_ONLINE + ['customer' => $customer = customer(), 'confirm' => true, 'payment_method_data' => ['type' => 'payto', 'payto' => ['pay_id' => 'ada@example.com']], 'payment_method_options' => ['payto' => ['mandate_options' => ['amount' => 1500]]]] + methodTypes('payto'));
+    $setup = stripe()->setupIntents->create(AGREES_ONLINE + ['customer' => $customer = customer(), 'confirm' => true, 'payment_method_data' => ['type' => 'payto', 'payto' => ['pay_id' => 'ada+succeed@example.com'], 'billing_details' => ['name' => 'Ada']], 'payment_method_options' => ['payto' => ['mandate_options' => ['amount' => 1500]]]] + methodTypes('payto'));
     $this->fake->browserSetup($setup->id)->completesAuthentication();
     $pay = fn (int $amount): PaymentIntent => triedBy('payto', ['amount' => $amount, 'customer' => $customer, 'payment_method' => $setup->payment_method, 'confirm' => true, 'off_session' => true], 'aud');
 
     expect(stripe()->mandates->retrieve($setup->mandate)->payment_method_details->payto->amount)->toBe(1500)
         ->and($pay(1500)->status)->toBeIn(['processing', 'succeeded'])
         ->and(thrownBy(fn () => $pay(1501)))->toBeInstanceOf(ApiErrorException::class);
+})->skip(fn () => Version::isBefore('2026-02-25.clover'), 'Older versions do not know PayTo.');
+
+// Checked in Stripe test mode on 2026-12-30 with the PayIDs. The accounts follow https://docs.stripe.com/payments/payto/accept-a-payment?payment-ui=direct-api#web-test-integration
+it('fails payments and setups by PayTo as their PayID says', function (array $account, string $code, array $sent): void {
+    $data = AGREES_ONLINE + ['confirm' => true, 'payment_method_data' => ['type' => 'payto', 'payto' => $account, 'billing_details' => ['name' => 'Ada']]] + methodTypes('payto');
+    $payment = stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'aud'] + $data);
+    $events = listenTo(fn () => $this->fake->browser($payment->id)->failsAuthentication());
+    $setup = stripe()->setupIntents->create($data);
+    $this->fake->browserSetup($setup->id)->failsAuthentication();
+
+    $failed = stripe()->paymentIntents->retrieve($payment->id, ['expand' => ['latest_charge']]);
+    expect([$failed->status, $failed->last_payment_error->code, $failed->last_payment_error->decline_code])->toBe(['requires_payment_method', $code, 'generic_decline'])
+        ->and(stripe()->mandates->retrieve($failed->latest_charge->payment_method_details->payto->mandate)->status)->toBe('inactive')
+        ->and(stripe()->setupIntents->retrieve($setup->id)->last_setup_error->code)->toBe($code)
+        ->and(stripe()->mandates->retrieve($setup->mandate)->status)->toBe('inactive')
+        ->and($events)->toBe($sent);
+})->with([
+    'declined' => [['pay_id' => 'ada+decline@example.com'], 'payment_method_customer_decline', ['mandate.updated', 'payment_intent.payment_failed', 'charge.failed']],
+    'expired' => [['pay_id' => 'ada+expire@example.com'], 'payment_method_provider_timeout', ['mandate.updated', 'payment_intent.payment_failed', 'charge.failed']],
+    'too little money' => [['bsb_number' => '000000', 'account_number' => '222222227'], 'insufficient_funds', ['mandate.updated', 'payment_intent.processing', 'charge.pending', 'payment_intent.payment_failed', 'charge.failed']],
+])->skip(fn () => Version::isBefore('2026-02-25.clover'), 'Older versions do not know PayTo.');
+
+// Checked in Stripe test mode on 2026-12-30.
+it('ends a subscription whose renewal is above the limit of a PayTo mandate', function (): void {
+    $setup = stripe()->setupIntents->create(AGREES_ONLINE + ['customer' => $customer = customer(), 'confirm' => true, 'payment_method_data' => ['type' => 'payto', 'payto' => ['pay_id' => 'ada+succeed@example.com'], 'billing_details' => ['name' => 'Ada']], 'payment_method_options' => ['payto' => ['mandate_options' => ['amount' => 1500]]]] + methodTypes('payto'));
+    $this->fake->browserSetup($setup->id)->completesAuthentication();
+    $price = stripe()->prices->create(['currency' => 'aud', 'unit_amount' => 2000, 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => 'Mugs']])->id;
+    $subscription = stripe()->subscriptions->create(['customer' => $customer, 'default_payment_method' => $setup->payment_method, 'trial_period_days' => 7, 'items' => [['price' => $price]]]);
+    $this->fake->subscription($subscription->id)->trialEnds();
+
+    $ended = stripe()->subscriptions->retrieve($subscription->id, ['expand' => ['latest_invoice']]);
+    expect([$ended->status, $ended->cancellation_details->reason, $ended->latest_invoice->status, $ended->latest_invoice->attempt_count])->toBe(['canceled', 'payment_failed', 'open', 0]);
 })->skip(fn () => Version::isBefore('2026-02-25.clover'), 'Older versions do not know PayTo.');
 
 // https://docs.stripe.com/payments/stablecoin-payments/set-up-future-payments

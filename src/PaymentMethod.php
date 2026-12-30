@@ -89,6 +89,9 @@ final class PaymentMethod
     /** @var array<string, string|null> What the application said about a bank account that it named by number. Null when it was made from a token. */
     public ?array $holder = null;
 
+    /** What the PayID or the account of a customer in Australia does in Stripe test mode, such as decline. */
+    public ?string $testsPayTo = null;
+
     public int $expiryMonth = 12;
 
     public int $expiryYear;

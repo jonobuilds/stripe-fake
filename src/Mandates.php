@@ -54,15 +54,22 @@ final readonly class Mandates implements Endpoints
             }
         }
         foreach ($this->payments->charges($account) as $charge) {
+            $saved = $charge->method()->mandate;
+            if ($charge->type() === 'payto' && $saved === null) { // The customer agreed to this payment only. Checked in Stripe test mode on 2026-12-30.
+                $all[$charge->mandate] = $this->show($charge->mandate, $charge->method(), $charge->acceptance, [], $charge);
+            } elseif ($saved !== null && $charge->acceptance !== null && RedirectMethods::isKnown($charge->type()) && RedirectMethods::accountOf($charge->type()) === null) {
+                $all[$saved] = $this->show($saved, $charge->method(), $charge->acceptance, $charge->payment->types->wantedFor($charge->type()), isOver: $charge->hasFailed());
+            }
             if (PaymentTypes::isDebit($charge->type()) && $charge->mandate !== $charge->savedMandate) {
                 $all[$charge->mandate] = $this->show($charge->mandate, $charge->method(), $charge->acceptance, $charge->payment->types->wantedFor($charge->type()), $charge->isAgreedOnce ? $charge : null);
             }
         }
         foreach ($this->setups->all($account) as $setup) {
-            $method = $this->vault->card($setup->paymentMethod);
+            $isRefused = $setup->status === 'requires_payment_method' && $setup->refusedMethod !== null;
+            $method = $this->vault->card($isRefused ? $setup->refusedMethod : $setup->paymentMethod);
             if ($setup->mandate !== null && $method !== null) {
-                $isPending = $setup->status !== 'succeeded' && RedirectMethods::isKnown($method->type());
-                $all[$setup->mandate] = $this->show($setup->mandate, $method, $setup->acceptance, $setup->types->wantedFor($method->type()), isPending: $isPending);
+                $isPending = ! $isRefused && $setup->status !== 'succeeded' && RedirectMethods::isKnown($method->type());
+                $all[$setup->mandate] = $this->show($setup->mandate, $method, $setup->acceptance, $setup->types->wantedFor($method->type()), isPending: $isPending, isOver: $isRefused);
             }
         }
 
@@ -74,10 +81,13 @@ final readonly class Mandates implements Endpoints
      * @param  array<string, mixed>  $wanted  The payment_method_options of its type.
      * @param  Charge|null  $charge  When the customer agreed to this payment only.
      */
-    private function show(string $id, PaymentMethod $method, ?array $acceptance, array $wanted, ?Charge $charge = null, bool $isPending = false): Record
+    private function show(string $id, PaymentMethod $method, ?array $acceptance, array $wanted, ?Charge $charge = null, bool $isPending = false, bool $isOver = false): Record
     {
         $type = $method->type();
-        $isOver = $this->vault->card($method->id)?->isDetached === true || ($charge !== null && $type === PaymentTypes::SEPA);
+        $isOver = $isOver || $this->vault->card($method->id)?->isDetached === true || ($charge !== null && in_array($type, [PaymentTypes::SEPA, 'payto'], true));
+        if ($charge !== null && $type === 'payto') {
+            $wanted = ['mandate_options' => ['amount' => $charge->payment->amount, 'amount_type' => 'fixed', 'payments_per_period' => 1]];
+        }
 
         return new Record('mandate', $id, $method->account, [
             'customer_acceptance' => $acceptance ?? Mandate::accepted($charge->created ?? $method->created),
@@ -113,12 +123,12 @@ final readonly class Mandates implements Endpoints
             ] : ['interval_description' => $options['interval_description'] ?? null, 'payment_schedule' => $options['payment_schedule'] ?? null, 'transaction_type' => $options['transaction_type'] ?? null],
             'paypal' => ['billing_agreement_id' => $method->isApproved ? 'B-'.$reference : null, 'payer_id' => null],
             'payto' => [
-                'amount' => $options['amount'] ?? null,
+                'amount' => $options['amount'] ?? RedirectMethods::PAYTO_LIMIT,
                 'amount_type' => $options['amount_type'] ?? 'maximum',
                 'end_date' => $options['end_date'] ?? null,
                 'payment_schedule' => $options['payment_schedule'] ?? 'adhoc',
                 'payments_per_period' => $options['payments_per_period'] ?? (($options['payment_schedule'] ?? 'adhoc') === 'adhoc' ? null : 1),
-                'purpose' => $options['purpose'] ?? null,
+                'purpose' => $options['purpose'] ?? 'other',
                 'start_date' => $options['start_date'] ?? null,
             ],
             'pix' => array_intersect_key($options, array_flip(['amount_includes_iof', 'amount_type', 'end_date', 'payment_schedule', 'reference', 'start_date'])) ?: new stdClass,

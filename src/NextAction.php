@@ -52,7 +52,7 @@ final class NextAction
 
     /**
      * Where the customer goes on with a payment method of a type in RedirectMethods. Checked in Stripe test mode on 2026-12-30, except those of
-     * boleto, konbini, paynow, payto, promptpay and swish, which follow the specification and the documentation.
+     * boleto, promptpay and swish, which follow the specification and the documentation.
      *
      * @param  array<string, mixed>  $wanted  What payment_method_options says about the type.
      * @return array<string, mixed>
@@ -73,12 +73,12 @@ final class NextAction
             'blik' => ['blik_authorize', new stdClass],
             'boleto' => ['boleto_display_details', ['expires_at' => $endOfDay($days ?? 3, 'America/Sao_Paulo'), 'hosted_voucher_url' => $page, 'number' => '01010101010101010101010101010101010101010101010', 'pdf' => "{$page}.pdf"]],
             'cashapp' => ['cashapp_handle_redirect_or_display_qr_code', ['hosted_instructions_url' => $page, 'mobile_auth_url' => $page, 'qr_code' => ['expires_at' => Clock::now() + 21, ...$images]]], // The page of Stripe then shows another one.
-            'konbini' => ['konbini_display_details', ['expires_at' => $end ?? $endOfDay($days ?? 3, 'Asia/Tokyo'), 'hosted_voucher_url' => $page, 'stores' => array_fill_keys(['familymart', 'lawson', 'ministop', 'seicomart'], ['confirmation_number' => $wanted['confirmation_number'] ?? '01234567890', 'payment_code' => '123456'])]],
+            'konbini' => ['konbini_display_details', ['expires_at' => $end ?? $endOfDay($days ?? 3, 'Asia/Tokyo'), 'hosted_voucher_url' => $page, 'stores' => array_fill_keys(['familymart', 'lawson', 'ministop', 'seicomart'], ['confirmation_number' => $wanted['confirmation_number'] ?? '17041655993', 'payment_code' => '123456'])]],
             'mb_way' => ['mb_way_await_authorization', null],
             'multibanco' => ['multibanco_display_details', ['entity' => '12345', 'expires_at' => $minutes(7 * 24 * 60), 'hosted_voucher_url' => $page, 'reference' => '123456789']],
             'oxxo' => ['oxxo_display_details', ['expires_after' => $endOfDay($days ?? 5, 'America/Mexico_City'), 'hosted_voucher_url' => $page, 'number' => self::OXXO_NUMBER]],
             'paynow' => ['paynow_display_qr_code', ['data' => 'stripe-fake', 'hosted_instructions_url' => $page, ...$images]],
-            'payto' => ['await_authorization', null],
+            'payto' => ['payto_await_authorization', null],
             'pix' => ['pix_display_qr_code', ['data' => 'stripe-fake', 'expires_at' => str_starts_with($id, 'seti_') ? self::midnightInBrazil() : $end ?? Clock::now() + (is_int($wanted['expires_after_seconds'] ?? null) ? $wanted['expires_after_seconds'] : 4 * 60 * 60), 'hosted_instructions_url' => $page, ...$images]],
             'promptpay' => ['promptpay_display_qr_code', ['data' => 'stripe-fake', 'hosted_instructions_url' => $page, ...$images]],
             'swish' => ['swish_handle_redirect_or_display_qr_code', ['hosted_instructions_url' => $page, 'qr_code' => ['data' => 'stripe-fake', 'expires_at' => $minutes(3), ...$images]]],

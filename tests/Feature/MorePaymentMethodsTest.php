@@ -19,8 +19,10 @@ it('pays with every other type', function (string $type, string $currency, strin
     $after = stripe()->paymentIntents->retrieve($payment->id, ['expand' => ['latest_charge', 'payment_method']]);
 
     expect([$payment->status, $payment->next_action->type])->toBe(['requires_action', $action])
-        ->and([$after->status, $after->payment_method->type, $after->latest_charge->payment_method_details->type, substr($after->latest_charge->id, 0, 3)])->toBe(['succeeded', $type, $type, 'py_'])
-        ->and($sent)->toBe(['payment_intent.succeeded', 'charge.succeeded'])
+        ->and([$after->status, $after->payment_method->type, $after->latest_charge->payment_method_details->type, substr($after->latest_charge->id, 0, 3)])->toBe(['succeeded', $type, $type, $type === 'mobilepay' ? 'ch_' : 'py_'])
+        ->and($sent)->toBe($type === 'payto'
+            ? ['mandate.updated', 'payment_intent.processing', 'charge.pending', 'payment_intent.succeeded', 'charge.succeeded']
+            : ['payment_intent.succeeded', 'charge.succeeded'])
         ->and($this->fake->captured($currency))->toBe(20000);
 })->with([
     ['affirm', 'usd', '2023-08-16', 'redirect_to_url'],
@@ -46,7 +48,7 @@ it('pays with every other type', function (string $type, string $currency, strin
     ['payco', 'krw', '2025-02-24.acacia', 'redirect_to_url'],
     ['paynow', 'sgd', '2023-08-16', 'paynow_display_qr_code'],
     ['paypay', 'jpy', '2026-10-28.endive', 'redirect_to_url'],
-    ['payto', 'aud', '2026-02-25.clover', 'await_authorization'],
+    ['payto', 'aud', '2026-02-25.clover', 'payto_await_authorization'],
     ['pix', 'brl', '2023-08-16', 'pix_display_qr_code'],
     ['promptpay', 'thb', '2023-08-16', 'promptpay_display_qr_code'],
     ['samsung_pay', 'krw', '2025-02-24.acacia', 'redirect_to_url'],
@@ -69,6 +71,13 @@ it('asks for what each type needs, as Stripe does', function (string $type, stri
     'Afterpay without a name' => ['afterpay_clearpay', 'gbp', '2023-08-16', ['payment_method_data' => ['type' => 'afterpay_clearpay']], [400, 'parameter_missing', 'payment_method_data[billing_details][name]']],
     'Afterpay without an address for mail' => ['afterpay_clearpay', 'gbp', '2023-08-16', ['payment_method_data' => ['type' => 'afterpay_clearpay', 'billing_details' => ['name' => 'Sam']]], [400, 'parameter_missing', 'payment_method_data[billing_details][email]']],
     'MB WAY without a phone' => ['mb_way', 'eur', '2025-10-29.clover', ['payment_method_data' => ['type' => 'mb_way']], [400, 'parameter_missing', 'payment_method_data[billing_details][phone]']],
+    'Konbini without an address for mail' => ['konbini', 'jpy', '2023-08-16', ['payment_method_data' => ['type' => 'konbini', 'billing_details' => ['name' => 'Sam']]], [400, 'parameter_missing', 'payment_method_data[billing_details][email]']],
+    'too little for Konbini' => ['konbini', 'jpy', '2023-08-16', ['amount' => 119], [400, 'amount_too_small', 'amount']],
+    'too much for Konbini' => ['konbini', 'jpy', '2023-08-16', ['amount' => 300001], [400, 'amount_too_large', 'amount']],
+    'PayTo without a name' => ['payto', 'aud', '2026-02-25.clover', ['payment_method_data' => ['type' => 'payto', 'payto' => ['pay_id' => 'sam+succeed@example.com']]], [400, 'parameter_missing', 'payment_method_data[billing_details][name]']],
+    'PayTo without an account' => ['payto', 'aud', '2026-02-25.clover', ['payment_method_data' => ['type' => 'payto', 'billing_details' => DETAILS]], [400, 'parameter_missing', null]],
+    'PayTo with a PayID that is not for tests' => ['payto', 'aud', '2026-02-25.clover', ['payment_method_data' => ['type' => 'payto', 'payto' => ['pay_id' => 'sam@example.com'], 'billing_details' => DETAILS]], [400, 'payment_method_invalid_parameter_testmode', null]],
+    'PayTo with something else' => ['payto', 'aud', '2026-02-25.clover', ['payment_method_data' => ['type' => 'payto', 'payto' => ['pay_id' => 'sam'], 'billing_details' => DETAILS]], [400, 'payment_method_invalid_parameter', null]],
     'Bizum without a phone' => ['bizum', 'eur', '2026-06-24.dahlia', ['payment_method_data' => ['type' => 'bizum']], [400, 'parameter_missing', 'billing_details[phone]']],
     'Pix without a tax ID' => ['pix', 'brl', '2023-08-16', ['payment_method_data' => ['type' => 'pix', 'billing_details' => DETAILS]], [400, 'parameter_missing', 'billing_details[tax_id]']],
     'WeChat Pay without a client' => ['wechat_pay', 'gbp', '2023-08-16', ['payment_method_options' => ['wechat_pay' => ['app_id' => 'x']]], [400, 'parameter_missing', 'payment_method_options[wechat_pay][client]']],

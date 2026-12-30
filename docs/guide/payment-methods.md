@@ -215,6 +215,7 @@ $stripe->timePasses('8 days');
 Some methods have rules of their own, which the fake follows:
 
 - Payments by `boleto` and `oxxo` cannot be refunded.
+- A payment by `konbini` takes 120 to 300,000 JPY. Its voucher ends after 1 to 60 days, or at a time that `expires_at` names.
 - A payment that waits for an OXXO voucher cannot be cancelled, and its amount cannot change.
 - Of a payment by `affirm`, `kr_card` or `sunbit` on hold, only the whole amount can be captured.
 
@@ -300,6 +301,32 @@ $stripe->lastPayment()->settles();
 ```
 
 A subscription is `active` while that payment is on its way.
+
+### PayTo <Badge type="info" text="Since 0.15.0" /> {#payto}
+
+The PayID of the customer says what happens, as in Stripe test mode. Use one such as `ada+succeed@example.com`, `ada+decline@example.com`, `ada+expire@example.com` or `ada+insufficient_funds@example.com`. Any other is refused:
+
+```php
+$payment = $client->paymentIntents->create([
+    'amount' => 2000,
+    'currency' => 'aud',
+    'allowed_payment_method_types' => ['payto'],
+    'payment_method_data' => [
+        'type' => 'payto',
+        'payto' => ['pay_id' => 'ada+insufficient_funds@example.com'],
+        'billing_details' => ['name' => 'Ada'],
+    ],
+    'confirm' => true,
+]);
+
+$stripe->browser($payment->id)->failsAuthentication();
+
+$client->paymentIntents->retrieve($payment->id)->last_payment_error->code; // insufficient_funds
+```
+
+You still choose between `completesAuthentication` and `failsAuthentication`, and the PayID gives the error its code. Once the customer has answered, Stripe also sends `mandate.updated`.
+
+A saved PayTo mandate has a limit, which is 25,000 AUD unless `mandate_options` names an `amount`. A later payment is `processing` for a minute, so finish it with `lastPayment()->settles()` or `failsToSettle()`. When a renewal takes more than the mandate allows, Stripe does not try it, and cancels the subscription.
 
 ### iDEAL and Bancontact
 
