@@ -192,6 +192,8 @@ $client->customers->allPaymentMethods($customerId); // newest first, ten at a ti
 $client->paymentIntents->retrieve($id, ['expand' => ['latest_charge']])->latest_charge->payment_method_details->card->last4;
 ```
 
+For US sales tax by state, county, city and district, as in `tax_breakdown`, call `$stripe->chargesSalesTax('NY', 4, county: ['Nassau' => 4.25], in: 'Garden City')`.
+
 Call `chargesTax()` before a request with `automatic_tax`, give the customer an address and the price a `tax_behavior`. A Checkout page with automatic tax needs the `address` detail in `completes()`, unless its customer already has an address. For `tax[ip_address]`, call `$stripe->locatesIpAddress('8.8.8.8', 'US', 'CA')`.
 
 Coupons, tax rates, one-off invoices, credit notes, quotes, usage and searching work in the same way. Search finds new objects at once.

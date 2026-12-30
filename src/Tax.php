@@ -15,6 +15,11 @@ use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
  * @internal
  *
  * @link https://docs.stripe.com/tax/custom
+ *
+ * @phpstan-import-type Part from Jurisdictions
+ *
+ * @phpstan-type Said array{percentage: float, type: string, country: string|null, state: string|null, city: string|null, code: string|null, parts: list<array{level: string, name: string, percentage: float}>|null}
+ * @phpstan-type Treated array{reason: string, percentage: float, usual: float, type: string, state: string|null, city: string|null, parts: list<Part>|null}
  */
 final class Tax implements Endpoints
 {
@@ -62,7 +67,7 @@ final class Tax implements Endpoints
     /** What Stripe calculates a tax for, even when it comes to nothing. See https://docs.stripe.com/api/tax/calculations/object */
     public const TAXED = ['reduced_rated', 'standard_rated', 'zero_rated'];
 
-    /** @var array<string, array{percentage: float, type: string, country: string|null, state: string|null, city: string|null, code: string|null}> What the test said, once for each place and tax code. */
+    /** @var array<string, Said> What the test said, once for each place and tax code. */
     private array $rates = [];
 
     /** @var array<string, array{country: string, state: string|null}|null> Where IP addresses are, as the test said. */
@@ -70,7 +75,8 @@ final class Tax implements Endpoints
 
     public function __construct(private readonly Library $library, private readonly Events $events, private readonly Vault $vault, private readonly Catalogue $catalogue) {}
 
-    public function charge(float $percentage, string $type, ?string $country = null, ?string $state = null, ?string $city = null, ?string $code = null): void
+    /** @param  list<array{level: string, name: string, percentage: float}>|null  $parts  Who gets it. Null when the test gave one percentage for all of them. */
+    public function charge(float $percentage, string $type, ?string $country = null, ?string $state = null, ?string $city = null, ?string $code = null, ?array $parts = null): void
     {
         if ($percentage < 0 || $percentage > 100) {
             throw new StripeFakeException("A tax of {$percentage}% is not possible. Give a percentage from 0 to 100, such as 20.");
@@ -90,7 +96,34 @@ final class Tax implements Endpoints
         if ($code !== null && ! str_starts_with($code, 'txcd_')) {
             throw new StripeFakeException("'{$code}' is not a tax code of Stripe, such as txcd_35010000.");
         }
-        $this->rates[implode('|', [$country, $state, mb_strtolower((string) $city), $code])] = ['percentage' => $percentage, 'type' => $type, 'country' => $country, 'state' => $state, 'city' => $city, 'code' => $code];
+        $this->rates[implode('|', [$country, $state, mb_strtolower((string) $city), $code])] = ['percentage' => $percentage, 'type' => $type, 'country' => $country, 'state' => $state, 'city' => $city, 'code' => $code, 'parts' => $parts];
+    }
+
+    /**
+     * The taxes of a place in the United States, one by one.
+     *
+     * @param  array<array-key, float|int>  $county
+     * @param  array<array-key, float|int>  $city
+     * @param  array<array-key, float|int>  $districts
+     */
+    public function chargeSales(string $state, float $percentage, array $county, array $city, array $districts, ?string $in, ?string $code): void
+    {
+        $name = self::STATES[$state] ?? throw new StripeFakeException("'{$state}' is not a state of the United States. Use its code, such as NY.");
+        $parts = [['level' => 'state', 'name' => $name, 'percentage' => $percentage]];
+        foreach (['county' => $county, 'city' => $city, 'district' => $districts] as $level => $places) {
+            foreach ($places as $place => $own) {
+                if (! is_string($place) || $place === '') {
+                    throw new StripeFakeException("Give the tax of each {$level} with its name, such as ['Nassau' => 4.25].");
+                }
+                $parts[] = ['level' => $level, 'name' => $place, 'percentage' => (float) $own];
+            }
+        }
+        foreach ($parts as $part) {
+            if ($part['percentage'] < 0) {
+                throw new StripeFakeException("A tax of {$part['percentage']}% for {$part['name']} is not possible. Give a percentage from 0 to 100, such as 4.25.");
+            }
+        }
+        $this->charge(round(array_sum(array_column($parts, 'percentage')), 8), 'sales_tax', 'US', $state, $in, $code, $parts);
     }
 
     public static function nameOf(string $type): string
@@ -130,7 +163,7 @@ final class Tax implements Endpoints
      * What the test said for a place and a tax code. The tax code counts first, and then the closest place.
      *
      * @param  array{country: string|null, state: string|null, city: string|null}  $place
-     * @return array{percentage: float, type: string, country: string|null, state: string|null, city: string|null, code: string|null}|null
+     * @return Said|null
      */
     private function rate(array $place, ?string $code): ?array
     {
@@ -155,10 +188,13 @@ final class Tax implements Endpoints
      *
      * @link https://docs.stripe.com/tax/zero-tax
      *
-     * @param  array{country: string|null, state: string|null, city: string|null}  $place
-     * @return array{reason: string, percentage: float, type: string, state: string|null, city: string|null}
+     * It is one tax, unless the test named the taxes of a state, a county, a city and districts, and only some of them are due.
+     *
+     * @param  array{country: string|null, state: string|null, city: string|null, ...}  $place
+     * @param  string|null  $sender  The state from which it is sent, when that is not the one of your head office.
+     * @return non-empty-list<Treated>
      */
-    private function treat(array $place, ?string $code, string $exempt): array
+    private function treat(array $place, ?string $code, string $exempt, ?string $account, ?string $sender = null): array
     {
         $rate = $code === self::NOT_TAXABLE ? $this->rate($place, null) : $this->rate($place, $code);
         $reason = match (true) {
@@ -166,20 +202,101 @@ final class Tax implements Endpoints
             ! $this->isCollecting($place) => 'not_collecting',
             $exempt === 'exempt' => 'customer_exempt',
             $code === self::NOT_TAXABLE => 'not_collecting',
-            $rate === null => throw new StripeFakeException('The fake does not know the tax on '.($code ?? 'something without a tax code').' in '.implode(', ', array_filter($place)).', where you collect tax. Say so with $stripe->chargesTax(), without a taxCode or a city to cover everything else there.'),
+            $rate === null => throw new StripeFakeException('The fake does not know the tax on '.($code ?? 'something without a tax code').' in '.implode(', ', array_filter([$place['country'], $place['state'], $place['city']])).', where you collect tax. Say so with $stripe->chargesTax(), without a taxCode or a city to cover everything else there.'),
             $rate['code'] === null => 'standard_rated',
             $rate['percentage'] === 0.0 => $rate['type'] === 'sales_tax' ? 'product_exempt' : 'zero_rated',
             $rate['percentage'] < ($this->rate($place, null)['percentage'] ?? 0.0) => 'reduced_rated',
             default => 'standard_rated',
         };
 
-        return [
+        $percentage = $code === self::NOT_TAXABLE ? 0.0 : $rate['percentage'] ?? 0.0;
+        $whole = [
             'reason' => $reason,
-            'percentage' => $code === self::NOT_TAXABLE ? 0.0 : $rate['percentage'] ?? 0.0,
+            'percentage' => $percentage,
+            'usual' => $place['country'] === 'US' && $place['state'] !== null && $percentage === 0.0 ? $this->rate($place, null)['percentage'] ?? $percentage : $percentage,
             'type' => $rate['type'] ?? ($place['country'] === 'US' ? 'sales_tax' : 'vat'),
             'state' => $rate['state'] ?? null,
             'city' => $rate['city'] ?? null,
+            'parts' => null,
         ];
+        $parts = $rate === null ? null : $this->parts($rate, $this->rate($place, null), in_array($reason, ['customer_exempt', 'not_collecting', 'reverse_charge'], true) ? $reason : null, $account, $sender);
+
+        return $parts === null ? [$whole] : self::grouped($parts, $whole);
+    }
+
+    /**
+     * Who gets a tax, and why each of them does or does not. Stripe says that a place without a tax of its own has none (not_subject_to_tax).
+     *
+     * Checked in Stripe test mode on 2026-12-30, but not reduced_rated.
+     *
+     * @param  Said  $rate  For this product.
+     * @param  Said|null  $usual  For any other product.
+     * @param  string|null  $reason  Why nobody gets a tax.
+     * @return list<Part>|null Null when the test did not say.
+     */
+    private function parts(array $rate, ?array $usual, ?string $reason, ?string $account, ?string $sender): ?array
+    {
+        $parts = [];
+        foreach ($usual['parts'] ?? [] as $part) {
+            $parts["{$part['level']} {$part['name']}"] = $part + ['usual' => $part['percentage']];
+        }
+        if ($rate['parts'] === null) { // A tax code that is exempt from all of them. Any other percentage could be of anybody.
+            if ($rate['percentage'] !== 0.0) {
+                return null;
+            }
+            $parts = array_map(fn (array $part): array => ['percentage' => 0.0] + $part, $parts);
+        }
+        foreach ($rate['parts'] ?? [] as $part) {
+            $key = "{$part['level']} {$part['name']}";
+            $parts[$key] = $part + ($parts[$key] ?? []) + ['usual' => $part['percentage']];
+        }
+        $office = $this->settings($account)->map('head_office')['address'] ?? null;
+        $office = is_array($office) && is_string($office['state'] ?? null) ? $office['state'] : null;
+        $found = [];
+        foreach (Jurisdictions::LEVELS as $level) { // A tax code can name a place that comes in between.
+            foreach ($parts as $part) {
+                if ($part['level'] === $level) {
+                    $found[] = [...$part, 'sourcing' => Jurisdictions::sourcing($level, (string) $rate['state'], $office, $sender), 'reason' => match (true) {
+                        $part['usual'] === 0.0 && $part['percentage'] === 0.0 => 'not_subject_to_tax',
+                        $reason !== null => $reason,
+                        $part['percentage'] === 0.0 => 'product_exempt',
+                        $part['percentage'] < $part['usual'] => 'reduced_rated',
+                        default => 'standard_rated',
+                    }];
+                }
+            }
+        }
+
+        return $found === [] ? null : $found;
+    }
+
+    /**
+     * Stripe adds up the taxes that have the same reason. Places without a tax do not count, unless there is nothing else.
+     *
+     * @param  list<Part>  $parts
+     * @param  Treated  $whole
+     * @return non-empty-list<Treated>
+     */
+    private static function grouped(array $parts, array $whole): array
+    {
+        $groups = [];
+        foreach ($parts as $part) {
+            if ($part['reason'] !== 'not_subject_to_tax') {
+                $groups[$part['reason']][] = $part;
+            }
+        }
+        if ($groups === []) {
+            return [['reason' => 'not_subject_to_tax', 'percentage' => 0.0, 'usual' => 0.0, 'parts' => $parts] + $whole];
+        }
+        $rest = array_values(array_filter($parts, fn (array $part): bool => $part['reason'] === 'not_subject_to_tax'));
+        $taxes = [];
+        foreach ($groups as $reason => $group) {
+            $isTaxed = in_array($reason, self::TAXED, true);
+            $sum = round(array_sum(array_column($group, $isTaxed ? 'percentage' : 'usual')), 8);
+            $taxes[] = ['reason' => $reason, 'percentage' => $isTaxed ? $sum : 0.0, 'usual' => $sum, 'parts' => $taxes === [] ? [...$group, ...$rest] : $group] + $whole;
+        }
+
+        return $taxes;
     }
 
     private function ensureKnown(): void
@@ -325,35 +442,48 @@ final class Tax implements Endpoints
      * @link https://docs.stripe.com/tax/calculating#tax-breakdowns
      *
      * @param  array{country: string, state: string|null, city: string|null, ...}  $place
-     * @return array{rate: Record, reason: string}
+     * @return non-empty-list<array{rate: Record, reason: string}>
      */
     public function on(array $place, bool $isInclusive, ?string $code, string $exempt, ?string $account): array
     {
-        ['reason' => $reason, 'percentage' => $percentage, 'type' => $type, 'state' => $state, 'city' => $city] = $this->treat($place, $code, $exempt);
+        return array_map(function (array $tax) use ($place, $isInclusive, $account): array {
+            $values = self::rateOf($tax, $place, $isInclusive);
+            foreach ($this->library->records('tax_rate', $account) as $rate) {
+                if ($rate->values === $values) {
+                    return ['rate' => $rate, 'reason' => $tax['reason']];
+                }
+            }
+
+            return ['rate' => $this->library->add(new Record('tax_rate', Id::make('txr'), $account, $values)), 'reason' => $tax['reason']];
+        }, $this->treat($place, $code, $exempt, $account));
+    }
+
+    /**
+     * @param  Treated  $tax
+     * @param  array{country: string|null, state: string|null, city: string|null, ...}  $place
+     * @return array<string, mixed>
+     */
+    private static function rateOf(array $tax, array $place, bool $isInclusive): array
+    {
         $isAmerican = $place['country'] === 'US' && $place['state'] !== null;
-        $state = $isAmerican ? $place['state'] : $state;
-        $values = [
+        $state = $isAmerican ? $place['state'] : $tax['state'];
+
+        return [
             'active' => false,
             'country' => $place['country'],
-            'display_name' => self::nameOf($type),
-            'effective_percentage' => in_array($reason, self::TAXED, true) ? $percentage : 0.0,
+            'display_name' => self::nameOf($tax['type']),
+            'effective_percentage' => in_array($tax['reason'], self::TAXED, true) ? $tax['percentage'] : 0.0,
             'inclusive' => $isInclusive,
-            'jurisdiction' => $isAmerican ? self::STATES[$state] ?? $state : $city ?? $state ?? self::countryName($place['country']),
-            'jurisdiction_level' => $isAmerican || $city !== null ? 'multiple' : ($state !== null ? 'state' : 'country'),
+            'jurisdiction' => $isAmerican ? self::STATES[$state] ?? $state : $tax['city'] ?? $state ?? self::countryName((string) $place['country']),
+            'jurisdiction_level' => $isAmerican || $tax['city'] !== null ? 'multiple' : ($state !== null ? 'state' : 'country'),
             'metadata' => [],
-            'percentage' => $isAmerican && $percentage === 0.0 ? $this->rate($place, null)['percentage'] ?? $percentage : $percentage,
+            'percentage' => $tax['usual'],
             'rate_type' => 'percentage',
             'state' => $state,
-            'tax_type' => $type,
+            'tax_type' => $tax['type'],
             '_isByStripe' => true,
+            ...($tax['parts'] === null ? [] : ['_parts' => $tax['parts']]),
         ];
-        foreach ($this->library->records('tax_rate', $account) as $rate) {
-            if ($rate->values === $values) {
-                return ['rate' => $rate, 'reason' => $reason];
-            }
-        }
-
-        return ['rate' => $this->library->add(new Record('tax_rate', Id::make('txr'), $account, $values)), 'reason' => $reason];
     }
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -468,48 +598,75 @@ final class Tax implements Endpoints
             'reverse_charge' => 'reverse',
             default => 'none',
         };
-        $lines = [];
-        $breakdown = [];
-        $sums = ['amount' => 0, 'exclusive' => 0, 'inclusive' => 0];
-        $add = function (array $item, string $code) use (&$breakdown, &$sums, $place, $exempt, $address): array {
-            $isInclusive = ($item['tax_behavior'] ?? 'exclusive') === 'inclusive';
-            ['reason' => $why, 'percentage' => $rate, 'type' => $type, 'state' => $state, 'city' => $city] = $this->treat($place, $code, $exempt);
-            $isTaxed = in_array($why, self::TAXED, true);
-            $rate = $isTaxed ? $rate : 0.0;
-            $amount = is_int($item['amount'] ?? null) ? $item['amount'] : 0;
-            $tax = Rounding::nearest($isInclusive ? $amount - $amount / (1 + $rate / 100) : $amount * $rate / 100);
-            $key = "{$why} {$rate} {$isInclusive}";
-            $breakdown[$key] ??= [
-                'amount' => 0,
-                'inclusive' => $isInclusive,
-                'tax_rate_details' => ['country' => $address['country'] ?? null, 'flat_amount' => null, 'percentage_decimal' => self::decimal($rate), 'rate_type' => 'percentage', 'state' => $address['state'] ?? null, 'tax_type' => $type],
-                'taxability_reason' => $why,
-                'taxable_amount' => 0,
-            ];
-            $breakdown[$key]['amount'] += $tax;
-            $breakdown[$key]['taxable_amount'] += ! $isTaxed ? 0 : ($isInclusive ? $amount - $tax : $amount); // Checked in Stripe test mode on 2026-12-29.
-            $sums['amount'] += $amount + ($isInclusive ? 0 : $tax);
-            $sums[$isInclusive ? 'inclusive' : 'exclusive'] += $tax;
-
-            return ['amount' => $amount, 'amount_tax' => $tax, 'tax_behavior' => $isInclusive ? 'inclusive' : 'exclusive', 'tax_code' => $code, '_rate' => $rate, '_reason' => $why, '_type' => $type, '_state' => $state, '_city' => $city];
-        };
-        self::ensureLines(is_array($given['line_items'] ?? null) ? array_values($given['line_items']) : []);
-        foreach (is_array($given['line_items'] ?? null) ? $given['line_items'] : [] as $item) {
-            $item = is_array($item) ? $item : [];
-            $lines[] = new Record('tax.calculation_line_item', Id::make('tax_li'), $request->account(), [
-                ...$add($item, $this->codeOf($item, $request)),
-                'metadata' => $item['metadata'] ?? [],
-                'product' => $item['product'] ?? null,
-                'quantity' => $item['quantity'] ?? 1,
-                'reference' => $item['reference'] ?? '',
-                'tax_breakdown' => null,
-            ]);
-        }
+        $sender = is_array($given['ship_from_details'] ?? null) && is_array($given['ship_from_details']['address'] ?? null) ? $given['ship_from_details']['address']['state'] ?? null : null;
+        $sender = is_string($sender) ? $sender : null;
+        $items = is_array($given['line_items'] ?? null) ? array_values($given['line_items']) : [];
+        self::ensureLines($items);
         $shipping = is_array($given['shipping_cost'] ?? null) ? $given['shipping_cost'] : null;
         if ($shipping !== null && ! isset($shipping['amount'])) {
             throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, 'shipping_cost[shipping_rate] (give the amount)');
         }
-        $shipping = $shipping === null ? null : $add($shipping, is_string($shipping['tax_code'] ?? null) ? $shipping['tax_code'] : self::SHIPPING_CODE);
+        $wanted = [];
+        foreach ($items as $position => $item) {
+            $item = is_array($item) ? $item : [];
+            $wanted["line {$position}"] = [$item, $this->codeOf($item, $request)];
+        }
+        if ($shipping !== null) {
+            $wanted['shipping'] = [$shipping, is_string($shipping['tax_code'] ?? null) ? $shipping['tax_code'] : self::SHIPPING_CODE];
+        }
+        $rates = $treated = $toTax = [];
+        foreach ($wanted as $name => [$item, $code]) {
+            $treated[$name] = $this->treat($place, $code, $exempt, $request->account(), $sender);
+            $toTax[$name] = ['amount' => self::whole($item['amount'] ?? 0), 'taxes' => array_map(function (array $tax) use ($place, $item, &$rates): array {
+                $rate = new Record('tax_rate', 'txr_'.count($rates), null, self::rateOf($tax, $place, ($item['tax_behavior'] ?? 'exclusive') === 'inclusive')); // Nobody can ask for it.
+
+                return ['rate' => $rates[serialize($rate->values)] ??= $rate, 'reason' => $tax['reason']];
+            }, $treated[$name])];
+        }
+        $lines = $breakdown = $taxed = $parts = [];
+        $sums = ['amount' => 0, 'exclusive' => 0, 'inclusive' => 0];
+        foreach (Sums::rounded($toTax) as $name => $taxes) {
+            $amount = $toTax[$name]['amount'];
+            $isInclusive = $taxes[0]['rate']->is('inclusive');
+            $tax = array_sum(array_column($taxes, 'amount'));
+            $taxable = $isInclusive ? $amount - $tax : $amount; // Checked in Stripe test mode on 2026-12-29.
+            foreach ($taxes as $number => $one) {
+                $isTaxed = in_array($one['reason'], self::TAXED, true);
+                $of = $treated[$name][$number];
+                $rate = $isTaxed ? $of['percentage'] : 0.0;
+                $key = "{$one['reason']} {$rate} {$isInclusive}";
+                $breakdown[$key] ??= [
+                    'amount' => 0,
+                    'inclusive' => $isInclusive,
+                    'tax_rate_details' => ['country' => $address['country'] ?? null, 'flat_amount' => null, 'percentage_decimal' => self::decimal($rate), 'rate_type' => 'percentage', 'state' => $address['state'] ?? null, 'tax_type' => $of['type']],
+                    'taxability_reason' => $one['reason'],
+                    'taxable_amount' => 0,
+                ];
+                $breakdown[$key]['amount'] += $one['amount'];
+                $breakdown[$key]['taxable_amount'] += $isTaxed ? $taxable : 0;
+            }
+            $sums['amount'] += $amount + ($isInclusive ? 0 : $tax);
+            $sums[$isInclusive ? 'inclusive' : 'exclusive'] += $tax;
+            // Of several taxes, the first one that is due says how it is taxed.
+            $due = array_values(array_filter($treated[$name], fn (array $of): bool => in_array($of['reason'], self::TAXED, true)))[0] ?? $treated[$name][0];
+            $all = array_merge(...array_map(fn (array $of): array => $of['parts'] ?? [], $treated[$name]));
+            $taxed[$name] = [
+                'amount' => $amount, 'amount_tax' => $tax, 'tax_behavior' => $isInclusive ? 'inclusive' : 'exclusive', 'tax_code' => $wanted[$name][1],
+                '_parts' => $all, '_rate' => in_array($due['reason'], self::TAXED, true) ? $due['percentage'] : 0.0, '_reason' => $due['reason'], '_type' => $due['type'], '_state' => $due['state'], '_city' => $due['city'],
+            ];
+            $parts[$name] = $all === [] ? null : Jurisdictions::show($all, $tax, $taxable, (string) $state);
+        }
+        foreach ($items as $position => $item) {
+            $item = is_array($item) ? $item : [];
+            $lines[] = $this->library->add(new Record('tax.calculation_line_item', Id::make('tax_li'), $request->account(), [
+                ...$taxed["line {$position}"],
+                'metadata' => $item['metadata'] ?? [],
+                'product' => $item['product'] ?? null,
+                'quantity' => $item['quantity'] ?? 1,
+                'reference' => $item['reference'] ?? '',
+                'tax_breakdown' => $parts["line {$position}"],
+            ]));
+        }
         $id = Id::make('taxcalc');
         $calculation = new Record('tax.calculation', $id, $request->account(), [
             'amount_total' => $sums['amount'],
@@ -520,7 +677,8 @@ final class Tax implements Endpoints
             'line_items' => new Contents(fn (): array => array_reverse($lines), self::CALCULATIONS."/{$id}/line_items"),
             'lines' => $lines,
             'ship_from_details' => $given['ship_from_details'] ?? null,
-            'shipping_cost' => $shipping,
+            'shipping_cost' => $taxed['shipping'] ?? null,
+            'shipping_cost.tax_breakdown' => $parts['shipping'] ?? null,
             'tax_amount_exclusive' => $sums['exclusive'],
             'tax_amount_inclusive' => $sums['inclusive'],
             'tax_breakdown' => array_values($breakdown),
@@ -897,7 +1055,7 @@ final class Tax implements Endpoints
         return $registration;
     }
 
-    private static function decimal(float $rate): string
+    public static function decimal(float $rate): string
     {
         $text = rtrim(number_format($rate, 4, '.', ''), '0');
 

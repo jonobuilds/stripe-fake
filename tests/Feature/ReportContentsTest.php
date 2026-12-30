@@ -143,3 +143,40 @@ it('has only the names of the columns when Stripe does not say what is in a repo
 
     expect($this->fake->fileContent(stripe()->reporting->reportRuns->retrieve($run->id)->result->id))->toStartWith('"')->toEndWith("\"\n");
 });
+
+// https://docs.stripe.com/tax/reports#itemized-exports
+it('has a row for the state, the county and the district that share a tax', function () {
+    $this->fake->chargesSalesTax('NY', 4, county: ['Nassau' => 4.25], districts: ['MCTD' => 0.375]);
+    $this->fake->chargesSalesTax('NY', 0, taxCode: 'txcd_30011000');
+    $address = ['city' => 'Garden City', 'state' => 'NY', 'postal_code' => '11530', 'country' => 'US'];
+    $customer = stripe()->customers->create(['address' => $address])->id;
+    $bill = stripe()->invoices->create(['customer' => $customer, 'automatic_tax' => ['enabled' => true], 'currency' => 'usd']);
+    stripe()->invoiceItems->create(['customer' => $customer, 'invoice' => $bill->id, 'amount' => 5000, 'currency' => 'usd', 'tax_behavior' => 'inclusive', 'tax_code' => 'txcd_30011000']);
+    stripe()->invoices->finalizeInvoice($bill->id);
+    $calculation = stripe()->tax->calculations->create(['currency' => 'usd', 'customer_details' => ['address' => $address, 'address_source' => 'billing'], 'line_items' => [['amount' => 5000, 'reference' => 'mug']], 'shipping_cost' => ['amount' => 1000]]);
+    $sale = stripe()->tax->transactions->createFromCalculation(['calculation' => $calculation->id, 'reference' => 'order_1']);
+    stripe()->tax->transactions->createReversal(['mode' => 'full', 'original_transaction' => $sale->id, 'reference' => 'back_1']);
+    $this->fake->timePasses('2 hours');
+    $when = ['interval_start' => $this->start, 'interval_end' => $this->start + 3600];
+    $rows = rowsOf($this->fake, 'tax.transactions.itemized.1', $when + ['columns' => ['id', 'line_item_id', 'jurisdiction_name', 'jurisdiction_level', 'state_code', 'taxable_amount', 'non_taxable_amount', 'tax_amount', 'total', 'tax_rate', 'taxability_reason']]);
+    $of = fn (string $id, ?string $line = null): array => array_values(array_map(
+        fn (array $row): array => array_slice(array_values($row), 2),
+        array_filter($rows, fn (array $row): bool => $row['id'] === $id && ($line === null || $row['line_item_id'] === $line)),
+    ));
+
+    expect($of($bill->id))->toBe([
+        ['NEW YORK', 'state', 'NY', '0.00', '47.79', '0.00', '50.00', '0.0', 'product_exempt'],
+        ['NASSAU', 'county', 'NY', '47.79', '0.00', '2.03', '50.00', '0.0425', 'standard_rated'],
+        ['MCTD', 'district', 'NY', '47.79', '0.00', '0.18', '50.00', '0.00375', 'standard_rated'],
+    ])
+        ->and($of('order_1', 'mug'))->toBe([
+            ['NEW YORK', 'state', 'NY', '50.00', '0.00', '2.00', '54.32', '0.04', 'standard_rated'],
+            ['NASSAU', 'county', 'NY', '50.00', '0.00', '2.13', '54.32', '0.0425', 'standard_rated'],
+            ['MCTD', 'district', 'NY', '50.00', '0.00', '0.19', '54.32', '0.00375', 'standard_rated'],
+        ])
+        ->and($of('order_1'))->toHaveCount(6)
+        ->and(round(array_sum(array_column($of('back_1'), 5)), 2))->toBe(-5.18);
+
+    $filed = array_column(rowsOf($this->fake, 'tax.summarized_export.1', $when), null, 'jurisdiction_name');
+    expect($filed['NASSAU'])->toMatchArray(['total_sales' => '107.79', 'total_tax_collected' => '4.58', 'filing_tax_payable' => '2.03']);
+});
