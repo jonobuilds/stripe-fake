@@ -144,6 +144,10 @@ final class PaymentIntents implements Deadlines, Endpoints
                 throw StripeError::onlyWhenConfirming($name);
             }
         }
+        // Not refused by confirm() of a payment that was made without it. Checked in Stripe test mode on 2026-12-30.
+        if ($payment->automaticPaymentMethods !== null && $params->boolean('error_on_requires_action')) {
+            throw StripeError::rule('error_on_requires_action can only be used together with payment_method_types, or allowed_payment_method_types since 2026-09-30.endive.');
+        }
         if (! $confirm && isset($sent->params['confirmation_token'])) {
             throw StripeError::onlyWhenConfirming('confirmation_token');
         }

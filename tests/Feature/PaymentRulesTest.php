@@ -94,6 +94,7 @@ it('refuses what Stripe refuses about payments', function (Closure $call, array 
     'a payment method of an unknown type' => [fn () => stripe()->paymentMethods->create(['type' => 'nope']), [400, null, 'type']],
     'a mandate that does not exist' => [fn () => stripe()->paymentIntents->create(confirmed(extra: ['mandate' => 'mandate_nope'])), [400, 'resource_missing', 'mandate']],
     'an unknown token' => [fn () => stripe()->paymentMethods->create(['type' => 'card', 'card' => ['token' => 'tok_nope']]), [400, null, 'token']],
+    'no action with the methods of the account' => [fn () => stripe()->paymentIntents->create(confirmed(extra: ['error_on_requires_action' => true])), [400, null, null]],
     'cash without the customer' => [fn () => triedBy('customer_balance', ['confirm' => true, 'payment_method_data' => ['type' => 'customer_balance'], 'off_session' => true, 'customer' => customer(), 'payment_method_options' => FROM_BANK], 'gbp'), [400, null, null]],
     'a customer whose default card is none' => [fn () => stripe()->customers->create(['invoice_settings' => ['default_payment_method' => 'pm_nope']]), [400, 'resource_missing', 'invoice_settings[default_payment_method]']],
     'a mandate for later invoices in a payment' => [fn () => triedBy('acss_debit', ['payment_method_options' => ['acss_debit' => ['mandate_options' => ['default_for' => ['invoice', 'subscription'], 'transaction_type' => 'personal']]]], 'cad'), [400, 'parameter_unknown', 'default_for']],
@@ -103,7 +104,7 @@ it('refuses what Stripe refuses about payments', function (Closure $call, array 
 ]);
 
 it('fails instead of waiting for the customer when the request says so', function (): void {
-    $error = thrownBy(fn () => stripe()->paymentIntents->create(confirmed('pm_card_threeDSecure2Required', ['error_on_requires_action' => true])));
+    $error = thrownBy(fn () => stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'gbp', 'confirm' => true, 'payment_method' => 'pm_card_threeDSecure2Required', 'error_on_requires_action' => true] + methodTypes('card')));
 
     expect([$error->getHttpStatus(), $error->getStripeCode(), $error->getError()->payment_intent->status])->toBe([402, 'authentication_required', 'requires_payment_method']);
 });
