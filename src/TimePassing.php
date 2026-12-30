@@ -178,12 +178,12 @@ final class TimePassing implements Deadlines
         // The invoice of the period that has just begun may still be a draft while Stripe goes on trying an earlier one.
         $draft = $subscription->latestInvoice;
         $attempt = $this->attempt($subscription);
-        $before = min($subscription->periodEnd, $subscription->phaseEnd ?? PHP_INT_MAX, $draft?->isDraft() === true && $draft->isCollecting ? $draft->nextAttemptAt ?? PHP_INT_MAX : PHP_INT_MAX);
-        if ($attempt?->nextAttemptAt !== null && $attempt->nextAttemptAt <= $before) {
+        $firstAttempt = $draft?->isDraft() === true && $draft->isCollecting ? $draft->nextAttemptAt : null;
+        if ($attempt?->nextAttemptAt !== null && $attempt->nextAttemptAt <= min($subscription->periodEnd, $subscription->phaseEnd ?? PHP_INT_MAX) && ($firstAttempt === null || $attempt->nextAttemptAt < $firstAttempt)) {
             return [$attempt->nextAttemptAt, fn () => $this->tryAgain($attempt, $subscription)];
         }
-        if ($draft !== null && $draft->isDraft() && $draft->isCollecting && $draft->nextAttemptAt !== null) {
-            return [$draft->nextAttemptAt, fn () => $this->renewals->pass($subscription, (int) $draft->nextAttemptAt)];
+        if ($firstAttempt !== null) {
+            return [$firstAttempt, fn () => $this->renewals->pass($subscription, $firstAttempt)];
         }
         if ($subscription->phaseEnd !== null && $subscription->phaseEnd <= $subscription->periodEnd && $subscription->schedule !== null) {
             return [$subscription->phaseEnd, fn () => $this->schedules->endPhase((string) $subscription->schedule)];

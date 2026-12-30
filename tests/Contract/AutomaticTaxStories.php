@@ -6,6 +6,7 @@ namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
 use JonoBuilds\StripeFake\CheckoutPage;
+use JonoBuilds\StripeFake\ScheduleTimes;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\StripeClient;
@@ -20,6 +21,8 @@ use Stripe\StripeClient;
 final class AutomaticTaxStories
 {
     private const ON = ['automatic_tax' => ['enabled' => true]];
+
+    private const OFF = ['automatic_tax' => ['enabled' => false]];
 
     private const LEEDS = ['line1' => '1 High Street', 'city' => 'Leeds', 'postal_code' => 'LS1 1AA', 'country' => 'GB'];
 
@@ -173,6 +176,76 @@ final class AutomaticTaxStories
                 $story->tell('final', fn () => $quotes->finalizeQuote($id));
                 $subscription = $story->tell('accepted', fn () => $quotes->accept($id))->subscription;
                 PlanStories::look($story, 'accepted', $subscription);
+            },
+            'quote with automatic tax that starts later' => function (Story $story): void {
+                $quotes = $story->stripe->quotes;
+                $customer = self::customer($story, hasClock: true);
+                $id = $quotes->create(self::ON + ['customer' => $customer, 'line_items' => [['price' => self::price($story), 'quantity' => 1]], 'subscription_data' => ['effective_date' => $start = time() + 5 * 86400]])->id;
+                $quotes->finalizeQuote($id);
+                $schedule = (string) $story->tell('accepted', fn () => $quotes->accept($id))->subscription_schedule;
+                ScheduleStories::look($story, 'waiting', $schedule);
+                $story->timeReaches($start + 7200, $schedule, fn (ScheduleTimes $times) => $times->starts());
+                ScheduleStories::look($story, 'started', $schedule);
+            },
+            'schedule that switches tax off and on' => function (Story $story): void {
+                $schedules = $story->stripe->subscriptionSchedules;
+                $customer = self::customer($story, hasClock: true);
+                $price = self::price($story);
+                $id = $story->tell('created', fn () => $schedules->create(['customer' => $customer, 'start_date' => 'now', 'default_settings' => self::ON, 'phases' => [
+                    ScheduleStories::phase($price), ScheduleStories::phase(self::price($story, ['unit_amount' => 2500]), self::OFF), ScheduleStories::phase($price, self::ON),
+                ]]))->id;
+                ScheduleStories::look($story, 'first', $id);
+                foreach (['off', 'on', 'over'] as $step) {
+                    $story->phaseEnds($id, fn (ScheduleTimes $times) => $times->phaseEnds());
+                    ScheduleStories::look($story, $step, $id);
+                }
+            },
+            'schedule from a taxed subscription' => function (Story $story): void {
+                $stripe = $story->stripe;
+                $customer = self::customer($story, hasClock: true);
+                $subscription = $stripe->subscriptions->create(self::ON + ['customer' => $customer, 'items' => [['price' => $price = self::price($story)]]])->id;
+                $schedule = $story->tell('created', fn () => $stripe->subscriptionSchedules->create(['from_subscription' => $subscription]));
+                $first = ['items' => [['price' => $price, 'quantity' => 1]], 'start_date' => $schedule->phases[0]->start_date, 'end_date' => $schedule->phases[0]->end_date];
+                $story->daysPass(1, $subscription);
+                $story->tell('switched off by itself', fn () => $stripe->subscriptions->update($subscription, self::OFF));
+                $story->tell('off', fn () => $stripe->subscriptionSchedules->retrieve($schedule->id));
+                $story->daysPass(1, $subscription);
+                $story->tell('from the start', fn () => $stripe->subscriptionSchedules->update($schedule->id, ['phases' => [$first]]));
+                $first['start_date'] = $stripe->subscriptionSchedules->retrieve($schedule->id)->phases[1]->start_date;
+                $story->tell('on for all', fn () => $stripe->subscriptionSchedules->update($schedule->id, ['default_settings' => self::ON, 'phases' => [$first, ScheduleStories::phase($price)]]));
+                $story->tell('on', fn () => $stripe->subscriptions->retrieve($subscription));
+                $story->tell('off again', fn () => $stripe->subscriptions->update($subscription, self::OFF));
+                ScheduleStories::look($story, 'at last', $schedule->id);
+            },
+            'taxed schedule after the address has gone' => function (Story $story): void {
+                $stripe = $story->stripe;
+                $customer = self::customer($story, hasClock: true);
+                $id = $stripe->subscriptionSchedules->create(['customer' => $customer, 'start_date' => 'now', 'default_settings' => self::ON, 'phases' => [
+                    ScheduleStories::phase(self::price($story), [Version::isBefore('2025-07-30.basil') ? 'iterations' : 'duration' => Version::isBefore('2025-07-30.basil') ? 2 : ['interval' => 'month', 'interval_count' => 2]]),
+                ]])->id;
+                $subscription = (string) $stripe->subscriptionSchedules->retrieve($id)->subscription;
+                $stripe->customers->update($customer, ['address' => '', 'tax' => ['validate_location' => 'deferred']]);
+                $story->periodEnds($subscription, fn ($times) => $times->renews());
+                ScheduleStories::look($story, 'renewed', $id);
+            },
+            'refuse automatic tax in a schedule' => function (Story $story): void {
+                $stripe = $story->stripe;
+                $customer = self::customer($story);
+                $rate = $story->taxRate();
+                $price = self::price($story);
+                $silent = SubscriptionScenarios::price($stripe);
+                $create = fn (string $step, array $phases, array $more = []) => $story->tell($step, fn () => $stripe->subscriptionSchedules->create($more + ['customer' => $customer, 'start_date' => 'now', 'default_settings' => self::ON, 'phases' => $phases]));
+                $create('price that does not say', [ScheduleStories::phase($silent)]);
+                $create('in a later phase', [ScheduleStories::phase($price), ScheduleStories::phase($silent)]);
+                $create('that starts later', [ScheduleStories::phase($silent)], ['start_date' => time() + 5 * 86400]);
+                $create('with rates', [ScheduleStories::phase($price, ['default_tax_rates' => [$rate]])]);
+                $create('with rates on an item', [['items' => [['price' => $price, 'tax_rates' => [$rate]]]] + ScheduleStories::phase($price)]);
+                $create('with rates and switched off', [ScheduleStories::phase($price, ['default_tax_rates' => [$rate]] + self::OFF)]);
+                $plain = $create('without', [ScheduleStories::phase($silent)], ['default_settings' => self::OFF])->id;
+                $story->tell('switched on', fn () => $stripe->subscriptionSchedules->update($plain, ['default_settings' => self::ON]));
+                $stripe->customers->update($customer, ['address' => '']);
+                $create('nowhere', [ScheduleStories::phase($price)], ['start_date' => time() + 5 * 86400]);
+                $create('nowhere in a later phase', [ScheduleStories::phase($price), ScheduleStories::phase($price, self::ON)], ['default_settings' => self::OFF]);
             },
             'preview automatic tax' => function (Story $story): void {
                 $customer = self::customer($story);

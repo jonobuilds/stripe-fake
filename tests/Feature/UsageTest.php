@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
 
@@ -163,13 +162,103 @@ describe('credits', function () {
             ->and(thrownBy(fn () => credit($customer, 0))->getStripeParam())->toBe('amount[monetary][value]');
     });
 
-    it('stops the test instead of ignoring credits on an invoice', function () {
+    /** @return array{string, string} The subscription and its customer, who made ten calls for £1. */
+    function calls(int $value = 10): array
+    {
         [$id] = metered(['meter' => meter()->id]);
         $customer = stripe()->subscriptions->retrieve($id)->customer;
-        credit($customer);
-        used($customer, 5);
+        used($customer, $value);
 
-        expect(fn () => $this->fake->subscription($id)->renews())->toThrow(StripeFakeException::class, 'credit');
-        StripeFake::finish();
+        return [$id, $customer];
+    }
+
+    /** @return list<array{string, int}> Every movement, the oldest first. */
+    function movementsOf(string $customer): array
+    {
+        $all = array_map(function ($movement): array {
+            $moved = $movement->credit ?? $movement->debit;
+
+            return [$moved->type, $moved->amount->monetary->value];
+        }, stripe()->billing->creditBalanceTransactions->all(['customer' => $customer])->data);
+
+        return array_reverse($all);
+    }
+
+    // Checked in Stripe test mode on 2026-12-30.
+    it('pays for usage, and leaves the rest for later', function (int $credit, int $total, int $left) {
+        [$id, $customer] = calls();
+        credit($customer, $credit);
+        $this->fake->subscription($id)->renews();
+        $invoice = stripe()->invoices->all(['subscription' => $id])->data[0];
+
+        expect([$invoice->subtotal, $invoice->total, $invoice->status])->toBe([100, $total, 'paid'])
+            ->and($invoice->total_pretax_credit_amounts[0]->credit_balance_transaction)->toStartWith('cbtxn_')
+            ->and(credits($customer))->toBe($left)
+            ->and(movementsOf($customer))->toBe([['credits_granted', $credit], ['credits_applied', 100 - $total]]);
+    })->with(['some of it' => [30, 70, 0], 'all of it' => [250, 0, 150]]);
+
+    it('shows them on a preview without using them', function () {
+        [$id, $customer] = calls();
+        credit($customer, 30);
+        $invoice = Version::isBefore('2024-06-20') ? stripe()->invoices->upcoming(['subscription' => $id]) : stripe()->invoices->createPreview(['subscription' => $id]);
+
+        expect($invoice->total)->toBe(70)->and(credits($customer))->toBe(30)
+            ->and(isset($invoice->total_pretax_credit_amounts[0]->credit_balance_transaction))->toBeFalse();
+    });
+
+    it('leaves out what does not fit', function (Closure $more) {
+        [$id, $customer] = calls();
+        credit($customer, 30, $more());
+        $this->fake->subscription($id)->renews();
+
+        expect(stripe()->invoices->all(['subscription' => $id])->data[0]->total)->toBe(100);
+    })->with([
+        'another currency' => [fn () => ['amount' => ['type' => 'monetary', 'monetary' => ['currency' => 'eur', 'value' => 30]]]],
+        'begins too late' => [fn () => ['effective_at' => time() + 60 * DAY]],
+        'ends too early' => [fn () => ['expires_at' => time() + DAY]],
+    ]);
+
+    it('takes a lower priority number first, and then what ends first', function () {
+        [$id, $customer] = calls();
+        $last = credit($customer, 100, ['priority' => 90]);
+        $second = credit($customer, 60);
+        $first = credit($customer, 60, ['expires_at' => time() + 90 * DAY]);
+        $this->fake->subscription($id)->renews();
+        $used = fn (string $grant): int => array_sum(array_map(fn ($movement): int => $movement->debit?->amount->monetary->value ?? 0, stripe()->billing->creditBalanceTransactions->all(['customer' => $customer, 'credit_grant' => $grant])->data));
+
+        expect([$used($first), $used($second), $used($last)])->toBe([60, 40, 0]);
+    })->skip(Version::isBefore('2025-02-24.acacia'), 'A grant has no priority yet.');
+
+    it('gives them back when the invoice becomes void', function () {
+        [$id, $customer] = calls();
+        stripe()->subscriptions->update($id, ['collection_method' => 'send_invoice', 'days_until_due' => 30]);
+        $grant = credit($customer, 30);
+        $this->fake->subscription($id)->renews();
+        expect(credits($customer))->toBe(0)
+            ->and(thrownBy(fn () => stripe()->billing->creditGrants->voidGrant($grant))->getStripeCode())->toBe('credit_grant_applied_void');
+
+        stripe()->invoices->voidInvoice(stripe()->invoices->all(['subscription' => $id])->data[0]->id);
+
+        expect(credits($customer))->toBe(30)->and(array_column(movementsOf($customer), 0))->toBe(['credits_granted', 'credits_applied', 'credits_application_invoice_voided']);
+    });
+
+    it('takes them off a credit note too', function () {
+        [$id, $customer] = calls();
+        credit($customer, 30);
+        $this->fake->subscription($id)->renews();
+        $invoice = stripe()->invoices->all(['subscription' => $id])->data[0];
+        $note = stripe()->creditNotes->create(['invoice' => $invoice->id, 'refund_amount' => 35, 'lines' => [['type' => 'invoice_line_item', 'invoice_line_item' => $invoice->lines->data[0]->id, 'quantity' => 5]]]);
+
+        expect([$note->lines->data[0]->amount, $note->subtotal, $note->total])->toBe([50, 35, 35])->and(credits($customer))->toBe(0);
+    });
+
+    it('grants what begins later when that time comes', function () {
+        $customer = customer();
+        credit($customer, 30, ['effective_at' => time() + 5 * DAY]);
+        expect(movementsOf($customer))->toBe([]);
+
+        $this->fake->timePasses('6 days');
+
+        expect(movementsOf($customer))->toBe([['credits_granted', 30]])->and(credits($customer))->toBe(30);
     });
 })->skip(! Version::has('Billing\CreditGrant'), 'Credits are newer than this version.');

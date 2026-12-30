@@ -5,8 +5,10 @@ declare(strict_types=1);
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
+use Stripe\Exception\InvalidRequestException;
 use Stripe\Invoice;
 use Stripe\Subscription;
+use Stripe\SubscriptionSchedule;
 
 const AUTOMATIC = ['automatic_tax' => ['enabled' => true]];
 const IN_LEEDS = ['line1' => '1 High Street', 'city' => 'Leeds', 'postal_code' => 'LS1 1AA', 'country' => 'GB'];
@@ -270,4 +272,66 @@ it('stops the test when nobody said what automatic tax charges', function () {
 
     expect(fn () => stripe()->invoices->create(AUTOMATIC + ['customer' => customer()]))->toThrow(StripeFakeException::class, 'chargesTax');
     StripeFake::finish();
+});
+
+// Checked with a test clock on 2026-12-30.
+describe('in a schedule', function () {
+    /** @param  list<array<string, mixed>>  $phases  One month each. */
+    function scheduleWithTax(array $phases, array $more = [], ?string $customer = null): SubscriptionSchedule
+    {
+        $times = Version::isBefore('2025-07-30.basil') ? ['iterations' => 1] : ['duration' => ['interval' => 'month', 'interval_count' => 1]];
+
+        return stripe()->subscriptionSchedules->create($more + ['customer' => $customer ?? livingAt(), 'start_date' => 'now', 'phases' => array_map(fn (array $phase): array => $phase + $times + ['items' => [['price' => taxedPrice()]]], $phases)]);
+    }
+
+    /** @return list<int> The newest first. */
+    function totalsOf(SubscriptionSchedule $schedule): array
+    {
+        return array_column(stripe()->invoices->all(['customer' => $schedule->customer])->data, 'total');
+    }
+
+    it('switches automatic tax on and off with each phase', function () {
+        $schedule = scheduleWithTax([[], ['automatic_tax' => ['enabled' => false]], AUTOMATIC], ['default_settings' => AUTOMATIC]);
+        expect($schedule->default_settings->automatic_tax->enabled)->toBeTrue()->and(isset($schedule->phases[0]->automatic_tax))->toBeFalse();
+
+        $this->fake->subscriptionSchedule($schedule->id)->phaseEnds();
+        $this->fake->subscriptionSchedule($schedule->id)->phaseEnds();
+        $this->fake->subscriptionSchedule($schedule->id)->phaseEnds();
+
+        expect(totalsOf($schedule))->toBe([1200, 1200, 1000, 1200]);
+    });
+
+    it('takes over the tax of a subscription, and follows it', function () {
+        $subscription = subscribeWithTax(livingAt());
+        $id = stripe()->subscriptionSchedules->create(['from_subscription' => $subscription->id])->id;
+        $enabled = function () use ($id): array {
+            $schedule = stripe()->subscriptionSchedules->retrieve($id);
+
+            return [$schedule->default_settings->automatic_tax->enabled, end($schedule->phases)->automatic_tax->enabled];
+        };
+        expect($enabled())->toBe([true, true]);
+
+        stripe()->subscriptions->update($subscription->id, ['automatic_tax' => ['enabled' => false]]);
+
+        expect($enabled())->toBe([false, false]);
+    });
+
+    it('refuses at once what cannot be taxed later', function (Closure $create) {
+        $error = thrownBy($create);
+
+        expect($error)->toBeInstanceOf(InvalidRequestException::class)->and($error->getHttpStatus())->toBe(400);
+    })->with([
+        'a price that does not say' => [fn () => scheduleWithTax([[], ['items' => [['price' => taxedPrice(behaviour: null)]]]], ['default_settings' => AUTOMATIC])],
+        'a fee that does not say' => [fn () => scheduleWithTax([['add_invoice_items' => [['price' => taxedPrice(behaviour: null, isPlan: false)]]] + AUTOMATIC])],
+        'nowhere' => [fn () => scheduleWithTax([[], AUTOMATIC], customer: livingAt(null))],
+    ]);
+
+    it('begins what a quote starts later', function () {
+        $quote = stripe()->quotes->create(AUTOMATIC + ['customer' => livingAt(), 'line_items' => [['price' => taxedPrice()]], 'subscription_data' => ['effective_date' => time() + 5 * DAY]])->id;
+        stripe()->quotes->finalizeQuote($quote);
+        $schedule = stripe()->subscriptionSchedules->retrieve(stripe()->quotes->accept($quote)->subscription_schedule);
+        $this->fake->subscriptionSchedule($schedule->id)->starts();
+
+        expect(totalsOf($schedule))->toBe([1200]);
+    });
 });

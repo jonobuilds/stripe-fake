@@ -55,7 +55,7 @@ final readonly class Credits implements Deadlines, Endpoints
             }),
             'POST '.self::PATH.'/{id}/void' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->change($request, $version, $id, '/void', function (Record $grant): array {
                 if ($this->isUsed($grant)) {
-                    throw StripeError::rule("The credit grant {$grant->id} was used for an invoice, so it cannot be voided. Expire what is left of it.", code: 'credit_grant_applied_void');
+                    throw StripeError::usedCredits($grant->id);
                 }
                 $this->takeRest($grant, 'credits_voided');
 

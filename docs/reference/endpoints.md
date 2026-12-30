@@ -83,7 +83,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | --- | --- | --- |
 | `billing/meters` | Create, retrieve, update, list, `event_summaries`, `deactivate`, `reactivate` | From stripe-php 13.16. |
 | `billing/meter_events`, `billing/meter_event_adjustments` | Create |  |
-| `billing/credit_grants` | Create, retrieve, update, list, `expire`, `void` | Credits are not taken off invoices. |
+| `billing/credit_grants` | Create, retrieve, update, list, `expire`, `void` | [They pay for usage](/guide/usage-billing#billing-credits) when an invoice becomes final. |
 | `billing/credit_balance_summary` | Retrieve |  |
 | `billing/credit_balance_transactions` | Retrieve, list |  |
 | `billing/alerts` | Create, retrieve, list, `activate`, `archive`, `deactivate` | They send no event. |

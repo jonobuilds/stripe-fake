@@ -205,6 +205,9 @@ final class SubscriptionSchedules implements Endpoints
             $values['phases'] = $this->newPhases($schedule, self::entries($given['phases']), $now, $request, $version);
             $this->ensureSameTrial($schedule, $values['phases'], $now, $request);
         }
+        if (! isset($given['phases'])) { // What is over is gone after any update. Checked with a test clock on 2026-12-30.
+            $values['phases'] = array_values(array_filter(self::phasesOf($schedule), fn (array $phase): bool => self::endOf($phase) > $now));
+        }
         $owner = $this->vault->customer((string) $schedule->text('customer'), $schedule->account);
         if ($owner !== null && (isset($given['phases']) || isset(self::named($given['default_settings'] ?? null)['automatic_tax']))) {
             $this->ensureTaxFits($values, $owner, $now);
@@ -264,6 +267,11 @@ final class SubscriptionSchedules implements Endpoints
         }
         if ($current !== [] && is_int($current['start_date']) && $start > $current['start_date']) {
             throw StripeError::billingRule('The phases have to include the one that runs now.');
+        }
+        foreach ($current === [] ? [] : self::phasesOf($schedule) as $phase) {
+            if (self::startOf($phase) === $start && self::endOf($phase) < $now) { // Checked with a test clock on 2026-12-30.
+                throw StripeError::billingRule('A phase that is over cannot change. Leave it out, and begin with the one that runs now.');
+            }
         }
         $phases = array_values(array_filter(
             $this->phases($given, $start, $schedule, $request, $version, $now),
@@ -561,10 +569,7 @@ final class SubscriptionSchedules implements Endpoints
         if ($schedule === null || $schedule->text('status') !== 'active') {
             return;
         }
-        if (! $this->isBusy || $subscription->taxStoppedFor !== null) {
-            $this->followTax($subscription, $schedule);
-        }
-        if ($this->isBusy) {
+        if ($this->isBusy && $subscription->taxStoppedFor === null) {
             return;
         }
         if ($subscription->hasEnded()) {
@@ -578,14 +583,22 @@ final class SubscriptionSchedules implements Endpoints
         $now = $subscription->now();
         $new = $this->phaseOf($subscription, $now, self::endOf($phases[$place]), isChanged: true);
         $trial = is_int($phases[$place]['trial_end'] ?? null) ? $phases[$place]['trial_end'] : null;
-        if (self::itemsIn($new) === self::itemsIn($phases[$place]) && $new['trial_end'] === $trial) {
+        // The settings of the schedule follow, and a phase with settings of its own is split. Checked in Stripe test mode on 2026-12-30.
+        $isTaxedOtherwise = self::isTaxedOtherwise($subscription, $schedule, $phases[$place]);
+        $isSplit = ! $this->isBusy && (self::itemsIn($new) !== self::itemsIn($phases[$place]) || $new['trial_end'] !== $trial || ($isTaxedOtherwise && isset($phases[$place]['automatic_tax'])));
+        if (! $isSplit && ! $isTaxedOtherwise) {
             return;
         }
         $before = clone $schedule;
-        $old = self::startOf($phases[$place]) < $now ? [self::cutTo($phases[$place], $now)] : [];
-        array_splice($phases, 0, $place + 1, [...$old, $new]);
-        $schedule->values['phases'] = $phases;
-        $schedule->values['current_phase'] = ['end_date' => $new['end_date'], 'start_date' => $now];
+        if ($isTaxedOtherwise) {
+            $schedule->values['default_settings'] = ['automatic_tax' => self::tax($subscription->automaticTax, $subscription->taxStoppedFor)] + $schedule->map('default_settings');
+        }
+        if ($isSplit) {
+            $old = self::startOf($phases[$place]) < $now ? [self::cutTo($phases[$place], $now)] : [];
+            array_splice($phases, 0, $place + 1, [...$old, $new]);
+            $schedule->values['phases'] = $phases;
+            $schedule->values['current_phase'] = ['end_date' => $new['end_date'], 'start_date' => $now];
+        }
         $this->events->changed('subscription_schedule.updated', $before, $schedule);
     }
 
@@ -612,24 +625,17 @@ final class SubscriptionSchedules implements Endpoints
         }
     }
 
-    /** The settings of the schedule follow, and those of the phase that runs when it has its own. Checked in Stripe test mode on 2026-12-30. */
-    private function followTax(Subscription $subscription, Record $schedule): void
+    /**
+     * Whether automatic tax was switched on or off for the subscription and not in the schedule.
+     *
+     * @param  Phase  $phase  That runs.
+     */
+    private static function isTaxedOtherwise(Subscription $subscription, Record $schedule, array $phase): bool
     {
         $tax = self::tax($subscription->automaticTax, $subscription->taxStoppedFor);
-        $settings = $schedule->map('default_settings');
-        $phases = self::phasesOf($schedule);
-        $place = $this->current($schedule);
-        $shown = self::named($phases[$place]['automatic_tax'] ?? $settings['automatic_tax'] ?? null);
-        if ($subscription->hasEnded() || ($shown['enabled'] ?? false) === $tax['enabled'] && ($tax['disabled_reason'] === null || $tax['disabled_reason'] === ($shown['disabled_reason'] ?? null))) {
-            return;
-        }
-        $before = clone $schedule;
-        $schedule->values['default_settings'] = ['automatic_tax' => $tax] + $settings;
-        if (isset($phases[$place]['automatic_tax'])) {
-            $phases[$place]['automatic_tax'] = $tax;
-            $schedule->values['phases'] = $phases;
-        }
-        $this->events->changed('subscription_schedule.updated', $before, $schedule);
+        $shown = self::named($phase['automatic_tax'] ?? $schedule->map('default_settings')['automatic_tax'] ?? null);
+
+        return ($shown['enabled'] ?? false) !== $tax['enabled'] || ($tax['disabled_reason'] !== null && $tax['disabled_reason'] !== ($shown['disabled_reason'] ?? null));
     }
 
     /** @return array{disabled_reason: string|null, enabled: bool, liability: array{type: string}|null} */

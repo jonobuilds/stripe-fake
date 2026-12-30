@@ -63,7 +63,7 @@ final readonly class CreditNotes implements Endpoints
     {
         $given = Input::read($request, $version, 'GET '.self::PATH.$path);
 
-        return $this->draw(array_diff_key($given, array_flip(Page::PARAMETERS)), $this->invoice($given, $request), $request, $version, $path === '/preview' ? 'cnli' : 'cnli_preview');
+        return $this->draw(array_diff_key($given, array_flip(Page::PARAMETERS)), $this->invoice($given, $request), $request, $version, $path === '/preview' ? 'cnli' : 'cnli_preview', isPreview: true);
     }
 
     private function retrieve(RecordedRequest $request, ApiVersion $version, string $id): Response
@@ -119,7 +119,7 @@ final readonly class CreditNotes implements Endpoints
      *
      * @param  array<string, mixed>  $given
      */
-    private function draw(array $given, Invoice $invoice, RecordedRequest $request, ApiVersion $version, string $prefix): Record
+    private function draw(array $given, Invoice $invoice, RecordedRequest $request, ApiVersion $version, string $prefix, bool $isPreview = false): Record
     {
         foreach (array_keys($given) as $name) {
             if (! in_array($name, self::HANDLED, true)) {
@@ -149,6 +149,9 @@ final readonly class CreditNotes implements Endpoints
         $total = $sums['total'];
         if ($total > ($isPaid ? $invoice->amountDue() - $invoice->creditedAfter : $invoice->amountDue())) {
             throw StripeError::billingRule('The credit note is for more than what is left of the invoice.');
+        }
+        if ($isPreview && $isPaid && array_intersect_key($given, ['credit_amount' => 1, 'out_of_band_amount' => 1, 'refund' => 1, 'refund_amount' => 1, 'refunds' => 1]) === []) {
+            $given['out_of_band_amount'] = $total; // Only a preview need not say where it goes. Checked in Stripe test mode on 2026-12-30.
         }
         $this->ensureCovered($given, $total, $isPaid);
         $off = $this->discounts($lines);
