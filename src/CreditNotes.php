@@ -322,7 +322,7 @@ final readonly class CreditNotes implements Endpoints
                 $credits[] = ['amount' => Rounding::nearest($one['amount'] * $amount / max(1, $most))] + $one;
             }
             $credited = array_sum(array_column($credits, 'amount'));
-            $taxes = Sums::taxesOn($amount - array_sum(array_column($off, 'amount')) - $credited, $rates ?? [], $own === null ? null : $sums->taxes[$own->id][0]['reason'] ?? null);
+            $taxes = Sums::taxesOn($amount - array_sum(array_column($off, 'amount')) - $credited, $rates ?? [], $own === null || ($sums->taxes[$own->id][0]['reason'] ?? null) === null ? null : array_map(fn (array $tax): string => (string) $tax['reason'], $sums->taxes[$own->id]));
             $inside = array_sum(array_map(fn (array $tax): int => $tax['rate']->is('inclusive') ? $tax['amount'] : 0, $taxes));
             $lines[] = new Record('credit_note_line_item', Id::make($prefix), $request->account(), [
                 'amount' => $amount,

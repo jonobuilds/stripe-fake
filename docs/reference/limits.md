@@ -41,7 +41,8 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 ### Tax
 
-- The rates of any country, state or city, and which products are exempt. Your test says so with [`chargesTax()`](/reference/api/setup#charges-tax).
+- The rates of any country, state or city, and which products are exempt. Your test says so with [`chargesTax()`](/reference/api/setup#charges-tax), or with [`chargesSalesTax()`](/reference/api/setup#charges-sales-tax) for each state, county, city and district.
+- `tax_breakdown` of a line where your test did not name the places, or where you collect no tax. The test stops.
 - The state or city of an address in the United States, from its postal code alone. The test stops when a rate depends on it.
 - The place of a public IP address, until your test gives it with [`locatesIpAddress()`](/reference/api/setup#locates-ip-address).
 

@@ -27,6 +27,7 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | [`acceptsSmallAmounts()`](./setup#accepts-small-amounts) | Turns off Stripe's minimum amounts. |
 | [`requiresShippingAddress()`](./setup#requires-shipping-address) | Makes a Checkout page insist on an address. |
 | [`chargesTax()`](./setup#charges-tax) | Says what Stripe Tax and automatic tax charge. |
+| [`chargesSalesTax()`](./setup#charges-sales-tax) | Says what a state, a county, a city and districts in the United States charge. |
 | [`chargesFees()`](./setup#charges-fees) | Says what Stripe keeps of each payment. |
 | [`settlesIn()`](./setup#settles-in) | Names the currency of your account and the exchange rates. |
 | [`allowsOvercapture()`](./setup#allows-overcapture) | Lets your account capture more than a card holds. |

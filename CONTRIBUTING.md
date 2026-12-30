@@ -93,7 +93,7 @@ Events are read from Stripe's Events API, so no public webhook address is needed
 
 The stories about automatic tax are skipped unless the account has Stripe Tax with a registration in the United Kingdom only.
 
-Some stories change settings, or need an account in the United States. They read the key of a [sandbox](https://docs.stripe.com/sandboxes) of its own from `STRIPE_SANDBOX_TEST_KEY`, and are skipped without it. Don't use an account whose settings matter: they change its webhook endpoints, payment method settings, balance settings, tax settings and tax registrations. The sandbox needs Stripe Tax with a head office in the United States, and a registration in California. Run these stories one at a time.
+Some stories change settings, or need an account in the United States. They read the key of a [sandbox](https://docs.stripe.com/sandboxes) of its own from `STRIPE_SANDBOX_TEST_KEY`, and are skipped without it. Don't use an account whose settings matter: they change its webhook endpoints, payment method settings, balance settings, tax settings and tax registrations. The sandbox needs Stripe Tax with a head office in the United States, and registrations in California and New York. The head office has to be in South San Francisco, because it decides the names of some taxes. Run these stories one at a time.
 
 Payment methods of other countries are compared in sandboxes in Japan, Singapore, Australia and France, with the keys `STRIPE_SANDBOX_JP_TEST_KEY`, `STRIPE_SANDBOX_SG_TEST_KEY`, `STRIPE_SANDBOX_AU_TEST_KEY` and `STRIPE_SANDBOX_FR_TEST_KEY`. The stories of a country are skipped without its key. Switch on every payment method in the settings of these sandboxes first. The stories change no settings, so several can run at once.
 
