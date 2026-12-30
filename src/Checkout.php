@@ -19,6 +19,8 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
  */
 final class Checkout implements Deadlines, Endpoints
 {
+    use CheckoutChanges;
+
     private const PATH = '/v1/checkout/sessions';
 
     private const DAY = 24 * 60 * 60;
@@ -242,16 +244,14 @@ final class Checkout implements Deadlines, Endpoints
      */
     private function findForTax(Record $session, Cart $cart, array $details): void
     {
-        $tax = $cart->basket->automaticTax;
+        $tax = $cart->tax;
         if ($tax === null) {
             return;
         }
-        $customer = $this->vault->customer($session->text('customer') ?? '', $session->account);
         if ($tax->isLocated()) {
-            $cart->taxedAt = $customer?->address; // Checked in Stripe test mode on 2026-12-29.
+            $cart->taxedAt = $this->vault->customer($session->text('customer') ?? '', $session->account)?->address; // Checked in Stripe test mode on 2026-12-29.
         } else {
-            $exempt = $customer->taxExempt ?? 'none';
-            $tax = $tax->entered($cart->sentTo['address'] ?? null, is_array($details['address'] ?? null) ? $details['address'] : null, $exempt);
+            $tax = $this->taxFor($session, $cart, $cart->sentTo['address'] ?? null, is_array($details['address'] ?? null) ? $details['address'] : null);
         }
         if (! $tax->isLocated()) {
             throw new StripeFakeException("The Checkout Session {$session->id} has automatic tax, so its page asks where the customer is. Give completes() the detail 'address' with a country, and a postal code where the country needs one.");
@@ -385,7 +385,7 @@ final class Checkout implements Deadlines, Endpoints
             'status' => 'open',
             'url' => $isInside ? null : "https://checkout.stripe.com/c/pay/{$id}",
             ...($isInside ? ['redirect_on_completion' => $given['redirect_on_completion'] ?? 'always'] : []),
-            ...($mode !== 'setup' && ($customer !== null || $creation === 'always') ? ['saved_payment_method_options' => ['allow_redisplay_filters' => ['always'], 'payment_method_remove' => 'disabled']] : []),
+            ...($mode !== 'setup' && ($customer !== null || $creation === 'always') ? ['saved_payment_method_options' => (is_array($given['saved_payment_method_options'] ?? null) ? $given['saved_payment_method_options'] : []) + ['allow_redisplay_filters' => ['always'], 'payment_method_remove' => 'disabled']] : []),
             ...(is_array($given['tax_id_collection'] ?? null) ? ['tax_id_collection' => $given['tax_id_collection'] + ['required' => 'never']] : []),
             ...(is_array($given['after_expiration'] ?? null) && is_array($given['after_expiration']['recovery'] ?? null)
                 ? ['after_expiration' => ['recovery' => $given['after_expiration']['recovery'] + ['allow_promotion_codes' => false]]]
@@ -603,6 +603,7 @@ final class Checkout implements Deadlines, Endpoints
     {
         $session = $this->open($id);
         $cart = $this->carts[$id];
+        $this->see($id);
         if ($card !== null) {
             $this->ensureOffered($card, $session, $cart);
         }
@@ -614,6 +615,7 @@ final class Checkout implements Deadlines, Endpoints
             throw new StripeFakeException("The account {$payer} cannot take payments yet, because Stripe still needs information about it. Call connectedAccount('{$payer}')->finishesOnboarding() first.");
         }
         $this->ensureChosen($session, $cart);
+        $this->ensureTakesTaxId($session, $details);
         $billing = $this->billingDetails($session, $details);
         $cart->sentTo = $this->sentTo($session, $details);
         $this->findForTax($session, $cart, $details);
@@ -621,6 +623,9 @@ final class Checkout implements Deadlines, Endpoints
         $this->ensureCanCharge($session, $cart);
         $isFree = $session->text('mode') === 'payment' && $cart->basket->total() === 0;
         $method = $card === null || $isFree ? null : $this->newCard($card, $billing, $session);
+        if ($method !== null && is_string($details['wallet'] ?? null)) { // From a button of the elements.
+            $method->wallet = $details['wallet'];
+        }
         $customer = $this->customer($session, $cart, $billing, $details);
 
         $done = match ($session->text('mode')) {
@@ -636,16 +641,23 @@ final class Checkout implements Deadlines, Endpoints
             'customer' => $customer?->id,
             'customer_details' => [
                 ...$billing->toArray($cart->version),
+                ...self::names($details, $cart),
                 // Nobody asks for an address then. Checked in Stripe test mode on 2026-12-28.
                 ...($card === null || $session->text('mode') === 'setup' ? ['address' => null] : []),
                 ...($cart->taxedAt === null ? [] : ['address' => $cart->taxedAt]),
                 'tax_exempt' => $session->text('mode') === 'setup' ? null : $customer->taxExempt ?? 'none',
-                'tax_ids' => [],
+                'tax_ids' => is_array($details['tax_id'] ?? null) ? [$details['tax_id']] : [],
             ],
-            ...self::shownShipping($cart),
+            ...self::shownShipping($cart, self::names($details, $cart)),
             ...(isset($details['consent']) ? ['consent' => $details['consent']] : []), // Only the page of the local server asks for it.
             'custom_fields' => self::filledIn($session->map('custom_fields'), is_array($details['custom_fields'] ?? null) ? $details['custom_fields'] : []),
         ] + $session->values;
+        if ($method !== null && $customer !== null && ($details['save'] ?? false) === true) { // Only the page asks for it.
+            $method->allowRedisplay = 'always';
+            if ($method->customer === null) {
+                $this->inside->call('POST /v1/payment_methods/{id}/attach', ['customer' => $customer->id], $session->account, $cart->version, $method->id);
+            }
+        }
         $this->events->record('checkout.session.completed', $session);
         $invoice = $cart->subscription?->latestInvoice;
         if ($invoice?->isAwaited === true && ! $invoice->isAttempted) { // Checked in Stripe test mode on 2026-12-29.
@@ -658,6 +670,9 @@ final class Checkout implements Deadlines, Endpoints
     /** Whether the page has this way to pay. When the session names no types, the fake cannot know which ones the account has, and takes every one. */
     private function ensureOffered(string $name, Record $session, Cart $cart): void
     {
+        if ($this->savedCard($name, $session) !== null) {
+            return;
+        }
         $isAccount = TestBankAccounts::isKnown($name);
         if (TestCards::isKnown($name) && ! $isAccount) {
             $type = PaymentTypes::CARD;
@@ -720,15 +735,20 @@ final class Checkout implements Deadlines, Endpoints
         $this->events->record('checkout.session.async_payment_'.($payment->status === 'succeeded' ? 'succeeded' : 'failed'), $session);
     }
 
-    /** @return array<string, mixed> Older API versions have it in a field of its own. */
-    private static function shownShipping(Cart $cart): array
+    /**
+     * Older API versions have it in a field of its own.
+     *
+     * @param  array<string, string|null>  $names
+     * @return array<string, mixed>
+     */
+    private static function shownShipping(Cart $cart, array $names = []): array
     {
         if ($cart->sentTo === null) {
-            return [];
+            return array_filter($names) === [] ? [] : ['collected_information' => ['shipping_details' => null] + $names];
         }
         $shown = ShippingDetails::entered($cart->sentTo);
 
-        return ['collected_information' => ['shipping_details' => $shown], 'shipping_details' => $shown];
+        return ['collected_information' => ['shipping_details' => $shown] + $names, 'shipping_details' => $shown];
     }
 
     /** Another shipping option can leave too little to charge after a promotion code. The page then refuses every card. Checked in Stripe test mode on 2026-12-29. */
@@ -782,6 +802,7 @@ final class Checkout implements Deadlines, Endpoints
     {
         $session = $this->open($id);
         $cart = $this->carts[$id];
+        $this->see($id);
         $this->ensureChosen($session, $cart);
         if ($session->text('mode') === 'setup' || $cart->basket->total() === 0) {
             throw new StripeFakeException("stripe-fake does not support declines() for the Checkout Session {$id}, which takes no payment.");
@@ -882,6 +903,10 @@ final class Checkout implements Deadlines, Endpoints
 
     private function newCard(string $name, BillingDetails $billing, Record $session): PaymentMethod
     {
+        $saved = $this->savedCard($name, $session);
+        if ($saved !== null) {
+            return $saved;
+        }
         $card = $this->vault->makeCard($name, $session->account);
         $card->billingDetails = RedirectMethods::details($card->type(), $billing);
         $card->bank = $card->type() === 'fpx' ? 'maybank2u' : null;
@@ -915,6 +940,8 @@ final class Checkout implements Deadlines, Endpoints
                 $this->inside->call('POST /v1/customers/{id}', self::sent(['shipping' => $cart->sentTo]), $session->account, $cart->version, $id);
             }
         }
+
+        $this->saveTaxId($details, $session, $cart, $id);
 
         return $id === null ? null : $this->vault->customer($id, $session->account);
     }

@@ -982,6 +982,12 @@ final class PaymentIntents implements Deadlines, Endpoints
         if ($chosen !== null) {
             throw $params->unsupported("nextConfirmation() with a payment by {$type} while the customer is there");
         }
+        if ($method->isApprovedAhead) { // In a window over your page, as with Link or an express button.
+            $method->isApprovedAhead = false;
+            $this->succeed($payment);
+
+            return;
+        }
         $payment->requireAction($returnUrl, NextAction::leave($type, $payment->id, $returnUrl));
     }
 
@@ -1223,7 +1229,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         $usage = $params->string('setup_future_usage') ?? $payment->setupFutureUsage;
         $isOffSession = $params->boolean('off_session');
         $method = $this->vault->card($params->string('payment_method') ?? $payment->paymentMethod);
-        if ($type !== null && RedirectMethods::isKnown($type) && $type !== RedirectMethods::LINK && $payment->sharedToken === null) {
+        if ($type !== null && RedirectMethods::isKnown($type) && $type !== RedirectMethods::LINK && $payment->sharedToken === null && $method?->isApprovedAhead !== true) {
             RedirectMethods::ensureOptions($type, $types->wantedFor($type));
             $isSaved = $method?->setUpFor !== null && $method->customer !== null;
             if (! $isOffSession && ! $isSaved && RedirectMethods::needsReturnUrl($type)) {

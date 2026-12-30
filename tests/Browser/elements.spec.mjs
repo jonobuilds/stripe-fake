@@ -269,10 +269,10 @@ test('says what an application does wrong', async ({page, app, fake}) => {
     expect(await thrown("Stripe('sk_test_shop')")).toContain('IntegrationError: You should not use your secret key');
     expect(await thrown("Stripe('pk_live_shop')")).toContain('refuses live keys');
     expect(await thrown("stripe.elements().create('payment')")).toContain('you must pass a clientSecret or mode');
-    expect(await thrown("stripe.elements().create('taxId')")).toContain('stripe-fake has no taxId Element yet');
+    expect(await thrown("stripe.elements().create('issuingCardPinDisplay')")).toContain('stripe-fake has no issuingCardPinDisplay Element');
     expect(await thrown("stripe.elements().create('card').mount('#none')")).toContain('applies to no DOM elements');
     expect(await thrown("await stripe.confirmPayment({elements: stripe.elements({mode: 'payment', amount: 100, currency: 'usd'}), confirmParams: {return_url: 'https://shop.example'}})")).toContain('You must pass in a clientSecret');
     expect(await thrown(`await stripe.confirmPayment({elements: stripe.elements({clientSecret: '${payment.client_secret}'})})`)).toContain('return_url');
-    expect(await thrown('await stripe.confirmAlipayPayment()')).toContain('does not support stripe.confirmAlipayPayment()');
+    expect(await thrown('await stripe.createSource()')).toContain('does not support stripe.createSource()');
     expect(await page.evaluate(() => Stripe('pk_test_shop').retrievePaymentIntent('pi_1_secret_2'))).toMatchObject({error: {type: 'invalid_request_error', code: 'resource_missing'}});
 });

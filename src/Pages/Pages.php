@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Pages;
 
 use Closure;
+use JonoBuilds\StripeFake\Accounts;
 use JonoBuilds\StripeFake\Billing;
 use JonoBuilds\StripeFake\Browser;
 use JonoBuilds\StripeFake\BrowserSetup;
 use JonoBuilds\StripeFake\Checkout;
+use JonoBuilds\StripeFake\Clock;
 use JonoBuilds\StripeFake\Events;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Inside;
@@ -31,7 +33,11 @@ use JonoBuilds\StripeFake\StripeError;
  */
 final readonly class Pages
 {
+    private const SHOWN = ['jpg' => 'image/jpeg', 'png' => 'image/png', 'gif' => 'image/gif', 'pdf' => 'application/pdf'];
+
     private CheckoutScreen $checkoutScreen;
+
+    private DashboardScreen $dashboard;
 
     private InvoiceScreen $invoices;
 
@@ -49,7 +55,9 @@ final readonly class Pages
         private Events $events,
         Inside $inside,
         Onboarding $onboarding,
+        Accounts $accounts,
     ) {
+        $this->dashboard = new DashboardScreen($library, $accounts, $inside, $events);
         $this->checkoutScreen = new CheckoutScreen($library, $checkout);
         $this->invoices = new InvoiceScreen($library, $payments);
         $this->onboarding = new OnboardingScreen($onboarding);
@@ -91,7 +99,21 @@ final readonly class Pages
         if (preg_match('#^/setup/c/([^/]+)/([^/]+)$#', $path, $match) === 1) {
             $link = $this->library->onAnyAccount('account_link', $match[2]);
 
-            return $link === null || $link->text('account') !== $match[1] ? null : fn (string $method, array $query, array $form): Answer => $this->onboarding->answer($link, $method, $form);
+            return $link === null || $link->text('account') !== $match[1] ? null : fn (string $method, array $query, array $form): Answer => match (true) {
+                $link->text('type') === 'account_dashboard' => $this->dashboard->express($link, $method, $query, $form),
+                $link->is('is_framed') => Html::inFrame($this->onboarding->answer($link, $method, $form)),
+                default => $this->onboarding->answer($link, $method, $form),
+            };
+        }
+        if (preg_match('#^/express/([^/]+)/([^/]+)$#', $path, $match) === 1) {
+            $link = $this->library->onAnyAccount('login_link', $match[2]);
+
+            return $link === null || $link->text('account') !== $match[1] ? null : fn (string $method, array $query, array $form): Answer => $this->dashboard->express($link, $method, $query, $form);
+        }
+        if (preg_match('#^/connect/([^/]+)/([^/]+)$#', $path, $match) === 1) {
+            $session = $this->library->onAnyAccount('account_session', $match[1]);
+
+            return $session === null || ! in_array($match[2], DashboardScreen::COMPONENTS, true) ? null : fn (string $method, array $query, array $form): Answer => $this->dashboard->component($session, $match[2], $method, $query, $form);
         }
         if (preg_match('#^/authenticate/([^/]+)$#', $path, $match) === 1) {
             $one = $this->payments->onAnyAccount($match[1]) ?? $this->setups->onAnyAccount($match[1]);
@@ -103,6 +125,12 @@ final readonly class Pages
 
             return $link === null ? null : fn (): Answer => $this->openLink($link->id);
         }
+        if (str_starts_with($path, '/links/')) {
+            $link = $this->withAddress('file_link', 'url', "https://files.stripe.com{$path}");
+            $ends = $link?->number('expires_at') ?? 0;
+
+            return $link === null || ($ends !== 0 && $ends <= Clock::now()) ? null : fn (): Answer => $this->file($link->text('file') ?? '', $link->account);
+        }
         $portal = $this->withAddress('billing_portal.session', 'url', "https://billing.stripe.com{$path}");
         if ($portal !== null) {
             return fn (string $method, array $query, array $form): Answer => $this->portal->answer($portal, $method, $query, $form);
@@ -110,6 +138,22 @@ final readonly class Pages
         $login = $this->withAddress('billing_portal.configuration', 'login_page.url', "https://billing.stripe.com{$path}");
 
         return $login === null ? null : fn (string $method, array $query, array $form): Answer => $this->portal->signIn($login, $method, $form);
+    }
+
+    /** What is in a file. A browser only shows those that cannot run anything, because the server shares its address with this page. */
+    public function file(string $id, ?string $account): Answer
+    {
+        $file = $this->library->record('file', $id, $account) ?? throw StripeError::noSuch(404, 'file', $id, 'file');
+        $content = $file->values['_content'] ?? null;
+        if (! is_string($content)) {
+            throw new StripeFakeException("stripe-fake does not know what is in {$id}, because nobody uploaded it to the local server.");
+        }
+        $type = self::SHOWN[$file->text('type') ?? ''] ?? null;
+        $name = (string) preg_replace('/[^\w.-]+/', '_', $file->text('filename') ?? $id);
+
+        return new Answer(200, $content, [
+            'Content-Type' => $type ?? 'application/octet-stream', 'Content-Disposition' => ($type === null ? 'attachment' : 'inline')."; filename=\"{$name}\"", 'X-Content-Type-Options' => 'nosniff',
+        ]);
     }
 
     private function withAddress(string $kind, string $field, string $address): ?Record

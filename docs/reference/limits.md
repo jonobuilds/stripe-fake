@@ -26,14 +26,15 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 ### Checkout and pages
 
-- Checkout choosing a currency by where the customer is. Name it with `currency`.
+- Checkout converting a price to a currency that it has no `currency_options` for, as Adaptive Pricing does. The rates are Stripe's own.
 - Pages and files, such as Checkout, the customer portal, hosted invoices and PDFs, in a PHP test. Their addresses open on the [local server](/guide/local-server#pages-in-a-browser) only, and look different from Stripe's.
-- On the Checkout page of the local server: changing quantities, optional items and tax IDs. Automatic tax is added when the customer pays, and not shown before. A direct debit uses a test account that pays.
-- With the [stand-in for Stripe.js](/guide/card-forms#what-is-missing): Apple Pay, Google Pay, Link, and the other elements and methods listed there. The script stops with an `IntegrationError` that names what is missing.
-- In the customer portal of the local server: pausing a subscription, promotion codes, tax IDs, and changes that wait until the end of the period.
-- On the onboarding page of the local server: choosing a country, adding a bank account of your own, uploading a document, and the other owners and directors of a company. A document or number that Stripe asks for later is accepted and not kept. Embedded onboarding, which needs Stripe.js, and the dashboards of connected accounts, such as the `url` of a login link, have no page.
-- On the PDFs of the local server: letters outside Western European alphabets.
-- What is in an uploaded file. The fake keeps its name and size, so its address does not open.
+- On the Checkout page of the local server: other languages, and verifying a US bank account by microdeposits. A bank account there is always verified at once.
+- With the [stand-in for Stripe.js](/guide/card-forms#what-is-missing): some elements and methods, which are listed there. The script stops with an `IntegrationError` that names what is missing.
+- In the customer portal of the local server: pausing a subscription. Stripe does it with the `pause_schedules` of a subscription schedule, which the fake does not have and refuses.
+- On the onboarding page of the local server: an account made with `/v2/core/accounts` does not keep every number that Stripe asks for later. The page takes it, and the account goes on.
+- Some [embedded components of Connect](/guide/card-forms#connect-components), which are listed there, and the full Stripe Dashboard. A dashboard link opens the smaller one that Express accounts have.
+- On the PDFs of the local server: alphabets that go from right to left or join their letters, such as Arabic, Hebrew, Hindi and Thai. The rules for that are too much for a test page, so they become question marks. The reader's own fonts show Chinese, Japanese and Korean.
+- What is in a file in a PHP test, and in one that Stripe makes. The local server keeps what your application uploads.
 
 ### Subscriptions and invoices
 
@@ -110,9 +111,9 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 Most of the fake was compared with Stripe test mode, on every [API version that the full suite runs on](/reference/versions). These follow the documentation only:
 
-- card payments and setups that the customer completes in the browser, and the stand-in for Stripe.js, which follows Stripe's documentation and the types in its npm package
+- card payments and setups that the customer completes in the browser, and the stand-ins for Stripe.js and Connect's embedded components, which follow Stripe's documentation and the types in its npm packages
 - payments that stay `processing`, except direct debits
-- what the pages of the local server do, beyond the methods of the fake that they use: the customer portal, Connect onboarding, and what Checkout says after a refused authentication
+- what the pages of the local server do, beyond the methods of the fake that they use: the customer portal, Connect onboarding, the dashboard of a connected account, and what Checkout says after a refused authentication
 - [payment methods that open a page](/guide/payment-methods#klarna-ideal-and-others-that-open-a-page) after the customer has gone there, for Klarna, Pay by Bank, WeChat Pay and [some others](/reference/unconfirmed#payment-methods-that-open-a-page)
 - `affirm`, `alma`, `boleto`, `cashapp`, `crypto`, `fpx`, `grabpay`, `konbini`, `mobilepay`, `oxxo`, `paynow`, `paypay`, `payto`, `promptpay`, `sequra`, `sunbit`, `swish` and `zip`, and direct debits in Australia and New Zealand
 - refunds that fail later

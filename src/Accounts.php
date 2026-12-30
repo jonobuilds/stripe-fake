@@ -319,6 +319,7 @@ final class Accounts implements Endpoints
         $account = new Record('account', $id ?? 'acct_'.substr(Id::make(''), 1, 16), null);
         $account->values = $this->fields($country, $type);
         $account->values['metadata'] = [];
+        $account->values['has_no_country'] = ! isset($given['country']);
         $account->values['external_accounts'] = new Contents(fn (): array => $this->library->records('bank_account', $account->id), self::PATH."/{$account->id}/external_accounts");
         $controller = is_array($given['controller'] ?? null) ? $given['controller'] : [];
         $account->values['controller'] = [
@@ -632,6 +633,29 @@ final class Accounts implements Endpoints
         }
     }
 
+    /** @param  array<array-key, mixed>  $given */
+    public function tellOfPerson(Record $person, array $given): void
+    {
+        $this->persons->change($person, $given);
+    }
+
+    /** The owner may choose the country of an account that was made without one. Its currency follows. */
+    public function move(Record $account, string $country): void
+    {
+        $this->around($account, function () use ($account, $country): void {
+            $account->values = array_intersect_key($this->fields($country, (string) $account->text('type')), ['country' => 1, 'default_currency' => 1]) + $account->values;
+        });
+    }
+
+    /** @return list<string> Those whose currency the fake knows. */
+    public static function countries(): array
+    {
+        $countries = [...array_keys(self::CURRENCIES), ...self::EURO];
+        sort($countries);
+
+        return $countries;
+    }
+
     /** @return array<string, mixed> What is known of an account, named as in Onboarding. */
     public function given(Record $account): array
     {
@@ -710,7 +734,11 @@ final class Accounts implements Endpoints
             throw StripeError::rule('Only an account with the Express Dashboard has a login link.');
         }
 
-        return new Response(200, Specification::complete('login_link', ['object' => 'login_link', 'created' => Clock::now(), 'url' => "https://connect.stripe.com/express/{$account->id}/".Id::make('link')], $version));
+        $name = Id::make('link');
+        $url = "https://connect.stripe.com/express/{$account->id}/{$name}";
+        $this->library->add(new Record('login_link', $name, null, ['account' => $account->id, 'expires_at' => Clock::now() + 300]));
+
+        return new Response(200, Specification::complete('login_link', ['object' => 'login_link', 'created' => Clock::now(), 'url' => $url], $version));
     }
 
     /** The capability that a path names. Each one can be asked for, so it exists before that. */
@@ -788,11 +816,15 @@ final class Accounts implements Endpoints
         $off = Specification::switches('account_session', 'components', $version);
         $components = is_array($given['components'] ?? null) ? array_intersect_key($given['components'], $off) : [];
 
+        $secret = Id::make('accs_secret_');
+        $components = array_replace_recursive($off, $components);
+        $this->library->add(new Record('account_session', $secret, null, ['account' => $id, 'components' => json_decode((string) json_encode($components), true), 'expires_at' => Clock::now() + 60 * 60]));
+
         return new Response(200, Specification::complete('account_session', [
             'object' => 'account_session',
             'account' => $id,
-            'client_secret' => Id::make('accs_secret_'),
-            'components' => array_replace_recursive($off, $components),
+            'client_secret' => $secret,
+            'components' => $components,
             'expires_at' => Clock::now() + 60 * 60,
         ], $version));
     }

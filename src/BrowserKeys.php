@@ -79,15 +79,10 @@ final readonly class BrowserKeys implements Endpoints
     private function createKey(RecordedRequest $request, ApiVersion $version): Response
     {
         $given = Input::read($request, $version, 'POST '.self::KEYS);
-        foreach (['issuing_card', 'nonce', 'verification_session'] as $name) {
-            if (isset($given[$name])) {
-                throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter");
-            }
-        }
-        $customer = $this->customer($given['customer'] ?? null, $request);
-        $key = $this->library->add(new Record('ephemeral_key', Id::make('ephkey'), $request->account(), ['customer' => $customer, 'expires' => Clock::now() + self::HOUR]));
+        $secret = 'ek_test_'.bin2hex(random_bytes(24));
+        $key = $this->library->add(new Record('ephemeral_key', Id::make('ephkey'), $request->account(), $this->ownerOf($given, $request) + ['expires' => Clock::now() + self::HOUR, '_secret' => $secret]));
 
-        return new Response(200, ['secret' => 'ek_test_'.bin2hex(random_bytes(24))] + $this->shown($key, $version));
+        return new Response(200, ['secret' => $secret] + $this->shown($key, $version));
     }
 
     private function deleteKey(RecordedRequest $request, ApiVersion $version, string $id): Response
@@ -101,13 +96,50 @@ final readonly class BrowserKeys implements Endpoints
     }
 
     /**
+     * What the key is for. Those for an issued card or a verification session follow the documentation.
+     *
+     * @link https://docs.stripe.com/issuing/elements#create-a-secure-endpoint
+     *
+     * @param  array<string, mixed>  $given
+     * @return array<string, string|null>
+     */
+    private function ownerOf(array $given, RecordedRequest $request): array
+    {
+        foreach (['issuing_card' => 'issuing.card', 'verification_session' => Identity::SESSION] as $name => $kind) {
+            $id = $given[$name] ?? null;
+            if (! is_string($id)) {
+                continue;
+            }
+            if (isset($given['customer'])) {
+                throw StripeError::rule('An ephemeral key is for one thing only.', code: 'parameters_exclusive');
+            }
+            $nonce = $given['nonce'] ?? null;
+            if ($name === 'issuing_card' && ! is_string($nonce)) {
+                throw StripeError::missingParameter('nonce');
+            }
+
+            return $this->library->record($kind, $id, $request->account()) === null
+                ? throw StripeError::noSuch(400, $name, $id, $name)
+                : ["_{$name}" => $id, '_nonce' => is_string($nonce) ? $nonce : null];
+        }
+
+        return ['customer' => $this->customer($given['customer'] ?? null, $request)];
+    }
+
+    /**
      * Stripe also says whose key it is, which its specification leaves out.
      *
      * @return array<string, mixed>
      */
     private function shown(Record $key, ApiVersion $version): array
     {
-        return $key->toArray($version) + ['associated_objects' => [['id' => $key->text('customer'), 'type' => 'customer']]];
+        foreach (['customer' => 'customer', '_issuing_card' => 'issuing.card', '_verification_session' => Identity::SESSION] as $field => $type) {
+            if ($key->text($field) !== null) {
+                return $key->toArray($version) + ['associated_objects' => [['id' => $key->text($field), 'type' => $type]]];
+            }
+        }
+
+        return $key->toArray($version);
     }
 
     /** Card numbers have no place in a test, so a card only comes from one of Stripe's test tokens. */

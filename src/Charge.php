@@ -436,7 +436,7 @@ final class Charge
             'network_token' => ['used' => false],
             'overcapture' => ['maximum_amount_capturable' => $this->amount, 'status' => 'unavailable'],
             'three_d_secure' => null,
-            'wallet' => null,
+            'wallet' => $this->card->inWallet(),
             'authorization_code' => $this->failure === null ? '123456' : null,
             'electronic_commerce_indicator' => '07',
             'network_transaction_id' => '123456789012345',
