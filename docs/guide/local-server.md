@@ -16,7 +16,7 @@ The command and the `/_fake` address can still change in any release.
 
 ## Starting the server
 
-Install the command with npm, on Linux, on Windows or on a Mac with Apple Silicon. It has everything it needs inside, so you don't need PHP:
+Install the command with npm, on Linux, macOS or Windows. It has everything it needs inside, so you don't need PHP:
 
 ```bash
 npm install --save-dev stripe-fake
@@ -24,7 +24,7 @@ npx stripe-fake
 ```
 
 ::: info Which computers
-Windows needs an x64 processor and version 0.3.0 or later of the npm package. Use the Composer package on a Mac with an Intel processor.
+Windows needs an x64 processor and version 0.3.0 or later of the npm package. A Mac needs macOS 13 or later, and one with an Intel processor needs version 0.4.0 or later of the npm package.
 :::
 
 It also comes with the Composer package, which needs PHP 8.3 or later:
@@ -271,4 +271,4 @@ For another language, start the server in the background before your tests:
 
 - Webhooks for events from `customEvent`. Sign those with `signedWith` and post them yourself.
 - What is in an uploaded file.
-- A program for Windows on ARM, and for Macs with an Intel processor.
+- A program for Windows on ARM.
