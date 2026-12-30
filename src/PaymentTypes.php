@@ -249,7 +249,7 @@ final readonly class PaymentTypes
     {
         $shown = [];
         foreach ($this->types as $type) {
-            $wanted = array_diff_key($this->wanted[$type] ?? [], ['code' => 1] + ($isSetup || $type !== 'klarna' ? [] : ['currency' => 1])); // A code of blik is used up.
+            $wanted = array_diff_key($this->wanted[$type] ?? [], ['code' => 1, 'risk_correlation_id' => 1] + ($isSetup || $type !== 'klarna' ? [] : ['currency' => 1])); // A code of blik is used up.
             $shown[$type] = $wanted + match ($type) {
                 self::BANK_ACCOUNT => ['mandate_options' => new stdClass, ...($isSetup ? [] : ['transaction_purpose' => 'unspecified']), 'verification_method' => 'automatic'],
                 self::BACS, self::SEPA => $isSetup ? ['mandate_options' => new stdClass] : [],

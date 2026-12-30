@@ -85,10 +85,15 @@ final readonly class BrowserSetup
         $this->setups->announce($setup);
     }
 
-    /** @link https://docs.stripe.com/error-codes#setup-intent-authentication-failure */
+    /** @link https://docs.stripe.com/error-codes#setup-intent-authentication-failure PayPal, iDEAL and the like can have another code. */
     public function failsAuthentication(): void
     {
         $setup = $this->waitingForAuthentication();
+        if (RedirectMethods::isKnown($this->setups->typeOf($setup))) {
+            $this->setups->refuse($setup);
+
+            return;
+        }
         $setup->fail([
             'type' => 'invalid_request_error',
             'code' => 'setup_intent_authentication_failure',

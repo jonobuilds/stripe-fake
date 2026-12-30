@@ -60,10 +60,20 @@ it('saves a payment method while it pays', function () {
         ->and(stripe()->paymentIntents->create(laterBy('paypal', $customer, $payment->payment_method))->status)->toBe('succeeded');
 });
 
+// Checked in Stripe test mode on 2026-12-30.
 it('asks the customer again when they are there', function () {
-    [$customer, $method] = savedBy('paypal');
+    [$customer, $method] = savedBy('revolut_pay');
 
-    expect(stripe()->paymentIntents->create(laterBy('paypal', $customer, $method, ['return_url' => 'https://example.com']))->status)->toBe('requires_action');
+    expect(stripe()->paymentIntents->create(laterBy('revolut_pay', $customer, $method, []))->status)->toBe('requires_action');
+})->skip(Version::isBefore('2023-10-16'), 'Stripe has Revolut Pay since 2023-10-16.');
+
+// https://docs.stripe.com/payments/paypal/set-up-future-payments
+it('needs to know the device for a saved PayPal while the customer is there', function () {
+    [$customer, $method] = savedBy('paypal');
+    $pay = fn (array $extra) => stripe()->paymentIntents->create(laterBy('paypal', $customer, $method, $extra));
+
+    expect(refusal(fn () => $pay(['return_url' => 'https://example.com'])))->toBe([400, 'parameter_missing', 'payment_method_options[paypal][risk_correlation_id]'])
+        ->and($pay(['payment_method_options' => ['paypal' => ['risk_correlation_id' => 'device-1']]])->status)->toBe('succeeded');
 });
 
 it('refuses a payment without the customer when the test says so', function () {
@@ -116,13 +126,20 @@ it('refuses to save what Stripe cannot save', function (Closure $call, array $re
     }, [400, null, null]],
 ]);
 
-it('says when the customer did not approve saving it', function () {
-    $setup = savingBy('paypal');
+// Checked in Stripe test mode on 2026-12-30.
+it('says when the customer did not approve saving it', function (string $type, string $code, ?string $decline) {
+    $setup = savingBy($type);
     $this->fake->browserSetup($setup->id)->failsAuthentication();
-    $after = stripe()->setupIntents->retrieve($setup->id);
+    $after = stripe()->setupIntents->retrieve($setup->id, ['expand' => ['latest_attempt']]);
 
-    expect([$after->status, $after->payment_method, $after->last_setup_error->code])->toBe(['requires_payment_method', null, 'setup_intent_authentication_failure']);
-});
+    expect([$after->status, $after->payment_method, $after->last_setup_error->code, $after->last_setup_error->decline_code ?? null])->toBe(['requires_payment_method', null, $code, $decline])
+        ->and([$after->latest_attempt->status, $after->latest_attempt->payment_method_details->type, $after->latest_attempt->payment_method])->toBe(['failed', $type, $setup->payment_method]);
+})->with([
+    ['paypal', 'setup_intent_authentication_failure', 'generic_decline'],
+    ['ideal', 'payment_method_customer_decline', null],
+    ['bancontact', 'payment_method_provider_decline', 'generic_decline'],
+    ['klarna', 'setup_attempt_failed', 'generic_decline'],
+]);
 
 it('waits while the customer has left the page', function () {
     $setup = stripe()->setupIntents->create(['customer' => customer()] + methodTypes('paypal'));
@@ -212,10 +229,23 @@ it('subscribes on a page of Checkout and renews', function (string $type) {
         ->and($this->fake->captured('gbp'))->toBe(2000);
 })->with(['paypal', 'klarna', 'link']);
 
+// Checked in Stripe test mode on 2026-12-30.
+it('asks for the first payment of a subscription, unless the customer is not there', function (string $type, array $extra, string $status) {
+    [$customer, $method] = savedBy($type);
+    $subscription = stripe()->subscriptions->create(['customer' => $customer, 'default_payment_method' => $method, 'items' => [['price' => monthly()]]] + $extra);
+
+    expect($subscription->status)->toBe($status);
+})->with([
+    ['paypal', [], 'active'],
+    ['revolut_pay', [], 'incomplete'],
+    ['revolut_pay', ['off_session' => true], 'active'],
+])->skip(Version::isBefore('2023-10-16'), 'Stripe has Revolut Pay since 2023-10-16.');
+
 it('starts a trial with a saved payment method', function () {
     [$customer] = savedBy('paypal');
-    $subscription = stripe()->subscriptions->create(['customer' => $customer, 'items' => [['price' => monthly()]], 'trial_period_days' => 7]);
+    $subscription = stripe()->subscriptions->create(['customer' => $customer, 'items' => [['price' => monthly()]], 'trial_period_days' => 7, 'expand' => ['pending_setup_intent']]);
     $this->fake->subscription($subscription->id)->trialEnds();
 
-    expect([$subscription->status, $subscription->pending_setup_intent, $this->fake->captured('gbp')])->toBe(['trialing', null, 1000]);
+    // Stripe asks for a setup all the same, and the payment does not need it. Checked in Stripe test mode on 2026-12-30.
+    expect([$subscription->status, $subscription->pending_setup_intent->status, $this->fake->captured('gbp')])->toBe(['trialing', 'requires_confirmation', 1000]);
 });

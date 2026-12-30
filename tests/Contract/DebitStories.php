@@ -89,6 +89,50 @@ final class DebitStories
         $since = ['amazon_pay' => '2024-04-10', 'kakao_pay' => '2025-02-24.acacia', 'mb_way' => '2025-09-30.clover', 'naver_pay' => '2025-02-24.acacia', 'payco' => '2025-02-24.acacia', 'revolut_pay' => '2023-10-16', 'samsung_pay' => '2025-02-24.acacia', 'satispay' => '2025-06-30.basil', 'twint' => '2024-04-10'];
         $has = fn (string $type): bool => ! Version::isBefore($since[$type] ?? '2023-08-16');
         $details = ['name' => 'Sam', 'email' => 'sam@example.com'];
+        $answer = fn (bool $approves): Closure => function (Story $story) use ($approves, $has, $details): void {
+            $stripe = $story->stripe;
+            foreach (['paypal' => 'gbp', 'revolut_pay' => 'gbp', 'amazon_pay' => 'gbp', 'ideal' => 'eur', 'bancontact' => 'eur', 'eps' => 'eur', 'p24' => 'eur', 'alipay' => 'gbp', 'afterpay_clearpay' => 'gbp', 'kakao_pay' => 'krw', 'naver_pay' => 'krw', 'payco' => 'krw', 'samsung_pay' => 'krw', 'satispay' => 'eur', 'twint' => 'chf'] as $type => $currency) {
+                if (! $has($type)) {
+                    continue;
+                }
+                $payment = $story->tell($type, fn () => $stripe->paymentIntents->create([
+                    'amount' => 2000, 'currency' => $currency, 'confirm' => true, 'return_url' => 'https://example.com', 'payment_method_data' => ['type' => $type, 'billing_details' => $details],
+                    'capture_method' => 'automatic', // The other one shows the balance transaction a moment later.
+                ] + self::of($type)));
+                if ($payment === null) {
+                    continue;
+                }
+                $story->answersPage($payment, $approves);
+                $story->tell("{$type} answered", fn () => $stripe->paymentIntents->retrieve($payment->id, ['expand' => ['latest_charge']]));
+                if ($approves) {
+                    $story->tell("{$type} refunded", fn () => $stripe->refunds->create(['payment_intent' => $payment->id, 'amount' => 500]));
+                }
+            }
+        };
+        $save = fn (array $types, bool $approves): Closure => function (Story $story) use ($types, $approves, $has, $details): void {
+            $stripe = $story->stripe;
+            $customer = $story->customer(null);
+            foreach (array_filter($types, $has, ARRAY_FILTER_USE_KEY) as $type => $currency) {
+                $setup = $stripe->setupIntents->create([
+                    'customer' => $customer, 'confirm' => true, 'return_url' => 'https://example.com', 'payment_method_data' => ['type' => $type, 'billing_details' => $details],
+                ] + self::AGREED + self::of($type));
+                $story->answersPage($setup, $approves);
+                $setup = $story->tell("{$type} setup", fn () => $stripe->setupIntents->retrieve($setup->id, ['expand' => ['latest_attempt']]));
+                if (! $approves) {
+                    continue;
+                }
+                $saved = $setup->latest_attempt->payment_method_details[$type]->generated_sepa_debit ?? $setup->payment_method;
+                $story->tell("{$type} saved", fn () => $stripe->paymentMethods->retrieve($saved));
+                $data = ['amount' => 2000, 'currency' => $currency, 'customer' => $customer, 'confirm' => true, 'payment_method' => $saved] + self::of($saved === $setup->payment_method ? $type : 'sepa_debit');
+                $story->tell("{$type} later", fn () => $stripe->paymentIntents->create($data + ['off_session' => true, 'expand' => ['latest_charge']]));
+                if ($saved === $setup->payment_method) {
+                    $again = $story->tell("{$type} with the customer", fn () => $stripe->paymentIntents->create($data + ['return_url' => 'https://example.com', 'expand' => ['latest_charge']]));
+                    if ($again?->status === 'requires_action') {
+                        $stripe->paymentIntents->cancel($again->id);
+                    }
+                }
+            }
+        };
 
         return [
             'more payments on another page' => function (Story $story) use ($has, $details): void {
@@ -149,6 +193,42 @@ final class DebitStories
                 $story->tell('its payment', fn () => $stripe->paymentIntents->retrieve(self::payment($story, $customer)));
                 $story->tell('or not at all', fn () => $stripe->subscriptions->create($data + ['payment_behavior' => 'error_if_incomplete']));
                 $story->tell('canceled', fn () => $stripe->subscriptions->cancel($id));
+            },
+            'payments that were approved on another page' => $answer(true),
+            'payments that were refused on another page' => $answer(false),
+            'payment methods that were saved on another page' => $save(['paypal' => 'gbp', 'revolut_pay' => 'gbp', 'amazon_pay' => 'gbp', 'kakao_pay' => 'krw', 'naver_pay' => 'krw', 'satispay' => 'eur', 'twint' => 'chf'], true),
+            'payment methods that were not saved on another page' => $save(['paypal' => 'gbp', 'revolut_pay' => 'gbp', 'amazon_pay' => 'gbp', 'kakao_pay' => 'krw', 'naver_pay' => 'krw', 'satispay' => 'eur', 'twint' => 'chf', 'ideal' => 'eur', 'bancontact' => 'eur'], false),
+            'accounts behind iDEAL and Bancontact' => $save(['ideal' => 'eur', 'bancontact' => 'eur'], true),
+            'subscription by a saved PayPal' => function (Story $story): void {
+                $stripe = $story->stripe;
+                $customer = $story->customer(null, hasClock: true);
+                $setup = $stripe->setupIntents->create(['customer' => $customer, 'confirm' => true, 'return_url' => 'https://example.com', 'payment_method_data' => ['type' => 'paypal']] + self::AGREED + self::of('paypal'));
+                $story->answersPage($setup);
+                $method = $stripe->setupIntents->retrieve($setup->id)->payment_method;
+                $data = ['customer' => $customer, 'default_payment_method' => $method, 'items' => [['price' => SubscriptionScenarios::price($stripe)]]];
+                $trial = $story->tell('trial', fn () => $stripe->subscriptions->create($data + ['trial_period_days' => 7]));
+                $stripe->subscriptions->cancel($trial->id);
+                $id = $story->tell('subscribed', fn () => $stripe->subscriptions->create($data + ['expand' => ['latest_invoice']]))->id;
+                $story->tell('its payment', fn () => $stripe->paymentIntents->retrieve(self::payment($story, $customer), ['expand' => ['latest_charge']]));
+                $story->periodEnds($id, fn ($times) => $times->renews());
+                $story->tell('renewed', fn () => $stripe->subscriptions->retrieve($id, ['expand' => ['latest_invoice']]));
+                $story->tell('its next payment', fn () => $stripe->paymentIntents->retrieve(self::payment($story, $customer)));
+            },
+            'subscription by PayPal that is approved later' => function (Story $story): void {
+                $stripe = $story->stripe;
+                $customer = $story->customer(null, hasClock: true);
+                $method = $stripe->paymentMethods->create(['type' => 'paypal'])->id;
+                $stripe->paymentMethods->attach($method, ['customer' => $customer]);
+                // Without the return_url, Stripe's own test page answers with an error.
+                $id = $stripe->subscriptions->create(['customer' => $customer, 'items' => [['price' => SubscriptionScenarios::price($stripe)]], 'payment_behavior' => 'default_incomplete', 'payment_settings' => ['payment_method_types' => ['paypal'], 'save_default_payment_method' => 'on_subscription']])->id;
+                $payment = $stripe->paymentIntents->confirm(self::payment($story, $customer), ['payment_method' => $method, 'return_url' => 'https://example.com'] + self::AGREED);
+                $story->answersPage($payment);
+                $story->tell('approved', fn () => $stripe->subscriptions->retrieve($id, ['expand' => ['latest_invoice']]));
+                $story->tell('its payment', fn () => $stripe->paymentIntents->retrieve(self::payment($story, $customer)));
+                $story->tell('its payment method', fn () => $stripe->paymentMethods->retrieve($method));
+                $story->periodEnds($id, fn ($times) => $times->renews());
+                $story->tell('renewed', fn () => $stripe->subscriptions->retrieve($id, ['expand' => ['latest_invoice']]));
+                $story->tell('its next payment', fn () => $stripe->paymentIntents->retrieve(self::payment($story, $customer)));
             },
             'direct debit in Canada' => function (Story $story): void {
                 $stripe = $story->stripe;

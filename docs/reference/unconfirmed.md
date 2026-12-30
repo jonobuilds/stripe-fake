@@ -29,10 +29,11 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 
 | Situation | What the fake answers | Why it is uncertain |
 | --- | --- | --- |
-| Payments that the customer approved or turned down, except by Amazon Pay, Bancontact, EPS, iDEAL, Przelewy24, PayPal and Revolut Pay | they follow the documentation and those seven | their test pages could not be completed for the comparison. What happens until the customer goes there was compared |
+| Payments that the customer approved or turned down, except by Afterpay, Alipay, Amazon Pay, Bancontact, EPS, iDEAL, Kakao Pay, Naver Pay, PAYCO, PayPal, Przelewy24, Revolut Pay, Samsung Pay, Satispay and TWINT | they follow the documentation and those fifteen | the test pages of the others, such as Klarna, Pay by Bank and WeChat Pay, could not be completed for the comparison. What happens until the customer goes there was compared |
 | `affirm`, `alma`, `boleto`, `cashapp`, `crypto`, `fpx`, `grabpay`, `konbini`, `mobilepay`, `oxxo`, `paynow`, `paypay`, `payto`, `promptpay`, `sequra`, `sunbit`, `swish` and `zip` | they follow the documentation and Stripe's specification | the account used for the comparison does not have them |
-| Payments and renewals with a saved PayPal, Klarna and others | they succeed at once, or fail with `payment_method_provider_decline`. While the customer is there, they have to approve again | saving one needs the customer on its test page. What Stripe refuses before that was compared |
-| The bank account that iDEAL and Bancontact leave | a test account in the Netherlands or Belgium | not compared, for the same reason |
+| Saving Cash App, Klarna, Korean cards and Link, and paying with them later | they follow the documentation, and PayPal and the others that were compared | their test pages could not be completed, or the account does not have them |
+| A later payment with a saved PayPal or similar method that the provider turns down | it fails with `payment_method_provider_decline` | Stripe has no test payment method for it. Later payments that succeed were compared |
+| PayPal saved with `setup_future_usage=on_session` | it can only be charged while the customer is there | Stripe test mode answered with an error of its own |
 
 ## Bank accounts and transfers
 

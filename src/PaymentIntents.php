@@ -634,6 +634,10 @@ final class PaymentIntents implements Deadlines, Endpoints
 
             throw StripeError::chargesDisabled($payment, $version);
         }
+        // PayPal wants to know the device of a customer who is there. The payment stays. Checked in Stripe test mode on 2026-12-30.
+        if ($card->type() === 'paypal' && $card->setUpFor !== null && ! $params->boolean('off_session') && ! isset($payment->types->wantedFor('paypal')['risk_correlation_id'])) {
+            throw StripeError::missingParameter('payment_method_options[paypal][risk_correlation_id]')->about($payment, $version);
+        }
         $isLost = $this->charge($payment, $params->boolean('off_session'), $params->string('return_url'), $params);
         $this->announce($payment);
 
@@ -925,8 +929,10 @@ final class PaymentIntents implements Deadlines, Endpoints
         $type = $method->type();
         $this->lastAttempted = $payment;
         $isAgreed = $method->setUpFor === 'off_session';
-        if ($isByStripe && ! $isAgreed) { // Checked in Stripe test mode on 2026-12-30.
+        if ($isByStripe) { // Checked in Stripe test mode on 2026-12-30.
             $payment->setupFutureUsage = null;
+        }
+        if ($isByStripe && ! $isAgreed) {
             if ($type === 'paypal') { // Only for PayPal does Stripe open the page without a return_url.
                 $payment->requireAction(null, NextAction::leave($type, $payment->id, null));
 
@@ -939,8 +945,8 @@ final class PaymentIntents implements Deadlines, Endpoints
 
             return;
         }
-        if ($isOffSession) {
-            if (! $isAgreed) {
+        if ($isOffSession || ($method->setUpFor !== null && RedirectMethods::paysAtOnce($type))) {
+            if ($isOffSession && ! $isAgreed) {
                 throw StripeError::missingMandate($type); // Checked in Stripe test mode on 2026-12-30.
             }
             $this->chargeLater($payment, $method, $chosen, $params->unsupported(...));
@@ -1193,7 +1199,8 @@ final class PaymentIntents implements Deadlines, Endpoints
         $method = $this->vault->card($params->string('payment_method') ?? $payment->paymentMethod);
         if ($type !== null && RedirectMethods::isKnown($type) && $type !== RedirectMethods::LINK && $payment->sharedToken === null) {
             RedirectMethods::ensureOptions($type, $types->wantedFor($type));
-            if (! $isOffSession && RedirectMethods::needsReturnUrl($type)) {
+            $isSaved = $method?->setUpFor !== null && $method->customer !== null;
+            if (! $isOffSession && ! $isSaved && RedirectMethods::needsReturnUrl($type)) {
                 if (($payment->automaticPaymentMethods['allow_redirects'] ?? null) === 'never') {
                     throw $params->unsupported("{$type} with automatic_payment_methods[allow_redirects]=never");
                 }

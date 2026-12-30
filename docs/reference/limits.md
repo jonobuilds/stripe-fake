@@ -109,7 +109,7 @@ Most of the fake was compared with Stripe test mode, on every [API version that 
 - card payments and setups that the customer completes in the browser
 - payments that stay `processing`, except direct debits
 - what the pages of the local server do, beyond the methods of the fake that they use: the customer portal, and what Checkout says after a refused authentication
-- [payment methods that open a page](/guide/payment-methods#klarna-ideal-and-others-that-open-a-page) after the customer has gone there, except Amazon Pay, Bancontact, EPS, iDEAL, Przelewy24, PayPal and Revolut Pay, and [what they save](/reference/unconfirmed#payment-methods-that-open-a-page)
+- [payment methods that open a page](/guide/payment-methods#klarna-ideal-and-others-that-open-a-page) after the customer has gone there, for Klarna, Pay by Bank, WeChat Pay and [some others](/reference/unconfirmed#payment-methods-that-open-a-page)
 - `affirm`, `alma`, `boleto`, `cashapp`, `crypto`, `fpx`, `grabpay`, `konbini`, `mobilepay`, `oxxo`, `paynow`, `paypay`, `payto`, `promptpay`, `sequra`, `sunbit`, `swish` and `zip`, and direct debits in Australia and New Zealand
 - refunds that fail later
 - connected accounts made with `/v1/accounts`, and the fees and transfers of subscriptions, invoices, Checkout and quotes. Those of payments, and accounts below `/v2`, were compared

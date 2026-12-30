@@ -279,7 +279,7 @@ final class Vault
     public function saveAccountOf(PaymentMethod $method, string $name, string $usage, ?string $customer): PaymentMethod
     {
         $account = $this->makeCard($name, $method->account);
-        $account->billingDetails = $method->billingDetails;
+        $account->billingDetails = $method->billingDetails->ownedBy(RedirectMethods::ownerOf($method->type()));
         $account->isUsed = $account->isSpent = true;
         $account->mandate = $method->mandate ??= Id::make('mandate');
         $method->generatedAccount = $account->id;

@@ -253,7 +253,7 @@ final class Charge
     {
         $isCaptured = $this->isCaptured();
         $captured = $this->hasMoney() ? $this->payment->amountReceived : 0;
-        $isByBank = $this->isDelivered();
+        $isByBank = $this->isDelivered() || ($this->hasFailed() && RedirectMethods::isKnown($this->type()) && $this->payment->captureMethod !== 'manual');
         $isPaid = $this->status() === 'succeeded';
         $returned = array_sum(array_map(fn (Refund $refund): int => $refund->amount, $this->refunds));
         $released = $this->released($version);

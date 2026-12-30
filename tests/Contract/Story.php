@@ -7,6 +7,7 @@ namespace JonoBuilds\StripeFake\Tests\Contract;
 use Closure;
 use JonoBuilds\StripeFake\CheckoutPage;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\RedirectMethods;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\OpenApi;
 use JonoBuilds\StripeFake\Tests\Version;
@@ -19,7 +20,9 @@ use Stripe\Exception\ApiErrorException;
 use Stripe\Exception\CardException;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\Exception\RateLimitException;
+use Stripe\PaymentIntent;
 use Stripe\SearchResult;
+use Stripe\SetupIntent;
 use Stripe\StripeClient;
 use Stripe\StripeObject;
 
@@ -34,7 +37,7 @@ final class Story
     private const OWN_WORDS = ['bank_name', 'client_secret', 'fingerprint', 'hosted_instructions_url', 'hosted_verification_url', 'hosted_invoice_url', 'invoice_pdf', 'invoice_prefix', 'message', 'number', 'pdf', 'receipt_url', 'url'];
 
     /** What a page or an app shows. */
-    private const SHOWN = ['data', 'image_data_url', 'image_url_png', 'image_url_svg', 'native_data', 'native_url'];
+    private const SHOWN = ['data', 'image_data_url', 'image_url_png', 'image_url_svg', 'native_data', 'native_url', 'order_id', 'payer_id', 'transaction_id'];
 
     /** What depends on the settings of the account, on the clock of the test or on when Stripe gets round to it. */
     private const LEFT_OUT = [
@@ -212,6 +215,42 @@ final class Story
                 sleep(3);
             }
         }
+    }
+
+    /** The customer approves or refuses a payment or a setup on the test page of Stripe to which it sends them. */
+    public function answersPage(PaymentIntent|SetupIntent $intent, bool $approves = true): void
+    {
+        if ($this->fake !== null) {
+            $browser = $intent instanceof PaymentIntent ? $this->fake->browser($intent->id) : $this->fake->browserSetup($intent->id);
+            $approves ? $browser->completesAuthentication() : $browser->failsAuthentication();
+
+            return;
+        }
+        $action = $intent->next_action?->toArray() ?? [];
+        $details = $action[$action['type']];
+        preg_match('/ data-message="([^"]+)"/', self::open($details['url'] ?? $details['data']), $page);
+        $links = (array) json_decode((string) base64_decode($page[1] ?? '', true), true);
+        self::open((string) $links[$approves ? 'redirect_url_success' : 'redirect_url_failure']);
+        $service = $intent instanceof PaymentIntent ? $this->stripe->paymentIntents : $this->stripe->setupIntents;
+        $this->soon(fn () => $service->retrieve($intent->id), fn ($now): bool => ! in_array($now->status, ['processing', 'requires_action'], true));
+        sleep(2); // Until the rest has followed.
+    }
+
+    /** Follows a link as far as Stripe goes, and not back to the shop. */
+    private static function open(string $url): string
+    {
+        for ($hops = 0; $hops < 5; $hops++) {
+            $curl = curl_init($url);
+            curl_setopt_array($curl, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 30]);
+            $body = (string) curl_exec($curl);
+            $next = (string) curl_getinfo($curl, CURLINFO_REDIRECT_URL);
+            if (! str_ends_with((string) parse_url($next, PHP_URL_HOST), '.stripe.com')) {
+                return $body;
+            }
+            $url = $next;
+        }
+
+        return '';
     }
 
     /** Whether the money of a bank debit came. In Stripe test mode that takes some seconds. */
@@ -395,6 +434,7 @@ final class Story
                 is_string($value) && str_starts_with($value, 'https://pm-redirects.stripe.com/return/') => 'https://example.com', // Stripe goes there first, and then on to the return_url.
                 is_int($value) && $value > 1_000_000_000 => 'hour '.(int) round(($value - $this->start) / 3600),
                 $name === 'payment_reference' && is_string($value), $name === 'failure_message' && is_string($value) && isset($values['failure_balance_transaction']) => 'string',
+                $name === 'failure_message' && is_string($value) && RedirectMethods::isKnown($values['payment_method_details']['type'] ?? '') => 'string',
                 $name === 'failure_message' && is_string($value) && is_string($values['type'] ?? null) && isset($values[$values['type']]) => 'string', // Of a reader.
                 $name === 'description' && is_string($value) && str_starts_with($value, 'Chargeback ') => substr($value, 0, 21),
                 is_string($value) && preg_match('/^(FinanceReportRun )?frr_\w+\.?/', $value) === 1 => preg_replace('/frr_\w+/', '<frr>', $value),

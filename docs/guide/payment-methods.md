@@ -212,6 +212,14 @@ $payment = $client->paymentIntents->create([
 $payment->status; // succeeded
 ```
 
+While the customer is there, some of them ask again:
+
+| Saved method | A payment without `off_session` |
+| --- | --- |
+| `kakao_pay`, `kr_card`, `naver_pay`, `twint` | succeeds at once |
+| `paypal` | succeeds at once, but needs `payment_method_options[paypal][risk_correlation_id]` |
+| the others | waits at `requires_action` until the customer approves it |
+
 To test a payment that the provider turns down, call [`nextConfirmation()->declines()`](/guide/payments#declined-cards) first.
 
 You can also save one during a payment with `setup_future_usage`, or on a page of [Checkout](/guide/checkout). Stripe needs `mandate_data` in every request that saves one, except for Klarna. Klarna needs `payment_method_options[klarna][currency]` in a setup. Without them the fake answers with the same error as Stripe.
@@ -234,7 +242,7 @@ $stripe->subscription($subscription->id)->renews();
 $stripe->subscription($subscription->id)->failsToRenew(); // or PayPal turns it down
 ```
 
-If the customer never agreed to later payments, the subscription is `incomplete` instead, and its first payment waits for them.
+If the customer never agreed to later payments, the subscription is `incomplete` instead, and its first payment waits for them. The first payment by `amazon_pay`, `revolut_pay` or `satispay` also waits for them, unless you create the subscription with `off_session`. Renewals do not wait.
 
 ### iDEAL and Bancontact
 

@@ -214,6 +214,16 @@ final class SetupIntents implements Endpoints
         $this->billing->setupChanged($setup);
     }
 
+    /** The customer turned it down on the page of the provider. */
+    public function refuse(SetupIntent $setup): void
+    {
+        $method = $this->vault->card($setup->paymentMethod);
+        $setup->fail(RedirectMethods::setupRefusal($this->typeOf($setup)));
+        $this->note($setup, 'failed', $method);
+        $this->events->setup($setup);
+        $this->billing->setupChanged($setup);
+    }
+
     /**
      * The setup of the card that will pay for a subscription later. Checked in Stripe test mode on 2026-12-28.
      *
@@ -264,16 +274,11 @@ final class SetupIntents implements Endpoints
     }
 
     /**
-     * A payment method such as PayPal, which the customer agreed to already, needs nothing more. Another one waits for them. Checked in Stripe
-     * test mode on 2026-12-30: PayPal stays, and for the others Stripe tries and misses the mandate.
+     * Stripe asks for a setup of a payment method such as PayPal, also when the customer agreed to it already. The subscription can be paid
+     * without it then. Checked in Stripe test mode on 2026-12-30: PayPal stays, and for the others Stripe tries and misses the mandate.
      */
-    private function askAgain(SetupIntent $setup, PaymentMethod $method): ?SetupIntent
+    private function askAgain(SetupIntent $setup, PaymentMethod $method): SetupIntent
     {
-        if ($method->setUpFor === 'off_session') {
-            unset($this->setups[$setup->id]);
-
-            return null;
-        }
         $setup->types = $setup->types->including($method->type());
         $setup->paymentMethod = $method->id;
         $setup->status = 'requires_confirmation';

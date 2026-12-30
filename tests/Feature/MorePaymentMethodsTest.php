@@ -231,3 +231,19 @@ it('shows what became of a refund', function () {
     expect([$refund->status, isset($refund->destination_details)])->toBe(['pending', false])
         ->and(stripe()->refunds->retrieve($refund->id)->destination_details->type)->toBe('mb_way');
 })->skip(Version::isBefore('2025-08-27.basil'), 'Older versions show less.');
+
+// Checked in Stripe test mode on 2026-12-30.
+it('shows a payment that the customer turned down as Stripe does', function (string $type, string $currency, string $code) {
+    $payment = stripe()->paymentIntents->create(['amount' => 2000, 'currency' => $currency, 'confirm' => true, 'return_url' => 'https://example.com', ...methodTypes($type),
+        'payment_method_data' => ['type' => $type, 'billing_details' => ['name' => 'Jenny Rosen', 'email' => 'jenny@example.com', 'address' => ['line1' => '1 Road', 'city' => 'London', 'postal_code' => 'N1 1AA', 'country' => 'GB']]]]
+        + ($type === 'afterpay_clearpay' ? ['shipping' => ['name' => 'Jenny Rosen', 'address' => ['line1' => '1 Road', 'city' => 'London', 'postal_code' => 'N1 1AA', 'country' => 'GB']]] : []));
+    $this->fake->browser($payment->id)->failsAuthentication();
+    $after = stripe()->paymentIntents->retrieve($payment->id, ['expand' => ['latest_charge']]);
+
+    expect([$after->status, $after->last_payment_error->code])->toBe(['requires_payment_method', $code])
+        ->and([$after->latest_charge->status, $after->latest_charge->captured, $after->latest_charge->amount_captured])->toBe(['failed', true, 2000]);
+})->with([
+    ['alipay', 'gbp', 'payment_intent_payment_attempt_failed'],
+    ['afterpay_clearpay', 'gbp', 'payment_intent_payment_attempt_failed'],
+    ['bancontact', 'eur', 'payment_method_provider_decline'],
+]);

@@ -219,7 +219,7 @@ $stripe->browserSetup($setup->id)->failsAuthentication();
 public function failsAuthentication(): void
 ```
 
-The error code is `setup_intent_authentication_failure`.
+The error code is `setup_intent_authentication_failure`. For a payment method that opens a page it can be another one, such as `payment_method_customer_decline` for iDEAL.
 
 ## Checkout and payment links
 

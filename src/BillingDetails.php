@@ -71,6 +71,11 @@ final readonly class BillingDetails
         );
     }
 
+    public function ownedBy(string $name): self
+    {
+        return new self(['name' => $name] + $this->contact, $this->address);
+    }
+
     /** @return array<string, string> */
     public function address(): array
     {

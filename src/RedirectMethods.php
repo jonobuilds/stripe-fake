@@ -10,9 +10,10 @@ use stdClass;
  * The ways to pay that the customer finishes somewhere else, on another page, in an app or with a voucher: what they take, what Stripe
  * shows about them, how they fail, and which of them can be saved.
  *
- * Bancontact, EPS, iDEAL, Przelewy24, PayPal, Amazon Pay and Revolut Pay were checked in Stripe test mode on 2026-12-29, with the page on
- * which Stripe lets you approve or refuse a test payment. The others were checked on 2026-12-30 until the customer goes there, as far as the
- * account could use them. Those that it could not, such as Cash App and Affirm, follow the documentation only: docs/reference/unconfirmed.md.
+ * They were checked in Stripe test mode on 2026-12-29 and 2026-12-30, as far as the account could use them. The page on which Stripe lets you
+ * approve or refuse a test payment was used for Afterpay, Alipay, Amazon Pay, Bancontact, EPS, iDEAL, Kakao Pay, Naver Pay, PAYCO, PayPal,
+ * Przelewy24, Revolut Pay, Samsung Pay, Satispay and TWINT. The others were checked until the customer goes there. Those that the account
+ * could not use, such as Cash App and Affirm, follow the documentation only: docs/reference/unconfirmed.md.
  *
  * SOFORT and giropay are left out, because Stripe has discontinued them.
  *
@@ -127,7 +128,7 @@ final class RedirectMethods
     private const OPTIONS = [
         'afterpay_clearpay' => ['reference'], 'billie' => ['reference'], 'blik' => ['code'], 'boleto' => ['expires_after_days'],
         'konbini' => ['confirmation_number', 'expires_after_days', 'expires_at', 'product_description'], 'klarna' => ['currency', 'on_demand', 'preferred_locale', 'subscriptions'], 'oxxo' => ['expires_after_days'],
-        'paypal' => ['preferred_locale', 'reference'], 'pix' => ['expires_after_seconds', 'expires_at'], 'swish' => ['reference'], 'wechat_pay' => ['app_id', 'client'],
+        'paypal' => ['preferred_locale', 'reference', 'risk_correlation_id'], 'pix' => ['expires_after_seconds', 'expires_at'], 'swish' => ['reference'], 'wechat_pay' => ['app_id', 'client'],
     ];
 
     /** Those for which the customer does not leave the page, or leaves it with a code. The others need a return_url. */
@@ -138,8 +139,16 @@ final class RedirectMethods
     /** The customer gets a voucher and pays later, or never. */
     private const VOUCHERS = ['boleto', 'konbini', 'multibanco', 'oxxo'];
 
-    /** What the error says when the customer does not approve the payment. */
+    /** The address on Stripe's test page of PayPal, for a payment method without one. */
+    private const PAYER = 'fake_payer@personal.example.com';
+
+    /** Once saved, these pay at once, also while the customer is there. The others ask them again. Checked in Stripe test mode on 2026-12-30, except kr_card. */
+    private const PAID_AT_ONCE = ['kakao_pay', 'kr_card', 'naver_pay', 'paypal', 'twint'];
+
+    /** What the error says when the customer does not approve the payment. Checked in Stripe test mode on 2026-12-29 and 2026-12-30. */
     private const REFUSALS = [
+        'afterpay_clearpay' => 'payment_intent_payment_attempt_failed',
+        'alipay' => 'payment_intent_payment_attempt_failed',
         'bancontact' => 'payment_method_provider_decline',
         'eps' => 'payment_method_provider_decline',
         'p24' => 'payment_intent_authentication_failure',
@@ -147,11 +156,22 @@ final class RedirectMethods
         'twint' => 'payment_method_provider_decline',
     ];
 
+    /** The same for a setup. Checked in Stripe test mode on 2026-12-30. */
+    private const SETUP_REFUSALS = [
+        'bancontact' => 'payment_method_provider_decline',
+        'ideal' => 'payment_method_customer_decline',
+        'paypal' => 'setup_intent_authentication_failure',
+        'twint' => 'setup_intent_authentication_failure',
+    ];
+
     private const MESSAGES = [
         'payment_intent_authentication_failure' => 'The payment method failed authentication.',
         'payment_intent_payment_attempt_expired' => 'The customer did not pay in time.',
+        'payment_intent_payment_attempt_failed' => 'The payment attempt failed.',
         'payment_method_customer_decline' => 'The customer did not approve the payment.',
         'payment_method_provider_decline' => 'The provider of the payment method declined the payment.',
+        'setup_attempt_failed' => 'The setup attempt failed.',
+        'setup_intent_authentication_failure' => 'The payment method failed authentication.',
     ];
 
     /** Those that then leave no charge. */
@@ -285,6 +305,22 @@ final class RedirectMethods
         ];
     }
 
+    /** @return array<string, string> */
+    public static function setupRefusal(string $type): array
+    {
+        $code = self::SETUP_REFUSALS[$type] ?? 'setup_attempt_failed';
+
+        return $type === 'ideal'
+            ? ['type' => 'invalid_request_error', 'code' => $code, 'message' => self::MESSAGES[$code], 'payment_method_type' => $type]
+            : ['type' => 'card_error', 'code' => $code, 'decline_code' => 'generic_decline', 'message' => self::MESSAGES[$code], 'payment_method_type' => $type];
+    }
+
+    /** Whether a saved one pays at once while the customer is there. */
+    public static function paysAtOnce(string $type): bool
+    {
+        return in_array($type, self::PAID_AT_ONCE, true);
+    }
+
     /**
      * Why a saved one could not be charged without the customer.
      *
@@ -308,7 +344,7 @@ final class RedirectMethods
      */
     public static function options(string $type, array $wanted = []): array
     {
-        unset($wanted['code']); // It is used up.
+        unset($wanted['code'], $wanted['risk_correlation_id']); // They are used up.
 
         return $wanted + match ($type) {
             'afterpay_clearpay', 'billie', 'swish' => ['reference' => null],
@@ -341,25 +377,38 @@ final class RedirectMethods
             'fpx' => ['bank' => $method->bank],
             'kr_card' => ['brand' => null, 'last4' => null],
             'link' => ['email' => $method->billingDetails->email()],
-            'naver_pay' => ['buyer_id' => null, 'funding' => 'card'],
+            'naver_pay' => ['buyer_id' => $method->isApproved ? 'testmode_fake_buyer_id' : null, 'funding' => 'card'],
             'pix' => ['fingerprint' => $method->fingerprint()],
             'upi' => ['vpa' => null],
             'ideal' => ['bank' => null, 'bic' => null],
-            'paypal' => $method->isApproved
-                ? ['country' => 'FR', 'payer_email' => $method->billingDetails->email(), 'payer_id' => 'STRIPEFAKE123']
-                : ['country' => null, 'payer_email' => null, 'payer_id' => null],
+            'paypal' => match (true) {
+                ! $method->isApproved => ['country' => null, 'payer_email' => null, 'payer_id' => null],
+                $method->mandate !== null => ['country' => 'GB', 'payer_email' => self::PAYER, 'payer_id' => 'STRIPEFAKE123'], // As the page for saving it says.
+                default => ['country' => 'FR', 'payer_email' => $method->billingDetails->email() ?? self::PAYER, 'payer_id' => 'STRIPEFAKE123'],
+            },
             default => new stdClass,
         };
     }
 
-    /** @return array<string, mixed>|stdClass What the attempt to save it says. */
+    /** The name that the bank gives on Stripe's test page. The account that is saved has it too. */
+    public static function ownerOf(string $type): string
+    {
+        return $type === 'ideal' ? 'John Smith' : 'Jenny Rosen';
+    }
+
+    /** @return array<string, mixed>|stdClass What the attempt to save it says. Checked in Stripe test mode on 2026-12-30. */
     public static function inSetupAttempt(PaymentMethod $method, bool $isSaved): array|stdClass
     {
         $account = ['generated_sepa_debit' => $isSaved ? $method->generatedAccount : null, 'generated_sepa_debit_mandate' => $isSaved ? $method->mandate : null];
 
         return match ($method->type()) {
-            'bancontact' => ['bank_code' => 'VAPE', 'bank_name' => 'VAN DE PUT & CO', 'bic' => 'VAPEBE22', ...$account, 'iban_last4' => '7061', 'preferred_language' => 'en', 'verified_name' => 'Jenny Rosen'],
-            'ideal' => ['bank' => 'rabobank', 'bic' => 'RABONL2U', ...$account, 'iban_last4' => '5264', 'verified_name' => 'John Smith'],
+            'bancontact' => ($isSaved
+                ? ['bank_code' => 'VAPE', 'bank_name' => 'VAN DE PUT & CO', 'bic' => 'VAPEBE22', 'iban_last4' => '7061', 'verified_name' => self::ownerOf('bancontact')]
+                : ['bank_code' => null, 'bank_name' => null, 'bic' => null, 'iban_last4' => null, 'verified_name' => null]) + ['preferred_language' => null] + $account,
+            'ideal' => ($isSaved
+                ? ['bank' => 'rabobank', 'bic' => 'RABONL2U', 'iban_last4' => '5264', 'verified_name' => self::ownerOf('ideal')]
+                : ['bank' => null, 'bic' => null, 'iban_last4' => null, 'verified_name' => null]) + $account,
+            'naver_pay' => ['buyer_id' => $isSaved ? 'testmode_fake_buyer_id' : ''],
             default => new stdClass,
         };
     }
@@ -376,19 +425,22 @@ final class RedirectMethods
         $later = $isTaken ? $transaction : null;
 
         return match ($method->type()) {
-            // These follow the specification, except bizum, blik, multibanco and pix, which were checked in Stripe test mode on 2026-12-30.
+            // Checked in Stripe test mode: afterpay_clearpay, alipay, bizum, blik, kakao_pay, multibanco, naver_pay, payco, pix, samsung_pay, satispay
+            // and twint on 2026-12-30, and the older ones on 2026-12-29. The rest follow the specification.
             'affirm' => ['location' => null, 'reader' => null, 'transaction_id' => $later],
             'afterpay_clearpay' => ['order_id' => $isPaid ? substr($transaction, 0, 12) : null, 'reference' => null],
-            'alipay' => ['buyer_id' => null, 'fingerprint' => $method->fingerprint(), 'transaction_id' => $later],
+            'alipay' => ['fingerprint' => null, 'transaction_id' => null],
             'alma' => ['installments' => ['count' => 3], 'transaction_id' => $later],
-            'billie', 'grabpay', 'satispay', 'scalapay', 'sequra', 'sunbit' => ['transaction_id' => $later],
+            'satispay' => ['transaction_id' => $transaction],
+            'billie', 'grabpay', 'scalapay', 'sequra', 'sunbit' => ['transaction_id' => $later],
             'bizum' => ['buyer_id' => 'testmode_fake_buyer_id', 'transaction_id' => 'test_partner_transaction_id'],
             'blik' => ['buyer_id' => null],
             'boleto' => ['tax_id' => $method->billingDetails->taxId() ?? ''],
             'cashapp' => ['buyer_id' => $isPaid ? 'STRIPEFAKE123' : null, 'cashtag' => $isPaid ? '$stripefake' : null, 'transaction_id' => $later],
             'crypto' => ['buyer_address' => null, 'network' => null, 'token_currency' => null, 'transaction_hash' => null],
             'fpx' => ['bank' => $method->bank, 'transaction_id' => $later],
-            'kakao_pay', 'naver_pay', 'payco', 'samsung_pay' => ['buyer_id' => null, 'transaction_id' => $later],
+            'kakao_pay', 'naver_pay', 'payco', 'samsung_pay' => ['buyer_id' => $isPaid ? 'testmode_fake_buyer_id' : 'test_buyer_id', 'transaction_id' => 'test_partner_transaction_id'],
+            'twint' => $method->mandate === null ? new stdClass : ['mandate' => $method->mandate],
             'konbini' => ['store' => ['chain' => 'lawson']],
             'kr_card' => ['brand' => null, 'buyer_id' => null, 'last4' => null, 'transaction_id' => $later],
             'link' => ['country' => null],
@@ -417,7 +469,7 @@ final class RedirectMethods
             'p24' => ['bank' => 'ing', 'reference' => 'P24-000-000-000', 'verified_name' => 'Jenny Rosen'],
             'paypal' => [
                 'country' => $isPaid ? 'FR' : null,
-                'payer_email' => $isPaid ? $method->billingDetails->email() : null,
+                'payer_email' => $isPaid ? $method->billingDetails->email() ?? self::PAYER : null,
                 'payer_id' => $isPaid ? 'STRIPEFAKE123' : null,
                 'payer_name' => $isPaid ? 'Name Surname' : null,
                 'seller_protection' => $isPaid ? ['dispute_categories' => ['product_not_received', 'fraudulent'], 'status' => 'eligible'] : null,
