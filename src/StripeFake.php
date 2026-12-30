@@ -126,6 +126,7 @@ final class StripeFake
     {
         $fake = self::make(null, null, new PageAddresses($server));
         $fake->events->endpointVersions = $fake->outbox->versions(...);
+        $fake->events->endpointOlderVersions = $fake->outbox->olderVersions(...);
 
         return $fake;
     }
@@ -137,6 +138,7 @@ final class StripeFake
         $vault = new Vault($events);
         $billing = new Billing($vault, $events);
         $library = new Library;
+        $events->olderVersions = new OlderVersions($library);
         $balance = new Balance($library, $events);
         $accounts = new Accounts($library, $events);
         $coreAccounts = new CoreAccounts($library, $events, $thinEvents, $accounts);
@@ -1202,11 +1204,14 @@ final class StripeFake
      *
      * @link https://docs.stripe.com/webhooks/versioning
      *
-     * @param  string  $version  Such as '2025-03-31.basil'.
+     * @param  string  $version  Such as '2025-03-31.basil'. It can be older than those of stripe-php, back to '2017-04-06'.
      */
     public function webhooksHaveVersion(string $version): void
     {
-        $this->events->received = ApiVersion::tryFrom($version) ?? throw new StripeFakeException(sprintf("stripe-fake supports the API versions %s, and not '%s'.", ApiVersion::supported(), $version));
+        $isOlder = OlderVersions::has($version);
+        $this->events->received = ApiVersion::tryFrom($version)
+            ?? ($isOlder ? ApiVersion::August2023 : throw new StripeFakeException(sprintf("stripe-fake can send events in the API versions from %s to %s, and not in '%s'.", OlderVersions::oldest(), ApiVersion::newest()->value, $version)));
+        $this->events->receivedOlder = $isOlder ? $version : null;
     }
 
     /**
