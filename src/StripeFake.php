@@ -167,7 +167,7 @@ final class StripeFake
         $setupIntents = new SetupIntents($vault, $events, $billing, $library, $tokens, $accounts);
         $disputes = new Disputes($library, $events, $balance, $paymentIntents);
         $events->afterPayment = $disputes->follow(...);
-        $refunds = new Refunds($paymentIntents, $events, $balance, $connect, $disputes, $library);
+        $refunds = new Refunds($paymentIntents, $events, $balance, $connect, $disputes, $library, new CashRefunds($library, $vault, $events, $cash));
         $credits = new Credits($library, $events, $vault);
         $usage = new Usage($events, $delays);
         $meters = new Meters($library, $events, $billing, $usage, $delays);

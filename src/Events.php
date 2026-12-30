@@ -298,7 +298,7 @@ final class Events
         $this->record('setup_intent.'.($setup->status === 'requires_payment_method' ? 'setup_failed' : $setup->status), $setup);
     }
 
-    public function refundCreated(Refund $refund): void
+    public function refundCreated(Refund|Record $refund): void
     {
         if ($this->sendsRefundEvents() || $this->sendsRefundEventsElsewhere()) {
             $this->record('refund.created', $refund, new stdClass, ! $this->sendsRefundEvents());
@@ -320,7 +320,8 @@ final class Events
             $shown = new stdClass; // Stripe does not say what changed. Checked in Stripe test mode on 2026-12-30.
         }
         $isForAll = $this->sendsRefundEvents();
-        $type = $refund instanceof Refund && $before instanceof Refund && $refund->status === 'failed' && $before->status !== 'failed' ? 'refund.failed' : 'refund.updated';
+        $hasFailed = fn (Refund|Record $one): bool => ($one instanceof Refund ? $one->status : $one->text('status')) === 'failed';
+        $type = $hasFailed($refund) && ! $hasFailed($before) ? 'refund.failed' : 'refund.updated';
         $event = $isForAll || $this->sendsRefundEventsElsewhere() ? $this->record($type, $refund, $shown, ! $isForAll) : null;
         $older = $this->record('charge.refund.updated', $refund, $shown);
 

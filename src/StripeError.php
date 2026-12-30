@@ -753,9 +753,9 @@ final class StripeError extends Exception
      *
      * @link https://docs.stripe.com/api/refunds/cancel
      */
-    public static function refundNotCancelable(Refund $refund): self
+    public static function refundNotCancelable(string $status): self
     {
-        return self::invalidRequest(400, null, "This refund cannot be canceled because its status is {$refund->status}. Card refunds can only be canceled in the Dashboard.")
+        return self::invalidRequest(400, null, "This refund cannot be canceled because its status is {$status}. Card refunds can only be canceled in the Dashboard.")
             ->stored(ErrorStorage::Undocumented);
     }
 
