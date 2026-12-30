@@ -90,7 +90,7 @@ $event = $stripe->renewCard($card->id, expMonth: 4, expYear: 2031, last4: '1881'
 
 ## Test cards
 
-To create a card, use a test token such as `tok_visa`, or attach a test card such as `pm_card_visa`. Card numbers are refused, because Stripe refuses them too unless your account may handle them.
+To create a card, use a test token such as `tok_visa`, or attach a test card such as `pm_card_visa`. Card numbers are refused, because Stripe refuses them too unless your account may handle them. If yours may, call [`acceptsCardNumbers()`](/reference/api/setup#accepts-card-numbers) first.
 
 These test cards behave differently once they are saved:
 
@@ -98,5 +98,5 @@ These test cards behave differently once they are saved:
 | --- | --- |
 | `pm_card_chargeCustomerFail` | It can be attached, but every charge is declined. |
 | `pm_card_authenticationRequired` | It always asks for authentication, so off-session charges fail with `authentication_required`. |
-| `pm_card_authenticationRequiredOnSetup` | The same, but once it has been set up for off-session use, off-session charges succeed. |
+| `pm_card_authenticationRequiredOnSetup` | The same, until it has been set up for off-session use. On-session charges still ask for authentication. |
 | `pm_card_authenticationRequiredSetupForOffSession` | Off-session charges succeed, and on-session ones ask for authentication. |

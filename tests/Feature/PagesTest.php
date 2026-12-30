@@ -10,55 +10,6 @@ use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\StripeClient;
 use Stripe\Webhook;
 
-function stripeApi(Server $server, string $method, string $path, array $params = []): stdClass
-{
-    $answer = $server->answer(new Request($method, $path, ['authorization' => 'Bearer sk_test_pages', 'content-type' => 'application/x-www-form-urlencoded'], http_build_query($params)));
-    $body = json_decode((string) $answer?->body);
-    expect($answer?->status)->toBe(200, (string) $answer?->body);
-
-    return $body;
-}
-
-/** Opens a page as a browser does, without a key. A form is sent with POST. */
-function browse(Server $server, string $address, ?array $form = null): Answer
-{
-    $target = str_replace('http://127.0.0.1:12111', '', $address);
-
-    return $server->answer(new Request($form === null ? 'GET' : 'POST', $target, $form === null ? [] : ['content-type' => 'application/x-www-form-urlencoded'], http_build_query($form ?? [])));
-}
-
-function cardNumber(string $number): array
-{
-    return ['way' => 'card', 'number' => $number, 'expiry' => '12/34', 'cvc' => '123', 'name' => 'Ada'];
-}
-
-function sessionPage(Server $server, array $params = [], int $amount = 1200): stdClass
-{
-    return stripeApi($server, 'POST', '/v1/checkout/sessions', $params + [
-        'mode' => 'payment',
-        'line_items' => [['quantity' => 1, 'price_data' => ['currency' => 'gbp', 'unit_amount' => $amount, 'product_data' => ['name' => 'Tea <script>alert(1)</script>']]]],
-        'success_url' => 'https://shop.example/thanks?session={CHECKOUT_SESSION_ID}',
-        'customer_email' => 'ada@example.com',
-    ]);
-}
-
-function subscriber(Server $server): stdClass
-{
-    $customer = stripeApi($server, 'POST', '/v1/customers', ['email' => 'grace@example.com', 'payment_method' => 'pm_card_visa', 'invoice_settings' => ['default_payment_method' => 'pm_card_visa']]);
-    $price = stripeApi($server, 'POST', '/v1/prices', ['currency' => 'usd', 'unit_amount' => 2000, 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => 'Pro']]);
-
-    return stripeApi($server, 'POST', '/v1/subscriptions', ['customer' => $customer->id, 'items' => [['price' => $price->id]]]);
-}
-
-function openInvoice(Server $server): stdClass
-{
-    $customer = stripeApi($server, 'POST', '/v1/customers', ['email' => 'zoe@example.com', 'name' => 'Zoë (Ltd)']);
-    $invoice = stripeApi($server, 'POST', '/v1/invoices', ['customer' => $customer->id, 'collection_method' => 'send_invoice', 'days_until_due' => 30, 'currency' => 'eur']);
-    stripeApi($server, 'POST', '/v1/invoiceitems', ['customer' => $customer->id, 'invoice' => $invoice->id, 'amount' => 123456, 'currency' => 'eur', 'description' => 'Work']);
-
-    return stripeApi($server, 'POST', "/v1/invoices/{$invoice->id}/finalize");
-}
-
 it('pays on the page of a Checkout session', function () {
     $server = new Server;
     $session = sessionPage($server);
@@ -475,6 +426,87 @@ it('takes a promotion code in the customer portal', function () {
         ->and($changed->items->data[0]->price->id)->toBe($big->id)
         ->and($changed->discounts)->toHaveCount(1);
 });
+
+function aMonthPasses(Server $server): void
+{
+    $server->answer(new Request('POST', '/_fake', ['authorization' => 'Bearer sk_test_pages'], '[["timePasses","32 days"]]'));
+}
+
+function pausingPortal(Server $server, stdClass $subscription, array $duration = [], array $flow = []): string
+{
+    $settings = stripeApi($server, 'POST', '/v1/billing_portal/configurations', ['features' => ['subscription_cancel' => ['enabled' => 'true'], 'subscription_pause' => ['enabled' => 'true'] + $duration]]);
+
+    return stripeApi($server, 'POST', '/v1/billing_portal/sessions', ['customer' => $subscription->customer, 'configuration' => $settings->id] + $flow)->url;
+}
+
+it('pauses a subscription in the customer portal, and lets it go on', function () {
+    $server = new Server;
+    $subscription = subscriber($server);
+    $options = [['interval' => 'week', 'interval_count' => 2], ['interval' => 'month']];
+    $url = pausingPortal($server, $subscription, ['duration' => ['type' => 'interval_options', 'interval_options' => $options]]);
+    $now = fn (): stdClass => stripeApi($server, 'GET', "/v1/subscriptions/{$subscription->id}");
+    $do = fn (string $what, array $more = []): Answer => browse($server, $url, ['do' => $what, 'subscription' => $subscription->id] + $more);
+
+    $choice = browse($server, "{$url}?view=pause&subscription={$subscription->id}");
+    $wrong = $do('pause', ['view' => 'pause', 'duration' => '7']);
+    $planned = $do('pause', ['view' => 'pause', 'duration' => '1']);
+    $schedule = stripeApi($server, 'GET', "/v1/subscription_schedules/{$now()->schedule}");
+    $removed = $do('unpause');
+
+    expect($choice->body)->toContain('2 weeks')->toContain('1 month')
+        ->and($wrong->body)->toContain('Choose how long')
+        ->and($planned->body)->toContain('Pauses on')->toContain('Goes on again on')->not->toContain('Change plan')
+        ->and($schedule->pause_schedules[0]->pause->pause_at)->toBe($subscription->items->data[0]->current_period_end)
+        ->and($schedule->pause_schedules[0]->resume->settings->payment_behavior)->toBe('resume_on_payment_success')
+        ->and($removed->body)->toContain('Renews on')
+        ->and($now()->schedule)->toBeNull();
+
+    $do('pause', ['duration' => '1']);
+    aMonthPasses($server);
+    $paused = browse($server, $url);
+    expect($now()->status)->toBe('paused')
+        ->and($paused->body)->toContain('Paused since')->toContain('Resume now')->toContain('Cancel subscription');
+
+    $do('resume');
+    expect($now()->status)->toBe('active');
+});
+
+it('keeps a subscription paused in the customer portal until its invoice is paid', function () {
+    $server = new Server;
+    $subscription = subscriber($server);
+    $url = pausingPortal($server, $subscription, ['duration' => ['type' => 'indefinite']], ['flow_data' => ['type' => 'subscription_pause', 'subscription_pause' => ['subscription' => $subscription->id]]]);
+    $now = fn (): stdClass => stripeApi($server, 'GET', "/v1/subscriptions/{$subscription->id}");
+    $form = ['subscription' => $subscription->id];
+
+    $page = browse($server, $url);
+    $done = browse($server, $url, ['do' => 'pause'] + $form);
+    aMonthPasses($server);
+    $card = stripeApi($server, 'POST', '/v1/payment_methods/pm_card_chargeCustomerFail/attach', ['customer' => $subscription->customer]);
+    stripeApi($server, 'POST', "/v1/customers/{$subscription->customer}", ['invoice_settings' => ['default_payment_method' => $card->id]]);
+    $waits = browse($server, $url, ['do' => 'resume'] + $form);
+
+    expect($page->body)->toContain('It stays paused until you resume it.')
+        ->and($done->status)->toBe(303)
+        ->and($waits->body)->toContain('stays paused')->toContain('/i/'.$now()->latest_invoice)->not->toContain('Resume now')
+        ->and($now()->status)->toBe('paused');
+
+    browse($server, $url, ['do' => 'cancel'] + $form);
+    expect($now()->status)->toBe('canceled');
+});
+
+it('says why a subscription cannot be paused in the customer portal', function (string $path, array $change, string $why) {
+    $server = new Server;
+    $subscription = subscriber($server);
+    $url = pausingPortal($server, $subscription);
+    stripeApi($server, 'POST', str_replace('{id}', $subscription->id, $path), $change);
+
+    expect(browse($server, "{$url}?view=pause&subscription={$subscription->id}")->body)->toContain($why)
+        ->and(browse($server, $url)->body)->not->toContain('Pause subscription');
+})->with([
+    'it ends' => ['/v1/subscriptions/{id}', ['cancel_at_period_end' => 'true'], 'set to end'],
+    'it is paid by email' => ['/v1/subscriptions/{id}', ['collection_method' => 'send_invoice', 'days_until_due' => 7], 'send_invoice'],
+    'it is paused' => ['/v1/subscriptions/{id}/pause', [], 'paused already'],
+]);
 
 it('writes a PDF in most alphabets', function () {
     $server = new Server;

@@ -35,12 +35,26 @@ $stripe->reader($reader->id)->presentsCard('5555555555554444', tip: 200);
 ```
 
 ```php [Signature]
-public function presentsCard(?string $card = null, int $tip = 0): WebhookEvent
+public function presentsCard(?string $card = null, int $tip = 0, ?string $network = null): WebhookEvent
 ```
 
-`$card` is the number of one of [Stripe's test cards](https://docs.stripe.com/terminal/references/testing#simulated-test-cards), and some of them decline. Without it the card is a Visa card, or the one of Interac when nothing else can pay or be refunded. `$tip` is what the customer adds to the amount.
+`$card` is the number of one of [Stripe's test cards](https://docs.stripe.com/terminal/references/testing#simulated-test-cards), and some of them decline. Without it the card is a Visa card, or the one of Interac when nothing else can pay or be refunded. `$tip` is what the customer adds to the amount, and `$network` what they choose for an Australian card of [two networks](/guide/terminal#two-networks-in-australia): `eftpos_au`, `visa` or `mastercard`.
 
 Returns `terminal.reader.action_succeeded` or `terminal.reader.action_failed`. After `collectPaymentMethod()` it is `terminal.reader.action_updated`, and the reader waits for your code to confirm the payment.
+
+### reader()->typesCard() <Badge type="info" text="Since 0.14.0" /> {#reader-types-card}
+
+The `typesCard` method types in the card of a customer who [orders by phone or mail](/guide/terminal#orders-by-phone-or-mail). The action has to have `process_config[moto]`:
+
+```php
+$stripe->reader($reader->id)->typesCard('5555555555554444');
+```
+
+```php [Signature]
+public function typesCard(string $number = '4242424242424242'): WebhookEvent
+```
+
+Returns `terminal.reader.action_succeeded`, or `terminal.reader.action_failed` for a test card that is declined.
 
 ### reader()->declines() <Badge type="info" text="Since 0.12.0" /> {#reader-declines}
 
@@ -394,10 +408,38 @@ $stripe->asksAboutPurchases(fn ($event) => ['approved' => $event->decoded()->dat
 ```
 
 ```php [Signature]
-public function asksAboutPurchases(?Closure $answer): void
+public function asksAboutPurchases(Closure|bool|null $answer): void
 ```
 
-Return `null` when your application does not answer in time. Pass `null` instead of a function to switch it off. The local server cannot take a function, so use [`requests()`](#issued-card-requests) there.
+Return `null` when your application does not answer in time. Pass `null` or `false` instead of a function to switch it off. On the [local server](/guide/local-server), pass `true`: it sends the event to your webhook endpoint, and reads the answer from the response.
+
+### issuedCard()->entersPin() <Badge type="info" text="Since 0.14.0" /> {#issued-card-enters-pin}
+
+The `entersPin` method pays with the card and its [PIN](/guide/issuing#pins):
+
+```php
+$stripe->issuedCard($card->id)->entersPin(5000, isRight: false);
+```
+
+```php [Signature]
+public function entersPin(int $amount, bool $isRight = true, bool $isOffline = false, array $details = []): ?WebhookEvent
+```
+
+The third wrong PIN in a row blocks the card. With `$isOffline`, the terminal checks the PIN, and the third wrong one blocks only the PIN. `$details` are parameters of the test helper that creates an authorisation. Returns the event of the authorisation, or null when Stripe never heard of it.
+
+### checksCardholders() <Badge type="info" text="Since 0.14.0" /> {#checks-cardholders}
+
+The `checksCardholders` method makes Stripe look for the name of a person and their acceptance of the terms, before their cards work:
+
+```php
+$stripe->checksCardholders();
+```
+
+```php [Signature]
+public function checksCardholders(): void
+```
+
+What is missing is in `requirements.past_due` of the cardholder.
 
 ### challengesFraud() <Badge type="info" text="Since 0.14.0" /> {#challenges-fraud}
 
@@ -720,6 +762,20 @@ With null, it does not end after all. Stripe sends `upcoming_account_number_expi
 
 Returns `financial_connections.account.account_numbers_updated`.
 
+### connectedBank()->givesToken() <Badge type="info" text="Since 0.14.0" /> {#connected-bank-gives-token}
+
+The `givesToken` method returns a token for an external account of a connected account, as Stripe.js gives it in the browser:
+
+```php
+$token = $stripe->connectedBank($id)->givesToken(); // btok_...
+```
+
+```php [Signature]
+public function givesToken(): string
+```
+
+The external account stops working when the [number of the bank account ends](/guide/bank-connections#account-numbers-that-end).
+
 ### connectedBank()->isDisconnected() <Badge type="info" text="Since 0.12.0" /> {#connected-bank-is-disconnected}
 
 The `isDisconnected` method disconnects the account, as the customer can do on Stripe's page:
@@ -751,14 +807,14 @@ public function reportRun(string $id): ReportRunTimes
 The `succeeds` method makes the report ready:
 
 ```php
-$stripe->reportRun($run->id)->succeeds("category,net_amount\ncharge,10.00\n");
+$stripe->reportRun($run->id)->succeeds();
 ```
 
 ```php [Signature]
-public function succeeds(string $csv = ''): WebhookEvent
+public function succeeds(?string $csv = null): WebhookEvent
 ```
 
-The file of the report has the size of `$csv`, but the fake does not serve what is in it. Returns `reporting.report_run.succeeded`.
+The file of the report tells what happened in the test, unless you give its content as `$csv`. Read it with [`fileContent()`](#file-content). Returns `reporting.report_run.succeeded`.
 
 ### reportRun()->fails() <Badge type="info" text="Since 0.12.0" /> {#report-run-fails}
 
@@ -807,14 +863,42 @@ Returns `reporting.report_type.updated`.
 The `runScheduledQuery` method runs a query of Sigma that was scheduled in the Dashboard:
 
 ```php
-$stripe->runScheduledQuery('Payments', 'select id from charges', "id\nch_1\n");
+$stripe->runScheduledQuery('Payments', 'select id from charges');
 ```
 
 ```php [Signature]
-public function runScheduledQuery(string $title, string $sql, string $csv = '', ?string $error = null): WebhookEvent
+public function runScheduledQuery(string $title, string $sql, ?string $csv = null, ?string $error = null): WebhookEvent
 ```
 
-The fake does not run `$sql`. `$csv` is what the query found, and `$error` says why it failed. Returns `sigma.scheduled_query_run.created`.
+The fake [runs `$sql`](/guide/reports#what-the-query-reads) on what happened in the test, unless `$csv` says what the query found. `$error` says why it failed. Returns `sigma.scheduled_query_run.created`.
+
+### hasSavedQuery() <Badge type="info" text="Since 0.14.0" /> {#has-saved-query}
+
+The `hasSavedQuery` method saves a query of Sigma, which Stripe has only in the Dashboard:
+
+```php
+$id = $stripe->hasSavedQuery('Sales', 'select id from charges');
+```
+
+```php [Signature]
+public function hasSavedQuery(string $name, string $sql): string
+```
+
+Returns the ID, which your application uses to [change the query](/guide/reports#saved-queries).
+
+### fileContent() <Badge type="info" text="Since 0.14.0" /> {#file-content}
+
+The `fileContent` method returns what is in a file, such as the CSV of a report or an upload of your application:
+
+```php
+$csv = $stripe->fileContent($run->result->id);
+```
+
+```php [Signature]
+public function fileContent(string $id): string
+```
+
+The content of a file for an identity check is gone after the verification was redacted.
 
 ## Climate orders
 

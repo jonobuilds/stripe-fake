@@ -130,6 +130,10 @@ You can pass a `clientSecret`, or a `mode`, `amount` and `currency` when you cre
 
 The colours, fonts and rules in `appearance` are applied, but the elements are plain and don't look like Stripe's. Don't compare screenshots of them with the real ones.
 
+### Languages <Badge type="info" text="Since 0.14.0" /> {#languages}
+
+The elements speak the languages of Stripe.js. Name one with `Stripe(key, { locale: 'de' })` or `stripe.elements({ locale: 'de' })`. Without it, or with `auto`, they follow the browser. The labels, the amounts and the errors for customers change, and Arabic and Hebrew run from right to left. In English the labels and errors are Stripe's. In the other languages the words are stripe-fake's own, so find a field in a test by its name, such as `input[name="number"]`. Two groups of elements on one page share a language.
+
 ### Payment methods
 
 The Payment Element shows cards only, unless your payment names other types. The fake does not know which methods you have switched on in your Dashboard:
@@ -165,6 +169,8 @@ The wallet opens in a window like the one for [bank authentication](#bank-authen
 ### Bank accounts and identity <Badge type="info" text="Since 0.14.0" /> {#bank-accounts-and-identity}
 
 `collectBankAccountForPayment`, `collectBankAccountForSetup` and `collectFinancialConnectionsAccounts` open a window with a bank to connect. `verifyMicrodepositsForPayment` and `verifyMicrodepositsForSetup` take the amounts `32` and `45`, as in Stripe's test mode. `verifyIdentity` opens a window that asks what the check should find.
+
+`createToken('account', …)` and `createToken('person', …)` keep what a seller types away from your server. Send the token as `account_token` or `person_token` when you make or change an account or a person.
 
 ### Saved cards
 
@@ -209,17 +215,35 @@ Make an account session on your server, as at Stripe. Each component is then a f
 | `balances`, `payouts`, `payouts-list`, `payout-details` | Shows the balance and the payouts, and pays out. |
 | `payments`, `payment-details` | Lists the payments, refunds and captures them. |
 | `disputes-list`, `payment-disputes` | Lists the disputes, sends evidence and accepts them. |
+| `instant-payouts-promotion` | Offers an instant payout when there is money for it, and shows nothing otherwise. |
+| `balance-report`, `payout-reconciliation-report` | Adds up the balance transactions of a period, with the same numbers as CSV files. The second one needs automatic payouts. |
+| `reporting-chart` | Draws the gross or net volume by day, week or month. |
+| `documents` | Lists a tax invoice for each past month in which Stripe took fees. |
+| `payment-method-settings` | Switches payment methods on and off in a payment method configuration, and asks for the capabilities they need. |
+| `tax-settings`, `tax-registrations` | Saves the head office, the usual tax code and the registrations. |
+| `issuing-cards-list`, `issuing-card` | Creates, freezes and cancels cards, sets spending limits, disputes payments, and shows the number with `setFetchEphemeralKey`. |
+| `financial-account`, `financial-account-transactions` | Shows the money of a financial account, sends it, and disputes what its cards paid. |
+| `terminal-hardware-shop`, `terminal-hardware-orders` | Orders card readers, and follows the orders. |
 
-The `features` of the account session decide which buttons there are. `setOnExit`, `setOnLoadError` and `setOnNotificationsChange` call your page back.
+The `features` of the account session decide which buttons there are. The listeners call your page back, such as `setOnExit`, `setOnNotificationsChange`, `setOnAfterTaxRegistrationAdded` and `setOnCheckoutFinished`.
+
+The components speak the `locale` that you give to `initialize`, or else the language of the browser. `update({ locale: 'de' })` changes it on the page.
+
+Some of what the components show is the fake's own:
+
+- The products, prices and delivery days of the Terminal shop. An order is on its way after one day and delivered after four, so move the time to see it.
+- The ID that `setOnTaxSettingsUpdated` gives, because the API has none for tax settings.
+- The chart leaves out payments in another currency, unless your test gave a rate with `hasExchangeRate()`. Stripe converts them.
+- The fake takes no fees for payments, so there are few tax invoices. It has no US tax forms.
+- `setDefaultFilters` of `payments` takes amounts in the smallest unit, such as cents. Stripe does not say which it means.
+- `setIssuingProgram` is accepted and changes nothing, because the API shows no programs.
 
 ## What is missing
 
 - The PIN of an issued card (`issuingCardPinDisplay`), which is encrypted for Stripe alone, and adding a card to the wallet of a phone (`issuingAddToWalletButton`).
 - What Stripe has withdrawn or replaced: giropay and Sofort, sources, and orders. Also `initializePricing`, because the fake has no pricing policies.
-- Tokens of an account or a person with `createToken`. Send what is in them from your server.
-- Saving BLIK, Boleto, crypto, Pix, PayTo and UPI, which need an agreement of their own.
-- The other [components of Connect](#connect-components): those for issued cards, financial accounts, tax, reports, documents, payment method settings, instant payouts promotions and Terminal hardware.
-- Other languages, and the look of Stripe. The texts are in English, whatever the `locale`.
+- Tokens from an `iban` element with `createToken`. Payouts in the fake go to Stripe's test accounts for the United States and the United Kingdom.
+- The look of Stripe. The elements are plain, unless you give them an `appearance`.
 - `dynamic_last4` of a wallet, which is null, and the number of a physical card that you issued.
 
 The script never guesses. When your page uses something that it does not have, it throws an `IntegrationError` that names it, and you see it in the console of the browser.

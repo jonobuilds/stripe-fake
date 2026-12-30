@@ -42,4 +42,11 @@ if (isset($event['data']['object']['id']) && $event['type'] === 'customer.create
     ])), true)['email'];
 }
 file_put_contents($file, json_encode(['path' => $path, 'type' => $event['type'], 'found' => $found])."\n", FILE_APPEND);
+if ($event['type'] === 'issuing_authorization.request') {
+    if ($path === '/late') {
+        sleep(3);
+    }
+    header('Stripe-Version: 2025-03-31.basil');
+    exit(json_encode(['approved' => $event['data']['object']['pending_request']['amount'] < 5000, 'metadata' => ['by' => 'us']]));
+}
 echo 'ok';

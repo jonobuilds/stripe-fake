@@ -55,6 +55,7 @@ final readonly class OnboardingScreen
      */
     public function answer(Record $link, string $method, array $form): Answer
     {
+        Words::speakToSeller($link->text('locale'));
         $account = $this->onboarding->account($link->text('account') ?? '');
         $visit = $link->text('visit');
         $isOpen = $method === 'POST'
@@ -69,7 +70,7 @@ final readonly class OnboardingScreen
             $link->values['visit'] = bin2hex(random_bytes(12));
         }
         if ($this->onboarding->isRejected($account->id)) {
-            return Html::page('Your account was rejected', '<div class="box"><h1>Your account was rejected</h1><p>Stripe asks for nothing more.</p>'.$this->leaveButton($link, 'Go back').'</div>', isNarrow: true);
+            return Html::page('Your account was rejected', '<div class="box"><h1>'.Html::in('Your account was rejected').'</h1><p>'.Html::in('Stripe asks for nothing more.').'</p>'.$this->leaveButton($link, 'Go back').'</div>', isNarrow: true);
         }
         if ($method !== 'POST') {
             return $this->show($link, $account, null);
@@ -140,7 +141,7 @@ final readonly class OnboardingScreen
         if ($text('email') !== '' && filter_var($text('email'), FILTER_VALIDATE_EMAIL) === false) {
             throw new Refused('This is no email address.');
         }
-        $share = $text('share');
+        $share = Words::typed($text('share'));
         if ($share !== '' && (! is_numeric($share) || $share < 0 || $share > 100)) {
             throw new Refused('Type how much of the company they own, from 0 to 100.');
         }
@@ -206,16 +207,13 @@ final readonly class OnboardingScreen
     {
         $asked = $this->asked($link, $account);
         $names = [
-            'type' => 'the kind of business', 'category' => 'what the business does', 'support_phone' => 'the phone number for customers', 'first_name' => 'the first name',
-            'last_name' => 'the last name', 'email' => 'the email address', 'phone' => 'the phone number', 'birthday' => 'the date of birth',
-        ];
-        foreach ($names as $field => $what) {
+            'type' => 'Kind of business', 'category' => 'What the business does', 'support_phone' => 'Phone number for customers', 'first_name' => 'First name',
+            'last_name' => 'Last name', 'email' => 'Email', 'phone' => 'Phone', 'birthday' => 'Date of birth',
+        ] + ($this->typeOf($account, $form) === 'individual' ? [] : ['company_name' => 'Business name']);
+        foreach ($names as $field => $name) {
             if (in_array($field, $asked, true) && Html::text($form, $field) === '') {
-                throw new Refused("Fill in {$what}.");
+                throw self::missing($name);
             }
-        }
-        if (in_array('company_name', $asked, true) && $this->typeOf($account, $form) !== 'individual' && Html::text($form, 'company_name') === '') {
-            throw new Refused('Fill in the name of the business.');
         }
         if (in_array('website', $asked, true) && Html::text($form, 'website') === '' && Html::text($form, 'description') === '') {
             throw new Refused('Fill in the website, or say what the business sells.');
@@ -230,9 +228,14 @@ final readonly class OnboardingScreen
         }
         foreach ($this->others($account) as $name) {
             if ($this->answerFor($name, $form) === null) {
-                throw new Refused(self::isDocument($name) ? 'Add the document that Stripe asks for.' : 'Fill in "'.self::nameOf($name).'".');
+                throw self::isDocument($name) ? new Refused('Add the document that Stripe asks for.') : self::missing(self::nameOf($name));
             }
         }
+    }
+
+    private static function missing(string $field): Refused
+    {
+        return new Refused(Words::in('Fill in this field: {name}', ['name' => Words::in($field)]));
     }
 
     /**
@@ -373,13 +376,20 @@ final readonly class OnboardingScreen
         return str_contains($name, 'document');
     }
 
-    /** Such as "Individual: id number". */
+    /** Such as "ID number", or "Company: export license id" for what is rare. */
     private static function nameOf(string $needed): string
     {
         if (preg_match('/^(individual|representative|person_\w+)\.verification\.document/', $needed) === 1) {
             return 'Identity document';
         }
         $parts = explode('.', (string) preg_replace('/^person_\w+/', 'person', $needed), 2);
+        $known = [
+            'id_number' => 'ID number', 'ssn_last_4' => 'Last four digits of the Social Security number', 'tax_id' => 'Tax ID', 'relationship.title' => 'Job title', 'first_name' => 'First name', 'last_name' => 'Last name',
+            'email' => 'Email', 'phone' => 'Phone', 'dob.day' => 'Date of birth', 'address.line1' => 'Address', 'address.city' => 'Town or city', 'address.state' => 'State or region', 'address.postal_code' => 'Postcode',
+        ][$parts[1] ?? ''] ?? null;
+        if ($known !== null) {
+            return $known;
+        }
 
         return ucfirst(str_replace('_', ' ', $parts[0])).(isset($parts[1]) ? ': '.str_replace(['.', '_'], ' ', $parts[1]) : '');
     }
@@ -392,7 +402,7 @@ final readonly class OnboardingScreen
         $needsBank = in_array('external_account', $this->onboarding->due($account), true);
         $showsBank = $needsBank || ($link->text('type') === 'account_update' && $this->onboarding->hasBanks($account));
         if ($asked === [] && $others === [] && ! $showsBank) {
-            return Html::page('Nothing more to do', '<div class="box"><h1>Nothing more to do</h1><p>Stripe needs no more information from you now.</p>'.$this->leaveButton($link, 'Continue').'</div>', isNarrow: true);
+            return Html::page('Nothing more to do', '<div class="box"><h1>'.Html::in('Nothing more to do').'</h1><p>'.Html::in('Stripe needs no more information from you now.').'</p>'.$this->leaveButton($link, 'Continue').'</div>', isNarrow: true);
         }
         $known = $this->onboarding->known($account);
         $value = fn (string $field): string => $form === null ? self::shown($known, $field) : Html::text($form, $field);
@@ -403,7 +413,7 @@ final readonly class OnboardingScreen
         $company = $has('company_name') ? self::field('Name of the business', 'company_name', $value('company_name'), ['autocomplete' => 'organization', 'data-late' => 1]) : '';
         $business .= $has('type') && $company !== '' ? "<div class=\"only for-business\">{$company}</div>" : $company;
         if ($has('category')) {
-            $business .= Html::select('What it does', 'category', self::CATEGORIES + ($value('category') === '' ? [] : [$value('category') => 'Category '.$value('category')]), $value('category'));
+            $business .= Html::select('What it does', 'category', Words::each(self::CATEGORIES) + ($value('category') === '' ? [] : [$value('category') => Words::in('Category {number}', ['number' => $value('category')])]), $value('category'));
         }
         if ($has('website')) {
             $business .= self::field('Website', 'website', $value('website'), ['inputmode' => 'url', 'autocomplete' => 'url', 'placeholder' => 'https://', 'data-late' => 1])
@@ -425,21 +435,21 @@ final readonly class OnboardingScreen
             $typed = Tree::map($form ?? [], 'more')[$name] ?? null;
             $typed = is_string($typed) ? $typed : '';
             $documents .= self::isDocument($name)
-                ? '<label>'.Html::e(self::nameOf($name)).'<input type="file" name="more['.Html::e($name).']" accept="image/jpeg,image/png,application/pdf"></label><label class="choice"><input type="checkbox" name="test['.Html::e($name).']" value="yes"'.(isset(Tree::map($form ?? [], 'test')[$name]) ? ' checked' : '').'><span>Use a test document instead</span></label>'
+                ? '<label>'.Html::in(self::nameOf($name)).'<input type="file" name="more['.Html::e($name).']" accept="image/jpeg,image/png,application/pdf"></label><label class="choice"><input type="checkbox" name="test['.Html::e($name).']" value="yes"'.(isset(Tree::map($form ?? [], 'test')[$name]) ? ' checked' : '').'><span lang="en" dir="ltr">Use a test document instead</span></label>'
                 : Html::field(self::nameOf($name), "more[{$name}]", $typed, ['data-test' => '000000000']);
         }
 
         $written = '';
         foreach (['Your business' => $this->countries($account).$business, 'About you' => $person, 'Owners and directors' => $has('company_name') ? $this->people($account, $form ?? []) : '', 'Stripe also asks for' => $documents, 'Payouts' => $showsBank ? $this->bank($account, $form ?? []) : ''] as $title => $part) {
             $isLate = $title === 'Owners and directors' && $has('type');
-            $written .= $part === '' ? '' : ($isLate ? '<div class="only for-business">' : '')."<h2>{$title}</h2>{$part}".($isLate ? '</div>' : '');
+            $written .= $part === '' ? '' : ($isLate ? '<div class="only for-business">' : '').'<h2>'.Html::in($title)."</h2>{$part}".($isLate ? '</div>' : '');
         }
 
-        return Html::page('Set up your account', '<h1>Set up your account</h1><p>Stripe needs this before it can pay you.</p>'.Html::problem($problem)
+        return Html::page('Set up your account', '<h1>'.Html::in('Set up your account').'</h1><p>'.Html::in('Stripe needs this before it can pay you.').'</p>'.Html::problem($problem)
             .'<form method="post" class="box"'.($documents === '' ? '' : ' enctype="multipart/form-data"').'>'.Html::hidden(['visit' => $link->text('visit')]).'<button class="first" name="do" value="submit" tabindex="-1" aria-hidden="true">Submit</button>'
-            .'<button type="button" data-fill>Fill in test data</button>'.$written.$this->results($account, Html::text($form ?? [], 'result'))
-            .'<p class="soft">By submitting, you agree to the terms that Stripe has for connected accounts.</p>'
-            .'<div class="actions"><button class="main" name="do" value="submit">Agree and submit</button><button name="do" value="later" formnovalidate>Save for later</button></div></form>', isNarrow: true);
+            .'<button type="button" lang="en" dir="ltr" data-fill>Fill in test data</button>'.$written.$this->results($account, Html::text($form ?? [], 'result'))
+            .'<p class="soft">'.Html::in('By submitting, you agree to the terms that Stripe has for connected accounts.').'</p>'
+            .'<div class="actions"><button class="main" name="do" value="submit">'.Html::in('Agree and submit').'</button><button name="do" value="later" formnovalidate>'.Html::in('Save for later').'</button></div></form>', isNarrow: true);
     }
 
     private function countries(Record $account): string
@@ -449,8 +459,8 @@ final readonly class OnboardingScreen
         }
         $known = Html::text($this->onboarding->known($account), 'country');
 
-        return '<label>Country<select name="country" data-countries data-send="country">'.implode('', array_map(fn (string $country): string => "<option value=\"{$country}\"".($country === ($known === '' ? 'US' : $known) ? ' selected' : '').">{$country}</option>", Accounts::countries()))
-            .'</select></label><p><button name="do" value="country" formnovalidate>Use this country</button></p>';
+        return '<label>'.Html::in('Country').'<select name="country" data-countries data-send="country">'.implode('', array_map(fn (string $country): string => "<option value=\"{$country}\"".($country === ($known === '' ? 'US' : $known) ? ' selected' : '').">{$country}</option>", Accounts::countries()))
+            .'</select></label><p><button name="do" value="country" formnovalidate>'.Html::in('Use this country').'</button></p>';
     }
 
     /**
@@ -465,35 +475,35 @@ final readonly class OnboardingScreen
         $written = '';
         foreach ($this->onboarding->people($account) as $id => $person) {
             $name = Html::e($person['name']);
-            $written .= "<li class=\"row\"><span>{$name}<br><span class=\"soft\">".Html::e(ucfirst(implode(', ', $person['roles'])))."</span></span><button name=\"do\" value=\"without:{$id}\" formnovalidate>Remove {$name}</button></li>";
+            $written .= "<li class=\"row\"><span>{$name}<br><span class=\"soft\">".Html::e(implode(', ', array_map(Seller::words(...), $person['roles'])))."</span></span><button name=\"do\" value=\"without:{$id}\" formnovalidate>".Html::in('Remove {name}', ['name' => $person['name']]).'</button></li>';
         }
         $chosen = Tree::words($form, 'someone.roles');
         $roles = '';
         foreach (Onboarding::ROLES as $role) {
-            $roles .= "<label class=\"choice\"><input type=\"checkbox\" name=\"someone[roles][]\" value=\"{$role}\"".(in_array($role, $chosen, true) ? ' checked' : '').'><span>'.ucfirst($role).'</span></label>';
+            $roles .= "<label class=\"choice\"><input type=\"checkbox\" name=\"someone[roles][]\" value=\"{$role}\"".(in_array($role, $chosen, true) ? ' checked' : '').'><span>'.Html::in(ucfirst($role)).'</span></label>';
         }
 
-        return ($written === '' ? '' : "<ul class=\"rows\">{$written}</ul>").'<details'.($chosen === [] ? '' : ' open').'><summary>Add somebody besides you</summary><div class="pair">'
+        return ($written === '' ? '' : "<ul class=\"rows\">{$written}</ul>").'<details'.($chosen === [] ? '' : ' open').'><summary>'.Html::in('Add somebody besides you').'</summary><div class="pair">'
             .Html::field('Their first name', 'someone[first_name]', Html::text($form, 'someone.first_name'), [], false).Html::field('Their last name', 'someone[last_name]', Html::text($form, 'someone.last_name'), [], false).'</div>'
-            .Html::field('Their email', 'someone[email]', Html::text($form, 'someone.email'), ['type' => 'email'], false)."<fieldset><legend>What they are</legend>{$roles}</fieldset>"
-            .Html::field('How much they own, in percent', 'someone[share]', Html::text($form, 'someone.share'), ['inputmode' => 'decimal'], false).'<button name="do" value="person" formnovalidate>Add this person</button></details>';
+            .Html::field('Their email', 'someone[email]', Html::text($form, 'someone.email'), ['type' => 'email'], false).'<fieldset><legend>'.Html::in('What they are')."</legend>{$roles}</fieldset>"
+            .Html::field('How much they own, in percent', 'someone[share]', Html::text($form, 'someone.share'), ['inputmode' => 'decimal'], false).'<button name="do" value="person" formnovalidate>'.Html::in('Add this person').'</button></details>';
     }
 
     /** @param  array<array-key, mixed>  $form */
     private function bank(Record $account, array $form): string
     {
         $banks = $this->onboarding->hasBanks($account) ? $this->onboarding->banks($account) : [];
-        $written = $banks === [] ? '<p>A test bank account is added for you when you submit.</p>' : '<ul class="rows"><li>'.implode('</li><li>', array_map(Html::e(...), $banks)).'</li></ul>';
+        $written = $banks === [] ? '<p lang="en" dir="ltr">A test bank account is added for you when you submit.</p>' : '<ul class="rows"><li>'.implode('</li><li>', array_map(fn (array $bank): string => Html::in('{name} ending in {digits}', ['name' => $bank['name'], 'digits' => $bank['last4']]).($bank['is_default'] ? ' ('.Html::in('Default').')' : ''), $banks)).'</li></ul>';
         if (! $this->onboarding->hasBanks($account)) {
             return $written;
         }
         $country = Html::text($this->onboarding->known($account), 'country');
         $code = ['US' => 'Routing number', 'GB' => 'Sort code', 'AU' => 'BSB', 'CA' => 'Transit and institution number'][$country === '' ? 'US' : $country] ?? null;
 
-        return $written.'<details'.(Html::text($form, 'bank.account_number') === '' ? '' : ' open').'><summary>'.($banks === [] ? 'Use another test account' : 'Get payouts to another account').'</summary>'
+        return $written.'<details'.(Html::text($form, 'bank.account_number') === '' ? '' : ' open').'><summary>'.Html::in('Get payouts to another account').'</summary>'
             .($code === null ? '' : Html::field($code, 'bank[routing_number]', Html::text($form, 'bank.routing_number'), [], false))
             .Html::field($code === null ? 'IBAN or account number' : 'Account number', 'bank[account_number]', Html::text($form, 'bank.account_number'), [], false)
-            .'<p class="soft">Never type a real one. <a href="https://docs.stripe.com/connect/testing#account-numbers">Test numbers of Stripe</a></p></details>';
+            .'<p class="soft" lang="en" dir="ltr">Never type a real one. <a href="https://docs.stripe.com/connect/testing#account-numbers">Test numbers of Stripe</a></p></details>';
     }
 
     /** @param  array<string, mixed>  $known */
@@ -519,9 +529,9 @@ final readonly class OnboardingScreen
     {
         $types = $country === 'US' ? self::TYPES : array_diff_key(self::TYPES, ['government_entity' => 1]);
         $chosen = isset($types[$chosen]) ? $chosen : 'individual';
-        $written = '<fieldset><legend>Kind of business</legend>';
+        $written = '<fieldset><legend>'.Html::in('Kind of business').'</legend>';
         foreach ($types as $type => $text) {
-            $written .= "<label class=\"choice\"><input type=\"radio\" name=\"type\" value=\"{$type}\"".($type === $chosen ? ' checked' : '')."><span>{$text}</span></label>";
+            $written .= "<label class=\"choice\"><input type=\"radio\" name=\"type\" value=\"{$type}\"".($type === $chosen ? ' checked' : '').'><span>'.Html::in($text).'</span></label>';
         }
 
         return "{$written}</fieldset>";
@@ -543,12 +553,12 @@ final readonly class OnboardingScreen
     {
         $results = [Onboarding::APPROVED => 'Everything is fine'] + ($this->onboarding->isOnlyPaid($account) ? [] : [Onboarding::ASKED => 'It asks for an identity document']) + [Onboarding::CHECKING => 'It is still checking'];
         $chosen = isset($results[$chosen]) ? $chosen : Onboarding::APPROVED;
-        $written = '<h2>What Stripe finds</h2><p class="soft">Only stripe-fake has this question.</p><fieldset><legend>After you submit</legend>';
+        $written = '<div lang="en" dir="ltr"><h2>What Stripe finds</h2><p class="soft">Only stripe-fake has this question.</p><fieldset><legend>After you submit</legend>';
         foreach ($results as $result => $text) {
             $written .= "<label class=\"choice\"><input type=\"radio\" name=\"result\" value=\"{$result}\"".($result === $chosen ? ' checked' : '')."><span>{$text}</span></label>";
         }
 
-        return "{$written}</fieldset>";
+        return "{$written}</fieldset></div>";
     }
 
     private function leaveButton(Record $link, string $text): string

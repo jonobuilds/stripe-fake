@@ -475,7 +475,7 @@ final class SandboxStories
                     $story->tell("{$type} costs more", fn () => $type === 'oxxo' ? $story->stripe->paymentIntents->update($payment->id, ['amount' => 70000]) : null);
                     $story->tell("{$type} canceled", fn () => $story->stripe->paymentIntents->cancel($payment->id));
                 }
-                if (! in_array($type, ['crypto', 'pix'], true)) { // The fake says that it does not have their mandates.
+                if ($type !== 'crypto') { // Saving it has to be switched on.
                     $story->tell("{$type} saved", fn () => $story->stripe->setupIntents->create($data($type) + $agreed));
                 }
             }

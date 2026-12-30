@@ -29,8 +29,8 @@ export const test = base.extend({
         const command = process.env.STRIPE_FAKE ? [process.env.STRIPE_FAKE] : ['php', `${root}/bin/stripe-fake`];
         const program = spawn(command[0], [...command.slice(1), '--port=0']);
         const address = await new Promise((resolve) => program.stdout.once('data', (text) => resolve(String(text).match(/http:\S+/)[0])));
-        const send = async (method, path, body, type = 'application/x-www-form-urlencoded') => {
-            const response = await fetch(address + path, {method, body, headers: {authorization: 'Bearer sk_test_shop', 'content-type': type}});
+        const send = async (method, path, body, type = 'application/x-www-form-urlencoded', account = null) => {
+            const response = await fetch(address + path, {method, body, headers: {authorization: 'Bearer sk_test_shop', 'content-type': type, ...(account ? {'stripe-account': account} : {})}});
             const answer = await response.json();
             if (answer.error) {
                 throw new Error(answer.error.message);
@@ -40,7 +40,7 @@ export const test = base.extend({
         };
         await use({
             address,
-            post: (path, params = {}) => send('POST', `/v1/${path}`, encoded(params)),
+            post: (path, params = {}, account = null) => send('POST', `/v1/${path}`, encoded(params), undefined, account),
             get: (path) => send('GET', `/v1/${path}`),
             call: (...steps) => send('POST', '/_fake', JSON.stringify(steps), 'application/json'),
         });

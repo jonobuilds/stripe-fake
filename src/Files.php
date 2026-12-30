@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 
 /**
  * Files that your application uploads, such as the evidence for a dispute, what is in them, and links to them.
@@ -108,6 +109,15 @@ final readonly class Files implements Endpoints
     public function make(?string $account, string $purpose, string $filename, string $title, string $content, ?int $expiresAt): Record
     {
         return $this->keep(Id::make('file'), $account, ['expires_at' => $expiresAt, 'filename' => $filename, 'purpose' => $purpose, 'size' => strlen($content), 'title' => $title, 'type' => 'csv', '_content' => $content]);
+    }
+
+    /** What is in a file, whichever account it belongs to. */
+    public function content(string $id): string
+    {
+        $file = $this->library->onAnyAccount('file', $id) ?? throw new StripeFakeException("There is no file '{$id}' in this test.");
+        $content = $file->values['_content'] ?? null;
+
+        return is_string($content) ? $content : throw new StripeFakeException("The content of {$id} is gone, because its verification was redacted.");
     }
 
     /** A picture that a person took on Stripe's page. */

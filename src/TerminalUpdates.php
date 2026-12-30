@@ -37,9 +37,12 @@ final readonly class TerminalUpdates implements Endpoints
 
     private Resource $plans;
 
+    private DeployCounts $counts;
+
     public function __construct(private Library $library, Events $events)
     {
         $path = self::PATH;
+        $this->counts = new DeployCounts($library);
         $this->assets = new Resource($library, $events, self::ASSET, "{$path}/device_assets", 'tmda', null, create: $this->asset(...), filters: ['type' => 'type'], called: 'device_asset');
         $this->versions = new Resource(
             $library, $events, self::VERSION, "{$path}/device_asset_versions", 'tmdav', null,
@@ -60,7 +63,7 @@ final readonly class TerminalUpdates implements Endpoints
     {
         $path = self::PATH;
 
-        return [
+        return array_map($this->counted(...), [
             ...$this->assets->routes(),
             ...$this->versions->routes(),
             ...$this->groups->routes(),
@@ -81,7 +84,22 @@ final readonly class TerminalUpdates implements Endpoints
             "POST {$path}/deploy_plans/{id}/activate" => $this->change(self::PLAN, "{$path}/deploy_plans/{id}/activate", $this->activate(...)),
             "POST {$path}/deploy_plans/{id}/advance" => $this->change(self::PLAN, "{$path}/deploy_plans/{id}/advance", $this->advance(...)),
             "POST {$path}/deploy_plans/{id}/pause" => $this->change(self::PLAN, "{$path}/deploy_plans/{id}/pause", $this->pause(...)),
-        ];
+        ]);
+    }
+
+    /**
+     * The numbers of readers are those of the moment.
+     *
+     * @param  Closure(RecordedRequest, ApiVersion, string, string): Response  $answer
+     * @return Closure(RecordedRequest, ApiVersion, string, string): Response
+     */
+    private function counted(Closure $answer): Closure
+    {
+        return function (RecordedRequest $request, ApiVersion $version, string $id, string $other) use ($answer): Response {
+            $this->counts->refresh($request->account());
+
+            return $answer($request, $version, $id, $other);
+        };
     }
 
     /** The version of an app that a test means, whichever account it belongs to. */
@@ -164,7 +182,7 @@ final readonly class TerminalUpdates implements Endpoints
     }
 
     /**
-     * The number and name of the version are in the file, which the fake does not read.
+     * The number and name of the version are in the file.
      *
      * @param  array<string, mixed>  $given
      * @return array<string, mixed>
@@ -172,14 +190,14 @@ final readonly class TerminalUpdates implements Endpoints
     private function version(array $given, RecordedRequest $request): array
     {
         $asset = $this->find(self::ASSET, $given['device_asset'] ?? null, $request, 'device_asset');
-        $this->find('file', $given['file'] ?? null, $request, 'file');
+        $app = AndroidApp::read((string) $this->find('file', $given['file'] ?? null, $request, 'file')->text('_content'));
         if ($asset->text('status') === 'archived') {
             throw StripeError::rule("The app {$asset->id} is archived.");
         }
         $review = is_array($given['app_review'] ?? null) ? $given['app_review'] : [];
         unset($given['app_review']);
 
-        return [...$given, 'android_apk' => ['app_review' => $review + ['p2pe_compliance_status' => 'unverified'], 'version_code' => null, 'version_name' => null], 'status' => 'awaiting_review', 'type' => $asset->text('type')];
+        return [...$given, 'android_apk' => ['app_review' => $review + ['p2pe_compliance_status' => 'unverified'], 'version_code' => $app->versionCode, 'version_name' => $app->versionName], 'status' => 'awaiting_review', 'type' => $asset->text('type')];
     }
 
     /**
@@ -358,6 +376,7 @@ final readonly class TerminalUpdates implements Endpoints
             $given = Input::read($request, $version, "POST {$path}");
             $record = $this->find($kind, $id, $request, null, 404);
             $record->values = [...$record->values, ...$change($record, $given)];
+            $this->counts->refresh($request->account());
 
             return new Response(200, $record->toArray($version));
         };

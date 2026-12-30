@@ -29,10 +29,26 @@ final class Refund
     /** Those about which Stripe says nothing more than their name. */
     private const WITHOUT_REFERENCE = ['affirm', 'afterpay_clearpay', 'alipay', 'alma', 'amazon_pay', 'cashapp', 'eps', 'grabpay', 'paynow', 'pix', 'scalapay', 'wechat_pay', 'zip'];
 
+    /**
+     * Those whose money cannot simply go back. The customer gets an email that asks for a bank account.
+     *
+     * @link https://docs.stripe.com/refunds#refunds-requiring-action
+     */
+    private const ASKS_CUSTOMER = ['boleto', 'konbini', 'promptpay', PaymentTypes::CASH];
+
+    /** How long the customer has to answer. Stripe shows the time and does not document how it is chosen. */
+    private const TIME_TO_ANSWER = 45 * 24 * 60 * 60;
+
     public readonly string $balanceTransaction;
 
-    /** @var array{failure_reason: string, failure_balance_transaction: string}|null */
+    /** @var array{failure_reason?: string, failure_balance_transaction?: string}|null */
     public ?array $failure = null;
+
+    /** Where Stripe sent the email that asks for a bank account. */
+    public ?string $askedAt = null;
+
+    /** Whether the money of the payment has not arrived itself, so that there is nothing to give back yet. */
+    public bool $waitsForCharge = false;
 
     /** What banks find it by, for the customer who asks where the money is. */
     public ?string $reference = null;
@@ -79,6 +95,18 @@ final class Refund
         return 'REFUND FOR CHARGE'.($description === null ? '' : " ({$description})");
     }
 
+    /** Whether Stripe asks the customer by email where the money should go. */
+    public static function asksCustomer(string $type): bool
+    {
+        return in_array($type, self::ASKS_CUSTOMER, true);
+    }
+
+    /** Whether the money went back to the customer, or is on its way. */
+    public function counts(): bool
+    {
+        return ! in_array($this->status, ['canceled', 'failed'], true);
+    }
+
     /**
      * The number that the bank gave it: of the refund, or of the reversal when the money was only held. Checked in Stripe test mode on 2026-12-30.
      *
@@ -96,7 +124,24 @@ final class Refund
     public function fail(string $reason): void
     {
         $this->status = 'failed';
-        $this->failure = ['failure_reason' => $reason, 'failure_balance_transaction' => Id::make('txn')];
+        // The money of the payment never came, so none comes back. Checked in Stripe test mode on 2026-12-30.
+        $this->failure = ['failure_reason' => $reason] + ($this->waitsForCharge ? [] : ['failure_balance_transaction' => Id::make('txn')]);
+    }
+
+    /** @link https://docs.stripe.com/refunds#refunds-requiring-action */
+    public function cancel(): void
+    {
+        $this->status = 'canceled';
+        $this->failure = ['failure_balance_transaction' => Id::make('txn')];
+    }
+
+    private function pendingReason(): string
+    {
+        return match (true) {
+            $this->waitsForCharge => 'charge_pending',
+            $this->isByCard() => 'insufficient_funds', // Of its test card. Checked in Stripe test mode on 2026-12-28.
+            default => 'processing',
+        };
     }
 
     /**
@@ -111,7 +156,7 @@ final class Refund
             'object' => 'refund',
             'amount' => $this->amount,
             // No money moved then. PayPal takes a few seconds. Checked in Stripe test mode on 2026-12-30.
-            'balance_transaction' => ($this->isRelease && $this->payment->amountReceived === 0) || ($this->status === 'pending' && $this->payment->latestCharge?->type() === 'paypal') ? null : $this->balanceTransaction,
+            'balance_transaction' => $this->waitsForCharge || ($this->isRelease && $this->payment->amountReceived === 0) || ($this->status === 'pending' && $this->payment->latestCharge?->type() === 'paypal') ? null : $this->balanceTransaction,
             'charge' => $this->payment->latestCharge?->id,
             'created' => $this->created,
             'currency' => $this->payment->currency,
@@ -123,8 +168,14 @@ final class Refund
             'status' => $this->status,
             'transfer_reversal' => $this->transferReversal,
             ...($this->failure ?? []),
-            // Stripe test mode gives this reason for its pending test card, checked on 2026-12-28.
-            ...($this->status === 'pending' ? ['pending_reason' => $this->isByCard() ? 'insufficient_funds' : 'processing'] : []),
+            ...($this->status === 'pending' ? ['pending_reason' => $this->pendingReason()] : []),
+            ...($this->status === 'requires_action' ? ['next_action' => [
+                'display_details' => [
+                    'email_sent' => ['email_sent_at' => $this->created, 'email_sent_to' => $this->askedAt],
+                    'expires_at' => $this->created + self::TIME_TO_ANSWER,
+                ],
+                'type' => 'display_details',
+            ]] : []),
             'application' => $this->payment->application(),
             // Only the refund of a card names them. Checked in Stripe test mode on 2026-12-29.
             'customer' => $this->isByCard() ? $this->payment->customer : null,

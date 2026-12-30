@@ -57,6 +57,9 @@ final class SetupIntent
     /** What the customer agreed to, when a bank account is saved. */
     public ?string $mandate = null;
 
+    /** @var array<string, mixed>|null How the customer agreed to it, when the request said so. */
+    public ?array $acceptance = null;
+
     /** The subscription that needs this card. */
     public ?Subscription $subscription = null;
 
@@ -72,10 +75,10 @@ final class SetupIntent
         $this->types = new PaymentTypes;
     }
 
-    public function waitForMicrodeposits(): void
+    public function waitForMicrodeposits(bool $isInCanada): void
     {
         $this->status = 'requires_action';
-        $this->nextAction = NextAction::verify($this->id);
+        $this->nextAction = NextAction::verify($this->id, $isInCanada);
         $this->wrongMicrodeposits = 0; // Each bank account gets microdeposits of its own. Checked in Stripe test mode on 2026-12-29.
     }
 
@@ -146,7 +149,7 @@ final class SetupIntent
         return Specification::only('setup_intent', [
             'id' => $this->id,
             'object' => 'setup_intent',
-            'allowed_payment_method_types' => $this->types->namedBy === 'allowed_payment_method_types' ? $this->types->types : null, // Checked in Stripe test mode on 2026-12-29.
+            'allowed_payment_method_types' => $this->types->allowed, // Checked in Stripe test mode on 2026-12-29.
             'application' => null,
             ...($this->isForSelf === null ? [] : ['attach_to_self' => $this->isForSelf]),
             'automatic_payment_methods' => $this->automaticPaymentMethods,

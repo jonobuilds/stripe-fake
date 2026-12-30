@@ -40,6 +40,18 @@ final readonly class PlaceRules
     private const STATES = [
         'AU' => 'ACT|NSW|NT|QLD|SA|TAS|VIC|WA|Australian Capital Territory|New South Wales|Northern Territory|Queensland|South Australia|Tasmania|Victoria|Western Australia',
         'CA' => 'AB|BC|MB|NB|NL|NS|NT|NU|ON|PE|QC|SK|YT|Alberta|British Columbia|Manitoba|New Brunswick|Newfoundland and Labrador|Nova Scotia|Northwest Territories|Nunavut|Ontario|Prince Edward Island|Quebec|Québec|Saskatchewan|Yukon',
+        'ES' => 'A|AB|AL|AV|B|BA|BI|BU|C|CA|CC|CE|CO|CR|CS|CU|GC|GI|GR|GU|H|HU|J|L|LE|LO|LU|M|MA|ML|MU|NA|O|OR|P|PM|PO|S|SA|SE|SG|SO|SS|T|TE|TF|TO|V|VA|VI|Z|ZA|A Coruna|A Coruña|Alava|Albacete|Alicante|Almeria|Almería|Araba'
+            .'|Asturias|Avila|Badajoz|Baleares|Barcelona|Burgos|Cadiz|Cantabria|Castellón|Ceuta|Ciudad Real|Cordoba|Cuenca|Cáceres|Cádiz|Córdoba|Gerona|Gipuzkoa|Girona|Granada|Guadalajara|Guipuzcoa|Guipúzcoa|Huelva'
+            .'|Huesca|Illes Balears|Islas Baleares|Jaén|La Coruña|La Rioja|Las Palmas|León|Lleida|Lugo|Lérida|Madrid|Malaga|Melilla|Murcia|Málaga|Navarra|Orense|Ourense|Palencia|Pontevedra|Salamanca'
+            .'|Santa Cruz de Tenerife|Segovia|Sevilla|Soria|Tarragona|Teruel|Toledo|Valencia|Valladolid|València|Vizcaya|Zaragoza|Álava|Ávila',
+        'HK' => 'HK|KL|NT|Hong Kong|Hong Kong Island|Kowloon|New Territories',
+        'IT' => 'AG|AL|AN|AO|AP|AQ|AR|AT|AV|BA|BG|BI|BL|BN|BO|BR|BS|BT|BZ|CA|CB|CE|CH|CI|CL|CN|CO|CR|CS|CT|CZ|EN|FC|FE|FG|FI|FM|FR|GE|GO|GR|IM|IS|KR|LC|LE|LI|LO|LT|LU|MB|MC|ME|MI|MN|MO|MS|MT|NA|NO|NU|OG|OR|OT|PA|PC|PD|PE|PG'
+            .'|PI|PN|PO|PR|PT|PU|PV|PZ|RA|RC|RE|RG|RI|RM|RN|RO|SA|SI|SO|SP|SR|SS|SU|SV|TA|TE|TN|TO|TP|TR|TS|TV|UD|VA|VB|VC|VE|VI|VR|VS|VT|VV|Agrigento|Alessandria|Ancona|Aosta|Arezzo|Ascoli Piceno|Asti|Avellino|Bari'
+            .'|Barletta-Andria-Trani|Belluno|Benevento|Bergamo|Biella|Bologna|Bolzano|Brescia|Brindisi|Cagliari|Caltanissetta|Campobasso|Carbonia-Iglesias|Caserta|Catania|Catanzaro|Chieti|Como|Cosenza|Cremona|Crotone'
+            .'|Cuneo|Enna|Fermo|Ferrara|Firenze|Foggia|Forli-Cesena|Forlì-Cesena|Genova|Gorizia|Grosseto|Imperia|Isernia|L\'Aquila|La Spezia|Latina|Lecce|Lecco|Livorno|Lodi|Lucca|Macerata|Mantova|Massa-Carrara|Matera'
+            .'|Medio Campidano|Messina|Milano|Modena|Monza e Brianza|Napoli|Novara|Nuoro|Ogliastra|Olbia-Tempio|Oristano|Padova|Palermo|Parma|Pavia|Perugia|Pesaro e Urbino|Pescara|Piacenza|Pisa|Pistoia|Pordenone|Potenza'
+            .'|Prato|Ragusa|Ravenna|Reggio Calabria|Reggio Emilia|Rieti|Rimini|Roma|Rovigo|Salerno|Sassari|Savona|Siena|Siracusa|Sondrio|Sud Sardegna|Taranto|Teramo|Terni|Torino|Trapani|Trento|Treviso|Trieste|Udine'
+            .'|Varese|Venezia|Verbano-Cusio-Ossola|Vercelli|Verona|Vicenza|Viterbo',
         'US' => 'AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|AA|AE|AP|AS|FM|GU|MH|MP|PR|PW|VI'
             .'|Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|District of Columbia|Florida|Georgia|Hawaii|Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland|Massachusetts|Michigan'
             .'|Minnesota|Mississippi|Missouri|Montana|Nebraska|Nevada|New Hampshire|New Jersey|New Mexico|New York|North Carolina|North Dakota|Ohio|Oklahoma|Oregon|Pennsylvania|Rhode Island|South Carolina|South Dakota|Tennessee'

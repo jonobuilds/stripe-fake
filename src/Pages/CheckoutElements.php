@@ -162,7 +162,7 @@ final readonly class CheckoutElements
         $answer = Html::text($asked, 'answer');
         if (($asked['approved'] ?? false) !== true && CardForm::needsApproval($card, $takesMoney)) {
             if ($answer === '') {
-                return ['approve' => TestCards::isKnown($card) ? PaymentTypes::CARD : CardForm::nameOf($way), 'what' => $takesMoney ? 'To pay: '.Html::money($this->checkout->basketOf($session->id)->total(), $session->text('currency') ?? '') : 'To save it for later payments.'];
+                return ['approve' => TestCards::isKnown($card) ? PaymentTypes::CARD : CardForm::nameOf($way), 'what' => $takesMoney ? Words::in('To pay: {amount}', ['amount' => Html::money($this->checkout->basketOf($session->id)->total(), $session->text('currency') ?? '')]) : Words::in('To save it for later payments.')];
             }
             if ($answer === 'refuse') {
                 if ($takesMoney) {
@@ -221,7 +221,7 @@ final readonly class CheckoutElements
     private function show(Record $session): array
     {
         $currency = $session->text('currency') ?? '';
-        $money = fn (int $amount): array => ['minorUnitsAmount' => $amount, 'amount' => ChargeLimits::written($amount, $currency)];
+        $money = fn (int $amount): array => ['minorUnitsAmount' => $amount, 'amount' => Words::amount(ChargeLimits::written($amount, $currency))];
         $basket = $this->checkout->basketOf($session->id);
         [$onTop, $inside] = self::taxes($basket->breakdown()['taxes']);
         $details = $basket->details();

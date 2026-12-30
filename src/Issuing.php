@@ -21,6 +21,8 @@ final readonly class Issuing implements Endpoints
 
     private const HOLDER = 'issuing.cardholder';
 
+    private const NEEDED = ['individual.first_name', 'individual.last_name', 'individual.card_issuing.user_terms_acceptance.date', 'individual.card_issuing.user_terms_acceptance.ip'];
+
     private const DESIGN = 'issuing.personalization_design';
 
     private const BUNDLE = 'issuing.physical_bundle';
@@ -52,7 +54,7 @@ final readonly class Issuing implements Endpoints
 
     private Resource $designs;
 
-    public function __construct(private Library $library, private Events $events)
+    public function __construct(private Library $library, private Events $events, private IssuingRules $rules)
     {
         $path = self::PATH;
         $this->holders = new Resource(
@@ -152,7 +154,7 @@ final readonly class Issuing implements Endpoints
 
         return [
             ...$this->checkHolder($given),
-            'requirements' => ['disabled_reason' => null, 'past_due' => []],
+            'requirements' => self::requirements($this->rules->checksCardholders ? $this->missing($given) : []),
             'spending_controls' => self::controls(is_array($given['spending_controls'] ?? null) ? $given['spending_controls'] : [], [], []),
             'status' => $given['status'] ?? 'active',
             'type' => $given['type'] ?? 'individual',
@@ -171,10 +173,41 @@ final readonly class Issuing implements Endpoints
         $needed = $holder->map('requirements')['past_due'] ?? [];
         $missing = array_values(array_filter(is_array($needed) ? $needed : [], fn (mixed $field): bool => is_string($field) && ! self::isGiven($given, $field)));
         if ($missing !== $needed) {
-            $values['requirements'] = ['disabled_reason' => $missing === [] ? null : 'requirements.past_due', 'past_due' => $missing];
+            $values['requirements'] = self::requirements($missing);
         }
 
         return [...$values, 'spending_controls' => self::controls(is_array($given['spending_controls'] ?? null) ? $given['spending_controls'] : [], $holder->map('spending_controls'), [])];
+    }
+
+    /**
+     * @param  list<string>  $missing
+     * @return array{disabled_reason: string|null, past_due: list<string>}
+     */
+    private static function requirements(array $missing): array
+    {
+        return ['disabled_reason' => $missing === [] ? null : 'requirements.past_due', 'past_due' => $missing];
+    }
+
+    /**
+     * What Stripe still needs before it activates cards of a person.
+     *
+     * @link https://docs.stripe.com/issuing/cards/virtual/issue-cards#individual-type-cardholder-requirements
+     *
+     * @param  array<string, mixed>  $given
+     * @return list<string>
+     */
+    private function missing(array $given): array
+    {
+        return ($given['type'] ?? 'individual') === 'individual' ? array_values(array_filter(self::NEEDED, fn (string $field): bool => ! self::isGiven($given, $field))) : [];
+    }
+
+    /** "Past-due requirements block card activation." @link https://docs.stripe.com/issuing/cards/physical/issue-cards#activate-the-card */
+    private function ensureComplete(mixed $holder): void
+    {
+        $missing = $holder instanceof Record ? $holder->map('requirements')['past_due'] ?? [] : [];
+        if ($holder instanceof Record && is_array($missing) && $missing !== []) {
+            throw StripeError::rule("The cards of {$holder->id} cannot be active yet, because Stripe still needs: ".implode(', ', array_filter($missing, is_string(...))).'.', 'status');
+        }
     }
 
     /**
@@ -242,6 +275,9 @@ final readonly class Issuing implements Endpoints
         $holder = isset($given['cardholder']) || $replaced === null
             ? $this->library->record(self::HOLDER, $id = is_string($given['cardholder'] ?? null) ? $given['cardholder'] : throw StripeError::missingParameter('cardholder'), $request->account()) ?? throw StripeError::noSuch(400, 'issuing cardholder', $id, 'cardholder')
             : $replaced->values['cardholder'];
+        if (($given['status'] ?? null) === 'active') {
+            $this->ensureComplete($holder);
+        }
         $isPhysical = $given['type'] === 'physical';
         $given['personalization_design'] = $this->designOf($given, $isPhysical, $request->account());
         $isSameNumber = $replaced !== null && in_array($given['replacement_reason'] ?? null, ['damaged', 'expired'], true);
@@ -307,7 +343,16 @@ final readonly class Issuing implements Endpoints
         if ($replaced !== null) {
             $this->cancelReplaced($replaced);
         }
+        if ($status === 'active' && $card->text('status') === 'inactive') {
+            $this->ensureComplete($card->values['cardholder']);
+        }
         $values = Input::merge($card->values, array_diff_key($given, ['pin' => 1]));
+        if ($status === 'active') {
+            $values['_wrongOnlinePins'] = 0;
+        }
+        if (isset($given['pin'])) {
+            $values['_wrongOfflinePins'] = 0;
+        }
 
         return [
             ...$values,

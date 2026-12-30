@@ -23,6 +23,12 @@ final readonly class BillingDetails
      */
     public function __construct(private array $contact = [], private array $address = []) {}
 
+    /** Some of Stripe's test cards come with an address, because the check of it does not pass. */
+    public static function ofTestCard(string $name): self
+    {
+        return new self([], TestCards::address($name));
+    }
+
     /** @param  bool  $hasTaxId  Whether the type of the payment method takes a tax_id, which Stripe otherwise refuses. */
     public function with(Parameters $params, bool $hasTaxId = false): self
     {
@@ -48,6 +54,19 @@ final readonly class BillingDetails
     public function taxId(): ?string
     {
         return $this->contact['tax_id'] ?? null;
+    }
+
+    public function withTaxId(string $taxId): self
+    {
+        return new self(['tax_id' => $taxId] + $this->contact, $this->address);
+    }
+
+    /** Stripe shows only the digits for Pix. Checked in Stripe test mode on 2026-12-30. */
+    public function withDigits(): self
+    {
+        $taxId = $this->taxId();
+
+        return $taxId === null ? $this : new self(['tax_id' => (string) preg_replace('/\D/', '', $taxId)] + $this->contact, $this->address);
     }
 
     /** Whether it has this part, such as name or address. */
@@ -115,6 +134,7 @@ final readonly class BillingDetails
             $value = $given->string($name) ?? $current[$name] ?? '';
             if ($name === 'country' && $value !== '') {
                 $this->ensureCountry($value, $given);
+                $value = strtoupper($value); // Checked in Stripe test mode on 2026-12-30.
             }
             $current[$name] = $value;
         }
@@ -126,9 +146,6 @@ final readonly class BillingDetails
     {
         if (preg_match('/^[a-z]{2}$/i', $country) !== 1) {
             throw StripeError::refusedValue("The country '{$country}' is unknown. Use a two-letter code, such as GB.", $given->name('country'));
-        }
-        if (strtoupper($country) !== $country) {
-            throw $given->unsupported("the country '{$country}' in lowercase");
         }
     }
 }

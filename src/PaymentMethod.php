@@ -44,6 +44,15 @@ final class PaymentMethod
     /** What the customer agreed to when it was saved. */
     public ?string $mandate = null;
 
+    /** Whether the customer has agreed to the debits of later invoices too, so that Stripe takes them by itself. For Canada. */
+    public bool $paysBills = false;
+
+    /** The most that a payment without the customer may take, when the mandate has a limit that Stripe keeps to. */
+    public ?int $mandateLimit = null;
+
+    /** Whether each payment has to take exactly that. */
+    public bool $isMandateFixed = false;
+
     /** The bank account that Stripe saved instead of it, as for iDEAL. */
     public ?string $generatedAccount = null;
 
@@ -77,6 +86,9 @@ final class PaymentMethod
     /** The end of the number that the bank gave to the renewed card. */
     public ?string $renewedAs = null;
 
+    /** @var array<string, string|null> What the application said about a bank account that it named by number. Null when it was made from a token. */
+    public ?array $holder = null;
+
     public int $expiryMonth = 12;
 
     public int $expiryYear;
@@ -102,17 +114,49 @@ final class PaymentMethod
     public function type(): string
     {
         return match (true) {
-            $this->presented !== null => $this->testCard === TestCards::INTERAC ? PaymentTypes::INTERAC : PaymentTypes::PRESENT,
+            $this->presented !== null => $this->testCard === TestCards::INTERAC || $this->presented->isInterac ? PaymentTypes::INTERAC : PaymentTypes::PRESENT,
             TestBankAccounts::isKnown($this->testCard) => TestBankAccounts::type($this->testCard),
             $this->testCard === PaymentTypes::CASH, RedirectMethods::isKnown($this->testCard) => $this->testCard,
             default => PaymentTypes::CARD,
         };
     }
 
+    /**
+     * The month and year that the card has from now on. The codes come from Stripe test mode, checked on 2026-12-28.
+     *
+     * @return array{int, int}
+     */
+    public function expiry(Parameters $params): array
+    {
+        $month = $params->string('exp_month') ?? (string) $this->expiryMonth;
+        $year = $params->string('exp_year') ?? (string) $this->expiryYear;
+        foreach (['exp_month' => $month, 'exp_year' => $year] as $name => $value) {
+            if (preg_match('/^[0-9]{1,4}$/', $value) !== 1) {
+                throw $params->unsupported("the {$name} '{$value}'");
+            }
+        }
+        $year = (int) $year < 100 ? 2000 + (int) $year : (int) $year;
+        [$thisYear, $thisMonth] = [(int) date('Y', Clock::now()), (int) date('n', Clock::now())];
+        if ($year > $thisYear + 20) {
+            throw $params->unsupported("the exp_year {$year}, which is so far away that Stripe may refuse it");
+        }
+        if ($year < $thisYear) {
+            throw StripeError::invalidExpiry('year');
+        }
+        if ((int) $month < 1 || (int) $month > 12 || ($year === $thisYear && (int) $month < $thisMonth)) {
+            throw StripeError::invalidExpiry('month');
+        }
+
+        return [(int) $month, $year];
+    }
+
     /** Whether nobody has shown yet that this bank account is theirs. */
     public function isUnverified(): bool
     {
-        return TestBankAccounts::isUnverified($this->testCard) && ! $this->isVerified;
+        // One that is named by its number has to be verified in the United States and in Canada.
+        // @link https://docs.stripe.com/payments/ach-direct-debit/accept-a-payment?payment-ui=direct-api
+        // @link https://docs.stripe.com/payments/acss-debit/accept-a-payment?payment-ui=direct-api
+        return ! $this->isVerified && (TestBankAccounts::isUnverified($this->testCard) || ($this->holder !== null && in_array($this->type(), [PaymentTypes::BANK_ACCOUNT, PaymentTypes::ACSS], true)));
     }
 
     /** @link https://docs.stripe.com/api/payment_methods/detach It is permanent. */
@@ -151,7 +195,7 @@ final class PaymentMethod
 
         return [
             'brand' => $brand,
-            'checks' => [...$this->billingDetails->checks('pass'), 'cvc_check' => $check],
+            'checks' => $this->checks('pass', $check),
             'country' => $country,
             'exp_month' => $this->expiryMonth,
             'exp_year' => $this->expiryYear,
@@ -210,7 +254,7 @@ final class PaymentMethod
             'type' => $this->type(),
             'allow_redisplay' => $this->allowRedisplay,
             'customer_account' => null,
-        ], $version) + ($this->sharedToken === null ? [] : ['shared_payment_granted_token' => $this->sharedToken]); // Every API version shows it, and the specification of none.
+        ], $version) + ['shared_payment_granted_token' => $this->sharedToken]; // Every API version shows it, and the specification of none.
     }
 
     /**
@@ -223,6 +267,21 @@ final class PaymentMethod
         return array_intersect_key($this->card(), array_flip(['brand', 'country', 'display_brand', 'exp_month', 'exp_year', 'fingerprint', 'funding', 'last4', 'networks', 'wallet']));
     }
 
+    /**
+     * What the bank says about the address and the security code. Some test cards fail a check.
+     *
+     * @return array<string, string|null>
+     */
+    public function checks(string $address, string $code): array
+    {
+        $checks = [...$this->billingDetails->checks($address), 'cvc_check' => $code];
+        foreach (TestCards::failedChecks($this->testCard) as $name => $result) {
+            $checks[$name] = ($checks[$name] ?? null) === 'pass' ? $result : $checks[$name] ?? null;
+        }
+
+        return $checks;
+    }
+
     /** @return array<string, mixed> */
     private function card(): array
     {
@@ -232,7 +291,7 @@ final class PaymentMethod
         return [
             'brand' => $brand,
             'checks' => $this->generatedBy === null
-                ? [...$this->billingDetails->checks($check), 'cvc_check' => $check]
+                ? $this->checks($check, $check)
                 : ['address_line1_check' => null, 'address_postal_code_check' => null, 'cvc_check' => null], // A reader asks for neither.
             'country' => $country,
             'exp_month' => $this->expiryMonth,
@@ -245,8 +304,8 @@ final class PaymentMethod
                 'setup_attempt' => $this->generatedBy->setupAttempt,
             ],
             'last4' => $this->renewedAs ?? $last4,
-            'networks' => ['available' => [$brand], 'preferred' => null],
-            'three_d_secure_usage' => ['supported' => true],
+            'networks' => ['available' => TestCards::networks($this->testCard), 'preferred' => null],
+            'three_d_secure_usage' => ['supported' => TestCards::is3ds($this->testCard)],
             'wallet' => $this->inWallet(),
             // The specification names three brands differently here.
             'display_brand' => ['amex' => 'american_express', 'diners' => 'diners_club', 'unionpay' => 'union_pay'][$brand] ?? $brand,

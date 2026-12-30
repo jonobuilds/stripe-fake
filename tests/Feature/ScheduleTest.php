@@ -430,7 +430,7 @@ it('announces the end of a schedule a week before', function (Closure $phase, bo
     expect(in_array('subscription_schedule.expiring', $events, true))->toBe($isAnnounced)
         ->and($events)->toContain('subscription_schedule.released');
 })->with([
-    'after a week' => [fn () => ['items' => [['price' => weekly()]], 'end_date' => time() + 7 * DAY], true],
+    'after a week' => [fn () => ['items' => [['price' => weekly()]]] + (Version::isBefore('2025-07-30.basil') ? ['iterations' => 1] : ['duration' => ['interval' => 'week', 'interval_count' => 1]]), true], // A second later is no longer a week before.
     'not after a day' => [fn () => ['items' => [['price' => stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 100, 'recurring' => ['interval' => 'day'], 'product_data' => ['name' => 'Day']])->id]], 'end_date' => time() + DAY], false],
     'not within a period' => [fn () => ['items' => [['price' => monthly()]], 'end_date' => time() + 10 * DAY], false], // Checked with a test clock in Stripe test mode on 2026-12-28.
 ]);

@@ -13,8 +13,10 @@ use JonoBuilds\StripeFake\Checkout;
 use JonoBuilds\StripeFake\Clock;
 use JonoBuilds\StripeFake\Events;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\ExchangeRates;
 use JonoBuilds\StripeFake\Inside;
 use JonoBuilds\StripeFake\Library;
+use JonoBuilds\StripeFake\Mandates;
 use JonoBuilds\StripeFake\Onboarding;
 use JonoBuilds\StripeFake\PaymentIntent;
 use JonoBuilds\StripeFake\PaymentIntents;
@@ -34,6 +36,8 @@ use JonoBuilds\StripeFake\StripeError;
 final readonly class Pages
 {
     private const SHOWN = ['jpg' => 'image/jpeg', 'png' => 'image/png', 'gif' => 'image/gif', 'pdf' => 'application/pdf'];
+
+    private BankScreen $banks;
 
     private CheckoutScreen $checkoutScreen;
 
@@ -56,8 +60,11 @@ final readonly class Pages
         Inside $inside,
         Onboarding $onboarding,
         Accounts $accounts,
+        ExchangeRates $rates,
+        private Mandates $mandates,
     ) {
-        $this->dashboard = new DashboardScreen($library, $accounts, $inside, $events);
+        $this->banks = new BankScreen($inside);
+        $this->dashboard = new DashboardScreen($library, $accounts, $inside, $events, $rates);
         $this->checkoutScreen = new CheckoutScreen($library, $checkout);
         $this->invoices = new InvoiceScreen($library, $payments);
         $this->onboarding = new OnboardingScreen($onboarding);
@@ -119,6 +126,21 @@ final readonly class Pages
             $one = $this->payments->onAnyAccount($match[1]) ?? $this->setups->onAnyAccount($match[1]);
 
             return $one === null ? null : fn (string $method, array $query, array $form): Answer => $this->authenticate($one, $method, $form);
+        }
+        if (preg_match('#^/microdeposits/([^/]+)$#', $path, $match) === 1) {
+            $one = $this->payments->onAnyAccount($match[1]) ?? $this->setups->onAnyAccount($match[1]);
+
+            return $one === null ? null : fn (string $method, array $query, array $form): Answer => $this->banks->microdeposits($one, $method, $form, $this->events->version());
+        }
+        if (preg_match('#^/bank_transfers/([^/]+)$#', $path, $match) === 1) {
+            $payment = $this->payments->onAnyAccount($match[1]);
+
+            return $payment === null ? null : fn (string $method, array $query, array $form): Answer => $this->banks->transfer($payment, $method, $form, $this->events->version());
+        }
+        if (preg_match('#^/mandates/([^/]+)$#', $path, $match) === 1) {
+            $mandate = $this->mandates->onAnyAccount($match[1]);
+
+            return $mandate === null ? null : fn (): Answer => $this->banks->mandate($mandate);
         }
         if (str_starts_with($path, '/b/')) {
             $link = $this->withAddress('payment_link', 'url', 'https://buy.stripe.com/'.substr($path, 3));
@@ -187,6 +209,7 @@ final readonly class Pages
     private function authenticate(PaymentIntent|SetupIntent $of, string $method, array $form): Answer
     {
         $name = $of instanceof PaymentIntent ? 'payment_intent' : 'setup_intent';
+        Words::speak('auto');
         $shown = $of->toArray($this->events->version());
         $type = $of instanceof PaymentIntent ? $this->payments->methodOf($of)?->type() ?? 'card' : $this->setups->typeOf($of);
         $back = Html::text($shown, 'next_action.redirect_to_url.return_url');
@@ -195,7 +218,7 @@ final readonly class Pages
             return Html::say('There is nothing to approve', 'The status is '.$of->status.'.');
         }
         if ($method !== 'POST') {
-            return CardForm::approve(RedirectMethods::isKnown($type) ? $type : 'card', $of instanceof PaymentIntent ? 'To pay: '.Html::money($of->amount, $of->currency) : 'To save it for later payments.', takesMoney: $of instanceof PaymentIntent);
+            return CardForm::approve(RedirectMethods::isKnown($type) ? $type : 'card', $of instanceof PaymentIntent ? Words::in('To pay: {amount}', ['amount' => Html::money($of->amount, $of->currency)]) : Words::in('To save it for later payments.'), takesMoney: $of instanceof PaymentIntent);
         }
         $browser = $of instanceof PaymentIntent ? new Browser($this->payments, $of->id) : new BrowserSetup($this->setups, $of->id);
         try {

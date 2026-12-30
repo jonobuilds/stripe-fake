@@ -21,7 +21,7 @@ final class CardForm
     public const NAMES = [
         'card' => 'Card', 'us_bank_account' => 'US bank account', 'bacs_debit' => 'Bacs Direct Debit', 'sepa_debit' => 'SEPA Direct Debit', 'acss_debit' => 'Canadian pre-authorized debit',
         'au_becs_debit' => 'BECS Direct Debit', 'nz_bank_account' => 'New Zealand BECS Direct Debit', 'affirm' => 'Affirm', 'afterpay_clearpay' => 'Afterpay (Clearpay)', 'alipay' => 'Alipay',
-        'alma' => 'Alma', 'amazon_pay' => 'Amazon Pay', 'bancontact' => 'Bancontact', 'billie' => 'Billie', 'bizum' => 'Bizum', 'blik' => 'BLIK', 'boleto' => 'Boleto', 'cashapp' => 'Cash App Pay',
+        'alma' => 'Alma', 'amazon_pay' => 'Amazon Pay', 'apple_pay' => 'Apple Pay', 'cartes_bancaires' => 'Cartes Bancaires', 'google_pay' => 'Google Pay', 'jcb' => 'JCB', 'bancontact' => 'Bancontact', 'billie' => 'Billie', 'bizum' => 'Bizum', 'blik' => 'BLIK', 'boleto' => 'Boleto', 'cashapp' => 'Cash App Pay',
         'crypto' => 'Stablecoins', 'eps' => 'EPS', 'fpx' => 'FPX', 'grabpay' => 'GrabPay', 'ideal' => 'iDEAL', 'kakao_pay' => 'Kakao Pay', 'klarna' => 'Klarna', 'konbini' => 'Konbini',
         'kr_card' => 'Korean card', 'link' => 'Link', 'mb_way' => 'MB WAY', 'mobilepay' => 'MobilePay', 'multibanco' => 'Multibanco', 'naver_pay' => 'Naver Pay', 'oxxo' => 'OXXO',
         'p24' => 'Przelewy24', 'pay_by_bank' => 'Pay by Bank', 'payco' => 'PAYCO', 'paynow' => 'PayNow', 'paypal' => 'PayPal', 'paypay' => 'PayPay', 'payto' => 'PayTo', 'pix' => 'Pix',
@@ -38,14 +38,14 @@ final class CardForm
         $number = (string) preg_replace('/[\s-]+/', '', Html::text($form, 'number'));
         $name = TestCards::fromNumber($number);
         if ($name === null) {
-            throw new Refused($number === '' ? 'Type a card number, such as 4242 4242 4242 4242.' : 'This is not a test card that stripe-fake knows. Use a number from docs.stripe.com/testing, such as 4242 4242 4242 4242.');
+            throw new Refused(Words::language() !== 'en' ? Words::in($number === '' ? 'Your card number is incomplete.' : 'Your card number is invalid.') : ($number === '' ? 'Type a card number, such as 4242 4242 4242 4242.' : 'This is not a test card that stripe-fake knows. Use a number from docs.stripe.com/testing, such as 4242 4242 4242 4242.'));
         }
-        [$month, $year] = self::expiry($form) ?? throw new Refused('Type the month and year in which the card expires, such as 12/34.');
+        [$month, $year] = self::expiry($form) ?? throw new Refused(Words::language() !== 'en' ? Words::in('The expiry date is incomplete.') : 'Type the month and year in which the card expires, such as 12/34.');
         if ($year * 12 + $month < (int) date('Y', Clock::now()) * 12 + (int) date('n', Clock::now())) {
-            throw new Refused('This card has expired. Type a date in the future, such as 12/34.');
+            throw new Refused(Words::language() !== 'en' ? Words::in('The expiry date is in the past.') : 'This card has expired. Type a date in the future, such as 12/34.');
         }
         if (preg_match('/^\d{3,4}$/', Html::text($form, 'cvc')) !== 1) {
-            throw new Refused('Type the security code of the card, which can be any 3 digits.');
+            throw new Refused(Words::language() !== 'en' ? Words::in('The security code is incomplete.') : 'Type the security code of the card, which can be any 3 digits.');
         }
 
         return $name;
@@ -76,13 +76,13 @@ final class CardForm
         $isCard = ! RedirectMethods::isKnown($method);
         $by = $isCard ? 'the bank' : self::nameOf($method);
 
-        return Html::page('Approve', '<div class="box"><h1>'.Html::e($isCard ? 'Authenticate your card' : ($takesMoney ? "Pay with {$by}" : "Save {$by} for later payments")).'</h1><p>'.Html::e($what).'</p>'
+        return Html::page('Approve', '<div class="box"><h1>'.Html::e($isCard ? Words::in('Authenticate your card') : Words::in($takesMoney ? 'Pay with {name}' : 'Save {name} for later payments', ['name' => $by])).'</h1><p>'.Html::e($what).'</p>'
             .'<p class="soft">Here the page of '.Html::e($by).' would open. Choose what the customer does there.</p>'
-            ."<form method=\"post\">{$hidden}<div class=\"actions\"><button class=\"main\" name=\"do\" value=\"approve\">Approve</button><button name=\"do\" value=\"refuse\">Refuse</button></div></form></div>", isNarrow: true);
+            ."<form method=\"post\">{$hidden}<div class=\"actions\"><button class=\"main\" name=\"do\" value=\"approve\">".Html::e(Words::in('Approve')).'</button><button name="do" value="refuse">'.Html::e(Words::in('Refuse')).'</button></div></form></div>', isNarrow: true);
     }
 
     public static function nameOf(string $type): string
     {
-        return self::NAMES[$type] ?? $type;
+        return Words::in(self::NAMES[$type] ?? $type);
     }
 }

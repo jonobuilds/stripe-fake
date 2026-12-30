@@ -59,6 +59,18 @@ final readonly class SubscriptionItem
         return new self($this->price, $this->quantity, $this->metadata, $this->created, $this->id, $debits, $this->discounts, $this->taxRates, $this->countsFrom);
     }
 
+    /** With what the same item was billed, and from when its use counts. */
+    public function billedAs(self $other): self
+    {
+        return new self($this->price, $this->quantity, $this->metadata, $this->created, $this->id, $other->debits, $this->discounts, $this->taxRates, $other->countsFrom);
+    }
+
+    /** Until when it was billed. Zero when nothing of that is left. */
+    public function billedEnd(): int
+    {
+        return max([0, ...array_map(fn (Debit $debit): int => $debit->period['end'], $this->debits)]);
+    }
+
     /** @param  list<Discount>  $discounts */
     public function withDiscounts(array $discounts): self
     {

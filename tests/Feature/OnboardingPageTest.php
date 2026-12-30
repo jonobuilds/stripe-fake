@@ -127,12 +127,12 @@ it('says what is missing or wrong, and keeps the rest', function (array $change,
         ->and($page->body)->toContain($problem)->toContain('value="Rosen"')
         ->and(askOnboarding($server, 'GET', "/v1/accounts/{$id}")['details_submitted'])->toBeFalse();
 })->with([
-    'no first name' => [['first_name' => ' '], 'Fill in the first name.'],
-    'no category' => [['category' => ''], 'Fill in what the business does.'],
+    'no first name' => [['first_name' => ' '], 'Fill in this field: First name'],
+    'no category' => [['category' => ''], 'Fill in this field: What the business does'],
     'neither website nor description' => [['website' => ''], 'Fill in the website, or say what the business sells.'],
     'no website' => [['website' => 'books'], 'This is no address of a website.'],
     'no email' => [['email' => 'jenny'], 'This is no email address.'],
-    'a company without a name' => [['type' => 'company'], 'Fill in the name of the business.'],
+    'a company without a name' => [['type' => 'company'], 'Fill in this field: Business name'],
 ]);
 
 it('can ask for a document, or still be checking', function () {
@@ -280,7 +280,7 @@ it('takes the owners and directors of a company', function (string $made, string
     $browser(['do' => 'submit', 'type' => 'company', 'company_name' => 'Rosen Ltd', 'more' => ['company.tax_id' => '12345678']] + $someone('Ada', ['owner']) + SELLER);
 
     expect($without->body)->toContain('what they are in the company')
-        ->and($page->body)->toContain('Grace Hopper')->toContain('Owner, director')->toContain('value="Rosen Ltd"')
+        ->and($page->body)->toContain('Grace Hopper')->toContain('Owner, Director')->toContain('value="Rosen Ltd"')
         ->and($added)->toContain('Grace')->and($removed)->not->toContain('Grace')
         ->and($names())->toContain('Ada')->toContain('Jenny');
 })->with([['seller', '/v1/accounts/%s/persons', 'first_name'], ['sellerBelowV2', '/v2/core/accounts/%s/persons', 'given_name']]);
@@ -309,7 +309,7 @@ it('opens the dashboard of a connected account', function () {
         ->and($paid->body)->toContain('on its way')
         ->and($open("{$visit}&section=payouts-list")->body)->toContain('$12.50')
         ->and($refused->body)->toContain('does not allow this here')
-        ->and($open("{$visit}&section=account-management")->body)->toContain('ending in 6789')
+        ->and($open("{$visit}&section=account-management")->body)->toContain('•••• 6789')
         ->and($edit->headers['Location'])->toStartWith("/setup/c/{$id}/");
 });
 
@@ -328,7 +328,7 @@ it('shows a part of the dashboard in a frame', function () {
         ->and($payments->body)->toContain('Refund')
         ->and($frame('payments')->body)->toContain('refunded')
         ->and($frame('payouts')->body)->toContain('components[payouts][enabled]')
-        ->and($frame('tax-settings')->status)->toBe(404)
+        ->and($frame('sales-robot')->status)->toBe(404)
         ->and($script->body)->toContain('window.StripeConnect')->not->toContain('__COMPONENTS__');
 });
 
@@ -357,3 +357,23 @@ it('keeps what Stripe asks for later', function () {
         ->and($account['charges_enabled'])->toBeTrue()
         ->and($contents->body)->toBe('PICTURE');
 });
+
+// https://docs.stripe.com/api/v2/core/accounts/create#v2_create_accounts-identity-business_details-id_numbers-type
+it('keeps every number that Stripe asks for later, below v2 too', function (string $country, array $asked, array $company, array $person) {
+    $server = new Server;
+    $id = sellerBelowV2($server, ['identity' => ['country' => $country, 'entity_type' => 'company']]);
+    openOnboarding($server, onboardingLink($server, $id))(['do' => 'submit', 'type' => 'company', 'company_name' => 'Rosen Ltd', 'address' => ['line1' => 'address_full_match', 'city' => 'Austin', 'state' => 'TX', 'postal_code' => '78701']] + SELLER);
+    askOnboarding($server, 'POST', '/_fake', [['connectedAccount', $id], ['needsInformation', ...array_keys($asked)]], true);
+    openOnboarding($server, onboardingLink($server, $id))(['do' => 'submit', 'more' => $asked]);
+    $identity = askOnboarding($server, 'GET', "/v2/core/accounts/{$id}?include[0]=identity")['identity'];
+    $representative = askOnboarding($server, 'GET', "/v2/core/accounts/{$id}/persons")['data'][0];
+
+    expect(array_column($identity['business_details']['id_numbers'], 'type'))->toBe($company)
+        ->and(array_column($representative['id_numbers'], 'type'))->toBe($person)
+        ->and($identity['business_details']['id_numbers'][0] ?? [])->not->toHaveKey('value');
+})->with([
+    'Germany' => ['DE', ['company.tax_id' => 'HRB 1234', 'company.vat_id' => 'DE123456789', 'representative.id_number' => '12'], ['de_hrn', 'de_vat'], ['de_stn']],
+    'the United States' => ['US', ['company.tax_id' => '000000000', 'representative.ssn_last_4' => '0000', 'representative.id_number' => '000000000'], ['us_ein'], ['us_ssn_last_4', 'us_ssn']],
+    'Brazil' => ['BR', ['company.tax_id' => '1', 'representative.id_number' => '2'], ['br_cnpj'], ['br_cpf']],
+    'Thailand' => ['TH', ['company.registration_number' => '1', 'representative.id_number' => '2', 'representative.id_number_secondary' => 'JT1'], ['th_crn'], ['th_pin', 'th_lc']],
+]);

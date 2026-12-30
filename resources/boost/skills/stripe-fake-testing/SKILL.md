@@ -120,7 +120,7 @@ $stripe->verification($sessionId)->verifies(['first_name' => 'Ada']); // Identit
 $stripe->issuedCard($cardId)->requests(5000);                // Issuing. Returns issuing_authorization.request. Then answers(true) or timesOut()
 $stripe->issuedDispute($disputeId)->isWon();                 // or isLost()
 $bank = $stripe->connectBank($connectionsSessionId);         // Financial Connections. Then $bank->refreshesBalance(6000) and others
-$stripe->reportRun($runId)->succeeds();                      // or fails(). runScheduledQuery() is for Sigma
+$stripe->reportRun($runId)->succeeds();                      // or fails(). fileContent($id) reads the CSV. runScheduledQuery($title, $sql) runs the SQL of Sigma on the test
 $stripe->climateOrder($orderId)->isDelivered();              // or isDelayed(), isSubstituted() or isCanceled()
 $stripe->fundsBecomeAvailable();
 $stripe->payout($payoutId)->arrives();                       // or fails()
@@ -196,7 +196,7 @@ Call `chargesTax()` before a request with `automatic_tax`, give the customer an 
 
 Coupons, tax rates, one-off invoices, credit notes, quotes, usage and searching work in the same way. Search finds new objects at once.
 
-Create cards from test tokens such as `tok_visa`, or attach test cards such as `pm_card_visa`. Never use card numbers. Amounts have to reach Stripe's minimum, such as 30 for GBP and 50 for USD or EUR. When the amount does not matter to the test, call `$stripe->acceptsSmallAmounts()`.
+Create cards from test tokens such as `tok_visa`, or attach test cards such as `pm_card_visa`. Never use card numbers, unless the application sends them to Stripe itself: then call `$stripe->acceptsCardNumbers()`. When a test reads a fee or a net amount, call `$stripe->chargesFees(1.5, 20)` and `$stripe->settlesIn('gbp', ['usd' => 0.79])`. Name payment methods that the account does not have with `$stripe->switchesOff('klarna')`. Amounts have to reach Stripe's minimum, such as 30 for GBP and 50 for USD or EUR. When the amount does not matter to the test, call `$stripe->acceptsSmallAmounts()`.
 
 ## Payments from AI agents
 

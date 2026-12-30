@@ -364,3 +364,5 @@ function madeBy(string $type, string $currency, array $extra = []): PaymentInten
 {
     return stripe()->paymentIntents->create(array_filter(payingBy($type, $currency, $extra), fn (mixed $value): bool => $value !== null));
 }
+
+require_once __DIR__.'/pages.php';

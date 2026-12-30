@@ -45,7 +45,7 @@ final readonly class BrowserSetup
      */
     public function savesBankAccount(string $account): void
     {
-        if (! TestBankAccounts::isKnown($account) || TestBankAccounts::isUnverified($account)) {
+        if (! TestBankAccounts::isNamed($account) || TestBankAccounts::isUnverified($account)) {
             throw new StripeFakeException("'{$account}' is no bank account that browserSetup() can save. Use one such as ".implode(', ', TestBankAccounts::SUCCESS).'.');
         }
         $setup = $this->start($account);
@@ -84,8 +84,7 @@ final readonly class BrowserSetup
         if ($this->setups->typeOf($setup) === PaymentTypes::CARD) {
             $setup->authentication = ThreeDSecure::details(isPassed: true);
         }
-        $this->setups->succeed($setup);
-        $this->setups->announce($setup);
+        $this->setups->authenticated($setup);
     }
 
     /** @link https://docs.stripe.com/error-codes#setup-intent-authentication-failure PayPal, iDEAL and the like can have another code. */

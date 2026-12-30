@@ -7,7 +7,7 @@ namespace JonoBuilds\StripeFake;
 use Closure;
 
 /**
- * The money of an account, and everything that changed it. Stripe's fees depend on the account and the card, so the fake takes none.
+ * The money of an account, and everything that changed it. Stripe's fees depend on the account, so the test has to say them.
  *
  * @internal
  *
@@ -16,7 +16,7 @@ use Closure;
 final readonly class Balance implements Deadlines, Endpoints
 {
     /** What Stripe calls each type in its reports, when that is another word. */
-    private const REPORTED_AS = ['payment' => 'charge', 'adjustment' => 'dispute'];
+    private const REPORTED_AS = ['payment' => 'charge', 'adjustment' => 'dispute', 'payout_cancel' => 'payout_reversal', 'payout_failure' => 'payout_reversal'];
 
     private const DAYS_UNTIL_AVAILABLE = 7;
 
@@ -61,6 +61,65 @@ final readonly class Balance implements Deadlines, Endpoints
             'status' => $isAvailable ? 'available' : 'pending',
             'type' => $type,
         ]));
+    }
+
+    /**
+     * Money of a customer that comes or goes back. On your own account Stripe converts it and takes its fees. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/currencies/conversions
+     *
+     * @param  'dispute'|'failure'|'payment'|'refund'|'release'|'return'  $what
+     * @param  int  $amount  In the currency of the payment.
+     * @param  int  $earlier  What has moved of the same payment in this direction before, so that all parts together come to the whole.
+     * @param  string|null  $undoes  The ID of the transaction that it takes back.
+     * @param  int  $applicationFee  What your platform keeps on a connected account.
+     * @param  string|null  $settles  The currency that it is converted to, when that is not the one of your account.
+     */
+    public function move(string $what, string $id, string $type, string $source, int $amount, string $currency, ?string $description, ?string $account, bool $isAvailable = false, ?string $reported = null, int $earlier = 0, ?string $undoes = null, int $applicationFee = 0, ?string $settles = null): void
+    {
+        if ($account !== null) { // Its currency and its fees are its own.
+            $this->add($id, $type, $source, $amount, $currency, $description, $account, $isAvailable, $applicationFee, $reported);
+
+            return;
+        }
+        $undone = $undoes === null ? null : $this->library->record('balance_transaction', $undoes, null);
+        $given = $settles === null ? Settlement::rate($currency) : Settlement::between($currency, $settles);
+        $rate = $undone === null ? $given : $undone->values['exchange_rate'] ?? null;
+        $into = $undone?->text('currency') ?? $settles ?? ($rate === null ? $currency : Settlement::currency());
+        $converted = $undone === null
+            ? ($amount <=> 0) * ((int) round(($earlier + abs($amount)) * ($given ?? 1)) - (int) round($earlier * ($given ?? 1)))
+            : -$undone->number('amount');
+        $fees = match ($what) {
+            'payment' => Settlement::ofPayment($converted, $rate !== null),
+            'release' => Settlement::ofRelease(-$converted),
+            'dispute' => Settlement::ofDispute(),
+            'failure' => [...$this->feesOf($undone), ...Settlement::ofFailure()],
+            default => [],
+        };
+        $this->add($id, $type, $source, $converted, $into, $description, null, $isAvailable, 0, $reported);
+        $transaction = $this->library->record('balance_transaction', $id, null);
+        if ($transaction !== null) {
+            $fee = array_sum(array_column($fees, 0));
+            $transaction->values = [
+                'exchange_rate' => in_array($what, ['dispute', 'return'], true) ? null : $rate,
+                'fee' => $fee,
+                'fee_details' => array_map(fn (array $one): array => ['amount' => $one[0], 'application' => null, 'currency' => $into, 'description' => $one[1], 'type' => 'stripe_fee'], $fees),
+                'net' => $converted - $fee,
+            ] + $transaction->values;
+        }
+    }
+
+    /** @return list<array{int, string}> The fees that Stripe gives back when a bank debit fails. */
+    private function feesOf(?Record $transaction): array
+    {
+        $fees = [];
+        foreach ($transaction?->map('fee_details') ?? [] as $fee) {
+            if (is_array($fee) && is_int($fee['amount'] ?? null) && is_string($fee['description'] ?? null)) {
+                $fees[] = [-$fee['amount'], $fee['description']];
+            }
+        }
+
+        return $fees;
     }
 
     /**
@@ -127,7 +186,7 @@ final readonly class Balance implements Deadlines, Endpoints
             $amount = $status === 'none' ? 0 : $this->in($currency, $status === 'pending' ? 'pending' : 'available', $account);
 
             return ['amount' => $amount, 'currency' => $currency, ...($status === 'none' ? [] : ['source_types' => ['card' => $amount]])];
-        }, $currencies === [] ? ['usd'] : $currencies);
+        }, $currencies === [] ? [Settlement::currency()] : $currencies);
 
         return [
             'available' => $amounts('available'),

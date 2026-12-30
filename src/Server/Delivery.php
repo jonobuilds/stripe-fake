@@ -29,6 +29,9 @@ final class Delivery
 
     private ?string $error = null;
 
+    /** The whole response, for an event that Stripe reads the answer of. */
+    private string $response = '';
+
     /** @param  string|null  $endpoint  The ID of the endpoint that asked for it, or null when the server was told to forward everything. */
     public function __construct(
         public readonly WebhookEvent $event,
@@ -43,9 +46,9 @@ final class Delivery
         $this->attempts++;
     }
 
-    public function end(?int $status, ?string $error = null): void
+    public function end(?int $status, ?string $error = null, string $response = ''): void
     {
-        [$this->isOver, $this->status, $this->error] = [true, $status, $error];
+        [$this->isOver, $this->status, $this->error, $this->response] = [true, $status, $error, $response];
     }
 
     public function again(): void
@@ -58,6 +61,36 @@ final class Delivery
     public function isDelivered(): bool
     {
         return $this->status !== null && $this->status >= 200 && $this->status < 300;
+    }
+
+    /** Whether Stripe waits for the answer, for which an application has 2 seconds. @link https://docs.stripe.com/issuing/controls/real-time-authorizations */
+    public function isQuestion(): bool
+    {
+        return $this->event->type === 'issuing_authorization.request';
+    }
+
+    /**
+     * What the application said, or why Stripe cannot use it.
+     *
+     * @return array{array<array-key, mixed>|null, string}
+     */
+    public function said(): array
+    {
+        if ($this->status !== 200) {
+            return [null, 'webhook_timeout'];
+        }
+        [$head, $body] = explode("\r\n\r\n", $this->response, 2) + ['', ''];
+        if (preg_match('/^transfer-encoding:.*chunked/im', $head) === 1) {
+            [$rest, $body] = [$body, ''];
+            while (preg_match('/^([0-9a-f]+)[^\r\n]*\r\n/i', $rest, $match) === 1 && ($size = (int) hexdec($match[1])) > 0) {
+                $body .= substr($rest, strlen($match[0]), $size);
+                $rest = substr($rest, strlen($match[0]) + $size + 2);
+            }
+        }
+        $said = json_decode($body, true);
+
+        // "Stripe-Version: required"
+        return [is_array($said) && preg_match('/^stripe-version:\s*\d{4}-\d\d-\d\d(\.\w+)?\s*$/im', $head) === 1 ? $said : null, 'webhook_error'];
     }
 
     /** @return array<string, mixed> */
