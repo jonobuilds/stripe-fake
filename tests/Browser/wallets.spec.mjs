@@ -149,7 +149,7 @@ const SAVED = [
     ['blik', {'BLIK code': '123456'}, 'Complete'],
     ['boleto', {'CPF or CNPJ': '000.000.000-00', ...PERSON, ...HOME}, null],
     ['crypto', {}, 'Complete'],
-    ['payto', {}, 'Complete'],
+    ['payto', {PayID: 'ada+succeed@example.com', 'Full name': 'Ada'}, 'Complete'],
     ['pix', {'CPF or CNPJ': '000.000.000-00', ...PERSON}, 'Complete'],
     ['upi', {'Full name': 'Ada', ...HOME}, 'Complete'],
 ];
