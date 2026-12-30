@@ -58,6 +58,12 @@ final readonly class PlaceRules
             .'|Texas|Utah|Vermont|Virginia|Washington|West Virginia|Wisconsin|Wyoming|American Samoa|Guam|Northern Mariana Islands|Puerto Rico|Virgin Islands|Marshall Islands|Micronesia|Palau',
     ];
 
+    /** Whether it can be a country. The codes that ISO 3166 keeps for private use are not. */
+    public static function isCountry(string $code): bool
+    {
+        return preg_match('/^(?!AA|Q[M-Z]|X[A-Z]|ZZ)[A-Z]{2}$/', $code) === 1;
+    }
+
     /** @param  array<array-key, mixed>  $address */
     public static function ensure(array $address): void
     {

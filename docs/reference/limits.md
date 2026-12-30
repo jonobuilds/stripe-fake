@@ -37,7 +37,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 - Usage or an invoice that costs more than Stripe counts, 99,999,999,999,999 in the smallest unit of the currency. The test stops where Stripe does not document what happens then.
 - `payment_behavior=error_if_incomplete` or `pending_if_incomplete` for a change that an `unpaid` subscription is billed for at once. Stripe collects nothing from such a subscription, and does not say how these end. The test stops.
-- Prices with different intervals in one subscription, a trial that begins while a subscription is `past_due` or has metered prices, and `proration_date` when you resume one. The test stops.
+- A trial that begins while a subscription is `unpaid`. Stripe does not document what happens to its draft invoices, and the account used for the comparison never has such a subscription. The test stops.
 
 ### Tax
 
@@ -94,11 +94,11 @@ Most of the fake was compared with Stripe test mode, on every [API version that 
 - payments that stay `processing`, except direct debits
 - what the pages of the local server do, beyond the methods of the fake that they use: Connect onboarding, the dashboard of a connected account, and in the customer portal everything but cancelling and changing a plan
 - [payment methods that open a page](/guide/payment-methods#klarna-ideal-and-others-that-open-a-page) after the customer has gone there, for [some of them](/reference/unconfirmed#payment-methods-that-open-a-page)
-- `affirm`, `alma`, `boleto`, `cashapp`, `crypto`, `fpx`, `grabpay`, `konbini`, `mobilepay`, `oxxo`, `paynow`, `paypay`, `payto`, `promptpay`, `sequra`, `sunbit`, `swish` and `zip`, and direct debits in Australia and New Zealand
+- `alma`, `boleto`, `grabpay`, `konbini`, `mobilepay`, `paynow`, `paypay`, `payto`, `promptpay`, `sequra` and `swish`, and direct debits in Australia and New Zealand
 - refunds that fail later, for other payments than by card
 - connected accounts made with `/v1/accounts`, and the fees and transfers of subscriptions, invoices, Checkout and quotes. Those of payments, and accounts below `/v2`, were compared
-- the Stripe Tax API, reviews, webhook endpoints, payment method domains and configurations, and balance settings
-- payouts that fail or are reversed, and top-ups
+- reviews, which no test card opens
+- payouts and top-ups that fail, and payouts that are reversed
 - authorisations that expired
 - failed connections and rate limits
 - all of Issuing and Treasury, and the scheduled queries of Sigma, because the account used for the comparison does not have them

@@ -93,4 +93,6 @@ Events are read from Stripe's Events API, so no public webhook address is needed
 
 The stories about automatic tax are skipped unless the account has Stripe Tax with a registration in the United Kingdom only.
 
-They do not check connected accounts, which were compared by hand below `/v2`, nor application fees and transfers, which were compared by hand too, the Stripe Tax API, webhook endpoints, card payments that stay `processing`, an expired authorisation, which takes days, a failed connection or a rate limit.
+Some stories change settings, or need an account in the United States. They read the key of a [sandbox](https://docs.stripe.com/sandboxes) of its own from `STRIPE_SANDBOX_TEST_KEY`, and are skipped without it. Don't use an account whose settings matter: they change its webhook endpoints, payment method settings, balance settings, tax settings and tax registrations. The sandbox needs Stripe Tax with a head office in the United States, and a registration in California. Run these stories one at a time.
+
+They do not check connected accounts, which were compared by hand below `/v2`, nor application fees and transfers, which were compared by hand too, card payments that stay `processing`, an expired authorisation, which takes days, a failed connection or a rate limit.

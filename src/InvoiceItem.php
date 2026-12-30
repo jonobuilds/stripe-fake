@@ -98,8 +98,9 @@ final class InvoiceItem
      *
      * @param  Debit|null  $credits  What it gives back. Null when it costs something.
      * @param  list<array{discount: Discount, amount: int}>  $discounts  What is to come off the amount.
+     * @param  bool  $isForEnd  Whether it is for a subscription that ends earlier.
      */
-    public static function proration(Subscription $subscription, SubscriptionItem $item, Price $price, int $quantity, int $amount, string $description, int $start, int $end, ?Debit $credits, array $discounts = []): self
+    public static function proration(Subscription $subscription, SubscriptionItem $item, Price $price, int $quantity, int $amount, string $description, int $start, int $end, ?Debit $credits, array $discounts = [], bool $isForEnd = false): self
     {
         $proration = new self($subscription->customer, $price, $quantity, $amount - Periods::off($discounts), $subscription->account, $subscription->now());
         $proration->subscription = $subscription;
@@ -118,7 +119,7 @@ final class InvoiceItem
         if ($subscription->mode === BillingMode::Itemized) {
             $proration->itemize();
         }
-        $proration->creditedItems = $credits?->creditedByItem($subscription->isClassic());
+        $proration->creditedItems = $credits?->creditedByItem($subscription->isClassic() && ! $isForEnd);
 
         return $proration;
     }

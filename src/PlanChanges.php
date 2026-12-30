@@ -43,9 +43,9 @@ final readonly class PlanChanges
      * @link https://docs.stripe.com/billing/subscriptions/overview#subscription-statuses
      *
      * @param  Subscription  $changed  A copy, with everything changed but its items.
-     * @param  int  $oldEnd  When its period ended before that.
+     * @param  array<string, int>  $oldEnds  When the period of each item ended before that.
      */
-    public function ensurePossible(Subscription $changed, int $oldEnd, PlanChange $change, Parameters $params, ApiVersion $version): void
+    public function ensurePossible(Subscription $changed, array $oldEnds, PlanChange $change, Parameters $params, ApiVersion $version): void
     {
         $this->ensureSameUsageType($changed, $change);
         if ($changed->status === 'paused') {
@@ -54,9 +54,7 @@ final readonly class PlanChanges
         if (! in_array($changed->status, ['incomplete', 'unpaid'], true)) {
             return;
         }
-        $moved = $this->moveEnd($changed, $oldEnd, $change->proration !== 'none', $version);
-        [$prorations, $lines] = $this->prorate($changed, $change, $version);
-        $items = [...$moved, ...$prorations];
+        [$items, $lines] = $this->prorate($changed, $oldEnds, $change, $version);
         if ($changed->status === 'incomplete' && ($items !== [] || $lines !== [])) {
             throw StripeError::firstPaymentIsOpen();
         }
@@ -120,16 +118,14 @@ final readonly class PlanChanges
             return $this->applyInTrial($subscription, $before, $change, $isChanged, $params, $version);
         }
 
-        $moved = $this->moveEnd($subscription, $before->periodEnd, $change->proration !== 'none', $version);
-        [$prorations, $lines] = $this->prorate($subscription, $change, $version);
-        $prorations = [...$moved, ...$prorations];
+        [$prorations, $lines] = $this->prorate($subscription, $before->ends(), $change, $version);
         $fees = self::feesNow($subscription, $change);
         if ($this->isBilledNow($subscription, $change, $prorations, $lines)) {
             $lines = [...$this->withWaiting($subscription, [...$fees, ...$prorations], $change, startsPeriod: $lines !== []), ...$lines];
 
             return $this->bill($subscription, $before, $change, $lines, [...$fees, ...$prorations], $params, $version);
         }
-        foreach ($subscription->isClassic() ? [...$prorations, ...$fees] : [...$fees, ...$prorations] as $item) { // The invoice shows the newest first.
+        foreach ($subscription->isClassic() ? [...$this->toWait($subscription, $prorations), ...$fees] : [...$fees, ...$prorations] as $item) { // The invoice shows the newest first.
             $this->discounts->replace([], $item->discounts, $subscription->now());
             $this->billing->addItem($item);
         }
@@ -195,10 +191,14 @@ final readonly class PlanChanges
      *
      * @param  list<InvoiceItem>  $new  Oldest first, as the others.
      * @param  list<InvoiceItem>  $waiting
+     * @param  bool  $isRenewal  Which begins with the credits, as for every renewal. Checked in Stripe test mode on 2026-12-30.
      * @return list<InvoiceLine>
      */
-    public function together(Subscription $subscription, array $new, array $waiting): array
+    public function together(Subscription $subscription, array $new, array $waiting, bool $isRenewal = false): array
     {
+        if ($isRenewal && $subscription->isClassic()) {
+            return self::newestFirst([...array_values(array_filter($waiting, fn (InvoiceItem $item): bool => $item->created < $subscription->now())), ...$new, ...array_values(array_filter($waiting, fn (InvoiceItem $item): bool => $item->created >= $subscription->now()))], areCreditsFirst: true);
+        }
         $isFirst = fn (InvoiceItem $item): bool => $subscription->isClassic() && $item->created >= $subscription->now();
         $first = array_values(array_filter($waiting, $isFirst));
         $rest = array_values(array_filter($waiting, fn (InvoiceItem $item): bool => ! $isFirst($item)));
@@ -207,29 +207,37 @@ final readonly class PlanChanges
     }
 
     /**
-     * The current period ends earlier because the subscription does, or later again.
+     * The current period of the items that stay as they are ends earlier because the subscription does, or later again.
      *
      * @link https://docs.stripe.com/billing/subscriptions/cancel#cancel-at-specific-date
      *
+     * @param  array<string, int>  $oldEnds  Of each item.
+     * @param  list<string>  $replaced  The IDs of the items that are credited as a whole.
      * @return list<InvoiceItem>
      */
-    public function moveEnd(Subscription $subscription, int $oldEnd, bool $isProrated, ApiVersion $version): array
+    private function moveEnd(Subscription $subscription, array $oldEnds, array $replaced, bool $isProrated, ApiVersion $version): array
     {
-        $end = $subscription->periodEnd;
-        if ($end === $oldEnd || $subscription->isTrialPeriod()) {
+        $ends = $subscription->ends();
+        if ($subscription->isTrialPeriod() || $ends === $oldEnds) {
             return [];
         }
-        $isOlder = $subscription->isClassic();
-        if ($end > $oldEnd) {
-            return $isProrated ? $this->itemsOf($this->periods->parts($subscription, $oldEnd, $end, $version, isMore: true)) : [];
-        }
+        $times = [];
         $credits = [];
-        foreach ($isProrated ? $subscription->items : [] as $item) {
-            $credits = [...$credits, ...$this->credits($subscription, $item, $end, [$oldEnd, $subscription->length()], $isOlder)];
+        foreach ($subscription->items as $item) {
+            [$old, $new] = [$oldEnds[$item->id], $ends[$item->id]];
+            if (! $isProrated || in_array($item->id, $replaced, true)) {
+                continue;
+            }
+            if ($new > $old) {
+                $times[$item->id] = [$old, $new];
+            } elseif ($new < $old) {
+                $credits = [...$credits, ...$this->credits($subscription, $item, $new, [$old, $subscription->length()], $subscription->isClassic(), isForEnd: true)];
+            }
         }
-        $subscription->cutDebits($end);
+        $moved = $this->itemsOf($this->periods->parts($subscription, $times, $version, isMore: true));
+        $subscription->cutDebits();
 
-        return $credits;
+        return [...$moved, ...$credits];
     }
 
     /**
@@ -243,78 +251,113 @@ final readonly class PlanChanges
 
     /**
      * Changes the subscription, and says what that costs. A trial takes the place of a period that was billed, which Stripe credits and
-     * invoices at once in both billing modes. Checked in Stripe test mode on 2026-12-29.
+     * invoices at once in both billing modes. An item that changes is credited until its period would have ended, also when the subscription
+     * now ends earlier. Checked in Stripe test mode on 2026-12-30.
      *
      * @link https://docs.stripe.com/billing/subscriptions/trials
      *
+     * @param  array<string, int>  $oldEnds  When the period of each item ended before the request changed that of the subscription.
      * @return array{list<InvoiceItem>, list<InvoiceLine>} The prorations, oldest first, and the lines for a full period when one starts now.
      */
-    public function prorate(Subscription $subscription, PlanChange $change, ApiVersion $version): array
+    public function prorate(Subscription $subscription, array $oldEnds, PlanChange $change, ApiVersion $version): array
     {
         $isOlder = $subscription->isClassic();
         $old = $subscription->items;
         $isChanged = $this->changesPrice($old, $change->items);
-        $hasNewInterval = $old[0]->price->recurring !== $change->items[0]->price->recurring;
-        $starts = ($isOlder && ($change->restarts || $hasNewInterval || ($this->areFree($old) && $this->costs($change->items) > 0)))
-            || ($change->restarts && $isChanged) || $change->trialEnd !== null;
+        $hasNewInterval = Subscription::shortestOf($old)->price->recurring !== Subscription::shortestOf($change->items)->price->recurring;
+        $starts = ($isOlder && ($change->restarts || $hasNewInterval || ($this->areFree($old) && $this->costs($change->items) > 0))) || $change->trialEnd !== null;
         $now = $change->from ?? $subscription->now();
-        $period = [$subscription->periodEnd, $subscription->length()];
+        $length = $subscription->length();
+        $isReplaced = function (SubscriptionItem $item) use ($starts, $change): bool {
+            $new = $this->named($item->id, $change->items);
+
+            return $starts || $new === null || ! $new->costsTheSameAs($item);
+        };
+        $moved = $this->moveEnd($subscription, $oldEnds, array_column(array_filter($old, $isReplaced), 'id'), $change->proration !== 'none', $version);
+        $lastEnds = $subscription->ends();
+        $billed = $subscription->items;
         // The change was read before the end of the period moved, which changes what was billed.
-        $subscription->items = array_map(fn (SubscriptionItem $item): SubscriptionItem => $item->withDebits($this->named($item->id, $old)->debits ?? []), $change->items);
+        $subscription->items = array_map(fn (SubscriptionItem $item): SubscriptionItem => $item->withDebits($this->named($item->id, $billed)->debits ?? []), $change->items);
 
         $credits = [];
         foreach ($old as $item) {
-            $new = $this->named($item->id, $change->items);
-            if ($starts || $new === null || ! $new->costsTheSameAs($item)) {
-                $credits[$item->id] = $this->credits($subscription, $item, $now, $period, $isOlder);
+            if ($isReplaced($item)) {
+                $credits = [...$credits, ...$this->credits($subscription, $item, $now, [$oldEnds[$item->id], $length], $isOlder)];
             }
-            if ($new?->price !== $item->price && $item->isMetered() && ! $isOlder && $change->proration !== 'none') {
-                $credits[$item->id] = [$this->catalogue->usageOfRemoved($subscription, $item)];
+            if ($this->named($item->id, $change->items)?->price !== $item->price && $item->isMetered() && ! $isOlder && $change->proration !== 'none') {
+                $credits[] = $this->catalogue->usageOfRemoved($subscription, $item);
             }
         }
         if ($change->trialEnd !== null) {
             $subscription->beginTrial($change->trialEnd);
-        } elseif ($starts) {
+        } elseif ($starts || $change->restarts) {
             $subscription->restart($subscription->now());
-        }
-        if ($starts) {
-            return [$change->proration === 'none' ? [] : array_merge(...array_values($credits)), $this->catalogue->invoiceLines($subscription)];
-        }
-
-        $debits = [];
-        if ($change->restarts) {
-            // The flexible billing mode only bills the time that the longer period adds.
-            $subscription->restart($subscription->now());
-            $sums = $this->periods->discountsOf($subscription);
-            foreach ($change->items as $item) {
-                $debits[$item->id] = $this->debit($subscription, $item, $period[0], $isOlder, $sums[$item->id]);
-            }
         } elseif ($hasNewInterval) {
             $subscription->useNewInterval();
         }
+        if ($starts) {
+            return [$change->proration === 'none' ? [] : $this->inOrder($old, $change->items, [...$moved, ...$credits]), $this->catalogue->invoiceLines($subscription)];
+        }
+
+        $debits = [];
+        $full = [];
         $sums = $this->periods->discountsOf($subscription);
-        foreach ($change->restarts ? [] : $change->items as $item) {
+        foreach ($change->items as $item) {
             $previous = $this->named($item->id, $old);
-            if ($previous === null || ! $previous->costsTheSameAs($item)) {
-                $debits[$item->id] = $this->debit($subscription, $item, $now, $isOlder, $sums[$item->id]);
+            $isNew = $previous === null || ! $previous->costsTheSameAs($item);
+            if ($change->restarts && ($item->isMetered() || $isNew)) {
+                $full[] = $item;
+            } elseif ($change->restarts || $isNew) { // The flexible billing mode only bills the time that the longer period adds to an item that stays.
+                $debits[] = $this->debit($subscription, $item, $change->restarts ? $lastEnds[$item->id] : $now, $isOlder, $sums[$item->id]);
             }
         }
+        $lines = $full === [] ? [] : $this->catalogue->invoiceLines($subscription, items: $full);
         if ($change->proration === 'none') {
-            return [[], []];
+            return [[], $lines];
         }
-        $prorations = [];
-        foreach (array_keys($debits + $credits) as $id) {
-            $prorations = [...$prorations, $debits[$id] ?? null, ...$credits[$id] ?? []];
-        }
-        $prorations = array_values(array_filter($prorations));
-        foreach ($prorations as $proration) {
-            if ($proration->credits === null && $proration->subscriptionItem !== null && ! $proration->price->isMetered()) {
+        $prorations = $this->inOrder($old, $change->items, [...$moved, ...$credits, ...array_values(array_filter($debits))]);
+        foreach ($debits as $proration) {
+            if ($proration?->subscriptionItem !== null) {
                 $product = $this->catalogue->nameOf($proration->price);
-                $subscription->remember($proration->subscriptionItem->id, new Debit($proration->price, $proration->quantity, $product, $proration->period, $subscription->length(), $proration, discounts: $sums[$proration->subscriptionItem->id]), isMore: $change->restarts);
+                $subscription->remember($proration->subscriptionItem->id, new Debit($proration->price, $proration->quantity, $product, $proration->period, $subscription->periodOf($proration->subscriptionItem)['length'], $proration, discounts: $sums[$proration->subscriptionItem->id]), isMore: $change->restarts);
             }
         }
 
-        return [$prorations, []];
+        return [$prorations, $lines];
+    }
+
+    /**
+     * An invoice shows the credits before what is billed, each in the order of the items. It shows the newest first, so they are made the other
+     * way round. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @param  list<SubscriptionItem>  $old
+     * @param  list<SubscriptionItem>  $new
+     * @param  list<InvoiceItem>  $prorations  Those of one item in the order in which they are made.
+     * @return list<InvoiceItem> Oldest first.
+     */
+    private function inOrder(array $old, array $new, array $prorations): array
+    {
+        $places = array_flip(array_values(array_unique([...array_column($old, 'id'), ...array_column($new, 'id')])));
+        $place = fn (InvoiceItem $item): array => [$item->credits !== null || $item->price->isMetered(), -($places[$item->subscriptionItem?->id] ?? 0)];
+        usort($prorations, fn (InvoiceItem $one, InvoiceItem $other): int => $place($one) <=> $place($other));
+
+        return $prorations;
+    }
+
+    /**
+     * With the classic billing mode, what waits for the next invoice is made in the order of the items. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @param  list<InvoiceItem>  $prorations
+     * @return list<InvoiceItem> Oldest first.
+     */
+    private function toWait(Subscription $subscription, array $prorations): array
+    {
+        if (! $subscription->isClassic()) {
+            return $prorations;
+        }
+        $isCredit = fn (InvoiceItem $item): bool => $item->credits !== null;
+
+        return array_reverse([...array_filter($prorations, $isCredit), ...array_filter($prorations, fn (InvoiceItem $item): bool => ! $isCredit($item))]);
     }
 
     /**
@@ -325,7 +368,7 @@ final readonly class PlanChanges
      */
     public function end(Subscription $subscription, bool $isProrated, bool $isBilled, ApiVersion $version): void
     {
-        $credits = $isProrated ? $this->creditsAtEnd($subscription) : [];
+        $credits = $isProrated ? $this->toWait($subscription, $this->creditsAtEnd($subscription)) : [];
         foreach ($credits === [] || $isBilled ? [] : [...$credits, ...$this->billing->waitingFor($subscription)] as $item) {
             $item->isLast = true;
         }
@@ -352,7 +395,7 @@ final readonly class PlanChanges
             $credits = [...$credits, ...$this->credits($subscription, $item, $subscription->now(), [$subscription->periodEnd, $subscription->length()], isOlder: $subscription->isClassic())];
         }
 
-        return $credits;
+        return $this->inOrder($subscription->items, [], $credits);
     }
 
     /**
@@ -372,10 +415,10 @@ final readonly class PlanChanges
             default => $subscription->now(),
         };
         $items = [];
-        foreach ($subscription->items as $item) {
+        foreach (array_reverse($subscription->items) as $item) {
             $items = [...$items, ...match (true) {
                 $item->isMetered() => $terms->billsUsage ? [$this->catalogue->usageOfRemoved($subscription, $item)] : [],
-                $from !== null => $this->credits($subscription, $item, $from, [$subscription->periodEnd, $subscription->length()], isOlder: false),
+                $from !== null => $this->credits($subscription, $item, $terms->unusedFrom === 'item_current_period_start' ? $subscription->periodOf($item)['start'] : $from, [$subscription->periodEnd, $subscription->length()], isOlder: false),
                 default => [],
             }];
         }
@@ -392,7 +435,7 @@ final readonly class PlanChanges
      * @param  array{int, int}  $period  When it ends, and how long a whole one is.
      * @return list<InvoiceItem> Oldest first.
      */
-    private function credits(Subscription $subscription, SubscriptionItem $item, int $now, array $period, bool $isOlder): array
+    private function credits(Subscription $subscription, SubscriptionItem $item, int $now, array $period, bool $isOlder, bool $isForEnd = false): array
     {
         [$end, $length] = $period;
         $credits = [];
@@ -409,7 +452,7 @@ final readonly class PlanChanges
                     ? -Periods::share(max(0, $price->total($quantity) - $debit->off()), $to - $from, $whole)
                     : -Periods::share(Periods::share($price->total($quantity), $debit->span(), $debit->length), $to - $from, $whole),
                 'Unused time on '.Periods::described($quantity, $product, $from), $from, $to, $debit,
-                $isOlder ? [] : Periods::shares(Periods::shares($debit->discounts, $debit->span(), $debit->length), $to - $from, $whole, -1),
+                $isOlder ? [] : Periods::shares(Periods::shares($debit->discounts, $debit->span(), $debit->length), $to - $from, $whole, -1), $isForEnd,
             );
         }
 
@@ -425,7 +468,8 @@ final readonly class PlanChanges
      */
     private function debit(Subscription $subscription, SubscriptionItem $item, int $from, bool $isOlder, array $off): ?InvoiceItem
     {
-        [$left, $length] = [$subscription->periodEnd - $from, $subscription->length()];
+        ['end' => $end, 'length' => $length] = $subscription->periodOf($item);
+        $left = $end - $from;
         $amount = Periods::share($item->costs(), $left, $length);
         // The flexible billing mode rounds the share of each discount, and the classic one takes them off the rounded amount. Checked in Stripe test mode on 2026-12-30.
         $whole = $amount;
@@ -433,9 +477,9 @@ final readonly class PlanChanges
             $amount -= $one['amount'] === 0 ? 0 : $one['discount']->ofPart($amount, $one['amount'], $whole, $item->costs());
         }
 
-        return $item->isMetered() || ($isOlder ? $item->costs() === 0 : $from === $subscription->periodEnd) ? null : InvoiceItem::proration(
+        return $item->isMetered() || ($isOlder ? $item->costs() === 0 : $from === $end) ? null : InvoiceItem::proration(
             $subscription, $item, $item->price, $item->quantity, $amount,
-            'Remaining time on '.Periods::described($item->quantity, $this->catalogue->nameOf($item->price), $from), $from, $subscription->periodEnd, null, $isOlder ? [] : Periods::shares($off, $left, $length),
+            'Remaining time on '.Periods::described($item->quantity, $this->catalogue->nameOf($item->price), $from), $from, $end, null, $isOlder ? [] : Periods::shares($off, $left, $length),
         );
     }
 
@@ -570,18 +614,13 @@ final readonly class PlanChanges
      */
     private function wait(Subscription $subscription, Subscription $before, Invoice $invoice, PlanChange $change, array $new, Parameters $params): void
     {
-        $names = ['cancel_at_period_end', 'discounts', 'metadata', ...($change->endsTrial || $change->trialEnd !== null ? ['trial_end'] : [])];
-        foreach ($names as $name) {
-            if ($params->has($name)) {
-                throw $params->unsupported("{$name} in an update that waits for its payment");
-            }
-        }
         $goal = clone $subscription;
         $goal->goal = $goal->pendingUpdate = null;
         $now = $subscription->now();
+        $goal->trialEnd = $change->endsTrial ? $now - 1 : $goal->trialEnd; // Checked in Stripe test mode on 2026-12-30.
         $subscription->restore($before);
         $subscription->goal = $goal;
-        $subscription->pendingUpdate = ['anchor' => $change->restarts ? $goal->periodStart : null, 'expires' => min($now + self::TIME_TO_PAY, $subscription->periodEnd), 'trialEnd' => $params->has('trial_end') ? $now : null];
+        $subscription->pendingUpdate = ['anchor' => $change->restarts || $change->endsTrial ? $goal->periodStart : null, 'expires' => min($now + self::TIME_TO_PAY, $subscription->periodEnd), 'trialEnd' => $change->endsTrial ? $goal->trialEnd : ($params->has('trial_end') ? $now : null), 'with' => array_values(array_filter(['cancel_at_period_end', 'discounts', 'metadata'], $params->has(...)))];
         $subscription->latestInvoice = $invoice;
         $this->discounts->use($invoice);
         $needsCustomer = $invoice->payment?->status === 'requires_action';
@@ -658,6 +697,7 @@ final readonly class PlanChanges
         if ($invoice->status === 'paid') {
             $this->events->record('invoice.paid', $invoice);
             $this->events->record('invoice.payment_succeeded', $invoice);
+            $this->billing->markDelinquent($invoice, false); // Also when an older one is still open. Checked in Stripe test mode on 2026-12-30.
         }
         $this->events->changed('customer.subscription.updated', $before, $subscription);
         if ($isDeclined) {

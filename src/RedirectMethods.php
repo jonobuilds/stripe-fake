@@ -12,8 +12,9 @@ use stdClass;
  *
  * They were checked in Stripe test mode on 2026-12-29 and 2026-12-30, as far as the account could use them. The page on which Stripe lets you
  * approve or refuse a test payment was used for Afterpay, Alipay, Amazon Pay, Bancontact, EPS, iDEAL, Kakao Pay, Naver Pay, PAYCO, PayPal,
- * Przelewy24, Revolut Pay, Samsung Pay, Satispay and TWINT. The others were checked until the customer goes there. Those that the account
- * could not use, such as Cash App and Affirm, follow the documentation only: docs/reference/unconfirmed.md.
+ * Przelewy24, Revolut Pay, Samsung Pay, Satispay and TWINT, and in another account for Cash App, FPX, Korean cards, Scalapay, Sunbit, UPI,
+ * Wero and Zip. The others were checked until the customer goes there. Those that no account could use, such as Swish and PayPay, follow the
+ * documentation only: docs/reference/unconfirmed.md.
  *
  * Stripe has discontinued SOFORT and giropay. It still takes sofort for a payment and refuses it once the customer is to pay, and giropay for
  * nothing but a payment method.
@@ -90,9 +91,16 @@ final class RedirectMethods
     ];
 
     /**
+     * Those of which only the whole amount can be captured. Korean cards and Sunbit were checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/payments/affirm
+     */
+    private const TAKEN_WHOLE = ['affirm', 'kr_card', 'sunbit'];
+
+    /**
      * Those that can be saved, and for what: also for payments while the customer is there, or only for those without them.
      *
-     * Checked in Stripe test mode on 2026-12-30, except boleto, cashapp, crypto and payto, which the account that was used does not have.
+     * Checked in Stripe test mode on 2026-12-30, except boleto, crypto and payto, which the accounts that were used do not have.
      *
      * @link https://docs.stripe.com/payments/payment-methods/payment-method-support#product-support
      */
@@ -160,25 +168,30 @@ final class RedirectMethods
     /** The address on Stripe's test page of PayPal, for a payment method without one. */
     private const PAYER = 'fake_payer@personal.example.com';
 
-    /** Once saved, these pay at once, also while the customer is there. The others ask them again. Checked in Stripe test mode on 2026-12-30, except kr_card. */
-    private const PAID_AT_ONCE = ['kakao_pay', 'kr_card', 'naver_pay', 'paypal', 'twint'];
+    /** Once saved, these pay at once, also while the customer is there. The others ask them again. Checked in Stripe test mode on 2026-12-30. */
+    private const PAID_AT_ONCE = ['cashapp', 'kakao_pay', 'naver_pay', 'paypal', 'twint'];
 
     /** What the error says when the customer does not approve the payment. Checked in Stripe test mode on 2026-12-29 and 2026-12-30. */
     private const REFUSALS = [
         'afterpay_clearpay' => 'payment_intent_payment_attempt_failed',
         'alipay' => 'payment_intent_payment_attempt_failed',
         'bancontact' => 'payment_method_provider_decline',
+        'cashapp' => 'payment_method_provider_decline',
         'eps' => 'payment_method_provider_decline',
+        'fpx' => 'payment_method_not_available',
         'p24' => 'payment_intent_authentication_failure',
         'pay_by_bank' => 'payment_intent_payment_attempt_failed',
         'paypal' => 'payment_intent_authentication_failure',
         'twint' => 'payment_method_provider_decline',
         'wechat_pay' => 'payment_method_provider_decline',
+        'wero' => 'payment_method_provider_decline',
+        'zip' => 'payment_intent_authentication_failure',
     ];
 
     /** The same for a setup. Checked in Stripe test mode on 2026-12-30. */
     private const SETUP_REFUSALS = [
         'bancontact' => 'payment_method_provider_decline',
+        'cashapp' => 'payment_method_provider_decline',
         'ideal' => 'payment_method_customer_decline',
         'klarna' => 'payment_method_customer_decline',
         'paypal' => 'setup_intent_authentication_failure',
@@ -190,6 +203,7 @@ final class RedirectMethods
         'payment_intent_payment_attempt_expired' => 'The customer did not pay in time.',
         'payment_intent_payment_attempt_failed' => 'The payment attempt failed.',
         'payment_method_customer_decline' => 'The customer did not approve the payment.',
+        'payment_method_not_available' => 'The payment method is not available at the moment.',
         'payment_method_provider_decline' => 'The provider of the payment method declined the payment.',
         'setup_attempt_failed' => 'The setup attempt failed.',
         'setup_intent_authentication_failure' => 'The payment method failed authentication.',
@@ -335,6 +349,18 @@ final class RedirectMethods
         return ! in_array($type, self::WITHOUT_RETURN, true);
     }
 
+    /** Whether a part of the money on hold can be captured. */
+    public static function takesParts(string $type): bool
+    {
+        return ! in_array($type, self::TAKEN_WHOLE, true);
+    }
+
+    /** Whether the money can go back. Boleto follows the documentation. OXXO was checked in Stripe test mode on 2026-12-30. */
+    public static function isRefundable(string $type): bool
+    {
+        return ! in_array($type, ['boleto', 'oxxo'], true);
+    }
+
     /** Whether the customer takes a voucher away, and pays it within some days. */
     public static function isVoucher(string $type): bool
     {
@@ -395,7 +421,9 @@ final class RedirectMethods
             'code' => $code,
             ...match (true) {
                 $type === 'klarna' => ['decline_code' => 'klarna_payment_declined'],
-                $type === 'wechat_pay' => ['decline_code' => 'partner_generic_decline'],
+                $type === 'fpx' => ['decline_code' => $code],
+                $type === 'cashapp' => ['decline_code' => 'cashapp_customer_request_declined'],
+                in_array($type, ['wechat_pay', 'wero'], true) => ['decline_code' => 'partner_generic_decline'],
                 default => self::leavesCharge($type) ? ['decline_code' => 'generic_decline'] : [],
             },
             'message' => self::MESSAGES[$code],
@@ -471,7 +499,7 @@ final class RedirectMethods
         return match ($method->type()) {
             'bizum', 'blik' => ['buyer_id' => null],
             'boleto' => ['tax_id' => $method->billingDetails->taxId() ?? ''],
-            'cashapp' => $method->isApproved ? ['buyer_id' => 'STRIPEFAKE123', 'cashtag' => '$stripefake'] : ['buyer_id' => null, 'cashtag' => null],
+            'cashapp' => $method->isApproved ? ['buyer_id' => 'test_buyer_id', 'cashtag' => '$test_cashtag'] : ['buyer_id' => null, 'cashtag' => null],
             'eps', 'p24' => ['bank' => null],
             'fpx' => ['bank' => $method->bank],
             'sofort' => ['country' => $method->bank],
@@ -533,22 +561,26 @@ final class RedirectMethods
             'afterpay_clearpay' => ['order_id' => $isPaid ? substr($transaction, 0, 12) : null, 'reference' => null],
             'alipay' => ['fingerprint' => null, 'transaction_id' => null],
             'alma' => ['installments' => ['count' => 3], 'transaction_id' => $later],
-            'satispay' => ['transaction_id' => $transaction],
-            'billie', 'grabpay', 'scalapay', 'sequra', 'sunbit' => ['transaction_id' => $later],
+            'satispay', 'scalapay', 'sunbit' => ['transaction_id' => $transaction],
+            'billie', 'grabpay', 'sequra' => ['transaction_id' => $later],
             'bizum' => ['buyer_id' => 'testmode_fake_buyer_id', 'transaction_id' => 'test_partner_transaction_id'],
             'blik' => ['buyer_id' => null],
             'boleto' => ['tax_id' => $method->billingDetails->taxId() ?? ''],
-            'cashapp' => ['buyer_id' => $isPaid ? 'STRIPEFAKE123' : null, 'cashtag' => $isPaid ? '$stripefake' : null, 'transaction_id' => $later],
+            'cashapp' => ['buyer_id' => 'test_buyer_id', 'cashtag' => '$test_cashtag', 'transaction_id' => $isPaid ? $transaction : null],
             'crypto' => ['buyer_address' => null, 'network' => null, 'token_currency' => null, 'transaction_hash' => null],
-            'fpx' => ['bank' => $method->bank, 'transaction_id' => $later],
+            'fpx' => ['bank' => $method->bank, 'transaction_id' => null],
             'kakao_pay', 'naver_pay', 'payco', 'samsung_pay' => ['buyer_id' => $isPaid ? 'testmode_fake_buyer_id' : 'test_buyer_id', 'transaction_id' => 'test_partner_transaction_id'],
             'twint' => $method->mandate === null ? new stdClass : ['mandate' => $method->mandate],
             'konbini' => ['store' => ['chain' => 'lawson']],
-            'kr_card' => ['brand' => null, 'buyer_id' => null, 'last4' => null, 'transaction_id' => $later],
+            'kr_card' => ['brand' => null, 'buyer_id' => match (true) {
+                ! $isPaid => '',
+                $method->mandate !== null => 'mock_buyer_id',
+                default => 'testmode_fake_buyer_id',
+            }, 'last4' => null, 'transaction_id' => $transaction],
             'link' => ['country' => null],
             'mobilepay' => ['card' => null],
             'multibanco' => ['entity' => '12345', 'reference' => '123456789'],
-            'oxxo' => ['number' => null],
+            'oxxo' => ['number' => $isPaid ? NextAction::OXXO_NUMBER : null],
             'paynow' => ['location' => null, 'reader' => null, 'reference' => null],
             'paypay' => ['fingerprint' => $method->fingerprint()],
             'pix' => ['bank_transaction_id' => null, 'fingerprint' => $method->fingerprint(), ...($method->mandate === null ? [] : ['mandate' => $method->mandate])],
@@ -559,7 +591,7 @@ final class RedirectMethods
                 'preferred_language' => null, 'verified_name' => null,
             ],
             'swish' => ['fingerprint' => $method->fingerprint(), 'payment_reference' => null, 'verified_phone_last4' => null],
-            'upi' => ['vpa' => null],
+            'upi' => ['vpa' => 'success@stripeupi'],
             'wechat_pay' => ['fingerprint' => null, 'transaction_id' => null],
             'amazon_pay', 'revolut_pay' => ['funding' => ['type' => null], 'transaction_id' => $transaction],
             'bancontact' => [

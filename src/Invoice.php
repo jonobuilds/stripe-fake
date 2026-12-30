@@ -373,6 +373,7 @@ final class Invoice
     {
         $preview = self::preview($subscription, $customer, 'upcoming', $lines, ['start' => $subscription->periodStart, 'end' => $subscription->now()], isLater: false);
         $preview->isLast = true;
+        $preview->nextAttemptAt = $subscription->now() + self::HOUR; // Checked in Stripe test mode on 2026-12-30.
 
         return $preview;
     }

@@ -55,9 +55,9 @@ final class TaxCodes implements Endpoints
         ];
     }
 
-    public static function ensure(string $code): string
+    public static function ensure(string $code, string $param = 'tax_code'): string
     {
-        return isset(self::codes()[$code]) ? $code : throw StripeError::rule("Invalid tax code `{$code}`. See https://stripe.com/docs/tax/tax-categories for the list of available tax codes.", 'tax_code'); // Checked in Stripe test mode on 2026-12-30.
+        return isset(self::codes()[$code]) ? $code : throw StripeError::rule("Invalid tax code `{$code}`. See https://stripe.com/docs/tax/tax-categories for the list of available tax codes.", $param); // Checked in Stripe test mode on 2026-12-30.
     }
 
     /** @return array<string, Record> */

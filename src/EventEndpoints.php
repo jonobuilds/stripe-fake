@@ -10,7 +10,8 @@ use Closure;
  * The events that Stripe has sent, and the addresses that it sends them to. Only the local server delivers them, from the
  * Outbox. In PHP a test takes an event with lastEvent() and hands it to your application.
  *
- * Events were checked in Stripe test mode on 2026-12-28. Webhook endpoints follow the documentation.
+ * Events were checked in Stripe test mode on 2026-12-28, and webhook endpoints on 2026-12-30. Stripe refuses an address on
+ * your own computer, which the local server needs.
  *
  * @internal
  *
@@ -19,6 +20,8 @@ use Closure;
  */
 final readonly class EventEndpoints implements Endpoints
 {
+    private const ONLY_ONCE = 'issuing_authorization.request';
+
     public function __construct(private Library $library, private Events $events) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -30,9 +33,9 @@ final readonly class EventEndpoints implements Endpoints
             ...(new Resource(
                 $this->library, $this->events, 'webhook_endpoint', '/v1/webhook_endpoints', 'we', 'webhook_endpoint',
                 create: $this->endpoint(...),
-                update: fn (array $given, Record $endpoint): array => Input::merge(
+                update: fn (array $given, Record $endpoint, RecordedRequest $request): array => Input::merge(
                     ['status' => isset($given['disabled']) ? ($given['disabled'] === true ? 'disabled' : 'enabled') : $endpoint->text('status')] + $endpoint->values,
-                    array_diff_key($given, ['disabled' => 1]),
+                    array_diff_key($this->withTypes($given, $request, $endpoint->id), ['disabled' => 1]),
                 ),
                 handled: ['connect', 'disabled'],
                 called: 'webhook endpoint',
@@ -45,8 +48,9 @@ final readonly class EventEndpoints implements Endpoints
      * @param  array<string, mixed>  $given
      * @return array<string, mixed>
      */
-    private function endpoint(array $given): array
+    private function endpoint(array $given, RecordedRequest $request): array
     {
+        $given = $this->withTypes($given, $request);
         $url = is_string($given['url'] ?? null) ? $given['url'] : '';
         if (filter_var($url, FILTER_VALIDATE_URL) === false || preg_match('#^https?://#', $url) !== 1) {
             throw StripeError::rule('The url of a webhook endpoint has to be a full address, such as https://example.com/webhooks.', 'url', 'url_invalid');
@@ -66,6 +70,26 @@ final readonly class EventEndpoints implements Endpoints
             'status' => 'enabled',
             'delivery' => ['secret' => $secret, 'connect' => ($given['connect'] ?? null) === true],
         ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $given
+     * @param  string|null  $id  Of the endpoint that is being changed.
+     * @return array<string, mixed>
+     */
+    private function withTypes(array $given, RecordedRequest $request, ?string $id = null): array
+    {
+        $types = is_array($given['enabled_events'] ?? null) ? $given['enabled_events'] : [];
+        if (count($types) > 1 && in_array('*', $types, true)) {
+            throw StripeError::rule("enabled_events takes no other types next to '*'.");
+        }
+        foreach (in_array(self::ONLY_ONCE, $types, true) ? $this->library->records('webhook_endpoint', $request->account()) : [] as $other) {
+            if ($other->id !== $id && $other->text('status') === 'enabled' && in_array(self::ONLY_ONCE, $other->map('enabled_events'), true)) {
+                throw StripeError::rule('Only one webhook endpoint can have '.self::ONLY_ONCE.', because Stripe waits for its answer.');
+            }
+        }
+
+        return $given;
     }
 
     private function list(RecordedRequest $request, ApiVersion $version): Response

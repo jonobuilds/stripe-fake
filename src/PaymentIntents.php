@@ -378,12 +378,23 @@ final class PaymentIntents implements Deadlines, Endpoints
         if ($payment->status === 'succeeded' && $params->has('application_fee_amount')) { // Whether it had one or not. Checked in Stripe test mode on 2026-12-30.
             throw StripeError::refusedValue('The application_fee_amount cannot change after the payment was captured.')->about($payment, $version);
         }
+        if ($params->has('amount')) {
+            $this->ensureNoVoucher($payment, $version);
+        }
         foreach (self::CHANGEABLE as $name => $statuses) {
             if ($params->has($name) && ! in_array($payment->status, $statuses, true)) {
                 $isUnnamed = ($name === 'payment_method' && $payment->status === 'requires_capture') || ($name === 'transfer_group' && $payment->status === 'canceled');
 
                 throw StripeError::unexpectedState($payment, $version, "The {$name} of this PaymentIntent cannot change because its status is {$payment->status}.", $isUnnamed ? null : $name);
             }
+        }
+    }
+
+    /** Somebody can still pay a voucher of OXXO. Checked in Stripe test mode on 2026-12-30. */
+    private function ensureNoVoucher(PaymentIntent $payment, ApiVersion $version): void
+    {
+        if ($payment->status === 'requires_action' && $this->methodOf($payment)?->type() === 'oxxo') {
+            throw StripeError::rule('This PaymentIntent cannot be updated or canceled because the customer can still pay its OXXO voucher.')->about($payment, $version);
         }
     }
 
@@ -407,6 +418,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         if (in_array($payment->status, ['succeeded', 'canceled'], true)) {
             throw StripeError::unexpectedState($payment, $version, "This PaymentIntent cannot be canceled because its status is {$payment->status}.");
         }
+        $this->ensureNoVoucher($payment, $version);
         $funded = $payment->amountFunded;
         if ($funded > 0) {
             $this->cash->apply($payment, -$funded);
@@ -644,6 +656,9 @@ final class PaymentIntents implements Deadlines, Endpoints
         $most = $isPart ? $payment->amountCapturable : max($payment->amountCapturable, $payment->latestCharge?->mostCapturable() ?? 0);
         if ($amount > $most) {
             throw StripeError::captureTooLarge($amount, $most, $payment, $version);
+        }
+        if ($amount < $payment->amountCapturable && ! $releasesTheRest && ! RedirectMethods::takesParts($payment->latestCharge?->type() ?? PaymentTypes::CARD)) {
+            throw StripeError::rule("Only the whole amount of a payment by {$payment->latestCharge?->type()} can be captured.")->about($payment, $version);
         }
         if (! $releasesTheRest) {
             $this->ensureChargeable($amount, $payment->currency, $params, $payment->account, fn (StripeError $error): StripeError => $error->about($payment, $version));
@@ -1073,7 +1088,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         if ($payment->isAuthenticated || (! $isElsewhere && ($method->type() !== PaymentTypes::CARD || TestCards::onPage($method->testCard, true)->outcome !== Outcome::RequiresAction))) {
             return;
         }
-        $payment->requireAction(null, $isElsewhere ? NextAction::leave($method->type(), $payment->id, 'https://checkout.stripe.com') : null);
+        $payment->requireAction(null, $isElsewhere ? NextAction::leave($method->type(), $payment->id, 'https://checkout.stripe.com', $payment->types->wantedFor($method->type())) : null);
         $payment->invoice?->isPaidInCheckout === true ? $this->events->payment($payment) : $this->announce($payment); // Nobody hears of that invoice yet.
         $payment->isAuthenticated = true;
     }
@@ -1086,7 +1101,7 @@ final class PaymentIntents implements Deadlines, Endpoints
                 throw new StripeFakeException("The customer pays a renewal by {$method->type()} with a voucher, so nobody declines it. Use browser(\$paymentId)->pays() or failsAuthentication().");
             }
             $this->lastAttempted = $payment;
-            $payment->requireAction(null, NextAction::leave($method->type(), $payment->id, null));
+            $payment->requireAction(null, NextAction::leave($method->type(), $payment->id, null, $payment->types->wantedFor($method->type())));
             $this->events->payment($payment);
 
             return;
@@ -1203,7 +1218,7 @@ final class PaymentIntents implements Deadlines, Endpoints
             $payment->setupFutureUsage = null;
         }
         if (($isByStripe || $isOffSession) && $chosen === null && RedirectMethods::asksEveryTime($type)) {
-            $payment->requireAction(null, NextAction::leave($type, $payment->id, null));
+            $payment->requireAction(null, NextAction::leave($type, $payment->id, null, $payment->types->wantedFor($type)));
 
             return;
         }
@@ -1218,7 +1233,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         }
         if ($isByStripe && ! $isAgreed) {
             if ($type === 'paypal') { // Only for PayPal does Stripe open the page without a return_url.
-                $payment->requireAction(null, NextAction::leave($type, $payment->id, null));
+                $payment->requireAction(null, NextAction::leave($type, $payment->id, null, $payment->types->wantedFor($type)));
 
                 return;
             }
@@ -1252,7 +1267,7 @@ final class PaymentIntents implements Deadlines, Endpoints
 
             return;
         }
-        $payment->requireAction($returnUrl, NextAction::leave($type, $payment->id, $returnUrl));
+        $payment->requireAction($returnUrl, NextAction::leave($type, $payment->id, $returnUrl, $payment->types->wantedFor($type)));
     }
 
     /**

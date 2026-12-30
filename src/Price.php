@@ -135,6 +135,29 @@ final class Price
         return $this->recurring === null ? 'one_time' : 'recurring';
     }
 
+    /** About how long its interval is, to compare it with another one. */
+    public function days(): int
+    {
+        return ($this->recurring['interval_count'] ?? 1) * match ($this->recurring['interval'] ?? 'month') {
+            'day' => 1,
+            'week' => 7,
+            'year' => 360,
+            default => 30,
+        };
+    }
+
+    /**
+     * Whether a price can be in a subscription whose shortest interval is that of another one. Days fit in a longer interval only one by one.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/mixed-interval#interval-alignment
+     */
+    public function isMultipleOf(self $shortest): bool
+    {
+        $isInDays = fn (self $price): bool => in_array($price->recurring['interval'] ?? null, ['day', 'week'], true);
+
+        return $shortest->days() === 1 || ($isInDays($this) === $isInDays($shortest) && $this->days() % $shortest->days() === 0);
+    }
+
     /**
      * When a number of periods since a start are over. A month without the same day ends on its last one, and the next
      * month has the day again, which is why every period counts from the first. Checked in Stripe test mode with test

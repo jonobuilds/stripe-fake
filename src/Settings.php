@@ -9,8 +9,7 @@ use Closure;
 /**
  * What an account sets up once: where payment methods may be shown, and which, the payouts, alerts and stored secrets.
  *
- * Checked in Stripe test mode on 2026-12-28, except for domains, payment method configurations and changes of the
- * balance settings, which would have changed the account that the fake is compared with.
+ * Checked in Stripe test mode on 2026-12-28, and domains, payment method configurations and balance settings on 2026-12-30.
  *
  * @internal
  *
@@ -25,6 +24,9 @@ final readonly class Settings implements Endpoints
 
     private const BALANCE = '/v1/balance_settings';
 
+    /** The days until the money of a payment can be paid out. */
+    private const DELAY = 2;
+
     private const SECRETS = '/v1/apps/secrets';
 
     private const ALERTS = '/v1/billing/alerts';
@@ -33,6 +35,11 @@ final readonly class Settings implements Endpoints
 
     /** What a new account offers. Everything else is off. */
     private const METHODS_ON = ['apple_pay', 'card', 'google_pay', 'link'];
+
+    /** What another configuration offers without a preference. */
+    private const METHODS_OF_OTHERS = ['apple_pay', 'card', 'google_pay'];
+
+    private const NOT_A_DOMAIN = 'The domain_name has to be a bare domain, such as example.com, without a port, a path or a query.';
 
     public function __construct(private Library $library, private Events $events) {}
 
@@ -62,15 +69,31 @@ final readonly class Settings implements Endpoints
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     private function domains(): array
     {
-        $methods = array_fill_keys(['amazon_pay', 'apple_pay', 'google_pay', 'klarna', 'link', 'paypal'], ['status' => 'active']);
+        $create = function (RecordedRequest $request, ApiVersion $version): Response {
+            $given = Input::read($request, $version, 'POST '.self::DOMAINS);
+            $name = self::domain(is_string($given['domain_name'] ?? null) ? $given['domain_name'] : '');
+            foreach ($this->library->records('payment_method_domain', $request->account()) as $domain) {
+                if ($domain->text('domain_name') === $name) { // The same one again, on unless the request says otherwise.
+                    $domain->values['enabled'] = $given['enabled'] ?? true;
+
+                    return new Response(200, $domain->toArray($version));
+                }
+            }
+            $isOn = ($given['enabled'] ?? true) !== false;
+            $methods = array_fill_keys(['amazon_pay', 'apple_pay', 'google_pay', 'klarna', 'link', 'paypal'], ['status' => 'active']);
+            $methods['apple_pay'] = str_contains($name, '.') ? ['status' => $isOn ? 'active' : 'inactive'] : ['status' => 'inactive', 'status_details' => ['error_message' => self::NOT_A_DOMAIN]];
+
+            return new Response(200, $this->library->add(new Record('payment_method_domain', Id::make('pmd'), $request->account(), ['domain_name' => $name, 'enabled' => $isOn, ...$methods]))->toArray($version));
+        };
 
         return [
             ...(new Resource(
                 $this->library, $this->events, 'payment_method_domain', self::DOMAINS, 'pmd', 'id',
-                create: fn (array $given): array => ['enabled' => true, ...$given, ...$methods],
+                create: fn (array $given): array => $given,
                 filters: ['domain_name' => 'domain_name', 'enabled' => 'enabled'],
                 called: 'payment_method_domain',
             ))->routes(),
+            'POST '.self::DOMAINS => $create,
             'POST '.self::DOMAINS.'/{id}/validate' => function (RecordedRequest $request, ApiVersion $version, string $id): Response {
                 Input::read($request, $version, 'POST '.self::DOMAINS.'/{id}/validate');
 
@@ -84,13 +107,36 @@ final readonly class Settings implements Endpoints
         ];
     }
 
+    /** A scheme is left out, and a path is refused. */
+    private static function domain(string $name): string
+    {
+        $bare = (string) preg_replace('#^https?://#i', '', $name);
+
+        return preg_match('#^[^\s/?\#:]+$#', $bare) === 1 ? $bare : throw StripeError::rule(self::NOT_A_DOMAIN, 'domain_name');
+    }
+
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     private function configurations(): array
     {
         $routes = (new Resource(
             $this->library, $this->events, 'payment_method_configuration', self::CONFIGURATIONS, 'pmc', 'configuration',
-            create: fn (array $given, RecordedRequest $request, ApiVersion $version): array => ['active' => true, 'application' => null, 'is_default' => false, 'parent' => null, 'name' => 'Configuration', ...self::methods($given, [], $version)],
-            update: fn (array $given, Record $configuration, RecordedRequest $request, ApiVersion $version): array => self::methods($given, $configuration->values, $version),
+            create: function (array $given, RecordedRequest $request, ApiVersion $version): array {
+                if (isset($given['parent'])) {
+                    throw StripeError::rule('Only the platform that owns a configuration can make one below it.');
+                }
+                if (! isset($given['name'])) {
+                    throw StripeError::rule('A new configuration needs a name.');
+                }
+
+                return ['active' => true, 'application' => null, 'is_default' => false, 'parent' => null, ...self::methods($given, [], $version, self::METHODS_OF_OTHERS)];
+            },
+            update: function (array $given, Record $configuration, RecordedRequest $request, ApiVersion $version): array {
+                if (($given['active'] ?? null) === false && $configuration->is('is_default')) {
+                    throw StripeError::rule('The default configuration has to stay active.');
+                }
+
+                return self::methods($given, $configuration->values, $version, self::METHODS_OF_OTHERS);
+            },
             filters: ['active' => 'active', 'application' => 'application'],
         ))->routes();
 
@@ -111,9 +157,10 @@ final readonly class Settings implements Endpoints
      *
      * @param  array<string, mixed>  $given
      * @param  array<string, mixed>  $values  As it was.
+     * @param  list<string>  $on  What is on without a preference.
      * @return array<string, mixed>
      */
-    private static function methods(array $given, array $values, ApiVersion $version): array
+    private static function methods(array $given, array $values, ApiVersion $version, array $on = self::METHODS_ON): array
     {
         foreach (array_keys(Specification::parameters('POST '.self::CONFIGURATIONS, $version) ?? []) as $name) {
             if (! Specification::has('payment_method_configuration', $name, $version) || in_array($name, ['active', 'expand', 'name', 'parent'], true)) {
@@ -121,8 +168,11 @@ final readonly class Settings implements Endpoints
             }
             $old = is_array($values[$name] ?? null) && is_array($values[$name]['display_preference'] ?? null) ? $values[$name]['display_preference']['preference'] ?? null : null;
             $new = is_array($given[$name] ?? null) && is_array($given[$name]['display_preference'] ?? null) ? $given[$name]['display_preference']['preference'] ?? null : null;
-            $preference = $new ?? $old ?? (in_array($name, self::METHODS_ON, true) ? 'on' : 'off');
-            $isOn = $preference === 'on' || ($preference === 'none' && in_array($name, self::METHODS_ON, true));
+            if ($new === 'none') { // It means that the parent decides.
+                throw StripeError::rule("The preference of {$name} can only be none in a configuration that has a parent.");
+            }
+            $preference = $new ?? $old ?? (in_array($name, $on, true) ? 'on' : 'off');
+            $isOn = $preference === 'on';
             $given[$name] = ['available' => $isOn, 'display_preference' => ['overridable' => null, 'preference' => $preference, 'value' => $isOn ? 'on' : 'off']];
         }
 
@@ -135,8 +185,8 @@ final readonly class Settings implements Endpoints
             'debit_negative_balances' => true,
             'default_settlement_currency' => Settlement::currency(),
             'payouts' => ['automatic_transfer_rules_by_currency' => null, 'minimum_balance_by_currency' => null, 'schedule' => ['interval' => 'daily'], 'statement_descriptor' => null, 'status' => 'enabled'],
-            'settlement_currencies' => null,
-            'settlement_timing' => ['delay_days' => 2, 'start_of_day' => null],
+            'settlement_currencies' => ['cad' => 'disabled', 'eur' => 'disabled', 'gbp' => 'disabled', 'usd' => 'enabled'],
+            'settlement_timing' => ['delay_days' => self::DELAY, 'start_of_day' => ['hour' => 0, 'minutes' => 0, 'timezone' => 'Etc/UTC']],
         ]]));
     }
 
@@ -145,21 +195,69 @@ final readonly class Settings implements Endpoints
     {
         $given = Input::read($request, $version, 'POST '.self::BALANCE);
         $settings = $this->balance($request->account());
+        $before = clone $settings;
         $payments = is_array($given['payments'] ?? null) ? Library::named($given['payments']) : [];
         $changed = Input::merge(Library::named($settings->map('payments')), $payments);
         $payouts = is_array($payments['payouts'] ?? null) ? $payments['payouts'] : [];
+        self::ensurePayouts($payouts);
         if (is_array($changed['payouts']) && isset($payouts['schedule'])) {
             $changed['payouts']['schedule'] = $payouts['schedule'];
         }
         if (is_array($changed['payouts']) && is_array($payouts['minimum_balance_by_currency'] ?? null)) { // Its names are free, so nothing said that these are numbers.
             $changed['payouts']['minimum_balance_by_currency'] = array_map(fn (mixed $amount): ?int => is_numeric($amount) ? (int) $amount : null, $payouts['minimum_balance_by_currency']);
         }
-        if (is_array($changed['settlement_timing']) && isset($changed['settlement_timing']['delay_days_override'])) {
-            $changed['settlement_timing']['delay_days'] = $changed['settlement_timing']['delay_days_override'];
+        $timing = is_array($payments['settlement_timing'] ?? null) ? $payments['settlement_timing'] : [];
+        if (is_array($changed['settlement_timing']) && array_key_exists('delay_days_override', $timing)) {
+            $days = $timing['delay_days_override'];
+            if (is_int($days) && $days > 31) {
+                throw StripeError::outOfRange('payments[settlement_timing][delay_days_override]', 0, 31);
+            }
+            if (is_int($days) && $days < self::DELAY) {
+                throw StripeError::rule('This account waits at least '.self::DELAY.' days.', 'payments[settlement_timing][delay_days]');
+            }
+            $changed['settlement_timing']['delay_days'] = $days ?? self::DELAY;
+            if ($days === null) {
+                unset($changed['settlement_timing']['delay_days_override']);
+            }
         }
         $settings->values['payments'] = $changed;
+        $this->events->changed('balance_settings.updated', $before, $settings);
 
         return new Response(200, $settings->toArray($version));
+    }
+
+    /**
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @param  array<array-key, mixed>  $payouts
+     */
+    private static function ensurePayouts(array $payouts): void
+    {
+        $name = 'payments[payouts]';
+        $schedule = is_array($payouts['schedule'] ?? null) ? $payouts['schedule'] : [];
+        $interval = $schedule['interval'] ?? null;
+        foreach (['weekly', 'monthly'] as $kind) {
+            $days = $schedule["{$kind}_payout_days"] ?? null;
+            if ($days !== null && $interval !== $kind) {
+                throw StripeError::rule("{$kind}_payout_days is only for the interval {$kind}.", $interval === null ? "{$name}[schedule][{$kind}_payout_days]" : "{$name}[schedule][monthly_anchor]");
+            }
+            if ($days === null && $interval === $kind) {
+                throw StripeError::rule("The interval {$kind} needs {$kind}_payout_days.", "{$name}[schedule][interval]");
+            }
+        }
+        foreach (is_array($schedule['monthly_payout_days'] ?? null) ? array_values($schedule['monthly_payout_days']) : [] as $position => $day) {
+            if (is_numeric($day) && ($day < 1 || $day > 31)) {
+                throw StripeError::outOfRange("{$name}[schedule][monthly_payout_days][{$position}]", 1, 31);
+            }
+        }
+        foreach (is_array($payouts['minimum_balance_by_currency'] ?? null) ? $payouts['minimum_balance_by_currency'] : [] as $currency => $amount) {
+            if (is_numeric($amount) && $amount < 0) {
+                throw StripeError::rule('The minimum balance cannot be less than nothing.', "{$name}[minimum_balance_by_currency][{$currency}]");
+            }
+        }
+        if (is_string($payouts['statement_descriptor'] ?? null) && strlen($payouts['statement_descriptor']) > 22) {
+            throw StripeError::rule('The statement descriptor can have 22 characters.', "{$name}[statement_descriptor]");
+        }
     }
 
     /**

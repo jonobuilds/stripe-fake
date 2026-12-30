@@ -10,7 +10,7 @@ use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 /**
  * Stripe Tax. The fake knows no tax rates, so a test says which one applies with $stripe->chargesTax().
  *
- * Automatic tax was compared with Stripe test mode on 2026-12-29. The rest is built from Stripe's documentation.
+ * Automatic tax was compared with Stripe test mode on 2026-12-29, and the rest on 2026-12-30.
  *
  * @internal
  *
@@ -30,6 +30,8 @@ final class Tax implements Endpoints
 
     private const DAYS_VALID = 90;
 
+    private const WITHOUT_SALES_TAX = ['DE', 'MT', 'NH', 'OR'];
+
     private const SHIPPING_CODE = 'txcd_92010001';
 
     private const NOT_TAXABLE = 'txcd_00000000';
@@ -42,6 +44,17 @@ final class Tax implements Endpoints
 
     /** How Stripe names some countries. The others are shown by their code. */
     private const COUNTRIES = ['DE' => 'Germany', 'GB' => 'United Kingdom'];
+
+    /** What Stripe calls the states of the United States. */
+    private const STATES = [
+        'AL' => 'Alabama', 'AK' => 'Alaska', 'AZ' => 'Arizona', 'AR' => 'Arkansas', 'CA' => 'California', 'CO' => 'Colorado', 'CT' => 'Connecticut', 'DE' => 'Delaware',
+        'DC' => 'District of Columbia', 'FL' => 'Florida', 'GA' => 'Georgia', 'HI' => 'Hawaii', 'ID' => 'Idaho', 'IL' => 'Illinois', 'IN' => 'Indiana', 'IA' => 'Iowa',
+        'KS' => 'Kansas', 'KY' => 'Kentucky', 'LA' => 'Louisiana', 'ME' => 'Maine', 'MD' => 'Maryland', 'MA' => 'Massachusetts', 'MI' => 'Michigan', 'MN' => 'Minnesota',
+        'MS' => 'Mississippi', 'MO' => 'Missouri', 'MT' => 'Montana', 'NE' => 'Nebraska', 'NV' => 'Nevada', 'NH' => 'New Hampshire', 'NJ' => 'New Jersey', 'NM' => 'New Mexico',
+        'NY' => 'New York', 'NC' => 'North Carolina', 'ND' => 'North Dakota', 'OH' => 'Ohio', 'OK' => 'Oklahoma', 'OR' => 'Oregon', 'PA' => 'Pennsylvania', 'RI' => 'Rhode Island',
+        'SC' => 'South Carolina', 'SD' => 'South Dakota', 'TN' => 'Tennessee', 'TX' => 'Texas', 'UT' => 'Utah', 'VT' => 'Vermont', 'VA' => 'Virginia', 'WA' => 'Washington',
+        'WV' => 'West Virginia', 'WI' => 'Wisconsin', 'WY' => 'Wyoming',
+    ];
 
     /** Where a country alone does not say which tax applies, and what else does. See https://docs.stripe.com/tax/customer-locations */
     private const MORE_THAN_COUNTRY = ['US' => ['postal_code'], 'CA' => ['postal_code', 'state'], 'IN' => ['postal_code', 'state']];
@@ -163,7 +176,7 @@ final class Tax implements Endpoints
         return [
             'reason' => $reason,
             'percentage' => $code === self::NOT_TAXABLE ? 0.0 : $rate['percentage'] ?? 0.0,
-            'type' => $rate['type'] ?? 'vat',
+            'type' => $rate['type'] ?? ($place['country'] === 'US' ? 'sales_tax' : 'vat'),
             'state' => $rate['state'] ?? null,
             'city' => $rate['city'] ?? null,
         ];
@@ -306,7 +319,8 @@ final class Tax implements Endpoints
      * The tax rate that Stripe makes for a place. It is not active, no list has it, and Stripe uses it again.
      *
      * Checked in Stripe test mode on 2026-12-29. For a country in which you do not collect tax, Stripe knows the percentage and the fake does not.
-     * The taxes of a state and its city are one rate, as Stripe's documentation says of invoices. That was not compared.
+     * In the United States, the taxes of a state, its counties and its cities are one rate with the name of the state. It shows the usual
+     * percentage also when nothing is due. Checked in Stripe test mode on 2026-12-30, in California, New York and Texas.
      *
      * @link https://docs.stripe.com/tax/calculating#tax-breakdowns
      *
@@ -316,16 +330,18 @@ final class Tax implements Endpoints
     public function on(array $place, bool $isInclusive, ?string $code, string $exempt, ?string $account): array
     {
         ['reason' => $reason, 'percentage' => $percentage, 'type' => $type, 'state' => $state, 'city' => $city] = $this->treat($place, $code, $exempt);
+        $isAmerican = $place['country'] === 'US' && $place['state'] !== null;
+        $state = $isAmerican ? $place['state'] : $state;
         $values = [
             'active' => false,
             'country' => $place['country'],
             'display_name' => self::nameOf($type),
             'effective_percentage' => in_array($reason, self::TAXED, true) ? $percentage : 0.0,
             'inclusive' => $isInclusive,
-            'jurisdiction' => $city ?? $state ?? self::countryName($place['country']),
-            'jurisdiction_level' => $city !== null ? 'multiple' : ($state !== null ? 'state' : 'country'),
+            'jurisdiction' => $isAmerican ? self::STATES[$state] ?? $state : $city ?? $state ?? self::countryName($place['country']),
+            'jurisdiction_level' => $isAmerican || $city !== null ? 'multiple' : ($state !== null ? 'state' : 'country'),
             'metadata' => [],
-            'percentage' => $percentage,
+            'percentage' => $isAmerican && $percentage === 0.0 ? $this->rate($place, null)['percentage'] ?? $percentage : $percentage,
             'rate_type' => 'percentage',
             'state' => $state,
             'tax_type' => $type,
@@ -357,15 +373,85 @@ final class Tax implements Endpoints
                 return new Response(200, $this->settings($request->account())->toArray($version));
             },
             'POST '.self::SETTINGS => $this->change(...),
-            ...(new Resource(
-                $this->library, $this->events, 'tax.registration', self::REGISTRATIONS, 'taxreg', 'id',
-                create: fn (array $given): array => self::dated(['expires_at' => null, ...$given]),
-                update: fn (array $given, Record $registration): array => self::dated(Input::merge($registration->values, $given)),
-                filters: ['status' => ''],
-                isListed: fn (array $registration, array $given): bool => in_array($given['status'] ?? 'all', ['all', $registration['status']], true),
-            ))->routes(),
+            ...$this->registrations(),
             ...(new Resource($this->library, $this->events, 'tax.location', self::LOCATIONS, 'taxloc', 'id', create: fn (array $given): array => $given, filters: ['type' => 'type']))->routes(),
         ];
+    }
+
+    /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
+    private function registrations(): array
+    {
+        $routes = (new Resource(
+            $this->library, $this->events, 'tax.registration', self::REGISTRATIONS, 'taxreg', 'id',
+            create: function (array $given, RecordedRequest $request): array {
+                self::ensurePlace($given);
+                $made = self::dated(['expires_at' => null, ...$given]);
+                foreach (['active_from' => $made['active_from'], 'expires_at' => $made['expires_at']] as $name => $time) {
+                    if (is_int($time) && $time < Clock::now()) {
+                        throw StripeError::rule("{$name} has to be in the future, and {$time} is not.", $name);
+                    }
+                }
+                self::ensureOrder($made);
+                foreach ($this->library->records('tax.registration', $request->account()) as $other) {
+                    if (self::dated($other->values)['status'] !== 'expired' && $other->text('country') === $made['country'] && $other->map('country_options') === $made['country_options']) {
+                        throw StripeError::rule('There is a registration for the same place already. End it first.');
+                    }
+                }
+
+                return $made;
+            },
+            update: function (array $given, Record $registration): array {
+                if ($given !== [] && self::dated($registration->values)['status'] === 'expired') {
+                    throw StripeError::rule('This registration has ended, so it cannot change.');
+                }
+                $changed = self::dated(Input::merge($registration->values, $given));
+                self::ensureOrder($changed);
+
+                return $changed;
+            },
+            filters: ['status' => ''],
+            isListed: fn (array $registration, array $given): bool => in_array($given['status'] ?? 'all', ['all', $registration['status']], true),
+        ))->routes();
+
+        // An unknown one has an error of its own.
+        return array_map(fn (Closure $route): Closure => function (RecordedRequest $request, ApiVersion $version, string $id = '', string $second = '') use ($route): Response {
+            if ($id !== '' && $this->library->record('tax.registration', $id, $request->account()) === null) {
+                throw StripeError::gone('This tax registration cannot be found.');
+            }
+
+            return $route($request, $version, $id, $second);
+        }, $routes);
+    }
+
+    /**
+     * A test takes no time, so that one can end in the second in which it began. Stripe refuses that.
+     *
+     * @param  array<string, mixed>  $registration
+     */
+    private static function ensureOrder(array $registration): void
+    {
+        if ($registration['expires_at'] !== null && $registration['expires_at'] < $registration['active_from']) {
+            throw StripeError::rule('A registration has to begin before it ends.', 'expires_at');
+        }
+    }
+
+    /** @param  array<string, mixed>  $given */
+    private static function ensurePlace(array $given): void
+    {
+        $country = is_string($given['country'] ?? null) ? $given['country'] : '';
+        $options = is_array($given['country_options'] ?? null) ? $given['country_options'] : [];
+        foreach (array_keys($options) as $name) {
+            if (strtoupper((string) $name) !== $country) {
+                throw StripeError::rule("country_options[{$name}] does not fit the country {$country}.", "country_options[{$name}]");
+            }
+        }
+        $state = is_array($options['us'] ?? null) ? $options['us']['state'] ?? null : null;
+        if (is_string($state) && ! isset(self::STATES[$state]) && $state !== 'PR') {
+            throw StripeError::rule("{$state} is not a state of the United States.", 'country_options[us][state]');
+        }
+        if (is_string($state) && ($options['us']['type'] ?? null) === 'state_sales_tax' && in_array($state, self::WITHOUT_SALES_TAX, true)) {
+            throw StripeError::rule("{$state} has no sales tax.", 'country_options[us][state]');
+        }
     }
 
     /** @link https://docs.stripe.com/api/tax/calculations/create */
@@ -407,14 +493,15 @@ final class Tax implements Endpoints
 
             return ['amount' => $amount, 'amount_tax' => $tax, 'tax_behavior' => $isInclusive ? 'inclusive' : 'exclusive', 'tax_code' => $code, '_rate' => $rate, '_reason' => $why, '_type' => $type, '_state' => $state, '_city' => $city];
         };
-        foreach (is_array($given['line_items'] ?? null) ? $given['line_items'] : [] as $position => $item) {
+        self::ensureLines(is_array($given['line_items'] ?? null) ? array_values($given['line_items']) : []);
+        foreach (is_array($given['line_items'] ?? null) ? $given['line_items'] : [] as $item) {
             $item = is_array($item) ? $item : [];
             $lines[] = new Record('tax.calculation_line_item', Id::make('tax_li'), $request->account(), [
                 ...$add($item, $this->codeOf($item, $request)),
-                'metadata' => $item['metadata'] ?? null,
+                'metadata' => $item['metadata'] ?? [],
                 'product' => $item['product'] ?? null,
                 'quantity' => $item['quantity'] ?? 1,
-                'reference' => $item['reference'] ?? 'L'.((int) $position + 1),
+                'reference' => $item['reference'] ?? '',
                 'tax_breakdown' => null,
             ]);
         }
@@ -443,16 +530,45 @@ final class Tax implements Endpoints
         return new Response(200, $this->library->add($calculation)->toArray($version));
     }
 
+    /** @param  list<mixed>  $lines */
+    private static function ensureLines(array $lines): void
+    {
+        $seen = [];
+        foreach ($lines as $position => $line) {
+            $line = is_array($line) ? $line : [];
+            $reference = $line['reference'] ?? null;
+            if (is_int($line['amount'] ?? null) && $line['amount'] < 0) {
+                throw StripeError::rule('The amount of a line cannot be less than nothing.', "line_items[{$position}][amount]");
+            }
+            if (! is_string($reference)) {
+                throw StripeError::rule('Every line needs a reference.', "line_items[{$position}][reference]");
+            }
+            if (in_array($reference, $seen, true)) {
+                throw StripeError::rule("Two lines have the reference {$reference}.", "line_items[{$position}][reference]");
+            }
+            if (is_string($line['tax_code'] ?? null)) {
+                TaxCodes::ensure($line['tax_code'], "line_items[{$position}][tax_code]");
+            }
+            $seen[] = $reference;
+        }
+    }
+
     /** @link https://docs.stripe.com/api/tax/transactions/create_from_calculation */
     private function record(RecordedRequest $request, ApiVersion $version): Response
     {
         $given = Input::read($request, $version, 'POST '.self::TRANSACTIONS.'/create_from_calculation');
         $id = is_string($given['calculation'] ?? null) ? $given['calculation'] : '';
         $calculation = $this->library->record('tax.calculation', $id, $request->account()) ?? throw StripeError::noSuch(400, 'tax calculation', $id, 'calculation');
+        foreach ($this->library->records('tax.transaction', $request->account()) as $transaction) {
+            if ($transaction->text('_calculation') === $id) {
+                throw StripeError::rule("The tax transaction {$transaction->id} was made from {$id} already.", 'calculation');
+            }
+        }
         $this->ensureNew($given['reference'] ?? null, $request);
         $lines = array_map(fn (Record $line): Record => new Record('tax.transaction_line_item', Id::make('tax_li'), $request->account(), ['reversal' => null, 'type' => 'transaction'] + $line->values), $this->linesOf($calculation));
 
         return $this->add($lines, [
+            '_calculation' => $id,
             'posted_at' => $given['posted_at'] ?? Clock::now(),
             'reversal' => null,
             'type' => 'transaction',
@@ -466,24 +582,32 @@ final class Tax implements Endpoints
         $id = is_string($given['original_transaction'] ?? null) ? $given['original_transaction'] : '';
         $original = $this->library->record('tax.transaction', $id, $request->account()) ?? throw StripeError::noSuch(400, 'tax transaction', $id, 'original_transaction');
         $this->ensureNew($given['reference'] ?? null, $request);
-        if (isset($given['flat_amount'])) {
-            throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, 'the flat_amount parameter (reverse line_items instead)');
-        }
         $all = array_column($this->linesOf($original), null, 'id');
         $isFull = ($given['mode'] ?? null) === 'full';
+        $this->ensureReversible($original, $given, $isFull);
+        if (is_int($given['flat_amount'] ?? null)) {
+            $given = $this->spread(-$given['flat_amount'], $original) + $given;
+        }
         $lines = [];
         foreach ($isFull ? array_map(fn (Record $line): array => ['original_line_item' => $line->id, 'amount' => -$line->number('amount'), 'amount_tax' => -$line->number('amount_tax'), 'reference' => $line->text('reference')], array_values($all)) : (is_array($given['line_items'] ?? null) ? $given['line_items'] : []) as $item) {
             $item = is_array($item) ? $item : [];
             $of = is_string($item['original_line_item'] ?? null) ? $item['original_line_item'] : '';
-            $line = $all[$of] ?? throw StripeError::noSuch(400, 'line item', $of, 'line_items[0][original_line_item]');
-            $lines[] = new Record('tax.transaction_line_item', Id::make('tax_li'), $request->account(), Library::named(array_diff_key($item, ['original_line_item' => 1]) + ['metadata' => null, 'reversal' => ['original_line_item' => $line->id], 'type' => 'reversal'] + $line->values));
+            $line = $all[$of] ?? throw StripeError::rule("The transaction {$id} has no line item {$of}.", 'line_items['.count($lines).'][original_line_item]');
+            foreach ($isFull ? [] : $this->left($line) as $name => $left) {
+                if (-self::whole($item[$name] ?? 0) > $left) {
+                    throw StripeError::rule("Only {$left} of the {$name} of {$of} is left.", 'line_items['.count($lines)."][{$name}]");
+                }
+            }
+            $lines[] = new Record('tax.transaction_line_item', Id::make('tax_li'), $request->account(), Library::named(array_diff_key($item, ['original_line_item' => 1]) + ['metadata' => [], 'reversal' => ['original_line_item' => $line->id], 'type' => 'reversal'] + $line->values));
         }
         $shipping = $original->map('shipping_cost');
         $wanted = is_array($given['shipping_cost'] ?? null) ? $given['shipping_cost'] : null;
         $wanted = $isFull && $shipping !== [] ? ['amount' => -self::whole($shipping['amount'] ?? 0), 'amount_tax' => -self::whole($shipping['amount_tax'] ?? 0)] : $wanted;
 
         return $this->add($lines, [
-            'metadata' => $given['metadata'] ?? null,
+            '_calculation' => null,
+            '_isFull' => $isFull,
+            'metadata' => $given['metadata'] ?? [],
             'reference' => $given['reference'] ?? '',
             'reversal' => ['original_transaction' => $original->id],
             'shipping_cost' => $wanted === null ? null : $wanted + $shipping,
@@ -493,13 +617,136 @@ final class Tax implements Endpoints
     }
 
     /**
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @param  array<string, mixed>  $given
+     */
+    private function ensureReversible(Record $original, array $given, bool $isFull): void
+    {
+        $parts = array_values(array_filter(['line_items', 'shipping_cost'], fn (string $name): bool => isset($given[$name])));
+        $flat = $given['flat_amount'] ?? null;
+        if ($isFull) {
+            foreach ([...($flat === null ? [] : ['flat_amount']), ...$parts] as $name) {
+                throw StripeError::rule("{$name} is only for the mode partial.", $name);
+            }
+            if (array_filter($this->reversalsOf($original), fn (Record $reversal): bool => $this->reversalsOf($reversal) === []) !== []) {
+                throw StripeError::rule("The transaction {$original->id} was reversed already, or in part. Reverse those reversals first.", 'original_transaction');
+            }
+
+            return;
+        }
+        if (is_int($flat) && $flat > -1) {
+            throw StripeError::outOfRange('flat_amount', PHP_INT_MIN, -1);
+        }
+        if ($flat !== null && $parts !== []) {
+            throw StripeError::rule('flat_amount cannot be used together with line_items or shipping_cost.', 'flat_amount');
+        }
+        if ($flat === null && $parts === []) {
+            throw StripeError::rule('A partial reversal needs a flat_amount, line_items or a shipping_cost.', 'line_items');
+        }
+        if ($original->text('type') === 'reversal') {
+            throw StripeError::rule('A reversal can only be reversed with the mode full.', 'original_transaction');
+        }
+        if (array_filter($this->reversalsOf($original), fn (Record $reversal): bool => $reversal->is('_isFull') && $this->reversalsOf($reversal) === []) !== []) {
+            throw StripeError::rule("The transaction {$original->id} was fully reversed already.", 'original_transaction');
+        }
+        foreach (is_array($given['line_items'] ?? null) ? array_values($given['line_items']) : [] as $position => $line) {
+            foreach (['amount', 'amount_tax'] as $name) {
+                if (is_array($line) && self::whole($line[$name] ?? 0) > 0) {
+                    throw StripeError::outOfRange("line_items[{$position}][{$name}]", PHP_INT_MIN, 0);
+                }
+            }
+        }
+        if (is_array($given['shipping_cost'] ?? null)) {
+            if ($original->map('shipping_cost') === []) {
+                throw StripeError::rule("The transaction {$original->id} has no shipping cost.", 'shipping_cost');
+            }
+            foreach ($this->shippingLeft($original) as $name => $left) {
+                if (-self::whole($given['shipping_cost'][$name] ?? 0) > $left) {
+                    throw StripeError::rule("Only {$left} of the {$name} of the shipping cost is left.", "shipping_cost[{$name}]");
+                }
+            }
+        }
+    }
+
+    /**
+     * An amount with its tax, taken from what is left of every line and of the shipping cost.
+     *
+     * How it is divided and rounded was read from three such reversals in Stripe test mode on 2026-12-30.
+     *
+     * @return array{line_items: list<array<string, mixed>>, shipping_cost?: array{amount: int, amount_tax: int}}
+     */
+    private function spread(int $amount, Record $original): array
+    {
+        $lines = $this->linesOf($original);
+        $left = array_map($this->left(...), $lines);
+        $isInclusive = array_map(fn (Record $line): bool => $line->text('tax_behavior') === 'inclusive', $lines);
+        $shipping = $original->map('shipping_cost');
+        if ($shipping !== []) {
+            $left[] = $this->shippingLeft($original);
+            $isInclusive[] = ($shipping['tax_behavior'] ?? null) === 'inclusive';
+        }
+        $whole = array_map(fn (array $of, bool $has): int => $of['amount'] + ($has ? 0 : $of['amount_tax']), $left, $isInclusive);
+        $rest = array_sum($whole);
+        if ($amount > $rest) {
+            throw StripeError::rule("Only {$rest} of the transaction {$original->id} is left.", 'flat_amount');
+        }
+        $parts = [];
+        foreach ($whole as $position => $of) {
+            $part = $rest === 0 ? 0 : Rounding::nearest($amount * $of / $rest);
+            $tax = $of === 0 ? 0 : Rounding::nearest($part * $left[$position]['amount_tax'] / $of);
+            $parts[] = ['amount' => -($part - ($isInclusive[$position] ? 0 : $tax)), 'amount_tax' => -$tax];
+            $amount -= $part;
+            $rest -= $of;
+        }
+        $ofShipping = $shipping === [] ? null : array_pop($parts);
+
+        return ['line_items' => array_map(fn (array $part, Record $line): array => $part + ['original_line_item' => $line->id, 'reference' => 'refund_'.$line->text('reference')], $parts, $lines)] + ($ofShipping === null ? [] : ['shipping_cost' => $ofShipping]);
+    }
+
+    /** @return list<Record> */
+    private function reversalsOf(Record $transaction): array
+    {
+        return array_values(array_filter($this->library->records('tax.transaction', $transaction->account), fn (Record $other): bool => ($other->map('reversal')['original_transaction'] ?? null) === $transaction->id));
+    }
+
+    /** @return array{amount: int, amount_tax: int} What nobody took back of a line. */
+    private function left(Record $line): array
+    {
+        $left = ['amount' => $line->number('amount'), 'amount_tax' => $line->number('amount_tax')];
+        foreach ($this->library->records('tax.transaction', $line->account) as $transaction) {
+            foreach ($this->linesOf($transaction) as $other) {
+                if (($other->map('reversal')['original_line_item'] ?? null) === $line->id) {
+                    ['amount' => $amount, 'amount_tax' => $tax] = $this->left($other);
+                    $left = ['amount' => $left['amount'] + $amount, 'amount_tax' => $left['amount_tax'] + $tax];
+                }
+            }
+        }
+
+        return $left;
+    }
+
+    /** @return array{amount: int, amount_tax: int} */
+    private function shippingLeft(Record $transaction): array
+    {
+        $shipping = $transaction->map('shipping_cost');
+        $left = ['amount' => self::whole($shipping['amount'] ?? 0), 'amount_tax' => self::whole($shipping['amount_tax'] ?? 0)];
+        foreach ($this->reversalsOf($transaction) as $reversal) {
+            ['amount' => $amount, 'amount_tax' => $tax] = $this->shippingLeft($reversal);
+            $left = ['amount' => $left['amount'] + $amount, 'amount_tax' => $left['amount_tax'] + $tax];
+        }
+
+        return $left;
+    }
+
+    /**
      * @param  list<Record>  $lines
      * @param  array<string, mixed>  $values
      */
     private function add(array $lines, array $values, RecordedRequest $request, ApiVersion $version): Response
     {
         $id = Id::make('tax');
-        $transaction = new Record('tax.transaction', $id, $request->account(), ['line_items' => new Contents(fn (): array => array_reverse($lines), self::TRANSACTIONS."/{$id}/line_items", hasTotal: false), 'lines' => $lines] + $values + ['metadata' => null]);
+        $transaction = new Record('tax.transaction', $id, $request->account(), ['line_items' => new Contents(fn (): array => array_reverse($lines), self::TRANSACTIONS."/{$id}/line_items", hasTotal: false), 'lines' => $lines] + $values + ['metadata' => []]);
 
         return new Response(200, $this->library->add($transaction)->toArray($version));
     }
@@ -509,6 +756,14 @@ final class Tax implements Endpoints
     {
         $given = Input::read($request, $version, 'POST '.self::SETTINGS);
         $settings = $this->settings($request->account());
+        $code = is_array($given['defaults'] ?? null) ? $given['defaults']['tax_code'] ?? null : null;
+        if (is_string($code)) {
+            TaxCodes::ensure($code, 'defaults[tax_code]');
+        }
+        $office = is_array($given['head_office'] ?? null) && is_array($given['head_office']['address'] ?? null) ? $given['head_office']['address'] : [];
+        if (($office['country'] ?? null) === 'US' && ! isset($office['state'])) { // Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::rule('An address in the US needs more than its country.', 'head_office[address][state]', 'invalid_tax_location');
+        }
         $before = clone $settings;
         $settings->values = Input::merge($settings->values, $given);
         $isActive = $settings->values['head_office'] !== null;
@@ -539,20 +794,37 @@ final class Tax implements Endpoints
     {
         $details = is_array($given['customer_details'] ?? null) ? $given['customer_details'] : null;
         if (is_string($given['customer'] ?? null)) {
+            if ($details !== null) {
+                throw StripeError::rule('Give a customer or customer_details, not both.', 'customer');
+            }
             $customer = $this->vault->customer($given['customer'], $request->account());
             if ($customer === null || $customer->isDeleted) {
                 throw StripeError::noSuchCustomer($given['customer'], 400, 'customer');
             }
             $shipping = is_array($customer->shipping['address'] ?? null) ? $customer->shipping['address'] : null;
-            $address = $shipping ?? $customer->address ?? throw StripeError::rule('The customer has no address, so the tax is not known.', 'customer', 'customer_tax_location_invalid');
-            $details ??= [
+            $address = $shipping ?? $customer->address ?? throw StripeError::rule('The customer has no address, so the tax is not known.', 'customer');
+            $details = [
                 'address' => $address,
                 'address_source' => $shipping === null ? 'billing' : 'shipping',
                 'taxability_override' => ['exempt' => 'customer_exempt', 'reverse' => 'reverse_charge'][$customer->taxExempt] ?? 'none',
             ];
         }
 
-        return Library::named([...($details ?? throw StripeError::missingParameter('customer_details'))] + ['address' => null, 'address_source' => null, 'ip_address' => null, 'tax_ids' => [], 'taxability_override' => 'none']);
+        if ($details === null || $details === []) {
+            throw StripeError::rule('A calculation needs a customer or customer_details.', 'customer_details');
+        }
+        $address = is_array($details['address'] ?? null) ? $details['address'] : [];
+        if ($address !== [] && ! isset($details['address_source'])) {
+            throw StripeError::rule('An address needs an address_source.', 'customer_details[address_source]');
+        }
+        if (is_string($address['country'] ?? null) && ! PlaceRules::isCountry($address['country'])) {
+            throw StripeError::rule("{$address['country']} is not a country. Use a two-letter code, such as GB.", 'customer_details[address][country]');
+        }
+        if (($address['country'] ?? null) === 'US' && ($address['postal_code'] ?? '') === '') {
+            throw StripeError::rule('An address in the US needs a postal_code.', 'customer_details[address][postal_code]');
+        }
+
+        return Library::named($details + ['address' => null, 'address_source' => null, 'ip_address' => null, 'tax_ids' => [], 'taxability_override' => 'none']);
     }
 
     /** @param  array<array-key, mixed>  $item */

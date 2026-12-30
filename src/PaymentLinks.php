@@ -167,6 +167,9 @@ final readonly class PaymentLinks implements Endpoints
         if ($basket->custom() !== null && ($given['allow_promotion_codes'] ?? false) === true) { // Checked in Stripe test mode on 2026-12-29.
             throw StripeError::refusedValue('A price whose amount the customer chooses takes no promotion codes.', 'allow_promotion_codes');
         }
+        if ($basket->hasOtherIntervals()) { // Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::refusedValue('A payment link takes recurring prices with the same interval and interval_count only.', 'line_items');
+        }
         $tax = $this->taxRates->automaticIn($given, $request);
         $tax?->ensureFits($basket->items(), []); // Checked in Stripe test mode on 2026-12-29.
         $shipping = $this->shipping->read($given['shipping_options'] ?? null, $request->account(), $basket->currency());

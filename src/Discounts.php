@@ -70,13 +70,17 @@ final class Discounts
      * @link https://docs.stripe.com/changelog/basil/2025-03-31/deprecate-singular-coupon-promotion-code
      *
      * @param  list<Discount>  $current
+     * @param  bool  $isPreview  Whether it is for a preview, which ignores a coupon for a subscription with several discounts.
      * @return list<Discount>
      */
-    public function readFor(Parameters $params, Purchase $purchase, ApiVersion $version, array $current = []): array
+    public function readFor(Parameters $params, Purchase $purchase, ApiVersion $version, array $current = [], bool $isPreview = false): array
     {
         $isSingle = $params->has('coupon') || $params->has('promotion_code');
-        if ($isSingle && ($params->has('discounts') || count($current) > 1)) {
-            throw $params->unsupported('coupon or promotion_code together with more discounts');
+        if ($isSingle && $params->has('discounts')) { // This and the next one were checked in Stripe test mode on 2026-12-30.
+            throw StripeError::refusedValue('A request takes discounts, or a coupon or promotion_code by itself.', $params->has('coupon') ? 'coupon' : 'promotion_code');
+        }
+        if ($isSingle && count($current) > 1) {
+            return $isPreview ? $current : throw StripeError::billingRule('This subscription has several discounts, so it takes no coupon or promotion_code. Use discounts.');
         }
         if (! $isSingle) {
             return $this->read($params, $purchase, $current);

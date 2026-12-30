@@ -109,11 +109,12 @@ it('gives the errors that Stripe gives', function (Closure $call, int $status, ?
     'nothing' => [fn () => payOut(0), 400, 'parameter_invalid_integer', 'amount'],
     'unknown payout' => [fn () => stripe()->payouts->retrieve('po_nope'), 404, 'resource_missing', 'payout'],
     'unknown top-up' => [fn () => stripe()->topups->retrieve('tu_nope'), 404, 'resource_missing', 'topup'],
+    'top-up with a long text' => [fn () => stripe()->topups->create(['amount' => 100, 'currency' => 'usd', 'statement_descriptor' => str_repeat('A', 16)]), 400, null, 'statement_descriptor'],
     'unknown bank account' => [fn () => payOut(extra: ['destination' => 'ba_nope']), 400, 'resource_missing', 'destination'],
     'list of an unknown bank account' => [fn () => stripe()->payouts->all(['destination' => 'ba_nope']), 400, 'resource_missing', 'destination'],
 ]);
 
-// https://docs.stripe.com/connect/top-ups Not compared with Stripe test mode, which refuses top-ups for some countries.
+// https://docs.stripe.com/connect/top-ups Checked in Stripe test mode on 2026-12-30, in an account in the United States.
 it('adds money to the balance', function () {
     $topUp = stripe()->topups->create(['amount' => 5000, 'currency' => 'usd', 'description' => 'For refunds']);
 
