@@ -256,3 +256,84 @@ it('keeps a payment in person apart from one online', function () {
 
     expect(thrownBy(fn () => stripe()->paymentIntents->confirm($payment, ['payment_method' => 'pm_card_visa'])))->toBeInstanceOf(InvalidRequestException::class);
 });
+
+function chargedOn(string $payment, string $type = 'card_present'): mixed
+{
+    return stripe()->paymentIntents->retrieve($payment, ['expand' => ['latest_charge']])->latest_charge->payment_method_details->{$type};
+}
+
+// https://docs.stripe.com/terminal/features/saving-payment-details/save-after-payment
+it('saves a card of Interac when it belongs to Visa as well', function (?string $number, ?string $brand) {
+    $reader = till();
+    $customer = stripe()->customers->create()->id;
+    $payment = inPerson(['currency' => 'cad', 'customer' => $customer, 'setup_future_usage' => 'off_session', ...methodTypes('interac_present')]);
+    onReader($reader, 'process_payment_intent', ['payment_intent' => $payment, 'process_config' => ['allow_redisplay' => 'always']]);
+    $this->fake->reader($reader)->presentsCard($number);
+    $paid = chargedOn($payment, 'interac_present');
+
+    expect($paid->network)->toBe('interac')
+        ->and($paid->generated_card === null)->toBe($brand === null)
+        ->and($brand === null ? null : stripe()->paymentMethods->retrieve($paid->generated_card)->card->brand)->toBe($brand);
+
+    // The same card has to be there for the refund.
+    onReader($reader, 'refund_payment', ['payment_intent' => $payment]);
+    expect($this->fake->reader($reader)->presentsCard()->type)->toBe('terminal.reader.action_succeeded');
+})->with([['4242424242424242', 'visa'], [null, null]])->skip(Version::isBefore('2024-09-30.acacia'), 'A payment on a reader saves its card from 2024-09-30.acacia on.');
+
+// https://docs.stripe.com/terminal/payments/regional?integration-country=AU#routing-multi-network-debit-cards
+it('sends an Australian card through eftpos or through its brand', function (string $number, array $extra, ?string $chosen, string $network, string $status) {
+    $reader = till();
+    onReader($reader, 'process_payment_intent', ['payment_intent' => $payment = inPerson(['currency' => 'aud', ...$extra])]);
+    $this->fake->reader($reader)->presentsCard($number, network: $chosen);
+
+    expect(chargedOn($payment)->network)->toBe($network)
+        ->and(stripe()->paymentIntents->retrieve($payment)->status)->toBe($status);
+})->with(function () {
+    $options = fn (array $options): array => ['payment_method_options' => ['card_present' => $options]];
+    $both = '4000050360000001';
+    yield 'eftpos by default' => [$both, [], null, 'eftpos_au', 'succeeded'];
+    yield 'chosen by the customer' => [$both, [], 'visa', 'visa', 'succeeded'];
+    yield 'international' => [$both, $options(['routing' => ['requested_priority' => 'international']]), 'eftpos_au', 'visa', 'succeeded'];
+    yield 'domestic' => [$both, $options(['routing' => ['requested_priority' => 'domestic']]), 'visa', 'eftpos_au', 'succeeded'];
+    yield 'waits with Visa' => [$both, $options(['capture_method' => 'manual_preferred']), null, 'visa', 'requires_capture'];
+    yield 'eftpos does not wait' => [$both, $options(['capture_method' => 'manual_preferred', 'routing' => ['requested_priority' => 'domestic']]), null, 'eftpos_au', 'succeeded'];
+    yield 'manual' => [$both, ['capture_method' => 'manual'], null, 'visa', 'requires_capture'];
+    yield 'eftpos alone' => ['6280000360000978', $options(['capture_method' => 'manual_preferred']), null, 'eftpos_au', 'succeeded'];
+    yield 'eftpos alone cannot wait' => ['6280000360000978', ['capture_method' => 'manual'], null, 'eftpos_au', 'requires_payment_method'];
+})->skip(Version::isBefore('2024-04-10'), 'routing came with 2024-04-10.');
+
+// https://docs.stripe.com/terminal/features/mail-telephone-orders/overview
+it('takes a card number that is typed in on a reader', function () {
+    $reader = till();
+    $payment = stripe()->paymentIntents->create(['amount' => 1000, 'currency' => 'gbp', ...methodTypes('card')])->id;
+    $process = fn (array $config = []) => onReader($reader, 'process_payment_intent', ['payment_intent' => $payment] + $config);
+    expect($process)->toThrow(InvalidRequestException::class, 'card_present');
+    $process(['process_config' => ['moto' => true]]);
+    expect(fn () => $this->fake->reader($reader)->presentsCard())->toThrow(StripeFakeException::class, 'process_config[moto]')
+        ->and($this->fake->reader($reader)->typesCard('4000000000000002')->type)->toBe('terminal.reader.action_failed');
+
+    $process(['process_config' => ['moto' => true]]);
+    expect($this->fake->reader($reader)->typesCard()->type)->toBe('terminal.reader.action_succeeded')
+        ->and(chargedOn($payment, 'card')->last4)->toBe('4242');
+});
+
+it('saves a card number that is typed in on a reader', function () {
+    $reader = till();
+    $customer = stripe()->customers->create()->id;
+    $setup = stripe()->setupIntents->create(['customer' => $customer, ...methodTypes('card')])->id;
+    onReader($reader, 'process_setup_intent', ['setup_intent' => $setup, 'allow_redisplay' => 'always', 'process_config' => ['moto' => true]]);
+    stripe()->testHelpers->terminal->readers->presentPaymentMethod($reader, ['type' => 'card', 'card' => ['number' => '5555555555554444', 'exp_month' => 5, 'exp_year' => (int) date('Y') + 2, 'cvc' => '123']]);
+    $saved = stripe()->paymentMethods->retrieve(stripe()->setupIntents->retrieve($setup)->payment_method);
+
+    expect([$saved->type, $saved->customer, $saved->card->last4, $saved->card->exp_month])->toBe(['card', $customer, '4444', 5]);
+})->skip(Version::isBefore('2024-09-30.acacia'), 'allow_redisplay came with 2024-09-30.acacia.');
+
+// Checked in Stripe test mode on 2026-12-30.
+it('leaves the refunds of the Terminal SDK to that', function () {
+    expect(fn () => stripe()->request('post', '/v1/terminal/refunds', [], []))->toThrow(InvalidRequestException::class, 'session key');
+});
+
+it('knows the provinces of Italy and Spain and the areas of Hong Kong', function (string $country, string $state, bool $isKnown) {
+    $create = fn () => stripe()->terminal->locations->create(['display_name' => 'Shop', 'address' => ['line1' => '1', 'city' => 'City', 'country' => $country, 'state' => $state] + ($country === 'HK' ? [] : ['postal_code' => '28001'])]);
+    $isKnown ? expect($create()->address->state)->toBe($state) : expect($create)->toThrow(InvalidRequestException::class, 'state or province');
+})->with([['IT', 'RM', true], ['IT', 'Forlì-Cesena', true], ['IT', 'Rome', false], ['ES', 'málaga', true], ['ES', 'XX', false], ['HK', 'Kowloon', true], ['HK', 'KO', false]]);

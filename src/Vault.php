@@ -79,6 +79,18 @@ final class Vault
         return $this->cards[$card->id] = $card;
     }
 
+    /** A card whose number someone typed in on a reader. */
+    public function makeTyped(string $testCard, ?string $account, int $month, int $year, ?string $allowRedisplay): PaymentMethod
+    {
+        $card = $this->makeCard($testCard, $account);
+        $card->expiryMonth = $month;
+        $card->expiryYear = $year;
+        $card->isUsed = true;
+        $card->allowRedisplay = $allowRedisplay ?? $card->allowRedisplay;
+
+        return $card;
+    }
+
     /**
      * The card that Stripe makes from one on a reader, for payments without the reader.
      *

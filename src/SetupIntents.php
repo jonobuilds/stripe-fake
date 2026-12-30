@@ -401,6 +401,30 @@ final class SetupIntents implements Endpoints
         $this->announce($setup);
     }
 
+    /**
+     * Someone types in the card of a customer who orders by phone or by mail.
+     *
+     * @link https://docs.stripe.com/terminal/features/mail-telephone-orders/save-directly
+     */
+    public function saveTyped(SetupIntent $setup, string $testCard, int $month, int $year, string $allowRedisplay): void
+    {
+        $card = $this->vault->makeTyped($testCard, $setup->account, $month, $year, $allowRedisplay);
+        $card->isSpent = true;
+        $setup->start();
+        $code = TestCards::decline($testCard);
+        if ($code !== null) {
+            $setup->fail(CardDecline::error($code));
+            $this->note($setup, 'failed', $card);
+            $this->events->setup($setup);
+
+            return;
+        }
+        $setup->paymentMethod = $card->id;
+        $setup->succeed();
+        $this->vault->save($card->id, $setup->usage, $setup->customer);
+        $this->announce($setup);
+    }
+
     public function typeOf(SetupIntent $setup): string
     {
         return $setup->types->of($this->vault->card($setup->paymentMethod));

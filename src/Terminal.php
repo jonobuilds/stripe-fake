@@ -75,6 +75,8 @@ final readonly class Terminal implements Endpoints
             ...array_map($this->withDefault(...), $this->configurations->routes()),
             'GET '.self::PATH.'/configurations/{id}' => $this->withDefault($this->retrieveConfiguration(...)),
             'DELETE '.self::PATH.'/configurations/{id}' => $this->withDefault($this->deleteConfiguration(...)),
+            // Only a reader or the SDK may use it. Checked in Stripe test mode on 2026-12-30.
+            'POST '.self::PATH.'/refunds' => fn (): Response => throw StripeError::rule('This endpoint needs a session key of the Terminal SDK. Refund a payment with the refunds of your account, or on a reader.'),
             'POST '.self::PATH.'/connection_tokens' => $this->connect(...),
             'POST '.self::PATH.'/onboarding_links' => $this->onboard(...),
         ];

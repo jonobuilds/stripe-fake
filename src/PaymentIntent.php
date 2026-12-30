@@ -109,6 +109,9 @@ final class PaymentIntent
     /** Whether Stripe itself last tried to collect an invoice with it, without the customer. */
     public bool $isUnattended = false;
 
+    /** The network of the card takes the money at once, although the application would rather wait. */
+    public bool $isTakenAtOnce = false;
+
     /** @param  array{enabled: bool, allow_redirects: string}|null  $automaticPaymentMethods */
     public function __construct(
         public int $amount,
@@ -148,7 +151,7 @@ final class PaymentIntent
     /** How its money is taken with a payment method of this type: automatic, automatic_async or manual. */
     public function captureFor(string $type): string
     {
-        return $this->types->captureMethod($type, $this->captureMethod);
+        return $this->isTakenAtOnce && $type === PaymentTypes::PRESENT ? 'automatic' : $this->types->captureMethod($type, $this->captureMethod);
     }
 
     /** @link https://docs.stripe.com/payments/place-a-hold-on-a-payment-method A partial capture releases the rest. */

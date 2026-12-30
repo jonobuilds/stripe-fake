@@ -102,7 +102,7 @@ final class PaymentMethod
     public function type(): string
     {
         return match (true) {
-            $this->presented !== null => $this->testCard === TestCards::INTERAC ? PaymentTypes::INTERAC : PaymentTypes::PRESENT,
+            $this->presented !== null => $this->testCard === TestCards::INTERAC || $this->presented->isInterac ? PaymentTypes::INTERAC : PaymentTypes::PRESENT,
             TestBankAccounts::isKnown($this->testCard) => TestBankAccounts::type($this->testCard),
             $this->testCard === PaymentTypes::CASH, RedirectMethods::isKnown($this->testCard) => $this->testCard,
             default => PaymentTypes::CARD,
