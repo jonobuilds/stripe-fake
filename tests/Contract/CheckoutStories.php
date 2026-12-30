@@ -221,6 +221,21 @@ final class CheckoutStories
             ...(Version::isBefore('2023-10-16') ? [] : ['checkout with an issuer' => $subscribe(fn (): array => ['subscription_data' => ['billing_cycle_anchor' => null, 'invoice_settings' => ['issuer' => ['type' => 'self']]]])]),
             ...(Version::isBefore('2025-06-30.basil') ? [] : ['checkout with a billing date in the other mode' => $subscribe(fn (Story $story): array => ['subscription_data' => ['billing_mode' => ['type' => Version::isBefore('2025-09-30.clover') ? 'flexible' : 'classic']], 'discounts' => [['coupon' => $story->coupon(['percent_off' => 33.3])]]])]),
             ...(Version::isBefore('2026-06-24.dahlia') ? [] : ['checkout with a day of the month' => $subscribe(fn (): array => ['subscription_data' => ['billing_cycle_anchor' => null, 'billing_cycle_anchor_config' => ['day_of_month' => 15, 'hour' => 12, 'minute' => 0, 'second' => 0]]])]),
+            'mistakes with a trial in checkout' => function (Story $story): void {
+                $price = SubscriptionScenarios::price($story->stripe);
+                $create = fn (array $data, array $more = []): Closure => fn () => $story->stripe->checkout->sessions->create($more + ['mode' => 'subscription', 'line_items' => [['price' => $price, 'quantity' => 1]], 'subscription_data' => $data] + self::THANKS);
+                $story->tell('in the past', $create(['trial_end' => time() - 86400]));
+                $story->tell('a day', $create(['trial_end' => time() + 86400]));
+                $story->tell('almost two days', $create(['trial_end' => time() + 2 * 86400 - 60]));
+                $story->tell('two days', fn (): string => $create(['trial_end' => time() + 2 * 86400 + 5])()->object);
+                $story->tell('too long', $create(['trial_end' => time() + 731 * 86400]));
+                $story->tell('no days', $create(['trial_period_days' => 0]));
+                $story->tell('one day', fn (): string => $create(['trial_period_days' => 1])()->object);
+                $story->tell('too many days', $create(['trial_period_days' => 731]));
+                $story->tell('both', $create(['trial_period_days' => 3, 'trial_end' => time() + 5 * 86400]));
+                $clock = ['customer' => $story->customer(null, hasClock: true)];
+                $story->tell('a day with a test clock', $create(['trial_end' => time() + 86400], $clock));
+            },
             'mistakes with a billing date in checkout' => function (Story $story): void {
                 $price = SubscriptionScenarios::price($story->stripe);
                 $create = fn (array $data, array $more = []): Closure => fn () => $story->stripe->checkout->sessions->create($more + ['mode' => 'subscription', 'line_items' => [['price' => $price, 'quantity' => 1]], 'subscription_data' => $data] + self::THANKS);

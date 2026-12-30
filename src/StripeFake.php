@@ -249,7 +249,7 @@ final class StripeFake
             $tax,
             new TaxCodes,
             new Settings($library, $events),
-            new Previews($vault, $catalogue, $billing, $planReader, $planChanges, $periods, $discounts, $taxRates, $terms),
+            new Previews($vault, $catalogue, $billing, $planReader, $planChanges, $periods, $discounts, $taxRates, $terms, $library, $schedules, $subscriptions),
             new CustomerBalanceTransactions($vault, $events),
             $balance,
             $accounts,

@@ -301,6 +301,20 @@ describe('in a schedule', function () {
         expect(totalsOf($schedule))->toBe([1200, 1200, 1000, 1200]);
     });
 
+    it('counts the tax of the next phase in a preview', function (array $first, array $next, int $total) {
+        $schedule = scheduleWithTax([$first, $next]);
+
+        expect(stripe()->invoices->createPreview(['schedule' => $schedule->id])->total)->toBe($total)
+            ->and(stripe()->invoices->createPreview(['subscription' => $schedule->subscription])->total)->toBe($total);
+
+        $this->fake->subscriptionSchedule($schedule->id)->phaseEnds();
+
+        expect(totalsOf($schedule)[0])->toBe($total);
+    })->with([
+        'when it starts' => [[], AUTOMATIC, 1200],
+        'when it stops' => [AUTOMATIC, ['automatic_tax' => ['enabled' => false]], 1000],
+    ]);
+
     it('takes over the tax of a subscription, and follows it', function () {
         $subscription = subscribeWithTax(livingAt());
         $id = stripe()->subscriptionSchedules->create(['from_subscription' => $subscription->id])->id;

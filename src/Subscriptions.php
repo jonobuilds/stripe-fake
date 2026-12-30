@@ -242,6 +242,47 @@ final readonly class Subscriptions implements Endpoints
         return $subscription;
     }
 
+    /**
+     * What a schedule would begin, for a preview.
+     *
+     * @param  array<string, mixed>  $given
+     * @return array{Subscription, Customer, list<InvoiceLine>}
+     */
+    public function planInSchedule(array $given, BillingMode $mode, int $now, ?string $account, ApiVersion $version): array
+    {
+        [$subscription, $customer, $invoice] = $this->draw(Parameters::read(self::request('/v1/subscriptions', $given, $account), $version, self::CREATE, self::FOR_NEW), $account, $version, $now, $mode);
+        $lines = $invoice?->lines() ?? [];
+        foreach ($lines as $line) {
+            if ($line->item instanceof InvoiceItem) {
+                $line->item->invoice = null; // It stays free for the real one.
+            }
+        }
+
+        return [$subscription, $customer, $lines];
+    }
+
+    /**
+     * What a phase bills once when it begins together with a period.
+     *
+     * @param  list<mixed>  $fees  Its add_invoice_items.
+     * @param  non-empty-list<SubscriptionItem>  $items  Those of the phase.
+     * @return list<InvoiceItem>
+     */
+    public function feesWithPeriod(Subscription $subscription, array $fees, array $items, ApiVersion $version): array
+    {
+        $new = Parameters::read(self::request('/v1/subscriptions', ['add_invoice_items' => $fees], $subscription->account), $version, self::CREATE, self::FOR_NEW);
+        $read = $this->reader->fees($new, $subscription);
+        foreach ($read as $fee) {
+            $fee->subscription = $subscription;
+            // The classic billing mode gives them the period that is over. Checked in Stripe test mode on 2026-12-28.
+            $fee->period = $subscription->isClassic()
+                ? ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd]
+                : ['start' => $subscription->periodEnd, 'end' => $items[0]->price->periodEnd($subscription->periodEnd)];
+        }
+
+        return $read;
+    }
+
     /** @param  array<string, mixed>  $given */
     private static function request(string $path, array $given, ?string $account): RecordedRequest
     {
@@ -384,13 +425,7 @@ final readonly class Subscriptions implements Endpoints
         $subscription->items = $plan->items;
         $subscription->ownDiscounts();
         $this->discounts->replace($subscription->isClassic() ? $before->allDiscounts() : [], $subscription->allDiscounts(), $subscription->now(), isSwapped: isset($given['coupon']));
-        $new = Parameters::read(self::request('/v1/subscriptions', ['add_invoice_items' => $fees], $subscription->account), $version, self::CREATE, self::FOR_NEW);
-        foreach ($this->reader->fees($new, $subscription) as $fee) {
-            $fee->subscription = $subscription;
-            // The classic billing mode gives them the period that is over. Checked in Stripe test mode on 2026-12-28.
-            $fee->period = $subscription->isClassic()
-                ? ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd]
-                : ['start' => $subscription->periodEnd, 'end' => $plan->items[0]->price->periodEnd($subscription->periodEnd)];
+        foreach ($this->feesWithPeriod($subscription, $fees, $plan->items, $version) as $fee) {
             $this->billing->addItem($fee);
         }
     }

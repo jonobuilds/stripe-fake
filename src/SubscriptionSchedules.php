@@ -333,10 +333,12 @@ final class SubscriptionSchedules implements Endpoints
         $before = clone $schedule;
         $start = self::startOf(self::phasesOf($schedule)[0]);
         $subscription = $this->begin($schedule, $start, $this->events->version());
-        $this->events->changed('subscription_schedule.updated', $before, $schedule);
-        if (! $this->renewals->waiting->isOn) {
-            $this->renewals->pass($subscription, max($start, $subscription->now()) + self::HOUR);
-        }
+        $this->events->inTimeOf($subscription, function () use ($before, $schedule, $subscription, $start): void {
+            $this->events->changed('subscription_schedule.updated', $before, $schedule);
+            if (! $this->renewals->waiting->isOn) {
+                $this->renewals->pass($subscription, max($start, $subscription->now()) + self::HOUR);
+            }
+        });
     }
 
     /** When one that waits begins. */
@@ -359,10 +361,43 @@ final class SubscriptionSchedules implements Endpoints
         }
         $this->isBusy = true;
         try {
-            $this->passPhase($schedule, $subscription);
+            $this->events->inTimeOf($subscription, fn () => $this->passPhase($schedule, $subscription));
         } finally {
             $this->isBusy = false;
         }
+    }
+
+    /**
+     * The first phase of a subscription that begins after a time, and not after another. A preview goes through it without changing anything.
+     *
+     * @return array{start: int, changes: array<string, mixed>, fees: list<mixed>}|null What an update of the subscription would have, and what it bills once.
+     */
+    public function nextPhase(Subscription $subscription, int $after, int $until): ?array
+    {
+        $schedule = $subscription->schedule === null ? null : $this->library->record('subscription_schedule', $subscription->schedule, $subscription->account);
+        if ($schedule === null || $schedule->text('status') !== 'active') {
+            return null;
+        }
+        foreach (self::phasesOf($schedule) as $place => $phase) {
+            $start = self::startOf($phase);
+            if ($start > $after && $start <= $until) {
+                $trial = is_int($phase['trial_end'] ?? null) ? ['trial_end' => (string) $phase['trial_end']] : [];
+
+                return ['start' => $start, 'changes' => $this->changes($schedule, $phase, $subscription, $place) + ['proration_behavior' => $phase['proration_behavior']] + $trial, 'fees' => $this->fees($phase)];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * What a schedule that waits begins with. Nothing changes.
+     *
+     * @return array{Subscription, Customer, list<InvoiceLine>}
+     */
+    public function beginning(Record $schedule, ApiVersion $version): array
+    {
+        return $this->subscriptions->planInSchedule($this->opening($schedule, $version), BillingMode::shown($schedule->values) ?? BillingMode::usual($version), self::startsAt($schedule), $schedule->account, $version);
     }
 
     private function passPhase(Record $schedule, Subscription $subscription): void
@@ -446,15 +481,7 @@ final class SubscriptionSchedules implements Endpoints
     private function begin(Record $schedule, int $now, ApiVersion $version): Subscription
     {
         $phase = self::phasesOf($schedule)[0];
-        $params = array_filter([
-            'customer' => $schedule->text('customer'),
-            'items' => $phase['items'],
-            'add_invoice_items' => $this->fees($phase),
-            'trial_end' => $phase['trial_end'] ?? null,
-            'cancel_at' => $this->endsWith($schedule, 0) ? $phase['end_date'] : null,
-            ...$this->terms($schedule, $phase, $version),
-        ], fn (mixed $value): bool => $value !== null && $value !== [] && $value !== '');
-        $subscription = $this->subscriptions->startInSchedule($params, $schedule->id, BillingMode::shown($schedule->values) ?? BillingMode::usual($version), $now, $schedule->account, $version);
+        $subscription = $this->subscriptions->startInSchedule($this->opening($schedule, $version), $schedule->id, BillingMode::shown($schedule->values) ?? BillingMode::usual($version), $now, $schedule->account, $version);
         $subscription->phaseEnd = self::endOf($phase);
         $schedule->values = [
             'status' => 'active',
@@ -463,6 +490,21 @@ final class SubscriptionSchedules implements Endpoints
         ] + $schedule->values;
 
         return $subscription;
+    }
+
+    /** @return array<string, mixed> What the request for a new subscription would have. */
+    private function opening(Record $schedule, ApiVersion $version): array
+    {
+        $phase = self::phasesOf($schedule)[0];
+
+        return array_filter([
+            'customer' => $schedule->text('customer'),
+            'items' => $phase['items'],
+            'add_invoice_items' => $this->fees($phase),
+            'trial_end' => $phase['trial_end'] ?? null,
+            'cancel_at' => $this->endsWith($schedule, 0) ? $phase['end_date'] : null,
+            ...$this->terms($schedule, $phase, $version),
+        ], fn (mixed $value): bool => $value !== null && $value !== [] && $value !== '');
     }
 
     /**
@@ -754,7 +796,7 @@ final class SubscriptionSchedules implements Endpoints
             if ($end <= $start && ($phase['end_date'] ?? null) !== 'now') {
                 throw StripeError::billingRule('A phase has to end after it starts.');
             }
-            $trial = ($phase['trial'] ?? false) === true ? $end : $phase['trial_end'] ?? null;
+            $trial = ($phase['trial'] ?? false) === true ? $end : (isset($phase['trial_end']) ? self::time($phase['trial_end'], $now ?? $this->now($schedule)) : null); // An update also takes now, so it comes as text.
             if ($trial !== null && ($trial <= $start || $trial > $end)) {
                 throw StripeError::billingRule('The trial_end of a phase has to be within that phase.'); // Checked in Stripe test mode on 2026-12-29.
             }
