@@ -13,6 +13,13 @@ on:
       - 'tools/build-static-php.*'
       - 'tests/EndToEnd/**'
       - 'tools/pack-server.php'
+  # From publish.yml, which publishes what this makes.
+  workflow_call:
+    inputs:
+      release:
+        description: Build everything from its source, and keep it while it waits for an approval.
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -51,6 +58,7 @@ jobs:
           node-version: '24'
       # PHP itself changes only with the script that builds it.
       - uses: actions/cache/restore@v6
+        if: ${{ !inputs.release }}
         id: php
         with:
           path: |
@@ -76,7 +84,7 @@ jobs:
           Copy-Item "$env:RUNNER_TEMP\php\micro.sfx", "$env:RUNNER_TEMP\php\NOTICES" .
       # At once, so that a test that fails does not cost another build.
       - uses: actions/cache/save@v6
-        if: steps.php.outputs.cache-hit != 'true'
+        if: ${{ !inputs.release && steps.php.outputs.cache-hit != 'true' }}
         with:
           path: |
             micro.sfx
@@ -122,4 +130,4 @@ jobs:
         with:
           name: npm-${{ matrix.target }}
           path: packages/*.tgz
-          retention-days: 7
+          retention-days: ${{ inputs.release && 30 || 7 }}

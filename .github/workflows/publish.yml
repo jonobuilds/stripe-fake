@@ -1,0 +1,117 @@
+name: Publish
+
+# Run by hand, from main. It builds and tests everything, waits for an approval, and then publishes the versions
+# in npm/stripe-fake/package.json and rust/stripe-fake/Cargo.toml. What is published already is left alone.
+on:
+  workflow_dispatch:
+
+# A release that has started always finishes.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  check:
+    name: See what is new
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # To read the rules of the environment.
+    outputs:
+      npm: ${{ steps.check.outputs.npm }}
+      rust: ${{ steps.check.outputs.rust }}
+    steps:
+      # GitHub makes an environment that does not exist, without any rule, and would then publish at once.
+      - name: Check that publishing waits for an approval
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo '::error::Run this from main.' && exit 1
+          fi
+          reviewers=$(gh api "repos/$GITHUB_REPOSITORY/environments/release" --jq '[.protection_rules[] | select(.type == "required_reviewers")] | length') || reviewers=0
+          if [ "$reviewers" = 0 ]; then
+            echo '::error::The environment "release" needs required reviewers. See CONTRIBUTING.md.' && exit 1
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - id: check
+        run: node tools/check-publish.mjs
+      - name: Check the Rust package
+        if: steps.check.outputs.rust == 'true'
+        run: cargo publish --dry-run
+        working-directory: rust/stripe-fake
+
+  build:
+    name: Build
+    needs: check
+    if: needs.check.outputs.npm == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/server.yml
+    with:
+      release: true
+
+  publish:
+    name: Publish
+    needs: [check, build]
+    # The build is skipped when only the Rust package is new.
+    if: ${{ !cancelled() && needs.check.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Waits here for the approval. npm and crates.io accept only this workflow, in this environment.
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        if: needs.check.outputs.npm == 'true'
+        with:
+          pattern: npm-*
+          path: packages
+      # The programs go first, because the main package installs them.
+      - name: Publish to npm
+        if: needs.check.outputs.npm == 'true'
+        run: |
+          main=$(find packages/npm-linux-x64 -name 'stripe-fake-[0-9]*.tgz')
+          mapfile -t programs < <(find packages -name '*.tgz' ! -name "$(basename "$main")" | sort)
+          expected=$(tar -xOf "$main" package/package.json | jq '.optionalDependencies | length')
+          if [ "${#programs[@]}" != "$expected" ]; then
+            echo "::error::There are ${#programs[@]} programs, and stripe-fake lists $expected." && exit 1
+          fi
+          for file in "${programs[@]}" "$main"; do
+            package=$(tar -xOf "$file" package/package.json | jq -r '"\(.name)@\(.version)"')
+            if [ -n "$(npm view "$package" version 2> /dev/null)" ]; then
+              echo "$package is on npm already."
+            else
+              npm publish "./$file" --access public
+            fi
+          done
+      - uses: actions/checkout@v7
+        if: needs.check.outputs.rust == 'true'
+        with:
+          persist-credentials: false
+          path: source
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        if: needs.check.outputs.rust == 'true'
+        id: crates
+      # The first job has compiled it, so that no other code runs beside the token.
+      - name: Publish to crates.io
+        if: needs.check.outputs.rust == 'true'
+        run: cargo publish --no-verify
+        working-directory: source/rust/stripe-fake
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates.outputs.token }}

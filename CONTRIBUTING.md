@@ -33,7 +33,24 @@ tools/build-static-php.sh /tmp/php
 php -d phar.readonly=0 tools/pack-server.php /tmp/php/sapi/micro/micro.sfx stripe-fake
 ```
 
-The workflow `server.yml` does this for macOS and Linux, and makes the npm packages. The tests in `rust` look for `stripe-fake` in your `PATH`, or use the server at `STRIPE_FAKE_URL`.
+The workflow `server.yml` does this for Linux, macOS and Windows, and makes the npm packages. The tests in `rust` look for `stripe-fake` in your `PATH`, or use the server at `STRIPE_FAKE_URL`.
+
+## Publishing to npm and crates.io
+
+The workflow `publish.yml` publishes the npm packages and the Rust crate, without a token. Nothing is published until a maintainer approves it.
+
+1. Raise the version in `npm/stripe-fake/package.json`, also of every package that it lists, and in `rust/stripe-fake/Cargo.toml` if the crate changed. Merge that into `main`.
+2. Run **Publish** from the Actions tab, on `main`. It shows which versions are new, and builds and tests them.
+3. Choose **Review deployments**, select `release` and approve it.
+
+If a step fails, choose **Re-run failed jobs**. Versions that are published already are left alone.
+
+It needs this once:
+
+- An environment with the name `release` in the settings of the repository, with required reviewers, and with `main` as the only branch that can use it.
+- A trusted publisher for the crate on crates.io, and for every npm package, with the workflow `publish.yml` and the environment `release`. For npm, `npx npm@latest trust github <package> --file publish.yml --repo jonobuilds/stripe-fake --env release --allow-publish` adds it. It expires when nothing is published with it within two days, so add it just before a release.
+
+A trusted publisher can only be added to a package that exists. So the first version of a new npm package is published by hand, from the files that `server.yml` keeps with every run.
 
 ## Contract tests
 
