@@ -101,7 +101,6 @@ it('names what it does not support about several captures', function (Closure $a
     }, 'after a part of it was captured'],
     'nothing left' => [fn () => capturePart(heldForParts(), 10000), 'final_capture=false'],
     'a fee' => [fn () => capturePart(heldForParts(extra: ['application_fee_amount' => 100, 'transfer_data' => ['destination' => test()->fake->connectAccount()->id]]), 100), 'application_fee_amount'],
-    'automatic capture' => [fn () => heldForParts(extra: ['capture_method' => 'automatic']), 'request_multicapture'],
     'JCB' => [fn () => heldForParts('pm_card_jcb'), 'with jcb'],
     'UnionPay' => [fn () => heldForParts('pm_card_unionpay'), 'with unionpay'],
     'a last part that is too small' => [function () {
@@ -114,14 +113,22 @@ it('names what it does not support about several captures', function (Closure $a
         capturePart($id, 7000);
         stripe()->paymentIntents->incrementAuthorization($id, ['amount' => 11000]);
     }, 'an increase after a part was captured'],
-    'a transfer from its charge' => [fn () => stripe()->transfers->create([
-        'amount' => 1000,
-        'currency' => 'gbp',
-        'destination' => test()->fake->connectAccount()->id,
-        'source_transaction' => capturePart(heldForParts(), 7000)->latest_charge->id,
-    ]), 'source_transaction'],
     'more than what is on hold' => [fn () => heldForParts(extra: ['payment_method_options' => ['card' => ['request_overcapture' => 'if_available']]]), 'request_overcapture'],
 ])->skip(fn () => Version::isBefore('2025-03-31.basil'));
+
+// https://docs.stripe.com/payments/multicapture#connect "Multicapture payments don't support source_transaction"
+it('refuses a transfer from the charge of a payment with several captures', function () {
+    $charge = capturePart(heldForParts(), 7000)->latest_charge->id;
+
+    expect(fn () => stripe()->transfers->create(['amount' => 1000, 'currency' => 'gbp', 'destination' => $this->fake->connectAccount()->id, 'source_transaction' => $charge]))->toThrow(InvalidRequestException::class, 'source_transaction');
+})->skip(fn () => Version::isBefore('2025-03-31.basil'));
+
+// Checked in Stripe test mode on 2026-12-30.
+it('ignores the wish for several captures when the money is taken at once', function () {
+    $payment = stripe()->paymentIntents->create(confirmed(extra: ['payment_method_options' => ['card' => ['request_multicapture' => 'if_available']]]));
+
+    expect([$payment->status, $payment->amount_received])->toBe(['succeeded', 10000]);
+})->skip(fn () => Version::isBefore('2025-03-31.basil'));
 
 it('does not support several captures in the older API versions', function () {
     expect(thrownBy(fn () => heldForParts()))->toBeInstanceOf(UnsupportedRequest::class)
@@ -147,10 +154,8 @@ it('captures fifty parts and the last one', function () {
         capturePart($id, 100);
     }
 
-    $error = thrownBy(fn () => capturePart($id, 100));
-    expect($error)->toBeInstanceOf(UnsupportedRequest::class)->and($error->getMessage())->toContain('more than 50 captures')
-        ->and(partsOf(capturePart($id, 100, true)))->toBe(['succeeded', 0, 5100, 5100, true])
-        ->and(StripeFake::finish())->toHaveCount(1);
+    expect(fn () => capturePart($id, 100))->toThrow(InvalidRequestException::class, '50')
+        ->and(partsOf(capturePart($id, 100, true)))->toBe(['succeeded', 0, 5100, 5100, true]);
 })->skip(fn () => Version::isBefore('2025-03-31.basil'));
 
 /** The ID of a payment of 100.00 GBP with a fee, whose money went to a seller in a single capture. */
@@ -166,14 +171,12 @@ function takenForSeller(): string
 it('takes the fee and the transfer back only with all that is left', function (array $ask, string $named) {
     $id = takenForSeller();
 
-    $error = thrownBy(fn () => stripe()->refunds->create(['payment_intent' => $id, 'amount' => 4000] + $ask));
-    expect($error)->toBeInstanceOf(UnsupportedRequest::class)->and($error->getMessage())->toContain("a partial refund with {$named}")
+    expect(fn () => stripe()->refunds->create(['payment_intent' => $id, 'amount' => 4000] + $ask))->toThrow(InvalidRequestException::class, $named)
         ->and($this->fake->refunded('gbp'))->toBe(0);
 
     stripe()->refunds->create(['payment_intent' => $id, 'amount' => 4000]);
     $rest = stripe()->refunds->create(['payment_intent' => $id, 'amount' => 6000] + $ask);
-    expect($rest->amount)->toBe(6000)->and($rest->transfer_reversal)->toBeString()
-        ->and(StripeFake::finish())->toHaveCount(1);
+    expect($rest->amount)->toBe(6000)->and($rest->transfer_reversal)->toBeString();
 })->with([
     'both' => [['reverse_transfer' => true, 'refund_application_fee' => true], 'refund_application_fee'],
     'the transfer' => [['reverse_transfer' => true], 'reverse_transfer'],
@@ -184,10 +187,8 @@ it('does not take the rest of a fee or a transfer back after a part went back by
     $id = takenForSeller();
     $return(stripe()->paymentIntents->retrieve($id, ['expand' => ['latest_charge']])->latest_charge);
 
-    $error = thrownBy(fn () => stripe()->refunds->create(['payment_intent' => $id] + $ask));
-    expect($error)->toBeInstanceOf(UnsupportedRequest::class)->and($error->getMessage())->toContain("{$named} after")
-        ->and(stripe()->refunds->create(['payment_intent' => $id])->amount)->toBe(10000)
-        ->and(StripeFake::finish())->toHaveCount(1);
+    expect(fn () => stripe()->refunds->create(['payment_intent' => $id] + $ask))->toThrow(InvalidRequestException::class, $named)
+        ->and(stripe()->refunds->create(['payment_intent' => $id])->amount)->toBe(10000);
 })->with([
     'the fee' => [fn ($charge) => stripe()->applicationFees->createRefund($charge->application_fee, ['amount' => 100]), ['reverse_transfer' => true, 'refund_application_fee' => true], 'refund_application_fee'],
     'the transfer' => [fn ($charge) => stripe()->transfers->createReversal($charge->transfer, ['amount' => 100]), ['reverse_transfer' => true], 'reverse_transfer'],

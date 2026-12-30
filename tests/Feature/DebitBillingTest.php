@@ -238,12 +238,16 @@ it('names what it does not know about invoices that are not paid by card', funct
     StripeFake::finish();
 })->with([
     'a Canadian account for a subscription' => [fn () => debitSubscription(debtor('pm_acssDebit_success')), 'acss_debit'],
-    'a default account for another currency' => [fn () => debitSubscription(debtor('pm_sepaDebit_success_de')), 'eur'],
     'microdeposits' => [function () {
         $invoice = debitInvoice(customer());
         stripe()->paymentIntents->confirm(stripe()->paymentIntents->all(['customer' => $invoice->customer])->data[0]->id, ['payment_method' => 'pm_usBankAccount_failMicrodeposits', 'return_url' => 'https://example.com']);
     }, 'microdeposits'],
 ]);
+
+// Checked in Stripe test mode on 2026-12-30.
+it('refuses a default account for another currency', function () {
+    expect(refusal(fn () => debitSubscription(debtor('pm_sepaDebit_success_de'))))->toBe([400, null, 'currency']);
+});
 
 it('says what a bank account cannot do when a subscription renews', function (Closure $do) {
     $id = debitSubscription(debtor())->id;

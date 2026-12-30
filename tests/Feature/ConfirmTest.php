@@ -298,12 +298,15 @@ it('changes nothing when a payment that waits for authentication is confirmed ag
         ->and(StripeFake::finish())->toHaveCount(1)->{0}->toContain('never used');
 });
 
-it('stops the test when that second confirmation also changes something', function () {
+it('keeps waiting for the customer when that second confirmation changes something', function (array $change, int $times) {
     $id = stripe()->paymentIntents->create(confirmed('pm_card_authenticationRequired'))->id;
 
-    expect(thrownBy(fn () => stripe()->paymentIntents->confirm($id, ['return_url' => 'https://shop.test'])))->toBeInstanceOf(UnsupportedRequest::class)
-        ->and(StripeFake::finish())->toHaveCount(1);
-});
+    expect(stripe()->paymentIntents->confirm($id, $change)->status)->toBe('requires_action')
+        ->and(array_count_values(eventTypes())['payment_intent.requires_action'])->toBe($times);
+})->with([
+    'where the customer returns to' => [['return_url' => 'https://shop.test'], 1],
+    'saving the card, which Stripe announces' => [['setup_future_usage' => 'off_session', 'return_url' => 'https://shop.test'], 2],
+]);
 
 it('starts again with another card while the first one waits for authentication', function (string $card, string $status) {
     $payment = stripe()->paymentIntents->create(confirmed('pm_card_authenticationRequired'));
@@ -337,11 +340,9 @@ it('forgets the last error once the payment waits for the customer or is cancell
     'cancelled' => fn (string $id) => stripe()->paymentIntents->cancel($id),
 ]);
 
-it('does not guess what another card does while a payment with manual confirmation waits', function () {
+// Checked in Stripe test mode on 2026-12-30.
+it('pays with another card while a payment with manual confirmation waits', function () {
     $id = stripe()->paymentIntents->create(confirmed('pm_card_authenticationRequired') + ['confirmation_method' => 'manual'])->id;
 
-    $error = thrownBy(fn () => stripe()->paymentIntents->confirm($id, ['payment_method' => 'pm_card_visa', 'return_url' => 'https://shop.test']));
-
-    expect($error)->toBeInstanceOf(UnsupportedRequest::class)
-        ->and(StripeFake::finish())->toHaveCount(1);
+    expect(stripe()->paymentIntents->confirm($id, ['payment_method' => 'pm_card_visa', 'return_url' => 'https://shop.test'])->status)->toBe('succeeded');
 });

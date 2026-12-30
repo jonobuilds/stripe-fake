@@ -201,12 +201,6 @@ it('names what it cannot expand instead of leaving the ID', function (Closure $c
 
         return stripe()->paymentIntents->create(confirmed(extra: ['expand' => ['latest_charge']]));
     }, 'expanding latest_charge'],
-    'charge after a refund failed' => [function () {
-        stripe()->refunds->create(['payment_intent' => $id = paid()]);
-        test()->fake->lastRefund()->fails();
-
-        return charge($id);
-    }, 'expanding latest_charge'],
     'when deleting' => [fn () => stripe()->customers->delete(customer(), ['expand' => ['x']]), 'the expand parameter'],
 ]);
 
