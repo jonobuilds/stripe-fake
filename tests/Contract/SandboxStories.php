@@ -385,7 +385,7 @@ final class SandboxStories
     private static function methods(): array
     {
         $types = [
-            'cashapp' => ['usd', '2023-08-16'], 'zip' => ['usd', '2023-08-16'], 'kr_card' => ['krw', '2025-02-24.acacia'], 'fpx' => ['myr', '2023-08-16'],
+            'affirm' => ['usd', '2023-08-16'], 'cashapp' => ['usd', '2023-08-16'], 'zip' => ['usd', '2023-08-16'], 'kr_card' => ['krw', '2025-02-24.acacia'], 'fpx' => ['myr', '2023-08-16'],
             'upi' => ['inr', '2026-06-24.dahlia'], 'sunbit' => ['usd', '2026-06-24.dahlia'], 'scalapay' => ['eur', '2026-06-24.dahlia'], 'wero' => ['eur', '2026-12-16.endive'],
         ];
         $of = fn (string ...$types): array => [Version::isBefore('2026-09-30.endive') ? 'payment_method_types' : 'allowed_payment_method_types' => $types];
