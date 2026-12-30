@@ -182,7 +182,7 @@ final readonly class Settings implements Endpoints
             'default_settlement_currency' => Settlement::currency(),
             'payouts' => ['automatic_transfer_rules_by_currency' => null, 'minimum_balance_by_currency' => null, 'schedule' => ['interval' => 'daily'], 'statement_descriptor' => null, 'status' => 'enabled'],
             'settlement_currencies' => ['cad' => 'disabled', 'eur' => 'disabled', 'gbp' => 'disabled', 'usd' => 'enabled'],
-            'settlement_timing' => ['delay_days' => self::DELAY, 'start_of_day' => ['hour' => 0, 'minutes' => 0, 'timezone' => 'Etc/UTC']],
+            'settlement_timing' => ['delay_days' => self::DELAY, 'start_of_day' => self::startOfDay(null)],
         ]]));
     }
 
@@ -203,6 +203,9 @@ final readonly class Settings implements Endpoints
             $changed['payouts']['minimum_balance_by_currency'] = array_map(fn (mixed $amount): ?int => is_numeric($amount) ? (int) $amount : null, $payouts['minimum_balance_by_currency']);
         }
         $timing = is_array($payments['settlement_timing'] ?? null) ? $payments['settlement_timing'] : [];
+        if (is_array($changed['settlement_timing']) && array_key_exists('start_of_day', $timing)) {
+            $changed['settlement_timing']['start_of_day'] = self::startOfDay($timing['start_of_day']);
+        }
         if (is_array($changed['settlement_timing']) && array_key_exists('delay_days_override', $timing)) {
             $days = $timing['delay_days_override'];
             if (is_int($days) && $days > 31) {
@@ -220,6 +223,30 @@ final readonly class Settings implements Endpoints
         $this->events->changed('balance_settings.updated', $before, $settings);
 
         return new Response(200, $settings->toArray($version));
+    }
+
+    /**
+     * Which time zones and hours Stripe takes depends on the country of the account, which the fake does not know. Checked in Stripe test
+     * mode on 2026-12-30.
+     *
+     * @return array{hour: mixed, minutes: mixed, timezone: mixed}
+     */
+    private static function startOfDay(mixed $given): array
+    {
+        if (! is_array($given)) {
+            return ['hour' => 0, 'minutes' => 0, 'timezone' => 'Etc/UTC'];
+        }
+        $name = 'payments[settlement_timing][start_of_day]';
+        foreach (['timezone', 'hour', 'minutes'] as $part) {
+            if (! isset($given[$part])) {
+                throw StripeError::rule('A start of the day needs a timezone, an hour and minutes.', "{$name}[{$part}]");
+            }
+        }
+        if (! in_array($given['minutes'], [0, 30], true)) {
+            throw StripeError::rule('The day can start at 0 or 30 minutes past the hour.', "{$name}[minutes]");
+        }
+
+        return ['hour' => $given['hour'], 'minutes' => $given['minutes'], 'timezone' => $given['timezone']];
     }
 
     /**

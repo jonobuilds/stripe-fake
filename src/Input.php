@@ -62,6 +62,25 @@ final class Input
     }
 
     /**
+     * Like merge(), but objects inside objects are merged too, and only their metadata is replaced. Not every endpoint does this: a new
+     * user_terms_acceptance of a cardholder replaces the old one. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @param  array<array-key, mixed>  $values
+     * @param  array<array-key, mixed>  $new
+     * @return array<array-key, mixed>
+     */
+    public static function mergeInside(array $values, array $new): array
+    {
+        foreach ($new as $name => $value) {
+            $old = $values[$name] ?? null;
+            $isObject = $name !== 'metadata' && is_array($value) && is_array($old) && ! array_is_list($value) && ! array_is_list($old);
+            $values[$name] = $isObject ? self::mergeInside($old, $value) : $value;
+        }
+
+        return $values;
+    }
+
+    /**
      * @param  array<array-key, mixed>  $known
      * @param  array<array-key, mixed>  $given
      * @return array<array-key, mixed>
