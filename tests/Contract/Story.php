@@ -85,7 +85,7 @@ final class Story
     /** @return array<string, Closure(self): void> */
     public static function all(): array
     {
-        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...AuthenticationStories::all(), ...LateStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...CreditStories::all(), ...BillingCreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...BrowserStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...PhasePreviewStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...DebitStories::all(), ...AutomaticTaxStories::all(), ...SharedPaymentStories::all(), ...TerminalStories::all(), ...IdentityStories::all(), ...ClimateStories::all(), ...BankConnectionStories::all()];
+        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...AuthenticationStories::all(), ...LateStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...CreditStories::all(), ...BillingCreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...BrowserStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...PhasePreviewStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...DebitStories::all(), ...AutomaticTaxStories::all(), ...SharedPaymentStories::all(), ...TerminalStories::all(), ...IdentityStories::all(), ...ClimateStories::all(), ...BankConnectionStories::all(), ...SandboxStories::all()];
     }
 
     /** @return array<string, mixed> The whole story. */
@@ -464,8 +464,8 @@ final class Story
     /** @return array<array-key, mixed> */
     private function picture(StripeObject $object): array
     {
-        if (is_string($object->id ?? null)) {
-            $this->met[$object->id] = (string) ($object->object ?? '');
+        if (is_string($object->id ?? $object->object ?? null)) {
+            $this->met[$object->id ?? $object->object] = (string) ($object->object ?? '');
         }
         if ($object instanceof SearchResult) {
             return ['has_more' => $object->has_more, 'data' => array_map($this->picture(...), $object->data)];
@@ -576,9 +576,12 @@ final class Story
             $object = $event->data->object;
             // Stripe writes events for its newest API version, in which a refund names its customer.
             $isNamed = $object->object !== 'refund' || ! Version::isBefore('2026-07-29.dahlia');
-            $isMet = ($this->customer !== '' && ($object->customer ?? null) === $this->customer && $isNamed) || $object->id === $this->customer || isset($this->met[$object->id]);
+            $id = (string) ($object->id ?? $object->object); // Settings have no ID.
+            $isMet = ($this->customer !== '' && ($object->customer ?? null) === $this->customer && $isNamed) || $id === $this->customer || isset($this->met[$id]);
             $isLeftOut = str_starts_with($event->type, 'charge.') && (! $this->followsCharges || ($event->request?->id === null && ! str_starts_with($event->type, 'charge.dispute.')));
             // The older version of the API has no events about refunds, and the newer one adds the reference later.
+            // The first settings of an account, which it only gets once at Stripe.
+            $isLeftOut = $isLeftOut || ($event->type === 'tax.settings.updated' && isset($event->data->previous_attributes['status']));
             $isLeftOut = $isLeftOut || $event->type === 'refund.updated' || (in_array($event->type, ['refund.created', 'refund.failed'], true) && Version::isBefore('2024-10-28.acacia'));
             if (! $isMet || $isLeftOut || in_array($event->type, self::EARLY, true)) {
                 continue;

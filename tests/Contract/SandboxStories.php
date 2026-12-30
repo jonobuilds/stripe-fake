@@ -1,0 +1,330 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JonoBuilds\StripeFake\Tests\Contract;
+
+use Closure;
+use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
+
+/**
+ * Stories that change the settings of an account, or need one in the United States. They are told in a sandbox of their own, whose key is in STRIPE_SANDBOX_TEST_KEY.
+ *
+ * @link https://docs.stripe.com/sandboxes
+ */
+final class SandboxStories
+{
+    private const NAME = 'stripe-fake contract test';
+
+    private const OAKLAND = ['line1' => '1 Frank H Ogawa Plaza', 'city' => 'Oakland', 'state' => 'CA', 'postal_code' => '94612', 'country' => 'US'];
+
+    /** @return array<string, Closure(Story): void> */
+    public static function all(): array
+    {
+        return [...self::settings(), ...self::taxes()];
+    }
+
+    /** @return array<string, Closure(Story): void> */
+    private static function settings(): array
+    {
+        return [
+            'webhook endpoint' => function (Story $story): void {
+                $of = $story->stripe->webhookEndpoints;
+                $made = $story->tell('created', fn () => $of->create(['url' => 'https://example.com/webhooks', 'enabled_events' => ['charge.succeeded', 'invoice.paid'], 'description' => self::NAME, 'metadata' => ['a' => 'b'], 'api_version' => '2023-10-16']));
+                $story->tell('found', fn () => $of->retrieve($made->id));
+                $story->tell('listed', fn () => $of->all(['limit' => 1])->data[0]);
+                $story->tell('changed', fn () => $of->update($made->id, ['url' => 'https://example.com/other', 'enabled_events' => ['*'], 'description' => '', 'metadata' => ['a' => '', 'c' => 'd']]));
+                $story->tell('off', fn () => $of->update($made->id, ['disabled' => true]));
+                $story->tell('on', fn () => $of->update($made->id, ['disabled' => false]));
+                $story->tell('unknown event', fn () => $of->update($made->id, ['enabled_events' => ['charge.nonsense']]));
+                $story->tell('no events', fn () => $of->update($made->id, ['enabled_events' => []]));
+                $story->tell('deleted', fn () => $of->delete($made->id));
+                $story->tell('gone', fn () => $of->retrieve($made->id));
+                $story->tell('deleted twice', fn () => $of->delete($made->id));
+                $story->tell('changed when gone', fn () => $of->update($made->id, ['disabled' => true]));
+            },
+            'webhook endpoint that is refused' => function (Story $story): void {
+                $of = $story->stripe->webhookEndpoints;
+                $events = ['enabled_events' => ['invoice.paid']];
+                foreach (['no scheme' => 'example.com', 'nonsense' => 'nonsense', 'another scheme' => 'ftp://example.com'] as $name => $url) {
+                    $story->tell($name, fn () => $of->create(['url' => $url] + $events));
+                }
+                $story->tell('without encryption', function () use ($of, $events, $story) {
+                    $made = $of->create(['url' => 'http://example.com/webhooks'] + $events);
+                    $story->remove(fn () => $of->delete($made->id));
+
+                    return $made;
+                });
+                $story->tell('no url', fn () => $of->create($events));
+                $story->tell('no events', fn () => $of->create(['url' => 'https://example.com']));
+                $story->tell('unknown event', fn () => $of->create(['url' => 'https://example.com', 'enabled_events' => ['nonsense']]));
+                $story->tell('part of a name', fn () => $of->create(['url' => 'https://example.com', 'enabled_events' => ['invoice.*']]));
+                $story->tell('every event and one', fn () => $of->create(['url' => 'https://example.com', 'enabled_events' => ['*', 'invoice.paid']]));
+                $story->tell('one event twice', function () use ($of, $story) {
+                    $made = $of->create(['url' => 'https://example.com', 'enabled_events' => ['invoice.paid', 'invoice.paid']]);
+                    $story->remove(fn () => $of->delete($made->id));
+
+                    return $made;
+                });
+                $story->tell('an event that has to be named', function () use ($of, $story) {
+                    $made = $of->create(['url' => 'https://example.com', 'enabled_events' => ['issuing_authorization.request']]);
+                    $story->remove(fn () => $of->delete($made->id));
+
+                    return $made;
+                });
+                $story->tell('an event for one endpoint only', fn () => $of->create(['url' => 'https://example.com', 'enabled_events' => ['issuing_authorization.request']]));
+                $story->tell('unknown', fn () => $of->retrieve('we_doesNotExist'));
+            },
+            'webhook endpoint for connected accounts' => function (Story $story): void {
+                $of = $story->stripe->webhookEndpoints;
+                $made = $story->tell('created', fn () => $of->create(['url' => 'https://example.com/connect', 'enabled_events' => ['account.updated'], 'connect' => true]));
+                $made === null || $story->remove(fn () => $of->delete($made->id));
+            },
+            'domain for wallets' => function (Story $story): void {
+                $of = $story->stripe->paymentMethodDomains;
+                $name = 'stripe-fake-'.bin2hex(random_bytes(6)).'.example.com';
+                $told = fn ($domain): array => ['domain_name' => 'name'] + array_diff_key($domain->toArray(), ['id' => 1, 'created' => 1]);
+                $made = $of->create(['domain_name' => $name]);
+                $story->tell('created', fn () => $told($made));
+                $story->tell('found', fn () => $told($of->retrieve($made->id)));
+                $story->tell('again', fn () => $told($of->create(['domain_name' => $name])));
+                $story->tell('checked', fn () => $told($of->validate($made->id)));
+                $story->tell('off', fn () => $told($of->update($made->id, ['enabled' => false])));
+                $story->tell('checked when off', fn () => $told($of->validate($made->id)));
+                $story->tell('listed', fn () => array_map($told, $of->all(['domain_name' => $name])->data));
+                $story->tell('listed when on', fn () => array_map($told, $of->all(['domain_name' => $name, 'enabled' => true])->data));
+                $story->tell('new but off', fn () => $told($of->create(['domain_name' => "a.{$name}", 'enabled' => false])));
+                $story->tell('with a scheme', fn () => $of->create(['domain_name' => 'https://example.com'])->domain_name);
+                $story->tell('with a path', fn () => $of->create(['domain_name' => 'example.com/shop']));
+                $story->tell('one word', fn () => array_diff_key($told($of->create(['domain_name' => 'nonsense'])), ['apple_pay' => 1]));
+                $story->tell('with a port', fn () => $of->create(['domain_name' => 'example.com:8080']));
+                $story->tell('empty', fn () => $of->create(['domain_name' => '']));
+                $story->tell('no name', fn () => $of->create([]));
+                $story->tell('unknown', fn () => $of->retrieve('pmd_doesNotExist'));
+                $story->tell('unknown, changed', fn () => $of->update('pmd_doesNotExist', ['enabled' => false]));
+                $story->tell('unknown, checked', fn () => $of->validate('pmd_doesNotExist'));
+            },
+            'choice of payment methods' => function (Story $story): void {
+                $of = $story->stripe->paymentMethodConfigurations;
+                $prefers = fn (string $preference): array => ['display_preference' => ['preference' => $preference]];
+                $told = fn ($configuration): array => array_intersect_key($configuration->toArray(), array_flip(['active', 'application', 'card', 'is_default', 'klarna', 'link', 'livemode', 'name', 'object', 'parent']));
+                $made = $of->create(['name' => self::NAME, 'card' => $prefers('off'), 'klarna' => $prefers('on')]);
+                $story->remove(fn () => $of->update($made->id, ['active' => false]));
+                $story->tell('created', fn () => $told($made));
+                $story->tell('found', fn () => $told($of->retrieve($made->id)));
+                $story->tell('changed', fn () => $told($of->update($made->id, ['name' => 'Another', 'card' => $prefers('on'), 'link' => $prefers('on')])));
+                $story->tell('as the parent has it', fn () => $told($of->update($made->id, ['klarna' => $prefers('none')])));
+                $story->tell('off', fn () => $told($of->update($made->id, ['active' => false])));
+                $story->tell('changed when off', fn () => $told($of->update($made->id, ['name' => 'Off'])));
+                $story->tell('the first one', fn () => array_values(array_map(fn ($one): array => array_diff_key($told($one), ['klarna' => 1]), array_filter($of->all(['limit' => 100])->data, fn ($one): bool => $one->is_default))));
+                $story->tell('the first one, off', fn () => $of->update(array_values(array_filter($of->all(['limit' => 100])->data, fn ($one): bool => $one->is_default))[0]->id, ['active' => false]));
+                $story->tell('no name', function () use ($of, $told, $story): array {
+                    $made = $of->create();
+                    $story->remove(fn () => $of->update($made->id, ['active' => false]));
+
+                    return $told($made);
+                });
+                $story->tell('unknown preference', fn () => $of->create(['card' => $prefers('nonsense')]));
+                $story->tell('unknown parent', fn () => $of->create(['parent' => 'pmc_doesNotExist']));
+                $story->tell('unknown', fn () => $of->retrieve('pmc_doesNotExist'));
+            },
+            'balance settings' => function (Story $story): void {
+                $of = $story->stripe->balanceSettings;
+                $back = fn () => $of->update(['payments' => ['payouts' => ['schedule' => ['interval' => 'daily'], 'minimum_balance_by_currency' => ''], 'settlement_timing' => ['delay_days_override' => '']]]);
+                $story->remove($back);
+                $told = function ($settings): array { // Whether payouts are on depends on the account.
+                    $shown = $settings->toArray();
+                    unset($shown['payments']['payouts']['status']);
+
+                    return $shown;
+                };
+                $changes = [
+                    'weekly' => ['payouts' => ['schedule' => ['interval' => 'weekly', 'weekly_payout_days' => ['friday']], 'statement_descriptor' => 'SHOP']],
+                    'another day' => ['payouts' => ['schedule' => ['weekly_payout_days' => ['monday', 'tuesday']]]],
+                    'monthly' => ['payouts' => ['schedule' => ['interval' => 'monthly', 'monthly_payout_days' => [1, 15]]]],
+                    'by hand' => ['payouts' => ['schedule' => ['interval' => 'manual']]],
+                    'daily' => ['payouts' => ['schedule' => ['interval' => 'daily']]],
+                    'later' => ['settlement_timing' => ['delay_days_override' => 7]],
+                    'as before' => ['settlement_timing' => ['delay_days_override' => '']],
+                    'something stays' => ['payouts' => ['minimum_balance_by_currency' => ['usd' => 5000]]],
+                    'nothing stays' => ['payouts' => ['minimum_balance_by_currency' => '']],
+                    'weekly without a day' => ['payouts' => ['schedule' => ['interval' => 'weekly']]],
+                    'daily with a day' => ['payouts' => ['schedule' => ['interval' => 'daily', 'weekly_payout_days' => ['friday']]]],
+                    'monthly without a day' => ['payouts' => ['schedule' => ['interval' => 'monthly']]],
+                    'day 32' => ['payouts' => ['schedule' => ['interval' => 'monthly', 'monthly_payout_days' => [32]]]],
+                    'too soon' => ['settlement_timing' => ['delay_days_override' => 0]],
+                    'too late' => ['settlement_timing' => ['delay_days_override' => 400]],
+                    'too little' => ['payouts' => ['minimum_balance_by_currency' => ['usd' => -1]]],
+                    'text that is too long' => ['payouts' => ['statement_descriptor' => str_repeat('A', 23)]],
+                    'text that is too short' => ['payouts' => ['statement_descriptor' => 'A']],
+                    'unknown interval' => ['payouts' => ['schedule' => ['interval' => 'yearly']]],
+                ];
+                $back();
+                $of->update(['payments' => ['payouts' => ['statement_descriptor' => 'FIRST']]]);
+                $story->tell('found', fn () => $told($of->retrieve()));
+                foreach ($changes as $name => $change) {
+                    $story->tell($name, fn () => $told($of->update(['payments' => $change])));
+                }
+                $story->tell('found afterwards', fn () => $told($of->retrieve()));
+            },
+        ];
+    }
+
+    /** @return array<string, Closure(Story): void> */
+    private static function taxes(): array
+    {
+        $calculation = fn (array $more = []): array => $more + [
+            'currency' => 'usd',
+            'line_items' => [['amount' => 1000, 'reference' => 'mug', 'tax_code' => 'txcd_99999999'], ['amount' => 5000, 'quantity' => 2, 'reference' => 'spoon', 'tax_behavior' => 'inclusive', 'tax_code' => 'txcd_99999999']],
+            'customer_details' => ['address' => self::OAKLAND, 'address_source' => 'shipping'],
+        ];
+        $taxed = fn (Closure $tell): Closure => function (Story $story) use ($tell): void {
+            $story->inTheFake(fn (StripeFake $fake) => $fake->chargesTax(10.75, 'sales_tax', country: 'US', state: 'CA'));
+            $tell($story);
+        };
+
+        return [
+            'tax of a sale' => $taxed(function (Story $story) use ($calculation): void {
+                $of = $story->stripe->tax;
+                $made = $story->tell('calculated', fn () => $of->calculations->create($calculation()));
+                Version::has('Tax\Calculation', 'retrieve') && $story->tell('found', fn () => $of->calculations->retrieve($made->id));
+                $story->tell('its lines', fn () => $of->calculations->allLineItems($made->id));
+                $sale = $story->tell('recorded', fn () => $of->transactions->createFromCalculation(['calculation' => $made->id, 'reference' => 'order '.$made->id, 'metadata' => ['a' => 'b'], 'expand' => ['line_items']]));
+                $story->tell('recorded again', fn () => $of->transactions->createFromCalculation(['calculation' => $made->id, 'reference' => 'another '.$made->id]));
+                $story->tell('sale found', fn () => $of->transactions->retrieve($sale->id));
+                $lines = $story->tell('lines of the sale', fn () => $of->transactions->allLineItems($sale->id));
+                $back = $story->tell('part back', fn () => $of->transactions->createReversal(['mode' => 'partial', 'original_transaction' => $sale->id, 'reference' => 'part '.$made->id, 'line_items' => [['amount' => -500, 'amount_tax' => -49, 'original_line_item' => $lines->data[0]->id, 'reference' => 'half a mug']], 'expand' => ['line_items']]));
+                $story->tell('an amount back', fn () => $of->transactions->createReversal(['mode' => 'partial', 'original_transaction' => $sale->id, 'reference' => 'amount '.$made->id, 'flat_amount' => -1000, 'expand' => ['line_items']]));
+                $story->tell('all back', fn () => $of->transactions->createReversal(['mode' => 'full', 'original_transaction' => $sale->id, 'reference' => 'all '.$made->id, 'expand' => ['line_items']]));
+                $story->tell('back of a return', fn () => $of->transactions->createReversal(['mode' => 'full', 'original_transaction' => $back->id, 'reference' => 'back '.$made->id]));
+                $story->tell('the same reference', fn () => $of->transactions->createReversal(['mode' => 'full', 'original_transaction' => $sale->id, 'reference' => 'part '.$made->id]));
+                $story->tell('unknown sale', fn () => $of->transactions->createReversal(['mode' => 'full', 'original_transaction' => 'tax_doesNotExist', 'reference' => 'none '.$made->id]));
+                $story->tell('unknown calculation', fn () => $of->transactions->createFromCalculation(['calculation' => 'taxcalc_doesNotExist', 'reference' => 'none '.$made->id]));
+                $story->tell('unknown transaction', fn () => $of->transactions->retrieve('tax_doesNotExist'));
+            }),
+            'tax of a sale that is taken back at once' => $taxed(function (Story $story) use ($calculation): void {
+                $of = $story->stripe->tax;
+                $made = $of->calculations->create($calculation(['shipping_cost' => ['amount' => 700, 'tax_code' => 'txcd_00000000']]));
+                $sale = $story->tell('recorded', fn () => $of->transactions->createFromCalculation(['calculation' => $made->id, 'reference' => 'order '.$made->id]));
+                $story->tell('all back', fn () => $of->transactions->createReversal(['mode' => 'full', 'original_transaction' => $sale->id, 'reference' => 'all '.$made->id, 'expand' => ['line_items']]));
+                $story->tell('all back again', fn () => $of->transactions->createReversal(['mode' => 'full', 'original_transaction' => $sale->id, 'reference' => 'again '.$made->id]));
+                $story->tell('part afterwards', fn () => $of->transactions->createReversal(['mode' => 'partial', 'original_transaction' => $sale->id, 'reference' => 'part '.$made->id, 'flat_amount' => -1]));
+            }),
+            'tax of a sale that is taken back bit by bit' => $taxed(function (Story $story) use ($calculation): void {
+                $of = $story->stripe->tax;
+                $sell = function (array $more = []) use ($of, $calculation) {
+                    $made = $of->calculations->create($calculation($more));
+
+                    return $of->transactions->createFromCalculation(['calculation' => $made->id, 'reference' => 'order '.$made->id, 'expand' => ['line_items']]);
+                };
+                $return = fn ($sale, array $params) => $of->transactions->createReversal($params + ['mode' => 'partial', 'original_transaction' => $sale->id, 'reference' => bin2hex(random_bytes(8)), 'expand' => ['line_items']]);
+                $lines = fn ($made): array => [array_map(fn ($line): array => [$line->amount, $line->amount_tax, $line->reference], $made->line_items->data), $made->shipping_cost?->toArray()];
+                $sale = $sell(['shipping_cost' => ['amount' => 700, 'tax_code' => 'txcd_00000000']]);
+                $story->tell('first', fn () => $lines($return($sale, ['flat_amount' => -1000])));
+                $story->tell('second', fn () => $lines($return($sale, ['flat_amount' => -999])));
+                $story->tell('too much', fn () => $return($sale, ['flat_amount' => -9999]));
+                $story->tell('the rest', fn () => $lines($return($sale, ['flat_amount' => -4809])));
+                $story->tell('after everything', fn () => $return($sale, ['flat_amount' => -1]));
+                $story->tell('shipping after everything', fn () => $return($sale, ['shipping_cost' => ['amount' => -100, 'amount_tax' => 0]]));
+                $story->tell('nothing', fn () => $return($sale, []));
+                $story->tell('more instead of less', fn () => $return($sale, ['flat_amount' => 100]));
+                $sale = $sell();
+                $mug = fn (int $amount, int $tax): array => ['line_items' => [['amount' => $amount, 'amount_tax' => $tax, 'original_line_item' => $sale->line_items->data[0]->id, 'reference' => 'mug again']]];
+                $story->tell('too much of a line', fn () => $return($sale, $mug(-2000, -216)));
+                $story->tell('more of a line', fn () => $return($sale, $mug(100, 10)));
+                $story->tell('unknown line', fn () => $return($sale, ['line_items' => [['amount' => -1, 'amount_tax' => 0, 'original_line_item' => 'tax_li_nope', 'reference' => 'a']]]));
+                $part = $return($sale, $mug(-1000, -108));
+                $story->tell('a whole line', fn () => $lines($part));
+                $story->tell('the line again', fn () => $return($sale, $mug(-1, 0)));
+                $story->tell('no shipping', fn () => $return($sale, ['shipping_cost' => ['amount' => -1, 'amount_tax' => 0]]));
+                $story->tell('part of a return', fn () => $return($part, ['flat_amount' => -1]));
+                $story->tell('back of the return', fn () => $lines($return($part, ['mode' => 'full'])));
+                $story->tell('back of it again', fn () => $return($part, ['mode' => 'full']));
+                $story->tell('an amount and lines', fn () => $return($sale, ['flat_amount' => -1] + $mug(-1, 0)));
+                $story->tell('everything with an amount', fn () => $return($sale, ['mode' => 'full', 'flat_amount' => -1]));
+                $story->tell('everything with lines', fn () => $return($sale, ['mode' => 'full'] + $mug(-1, 0)));
+                $story->tell('everything now', fn () => $lines($return($sale, ['mode' => 'full'])));
+            }),
+            'tax for different customers' => $taxed(function (Story $story) use ($calculation): void {
+                $of = $story->stripe->tax->calculations;
+                $address = fn (array $more, array $details = []): array => $calculation(['customer_details' => $details + ['address' => $more + self::OAKLAND, 'address_source' => 'billing']]);
+                $story->tell('where nothing is collected', fn () => $of->create($address(['line1' => '1100 Congress Ave', 'city' => 'Austin', 'state' => 'TX', 'postal_code' => '78701'])));
+                $story->tell('exempt', fn () => $of->create($address([], ['taxability_override' => 'customer_exempt'])));
+                $story->tell('reverse charge', fn () => $of->create($address([], ['taxability_override' => 'reverse_charge'])));
+                $story->tell('not taxable', fn () => $of->create($calculation(['line_items' => [['amount' => 1000, 'reference' => 'gift', 'tax_code' => 'txcd_00000000']]])));
+                $story->tell('with an ID', fn () => $of->create($address([], ['tax_ids' => [['type' => 'eu_vat', 'value' => 'DE123456789']]])));
+                $story->tell('no address', fn () => $of->create($calculation(['customer_details' => []])));
+                $story->tell('no source', fn () => $of->create($calculation(['customer_details' => ['address' => self::OAKLAND]])));
+                $story->tell('no postal code', fn () => $of->create($address(['postal_code' => ''])));
+                $story->tell('nonsense as a country', fn () => $of->create($address(['country' => 'XX'])));
+                $story->tell('no customer', fn () => $of->create(array_diff_key($calculation(), ['customer_details' => 1])));
+                $story->tell('unknown customer', fn () => $of->create(['customer' => 'cus_doesNotExist'] + array_diff_key($calculation(), ['customer_details' => 1])));
+                $story->tell('no lines', fn () => $of->create($calculation(['line_items' => []])));
+                $story->tell('the same reference', fn () => $of->create($calculation(['line_items' => [['amount' => 1, 'reference' => 'a'], ['amount' => 1, 'reference' => 'a']]])));
+                $story->tell('no reference', fn () => $of->create($calculation(['line_items' => [['amount' => 100], ['amount' => 200]], 'expand' => ['line_items']])));
+                $story->tell('less than nothing', fn () => $of->create($calculation(['line_items' => [['amount' => -100, 'reference' => 'a']]])));
+                $story->tell('nothing', fn () => $of->create($calculation(['line_items' => [['amount' => 0, 'reference' => 'a']]])));
+                $story->tell('unknown tax code', fn () => $of->create($calculation(['line_items' => [['amount' => 100, 'reference' => 'a', 'tax_code' => 'txcd_1']]])));
+                $story->tell('unknown', fn () => $of->allLineItems('taxcalc_doesNotExist'));
+            }),
+            'tax for a customer with an address' => $taxed(function (Story $story) use ($calculation): void {
+                $customer = $story->customer(null);
+                $of = $story->stripe->tax->calculations;
+                $ofCustomer = fn (): array => ['customer' => $customer] + array_diff_key($calculation(), ['customer_details' => 1]);
+                $story->tell('no address yet', fn () => $of->create($ofCustomer()));
+                $story->stripe->customers->update($customer, ['address' => self::OAKLAND]);
+                $story->tell('billing address', fn () => $of->create($ofCustomer()));
+                $story->stripe->customers->update($customer, ['shipping' => ['name' => 'Sam', 'address' => ['line1' => '1100 Congress Ave', 'city' => 'Austin', 'state' => 'TX', 'postal_code' => '78701', 'country' => 'US']]]);
+                $story->tell('shipping address', fn () => $of->create($ofCustomer()));
+                $story->stripe->customers->update($customer, ['tax_exempt' => 'exempt', 'shipping' => '']);
+                $story->tell('exempt', fn () => $of->create($ofCustomer()));
+                $story->tell('both', fn () => $of->create(['customer' => $customer] + $calculation()));
+            }),
+            'places where tax is collected' => function (Story $story): void {
+                if (Version::isBefore('2024-06-20')) {
+                    return; // They are newer.
+                }
+                $of = $story->stripe->tax->registrations;
+                $end = fn ($made) => $story->remove(fn () => $of->update($made->id, ['expires_at' => 'now']));
+                $in = fn (string $state, array $more = []): array => $more + ['country' => 'US', 'country_options' => ['us' => ['state' => $state, 'type' => 'state_sales_tax']], 'active_from' => 'now'];
+                $made = $story->tell('created', fn () => $of->create($in('WA')));
+                $made === null || $end($made);
+                $story->tell('found', fn () => $of->retrieve($made->id));
+                $story->tell('again', fn () => $of->create($in('WA')));
+                $later = $story->tell('later', fn () => $of->create($in('OH', ['active_from' => $story->start + 30 * 86400, 'expires_at' => $story->start + 60 * 86400])));
+                $later === null || $end($later);
+                $story->tell('later, changed', fn () => $of->update($later->id, ['active_from' => 'now', 'expires_at' => '']));
+                $story->tell('ended', fn () => $of->update($later->id, ['expires_at' => 'now']));
+                $story->tell('ended, changed', fn () => $of->update($later->id, ['expires_at' => $story->start + 60 * 86400]));
+                $story->tell('ended, found', fn () => $of->retrieve($later->id));
+                $story->tell('end before it begins', fn () => $of->create($in('GA', ['expires_at' => $story->start - 86400])));
+                $story->tell('from long ago', fn () => $of->create($in('GA', ['active_from' => $story->start - 400 * 86400])));
+                $story->tell('no state', fn () => $of->create(['country' => 'US', 'country_options' => ['us' => ['type' => 'state_sales_tax']], 'active_from' => 'now']));
+                $story->tell('unknown state', fn () => $of->create($in('XX')));
+                $story->tell('no sales tax there', fn () => $of->create($in('OR')));
+                $story->tell('another country', fn () => $of->create(['country' => 'US', 'country_options' => ['gb' => ['type' => 'standard']], 'active_from' => 'now']));
+                $story->tell('no options', fn () => $of->create(['country' => 'US', 'active_from' => 'now']));
+                $story->tell('no start', fn () => $of->create(['country' => 'US', 'country_options' => ['us' => ['state' => 'WA', 'type' => 'state_sales_tax']]]));
+                $story->tell('unknown', fn () => $of->retrieve('taxreg_doesNotExist'));
+            },
+            'tax settings' => function (Story $story): void {
+                if (Version::isBefore('2024-06-20')) {
+                    return;
+                }
+                $of = $story->stripe->tax->settings;
+                $home = ['line1' => '354 Oyster Point Blvd', 'city' => 'South San Francisco', 'state' => 'CA', 'postal_code' => '94080', 'country' => 'US'];
+                $back = fn () => $of->update(['defaults' => ['tax_behavior' => 'exclusive', 'tax_code' => 'txcd_99999999'], 'head_office' => ['address' => $home]]);
+                $story->remove($back);
+                $story->tell('set', $back);
+                $story->tell('found', fn () => $of->retrieve());
+                $story->tell('another default', fn () => $of->update(['defaults' => ['tax_behavior' => 'inferred_by_currency']]));
+                $story->tell('another code', fn () => $of->update(['defaults' => ['tax_code' => 'txcd_10103000']]));
+                $story->tell('another office', fn () => $of->update(['head_office' => ['address' => self::OAKLAND]]));
+                $story->tell('part of an address', fn () => $of->update(['head_office' => ['address' => ['country' => 'US']]]));
+                $story->tell('unknown code', fn () => $of->update(['defaults' => ['tax_code' => 'txcd_1']]));
+                $story->tell('unknown behaviour', fn () => $of->update(['defaults' => ['tax_behavior' => 'nonsense']]));
+            },
+        ];
+    }
+}

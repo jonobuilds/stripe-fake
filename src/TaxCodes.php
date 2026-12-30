@@ -55,9 +55,9 @@ final readonly class TaxCodes implements Endpoints
         ];
     }
 
-    public static function ensure(string $code): string
+    public static function ensure(string $code, string $param = 'tax_code'): string
     {
-        return preg_match('/^txcd_\d{8}$/', $code) === 1 ? $code : throw StripeError::rule("{$code} is not a tax code. See https://docs.stripe.com/tax/tax-codes for all of them.", 'tax_code');
+        return preg_match('/^txcd_\d{8}$/', $code) === 1 ? $code : throw StripeError::rule("{$code} is not a tax code. See https://docs.stripe.com/tax/tax-codes for all of them.", $param);
     }
 
     private static function show(string $id): Record
