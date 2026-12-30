@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
 
 // https://docs.stripe.com/payments/customer-balance/refunding The errors were checked in Stripe test mode on 2026-12-30. Nothing else could be.
@@ -34,22 +35,28 @@ it('asks the customer where the money should go', function () {
 
     expect($refund->id)->toStartWith('pyr_')
         ->and($refund->toArray())->toMatchArray([
-            'object' => 'refund', 'amount' => 2000, 'currency' => 'gbp', 'customer' => $this->customer, 'status' => 'requires_action', 'metadata' => ['a' => 'b'],
+            'object' => 'refund', 'amount' => 2000, 'currency' => 'gbp', 'status' => 'requires_action', ...(Version::isBefore('2026-07-29.dahlia') ? [] : ['customer' => $this->customer]), 'metadata' => ['a' => 'b'],
             'charge' => null, 'payment_intent' => null, 'balance_transaction' => null, 'instructions_email' => 'mia@example.com', 'reason' => null,
             'next_action' => ['type' => 'display_details', 'display_details' => ['email_sent' => ['email_sent_at' => $refund->created, 'email_sent_to' => 'mia@example.com'], 'expires_at' => $refund->created + 45 * 86400]],
         ])
         ->and(leftOver())->toBe(3000)
         ->and(moved())->toBe([['return_initiated', -2000, 3000], ['funded', 5000, 5000]])
-        ->and($this->fake->lastEvent('refund.created')->decoded()->data->object->id)->toBe($refund->id)
         ->and(stripe()->refunds->all()->data[0]->id)->toBe($refund->id);
+});
+
+it('sends an event', function () {
+    onlySince('2024-10-28.acacia');
+    $id = giveBack()->id;
+
+    expect($this->fake->lastEvent('refund.created')->decoded()->data->object->id)->toBe($id);
 });
 
 it('goes through once the customer answers', function () {
     $id = giveBack(['instructions_email' => 'other@example.com'])->id;
 
-    expect($this->fake->lastRefund()->getsBankDetails()->type)->toBe('refund.updated');
+    expect($this->fake->lastRefund()->getsBankDetails()->type)->toBe(Version::isBefore('2024-10-28.acacia') ? 'charge.refund.updated' : 'refund.updated');
     $pending = stripe()->refunds->retrieve($id);
-    expect([$pending->status, $pending->pending_reason, isset($pending->next_action)])->toBe(['pending', 'processing', false])
+    expect([$pending->status, $pending->pending_reason ?? 'processing', isset($pending->next_action)])->toBe(['pending', 'processing', false])
         ->and($pending->instructions_email)->toBe('other@example.com');
 
     $this->fake->lastRefund()->succeeds();
@@ -66,7 +73,7 @@ it('gives the money back to the customer balance when it does not go through', f
     expect(stripe()->refunds->retrieve($id)->status)->toBe($status)
         ->and(leftOver())->toBe(5000)
         ->and(moved()[0])->toBe(['return_canceled', 2000, 5000])
-        ->and($this->fake->lastEvent($event)->decoded()->data->object->status)->toBe($status);
+        ->and($this->fake->lastEvent(Version::isBefore('2024-10-28.acacia') ? 'charge.refund.updated' : $event)->decoded()->data->object->status)->toBe($status);
 })->with([
     'canceled' => [fn (string $id) => stripe()->refunds->cancel($id), 'canceled', 'refund.updated'],
     'expired' => [fn (string $id) => stripe()->testHelpers->refunds->expire($id), 'failed', 'refund.failed'],

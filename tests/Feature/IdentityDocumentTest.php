@@ -96,6 +96,7 @@ it('keeps the side that an update does not name', function () {
 });
 
 it('takes documents about the business, which Stripe never shows', function () {
+    onlySince('2025-12-15.clover');
     $id = custom(['documents' => ['bank_account_ownership_verification' => ['files' => [uploaded('account_requirement')]]]])->id;
     $person = stripe()->accounts->createPerson($id, ['documents' => ['passport' => ['files' => [uploaded('account_requirement'), 'file_relationship_document_success']]]]);
     $account = stripe()->accounts->update($id, ['documents' => ['proof_of_registration' => ['files' => [], 'signer' => ['person' => $person->id]]]]);
@@ -111,7 +112,8 @@ it('takes a file that the account uploaded itself', function () {
     expect(stripe()->accounts->createPerson($id, ['verification' => ['document' => ['front' => $file]]])->verification->document->front)->toBe($file);
 });
 
-it('refuses what Stripe refuses', function (Closure $given, ?string $code, ?string $param) {
+it('refuses what Stripe refuses', function (Closure $given, ?string $code, ?string $param, string $since = '') {
+    onlySince($since);
     $before = count(stripe()->accounts->all()->data);
 
     $error = thrownBy(fn () => custom($given()));
@@ -122,8 +124,8 @@ it('refuses what Stripe refuses', function (Closure $given, ?string $code, ?stri
     'an unknown file' => [fn (): array => ['individual' => ['verification' => ['document' => ['front' => 'file_nope']]]], 'resource_missing', 'document[front]'],
     'a file for something else' => [fn (): array => ['individual' => ['verification' => ['document' => ['front' => uploaded('dispute_evidence')]]]], null, 'individual[verification][document[front]]'],
     'a document for something else' => [fn (): array => ['documents' => ['bank_account_ownership_verification' => ['files' => [uploaded()]]]], null, 'documents[bank_account_ownership_verification][0]'],
-    'an unknown document' => [fn (): array => ['documents' => ['proof_of_address' => ['files' => ['file_nope']]]], 'resource_missing', 'document'],
-    'an unknown signer' => [fn (): array => ['documents' => ['proof_of_registration' => ['signer' => ['person' => 'person_nope']]]], 'resource_missing', 'documents[proof_of_registration][signer][person]'],
+    'an unknown document' => [fn (): array => ['documents' => ['proof_of_address' => ['files' => ['file_nope']]]], 'resource_missing', 'document', '2025-06-30.basil'],
+    'an unknown signer' => [fn (): array => ['documents' => ['proof_of_registration' => ['signer' => ['person' => 'person_nope']]]], 'resource_missing', 'documents[proof_of_registration][signer][person]', '2026-12-16.endive'],
 ]);
 
 it('refuses a file twice', function () {

@@ -132,7 +132,7 @@ A refund, with the status it has at the moment of the call to `refunds()`. Read-
 | Property | Type | Meaning |
 | --- | --- | --- |
 | `$id` | `string` | The ID of the refund. |
-| `$paymentIntent` | `string` | The ID of the payment. |
+| `$paymentIntent` | `?string` | The ID of the payment. Null for money that a customer had [left with you](/guide/refunds#money-left-with-you). |
 | `$amount` | `int` | In the smallest unit of the currency. |
 | `$currency` | `string` | Such as `gbp`. |
 | `$status` | `string` | `succeeded`, `pending` or `failed`. |

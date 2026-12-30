@@ -15,6 +15,7 @@ use Stripe\WebhookSignature;
 const NEEDS = ['permissions' => ['customer_read'], 'contentSecurityPolicy' => ['connect_src' => ['https://api.example.com/']], 'endpoints' => ['https://example.com/hook']];
 
 beforeEach(function () {
+    onlySince('2026-09-30.endive');
     $this->fake = StripeFake::install();
     $this->fake->connectAccount('acct_seller');
     $this->on = ['stripe_account' => 'acct_seller'];

@@ -81,7 +81,7 @@ final class Apps implements Endpoints
     public function publish(Record $app, array $wants): void
     {
         $app->values = self::checked($wants) + $app->values;
-        foreach ($this->installs() as $install) {
+        foreach ($this->library->everywhere(self::INSTALL) as $install) {
             if ($install->text('app') === $app->id) {
                 $before = clone $install;
                 $this->compare($install, $app);
@@ -165,9 +165,6 @@ final class Apps implements Endpoints
         $given = Input::read($request, $version, 'POST '.self::PATH);
         $app = $this->library->onAnyAccount('app', is_string($given['app'] ?? null) ? $given['app'] : '') ?? throw StripeError::noSuchApp();
         $account = $request->account();
-        if ($account !== null && $this->library->onAnyAccount('account', $account) === null) {
-            throw StripeError::noAccessTo($account);
-        }
         $channel = is_string($given['channel'] ?? null) ? $given['channel'] : 'public';
         if ($channel === 'private_live') {
             throw StripeError::rule('A key of test mode installs a private app from the channel private_test.', 'channel');
@@ -238,7 +235,7 @@ final class Apps implements Endpoints
         if (! $isDeveloper && ($given['account'] ?? $own) !== $own) {
             throw StripeError::rule('The account filter must be the authenticated account, unless the developer of an app lists its installs.', 'account');
         }
-        $all = array_filter($this->installs(), fn (Record $one): bool => $isDeveloper || $one->account === $request->account());
+        $all = array_filter($this->library->everywhere(self::INSTALL), fn (Record $one): bool => $isDeveloper || $one->account === $request->account());
 
         return Page::inOrder(
             array_reverse($all),
@@ -399,15 +396,9 @@ final class Apps implements Endpoints
         return new Record('application', (string) $app->text('client_id'), $account, ['name' => null]);
     }
 
-    /** @return array<string, Record> Of every account, oldest first. */
-    private function installs(): array
-    {
-        return array_filter($this->library->everywhere(self::INSTALL), fn (Record $one): bool => $one->account === null || $this->library->onAnyAccount('account', $one->account) !== null);
-    }
-
     private function of(Record $app, ?string $account): ?Record
     {
-        return array_values(array_filter($this->installs(), fn (Record $one): bool => $one->text('app') === $app->id && $one->account === $account))[0] ?? null;
+        return array_values(array_filter($this->library->everywhere(self::INSTALL), fn (Record $one): bool => $one->text('app') === $app->id && $one->account === $account))[0] ?? null;
     }
 
     private function ofApp(Record $app, ?string $account): Record
@@ -418,7 +409,7 @@ final class Apps implements Endpoints
     /** @param  bool  $isDeveloper  Whether the developer may see it without the header Stripe-Account. */
     private function find(string $id, RecordedRequest $request, bool $isDeveloper = false): Record
     {
-        $install = $this->installs()[$id] ?? null;
+        $install = $this->library->everywhere(self::INSTALL)[$id] ?? null;
         $isSeen = $install !== null && ($install->account === $request->account() || ($isDeveloper && $request->account() === null));
 
         return $isSeen ? $install : throw StripeError::noSuchInstall($id);

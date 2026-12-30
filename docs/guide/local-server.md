@@ -180,6 +180,7 @@ The server has the pages that Stripe shows to customers. The addresses in its an
 | `hosted_invoice_url` and `invoice_pdf` of an invoice | Shows and pays the invoice, or downloads it. |
 | `receipt_url` of a charge, and `pdf` of a credit note | Shows the receipt or the credit note. |
 | `url` of an account link <Badge type="info" text="Since 0.13.0" /> | Takes a seller through [Connect onboarding](#connect-onboarding), then goes to your `return_url`. |
+| The link from `oauth->authorizeUrl()` <Badge type="info" text="Since 0.15.0" /> | Lets the owner of an account [connect it](/guide/connect#oauth). Set `connect_base` of the `StripeClient` to the address of the server. |
 | `url` of a login link, or of a dashboard link below `/v2` <Badge type="info" text="Since 0.14.0" /> | Shows a connected account its balance, payments and payouts. |
 | `next_action.redirect_to_url.url` of a payment or setup, and the other addresses in `next_action`, such as those of Alipay, Cash App and vouchers | Approves or refuses it, then goes to your `return_url` if there is one. |
 | `hosted_verification_url`, `hosted_instructions_url` of a bank transfer, and `url` of a mandate <Badge type="info" text="Since 0.14.0" /> | Verifies a bank account with [microdeposits](/guide/payment-methods#microdeposits), sends the money of a bank transfer, or shows the mandate. |

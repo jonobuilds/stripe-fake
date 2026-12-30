@@ -88,6 +88,19 @@ When a bank gives your customer a new card, Stripe can update the saved one with
 $event = $stripe->renewCard($card->id, expMonth: 4, expYear: 2031, last4: '1881');
 ```
 
+## Cards for a connected account <Badge type="info" text="Since 0.15.0" /> {#cards-for-a-connected-account}
+
+A platform can keep the cards of its customers, and [share one](https://docs.stripe.com/connect/direct-charges-multiple-accounts) with a connected account to charge it there:
+
+```php
+$copy = $client->paymentMethods->create(
+    ['customer' => $customer->id, 'payment_method' => $card->id],
+    ['stripe_account' => 'acct_host'],
+);
+```
+
+The copy has an ID of its own. It pays once, or again and again when you attach it to a customer of the connected account first.
+
 ## Test cards
 
 To create a card, use a test token such as `tok_visa`, or attach a test card such as `pm_card_visa`. Card numbers are refused, because Stripe refuses them too unless your account may handle them. If yours may, call [`acceptsCardNumbers()`](/reference/api/setup#accepts-card-numbers) first.

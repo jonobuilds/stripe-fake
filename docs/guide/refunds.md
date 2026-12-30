@@ -65,6 +65,26 @@ $stripe->lastRefund()->succeeds();
 
 Until the customer answers, your code can still cancel the refund.
 
+If the customer never answers, the refund fails after 45 days. `testHelpers->refunds->expire()` does that at once.
+
+## Money left with you <Badge type="info" text="Since 0.15.0" /> {#money-left-with-you}
+
+A customer can send more by bank transfer than they owe. Refund that from their cash balance, without a payment:
+
+```php
+$client->refunds->create([
+    'origin' => 'customer_balance',
+    'customer' => $customer->id,
+    'amount' => 2000,
+    'currency' => 'gbp',
+]);
+
+$stripe->lastRefund()->getsBankDetails();
+$stripe->lastRefund()->succeeds();
+```
+
+Stripe asks for the bank account here too. The money leaves the cash balance at once, and comes back when the refund fails or is cancelled.
+
 ## Refunds of direct debits
 
 Your code can refund a direct debit while it is still `processing`. The refund is `pending`. It goes on once the money arrives, and fails when the bank refuses the debit.
