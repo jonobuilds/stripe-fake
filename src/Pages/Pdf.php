@@ -9,8 +9,8 @@ use JonoBuilds\StripeFake\Server\Answer;
 /**
  * A plain document of rows, each with a text on the left and perhaps one on the right. Western European letters have a font that every
  * reader brings along. For Greek, Cyrillic, Armenian, Georgian, Vietnamese and the rest of Latin the file has a font of its own, and for
- * Chinese, Japanese and Korean it names one that the reader has or finds a replacement for. Script writes Arabic, Hebrew, Hindi and Thai.
- * Letters of any other alphabet become question marks.
+ * Chinese, Japanese and Korean it names one that the reader has or finds a replacement for. Script writes alphabets whose letters change with
+ * their neighbours, from Arabic to Thai. Letters that none of these has become question marks.
  *
  * @internal
  *
@@ -32,8 +32,8 @@ final class Pdf
         'F4' => ['STSong-Light', 'UniGB-UTF16-H', 'GB1', 2], 'F5' => ['HeiseiKakuGo-W5', 'UniJIS-UTF16-H', 'Japan1', 2], 'F6' => ['HYGoThic-Medium', 'UniKS-UTF16-H', 'Korea1', 1],
     ];
 
-    /** The fonts of Script. */
-    private const SHAPED = ['F7' => true, 'F8' => true, 'F9' => true, 'F10' => true];
+    /** The signs that join the letters of a syllable, for which some versions of PHP end a letter. */
+    private const JOINING = '(?<=[\x{094d}\x{09cd}\x{0a4d}\x{0acd}\x{0b4d}\x{0bcd}\x{0c4d}\x{0ccd}\x{0d4d}\x{0dca}\x{17d2}\x{1039}\x{200d}])';
 
     /** @var list<string> */
     private array $pages = [];
@@ -124,8 +124,9 @@ final class Pdf
             if ($lines[$last] !== '' && $this->width($lines[$last].rtrim($word)) > $room) {
                 $lines[++$last] = '';
             }
-            // A word can be longer than a line, and Thai has no spaces. A mark stays with its letter, and so does a sign that stands before it.
-            preg_match_all('/[\x{0e40}-\x{0e44}]?(?:\X\x{094d})*\X/u', $word, $letters);
+            // A word can be longer than a line, and Thai, Lao, Khmer and Burmese have no spaces. A mark stays with its letter, and so does a sign
+            // that stands before it or joins two letters.
+            preg_match_all('/[\x{0e40}-\x{0e44}\x{0ec0}-\x{0ec4}]?(?:\X'.self::JOINING.')*\X/u', $word, $letters);
             foreach ($letters[0] as $letter) {
                 if ($this->width($lines[$last].$letter) > $room && $letter !== ' ') {
                     $lines[++$last] = '';
@@ -160,7 +161,7 @@ final class Pdf
             $last = count($parts) - 1;
             $font = match (true) {
                 self::isWestern($letter) => 'F1',
-                Script::isMark($letter) && $last >= 0 && isset(self::SHAPED[$parts[$last][0]]) => $parts[$last][0],
+                Script::isMark($letter) && $last >= 0 && Script::isFont($parts[$last][0]) => $parts[$last][0],
                 isset(self::own()['letters'][$code]) => 'F3',
                 $code >= 0x2E80 && $code <= 0x9FFF, $code >= 0xAC00 && $code <= 0xD7AF, $code >= 0x1100 && $code <= 0x11FF, $code >= 0xF900 && $code <= 0xFAFF, $code >= 0xFF00 && $code <= 0xFFEF => $han,
                 default => Script::of($letter) ?? 'F1',
@@ -220,7 +221,7 @@ final class Pdf
             [$called, $path] = ['StripeFakeSans', 'letters.font'];
         } else {
             $script = Script::from($name);
-            ['size' => $size, 'box' => $box, 'widths' => $all] = $script->table;
+            ['size' => $size, 'box' => $box, 'widths' => $all] = $script->font;
             $map = "\0\0";
             foreach ($this->codes[$name] ?? [] as $code => [$glyph, $said]) {
                 $map .= pack('n', $glyph);
@@ -252,7 +253,7 @@ final class Pdf
             $isTurned = $level % 2 === 1;
             $isOwn = $font !== 'F1';
             $this->fonts[$font === 'F1' && $isBold ? 'F2' : $font] = true;
-            $part = $isTurned && ! isset(self::SHAPED[$font]) ? Direction::turn($part) : $part;
+            $part = $isTurned && ! Script::isFont($font) ? Direction::turn($part) : $part;
             $written = match ($font) {
                 'F1' => '('.addcslashes(mb_convert_encoding($part, 'Windows-1252', 'UTF-8'), '\\()').') Tj',
                 'F3' => '<'.implode('', array_map(fn (string $letter): string => sprintf('%04X', self::own()['letters'][mb_ord($letter)][0]), mb_str_split($part))).'> Tj',
@@ -274,13 +275,13 @@ final class Pdf
         $drawn = '';
         foreach ($letters as [$said, $glyphs]) {
             // The widest glyph stands for the letter that was given, so that this is what a reader copies. The others stand for nothing.
-            $wide = array_map(fn (array $glyph): int => $script->table['widths'][$glyph[0]], $glyphs);
+            $wide = array_map(fn (array $glyph): int => $script->font['widths'][$glyph[0]], $glyphs);
             $main = $wide === [] ? null : array_search(max($wide), $wide, true);
             foreach ($glyphs as $place => [$glyph, $x, $y]) {
                 $code = $this->code($font, $glyph, $place === $main ? $said : '');
                 $drawn .= ($y === $height ? '' : round($y * $size / 1000, 3).' Ts ').($x === $pen ? '' : '['.($pen - $x).'] TJ ').sprintf('<%04X> Tj ', $code);
                 $height = $y;
-                $pen = $x + $script->table['widths'][$glyph];
+                $pen = $x + $script->font['widths'][$glyph];
             }
         }
 
@@ -306,7 +307,7 @@ final class Pdf
     {
         $width = 0;
         foreach ($this->parts($text) as [$font, $part]) {
-            if (isset(self::SHAPED[$font])) {
+            if (Script::isFont($font)) {
                 $width += Script::from($font)->shape($part, false)[0];
 
                 continue;

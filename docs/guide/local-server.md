@@ -215,6 +215,12 @@ The pages for customers are in the 38 languages of Stripe's Checkout, and those 
 
 Without one of these, or with `auto`, a page follows the browser. Names that you give, such as those of products and custom fields, stay as they are. The words are stripe-fake's own, so don't look for Stripe's exact texts in a test.
 
+What stripe-fake says about itself, such as the line at the top and the list of test cards, is in the language of the page too <Badge type="info" text="Since 0.15.0" />.
+
+#### Alphabets on PDFs {#alphabets}
+
+A PDF can have names and descriptions in Latin, Greek, Cyrillic, Armenian, Georgian, Arabic, Hebrew, Thai and the alphabet of Hindi. Since 0.15.0 it can also have them in Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada, Malayalam, Sinhala, Khmer, Lao, Burmese, Ethiopic, Tibetan and Thaana. The fonts for these are in the file. Chinese, Japanese and Korean use the fonts of whoever reads it.
+
 ### In a browser test {#in-a-browser-test}
 
 They work in a browser test too, for example with Playwright, and cause the same events as at Stripe. They are plain pages of stripe-fake, with other fields and texts than Stripe's, so a test that clicks through them does not work on Stripe's own pages.

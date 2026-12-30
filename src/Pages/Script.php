@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Pages;
 
 /**
- * Writes Arabic, Hebrew, Hindi and Thai, where a letter changes with its neighbours and has marks above and below it. It puts them
- * together from the parts that tools/build-pdf-scripts.py found with HarfBuzz:
+ * Writes alphabets where a letter changes with its neighbours and has marks above and below it. Shaper does it for most of them. Arabic,
+ * Hebrew, Hindi and Thai are put together here from the parts that tools/build-pdf-scripts.py found with HarfBuzz:
  *
  * - `pieces`: letters, and letters that make one shape together, each with its width and then the number, x and y of each glyph. A joiner
  *   (U+200D) before or after an Arabic letter says that it is joined there, and one after a letter of Hindi that it is a half letter.
@@ -16,6 +16,10 @@ namespace JonoBuilds\StripeFake\Pages;
  * - `early` and `arms`: the sign for a short i in Hindi, which stands before its letters, and how far the arm of each of its shapes goes.
  *
  * @internal
+ *
+ * @phpstan-import-type Table from Shaper as Rules
+ *
+ * @phpstan-type Parts array{size: int, box: string, widths: list<int>, pieces: array<string, list<int>>, anchors: array<string, list<array{int, int}|null>>, marks: array<string, list<int>>, early: array<string, array{int, int}>, arms: array<int, int>, whole: array<string, list<int>>}
  */
 final class Script
 {
@@ -23,7 +27,15 @@ final class Script
     private const FONTS = [
         'F7' => ['arabic', '/^[\x{0600}-\x{06ff}]/u'], 'F8' => ['hebrew', '/^[\x{0590}-\x{05ff}]/u'],
         'F9' => ['devanagari', '/^[\x{0900}-\x{097f}]/u'], 'F10' => ['thai', '/^[\x{0e01}-\x{0e5b}]/u'],
+        'F11' => ['bengali', '/^[\x{0980}-\x{09ff}]/u'], 'F12' => ['gurmukhi', '/^[\x{0a00}-\x{0a7f}]/u'], 'F13' => ['gujarati', '/^[\x{0a80}-\x{0aff}]/u'],
+        'F14' => ['odia', '/^[\x{0b00}-\x{0b7f}]/u'], 'F15' => ['tamil', '/^[\x{0b80}-\x{0bff}]/u'], 'F16' => ['telugu', '/^[\x{0c00}-\x{0c7f}]/u'],
+        'F17' => ['kannada', '/^[\x{0c80}-\x{0cff}]/u'], 'F18' => ['malayalam', '/^[\x{0d00}-\x{0d7f}]/u'], 'F19' => ['sinhala', '/^[\x{0d80}-\x{0dff}]/u'],
+        'F20' => ['khmer', '/^[\x{1780}-\x{17ff}]/u'], 'F21' => ['lao', '/^[\x{0e80}-\x{0eff}]/u'], 'F22' => ['myanmar', '/^[\x{1000}-\x{109f}]/u'],
+        'F23' => ['ethiopic', '/^[\x{1200}-\x{139f}]/u'], 'F24' => ['tibetan', '/^[\x{0f00}-\x{0fff}]/u'], 'F25' => ['thaana', '/^[\x{0780}-\x{07bf}]/u'],
     ];
+
+    /** What a script has that Shaper writes. */
+    private const NONE = ['size' => 0, 'box' => '', 'widths' => [], 'pieces' => [], 'anchors' => [], 'marks' => [], 'early' => [], 'arms' => [], 'whole' => []];
 
     private const JOINER = "\u{200d}";
 
@@ -35,9 +47,15 @@ final class Script
     private static array $read = [];
 
     /**
-     * @param  array{size: int, box: string, widths: list<int>, pieces: array<string, list<int>>, anchors: array<string, list<array{int, int}|null>>, marks: array<string, list<int>>, early: array<string, array{int, int}>, arms: array<int, int>, whole: array<string, list<int>>}  $table
+     * @param  array{size: int, box: string, widths: list<int>, ...}  $font
+     * @param  Parts  $table
      */
-    private function __construct(public readonly string $name, public readonly array $table) {}
+    private function __construct(public readonly string $name, public readonly array $font, private readonly array $table = self::NONE, private readonly ?Shaper $shaper = null) {}
+
+    public static function isFont(string $font): bool
+    {
+        return isset(self::FONTS[$font]);
+    }
 
     /** The font for a letter, if it is of one of these scripts. */
     public static function of(string $letter): ?string
@@ -55,9 +73,9 @@ final class Script
     {
         if (! isset(self::$read[$font])) {
             $name = self::FONTS[$font][0];
-            /** @var array{size: int, box: string, widths: list<int>, pieces: array<string, list<int>>, anchors: array<string, list<array{int, int}|null>>, marks: array<string, list<int>>, early: array<string, array{int, int}>, arms: array<int, int>, whole: array<string, list<int>>} $table */
+            /** @var Parts|Rules $table */
             $table = require __DIR__."/scripts/{$name}.php";
-            self::$read[$font] = new self($name, $table);
+            self::$read[$font] = isset($table['way']) ? new self($name, $table, shaper: new Shaper($name, $table)) : new self($name, $table, $table);
         }
 
         return self::$read[$font];
@@ -75,6 +93,9 @@ final class Script
      */
     public function shape(string $text, bool $isTurned): array
     {
+        if ($this->shaper !== null) {
+            return $this->shaper->shape($text, $isTurned);
+        }
         $clusters = $this->name === 'devanagari' ? $this->syllables($text) : $this->letters($text);
         $pen = 0;
         $placed = [];
@@ -88,7 +109,7 @@ final class Script
 
     private function knows(string $letter): bool
     {
-        return isset($this->table['pieces'][$letter]) || self::isMark($letter) || preg_match('/^[\x{0958}-\x{095f}\x{0e33}]/u', $letter) === 1;
+        return $this->shaper?->knows($letter) ?? isset($this->table['pieces'][$letter]) || self::isMark($letter) || preg_match('/^[\x{0958}-\x{095f}\x{0e33}]/u', $letter) === 1;
     }
 
     /** @return list<array{int, list<array{int, int, int}>, string}> */

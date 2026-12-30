@@ -886,7 +886,7 @@
                 this._choose(this._active);
             }}), h('span', {}, text));
 
-            return [h('div', {role: 'radiogroup', 'aria-label': 'Saved payment methods', 'data-testid': 'saved-payment-methods'}, this._saved.map((method) => option(method.id, `${method.card.brand} •••• ${method.card.last4}, ${String(method.card.exp_month).padStart(2, '0')} / ${String(method.card.exp_year).slice(-2)}`)), option('', 'New payment method'))];
+            return [h('div', {role: 'radiogroup', 'aria-label': t('Saved payment methods'), 'data-testid': 'saved-payment-methods'}, this._saved.map((method) => option(method.id, `${method.card.brand} •••• ${method.card.last4}, ${String(method.card.exp_month).padStart(2, '0')} / ${String(method.card.exp_year).slice(-2)}`)), option('', t('New payment method')))];
         }
 
         _saveBox(about) {
@@ -1014,14 +1014,14 @@
             };
             const year = String(new Date().getFullYear() + 3).slice(2);
             if (type === 'card') {
-                return h('details', {}, h('summary', {}, 'Fill in a test card'), h('div', {class: 'cards'}, TEST_CARDS.map(([number, what]) => h('button', {type: 'button', onclick: fill({number, expiry: `12${year}`, cvc: '123', ...(fields.postal_code?.isShown && !fields.postal_code.value ? {postal_code: '12345'} : {})})}, h('span', {}, what), h('span', {}, number)))));
+                return h('details', {}, h('summary', {}, t('Fill in a test card')), h('div', {class: 'cards'}, TEST_CARDS.map(([number, what]) => h('button', {type: 'button', onclick: fill({number, expiry: `12${year}`, cvc: '123', ...(fields.postal_code?.isShown && !fields.postal_code.value ? {postal_code: '12345'} : {})})}, h('span', {}, t(what)), h('span', {dir: 'ltr'}, number)))));
             }
             if (!TEST_ACCOUNTS[type]) {
                 return null;
             }
             const {account, iban, pay_id: payId} = TEST_ACCOUNTS[type];
 
-            return h('details', {}, h('summary', {}, 'Fill in a test account'), h('div', {class: 'cards'}, h('button', {type: 'button', onclick: fill(TEST_ACCOUNTS[type])}, h('span', {}, 'Its money comes later'), h('span', {}, iban ?? payId ?? account))));
+            return h('details', {}, h('summary', {}, t('Fill in a test account')), h('div', {class: 'cards'}, h('button', {type: 'button', onclick: fill(TEST_ACCOUNTS[type])}, h('span', {}, t('Its money comes later')), h('span', {dir: 'ltr'}, iban ?? payId ?? account))));
         }
 
         _state() {

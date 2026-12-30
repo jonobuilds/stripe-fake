@@ -435,7 +435,7 @@ final readonly class OnboardingScreen
             $typed = Tree::map($form ?? [], 'more')[$name] ?? null;
             $typed = is_string($typed) ? $typed : '';
             $documents .= self::isDocument($name)
-                ? '<label>'.Html::in(self::nameOf($name)).'<input type="file" name="more['.Html::e($name).']" accept="image/jpeg,image/png,application/pdf"></label><label class="choice"><input type="checkbox" name="test['.Html::e($name).']" value="yes"'.(isset(Tree::map($form ?? [], 'test')[$name]) ? ' checked' : '').'><span lang="en" dir="ltr">Use a test document instead</span></label>'
+                ? '<label>'.Html::in(self::nameOf($name)).'<input type="file" name="more['.Html::e($name).']" accept="image/jpeg,image/png,application/pdf"></label><label class="choice"><input type="checkbox" name="test['.Html::e($name).']" value="yes"'.(isset(Tree::map($form ?? [], 'test')[$name]) ? ' checked' : '').'><span>'.Html::in('Use a test document instead').'</span></label>'
                 : Html::field(self::nameOf($name), "more[{$name}]", $typed, ['data-test' => '000000000']);
         }
 
@@ -446,8 +446,8 @@ final readonly class OnboardingScreen
         }
 
         return Html::page('Set up your account', '<h1>'.Html::in('Set up your account').'</h1><p>'.Html::in('Stripe needs this before it can pay you.').'</p>'.Html::problem($problem)
-            .'<form method="post" class="box"'.($documents === '' ? '' : ' enctype="multipart/form-data"').'>'.Html::hidden(['visit' => $link->text('visit')]).'<button class="first" name="do" value="submit" tabindex="-1" aria-hidden="true">Submit</button>'
-            .'<button type="button" lang="en" dir="ltr" data-fill>Fill in test data</button>'.$written.$this->results($account, Html::text($form ?? [], 'result'))
+            .'<form method="post" class="box"'.($documents === '' ? '' : ' enctype="multipart/form-data"').'>'.Html::hidden(['visit' => $link->text('visit')]).'<button class="first" name="do" value="submit" tabindex="-1" aria-hidden="true">'.Html::in('Agree and submit').'</button>'
+            .'<button type="button" data-fill>'.Html::in('Fill in test data').'</button>'.$written.$this->results($account, Html::text($form ?? [], 'result'))
             .'<p class="soft">'.Html::in('By submitting, you agree to the terms that Stripe has for connected accounts.').'</p>'
             .'<div class="actions"><button class="main" name="do" value="submit">'.Html::in('Agree and submit').'</button><button name="do" value="later" formnovalidate>'.Html::in('Save for later').'</button></div></form>', isNarrow: true);
     }
@@ -493,7 +493,7 @@ final readonly class OnboardingScreen
     private function bank(Record $account, array $form): string
     {
         $banks = $this->onboarding->hasBanks($account) ? $this->onboarding->banks($account) : [];
-        $written = $banks === [] ? '<p lang="en" dir="ltr">A test bank account is added for you when you submit.</p>' : '<ul class="rows"><li>'.implode('</li><li>', array_map(fn (array $bank): string => Html::in('{name} ending in {digits}', ['name' => $bank['name'], 'digits' => $bank['last4']]).($bank['is_default'] ? ' ('.Html::in('Default').')' : ''), $banks)).'</li></ul>';
+        $written = $banks === [] ? '<p>'.Html::in('A test bank account is added for you when you submit.').'</p>' : '<ul class="rows"><li>'.implode('</li><li>', array_map(fn (array $bank): string => Html::in('{name} ending in {digits}', ['name' => $bank['name'], 'digits' => $bank['last4']]).($bank['is_default'] ? ' ('.Html::in('Default').')' : ''), $banks)).'</li></ul>';
         if (! $this->onboarding->hasBanks($account)) {
             return $written;
         }
@@ -503,7 +503,7 @@ final readonly class OnboardingScreen
         return $written.'<details'.(Html::text($form, 'bank.account_number') === '' ? '' : ' open').'><summary>'.Html::in('Get payouts to another account').'</summary>'
             .($code === null ? '' : Html::field($code, 'bank[routing_number]', Html::text($form, 'bank.routing_number'), [], false))
             .Html::field($code === null ? 'IBAN or account number' : 'Account number', 'bank[account_number]', Html::text($form, 'bank.account_number'), [], false)
-            .'<p class="soft" lang="en" dir="ltr">Never type a real one. <a href="https://docs.stripe.com/connect/testing#account-numbers">Test numbers of Stripe</a></p></details>';
+            .'<p class="soft">'.Html::in('Never type a real one.').' <a href="https://docs.stripe.com/connect/testing#account-numbers">'.Html::in('Test numbers of Stripe').'</a></p></details>';
     }
 
     /** @param  array<string, mixed>  $known */
@@ -553,12 +553,12 @@ final readonly class OnboardingScreen
     {
         $results = [Onboarding::APPROVED => 'Everything is fine'] + ($this->onboarding->isOnlyPaid($account) ? [] : [Onboarding::ASKED => 'It asks for an identity document']) + [Onboarding::CHECKING => 'It is still checking'];
         $chosen = isset($results[$chosen]) ? $chosen : Onboarding::APPROVED;
-        $written = '<div lang="en" dir="ltr"><h2>What Stripe finds</h2><p class="soft">Only stripe-fake has this question.</p><fieldset><legend>After you submit</legend>';
+        $written = '<h2>'.Html::in('What Stripe finds').'</h2><p class="soft">'.Html::in('Only stripe-fake has this question.').'</p><fieldset><legend>'.Html::in('After you submit').'</legend>';
         foreach ($results as $result => $text) {
-            $written .= "<label class=\"choice\"><input type=\"radio\" name=\"result\" value=\"{$result}\"".($result === $chosen ? ' checked' : '')."><span>{$text}</span></label>";
+            $written .= "<label class=\"choice\"><input type=\"radio\" name=\"result\" value=\"{$result}\"".($result === $chosen ? ' checked' : '').'><span>'.Html::in($text).'</span></label>';
         }
 
-        return "{$written}</fieldset></div>";
+        return "{$written}</fieldset>";
     }
 
     private function leaveButton(Record $link, string $text): string
