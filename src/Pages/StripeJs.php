@@ -9,8 +9,11 @@ use JonoBuilds\StripeFake\BillingDetails;
 use JonoBuilds\StripeFake\Browser;
 use JonoBuilds\StripeFake\BrowserSetup;
 use JonoBuilds\StripeFake\Clock;
+use JonoBuilds\StripeFake\Events;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\FinancialConnections;
 use JonoBuilds\StripeFake\Id;
+use JonoBuilds\StripeFake\Identity;
 use JonoBuilds\StripeFake\Inside;
 use JonoBuilds\StripeFake\Library;
 use JonoBuilds\StripeFake\LostConnection;
@@ -29,6 +32,7 @@ use JonoBuilds\StripeFake\TestBankAccounts;
 use JonoBuilds\StripeFake\TestCards;
 use JonoBuilds\StripeFake\Tree;
 use JonoBuilds\StripeFake\Vault;
+use JonoBuilds\StripeFake\VerificationTimes;
 use SensitiveParameter;
 
 /**
@@ -53,9 +57,16 @@ final readonly class StripeJs
         'payment_method', 'payment_method_configuration_details', 'payment_method_types', 'status', 'usage',
     ];
 
-    /** The types that the script knows. */
-    public const WAYS = [
-        PaymentTypes::CARD, PaymentTypes::BANK_ACCOUNT, PaymentTypes::BACS, PaymentTypes::SEPA, 'amazon_pay', 'bancontact', 'eps', 'ideal', 'klarna', 'p24', 'pay_by_bank', 'paypal', 'revolut_pay', 'twint',
+    /** The wallets of a browser, which hold cards. @link https://docs.stripe.com/elements/express-checkout-element */
+    private const WALLETS = ['apple_pay', 'google_pay'];
+
+    /** What a customer agrees to when they pay in a way that needs a mandate. */
+    private const AGREED = ['customer_acceptance' => ['type' => 'online', 'online' => ['ip_address' => '127.0.0.1', 'user_agent' => 'stripe-fake']]];
+
+    /** Stripe's test accounts for tokens, by country and the number that a customer types. @link https://docs.stripe.com/connect/testing#account-numbers */
+    private const BANK_TOKENS = [
+        'US000123456789' => 'btok_us_verified', 'US000111111116' => 'btok_us_verified_noAccount', 'US000111111113' => 'btok_us_verified_accountClosed',
+        'US000222222227' => 'btok_us_verified_insufficientFunds', 'US000333333335' => 'btok_us_verified_debitNotAuthorized', 'GBGB82WEST12345698765432' => 'btok_gb',
     ];
 
     public function __construct(
@@ -65,7 +76,16 @@ final readonly class StripeJs
         private SetupIntents $setups,
         private Inside $inside,
         private CheckoutElements $sessions,
+        private FinancialConnections $connections,
+        private Identity $identity,
+        private Events $events,
     ) {}
+
+    /** @return list<string> The types that the script knows. */
+    public static function types(): array
+    {
+        return [PaymentTypes::CARD, ...PaymentTypes::debits(), ...RedirectMethods::types()];
+    }
 
     /**
      * The script itself, which an application loads in place of the one from js.stripe.com.
@@ -78,6 +98,8 @@ final readonly class StripeJs
         return strtr((string) file_get_contents(__DIR__.'/stripe.js'), [
             "'__RELEASE__'" => $release === 'v3' ? '3' : json_encode($release, JSON_THROW_ON_ERROR),
             '__COUNTRIES__' => Html::COUNTRIES,
+            "'__NAMES__'" => json_encode(CardForm::NAMES, JSON_THROW_ON_ERROR),
+            "'__TAX_IDS__'" => json_encode(TaxIdForm::TYPES, JSON_THROW_ON_ERROR),
             "'__SERVER__'" => json_encode($address, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
         ]);
     }
@@ -85,7 +107,20 @@ final readonly class StripeJs
     /** Whether a client secret belongs to something of this fake. */
     public function knows(#[SensitiveParameter] string $secret): bool
     {
-        return $this->intent($secret) !== null || $this->sessions->session($secret) !== null || $this->customerSession($secret) !== null;
+        return $this->intent($secret) !== null || $this->sessions->session($secret) !== null || $this->customerSession($secret) !== null
+            || $this->withSecret('financial_connections.session', 'client_secret', $secret) !== null || $this->withSecret(Identity::SESSION, 'client_secret', $secret) !== null
+            || $this->withSecret('ephemeral_key', '_secret', $secret) !== null;
+    }
+
+    private function withSecret(string $kind, string $field, #[SensitiveParameter] string $secret): ?Record
+    {
+        foreach ($secret === '' ? [] : $this->library->everywhere($kind) as $record) {
+            if (hash_equals($record->text($field) ?? '', $secret)) {
+                return $record;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -105,7 +140,12 @@ final readonly class StripeJs
             'refuse' => $this->authenticate($this->named($asked, $account), false, $version),
             'payment_method' => ['paymentMethod' => $this->make(Tree::map($asked, 'data'), $account, $version)->toArray($version)],
             'confirmation_token' => ['confirmationToken' => $this->makeConfirmationToken($asked, $account, $version)->toArray($version)],
-            'session', 'session_code', 'session_no_code', 'session_shipping', 'session_confirm' => $this->sessions->answer($asked, $account, is_array($asked['data'] ?? null) ? self::wayOf(Tree::map($asked, 'data')) : null),
+            'verify' => $this->verify($asked, $account, $version),
+            'collect_bank' => $this->collectBank($asked, $account, $version),
+            'connect_bank' => $this->connectBank($asked, $account, $version),
+            'identity' => $this->identify($asked, $account),
+            'issued_card' => $this->issuedCard($asked, $account),
+            'session', 'session_code', 'session_no_code', 'session_shipping', 'session_quantity', 'session_optional', 'session_tax_id', 'session_place', 'session_currency', 'session_confirm' => $this->sessions->answer($asked, $account, Html::text($asked, 'saved') ?: (is_array($asked['data'] ?? null) ? self::wayOf(Tree::map($asked, 'data')) : null)),
             'token' => ['token' => $this->makeToken($asked, $account, $version)],
             default => throw new StripeFakeException('The page asked stripe-fake for something that it does not know.'),
         };
@@ -173,23 +213,28 @@ final readonly class StripeJs
                 'amount' => $isPayment ? $one->amount : null,
                 'currency' => $isPayment ? $one->currency : null,
                 'status' => $one->status,
+                'saves' => ! $isPayment || $one->setupFutureUsage !== null,
                 'ways' => $this->ways(
                     $one->types->types,
                     $isPayment ? $one->currency : null,
                     $isPayment ? $one->captureMethod : 'automatic',
-                    ! $isPayment || $one->setupFutureUsage !== null || $one->invoice !== null || ($one->automaticPaymentMethods['allow_redirects'] ?? null) === 'never',
+                    $isPayment ? $one->setupFutureUsage ?? ($one->invoice === null ? null : 'off_session') : $one->usage,
+                    ($one->automaticPaymentMethods['allow_redirects'] ?? null) !== 'never',
                 ),
             ];
         } else {
             $mode = Html::text($asked, 'mode');
             $types = Tree::words($asked, 'types');
             $currency = strtolower(Html::text($asked, 'currency'));
+            $usage = Html::text($asked, 'setupFutureUsage');
+            $usage = $usage === '' && $mode !== 'payment' ? 'off_session' : $usage;
             $about = [
                 'mode' => $mode,
                 'amount' => Html::number($asked, 'amount'),
                 'currency' => $currency,
                 'status' => 'requires_payment_method',
-                'ways' => $this->ways($types === [] ? [PaymentTypes::CARD] : $types, $mode === 'setup' ? null : $currency, Html::text($asked, 'captureMethod'), $mode !== 'payment' || Html::text($asked, 'setupFutureUsage') !== ''),
+                'saves' => $usage !== '',
+                'ways' => $this->ways($types === [] ? [PaymentTypes::CARD] : $types, $mode === 'setup' ? null : $currency, Html::text($asked, 'captureMethod'), $usage === '' ? null : $usage, true),
             ];
         }
         $about['ways'] = array_values(array_diff($about['ways'], Tree::words($asked, 'excluded')));
@@ -202,13 +247,14 @@ final readonly class StripeJs
      * The types that the fake can take on a page. As a payment says itself, it only takes cards unless the application names other types.
      *
      * @param  list<string>  $types
-     * @param  bool  $staysHere  Whether the customer cannot go to another page.
+     * @param  string|null  $usage  What it is saved for, or null when it is not saved.
+     * @param  bool  $mayLeave  Whether the customer can go to another page.
      * @return list<string>
      */
-    private function ways(array $types, ?string $currency, string $captureMethod, bool $staysHere): array
+    private function ways(array $types, ?string $currency, string $captureMethod, ?string $usage, bool $mayLeave): array
     {
-        return array_values(array_filter(array_unique($types), function (string $type) use ($currency, $captureMethod, $staysHere): bool {
-            if (! in_array($type, self::WAYS, true) || ($staysHere && RedirectMethods::isKnown($type))) {
+        return array_values(array_filter(array_unique($types), function (string $type) use ($currency, $captureMethod, $usage, $mayLeave): bool {
+            if (! in_array($type, self::types(), true) || (RedirectMethods::isKnown($type) && (($usage !== null && ! in_array($usage, RedirectMethods::usages($type), true)) || (! $mayLeave && RedirectMethods::needsReturnUrl($type) && $type !== RedirectMethods::LINK)))) {
                 return false;
             }
             try {
@@ -280,11 +326,15 @@ final readonly class StripeJs
         }
         $params = ['use_stripe_sdk' => 'true'] + $this->paying($asked, $account, $version);
         $method = $this->vault->card(is_string($params['payment_method'] ?? null) ? $params['payment_method'] : null) ?? $this->vault->card($one->paymentMethod);
-        if ($method === null && $one->status !== 'requires_action') {
+        if ($method === null && $one->status !== 'requires_action' && ! isset($params['payment_method_data'])) {
             throw StripeError::rule('There is nothing to pay with. Pass a payment method, or an element that the customer filled in.', 'payment_method', 'parameter_missing');
         }
-        if ($method !== null && $method->type() === PaymentTypes::CARD) {
-            $params['return_url'] ??= 'https://stripe-fake.invalid/'; // A card needs none here, because the page itself asks the customer.
+        $type = $method?->type();
+        if ($method === null || $method->isApprovedAhead || ! RedirectMethods::isKnown($method->type()) || ! RedirectMethods::needsReturnUrl($method->type())) {
+            $params['return_url'] ??= 'https://stripe-fake.invalid/'; // They need none here, because the page itself asks the customer.
+        }
+        if (is_array($asked['options'] ?? null)) {
+            $params['payment_method_options'] = $asked['options'];
         }
         if (is_array($asked['shipping'] ?? null) && $isPayment) {
             $params['shipping'] = $asked['shipping'];
@@ -298,8 +348,9 @@ final readonly class StripeJs
 
             return $this->show($one, $version);
         }
-        if ($method !== null && PaymentTypes::isDebit($method->type()) && $method->type() !== PaymentTypes::BACS) {
-            $params['mandate_data'] = ['customer_acceptance' => ['type' => 'online', 'online' => ['ip_address' => '127.0.0.1', 'user_agent' => 'stripe-fake']]];
+        $isSaved = ! $isPayment || isset($params['setup_future_usage']) || $one->setupFutureUsage !== null || $one->invoice !== null;
+        if ($type !== null && self::needsMandate($type, $isSaved)) {
+            $params['mandate_data'] = self::AGREED;
         }
         $request = self::request("/v1/{$this->path($one)}/{$one->id}/confirm", $params, $account);
         $response = $isPayment ? $this->payments->confirm($request, $one->id, $version) : $this->setups->confirm($request, $one->id, $version);
@@ -311,6 +362,12 @@ final readonly class StripeJs
         }
 
         return $this->show($one, $version);
+    }
+
+    /** Whether Stripe wants to know that the customer agreed. Only a page of Stripe can ask for that with Bacs. */
+    private static function needsMandate(string $type, bool $isSaved): bool
+    {
+        return $type !== PaymentTypes::BACS && (PaymentTypes::isDebit($type) || ($isSaved && RedirectMethods::usages($type) !== [] && RedirectMethods::needsMandate($type)));
     }
 
     private function path(PaymentIntent|SetupIntent $of): string
@@ -332,6 +389,10 @@ final readonly class StripeJs
         }
         if (Html::text($asked, 'payment_method') !== '') {
             return $params + ['payment_method' => Html::text($asked, 'payment_method')];
+        }
+
+        if (Html::text($asked, 'data.type') === PaymentTypes::CASH) {
+            return $params + ['payment_method_data' => ['type' => PaymentTypes::CASH]];
         }
 
         return $params + (is_array($asked['data'] ?? null) ? ['payment_method' => $this->make(Tree::map($asked, 'data'), $account, $version)->id] : []);
@@ -359,17 +420,29 @@ final readonly class StripeJs
      */
     private function make(#[SensitiveParameter] array $data, ?string $account, ApiVersion $version): PaymentMethod
     {
-        $params = Parameters::ofPage(self::request('/v1/payment_methods', array_intersect_key($data, ['billing_details' => 1]), $account));
         $type = Html::text($data, 'type');
         $details = Tree::map($data, $type);
-        if (RedirectMethods::isKnown($type) && in_array($type, self::WAYS, true)) {
-            return $this->vault->makeRedirect($type, $account, $params, $version);
+        if (Html::text($details, 'tax_id') !== '') { // Of Boleto, for example.
+            $data['billing_details'] = ['tax_id' => Html::text($details, 'tax_id')] + Tree::map($data, 'billing_details');
+        }
+        $params = Parameters::ofPage(self::request('/v1/payment_methods', array_intersect_key($data, ['billing_details' => 1, 'fpx' => 1]), $account));
+        if (RedirectMethods::isKnown($type)) {
+            if ($type === RedirectMethods::LINK) { // Only here can it be made.
+                $method = $this->vault->makeCard($type, $account);
+                $method->billingDetails = (new BillingDetails)->with($params);
+            } else {
+                $method = $this->vault->makeRedirect($type, $account, $params, $version);
+            }
+            $method->isApprovedAhead = ($data['approved'] ?? null) === true;
+
+            return $method;
         }
         $method = $this->vault->makeCard(self::wayOf($data), $account);
         $method->billingDetails = (new BillingDetails)->with($params);
         if (Html::text($details, 'exp_year') !== '') {
             [$method->expiryMonth, $method->expiryYear] = [Html::number($details, 'exp_month'), Html::number($details, 'exp_year')];
         }
+        $method->wallet = $type === PaymentTypes::CARD && in_array(Html::text($data, 'wallet'), self::WALLETS, true) ? Html::text($data, 'wallet') : null;
         $redisplay = Html::text($data, 'allow_redisplay');
         if (in_array($redisplay, ['always', 'limited'], true)) {
             $method->allowRedisplay = $redisplay;
@@ -387,7 +460,7 @@ final readonly class StripeJs
     {
         $type = Html::text($data, 'type');
         $details = Tree::map($data, $type);
-        if (! in_array($type, self::WAYS, true)) {
+        if (! in_array($type, self::types(), true)) {
             throw new StripeFakeException("stripe-fake does not support payment methods of type '{$type}' on a page of your application.");
         }
         if (isset(TestBankAccounts::EXAMPLES[$type])) {
@@ -416,9 +489,7 @@ final readonly class StripeJs
 
         return $this->library->add(new Record('confirmation_token', Id::make('ctoken'), $account, [
             'expires_at' => Clock::now() + 12 * 3600,
-            'mandate_data' => PaymentTypes::isDebit($method->type()) && $method->type() !== PaymentTypes::BACS
-                ? ['customer_acceptance' => ['type' => 'online', 'online' => ['ip_address' => '127.0.0.1', 'user_agent' => 'stripe-fake']]]
-                : null,
+            'mandate_data' => self::needsMandate($method->type(), Html::text($asked, 'setup_future_usage') !== '' || Html::text($asked, 'mode') === 'setup') ? self::AGREED : null,
             'payment_intent' => null,
             'payment_method_preview' => $method->preview($version),
             'return_url' => $params['return_url'] ?? null,
@@ -431,6 +502,138 @@ final readonly class StripeJs
     }
 
     /**
+     * The customer types what the microdeposits to their account said.
+     *
+     * @link https://docs.stripe.com/js/payment_intents/verify_microdeposits_for_payment
+     *
+     * @param  array<string, mixed>  $asked
+     * @return array<string, mixed>
+     */
+    private function verify(array $asked, ?string $account, ApiVersion $version): array
+    {
+        $one = $this->named($asked, $account);
+        $this->inside->call("POST /v1/{$this->path($one)}/{id}/verify_microdeposits", array_intersect_key($asked, ['amounts' => 1, 'descriptor_code' => 1]), $account, $version, $one->id);
+
+        return $this->show($one, $version);
+    }
+
+    /**
+     * The customer chose an account of their bank for a payment or a setup, which still has to be confirmed.
+     *
+     * @link https://docs.stripe.com/js/payment_intents/collect_bank_account_for_payment
+     *
+     * @param  array<string, mixed>  $asked
+     * @return array<string, mixed>
+     */
+    private function collectBank(array $asked, ?string $account, ApiVersion $version): array
+    {
+        $one = $this->named($asked, $account);
+        $name = Html::text($asked, 'account_name');
+        if (! TestBankAccounts::isKnown($name) || TestBankAccounts::type($name) !== PaymentTypes::BANK_ACCOUNT) {
+            throw StripeError::rule('This is no test account in the United States.', 'payment_method');
+        }
+        $method = $this->vault->makeCard($name, $account);
+        $method->billingDetails = (new BillingDetails)->with(Parameters::ofPage(self::request('/v1/payment_methods', array_intersect_key($asked, ['billing_details' => 1]), $account)));
+        $request = self::request("/v1/{$this->path($one)}/{$one->id}", ['payment_method' => $method->id], $account);
+        $one instanceof PaymentIntent ? $this->payments->update($request, $one->id, $version) : $this->setups->update($request, $one->id, $version);
+
+        return $this->show($one, $version);
+    }
+
+    /**
+     * What a session for Financial Connections has, with one more account when the customer connected it.
+     *
+     * @link https://docs.stripe.com/js/financial_connections/collect_financial_connections_accounts
+     *
+     * @param  array<string, mixed>  $asked
+     * @return array<string, mixed>
+     */
+    private function connectBank(array $asked, ?string $account, ApiVersion $version): array
+    {
+        $session = $this->withSecret('financial_connections.session', 'client_secret', Html::text($asked, 'secret'));
+        if ($session === null || $session->account !== $account) {
+            throw StripeError::rule('This client secret belongs to no session for Financial Connections.', 'client_secret', 'resource_missing');
+        }
+        if (($asked['connects'] ?? null) === true) {
+            $this->connections->connect($session, []);
+        }
+        $shown = $this->inside->call('GET /v1/financial_connections/sessions/{id}', [], $account, $version, $session->id);
+        $accounts = Tree::map($shown, 'accounts');
+
+        return ['financialConnectionsSession' => ['accounts' => $accounts['data'] ?? []] + $shown]
+            + (($asked['connects'] ?? null) === true && ($asked['token'] ?? null) === true ? ['token' => self::bankToken('btok_us_verified', ['last4' => '6789'])] : []);
+    }
+
+    /**
+     * Somebody proves who they are in a window over the page.
+     *
+     * @link https://docs.stripe.com/js/identity/modal
+     *
+     * @param  array<string, mixed>  $asked
+     * @return array<string, mixed>
+     */
+    private function identify(array $asked, ?string $account): array
+    {
+        $session = $this->withSecret(Identity::SESSION, 'client_secret', Html::text($asked, 'secret'));
+        if ($session === null || $session->account !== $account) {
+            throw StripeError::rule('This client secret belongs to no verification session.', 'client_secret', 'resource_missing');
+        }
+        if ($session->text('status') !== 'requires_input') {
+            throw StripeError::rule("The verification session has the status {$session->text('status')}, so there is nothing to send.", code: 'session_invalid_state');
+        }
+        $times = new VerificationTimes($this->identity, $this->events, $session);
+        match (Html::text($asked, 'answer')) {
+            'verify' => $times->verifies(),
+            'fail' => $times->fails(),
+            'wait' => $times->submits(),
+            default => null,
+        };
+
+        return ['verificationSession' => ['id' => $session->id]];
+    }
+
+    /**
+     * The number of an issued card, for somebody with an ephemeral key for it.
+     *
+     * @link https://docs.stripe.com/issuing/elements
+     *
+     * @param  array<string, mixed>  $asked
+     * @return array<string, mixed>
+     */
+    private function issuedCard(#[SensitiveParameter] array $asked, ?string $account): array
+    {
+        $key = $this->withSecret('ephemeral_key', '_secret', Html::text($asked, 'secret'));
+        $id = Html::text($asked, 'card');
+        $card = $key === null || $key->account !== $account || $key->text('_issuing_card') !== $id || $key->number('expires') < Clock::now() || $key->text('_nonce') !== Html::text($asked, 'nonce')
+            ? null
+            : $this->library->record('issuing.card', $id, $account);
+        if ($card === null) {
+            throw StripeError::rule('The ephemeral key and the nonce do not belong to this card, or the key has expired.', code: 'resource_missing');
+        }
+        if ($card->text('number') === null) {
+            throw StripeError::rule('Only a virtual card can be shown on a page. The number of a physical one stands on the card itself.', 'issuing_card');
+        }
+
+        return ['issuedCard' => [
+            'number' => $card->text('number'),
+            'cvc' => $card->text('cvc'),
+            'exp_month' => $card->number('exp_month'),
+            'exp_year' => $card->number('exp_year'),
+        ]];
+    }
+
+    /**
+     * @param  array<string, mixed>  $own
+     * @return array<string, mixed>
+     */
+    private static function bankToken(string $id, array $own): array
+    {
+        return ['id' => $id, 'object' => 'token', 'bank_account' => $own + [
+            'object' => 'bank_account', 'account_holder_name' => null, 'account_holder_type' => null, 'bank_name' => 'STRIPE TEST BANK', 'country' => 'US', 'currency' => 'usd', 'routing_number' => '110000000', 'status' => 'new',
+        ], 'client_ip' => null, 'created' => Clock::now(), 'livemode' => false, 'type' => 'bank_account', 'used' => false];
+    }
+
+    /**
      * Its ID is that of Stripe's own token for the same test card, such as tok_visa, because every endpoint of the fake knows those.
      *
      * @param  array<string, mixed>  $asked
@@ -438,6 +641,18 @@ final readonly class StripeJs
      */
     private function makeToken(#[SensitiveParameter] array $asked, ?string $account, ApiVersion $version): array
     {
+        $kind = Html::text($asked, 'kind');
+        $data = Tree::map($asked, 'data');
+        if ($kind === 'bank_account') {
+            $number = strtoupper((string) preg_replace('/[^A-Za-z0-9]+/', '', Html::text($data, 'account_number')));
+            $id = self::BANK_TOKENS[strtoupper(Html::text($data, 'country')).$number]
+                ?? throw StripeError::rule('This is no test account that stripe-fake knows. Use a number from docs.stripe.com/connect/testing, such as 000123456789 in the United States.', 'bank_account[account_number]');
+
+            return self::bankToken($id, ['last4' => substr($number, -4)] + array_intersect_key($data, array_flip(['account_holder_name', 'account_holder_type', 'country', 'currency', 'routing_number'])));
+        }
+        if ($kind === 'pii' || $kind === 'cvc_update') {
+            return $this->inside->call('POST /v1/tokens', [$kind => $data], $account, $version);
+        }
         $card = Tree::map($asked, 'card');
         $name = TestCards::fromNumber((string) preg_replace('/\D+/', '', Html::text($card, 'number'))) ?? throw StripeError::notATestCard();
         $id = 'tok_'.substr($name, strlen('pm_card_'));

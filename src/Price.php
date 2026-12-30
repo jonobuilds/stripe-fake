@@ -116,6 +116,14 @@ final class Price
         ], $all);
     }
 
+    /** @return non-empty-list<string> The currencies that it is sold in, with its own first. */
+    public function currencies(): array
+    {
+        $price = $this->of ?? $this;
+
+        return [$price->currency, ...array_keys($price->options)];
+    }
+
     /** Billed by usage, after the period in which it was used. */
     public function isMetered(): bool
     {
