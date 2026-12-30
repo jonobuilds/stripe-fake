@@ -28,7 +28,7 @@ final class Meters implements Endpoints
 
     public const MINUTES_AHEAD = 5;
 
-    /** @var array<string, array{meter: string, customer: string, value: float, at: int, received: int}> By identifier. */
+    /** @var array<string, array{meter: string, customer: string, value: float, at: int, received: int, account: string|null}> By identifier. */
     private array $reported = [];
 
     /** @var array<string, true> Identifiers of events that were taken back, which Stripe goes on knowing. */
@@ -132,7 +132,7 @@ final class Meters implements Endpoints
     public function count(Record $meter, ?string $account, string $customer, float $value, int $time, int $now, string $identifier): void
     {
         $identifier = self::within($account, $identifier);
-        $this->reported[$identifier] = ['meter' => $meter->id, 'customer' => $customer, 'value' => $value, 'at' => $time, 'received' => Clock::now()];
+        $this->reported[$identifier] = ['meter' => $meter->id, 'customer' => $customer, 'value' => $value, 'at' => $time, 'received' => Clock::now(), 'account' => $account];
         foreach ($this->billing->running($customer) as $subscription) {
             foreach ($subscription->items as $item) {
                 if ($item->price->meter === $meter->id) {
@@ -199,15 +199,10 @@ final class Meters implements Endpoints
             }
         }
         krsort($groups);
-        $formula = $meter->map('default_aggregation')['formula'] ?? 'sum';
         $all = [];
         foreach ($groups as $from => $values) {
             $summary = new Record('billing.meter_event_summary', Id::make('mtrusg_test'), $request->account(), [
-                'aggregated_value' => match ($formula) {
-                    'count' => count($values),
-                    'last' => $values[count($values) - 1],
-                    default => array_sum($values),
-                },
+                'aggregated_value' => self::sum($meter, $values),
                 'end_time' => min($end, $from + $window),
                 'meter' => $id,
                 'start_time' => $from,
@@ -216,6 +211,41 @@ final class Meters implements Endpoints
         }
 
         return Page::inOrder($all, fn (): bool => true, fn (Record $summary): array => $summary->toArray($version), Parameters::ofPage($request), $request->path, fn (string $unknown, string $name): StripeError => StripeError::noSuch(400, 'summary', $unknown, $name));
+    }
+
+    /**
+     * What each customer used in each hour, as Sigma has it. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @return array<string, Record>
+     */
+    public function hours(?string $account): array
+    {
+        $groups = [];
+        foreach ($this->reported as $event) {
+            if ($event['account'] === $account && $event['received'] <= $this->delays->until()) {
+                $groups["{$event['meter']} {$event['customer']} ".intdiv($event['at'], 3600)][] = $event['value'];
+            }
+        }
+        $all = [];
+        foreach ($groups as $group => $values) {
+            [$meter, $customer, $hour] = explode(' ', $group);
+            $id = 'uas_test_'.substr(hash('sha256', $group), 0, 24);
+            $all[$id] = new Record('billing.meter_hour', $id, $account, [
+                'aggregated_value' => self::sum($this->library->record('billing.meter', $meter, $account), $values), 'customer_id' => $customer, 'end_time' => ((int) $hour + 1) * 3600, 'livemode' => false, 'meter' => $meter, 'start_time' => (int) $hour * 3600,
+            ]);
+        }
+
+        return $all;
+    }
+
+    /** @param  non-empty-list<float>  $values */
+    private static function sum(?Record $meter, array $values): float|int
+    {
+        return match ($meter?->map('default_aggregation')['formula'] ?? 'sum') {
+            'count' => count($values),
+            'last' => $values[count($values) - 1],
+            default => array_sum($values),
+        };
     }
 
     /** Every account has its own identifiers. */

@@ -20,6 +20,9 @@ final class SigmaTables
 {
     /** The kind of object in each table. */
     public const KINDS = [
+        'account_activities' => 'v2.signals.account_activity',
+        'account_evaluations' => 'v2.signals.account_evaluation',
+        'account_signals' => 'v2.signals.account_signal',
         'accounts' => 'account',
         'accounts_metadata' => 'account',
         'application_fee_refunds' => 'fee_refund',
@@ -27,6 +30,7 @@ final class SigmaTables
         'application_fees' => 'application_fee',
         'balance_transaction_fee_details' => 'balance_transaction',
         'balance_transactions' => 'balance_transaction',
+        'captures' => 'capture',
         'charges' => 'charge',
         'charges_metadata' => 'charge',
         'checkout_custom_fields' => 'checkout.session',
@@ -54,7 +58,9 @@ final class SigmaTables
         'disputes_metadata' => 'dispute',
         'early_fraud_warnings' => 'radar.early_fraud_warning',
         'external_account_bank_accounts' => 'bank_account',
+        'financial_connections_account_number_details' => 'financial_connections.account',
         'financial_connections_accounts' => 'financial_connections.account',
+        'financial_connections_refreshes' => 'financial_connections.account',
         'financial_connections_sessions' => 'financial_connections.session',
         'invoice_custom_fields' => 'invoice',
         'invoice_customer_tax_ids' => 'invoice',
@@ -80,6 +86,18 @@ final class SigmaTables
         'issuing_personalization_designs_metadata' => 'issuing.personalization_design',
         'issuing_transactions' => 'issuing.transaction',
         'issuing_transactions_metadata' => 'issuing.transaction',
+        'mandates' => 'mandate',
+        'money_management_adjustments' => 'v2.money_management.adjustment',
+        'money_management_financial_accounts' => 'v2.money_management.financial_account',
+        'money_management_financial_accounts_metadata' => 'v2.money_management.financial_account',
+        'money_management_inbound_transfers' => 'v2.money_management.inbound_transfer',
+        'money_management_outbound_payments' => 'v2.money_management.outbound_payment',
+        'money_management_outbound_payments_metadata' => 'v2.money_management.outbound_payment',
+        'money_management_payout_intents' => 'v2.money_management.payout_intent',
+        'money_management_payout_intents_metadata' => 'v2.money_management.payout_intent',
+        'money_management_received_credits' => 'v2.money_management.received_credit',
+        'money_management_received_credits_preview' => 'v2.money_management.received_credit',
+        'money_management_transaction_entries' => 'v2.money_management.transaction_entry',
         'payment_intents' => 'payment_intent',
         'payment_intents_metadata' => 'payment_intent',
         'payment_links' => 'payment_link',
@@ -104,6 +122,8 @@ final class SigmaTables
         'setup_attempts' => 'setup_attempt',
         'setup_intents' => 'setup_intent',
         'setup_intents_metadata' => 'setup_intent',
+        'subscription_item_change_events' => 'subscription_item_change',
+        'subscription_item_change_events_v2_beta' => 'subscription_item_change',
         'subscription_items' => 'subscription',
         'subscription_items_metadata' => 'subscription',
         'subscription_schedule_phase_configuration_items' => 'subscription_schedule',
@@ -112,6 +132,7 @@ final class SigmaTables
         'subscription_schedules_metadata' => 'subscription_schedule',
         'subscriptions' => 'subscription',
         'subscriptions_metadata' => 'subscription',
+        'tax_codes' => 'tax_code',
         'tax_rates' => 'tax_rate',
         'tax_rates_metadata' => 'tax_rate',
         'topups' => 'topup',
@@ -121,7 +142,9 @@ final class SigmaTables
         'transfers' => 'transfer',
         'transfers_metadata' => 'transfer',
         'treasury_credit_reversals' => 'treasury.credit_reversal',
+        'treasury_credit_reversals_metadata' => 'treasury.credit_reversal',
         'treasury_debit_reversals' => 'treasury.debit_reversal',
+        'treasury_debit_reversals_metadata' => 'treasury.debit_reversal',
         'treasury_financial_accounts' => 'treasury.financial_account',
         'treasury_financial_accounts_metadata' => 'treasury.financial_account',
         'treasury_inbound_transfers' => 'treasury.inbound_transfer',
@@ -134,6 +157,7 @@ final class SigmaTables
         'treasury_received_debits' => 'treasury.received_debit',
         'treasury_transaction_entries' => 'treasury.transaction_entry',
         'treasury_transactions' => 'treasury.transaction',
+        'usage_records' => 'usage_record',
         'verification_reports' => 'identity.verification_report',
         'verification_sessions' => 'identity.verification_session',
     ];
@@ -150,6 +174,19 @@ final class SigmaTables
 
     /** Columns that hold a field with another name. */
     public const FIELDS = [
+        'account_activities' => ['account_details_account_id' => 'account_details.account', 'account_details_customer_id' => 'account_details.customer', 'account_evaluation_id' => 'account_evaluation', 'login_decision_status' => 'login_decision.status', 'registration_decision_status' => 'registration_decision.status'],
+        'account_evaluations' => ['account_details_account_id' => 'account_details.account', 'account_details_customer_id' => 'account_details.customer', 'account_activity_id' => 'account_activity_details.account_activity'],
+        'account_signals' => ['account_details_account_id' => 'account_details.account', 'account_details_customer_id' => 'account_details.customer', 'account_evaluation_id' => 'account_evaluation'],
+        'billing_meters' => ['customer_mapping_event_payload_key' => 'customer_mapping.event_payload_key'],
+        'money_management_inbound_transfers' => ['debited_amount' => 'from.debited.value', 'debited_currency' => 'from.debited.currency', 'credited_amount' => 'to.credited.value', 'credited_currency' => 'to.credited.currency', 'from_payment_method_id' => 'from.payment_method.us_bank_account'],
+        'money_management_outbound_payments' => ['debited_amount' => 'from.debited.value', 'debited_currency' => 'from.debited.currency', 'credited_amount' => 'to.credited.value', 'credited_currency' => 'to.credited.currency', 'payout_method_options_bank_account_preferred_networks' => 'to.payout_method_options.bank_account.preferred_networks', 'ach_submission' => 'to.payout_method_options.bank_account.preferred_network_options.ach.submission', 'ach_transaction_purpose' => 'to.payout_method_options.bank_account.preferred_network_options.ach.transaction_purpose', 'failed_reason' => 'status_details.failed.reason', 'returned_reason' => 'status_details.returned.reason', 'processing_reason' => 'status_details.processing.reason', 'canceled_at' => 'status_transitions.canceled_at', 'failed_at' => 'status_transitions.failed_at', 'posted_at' => 'status_transitions.posted_at', 'returned_at' => 'status_transitions.returned_at'],
+        'money_management_payout_intents' => ['debited_amount' => 'from.debited.value', 'debited_currency' => 'from.debited.currency', 'credited_amount' => 'to.credited.value', 'credited_currency' => 'to.credited.currency', 'payout_method_options_bank_account_preferred_networks' => 'to.payout_method_options.bank_account.preferred_networks', 'ach_submission' => 'to.payout_method_options.bank_account.preferred_network_options.ach.submission', 'ach_transaction_purpose' => 'to.payout_method_options.bank_account.preferred_network_options.ach.transaction_purpose', 'latest_payout_type' => 'latest_payout.type', 'latest_payout_id' => 'latest_payout.outbound_payment', 'next_action_confirmation_reason' => 'next_action.confirm.reason', 'next_action_failure_reason' => 'next_action.handle_failure.failure_reason', 'schedule_execute_on' => 'schedule_options.execute_on', 'canceled_at' => 'status_transitions.canceled_at', 'posted_at' => 'status_transitions.posted_at', 'requires_action_at' => 'status_transitions.requires_action_at'],
+        'money_management_received_credits' => ['amount' => 'amount.value', 'amount_currency' => 'amount.currency', 'amount_received' => 'amount_received.value', 'amount_received_currency' => 'amount_received.currency', 'money_management_financial_account_id' => 'financial_account', 'failed_at' => 'status_transitions.failed_at', 'returned_at' => 'status_transitions.returned_at', 'succeeded_at' => 'status_transitions.succeeded_at'],
+        'money_management_received_credits_preview' => ['amount' => 'amount.value', 'amount_currency' => 'amount.currency', 'amount_received' => 'amount_received.value', 'amount_received_currency' => 'amount_received.currency', 'money_management_financial_account_id' => 'financial_account', 'failed_at' => 'status_transitions.failed_at', 'returned_at' => 'status_transitions.returned_at', 'succeeded_at' => 'status_transitions.succeeded_at'],
+        'money_management_transaction_entries' => ['available_balance_impact' => 'balance_impact.available.value', 'inbound_pending_balance_impact' => 'balance_impact.inbound_pending.value', 'outbound_pending_balance_impact' => 'balance_impact.outbound_pending.value', 'transaction_id' => 'transaction', 'currency' => 'balance_impact.available.currency'],
+        'money_management_transactions' => ['available_balance_impact' => 'balance_impact.available.value', 'inbound_pending_balance_impact' => 'balance_impact.inbound_pending.value', 'outbound_pending_balance_impact' => 'balance_impact.outbound_pending.value', 'amount' => 'amount.value', 'currency' => 'amount.currency', 'counterparty_name' => 'counterparty.name', 'posted_at' => 'status_transitions.posted_at', 'void_at' => 'status_transitions.void_at'],
+        'pending_update_subscription_items' => ['price_id' => 'price.id', 'billing_thresholds_usage_gte' => 'billing_thresholds.usage_gte', 'pending_update_tax_rates' => 'tax_rates'],
+        'subscription_schedule_phase_add_invoice_items' => ['period_start_timestamp' => 'period.start.timestamp', 'period_end_timestamp' => 'period.end.timestamp'],
         'accounts' => [
             'business_name' => 'business_profile.name', 'business_url' => 'business_profile.url', 'display_name' => 'settings.dashboard.display_name', 'product_description' => 'business_profile.product_description',
             'statement_descriptor' => 'settings.payments.statement_descriptor', 'support_email' => 'business_profile.support_email', 'support_phone' => 'business_profile.support_phone', 'timezone' => 'settings.dashboard.timezone',
@@ -244,6 +281,9 @@ final class SigmaTables
         'subscriptions' => 'discount_checkout_session discount_invoice discount_invoice_item discount_promotion_code_id discount_schedule_id discount_subscription_item proration_discounts tax_percent',
     ];
 
+    /** What the tables of connected accounts call the account. */
+    private const OWNERS = ['_owning_merchant' => 1, 'account' => 1];
+
     private const BRANDS = ['amex' => 'American Express', 'diners' => 'Diners Club', 'discover' => 'Discover', 'jcb' => 'JCB', 'mastercard' => 'MasterCard', 'unionpay' => 'UnionPay', 'visa' => 'Visa'];
 
     /** @var array<string, list<array<string, mixed>>> */
@@ -259,9 +299,12 @@ final class SigmaTables
      */
     public function rows(string $table, array $columns): array
     {
-        $isMetadata = str_ends_with($table, '_metadata');
+        if (str_starts_with($table, 'connected_account_')) {
+            return $this->account === null ? $this->ofConnected(substr($table, strlen('connected_account_')), $columns) : [];
+        }
         $rows = [];
-        foreach (str_starts_with($table, 'tax_transaction') ? $this->tax->rows($table) : ($isMetadata ? $this->metadata($table, $columns) : $this->contents($table)) as $row) {
+        $found = str_starts_with($table, 'tax_transaction') ? $this->tax->rows($table) : (new SigmaRecords($this->all(...)))->rows($table);
+        foreach ($found ?? (str_ends_with($table, '_metadata') ? $this->metadata($table, $columns) : $this->contents($table)) as $row) {
             $flat = self::flat($row);
             $values = [];
             foreach ($columns as $name => $type) {
@@ -280,6 +323,24 @@ final class SigmaTables
         return $rows;
     }
 
+    /**
+     * Those of every connected account, for a platform.
+     *
+     * @param  array<string, string>  $columns
+     * @return list<array<string, float|int|string|null>>
+     */
+    private function ofConnected(string $table, array $columns): array
+    {
+        $rows = [];
+        foreach (array_keys($this->library->everywhere('account') + $this->library->everywhere(CoreAccounts::KIND)) as $account) {
+            foreach ((new self($this->library, $account, $this->merchant, $this->tax))->rows($table, array_diff_key($columns, self::OWNERS)) as $row) {
+                $rows[] = array_replace(array_fill_keys(array_keys($columns), null), $row, array_intersect_key(array_fill_keys(array_keys(self::OWNERS), $account), $columns));
+            }
+        }
+
+        return $rows;
+    }
+
     public static function time(int $time): string
     {
         return gmdate('Y-m-d H:i:s', $time).'.000';
@@ -291,7 +352,7 @@ final class SigmaTables
      */
     private function metadata(string $table, array $columns): array
     {
-        $id = array_values(array_filter(array_keys($columns), fn (string $name): bool => ! in_array($name, ['key', 'merchant_id', 'value'], true)));
+        $id = array_values(array_filter(array_keys($columns), fn (string $name): bool => ! in_array($name, ['batch_timestamp', 'key', 'merchant_id', 'value'], true)));
         $rows = [];
         $of = self::KINDS[$table];
         foreach ($of === 'subscription' && $table === 'subscription_items_metadata' ? $this->contents('subscription_items') : $this->all($of) as $object) {
@@ -331,6 +392,16 @@ final class SigmaTables
             'credit_note_line_item_discount_amounts' => self::ofLines($this->lines($all, 'credit_note_id'), 'credit_note_line_item_id', 'credit_note_id', 'discount_amounts'),
             'credit_note_line_item_tax_amounts' => self::ofLines($this->lines($all, 'credit_note_id'), 'credit_note_line_item_id', 'credit_note_id', 'taxes'),
             'customer_balance_transactions' => $this->balanceTransactions(),
+            'account_activities', 'account_evaluations', 'account_signals' => self::with($all, function (array $one): array {
+                $type = Tree::map($one, is_string($one['type'] ?? null) ? $one['type'] : '');
+
+                return ['account_details_data' => Tree::map($one, 'account_details.data') ?: null, 'risk_level' => $type['risk_level'] ?? null, 'score' => $type['score'] ?? null, 'probability' => $type['probability'] ?? null];
+            }),
+            'financial_connections_account_number_details' => self::each($all, fn (array $one): array => array_map(fn (array $number): array => [
+                'id' => $number['id'] ?? self::name([$one['id'], $number]), 'financial_connections_account_id' => $one['id'], 'supported_networks' => implode(',', Tree::words($number, 'networks')),
+            ] + $number, self::maps($one, 'account_numbers'))),
+            'financial_connections_refreshes' => $this->refreshes(),
+            'subscription_item_change_events' => array_values(array_filter($all, fn (array $one): bool => is_string($one['event_type']) && str_starts_with($one['event_type'], 'ACTIVE_'))),
             'invoice_custom_fields' => self::each($all, fn (array $one): array => array_map(fn (array $field): array => ['invoice_id' => $one['id']] + $field, self::maps($one, 'custom_fields'))),
             'invoice_customer_tax_ids' => self::each($all, fn (array $one): array => array_map(fn (array $id): array => ['invoice_id' => $one['id']] + $id, self::maps($one, 'customer_tax_ids'))),
             'invoice_line_items' => array_map(self::invoiceLine(...), $this->lines($all, 'invoice_id')),
@@ -387,8 +458,14 @@ final class SigmaTables
         }
         $rows = [];
         // Your own account and each connected one are in the same table.
+        if ($kind === 'checkout.line') {
+            return $this->found[$kind] = $this->sessionLines();
+        }
         foreach ($kind === 'account' ? $this->library->everywhere('account') : $this->library->all($kind, $this->account) as $object) {
-            $rows[] = Library::plain($object);
+            // When a session was completed is not in the API.
+            $rows[] = $object instanceof Record && in_array($object->kind, ['billing.meter_hour', 'capture', 'subscription_item_change', 'usage_record', 'v2.money_management.financial_account'], true)
+                ? ['id' => $object->id] + $object->values
+                : Library::plain($object) + ($kind === 'checkout.session' && $object instanceof Record ? ['_completed_at' => $object->values['_completed'] ?? null] : []);
         }
 
         return $this->found[$kind] = $rows;
@@ -545,6 +622,19 @@ final class SigmaTables
     }
 
     /** @return list<array<string, mixed>> */
+    private function refreshes(): array
+    {
+        $rows = [];
+        foreach ($this->library->records(FinancialConnections::ACCOUNT, $this->account) as $account) {
+            foreach (self::maps($account->values, '_history') as $refresh) {
+                $rows[] = Library::named(['financial_connections_account_id' => $account->id] + $refresh);
+            }
+        }
+
+        return $rows;
+    }
+
+    /** @return list<array<string, mixed>> */
     private function sessionLines(): array
     {
         $rows = [];
@@ -619,7 +709,7 @@ final class SigmaTables
     }
 
     /** @param  array<string, mixed>  $schedule */
-    private static function phase(array $schedule, int $place): string
+    public static function phase(array $schedule, int $place): string
     {
         return 'sub_sched_phase_'.substr(self::name([$schedule['id'], $place]), 0, 14);
     }
@@ -634,7 +724,7 @@ final class SigmaTables
      * @param  array<array-key, mixed>  $values
      * @return list<array<array-key, mixed>>
      */
-    private static function maps(array $values, string $path): array
+    public static function maps(array $values, string $path): array
     {
         return array_values(array_filter(Tree::map($values, $path), is_array(...)));
     }
@@ -669,7 +759,11 @@ final class SigmaTables
         }
 
         return match ($type) {
-            't' => is_numeric($value) ? self::time((int) $value) : (string) $value,
+            't' => match (true) {
+                is_numeric($value) => self::time((int) $value),
+                is_string($value) && preg_match('/^\d{4}-\d\d-\d\d(?:T|$)/', $value) === 1 => self::time((int) strtotime("{$value}".(strlen($value) === 10 ? ' UTC' : ''))), // As /v2 has it.
+                default => (string) $value,
+            },
             'i' => is_numeric($value) ? (int) round((float) $value) : null,
             'd' => is_numeric($value) ? (float) $value : null,
             'b' => (int) (bool) $value,

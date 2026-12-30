@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\StripeClient;
 
@@ -40,6 +41,54 @@ it('answers an expression as Stripe does', function (array $expressions) {
         expect(rtrim((string) $given, "\n"))->toBe((string) $answer, $expression);
     }
 })->with(fn (): array => array_map(fn (array $some): array => [$some], array_chunk(json_decode((string) file_get_contents(__DIR__.'/../Fixtures/sigma-expressions.json'), true), 25, true)));
+
+it('answers a query as Stripe does', function (string $sql, array $rows) {
+    $csv = $this->fake->fileContent($this->fake->runScheduledQuery('One', $sql)->decoded()->data->object->file->id);
+    $given = array_map(fn (string $line): array => str_getcsv($line, escape: ''), explode("\n", substr($csv, 0, -1)));
+    $names = array_shift($given);
+
+    expect($names)->toBe(array_keys($rows[0]))
+        ->and(array_map(fn (array $row): array => array_map(strval(...), $row), $given))->toBe(array_map(fn (array $row): array => array_map(strval(...), array_values($row)), $rows));
+})->with(fn (): array => array_map(array_values(...), json_decode((string) file_get_contents(__DIR__.'/../Fixtures/sigma-queries.json'), true)));
+
+it('uses the columns of a row in a function, and gives totals for groups', function () {
+    $ada = stripe()->customers->create(['metadata' => ['plan' => 'gold', 'team' => 'one']]);
+    sell(1000, ['customer' => $ada->id, 'metadata' => ['fees' => '[100, 900]']]);
+    sell(500, ['currency' => 'usd', 'metadata' => ['fees' => '[]']]);
+
+    expect(askSigma($this->fake, "select p.amount, transform(cast(json_parse(m.value) as array(bigint)), fee -> p.amount - fee) as rest from payment_intents p join payment_intents_metadata m on m.payment_intent_id = p.id where m.key = 'fees' order by 1"))->toBe([['amount' => '500', 'rest' => '[]'], ['amount' => '1000', 'rest' => '[900,100]']])
+        ->and(askSigma($this->fake, "select if(grouping(currency) = 1, 'all', currency) as money, sum(amount) as total from charges group by rollup(currency) order by grouping(currency), 1"))->toBe([['money' => 'gbp', 'total' => '1000'], ['money' => 'usd', 'total' => '500'], ['money' => 'all', 'total' => '1500']])
+        ->and(askSigma($this->fake, 'select customer_id, map_agg(key, value) as metadata from customers_metadata group by 1'))->toBe([['customer_id' => $ada->id, 'metadata' => '{"plan":"gold","team":"one"}']])
+        ->and(askSigma($this->fake, 'select c.id, last.amount from customers c cross join lateral (select p.amount from payment_intents p where p.customer_id = c.id order by p.created desc limit 1) as last'))->toBe([['id' => $ada->id, 'amount' => '1000']]);
+});
+
+it('says what a query cannot use', function (string $sql, string $reason) {
+    stripe();
+
+    expect(fn () => $this->fake->runScheduledQuery('One', $sql))->toThrow(StripeFakeException::class, $reason);
+})->with([
+    'a part that is not in an array' => ['select array[1, 2][5]', 'an array has nothing at 5'],
+    'a key that is not in a map' => ["select map(array['a'], array[1])['z']", "a map has no key 'z'"],
+    'sets of something other than columns' => ['select upper(currency), count(*) from charges group by rollup(upper(currency))', 'GROUP BY expression must be a column reference'],
+    'grouping() of what is selected' => ["select coalesce(currency, 'all') as currency from charges group by rollup(currency) order by grouping(currency)", 'grouping() of something that is not a column'],
+    'other rows each time' => ['select id from charges tablesample bernoulli (10)', 'TABLESAMPLE'],
+    'a window that skips nothing' => ['select lag(amount) ignore nulls over (order by amount) from charges', 'IGNORE NULLS'],
+]);
+
+it('reads mandates, the parts of a payment and tax codes', function () {
+    $debit = stripe()->paymentIntents->create(['amount' => 1000, 'currency' => 'eur', 'payment_method' => 'pm_sepaDebit_success_de', 'confirm' => true, 'mandate_data' => ['customer_acceptance' => ['type' => 'offline']]] + methodTypes('sepa_debit'));
+    $payment = sell(1000, ['capture_method' => 'manual', 'payment_method_options' => ['card' => ['request_multicapture' => 'if_available']]]);
+    stripe()->paymentIntents->capture($payment->id, ['amount_to_capture' => 300, 'final_capture' => false]);
+    stripe()->paymentIntents->capture($payment->id, ['amount_to_capture' => 700]);
+    sell(400);
+
+    expect(askSigma($this->fake, 'select type, customer_acceptance_type as agreed, payment_method, payment_method_details_type as kind, single_use_amount from mandates'))->toBe([['type' => 'single_use', 'agreed' => 'offline', 'payment_method' => $debit->payment_method, 'kind' => 'sepa_debit', 'single_use_amount' => '1000']])
+        ->and(askSigma($this->fake, 'select c.charge_id, c.amount, t.amount = c.amount as is_same from captures c join balance_transactions t on t.id = c.balance_transaction_id order by c.amount'))->toBe([
+            ['charge_id' => $payment->latest_charge, 'amount' => '300', 'is_same' => 'true'],
+            ['charge_id' => $payment->latest_charge, 'amount' => '700', 'is_same' => 'true'],
+        ])
+        ->and(askSigma($this->fake, "select name from tax_codes where id = 'txcd_35010000'"))->toBe([['name' => 'Books']]);
+});
 
 it('reads what happened in the test', function () {
     $ada = stripe()->customers->create(['email' => 'ada@example.com', 'metadata' => ['plan' => 'gold']]);
@@ -138,3 +187,66 @@ it('reads the tax of a state', function () {
     expect(askSigma($this->fake, 'select t.reference, d.jurisdiction_level, d.jurisdiction_state, d.amount_taxable, d.amount_tax from tax_transactions t join tax_transaction_jurisdiction_details d on d.tax_transaction_id = t.id'))
         ->toBe([['reference' => 'order_1', 'jurisdiction_level' => 'state', 'jurisdiction_state' => 'WA', 'amount_taxable' => '1000', 'amount_tax' => '65']]);
 });
+
+it('counts what a subscription brings in each month', function () {
+    $customer = stripe()->customers->create(['payment_method' => 'pm_card_visa', 'invoice_settings' => ['default_payment_method' => 'pm_card_visa']]);
+    $product = stripe()->products->create(['name' => 'Tea']);
+    $price = fn (int $amount, string $interval = 'month'): string => stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => $amount, 'recurring' => ['interval' => $interval], 'product' => $product->id])->id;
+    $coupon = stripe()->coupons->create(['percent_off' => 15, 'duration' => 'forever']);
+    $subscription = stripe()->subscriptions->create(['customer' => $customer->id, 'items' => [['price' => $price(1000)]]]);
+    $item = $subscription->items->data[0]->id;
+    stripe()->subscriptions->update($subscription->id, ['items' => [['id' => $item, 'quantity' => 3]]]);
+    stripe()->subscriptions->update($subscription->id, ['items' => [['id' => $item, 'price' => $price(1000, 'year'), 'quantity' => 1]]]);
+    stripe()->subscriptions->cancel($subscription->id);
+    stripe()->subscriptions->create(['customer' => $customer->id, 'items' => [['price' => $price(900, 'week')], ['price' => $price(1000, 'week')]]] + (Version::isBefore('2025-03-31.basil') ? ['coupon' => $coupon->id] : ['discounts' => [['coupon' => $coupon->id]]]));
+
+    expect(askSigma($this->fake, 'select event_type, customer_change_event_type as customer, mrr_change, quantity_change from subscription_item_change_events_v2_beta'))->toBe([
+        ['event_type' => 'ACTIVE_START', 'customer' => 'ACTIVE_START', 'mrr_change' => '1000', 'quantity_change' => '1'],
+        ['event_type' => 'ACTIVE_UPGRADE', 'customer' => 'ACTIVE_UPGRADE', 'mrr_change' => '2000', 'quantity_change' => '2'],
+        ['event_type' => 'ACTIVE_END', 'customer' => 'ACTIVE_DOWNGRADE', 'mrr_change' => '-3000', 'quantity_change' => '-3'],
+        ['event_type' => 'ACTIVE_START', 'customer' => 'ACTIVE_DOWNGRADE', 'mrr_change' => '83', 'quantity_change' => '1'],
+        ['event_type' => 'ACTIVE_END', 'customer' => 'ACTIVE_END', 'mrr_change' => '-83', 'quantity_change' => '-1'],
+        ['event_type' => 'ACTIVE_START', 'customer' => 'REACTIVATE', 'mrr_change' => '3326', 'quantity_change' => '1'],
+        ['event_type' => 'ACTIVE_START', 'customer' => 'REACTIVATE', 'mrr_change' => '3695', 'quantity_change' => '1'],
+    ]);
+});
+
+it('has the trials of subscriptions only in the newer table', function () {
+    $customer = stripe()->customers->create(['payment_method' => 'pm_card_visa', 'invoice_settings' => ['default_payment_method' => 'pm_card_visa']]);
+    $price = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 1000, 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => 'Tea']]);
+    $subscription = stripe()->subscriptions->create(['customer' => $customer->id, 'items' => [['price' => $price->id]], 'trial_period_days' => 7]);
+    stripe()->subscriptions->update($subscription->id, ['trial_end' => 'now']);
+
+    expect(array_column(askSigma($this->fake, 'select event_type from subscription_item_change_events_v2_beta order by 1'), 'event_type'))->toBe(['ACTIVE_START', 'CONVERT_TRIAL', 'TRIAL_END', 'TRIAL_START'])
+        ->and(askSigma($this->fake, 'select event_type, mrr_change from subscription_item_change_events'))->toBe([['event_type' => 'ACTIVE_START', 'mrr_change' => '1000']]);
+});
+
+it('reads what was sold in a checkout', function () {
+    $product = stripe()->products->create(['name' => 'Mug']);
+    $price = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 1000, 'product' => $product->id]);
+    $customer = stripe()->customers->create();
+    $session = stripe()->checkout->sessions->create(['mode' => 'payment', 'customer' => $customer->id, 'line_items' => [['price' => $price->id, 'quantity' => 2]], 'success_url' => 'https://example.com']);
+    $this->fake->checkout($session->id)->completes();
+    sell(500);
+
+    expect(askSigma($this->fake, 'select product_name, price_type, quantity, unit_amount, line_item_amount from checkout_line_items_with_products'))->toBe([['product_name' => 'Mug', 'price_type' => 'one_time', 'quantity' => '2', 'unit_amount' => '1000', 'line_item_amount' => '2000']])
+        ->and(askSigma($this->fake, 'select product_names, product_ids from balance_transactions_product_enrichment'))->toBe([['product_names' => 'Mug', 'product_ids' => $product->id]])
+        ->and(askSigma($this->fake, 'select user_facing_payment_category as category, attributed_session from payment_intents_with_attributed_sessions order by 1'))->toBe([['category' => 'one_time', 'attributed_session' => $session->id], ['category' => '', 'attributed_session' => '']])
+        ->and(askSigma($this->fake, 'select mode, succeeded_at is not null as is_paid from checkout_session_interactions'))->toBe([['mode' => 'payment', 'is_paid' => 'true']])
+        ->and(askSigma($this->fake, "select elapsed_month, currency, gross_volume from gross_volume_by_customer_cohort where payment_record_scope = 'without_payment_records'"))->toBe([['elapsed_month' => '0', 'currency' => 'gbp', 'gross_volume' => '2000']]);
+});
+
+it('reads meters and what was used in each hour', function () {
+    $meter = stripe()->billing->meters->create(['display_name' => 'Calls', 'event_name' => 'calls', 'default_aggregation' => ['formula' => 'sum']]);
+    $customer = stripe()->customers->create();
+    $hour = intdiv(time(), 3600) * 3600 - 7200;
+    foreach ([[3, 10], [4, 20], [5, 3700]] as [$value, $at]) {
+        stripe()->billing->meterEvents->create(['event_name' => 'calls', 'payload' => ['stripe_customer_id' => $customer->id, 'value' => (string) $value], 'timestamp' => $hour + $at]);
+    }
+
+    expect(askSigma($this->fake, 'select id, status, default_aggregation_formula as formula, customer_mapping_type as mapping, deactivated is null as is_on from billing_meters'))->toBe([['id' => $meter->id, 'status' => 'ACTIVE', 'formula' => 'SUM', 'mapping' => 'BY_ID', 'is_on' => 'true']])
+        ->and(askSigma($this->fake, 'select customer_id, value_grouping_window as size, to_unixtime(start_time) as start, aggregated_value as used from billing_meter_event_summaries order by 3'))->toBe([
+            ['customer_id' => $customer->id, 'size' => 'HOUR', 'start' => json_encode((float) $hour).'.0', 'used' => '7.0'],
+            ['customer_id' => $customer->id, 'size' => 'HOUR', 'start' => json_encode((float) $hour + 3600).'.0', 'used' => '5.0'],
+        ]);
+})->skip(! Version::has('Billing\Meter'), 'Meters are newer than this version.');

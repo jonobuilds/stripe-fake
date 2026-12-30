@@ -65,7 +65,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 - `options` together with `verification_flow` in Identity, which Stripe does not document.
 - Rows for the reports whose columns Stripe does not explain: exports, the balance of financial accounts, pay-ins, the product catalogue and `tax.transactions.summarized`. Your test can give them.
-- 133 of the 256 tables of Sigma, which are about products or data that the fake does not have. Lambdas and grouping sets in a query.
+- 69 of the 256 tables of Sigma, which are about products or data that the fake does not have, such as payment records, Radar rules, Capital and revenue recognition. In a query, `TABLESAMPLE`, `IGNORE NULLS`, `nan()` and `word_stem()`.
 - The reports and queries of `/v2/data`, which Stripe has only in a preview version of the API.
 
 ### Connected accounts and payouts

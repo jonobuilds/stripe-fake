@@ -171,7 +171,13 @@ final class StripeFake
         $meters = new Meters($library, $events, $billing, $usage, $delays);
         $catalogue = new Catalogue($library, $usage);
         $entitlements = new Entitlements($library, $events, $catalogue, $billing);
-        $events->afterSubscription = $entitlements->follow(...);
+        $revenue = new RecurringRevenue;
+        $events->afterSubscription = function (Subscription $subscription) use ($entitlements, $revenue): void {
+            $entitlements->follow($subscription);
+            $revenue->follow($subscription);
+        };
+        $library->shelve('subscription_item_change', $revenue->all(...));
+        $library->shelve('billing.meter_hour', $meters->hours(...));
         $tax = new Tax($library, $events, $vault, $catalogue);
         $taxIds = new TaxIds($library, $vault, $events);
         $discounts = new Discounts($library, $events);
@@ -182,6 +188,7 @@ final class StripeFake
         $library->shelve('charge', fn (?string $account): array => $paymentIntents->charges($account) + $transfers->received($account));
         $mandates = new Mandates($vault, $paymentIntents, $setupIntents);
         $library->shelve('mandate', $mandates->all(...));
+        $library->shelve('tax_code', fn (): array => TaxCodes::all());
         $library->shelve('customer', $vault->customers(...));
         $library->shelve('discount', $discounts->all(...));
         $library->shelve('invoice', $billing->invoices(...));
@@ -264,7 +271,7 @@ final class StripeFake
             $flows,
             new ValueLists($library, $events),
             new Plans($catalogue, $events),
-            new UsageRecords($billing, $usage),
+            new UsageRecords($library, $billing, $usage),
             $meters,
             new MeterEvents($meters, $library),
             new TestClocks($library, $events, $vault, $billing, $timePassing),

@@ -19,7 +19,7 @@ final readonly class UsageRecords implements Endpoints
 {
     private const PATH = '/v1/subscription_items/{id}';
 
-    public function __construct(private Billing $billing, private Usage $usage) {}
+    public function __construct(private Library $library, private Billing $billing, private Usage $usage) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -45,13 +45,9 @@ final readonly class UsageRecords implements Endpoints
         }
         ($given['action'] ?? 'increment') === 'set' ? $this->usage->set($item, $quantity, $time) : $this->usage->add($item, $quantity, $time);
 
-        return new Response(200, Specification::complete('usage_record', [
-            'id' => Id::make('mbur'),
-            'object' => 'usage_record',
-            'quantity' => (int) $this->usage->at($item, $time),
-            'subscription_item' => $id,
-            'timestamp' => $time,
-        ], $version));
+        $report = $this->library->add(new Record('usage_record', Id::make('mbur'), $request->account(), ['quantity' => (int) $this->usage->at($item, $time), 'subscription_item' => $id, 'timestamp' => $time]));
+
+        return new Response(200, Specification::complete('usage_record', ['id' => $report->id, 'object' => 'usage_record'] + $report->values, $version));
     }
 
     private function summaries(RecordedRequest $request, ApiVersion $version, string $id): Response
