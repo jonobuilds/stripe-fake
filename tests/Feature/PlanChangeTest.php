@@ -414,7 +414,7 @@ it('lets metadata wait for the payment too', function () {
     changeCard($subscription, BROKEN);
 
     $changed = stripe()->subscriptions->update($subscription->id, UNTIL_PAID + ['metadata' => ['a' => 'b'], 'items' => [['id' => $subscription->items->data[0]->id, 'quantity' => 2]]]);
-    expect([$changed->metadata->toArray(), $changed->pending_update->metadata->toArray()])->toBe([[], ['a' => 'b']]);
+    expect([$changed->metadata->toArray(), $changed->pending_update->toArray()['metadata'] ?? null])->toBe([[], Version::isBefore('2026-06-24.dahlia') ? null : ['a' => 'b']]);
 
     changeCard($subscription, 'pm_card_visa');
     stripe()->invoices->pay($changed->latest_invoice);

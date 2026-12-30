@@ -28,16 +28,17 @@ it('lets a proration get another price only with the classic billing mode', func
     expect($change(['description' => 'Tea'])()->description)->toBe('Tea');
 });
 
+// Checked in Stripe test mode on 2026-12-30.
 it('does not take a coupon and a list of discounts for one phase', function () {
     [$one, $two] = array_map(fn () => stripe()->coupons->create(['percent_off' => 10, 'duration' => 'forever'])->id, [1, 2]);
     $phase = ['items' => [['price' => monthly()]], 'iterations' => 1, 'coupon' => $one, 'discounts' => [['coupon' => $two]]];
 
-    saysUnsupported('discounts', fn () => stripe()->subscriptionSchedules->create(['customer' => customer(), 'start_date' => 'now', 'phases' => [$phase]]));
+    expect(thrownBy(fn () => stripe()->subscriptionSchedules->create(['customer' => customer(), 'start_date' => 'now', 'phases' => [$phase]]))->getStripeParam())->toBe('phases[0][coupon]');
 })->skip(fn () => Version::isBefore('2023-10-16') || ! Version::isBefore('2025-03-31.basil'), 'This API version does not have both.');
 
 // https://docs.stripe.com/changelog/basil/2025-07-30/cancel-at-enums
 it('takes a period as the end of a subscription', function () {
-    $subscription = subscribe();
+    $subscription = subscribe(extra: ['billing_mode' => ['type' => 'flexible']]);
 
     $changed = stripe()->subscriptions->update($subscription->id, ['cancel_at' => 'min_period_end']);
 
