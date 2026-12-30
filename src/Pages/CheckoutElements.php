@@ -161,7 +161,7 @@ final readonly class CheckoutElements
         }
         $named = Tree::words($session->values, 'allowed_payment_method_types') ?: Tree::words($session->values, 'payment_method_types');
 
-        return array_values(array_intersect($this->checkout->waysToPay($session->id), $named === [] ? [PaymentTypes::CARD] : $named));
+        return array_values(array_intersect($this->checkout->waysToPay($session->id), $named === [] ? [PaymentTypes::CARD] : $named, StripeJs::WAYS));
     }
 
     /**
