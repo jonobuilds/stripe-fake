@@ -724,6 +724,7 @@ final readonly class Subscriptions implements Endpoints
         if ($behaviour === 'error_if_incomplete') {
             $error = StripeError::firstPaymentFailed($payment, $card, $version);
             $payment->invoice = null;
+            $payment->description = null; // Checked in Stripe test mode on 2026-12-30.
             $payment->cancel('failed_invoice');
             $this->events->payment($payment);
 
@@ -937,7 +938,12 @@ final readonly class Subscriptions implements Endpoints
             $subscription->paymentMethodTypes = $types;
         }
         $subscription->bankTransfer = PaymentTypes::transferOfInvoice($settings, $subscription->bankTransfer);
-        $type = $this->vault->card($subscription->defaultPaymentMethod)?->type();
+        $subscription->cardOptions = PaymentTypes::cardOfInvoice($settings, ['network', 'request_three_d_secure'], $subscription->cardOptions);
+        $card = $this->vault->card($subscription->defaultPaymentMethod);
+        $type = $card?->type();
+        if ($settings->has('payment_method_options') && $type === PaymentTypes::CARD) {
+            TestCards::ensureHasNetwork($card->testCard, $subscription->cardOptions['network'] ?? null);
+        }
         if ($type !== null && $subscription->paymentMethodTypes !== null && ! in_array($type, $subscription->paymentMethodTypes, true)) {
             throw StripeError::refusedValue("The default payment method is of type {$type}, which payment_settings[payment_method_types] does not have.", 'default_payment_method'); // Checked in Stripe test mode on 2026-12-29.
         }

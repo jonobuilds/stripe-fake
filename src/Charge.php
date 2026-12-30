@@ -169,7 +169,8 @@ final class Charge
             $payment->invoice?->subscription === null => 'unscheduled',
             default => 'recurring',
         };
-        $this->authentication = $payment->isAuthenticated && $card->type() === PaymentTypes::CARD ? [...ThreeDSecure::details(isPassed: true), 'exemption_indicator' => null] : null;
+        $authentication = $payment->isAuthenticated && $card->type() === PaymentTypes::CARD ? ThreeDSecure::passed($card, $payment->types) : null;
+        $this->authentication = $authentication === null ? null : [...$authentication, 'exemption_indicator' => null];
         $this->description = $payment->description;
         $this->receiptEmail = $payment->receiptEmail;
         $this->metadata = $payment->metadata;
@@ -552,13 +553,13 @@ final class Charge
             'last4' => $this->card->renewedAs ?? $last4,
             'mandate' => null,
             'multicapture' => ['status' => $this->showsMulticapture ? 'available' : 'unavailable'],
-            'network' => $brand,
+            'network' => $this->payment->types->wantedFor(PaymentTypes::CARD)['network'] ?? TestCards::networks($this->card->testCard)[0],
             'network_token' => ['used' => false],
             'overcapture' => ['maximum_amount_capturable' => $this->mostCapturable(), 'status' => $this->mayTakeMore ? 'available' : 'unavailable'],
             'three_d_secure' => $this->authentication,
             'wallet' => $this->card->inWallet(),
             'authorization_code' => $this->failure === null ? '123456' : null,
-            'electronic_commerce_indicator' => $this->authentication === null ? ThreeDSecure::NOT_VOUCHED : ThreeDSecure::VOUCHED,
+            'electronic_commerce_indicator' => $this->authentication['electronic_commerce_indicator'] ?? ThreeDSecure::NOT_VOUCHED,
             'network_transaction_id' => '123456789012345',
             'regulated_status' => 'unregulated',
             'transaction_link_id' => null,

@@ -96,6 +96,7 @@ final class SetupIntents implements Endpoints
             AutomaticPaymentMethods::ensureReturnUrl($setup->automaticPaymentMethods, $params);
         }
         $this->usePaymentMethod($setup, $params, $version);
+        self::ensureCardOptions($params, $this->vault->card($setup->paymentMethod), $confirm);
         $this->setups[$setup->id] = $setup;
         $this->tokens->wasUsed($sent, 'setup_intent', $setup->id);
 
@@ -135,7 +136,7 @@ final class SetupIntents implements Endpoints
                 return new Response(200, $setup->toArray($version));
             }
             // Another card starts it again, and anything but a card starts again whatever the request says. Checked in Stripe test mode on 2026-12-30.
-            $isWaiting = in_array($params->string('payment_method'), [null, $setup->paymentMethod], true) && ! $params->has('payment_method_data');
+            $isWaiting = in_array($params->string('payment_method'), [null, $setup->paymentMethod], true) && ! $params->has('payment_method_data') && ! self::changesAuthentication($params);
         }
         if ($setup->status === 'succeeded') {
             throw StripeError::unexpectedSetupState($setup, $version, 'This SetupIntent has already succeeded.');
@@ -151,6 +152,11 @@ final class SetupIntents implements Endpoints
         $types = $this->types($setup->types->with($params), $params);
         $setup->types = $types;
         $this->usePaymentMethod($setup, $params, $version);
+        try {
+            self::ensureCardOptions($params, $this->vault->card($setup->paymentMethod), isConfirmed: true);
+        } catch (StripeError $error) {
+            throw $error->about($setup, $version);
+        }
         $this->tokens->wasUsed($sent, 'setup_intent', $setup->id);
 
         return $this->attempt($setup, $params, $version, isWaiting: $isWaiting);
@@ -159,7 +165,7 @@ final class SetupIntents implements Endpoints
     /** @link https://docs.stripe.com/api/setup_intents/update */
     public function update(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::UPDATE, ['attach_to_self', 'customer', 'description', 'metadata', 'payment_method']);
+        $params = Parameters::read($request, $version, self::UPDATE, ['attach_to_self', 'customer', 'description', 'metadata', 'payment_method', 'payment_method_options']);
         $setup = $this->find($id, $request);
 
         // Which parts can still change comes from Stripe test mode, checked on 2026-12-28.
@@ -167,6 +173,12 @@ final class SetupIntents implements Endpoints
             throw StripeError::unexpectedSetupState($setup, $version, "Only the description and metadata of this SetupIntent can change, because its status is {$setup->status}.");
         }
         // Everything is read before anything changes, so that a refused update leaves the setup as it was.
+        try {
+            self::ensureCardOptions($params, null, isConfirmed: false);
+            $types = $this->types($setup->types->with($params), $params);
+        } catch (StripeError $error) {
+            throw $error->about($setup, $version);
+        }
         $description = $params->string('description') ?? $setup->description;
         $metadata = $params->metadata();
         try {
@@ -190,6 +202,7 @@ final class SetupIntents implements Endpoints
         }
 
         $setup->customer = $customer;
+        $setup->types = $types;
         $setup->isForSelf = $isForSelf;
         $setup->description = $description;
         $setup->metadata = Metadata::merge($setup->metadata, $metadata);
@@ -250,6 +263,9 @@ final class SetupIntents implements Endpoints
     {
         $setup = new SetupIntent('off_session', $subscription->customer, null, $subscription->account);
         $setup->subscription = $subscription;
+        if ($subscription->cardOptions !== null) {
+            $setup->types = $setup->types->using($subscription->cardOptions);
+        }
         $this->setups[$setup->id] = $setup;
         // Stripe asks for no setup of a SEPA account that is attached. For the others it waits for a mandate, although such an account can
         // pay already. Checked in Stripe test mode on 2026-12-29.
@@ -273,7 +289,7 @@ final class SetupIntents implements Endpoints
         }
 
         $setup->paymentMethod = $card->id;
-        $planned = $this->outcomes->take() ?? TestCards::setup($card, $setup->usage);
+        $planned = $this->outcomes->take() ?? ($setup->types->wantAuthentication($card) ? new PlannedOutcome(Outcome::RequiresAction) : TestCards::setup($card, $setup->usage));
         if ($planned->code !== null) {
             throw $params->unsupported('a card that is declined while Stripe sets it up for a subscription');
         }
@@ -479,13 +495,22 @@ final class SetupIntents implements Endpoints
     public function authenticated(SetupIntent $setup): void
     {
         $card = $this->vault->card($setup->paymentMethod);
-        if ($card !== null && $card->type() === PaymentTypes::CARD && TestCards::declineAfterwards($card->testCard) === 'generic_decline') {
+        $code = match (true) {
+            $card === null || $card->type() !== PaymentTypes::CARD => null,
+            $setup->types->wantAuthentication($card) => TestCards::declineAttached($card->testCard),
+            TestCards::declineAfterwards($card->testCard) === 'generic_decline' => 'generic_decline',
+            default => null,
+        };
+        if ($card !== null && $code !== null) {
             $this->vault->wasDeclined($card->id);
-            $setup->fail(CardDecline::error('generic_decline'));
+            $setup->fail(CardDecline::error($code));
             $this->note($setup, 'failed', $card);
-        } else {
-            $this->succeed($setup);
+            $this->events->setup($setup);
+            $this->billing->setupChanged($setup);
+
+            return;
         }
+        $this->succeed($setup);
         $this->announce($setup);
     }
 
@@ -542,7 +567,7 @@ final class SetupIntents implements Endpoints
         if (PaymentTypes::isDebit($card->type()) || RedirectMethods::isKnown($card->type())) {
             return $this->attemptWithMandate($setup, $card, $params, $version, $isNew, $isWaiting);
         }
-        $planned = $this->outcomes->take() ?? ($isWaiting ? new PlannedOutcome(Outcome::RequiresAction) : TestCards::setup($card, $setup->usage));
+        $planned = $this->outcomes->take() ?? ($isWaiting ? new PlannedOutcome(Outcome::RequiresAction) : ($setup->types->wantAuthentication($card) ? new PlannedOutcome(Outcome::RequiresAction) : TestCards::setup($card, $setup->usage)));
 
         $setup->start();
         $setup->hadSavedCard = $card->customer !== null;
@@ -631,9 +656,32 @@ final class SetupIntents implements Endpoints
         return new Response(200, $setup->toArray($version));
     }
 
+    private static function changesAuthentication(Parameters $params): bool
+    {
+        return $params->has('payment_method_options') && isset($params->nested('payment_method_options', null)->map(PaymentTypes::CARD)['request_three_d_secure']);
+    }
+
+    /** Checked in Stripe test mode on 2026-12-30. */
+    private static function ensureCardOptions(Parameters $params, ?PaymentMethod $card, bool $isConfirmed): void
+    {
+        $options = $params->has('payment_method_options') ? $params->nested('payment_method_options', null) : null;
+        $network = $options?->has(PaymentTypes::CARD) === true ? $options->nested(PaymentTypes::CARD, null)->string('network') : null;
+        if ($network !== null && ! $isConfirmed) {
+            throw StripeError::onlyWhenConfirming('payment_method_options[card][network]');
+        }
+        if ($card?->type() === PaymentTypes::CARD) {
+            TestCards::ensureHasNetwork($card->testCard, $network);
+        }
+    }
+
     /** Only the card and bank options of a payment have a meaning here that the fake knows. */
     private function types(PaymentTypes $types, Parameters $params): PaymentTypes
     {
+        foreach (['setup_future_usage', 'stored_credential_usage'] as $name) { // These belong to a payment. Checked in Stripe test mode on 2026-12-30.
+            if (isset($types->wantedFor(PaymentTypes::CARD)[$name])) {
+                throw StripeError::unknownParameter("payment_method_options[card][{$name}]");
+            }
+        }
         $canadian = $types->wantedFor(PaymentTypes::ACSS);
         if ($canadian !== [] && ! isset($canadian['currency'])) { // Checked in Stripe test mode on 2026-12-30.
             throw StripeError::missingParameter('payment_method_options[acss_debit][currency]');

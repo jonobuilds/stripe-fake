@@ -26,6 +26,47 @@ expect($stripe)->toHaveCaptured(2500, 'gbp');
 
 You can also save a card with a SetupIntent, or during a payment with `setup_future_usage`. Either way, the card is attached only once that succeeds.
 
+### Payments without the customer
+
+`off_session` says that the customer is not there. Besides `true`, it takes the kind of payment: `one_off`, or `recurring` for a payment that comes back. A bank that wants to ask the customer something then declines the payment with `authentication_required`, and stripe-php throws a `CardException`:
+
+```php
+$card = $client->paymentMethods->attach('pm_card_authenticationRequired', ['customer' => $customer->id]);
+
+$client->paymentIntents->create([
+    'amount' => 2500,
+    'currency' => 'gbp',
+    'customer' => $customer->id,
+    'payment_method' => $card->id,
+    'off_session' => 'recurring',
+    'confirm' => true,
+]); // throws a CardException
+```
+
+### Options of the card
+
+These `payment_method_options[card]` say how your application saves and uses a card. The fake acts on them as Stripe does:
+
+| Option | What it does |
+| --- | --- |
+| `request_three_d_secure` | With `any` or `challenge`, a payment or setup asks for [authentication](/guide/payments#authentication) although the bank does not. Without the customer it fails with `authentication_required`. |
+| `setup_future_usage` | It goes before the `setup_future_usage` of the payment. `none` does not save the card. |
+| `setup_credential_usage` | How you will use the card once it is saved. |
+| `stored_credential_usage` | How you use a saved card now. It needs `off_session=true` and a payment that is confirmed. |
+| `network` | The network that is charged, for a card that has two. |
+
+Subscriptions and invoices take `request_three_d_secure` in `payment_settings`, and Checkout takes it with `setup_future_usage`. A subscription that always asks cannot renew by itself, because the customer is not there.
+
+### Cards past their expiry date {#expired-cards}
+
+A saved card can still be charged after its expiry date. Stripe leaves that to the bank, which has often sent a new card with the same number by then. The fake does the same, so a renewal does not fail because time has passed. To test an expired card, plan the decline:
+
+```php
+$stripe->nextConfirmation()->declines('expired_card');
+```
+
+Use [`renews(false)`](/guide/subscriptions) for the renewal of a subscription, or [`renewCard`](#cards-that-the-bank-replaces) for a bank that sends a new card.
+
 ### Cards that cannot be charged
 
 As at Stripe, stripe-php throws an `InvalidRequestException` when your code charges a card that:

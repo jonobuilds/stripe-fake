@@ -20,6 +20,7 @@ Stripe does not always do what its documentation says. These cases were found by
 | Another refund after one failed | 400 without a code, also for the rest of the money |
 | `error_on_requires_action` with the payment methods of your Dashboard | 400 without a code. It needs a payment that names its types |
 | Confirming a payment again while authentication waits | it keeps waiting, also with `off_session`. Stripe sends `payment_intent.requires_action` again only when `setup_future_usage` changed |
+| `request_three_d_secure` with a card whose bank has no question, such as `pm_card_visa` | the payment waits with `requires_action`, and then goes through without a question. Its charge has the result `attempt_acknowledged` |
 | `last_payment_error` | gone once the payment waits for authentication or is cancelled |
 | Creating a charge without a payment | refused for every card, on every API version: 400 without a code for a token or a payment method, and 402 `missing` for a customer alone |
 | The largest amount on one card | 999,999,999,999 for every card, although the documentation gives American Express less |

@@ -183,7 +183,7 @@ final readonly class CheckoutScreen
 
             return $this->show($session, $form, Words::language() === 'en' ? CardDecline::onPage($code) : CardDecline::error($code)['message']);
         }
-        if (CardForm::needsApproval($card, $takesMoney)) {
+        if (CardForm::needsApproval($card, $takesMoney) || $this->checkout->wantsAnswer($session->id, $card)) {
             return CardForm::approve($card, $takesMoney ? Words::in('To pay: {amount}', ['amount' => $this->total($session)]) : Words::in('To save it for later payments.'), Html::hidden(['method' => $method] + array_diff_key($form, ['do' => 1, 'number' => 1, 'cvc' => 1])), $takesMoney);
         }
 
