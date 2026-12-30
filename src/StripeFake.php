@@ -75,6 +75,7 @@ final class StripeFake
         private readonly Reports $reports,
         private readonly Files $files,
         private readonly Outbox $outbox,
+        private readonly EventDestinations $eventDestinations,
         private readonly Pages $pages,
         private readonly StripeJs $stripeJs,
         private readonly Calendar $calendar,
@@ -225,6 +226,7 @@ final class StripeFake
         $payoutIntents = new PayoutIntents($moneyObjects, $money, $outboundPayments);
         $inboundTransfers = new InboundTransfers($moneyObjects, $money, $payoutMethods);
         $catalogueImports = new CatalogueImports($moneyObjects, $thinEvents);
+        $eventDestinations = new EventDestinations($library, $thinEvents, $events);
         $claimableSandboxes = new ClaimableSandboxes($moneyObjects);
         $signals = new Signals($library, $thinEvents);
         $files = new Files($library, $events);
@@ -246,7 +248,7 @@ final class StripeFake
             $taxIds,
             new EventEndpoints($library, $events),
             $thinEvents,
-            new EventDestinations($library, $thinEvents),
+            $eventDestinations,
             $coreAccounts,
             $money,
             $payoutMethods,
@@ -323,7 +325,7 @@ final class StripeFake
             new Search($library, $searchIndex = new SearchIndex($library, $events, $delays, array_keys(Search::FIELDS))),
         ];
         $inside->use($endpoints);
-        $calendar->watch([$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), $refunds, $sharedTokens, $quotes, $disputes, $balance, $payouts, $automaticPayouts, $topUps, $issuedPurchases, $connections, $reports, $flows, $credits, $payoutIntents, $outboundPayments, $inboundTransfers, $claimableSandboxes]);
+        $calendar->watch([$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), $refunds, $sharedTokens, $quotes, $disputes, $balance, $payouts, $automaticPayouts, $topUps, $issuedPurchases, $connections, $reports, $flows, $credits, $payoutIntents, $outboundPayments, $inboundTransfers, $claimableSandboxes, $eventDestinations]);
         $calendar->beforeEachStep($searchIndex->keep(...));
         $client = new FakeHttpClient(
             $endpoints,
@@ -375,6 +377,7 @@ final class StripeFake
             $reports,
             $files,
             new Outbox($library, $events, $thinEvents),
+            $eventDestinations,
             new Pages($library, $billing, $checkout, $paymentLinks, $paymentIntents, $setupIntents, $events, $inside, new Onboarding($library, $accounts, $coreAccounts, $inside, $events), $accounts, $exchangeRates, $mandates),
             new StripeJs($library, $vault, $paymentIntents, $setupIntents, $inside, new CheckoutElements($library, $checkout), $connections, $identity, $events),
             $calendar,
@@ -886,6 +889,12 @@ final class StripeFake
     public function catalogueImport(string $id): CatalogueImportTimes
     {
         return new CatalogueImportTimes($this->catalogueImports, $this->catalogueImports->named($id)->id);
+    }
+
+    /** What happens at Amazon EventBridge or Azure Event Grid to an event destination, and what it gets there. */
+    public function eventDestination(string $id): EventDestinationTimes
+    {
+        return new EventDestinationTimes($this->eventDestinations, $this->outbox, $this->eventDestinations->named($id)->id);
     }
 
     /** What a user does with a claimable sandbox. */

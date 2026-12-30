@@ -155,7 +155,9 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | Situation | What the fake answers | Why it is uncertain |
 | --- | --- | --- |
 | Events of browser payments and setups | their `request` is empty | Stripe.js makes a request of its own, which the fake does not have |
-| Event destinations, and the thin events of objects that were not compared, such as payouts and connected accounts | they follow the documentation | an event destination changes the settings of the account |
+| The thin events of objects that were not compared, such as payouts and connected accounts | they follow the documentation | the accounts used for the comparison cannot make all of them |
+| Event destinations at Amazon EventBridge and Azure Event Grid that work | they follow the documentation | creating one makes something in an account at Amazon or Azure. The errors were compared |
+| The name of the event source or topic there, in test mode | the ID of the destination without `test_` | Stripe documents it for Azure only |
 | `payment_method.automatically_updated` | the card with its new date and last four digits, and what was there before in `previous_attributes` | only a bank can cause it |
 | Events in an API version from before 2023-08-16 | built from the differences between the same objects in every version | Stripe only sends events in the version of an endpoint, and the comparison made none. Connected accounts, disputes and refunds look as they do in 2023-08-16. `start` of a subscription is its `start_date`, where Stripe gives the time of its last change |
 | When a failed webhook is sent again | after 30 minutes, one hour and two hours | Stripe says three times over a few hours in a sandbox, without the exact times. In live mode it tries for up to three days |

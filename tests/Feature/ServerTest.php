@@ -234,7 +234,7 @@ it('sends thin events and pings to event destinations', function () {
     $created = dueWebhooks($server);
     askServer($server, 'POST', "/v2/core/event_destinations/{$made['other']}/ping", type: 'application/json');
 
-    expect($created)->toBe(['v1.customer.created thin', 'customer.created snapshot'])
+    expect($created)->toBe(['customer.created snapshot', 'v1.customer.created thin'])
         ->and(dueWebhooks($server))->toBe(['v2.core.event_destination.ping other']);
 });
 

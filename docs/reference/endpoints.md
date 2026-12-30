@@ -202,7 +202,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | Endpoint | What works | Notes |
 | --- | --- | --- |
 | `/v2/core/events` | Retrieve, list | From stripe-php 16.0. |
-| `/v2/core/event_destinations` | Create, retrieve, update, delete, list, `disable`, `enable`, `ping` | From stripe-php 16.2. Only of the type `webhook_endpoint`. |
+| `/v2/core/event_destinations` | Create, retrieve, update, delete, list, `disable`, `enable`, `ping` | From stripe-php 16.2. [Amazon EventBridge and Azure Event Grid](/guide/webhooks#amazon-eventbridge-and-azure-event-grid) too. |
 
 ## v2 accounts
 

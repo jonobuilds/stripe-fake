@@ -123,5 +123,6 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | [`payoutIntent()`](./v2#payout-intent), [`outboundPayment()`](./v2#outbound-payment) and [`inboundTransfer()`](./v2#inbound-transfer) | What the bank does with money in and out of it. |
 | [`catalogueImport()`](./v2#catalogue-import) | Uploads an import file, or says what Stripe finds in it. |
 | [`catalogueProducts()`](./v2#catalogue-products) | The products that import files have given an account. |
+| [`eventDestination()`](./v2#event-destination) | What happens to an event destination at Amazon or Azure, and what it gets. |
 | [`claimableSandbox()`](./v2#claimable-sandbox) | What a user does with a sandbox. |
 | [`accountEvaluation()`](./v2#account-evaluation) and [`hasAccountSignal()`](./v2#has-account-signal) | What Stripe finds out about an account. |

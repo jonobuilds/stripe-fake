@@ -47,12 +47,13 @@ final class ThinEvents implements Endpoints
      * @param  array<string, mixed>  $data
      * @param  array<string, mixed>|null  $changes
      * @param  bool  $isAsked  Whether a request did this, and not Stripe afterwards.
+     * @param  bool  $hasData  Whether this event can have data at all.
      * @return array<string, mixed>
      */
-    public function record(string $type, array $related, ?string $account, array $data = [], ?array $changes = null, bool $isAsked = true): array
+    public function record(string $type, array $related, ?string $account, array $data = [], ?array $changes = null, bool $isAsked = true, bool $hasData = true): array
     {
         $shown = $this->shown(Id::make('evt_test'), $type, Clock::now(), $isAsked ? $this->events->request() : [], $related, $account, null);
-        $shown = ['changes' => $changes, 'data' => $data === [] ? new stdClass : $data] + $shown;
+        $shown = ['changes' => $changes, 'data' => $data === [] ? ($hasData ? new stdClass : null) : $data] + $shown;
         $this->own[] = ['after' => count($this->events->sent), 'account' => $account, 'shown' => $shown];
 
         return $shown;
