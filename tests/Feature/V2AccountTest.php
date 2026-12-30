@@ -403,7 +403,7 @@ describe('a change of an account below v2', function () {
 
         expect(belowV2('post', "/v2/core/accounts/{$made['id']}", ['configuration' => null, 'dashboard' => null, 'defaults' => null, 'identity' => null, 'include' => ALL_OF_ACCOUNT]))->toEqual($made)
             ->and($error[2])->toContain("'identity.country: Cannot be reset by setting null.'");
-    });
+    })->skip(fn (): bool => version_compare(Stripe::VERSION, '20.0.0', '<'), 'That stripe-php leaves null out.');
 
     it('is refused for null instead of a configuration', function () {
         $id = accountBelowV2()['id'];
@@ -556,6 +556,7 @@ describe('one account in v1 and v2', function () {
     });
 
     it('rejects and unrejects with v1', function () {
+        onlySince('2026-12-16');
         $id = accountBelowV2(['defaults' => ['responsibilities' => ['losses_collector' => 'application']]])['id'];
 
         stripe()->accounts->reject($id, ['reason' => 'fraud_other']);

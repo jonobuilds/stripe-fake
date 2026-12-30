@@ -820,8 +820,10 @@ final class CoreAccounts implements Endpoints
             $this->tell($account, 'updated', '', $main, isAsked: $isAsked);
         }
         foreach (['identity', 'defaults', 'requirements'] as $section) {
-            if ($before[$section] !== $after[$section]) {
-                $this->tell($account, 'updated', $section, ['before' => [$section => $before[$section]], 'after' => [$section => $after[$section]]], isAsked: false);
+            // Versions without accounts below /v2 show no sections.
+            [$old, $new] = [$before[$section] ?? null, $after[$section] ?? null];
+            if ($old !== $new) {
+                $this->tell($account, 'updated', $section, ['before' => [$section => $old], 'after' => [$section => $new]], isAsked: false);
             }
         }
         foreach (self::CONFIGURATIONS as $name) {

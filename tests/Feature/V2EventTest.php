@@ -151,7 +151,8 @@ describe('event destinations', function () {
         }
         $this->make = fn (array $more = [], array $options = []) => stripe()->v2->core->eventDestinations->create($more + [
             'name' => 'Orders', 'type' => 'webhook_endpoint', 'event_payload' => 'thin', 'enabled_events' => ['v1.customer.created'],
-            'webhook_endpoint' => ['url' => 'https://example.com/webhooks'],
+            // Older releases send an empty text for null.
+            ...(($more['type'] ?? 'webhook_endpoint') === 'webhook_endpoint' ? ['webhook_endpoint' => ['url' => 'https://example.com/webhooks']] : []),
         ], $options);
     });
 
@@ -221,7 +222,7 @@ describe('event destinations', function () {
     it('refuses what Stripe refuses', function (array $more, string $message) {
         expect(errorBelowV2(fn () => ($this->make)($more))[2])->toBe($message);
     })->with([
-        'no place' => [['type' => 'amazon_eventbridge', 'webhook_endpoint' => null], 'The amazon_eventbridge property is required when creating an event destination with the amazon_eventbridge type.'],
+        'no place' => [['type' => 'amazon_eventbridge'], 'The amazon_eventbridge property is required when creating an event destination with the amazon_eventbridge type.'],
         'no address' => [['webhook_endpoint' => ['url' => 'nowhere']], "Invalid URL scheme: nowhere. URLs must begin with 'https://'."],
         'a version for thin events' => [['snapshot_api_version' => '2026-12-16.endive'], "When event_payload is 'thin', you cannot provide a snapshot_api_version."],
         'an unknown version' => [['event_payload' => 'snapshot', 'enabled_events' => ['customer.created'], 'snapshot_api_version' => '2020-01-01'], 'Invalid snapshot API version 2020-01-01. All API versions are available at https://docs.stripe.com/upgrades.'],
@@ -230,8 +231,8 @@ describe('event destinations', function () {
         'every event' => [['event_payload' => 'snapshot', 'enabled_events' => ['*']], 'You passed invalid Event type(s) in the `enabled_events` parameter: ``. You need to remove these values for this request to work.'],
         'the other kind of event' => [['enabled_events' => ['customer.created']], "Enabled events list contains 'thin' event types when event_payload is 'snapshot'."],
         'two places' => [['amazon_eventbridge' => ['aws_account_id' => '12', 'aws_region' => 'us-east-1']], "Some fields in the request were invalid: 'webhook_endpoint: Field shares exclusivity with other fields that were already supplied. Those fields include: webhook_endpoint, amazon_eventbridge, reverse_api, azure_event_grid.'"],
-        'a bad account at Amazon' => [['type' => 'amazon_eventbridge', 'webhook_endpoint' => null, 'amazon_eventbridge' => ['aws_account_id' => '12', 'aws_region' => 'us-east-1']], 'Invalid AWS account ID: 12.'],
-        'a bad region at Amazon' => [['type' => 'amazon_eventbridge', 'webhook_endpoint' => null, 'amazon_eventbridge' => ['aws_account_id' => '000000000000', 'aws_region' => 'mars-1']], 'The AWS region mars-1 is invalid or not supported.'],
+        'a bad account at Amazon' => [['type' => 'amazon_eventbridge', 'amazon_eventbridge' => ['aws_account_id' => '12', 'aws_region' => 'us-east-1']], 'Invalid AWS account ID: 12.'],
+        'a bad region at Amazon' => [['type' => 'amazon_eventbridge', 'amazon_eventbridge' => ['aws_account_id' => '000000000000', 'aws_region' => 'mars-1']], 'The AWS region mars-1 is invalid or not supported.'],
         'no source' => [['events_from' => []], 'Parameter events_from, if provided, cannot be an empty list.'],
     ]);
 
@@ -261,7 +262,7 @@ describe('event destinations', function () {
 
     // https://docs.stripe.com/event-destinations/eventbridge
     it('hands events to Amazon EventBridge once the event source is connected', function () {
-        $id = ($this->make)(['type' => 'amazon_eventbridge', 'webhook_endpoint' => null, 'event_payload' => 'snapshot', 'enabled_events' => ['customer.created'], 'amazon_eventbridge' => ['aws_account_id' => '012345678910', 'aws_region' => 'us-east-1']])->id;
+        $id = ($this->make)(['type' => 'amazon_eventbridge', 'event_payload' => 'snapshot', 'enabled_events' => ['customer.created'], 'amazon_eventbridge' => ['aws_account_id' => '012345678910', 'aws_region' => 'us-east-1']])->id;
         $source = 'aws.partner/stripe.com/'.str_replace('_test', '', $id);
         customer();
         $this->fake->eventDestination($id)->connects();
@@ -284,7 +285,7 @@ describe('event destinations', function () {
     // https://docs.stripe.com/event-destinations/eventgrid
     it('hands events to Azure Event Grid once the topic is activated', function () {
         onlySince('2026-04-22');
-        $id = ($this->make)(['type' => 'azure_event_grid', 'webhook_endpoint' => null, 'azure_event_grid' => ['azure_subscription_id' => '12345678-90ab-cdef-1234-567890abcdef', 'azure_resource_group_name' => 'shop', 'azure_region' => 'eastus']])->id;
+        $id = ($this->make)(['type' => 'azure_event_grid', 'azure_event_grid' => ['azure_subscription_id' => '12345678-90ab-cdef-1234-567890abcdef', 'azure_resource_group_name' => 'shop', 'azure_region' => 'eastus']])->id;
         $made = stripe()->v2->core->eventDestinations->retrieve($id)->azure_event_grid->toArray();
         $this->fake->eventDestination($id)->connects();
         $customer = customer();
@@ -298,7 +299,7 @@ describe('event destinations', function () {
     });
 
     it('is disabled when nobody connects it within 7 days, or its event source goes', function () {
-        $make = fn (): string => ($this->make)(['type' => 'amazon_eventbridge', 'webhook_endpoint' => null, 'amazon_eventbridge' => ['aws_account_id' => '012345678910', 'aws_region' => 'us-east-1']])->id;
+        $make = fn (): string => ($this->make)(['type' => 'amazon_eventbridge', 'amazon_eventbridge' => ['aws_account_id' => '012345678910', 'aws_region' => 'us-east-1']])->id;
         [$forgotten, $connected] = [$make(), $make()];
         $this->fake->eventDestination($connected)->connects();
         $this->fake->timePasses('8 days');

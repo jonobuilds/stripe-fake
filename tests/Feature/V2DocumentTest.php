@@ -20,6 +20,7 @@ function uploaded(string $purpose = 'identity_document'): string
 // Every answer was checked in Stripe test mode on 2026-12-30.
 describe('documents below v2', function () {
     it('prove who a business and a person are', function () {
+        onlySince('2026-03-25');
         $id = accountBelowV2()['id'];
         [$front, $licence] = [uploaded(), uploaded('account_requirement')];
         $shown = ['front_back' => ['back' => null, 'front' => $front], 'type' => 'front_back'];
@@ -59,6 +60,7 @@ describe('documents below v2', function () {
 
 describe('payments in Japan below v2', function () {
     beforeEach(function () {
+        onlySince('2026-11-18');
         $id = accountBelowV2()['id'];
         $this->update = fn (array $merchant): array => belowV2('post', "/v2/core/accounts/{$id}", ['configuration' => ['merchant' => $merchant], 'include' => ['configuration.merchant']])['configuration']['merchant'];
     });
