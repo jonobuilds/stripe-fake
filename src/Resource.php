@@ -33,6 +33,7 @@ final readonly class Resource implements Endpoints
      * @param  string|null  $shownOnce  A secret that only the answer to the first request has.
      * @param  string|null  $eventName  What its events are called, when that is not its kind.
      * @param  (Closure(array<string, mixed>, array<string, mixed>): bool)|null  $isListed  Whether an object belongs in a list, given the parameters.
+     * @param  (Closure(array<string, mixed>, array<string, mixed>): mixed)|null  $order  The time by which a list is in order, when that is not the one at which the objects were made.
      */
     public function __construct(
         private Library $library,
@@ -51,6 +52,7 @@ final readonly class Resource implements Endpoints
         private ?Closure $isListed = null,
         private string $called = '',
         private ?string $shownOnce = null,
+        private ?Closure $order = null,
     ) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -62,7 +64,7 @@ final readonly class Resource implements Endpoints
             if (! in_array($action, $this->without, true) && Specification::isEndpoint($path)) {
                 $routes[$path] = fn (RecordedRequest $request, ApiVersion $version, string $id = ''): Response => match ($action) {
                     'create' => $this->create($request, $version, $path),
-                    'list' => (new Lists($this->library))->list($request, $version, $path, $this->kind, $this->filters, $this->isListed),
+                    'list' => (new Lists($this->library))->list($request, $version, $path, $this->kind, $this->filters, $this->isListed, order: $this->order),
                     'retrieve' => $this->retrieve($request, $version, $path, $id),
                     'update' => $this->update($request, $version, $path, $id),
                     'delete' => $this->delete($request, $version, $path, $id),

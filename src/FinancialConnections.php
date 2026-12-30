@@ -15,7 +15,7 @@ use Closure;
  *
  * @link https://docs.stripe.com/financial-connections
  */
-final readonly class FinancialConnections implements Endpoints
+final readonly class FinancialConnections implements Deadlines, Endpoints
 {
     public const ACCOUNT = 'financial_connections.account';
 
@@ -35,7 +35,10 @@ final readonly class FinancialConnections implements Endpoints
     /** The field that says how the last refresh went. */
     private const REFRESHES = ['balance' => 'balance_refresh', 'ownership' => 'ownership_refresh', 'transactions' => 'transaction_refresh'];
 
-    public function __construct(private Library $library, private Events $events) {}
+    /** Stripe warns this long before a bank account or its number stops working. */
+    private const WARNED_BEFORE = 30 * 86400;
+
+    public function __construct(private Library $library, private Events $events, private Vault $vault) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -137,7 +140,130 @@ final readonly class FinancialConnections implements Endpoints
     {
         $before = clone $account;
         $account->values['status'] = $status;
+        $account->values['status_details'] = null;
+        $account->values['_isWarned'] = false;
         $this->events->afterwards(fn () => $this->events->changed(self::ACCOUNT.($status === 'active' ? '.reactivated' : '.deactivated'), $before, $account));
+    }
+
+    /** The warnings about bank accounts and their numbers, and the moment itself. */
+    public function deadlines(): array
+    {
+        $deadlines = [];
+        foreach ($this->library->everywhere(self::ACCOUNT) as $account) {
+            if ($account->text('status') !== 'active') {
+                continue;
+            }
+            $end = $this->lossOf($account);
+            if ($end !== null) {
+                $deadlines[] = $account->is('_isWarned')
+                    ? [$end, fn () => $this->turn($account, 'inactive')]
+                    : [max($end - self::WARNED_BEFORE, Clock::now()), fn () => $this->warn($account, '_isWarned', 'upcoming_deactivation')];
+            }
+            $number = self::numberOf($account);
+            $end = $number['expected_expiry_date'];
+            if ($end !== null && in_array($number['status'], ['pending', 'transactable'], true)) {
+                $deadlines[] = $account->is('_isNumberWarned')
+                    ? [$end, fn () => $this->changeNumber($account, ['status' => 'expired'])]
+                    : [max($end - self::WARNED_BEFORE, Clock::now()), fn () => $this->warn($account, '_isNumberWarned', 'upcoming_account_number_expiry')];
+            }
+        }
+
+        return $deadlines;
+    }
+
+    /** When the bank will end the connection, as far as Stripe knows. */
+    private function lossOf(Record $account): ?int
+    {
+        $active = $account->map('status_details')['active'] ?? null;
+
+        return is_array($active) && is_int($active['expected_deactivation_date'] ?? null) ? $active['expected_deactivation_date'] : null;
+    }
+
+    /** @return array{status: string|null, expected_expiry_date: int|null} The status is null when a test said nothing about the number. */
+    public static function numberOf(Record $account): array
+    {
+        $number = $account->map('account_numbers')[0] ?? null;
+        $number = is_array($number) ? $number : [];
+        [$status, $end] = [$number['status'] ?? null, $number['expected_expiry_date'] ?? null];
+
+        return ['status' => is_string($status) ? $status : null, 'expected_expiry_date' => is_int($end) ? $end : null];
+    }
+
+    private function warn(Record $account, string $flag, string $event): void
+    {
+        $account->values[$flag] = true;
+        $this->events->afterwards(function () use ($account, $event): void {
+            $this->events->record(self::ACCOUNT.".{$event}", $account);
+        });
+    }
+
+    /**
+     * Stripe learns when the connection to the bank will end, or that it will not.
+     *
+     * @link https://docs.stripe.com/financial-connections/webhooks
+     */
+    public function expectLoss(Record $account, ?int $at, string $cause): void
+    {
+        $before = clone $account;
+        $account->values['status_details'] = $at === null ? null : ['active' => ['action' => 'relink_required', 'cause' => $cause, 'expected_deactivation_date' => $at]];
+        $account->values['_isWarned'] = false;
+        $this->events->afterwards(fn () => $this->events->changed(self::ACCOUNT.'.expected_deactivation_date_updated', $before, $account));
+        if ($at !== null && $at - self::WARNED_BEFORE <= Clock::now()) {
+            $this->warn($account, '_isWarned', 'upcoming_deactivation');
+        }
+    }
+
+    /**
+     * The bank gave a number that stands for the real one, and can end.
+     *
+     * @link https://docs.stripe.com/financial-connections/tokenized-account-numbers
+     *
+     * @param  array{status?: string, expected_expiry_date?: int|null}  $values
+     */
+    public function changeNumber(Record $account, array $values): void
+    {
+        $before = clone $account;
+        $old = self::numberOf($account);
+        $number = [...$old, 'status' => $old['status'] ?? 'transactable', ...$values, 'identifier_type' => 'tokenized_account_number', 'supported_networks' => ['ach']];
+        $account->values['account_numbers'] = [$number];
+        if (array_key_exists('expected_expiry_date', $values)) {
+            $account->values['_isNumberWarned'] = false;
+        }
+        $this->events->afterwards(fn () => $this->events->changed(self::ACCOUNT.'.account_numbers_updated', $before, $account));
+        $isBlocked = in_array($number['status'], ['deactivated', 'expired'], true);
+        foreach ($this->vault->cards($account->account) as $method) {
+            if ($method->connected?->id === $account->id && $method->isBlocked !== $isBlocked) {
+                $before = clone $method;
+                $method->isBlocked = $isBlocked;
+                $this->events->afterwards(fn () => $this->events->changed('payment_method.automatically_updated', $before, $method));
+            }
+        }
+        $end = $number['expected_expiry_date'];
+        if (! $isBlocked && $end !== null && ! $account->is('_isNumberWarned') && $end - self::WARNED_BEFORE <= Clock::now()) {
+            $this->warn($account, '_isNumberWarned', 'upcoming_account_number_expiry');
+        }
+    }
+
+    /**
+     * A payment method of a bank account that a customer connected. The errors about the account and the name were checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/payment_methods/create#create_payment_method-us_bank_account-financial_connections_account
+     */
+    public function paymentMethod(string $id, BillingDetails $owner, ?string $account): PaymentMethod
+    {
+        if (! $owner->has('name')) {
+            throw StripeError::missingParameter('billing_details[name]');
+        }
+        $bank = $this->library->record(self::ACCOUNT, $id, $account) ?? throw StripeError::noSuch(400, 'Financial Connections Account', $id, null);
+        if (! in_array('payment_method', $bank->map('permissions'), true) || ! in_array('us_bank_account', $bank->map('supported_payment_method_types'), true)) {
+            throw StripeError::rule("The Financial Connections Account {$id} cannot pay. The customer has to give the permission payment_method, and the bank has to support us_bank_account.");
+        }
+        $method = $this->vault->makeCard(TestBankAccounts::SUCCESS[PaymentTypes::BANK_ACCOUNT], $account);
+        $method->billingDetails = $owner;
+        $method->connected = $bank;
+        $method->isBlocked = in_array(self::numberOf($bank)['status'], ['deactivated', 'expired'], true);
+
+        return $method;
     }
 
     /** What was known about the account cannot be read any more. */
@@ -238,7 +364,9 @@ final readonly class FinancialConnections implements Endpoints
         $owner = $holder[$type] ?? null;
         if (is_string($owner)) {
             $this->ensureHolder($type, $owner, $request->account());
-        } elseif (! isset($holder['customer_account'])) {
+        } elseif (is_string($holder['customer_account'] ?? null)) {
+            CoreAccounts::ensureCustomer($this->library, $holder['customer_account'], 'account_holder[customer_account]');
+        } else {
             throw StripeError::missingParameter("account_holder[{$type}]");
         }
         $permissions = self::sorted($given['permissions'] ?? []);
@@ -262,6 +390,7 @@ final readonly class FinancialConnections implements Endpoints
         if (is_array($given['limits'] ?? null) && ($given['limits']['accounts'] ?? 1) < 1) {
             throw StripeError::rule('limits[accounts] has to be 1 or more.', 'limits[accounts]', 'parameter_invalid_integer');
         }
+        StripeError::ensureReturnUrl($given['return_url'] ?? null, needsHttps: true);
         unset($given['return_url']);
         $id = Id::make('fcsess');
 

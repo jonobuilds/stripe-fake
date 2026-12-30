@@ -45,18 +45,6 @@ use SensitiveParameter;
  */
 final readonly class StripeJs
 {
-    /** What Stripe shows to a browser. @link https://docs.stripe.com/api/payment_intents/object The fields marked as retrievable with a publishable key. */
-    private const PAYMENT = [
-        'id', 'object', 'amount', 'amount_details', 'automatic_payment_methods', 'canceled_at', 'cancellation_reason', 'capture_method', 'client_secret', 'confirmation_method',
-        'created', 'currency', 'description', 'last_payment_error', 'livemode', 'next_action', 'payment_method', 'payment_method_configuration_details', 'payment_method_types',
-        'processing', 'receipt_email', 'setup_future_usage', 'shipping', 'source', 'status',
-    ];
-
-    private const SETUP = [
-        'id', 'object', 'automatic_payment_methods', 'cancellation_reason', 'client_secret', 'created', 'description', 'last_setup_error', 'livemode', 'next_action',
-        'payment_method', 'payment_method_configuration_details', 'payment_method_types', 'status', 'usage',
-    ];
-
     /** The wallets of a browser, which hold cards. @link https://docs.stripe.com/elements/express-checkout-element */
     private const WALLETS = ['apple_pay', 'google_pay'];
 
@@ -147,8 +135,8 @@ final readonly class StripeJs
             'confirm' => $this->confirm($asked, $account, $version),
             'approve' => $this->authenticate($this->named($asked, $account), true, $version),
             'refuse' => $this->authenticate($this->named($asked, $account), false, $version),
-            'payment_method' => ['paymentMethod' => $this->make(Tree::map($asked, 'data'), $account, $version)->toArray($version)],
-            'confirmation_token' => ['confirmationToken' => $this->makeConfirmationToken($asked, $account, $version)->toArray($version)],
+            'payment_method' => ['paymentMethod' => ForBrowser::method($this->make(Tree::map($asked, 'data'), $account, $version)->toArray($version)) + ['shared_payment_granted_token' => null]],
+            'confirmation_token' => ['confirmationToken' => self::shownToken($this->makeConfirmationToken($asked, $account, $version)->toArray($version))],
             'verify' => $this->verify($asked, $account, $version),
             'collect_bank' => $this->collectBank($asked, $account, $version),
             'connect_bank' => $this->connectBank($asked, $account, $version),
@@ -175,34 +163,24 @@ final readonly class StripeJs
         $one = $this->intent($secret);
         $id = explode('_secret_', $secret, 2)[0];
 
-        return $one !== null && $one->account === $account
-            ? $one
-            : throw StripeError::noSuch(404, str_starts_with($id, 'seti') ? 'setup_intent' : 'payment_intent', $id, 'intent');
+        if ($one !== null && $one->account === $account) {
+            return $one;
+        }
+        [$kind, $name, $known] = str_starts_with($id, 'seti') ? ['setup_intent', 'SetupIntent', $this->setups->onAnyAccount($id)] : ['payment_intent', 'PaymentIntent', $this->payments->onAnyAccount($id)];
+
+        throw $known !== null && $known->account === $account
+            ? StripeError::rule("The client_secret provided does not match the client_secret associated with the {$name}.", 'client_secret', "{$kind}_invalid_parameter")
+            : StripeError::rule("No such {$kind}: '{$id}'", 'intent', 'resource_missing');
     }
 
     /** @return array<string, mixed> */
     private function show(PaymentIntent|SetupIntent $of, ApiVersion $version): array
     {
+        $refused = $this->vault->card($of->refusedMethod)?->toArray($version);
+
         return $of instanceof PaymentIntent
-            ? ['paymentIntent' => array_intersect_key($of->toArray($version), array_flip(self::PAYMENT))]
-            : ['setupIntent' => array_intersect_key($of->toArray($version), array_flip(self::SETUP))];
-    }
-
-    /**
-     * An error as the page may see it.
-     *
-     * @param  array<string, mixed>  $error
-     * @return array<string, mixed>
-     */
-    public static function publicError(array $error): array
-    {
-        foreach (['payment_intent' => self::PAYMENT, 'setup_intent' => self::SETUP] as $name => $fields) {
-            if (is_array($error[$name] ?? null)) {
-                $error[$name] = array_intersect_key($error[$name], array_flip($fields));
-            }
-        }
-
-        return $error;
+            ? ['paymentIntent' => ForBrowser::payment($of->toArray($version), $refused)]
+            : ['setupIntent' => ForBrowser::setup($of->toArray($version), $refused)];
     }
 
     /**
@@ -334,9 +312,14 @@ final readonly class StripeJs
             throw StripeError::rule('This payment has confirmation_method=manual, so only your server can confirm it, with your secret key.')->about($one, $version);
         }
         $params = ['use_stripe_sdk' => 'true'] + $this->paying($asked, $account, $version);
-        $method = $this->vault->card(is_string($params['payment_method'] ?? null) ? $params['payment_method'] : null) ?? $this->vault->card($one->paymentMethod);
-        if ($method === null && $one->status !== 'requires_action' && ! isset($params['payment_method_data'])) {
-            throw StripeError::rule('There is nothing to pay with. Pass a payment method, or an element that the customer filled in.', 'payment_method', 'parameter_missing');
+        if (is_string($params['payment_method'] ?? null)) {
+            $method = $this->vault->find($params['payment_method'], $account, Parameters::ofPage(self::request('/v1/payment_methods', [], $account)));
+            $params['payment_method'] = $method->id; // It may have been the name of a test card.
+        } else {
+            $method = $this->vault->card($one->paymentMethod);
+        }
+        if ($method === null && $one->status !== 'requires_action' && ! isset($params['payment_method_data']) && ! isset($params['confirmation_token'])) {
+            throw self::nothingToPayWith($one, Html::text($asked, 'expects'))->about($one, $version);
         }
         $type = $method?->type();
         if ($method === null || $method->isApprovedAhead || ! RedirectMethods::isKnown($method->type()) || ! RedirectMethods::needsReturnUrl($method->type())) {
@@ -362,7 +345,13 @@ final readonly class StripeJs
             $params['mandate_data'] = self::AGREED;
         }
         $request = self::request("/v1/{$this->path($one)}/{$one->id}/confirm", $params, $account);
-        $response = $isPayment ? $this->payments->confirm($request, $one->id, $version) : $this->setups->confirm($request, $one->id, $version);
+        try {
+            $response = $isPayment ? $this->payments->confirm($request, $one->id, $version) : $this->setups->confirm($request, $one->id, $version);
+        } catch (StripeError $error) {
+            $refused = isset($error->error['decline_code']) ? $this->vault->card($one->refusedMethod) : null;
+
+            throw $refused === null ? $error : $error->with(['payment_method' => $refused->toArray($version)]);
+        }
         if ($isPayment && Html::text($asked, 'receipt_email') !== '') {
             $one->receiptEmail = Html::text($asked, 'receipt_email');
         }
@@ -371,6 +360,30 @@ final readonly class StripeJs
         }
 
         return $this->show($one, $version);
+    }
+
+    /** Compared with Stripe.js on 2026-12-30 for a payment: with confirmCardPayment(), which expects a card, and with confirmPayment(). */
+    private static function nothingToPayWith(PaymentIntent|SetupIntent $of, string $expected): StripeError
+    {
+        [$kind, $name] = $of instanceof PaymentIntent ? ['payment_intent', 'PaymentIntent'] : ['setup_intent', 'SetupIntent'];
+
+        return $expected !== '' && $of instanceof PaymentIntent
+            ? StripeError::rule("A payment method of type {$expected} was expected to be present, but this {$name} does not have a payment method and none was provided. Try again providing either the payment_method or payment_method_data parameters.", code: "{$kind}_incompatible_payment_method")
+            : StripeError::rule("This {$name} cannot be confirmed because it has no payment method.", code: "{$kind}_unexpected_state");
+    }
+
+    /**
+     * @param  array<string, mixed>  $token
+     * @return array<string, mixed>
+     */
+    private static function shownToken(array $token): array
+    {
+        unset($token['mandate_data'], $token['metadata']);
+        if (is_array($token['payment_method_preview'] ?? null)) {
+            $token['payment_method_preview'] = ForBrowser::method(Library::named($token['payment_method_preview']));
+        }
+
+        return $token;
     }
 
     /** Whether Stripe wants to know that the customer agreed. Only a page of Stripe can ask for that with Bacs. */
@@ -419,7 +432,10 @@ final readonly class StripeJs
         $browser->failsAuthentication();
         $error = $of instanceof PaymentIntent ? $of->lastPaymentError : $of->lastSetupError;
 
-        return ['error' => self::publicError(($error ?? []) + [$of instanceof PaymentIntent ? 'payment_intent' : 'setup_intent' => $of->toArray($version)])];
+        $refused = $this->vault->card($of->refusedMethod);
+        $about = $refused === null ? [] : ['payment_method' => $refused->toArray($version)] + ($of instanceof PaymentIntent ? ['payment_method_type' => $refused->type()] : []);
+
+        return ['error' => ForBrowser::error(($error ?? []) + $about + [$of instanceof PaymentIntent ? 'payment_intent' : 'setup_intent' => $of->toArray($version)])];
     }
 
     /**
@@ -507,6 +523,7 @@ final readonly class StripeJs
             'shipping' => is_array($asked['shipping'] ?? null) ? $asked['shipping'] : null,
             'use_stripe_sdk' => true,
             'card' => $method->id,
+            'types_named_by' => in_array(Html::text($asked, 'typesNamedBy'), ['allowed_payment_method_types', 'payment_method_types'], true) ? Html::text($asked, 'typesNamedBy') : null,
         ]));
     }
 
@@ -669,7 +686,9 @@ final readonly class StripeJs
         $shown = is_array($token['card'] ?? null) ? $token['card'] : [];
         $filled = array_filter(array_intersect_key($card, array_flip(['exp_month', 'exp_year', 'name', 'address_line1', 'address_line2', 'address_city', 'address_state', 'address_zip', 'address_country'])), fn (mixed $value): bool => $value !== '' && $value !== null);
 
-        return ['id' => $id, 'card' => $filled + $shown] + $token;
+        unset($shown['currency'], $shown['fingerprint'], $shown['metadata']); // Compared with Stripe.js on 2026-12-30, like what is added.
+
+        return ['id' => $id, 'card' => $filled + ['address_zip_check' => isset($filled['address_zip']) ? 'unchecked' : null, 'email' => null, 'phone' => null] + $shown, 'client_ip' => '127.0.0.1'] + $token;
     }
 
     /** @param  array<string, mixed>  $params */

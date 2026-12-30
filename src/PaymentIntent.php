@@ -33,6 +33,9 @@ final class PaymentIntent
     /** The payment method of the last error. */
     private ?PaymentMethod $refused = null;
 
+    /** What the last attempt was made with, for the page of the customer. */
+    public ?string $refusedMethod = null;
+
     /** @var array<string, mixed>|null */
     public ?array $nextAction = null;
 
@@ -145,6 +148,12 @@ final class PaymentIntent
         $this->nextAction = null;
     }
 
+    /** How its money is taken with a payment method of this type: automatic, automatic_async or manual. */
+    public function captureFor(string $type): string
+    {
+        return $this->types->captureMethod($type, $this->captureMethod);
+    }
+
     /** @link https://docs.stripe.com/payments/place-a-hold-on-a-payment-method A partial capture releases the rest. */
     public function capture(int $amount): void
     {
@@ -220,6 +229,7 @@ final class PaymentIntent
     {
         $this->status = 'requires_payment_method';
         $this->refused = $method;
+        $this->refusedMethod = $this->paymentMethod;
         $this->paymentMethod = null;
         $this->nextAction = null;
         $this->isAuthenticated = false;

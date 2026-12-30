@@ -55,7 +55,7 @@ final readonly class IncrementalAuthorization implements Endpoints
             throw $refused("This authorisation cannot be raised because the status of the payment is {$payment->status}.");
         }
         if ($payment->latestCharge?->mayIncrease !== true) {
-            throw $refused('This authorisation cannot be raised, because the payment was not confirmed with payment_method_options[card][request_incremental_authorization]=if_available.');
+            throw $refused('This authorisation cannot be raised, because the payment was not confirmed with payment_method_options[card][request_incremental_authorization]=if_available, or for a card on a reader with payment_method_options[card_present][request_incremental_authorization_support]=true.');
         }
         if ($payment->amountReceived > 0) {
             throw UnsupportedRequest::detail($request->method, $request->path, 'an increase after a part was captured');

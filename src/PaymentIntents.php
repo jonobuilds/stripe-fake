@@ -109,6 +109,7 @@ final class PaymentIntents implements Deadlines, Endpoints
             automaticPaymentMethods: $shared !== null && ! $params->has('automatic_payment_methods') ? null : AutomaticPaymentMethods::from($params),
             account: $request->account(),
         );
+        $this->tokens->ensureFits($sent, $payment->automaticPaymentMethods);
         $payment->description = $params->string('description');
         $payment->metadata = $params->map('metadata');
         $payment->receiptEmail = $params->string('receipt_email');
@@ -180,6 +181,7 @@ final class PaymentIntents implements Deadlines, Endpoints
             throw StripeError::unexpectedState($payment, $version, 'This PaymentIntent cannot be confirmed because it has no payment method.');
         }
 
+        $this->tokens->ensureFits($sent, $payment->automaticPaymentMethods);
         $shared = $this->sharedTokens->named($params, $payment->account);
         $types = $payment->types->with($params);
         $this->ensureReady($payment, $types, $params);
@@ -500,7 +502,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         }
         $this->group($payment);
         $this->saveCard($payment);
-        if ($payment->captureMethod !== 'manual') {
+        if ($payment->captureFor($method->type()) !== 'manual') {
             $this->take($payment);
         }
     }
@@ -681,6 +683,9 @@ final class PaymentIntents implements Deadlines, Endpoints
 
             throw StripeError::chargesDisabled($payment, $version);
         }
+        if ($card->isBlocked) {
+            throw StripeError::unusableBankAccount()->about($payment, $version);
+        }
         // PayPal wants to know the device of a customer who is there. The payment stays. Checked in Stripe test mode on 2026-12-30.
         if ($card->type() === 'paypal' && $card->setUpFor !== null && ! $params->boolean('off_session') && ! isset($payment->types->wantedFor('paypal')['risk_correlation_id'])) {
             throw StripeError::missingParameter('payment_method_options[paypal][risk_correlation_id]')->about($payment, $version);
@@ -716,7 +721,10 @@ final class PaymentIntents implements Deadlines, Endpoints
     public function payOnReader(PaymentIntent $payment): void
     {
         $card = $this->cardFor($payment);
-        $code = $card->presented->declineCode ?? TestCards::decline($card->testCard);
+        $code = $card->presented?->declines($card->testCard, $payment->amount);
+        if ($card->type() === PaymentTypes::INTERAC && $payment->captureFor($card->type()) === 'manual') {
+            $code ??= 'generic_decline'; // "Interac card payments are always declined."
+        }
         $planned = $code === null ? new PlannedOutcome(Outcome::Succeeds) : new PlannedOutcome(Outcome::Declines, $code);
         $this->carryOut($payment, $planned, isChosen: true, isOffSession: false, isByStripe: false, returnUrl: null);
         $generated = $this->vault->card($card->presented?->generatedCard);
@@ -872,6 +880,11 @@ final class PaymentIntents implements Deadlines, Endpoints
 
             return;
         }
+        if ($card->isBlocked) {
+            $payment->fail(StripeError::unusableBankAccountError());
+
+            return;
+        }
         $payment->isUnattended = $isOffSession && $isByStripe && $payment->invoice !== null;
 
         // A card that has just been authenticated does not ask again, unless the test says so.
@@ -883,7 +896,8 @@ final class PaymentIntents implements Deadlines, Endpoints
 
         if ($declineCode !== null) {
             $this->vault->wasDeclined($payment->paymentMethod);
-            $payment->decline(CardDecline::error($declineCode), $card, ! $isChosen && TestCards::isAskedByBank($card));
+            $error = CardDecline::error($declineCode);
+            $payment->decline($card->presented?->explain($error) ?? $error, $card, ! $isChosen && TestCards::isAskedByBank($card));
             if ($isRefused && $isByStripe) {
                 $this->events->payment($payment);
                 $payment->tryAgainWithAuthentication($card);
@@ -919,6 +933,13 @@ final class PaymentIntents implements Deadlines, Endpoints
         if ($this->connect->accounts->takesNoPayments($payment->account ?? $payment->terms->onBehalfOf)) {
             $this->lastAttempted = $payment;
             $payment->fail(StripeError::chargesDisabledError(), $account);
+            $this->events->payment($payment);
+
+            return;
+        }
+        if ($account->isBlocked) {
+            $this->lastAttempted = $payment;
+            $payment->fail(StripeError::unusableBankAccountError());
             $this->events->payment($payment);
 
             return;
@@ -1142,7 +1163,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         $this->vault->hasPaid($payment->paymentMethod);
         $card = $this->vault->card($payment->paymentMethod);
         if ($card?->presented !== null) {
-            if ($payment->setupFutureUsage !== null && $payment->allowRedisplay !== null) {
+            if ($payment->setupFutureUsage !== null && $payment->allowRedisplay !== null && $card->type() === PaymentTypes::PRESENT) {
                 $this->vault->generateCard($card, $card->presented, $payment->setupFutureUsage, $payment->allowRedisplay);
             }
 
@@ -1380,7 +1401,7 @@ final class PaymentIntents implements Deadlines, Endpoints
                 }];
             }
             if ($payment->status === 'requires_capture' && $payment->latestCharge !== null) {
-                $all[] = [$payment->latestCharge->created + Charge::TIME_TO_CAPTURE, fn () => $this->expire($payment, $this->events->version())];
+                $all[] = [$payment->latestCharge->capturesBefore(), fn () => $this->expire($payment, $this->events->version())];
             }
         }
 

@@ -23,6 +23,12 @@ final class TestCards
     /** "Visa test card that doesn't support multicapture" @link https://docs.stripe.com/payments/multicapture#test-your-integration */
     public const ONLY_ONE_CAPTURE = 'pm_card_credit_disableEnterpriseCardFeatures';
 
+    /** The only one for Interac. @link https://docs.stripe.com/terminal/payments/regional?integration-country=CA#interac-test-cards */
+    public const INTERAC = 'interac';
+
+    /** Its network wants an option of the payment that only accounts in Australia have. */
+    public const EFTPOS = 'eftpos_au_debit';
+
     private const DECLINE_WHEN_ATTACHED = 'pm_card_chargeCustomerFail';
 
     private const AUTHENTICATE_UNLESS_SET_UP = 'pm_card_authenticationRequiredOnSetup';
@@ -75,14 +81,23 @@ final class TestCards
         'pm_card_chargeDeclinedProcessingError' => ['visa', '0119', 'credit', 'US'],
     ];
 
-    /** Stripe's test cards for a reader that no payment method is named after. Checked in Stripe test mode on 2026-12-29. */
+    /** Stripe's test cards for a reader that no payment method is named after. Checked in Stripe test mode on 2026-12-29 and 2026-12-30, except for Interac, which only accounts in Canada can take. */
     private const ONLY_PRESENTED = [
         'amex' => ['amex', '0005', 'credit', 'US'],
+        'cartes_bancaires_mastercard_debit' => ['mastercard', '1001', 'credit', 'FR'],
+        'cartes_bancaires_visa_debit' => ['visa', '1001', 'credit', 'FR'],
         'diners_14digits' => ['diners', '1667', 'credit', 'US'],
         'discover' => ['discover', '1117', 'credit', 'US'],
+        self::EFTPOS => ['eftpos_au', '0978', 'debit', 'AU'],
+        'eftpos_au_mastercard_debit' => ['mastercard', '0080', 'debit', 'AU'],
+        'eftpos_au_visa_debit' => ['visa', '0001', 'debit', 'AU'],
+        'girocard_debit' => ['visa', '6877', 'debit', 'DE'],
+        self::INTERAC => ['interac', '1933', 'debit', 'CA'],
         'jcb' => ['jcb', '0505', 'credit', 'JP'],
         'offline_pin_cvm' => ['visa', '0002', 'credit', 'US'],
+        'offline_pin_sca_retry' => ['visa', '0075', 'credit', 'US'],
         'online_pin_cvm' => ['visa', '0005', 'credit', 'US'],
+        'online_pin_sca_retry' => ['visa', '0008', 'credit', 'US'],
     ];
 
     /**
@@ -106,6 +121,15 @@ final class TestCards
         '6200000000000005' => 'pm_card_unionpay',
         '4001007020000002' => 'offline_pin_cvm',
         '4001000360000005' => 'online_pin_cvm',
+        '4000008260000075' => 'offline_pin_sca_retry',
+        '4000002760000008' => 'online_pin_sca_retry',
+        '4506445006931933' => self::INTERAC,
+        '6280000360000978' => self::EFTPOS,
+        '4000050360000001' => 'eftpos_au_visa_debit',
+        '5555050360000080' => 'eftpos_au_mastercard_debit',
+        '4000002500001001' => 'cartes_bancaires_visa_debit',
+        '5555552500001001' => 'cartes_bancaires_mastercard_debit',
+        '4711009900000316877' => 'girocard_debit',
         '4000000000000002' => 'pm_card_visa_chargeDeclined',
         '4000000000009995' => 'pm_card_visa_chargeDeclinedInsufficientFunds',
         '4000000000009987' => 'pm_card_visa_chargeDeclinedLostCard',
@@ -189,7 +213,7 @@ final class TestCards
     /** How the customer showed the reader that the card is theirs. */
     public static function verification(string $name): ?string
     {
-        return ['offline_pin_cvm' => 'offline_pin', 'online_pin_cvm' => 'online_pin'][$name] ?? null;
+        return ['offline_pin_cvm' => 'offline_pin', 'offline_pin_sca_retry' => 'offline_pin', 'online_pin_cvm' => 'online_pin', 'online_pin_sca_retry' => 'online_pin'][$name] ?? null;
     }
 
     /** The name of the test card with this number, or null. */

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use stdClass;
 
 /**
@@ -87,6 +88,109 @@ final readonly class Climate implements Endpoints
         return $this->library->onAnyAccount(self::ORDER, $id);
     }
 
+    /**
+     * Stripe sells something new.
+     *
+     * @param  array<string, int>  $prices
+     */
+    public function addProduct(string $name, int $year, array $prices, string $left): Record
+    {
+        $this->events->begin();
+        $this->stock(null);
+        self::micro($left);
+        $product = $this->library->add(new Record(self::PRODUCT, 'climsku_'.substr(Id::make(''), 1, 14), null, [
+            '_step' => 1,
+            'current_prices_per_metric_ton' => self::prices($prices),
+            'delivery_year' => $year,
+            'metric_tons_available' => $left,
+            'name' => $name,
+            'suppliers' => [$this->library->onAnyAccount(self::SUPPLIER, 'climsup_charm_industrial')],
+        ]));
+        $this->events->afterwards(function () use ($product): void {
+            $this->events->record(self::PRODUCT.'.created', $product);
+        });
+
+        return $product;
+    }
+
+    public function setLeft(string $id, string $tons): void
+    {
+        self::micro($tons);
+        $this->productNamed($id)->values['metric_tons_available'] = $tons;
+    }
+
+    /** @param  array<string, int>  $prices */
+    public function setPrices(string $id, array $prices): void
+    {
+        $this->events->begin();
+        $product = $this->productNamed($id);
+        $before = clone $product;
+        $product->values['current_prices_per_metric_ton'] = [...$product->map('current_prices_per_metric_ton'), ...self::prices($prices)];
+        if ($product->values === $before->values) {
+            throw new StripeFakeException("The product {$id} has this price already.");
+        }
+        $this->events->afterwards(fn () => $this->events->changed(self::PRODUCT.'.pricing_updated', $before, $product));
+    }
+
+    public function productNamed(string $id): Record
+    {
+        if ($this->library->everywhere(self::PRODUCT) === []) {
+            $this->stock(null);
+        }
+
+        return $this->library->onAnyAccount(self::PRODUCT, $id) ?? throw new StripeFakeException("There is no Climate product {$id} in this fake.");
+    }
+
+    /** An order takes its tons from what is left, and a canceled one gives them back. Checked in Stripe test mode on 2026-12-30. */
+    private function take(Record $order, int $sign): void
+    {
+        $product = $this->library->onAnyAccount(self::PRODUCT, (string) $order->text('product'));
+        if ($product !== null) {
+            $left = max(0, self::micro((string) $product->text('metric_tons_available')) - $sign * self::micro((string) $order->text('metric_tons')));
+            $product->values['metric_tons_available'] = self::tons($left, 1_000_000);
+        }
+    }
+
+    /**
+     * The fee is 3% of the price, as for the products that Stripe has.
+     *
+     * @param  array<string, int>  $prices
+     * @return array<string, array{amount_subtotal: int, amount_fees: int, amount_total: int}>
+     */
+    private static function prices(array $prices): array
+    {
+        if ($prices === [] || min($prices) < 1) {
+            throw new StripeFakeException("A ton of carbon removal has a price in at least one currency, such as ['usd' => 60000].");
+        }
+
+        return array_map(fn (int $price): array => self::amounts($price, intdiv($price * 3 + 50, 100), 1000), $prices);
+    }
+
+    /** @return array{int, int}|null The price of a ton without its fees, and the fees. */
+    private static function price(Record $product, string $currency): ?array
+    {
+        $price = $product->map('current_prices_per_metric_ton')[$currency] ?? null;
+
+        return is_array($price) && is_int($price['amount_subtotal'] ?? null) && is_int($price['amount_fees'] ?? null) ? [$price['amount_subtotal'], $price['amount_fees']] : null;
+    }
+
+    /** Tons in millionths, which are the smallest part that Stripe shows. */
+    private static function micro(string $tons): int
+    {
+        if (preg_match('/^(\d{1,9})(?:\.(\d{1,6}))?$/', $tons, $match) !== 1) {
+            throw new StripeFakeException("'{$tons}' is not a number of metric tons. Write it like '12.5', with 6 decimals at most.");
+        }
+
+        return (int) $match[1] * 1_000_000 + (int) str_pad($match[2] ?? '', 6, '0');
+    }
+
+    private static function tons(int $parts, int $perTon): string
+    {
+        $shown = sprintf('%d.%0'.(strlen((string) $perTon) - 1).'d', intdiv($parts, $perTon), $parts % $perTon);
+
+        return rtrim(rtrim($shown, '0'), '.');
+    }
+
     /** The product of this name for the account of an order. */
     public function product(string $id, ?string $account): ?Record
     {
@@ -111,6 +215,7 @@ final readonly class Climate implements Endpoints
     public function end(Record $order, string $reason): void
     {
         $this->alter($order, ['status' => 'canceled', 'canceled_at' => Clock::now(), 'cancellation_reason' => $reason], 'canceled');
+        $this->take($order, -1);
         $this->book($order, 'climate_order_refund', $order->number('amount_subtotal'), 0, 'Refund for carbon removal order');
     }
 
@@ -119,6 +224,7 @@ final readonly class Climate implements Endpoints
     {
         $values = $this->order(Input::read($request, $version, 'POST '.self::PATH.'/orders'), $request);
         $order = $this->library->add(new Record(self::ORDER, Id::make('climorder'), $request->account(), $values));
+        $this->take($order, 1);
         $this->events->record(self::ORDER.'.created', $order, new stdClass);
         $order->values = [...$order->values, 'status' => 'confirmed', 'confirmed_at' => Clock::now()]; // Stripe tells about the order as it was before this.
         $this->book($order, 'climate_order_purchase', -$order->number('amount_subtotal'), $order->number('amount_fees'), 'Carbon removal order');
@@ -142,16 +248,17 @@ final readonly class Climate implements Endpoints
         }
         $id = is_string($given['product'] ?? null) ? $given['product'] : '';
         $product = $this->product($id, $request->account()) ?? throw StripeError::noSuch(404, 'climate product', $id, 'product');
-        [,, , $available, $step, $prices] = self::PRODUCTS[substr($id, strlen('climsku_'))];
+        $step = $product->number('_step');
+        $left = self::micro((string) $product->text('metric_tons_available'));
         $currency = is_string($given['currency'] ?? null) ? strtolower($given['currency']) : 'usd';
-        [$price, $fee] = $prices[$currency] ?? throw StripeError::rule("The fake has prices for carbon removal in eur, gbp and usd, not in {$currency}.", 'currency');
+        [$price, $fee] = self::price($product, $currency) ?? throw StripeError::rule("The fake has prices for carbon removal in eur, gbp and usd, not in {$currency}.", 'currency');
 
         $parts = is_int($amount) ? intdiv(intdiv($amount * 1000, $price + $fee), $step) * $step : self::parts($wanted, $step);
         if ($parts < 1) {
             throw StripeError::outsideLimits('amount_too_small', 'The amount has to be at least '.self::share($price, $step).' for this product.', 'amount');
         }
-        if ($parts > (float) $available * 1000) {
-            throw StripeError::outsideLimits('amount_too_large', "There are only {$available} metric tons of this product.", 'amount');
+        if ($parts * 1000 > $left) {
+            throw StripeError::outsideLimits('amount_too_large', "There are only {$product->text('metric_tons_available')} metric tons of this product.", 'amount');
         }
 
         return [
@@ -161,7 +268,7 @@ final readonly class Climate implements Endpoints
             'delivery_details' => [],
             'expected_delivery_year' => $product->values['delivery_year'],
             'metadata' => $given['metadata'] ?? [],
-            'metric_tons' => rtrim(rtrim(sprintf('%d.%03d', intdiv($parts, 1000), $parts % 1000), '0'), '.'),
+            'metric_tons' => self::tons($parts, 1000),
             'product' => $id,
             'status' => 'open',
         ];
@@ -254,6 +361,15 @@ final readonly class Climate implements Endpoints
         if ($this->library->records(self::PRODUCT, $account) !== []) {
             return;
         }
+        if ($this->library->everywhere(self::PRODUCT) !== []) { // Another account asked first. What is left and the prices are the same for this one.
+            foreach ([self::SUPPLIER, self::PRODUCT] as $kind) {
+                foreach ($this->library->everywhere($kind) as $record) {
+                    $this->library->add(new Record($kind, $record->id, $account, $record->values, $record->created));
+                }
+            }
+
+            return;
+        }
         $suppliers = [];
         foreach (self::SUPPLIERS as $name => [$title, $pathway, $place]) {
             $suppliers[$name] = $this->library->add(new Record(self::SUPPLIER, "climsup_{$name}", $account, [
@@ -263,8 +379,9 @@ final readonly class Climate implements Endpoints
                 'removal_pathway' => $pathway,
             ]));
         }
-        foreach (self::PRODUCTS as $name => [$title, $year, $created, $available, , $prices, $from]) {
+        foreach (self::PRODUCTS as $name => [$title, $year, $created, $available, $step, $prices, $from]) {
             $this->library->add(new Record(self::PRODUCT, "climsku_{$name}", $account, [
+                '_step' => $step,
                 'current_prices_per_metric_ton' => array_map(fn (array $price): array => self::amounts($price[0], $price[1], 1000), $prices),
                 'delivery_year' => $year,
                 'metric_tons_available' => $available,

@@ -22,6 +22,9 @@ final readonly class PaymentTypes
     /** A card on a reader. @link https://docs.stripe.com/terminal */
     public const PRESENT = 'card_present';
 
+    /** A debit card of the Canadian network Interac on a reader. @link https://docs.stripe.com/terminal/payments/regional?integration-country=CA */
+    public const INTERAC = 'interac_present';
+
     /** What names the types of the payments of a subscription: payment_settings[payment_method_types]. */
     public const BY_SUBSCRIPTION = 'payment_settings';
 
@@ -67,7 +70,13 @@ final readonly class PaymentTypes
     /** Whether it is a card, typed in or held against a reader. */
     public static function isCard(string $type): bool
     {
-        return $type === self::CARD || $type === self::PRESENT;
+        return $type === self::CARD || self::isPresent($type);
+    }
+
+    /** Whether it is a card that is held against a reader. */
+    public static function isPresent(string $type): bool
+    {
+        return $type === self::PRESENT || $type === self::INTERAC;
     }
 
     public static function isDebit(string $type): bool
@@ -78,7 +87,7 @@ final readonly class PaymentTypes
     /** @return list<string> What a payment can be made with. */
     public static function known(): array
     {
-        return [self::CARD, self::PRESENT, ...self::debits(), self::CASH, ...RedirectMethods::types()];
+        return [self::CARD, self::PRESENT, self::INTERAC, ...self::debits(), self::CASH, ...RedirectMethods::types()];
     }
 
     /** @return list<string>|null The currencies that a type takes, or null for any. */
@@ -86,6 +95,7 @@ final readonly class PaymentTypes
     {
         return match (true) {
             self::isDebit($type) => self::DEBITS[$type],
+            $type === self::INTERAC => ['cad'],
             RedirectMethods::isKnown($type) => RedirectMethods::currencies($type),
             default => null,
         };
@@ -94,7 +104,7 @@ final readonly class PaymentTypes
     /** Whether the money can be held until it is captured. */
     private static function canWait(string $type): bool
     {
-        return self::isCard($type) || (RedirectMethods::isKnown($type) && RedirectMethods::canWait($type));
+        return ($type !== self::INTERAC && self::isCard($type)) || (RedirectMethods::isKnown($type) && RedirectMethods::canWait($type));
     }
 
     /** The parameter that names the types, which has another name since 2026-09-30.endive. */
@@ -129,7 +139,7 @@ final readonly class PaymentTypes
         if (! $params->has('payment_method_options')) {
             return $this;
         }
-        $given = $params->nested('payment_method_options', [self::CARD, self::BANK_ACCOUNT, self::CASH, self::ACSS, ...array_filter(RedirectMethods::types(), fn (string $type): bool => RedirectMethods::optionNames($type) !== [])]);
+        $given = $params->nested('payment_method_options', [self::CARD, self::PRESENT, self::INTERAC, self::BANK_ACCOUNT, self::CASH, self::ACSS, ...array_filter(RedirectMethods::types(), fn (string $type): bool => RedirectMethods::optionNames($type) !== [])]);
         $wanted = $this->wanted;
         if ($given->has(self::CARD)) {
             $card = $given->nested(self::CARD, ['request_incremental_authorization', 'request_multicapture', 'request_overcapture']);
@@ -140,6 +150,16 @@ final readonly class PaymentTypes
             if ($wanted[self::CARD]['request_overcapture'] === 'if_available') { // How much more depends on the card, its country and what your business sells.
                 throw $params->unsupported('payment_method_options[card][request_overcapture]=if_available');
             }
+        }
+        if ($given->has(self::PRESENT)) {
+            $present = $given->nested(self::PRESENT, ['capture_method', 'request_extended_authorization', 'request_incremental_authorization_support']);
+            $wanted[self::PRESENT] = ['capture_method' => $present->oneOf('capture_method', ['manual', 'manual_preferred'])];
+            foreach (['request_extended_authorization', 'request_incremental_authorization_support'] as $name) {
+                $wanted[self::PRESENT][$name] = $present->has($name) ? $present->boolean($name) : null;
+            }
+        }
+        if ($given->has(self::INTERAC)) {
+            $given->nested(self::INTERAC, []); // It has no options yet.
         }
         if ($given->has(self::BANK_ACCOUNT)) {
             $wanted[self::BANK_ACCOUNT] = ['verification_method' => $given->nested(self::BANK_ACCOUNT, ['verification_method'])->oneOf('verification_method', ['automatic', 'microdeposits'])];
@@ -208,6 +228,29 @@ final readonly class PaymentTypes
         return ($this->wanted[self::CARD]['request_incremental_authorization'] ?? null) === 'if_available';
     }
 
+    /** @link https://docs.stripe.com/terminal/features/incremental-authorizations */
+    public function mayIncreaseOnReader(): bool
+    {
+        return ($this->wanted[self::PRESENT]['request_incremental_authorization_support'] ?? null) === true;
+    }
+
+    /**
+     * How the money of a payment is taken when it is made with this type. A card on a reader can have a capture method of its own. "Interac card
+     * payments are authorized and captured in a single step", also with manual_preferred.
+     *
+     * @link https://docs.stripe.com/terminal/payments/regional?integration-country=CA
+     */
+    public function captureMethod(string $type, string $ofPayment): string
+    {
+        $wanted = $this->wanted[self::PRESENT]['capture_method'] ?? null;
+
+        return match (true) {
+            $wanted === null || ! self::isPresent($type) => $ofPayment,
+            $type === self::INTERAC && $wanted === 'manual_preferred' => $ofPayment === 'manual' ? 'automatic' : $ofPayment,
+            default => 'manual',
+        };
+    }
+
     /** @link https://docs.stripe.com/payments/multicapture */
     public function mayCaptureAgain(): bool
     {
@@ -267,6 +310,7 @@ final readonly class PaymentTypes
                 self::AU_BECS, self::NZ_BANK_ACCOUNT => [],
                 self::CASH => ['funding_type' => null],
                 self::PRESENT => $isSetup ? [] : ['request_extended_authorization' => false, 'request_incremental_authorization_support' => false, 'surcharge' => ['maximum_amount' => 0, 'status' => 'unavailable']],
+                self::INTERAC => [],
                 default => RedirectMethods::isKnown($type) ? RedirectMethods::options($type) : [...($isSetup ? [] : ['installments' => null]), 'mandate_options' => null, 'network' => null, 'request_three_d_secure' => 'automatic'],
             };
         }
