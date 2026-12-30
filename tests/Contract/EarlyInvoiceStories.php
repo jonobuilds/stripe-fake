@@ -112,6 +112,31 @@ final class EarlyInvoiceStories
             'bill usage once it costs enough' => fn (Story $story) => self::reach($story, ['billing_thresholds' => ['amount_gte' => 2000]], []),
             'bill usage once it costs enough, with a new period' => fn (Story $story) => self::reach($story, ['billing_thresholds' => ['amount_gte' => 2000, 'reset_billing_cycle_anchor' => true]], []),
             'bill usage once there is enough' => fn (Story $story) => self::reach($story, [], ['billing_thresholds' => ['usage_gte' => 200]]),
+            'how a subscription wants to be paid' => function (Story $story): void {
+                $stripe = $story->stripe;
+                $in = function (string $currency) use ($story, $stripe): Closure {
+                    $customer = $story->customer();
+                    $price = $stripe->prices->create(['currency' => $currency, 'unit_amount' => 1000, 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => 'stripe-fake contract test']])->id;
+
+                    return fn (array $options, array $sent = ['collection_method' => 'send_invoice', 'days_until_due' => 5]) => $stripe->subscriptions->create(['customer' => $customer, 'items' => [['price' => $price]], 'payment_settings' => ['payment_method_options' => $options]] + $sent);
+                };
+                [$dollars, $euros] = [$in('usd'), $in('eur')];
+                $story->tell('a debit in Canada', fn () => $dollars(['acss_debit' => ['mandate_options' => ['transaction_type' => 'personal'], 'verification_method' => 'instant']]));
+                $story->tell('another check', fn () => $dollars(['acss_debit' => ['verification_method' => 'x']]));
+                $story->tell('a debit in the US', fn () => $dollars(['us_bank_account' => ['verification_method' => 'instant', 'financial_connections' => ['permissions' => ['payment_method', 'balances']]]]));
+                $story->tell('a mandate for a card', fn () => $dollars(['card' => ['mandate_options' => ['amount' => 2000, 'amount_type' => 'maximum']]], []));
+                $story->tell('a mandate for nothing', fn () => $dollars(['card' => ['mandate_options' => ['amount' => 0]]], []));
+                $story->tell('a long description', fn () => $dollars(['card' => ['mandate_options' => ['description' => str_repeat('a', 201)]]], []));
+                $story->tell('another currency', fn () => $euros(['acss_debit' => ['verification_method' => 'instant']]));
+                $story->tell('charged automatically', fn () => $euros(['bancontact' => ['preferred_language' => 'nl']], []));
+                $subscription = $story->tell('in Dutch', fn () => $euros(['bancontact' => ['preferred_language' => 'nl']]));
+                $story->tell('its invoice', fn () => $stripe->invoices->retrieve($subscription->latest_invoice));
+                $story->tell('in French', fn () => $stripe->subscriptions->update($subscription->id, ['payment_settings' => ['payment_method_options' => ['bancontact' => ['preferred_language' => 'fr']]]]));
+                $story->tell('in no language', fn () => $stripe->subscriptions->update($subscription->id, ['payment_settings' => ['payment_method_options' => ['bancontact' => '']]]));
+                $other = $story->customer();
+                $story->tell('an invoice', fn () => $stripe->invoices->create(['customer' => $other, 'currency' => 'eur', 'collection_method' => 'send_invoice', 'days_until_due' => 5, 'payment_settings' => ['payment_method_options' => ['bancontact' => ['preferred_language' => 'de']]]]));
+                $story->tell('an invoice in another currency', fn () => $stripe->invoices->create(['customer' => $other, 'currency' => 'eur', 'payment_settings' => ['payment_method_options' => ['acss_debit' => ['verification_method' => 'instant']]]]));
+            },
             'the trial of a plan' => function (Story $story): void {
                 $stripe = $story->stripe;
                 $customer = $story->customer();

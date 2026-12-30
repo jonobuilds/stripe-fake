@@ -20,30 +20,16 @@ final readonly class EarlyInvoices
 {
     public function __construct(private Vault $vault, private Catalogue $catalogue, private Billing $billing, private PlanChanges $changes, private Discounts $discounts, private Events $events) {}
 
-    /** When the next one is due. Null without one. */
+    /** When what waits is billed next. Null when it waits for the end of the period. */
     public function next(Subscription $subscription): ?int
     {
-        if (! in_array($subscription->status, ['active', 'past_due', 'trialing'], true)) {
-            return null;
-        }
-        $times = array_filter([$subscription->nextItemInvoice(), $this->isReached($subscription) ? $subscription->now() : null], is_int(...));
-
-        return $times === [] ? null : min($times);
+        return in_array($subscription->status, ['active', 'past_due', 'trialing'], true) ? $subscription->nextItemInvoice() : null;
     }
 
     /** Makes the one that is due at that time. */
     public function bill(Subscription $subscription, int $time): void
     {
         $subscription->moveTo($time);
-        if ($subscription->nextItemInvoice() !== null && $subscription->nextItemInvoice() <= $time) {
-            $this->billWaiting($subscription);
-        } else {
-            $this->billUsage($subscription);
-        }
-    }
-
-    private function billWaiting(Subscription $subscription): void
-    {
         $before = clone $subscription;
         $from = $subscription->passItemInvoice();
         $waiting = $this->billing->waitingFor($subscription);
@@ -54,9 +40,12 @@ final readonly class EarlyInvoices
         $this->events->changed('customer.subscription.updated', $before, $subscription);
     }
 
-    /** With the setting for it, a new period begins too. That bills the other items for the time by which it is longer. */
-    private function billUsage(Subscription $subscription): void
+    /** Bills what was used once that is enough. Stripe notices it when a clock has moved on. With the setting for it, a new period begins too. That bills the other items for the time by which it is longer. */
+    public function billUsage(Subscription $subscription): void
     {
+        if (! $this->isReached($subscription)) {
+            return;
+        }
         $before = clone $subscription;
         $reasons = $this->reasons($subscription);
         $start = $subscription->periodStart;
@@ -76,11 +65,13 @@ final readonly class EarlyInvoices
         $invoice->thresholdReason = [
             'amount_gte' => $isOver ? $least : null,
             'item_reasons' => array_map(fn (SubscriptionItem $item): array => [
-                'line_item_ids' => array_column(array_filter($lines, fn (InvoiceLine $line): bool => $line->item->id === $item->id), 'id'),
+                'line_item_ids' => array_map(fn (InvoiceLine $line): string => str_replace('il_', 'il_tmp_', $line->id), array_values(array_filter($lines, fn (InvoiceLine $line): bool => $line->item->id === $item->id))),
                 'usage_gte' => $item->usageThreshold,
             ], $reasons),
         ];
-        $this->events->changed('customer.subscription.updated', $before, $subscription);
+        if ($subscription->billingThresholds['reset_billing_cycle_anchor'] ?? false) {
+            $this->events->changed('customer.subscription.updated', $before, $subscription);
+        }
     }
 
     /** @param  list<InvoiceLine>  $lines */
@@ -107,7 +98,7 @@ final readonly class EarlyInvoices
     private function isReached(Subscription $subscription): bool
     {
         $least = $subscription->billingThresholds['amount_gte'] ?? null;
-        if ($subscription->status === 'trialing') { // What is used in a trial costs nothing.
+        if (! in_array($subscription->status, ['active', 'past_due'], true)) { // What is used in a trial costs nothing.
             return false;
         }
 

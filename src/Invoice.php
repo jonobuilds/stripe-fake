@@ -195,6 +195,9 @@ final class Invoice
     /** @var array<string, mixed>|null The bank transfer that can pay it. */
     public ?array $bankTransfer = null;
 
+    /** @var array<string, array<string, mixed>> How it wants to be paid with other types. */
+    public array $billingOptions = [];
+
     /** Whether a payment by acss_debit was tried without the ID of its mandate. */
     public bool $missedMandate = false;
 
@@ -218,6 +221,7 @@ final class Invoice
         $this->subscriptionMetadata = $subscription->metadata ?? [];
         $this->paymentMethodTypes = $subscription?->paymentMethodTypes;
         $this->bankTransfer = $subscription?->bankTransfer;
+        $this->billingOptions = $subscription->billingOptions ?? [];
         $this->isEarliest = $subscription !== null && $subscription->latestInvoice === null;
         $this->taxRates = $subscription->taxRates ?? [];
         $this->automaticTax = $subscription?->automaticTax;
@@ -946,7 +950,7 @@ final class Invoice
             'next_payment_attempt' => $this->isSent() ? null : $this->nextAttemptAt,
             'number' => $this->number ?? $this->chosenNumber,
             'on_behalf_of' => $this->terms->onBehalfOf,
-            'payment_settings' => ['default_mandate' => null, 'payment_method_options' => PaymentTypes::optionsOfInvoice($this->bankTransfer), 'payment_method_types' => $this->paymentMethodTypes],
+            'payment_settings' => ['default_mandate' => null, 'payment_method_options' => BillingOptions::show(BillingOptions::ofInvoice($this->billingOptions), PaymentTypes::optionsOfInvoice($this->bankTransfer)), 'payment_method_types' => $this->paymentMethodTypes],
             'period_end' => $this->period['end'],
             'period_start' => $this->period['start'],
             'post_payment_credit_notes_amount' => $this->creditedAfter,

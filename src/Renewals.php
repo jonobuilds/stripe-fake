@@ -154,6 +154,7 @@ final readonly class Renewals
             $this->becomePastDue($subscription);
         }
         $subscription->moveTo($time);
+        $this->early->billUsage($subscription);
     }
 
     /** The invoices whose hour is over become final. */

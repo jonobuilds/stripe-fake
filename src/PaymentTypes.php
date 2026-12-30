@@ -503,7 +503,7 @@ final readonly class PaymentTypes
         if (! $settings->has('payment_method_options')) {
             return $before;
         }
-        $options = $settings->nested('payment_method_options', [self::CASH]);
+        $options = $settings->nested('payment_method_options', [self::CASH, ...BillingOptions::types()]);
 
         return match (true) {
             $options->isEmpty(self::CASH) => null,
