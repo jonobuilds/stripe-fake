@@ -8,7 +8,7 @@ use Closure;
 use JonoBuilds\StripeFake\Exceptions\LiveKeyRefused;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
-use JonoBuilds\StripeFake\Pages\StripeJs;
+use JonoBuilds\StripeFake\Pages\ForBrowser;
 use SensitiveParameter;
 use stdClass;
 use Stripe\Exception\ApiConnectionException;
@@ -161,10 +161,11 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
     {
         return $this->reportingProblems(function () use ($code): string {
             $version = $this->events->latestVersion() ?? ApiVersion::newest();
+            $id = Id::make('req');
             try {
-                $body = $this->events->during(Id::make('req'), null, $version, fn (): array => $code($version));
+                $body = $this->events->during($id, null, $version, fn (): array => $code($version));
             } catch (StripeError $error) {
-                $body = ['error' => StripeJs::publicError($error->error)];
+                $body = ['error' => ForBrowser::error($error->loggedAs($id, $this->accounts->ownId(), false)->error)];
             }
 
             return $this->pages->in(json_encode($body, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));

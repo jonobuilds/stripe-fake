@@ -65,6 +65,7 @@ final class SetupIntents implements Endpoints
             automaticPaymentMethods: AutomaticPaymentMethods::from($params),
             account: $request->account(),
         );
+        $this->tokens->ensureFits($sent, $setup->automaticPaymentMethods);
         $setup->description = $params->string('description');
         $setup->metadata = $params->map('metadata');
 
@@ -145,6 +146,7 @@ final class SetupIntents implements Endpoints
         if ($setup->paymentMethod === null && ! $params->has('payment_method') && ! $params->has('payment_method_data')) {
             throw StripeError::unexpectedSetupState($setup, $version, 'This SetupIntent cannot be confirmed because it has no payment method.');
         }
+        $this->tokens->ensureFits($sent, $setup->automaticPaymentMethods);
         AutomaticPaymentMethods::ensureReturnUrl($setup->automaticPaymentMethods, $params);
         $types = $this->types($setup->types->with($params), $params);
         $setup->types = $types;

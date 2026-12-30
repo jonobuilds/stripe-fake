@@ -35,8 +35,9 @@ test('tells what is wrong with a card before it sends anything', async ({page, a
     await page.goto(app.address);
     await mountPayment(page, {clientSecret: payment.client_secret});
     const fields = paymentFields(page);
+    await expect.poll(() => page.evaluate(() => events.map(({name}) => name))).toEqual(['ready', 'change']);
 
-    expect((await confirm(page)).error).toEqual({type: 'validation_error', code: 'incomplete_number', message: 'Your card number is incomplete.'});
+    expect((await confirm(page)).error).toEqual({type: 'validation_error', code: 'incomplete_number', message: 'Your card number is incomplete.', extra_fields: {localized: true}});
     await expect(fields.getByText('Your security code is incomplete.')).toBeVisible();
     await fields.getByLabel('Card number').fill('4242424242424241');
     await expect(fields.getByText('Your card number is invalid.')).toBeVisible();
@@ -57,7 +58,7 @@ test('shows declined cards, those that are not for tests, and what the bank asks
 
     await fields.getByText('Fill in a test card').click();
     await fields.getByRole('button', {name: 'Has too little money'}).click();
-    expect((await confirm(page)).error).toMatchObject({type: 'card_error', code: 'card_declined', decline_code: 'insufficient_funds', payment_intent: {id: payment.id, status: 'requires_payment_method'}});
+    expect((await confirm(page)).error).toMatchObject({type: 'card_error', code: 'card_declined', decline_code: 'insufficient_funds', message: 'Your card has insufficient funds. Try a different card.', doc_url: 'https://stripe.com/docs/error-codes/card-declined', payment_intent: {id: payment.id, status: 'requires_payment_method', source: null}});
     await fields.getByLabel('Card number').fill('4111111111111111');
     expect((await confirm(page)).error).toMatchObject({type: 'card_error', decline_code: 'test_mode_live_card'});
 
@@ -272,7 +273,38 @@ test('says what an application does wrong', async ({page, app, fake}) => {
     expect(await thrown("stripe.elements().create('issuingCardPinDisplay')")).toContain('stripe-fake has no issuingCardPinDisplay Element');
     expect(await thrown("stripe.elements().create('card').mount('#none')")).toContain('applies to no DOM elements');
     expect(await thrown("await stripe.confirmPayment({elements: stripe.elements({mode: 'payment', amount: 100, currency: 'usd'}), confirmParams: {return_url: 'https://shop.example'}})")).toContain('You must pass in a clientSecret');
-    expect(await thrown(`await stripe.confirmPayment({elements: stripe.elements({clientSecret: '${payment.client_secret}'})})`)).toContain('return_url');
-    expect(await thrown('await stripe.createSource()')).toContain('does not support stripe.createSource()');
+    expect(await thrown(`await stripe.confirmPayment({elements: stripe.elements({clientSecret: '${payment.client_secret}'})})`)).toContain('should have a mounted Payment Element');
+    expect(await thrown(`await stripe.confirmPayment({clientSecret: '${payment.client_secret}'})`)).toContain('return_url');
+    expect(await thrown(`await stripe.handleCardAction('${payment.client_secret}')`)).toContain('does not require manual server-side confirmation');
+    expect(await thrown("stripe.elements({mode: 'payment', amount: 100, currency: 'usd', paymentMethodTypes: ['card']})")).toContain('allowedPaymentMethodTypes');
+    expect(await thrown("stripe.elements({mode: 'payment', currency: 'usd'})")).toContain('amount should be a number');
+    expect(await thrown('await stripe.createSource()')).toBe('VersionError: Unsupported on version [endive]: stripe.createSource');
     expect(await page.evaluate(() => Stripe('pk_test_shop').retrievePaymentIntent('pi_1_secret_2'))).toMatchObject({error: {type: 'invalid_request_error', code: 'resource_missing'}});
+});
+
+test('pays with a payment method by its ID, and without one says what is missing', async ({page, app, fake}) => {
+    const payment = await fake.post('payment_intents', {amount: 5000, currency: 'usd'});
+    await page.goto(app.address);
+    const [card, nothing, paid] = await page.evaluate(async (clientSecret) => {
+        const stripe = Stripe('pk_test_shop');
+
+        return [
+            await stripe.confirmCardPayment(clientSecret), await stripe.confirmPayment({clientSecret, redirect: 'if_required'}),
+            await stripe.confirmPayment({clientSecret, redirect: 'if_required', confirmParams: {payment_method: 'pm_card_visa'}}),
+        ];
+    }, payment.client_secret);
+    expect(card.error).toMatchObject({code: 'payment_intent_incompatible_payment_method', payment_intent: {id: payment.id}});
+    expect(nothing.error).toMatchObject({code: 'payment_intent_unexpected_state', message: 'A processing error occurred.', shouldRetry: false, payment_intent: {id: payment.id}});
+    expect(paid.paymentIntent.status).toBe('succeeded');
+});
+
+test('opens no way to pay by itself without a card, and asks iDEAL customers for their name', async ({page, app, fake}) => {
+    const payment = await fake.post('payment_intents', {amount: 5000, currency: 'eur', allowed_payment_method_types: ['ideal', 'bancontact']});
+    await page.goto(app.address);
+    await mountPayment(page, {clientSecret: payment.client_secret});
+    await expect.poll(() => page.evaluate(() => events.at(-1))).toEqual({name: 'change', elementType: 'payment', collapsed: true, complete: false, empty: true, value: {type: 'ideal'}});
+    expect((await confirm(page)).error).toMatchObject({type: 'validation_error', code: 'invalid_name_ideal'});
+    await paymentFields(page).getByLabel('Full name').fill('Ada Lovelace');
+    page.evaluate(() => stripe.confirmPayment({elements, confirmParams: {return_url: `${location.origin}/thanks`}})).catch(() => {});
+    await page.waitForURL(/authenticate/);
 });

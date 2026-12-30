@@ -82,7 +82,7 @@ it('shows a page no more than Stripe does', function () {
 
     expect($seen->headers['Access-Control-Allow-Origin'])->toBe('*')
         ->and($seen->body)->toContain($payment->id)->not->toContain('margin')
-        ->and($wrong['error']['code'])->toBe('resource_missing');
+        ->and($wrong['error'])->toMatchArray(['code' => 'payment_intent_invalid_parameter', 'param' => 'client_secret']);
 });
 
 it('finds the application by its publishable key', function () {
@@ -143,3 +143,52 @@ it('offers the ways to pay that the payment names and that fit its currency', fu
         ->and(pageGets($server, $asked + ['data' => ['type' => 'klarna', 'billing_details' => ['email' => 'ada@example.com', 'address' => ['country' => 'GB']]]])['paymentIntent']['next_action']['type'])->toBe('redirect_to_url')
         ->and(askAsPage($server, $asked + ['data' => ['type' => 'sofort']])->body)->toContain('sofort');
 });
+
+it('gives a page the errors that Stripe has for customers', function () {
+    $server = new Server;
+    $payment = askAsShop($server, 'POST', '/v1/payment_intents', ['amount' => 5000, 'currency' => 'usd']);
+    $asked = ['secret' => $payment->client_secret];
+
+    $declined = pageGets($server, ['do' => 'confirm'] + $asked + typedCard('4000000000000002'))['error'];
+    $unknown = pageGets($server, ['do' => 'retrieve', 'secret' => 'pi_unknown_secret_x'])['error'];
+    pageGets($server, ['do' => 'confirm'] + $asked + typedCard());
+    $again = pageGets($server, ['do' => 'confirm'] + $asked + typedCard())['error'];
+
+    expect($declined)->toMatchArray(['message' => 'Your card has been declined.', 'shouldRetry' => false, 'doc_url' => 'https://stripe.com/docs/error-codes/card-declined'])
+        ->and($declined['request_log_url'])->toStartWith('https://dashboard.stripe.com/')
+        ->and($declined['payment_intent']['last_payment_error']['payment_method'])->toBe($declined['payment_method'])
+        ->and($declined['payment_method'])->toHaveKey('shared_payment_granted_token')->not->toHaveKey('metadata')
+        ->and($declined['payment_method']['card'])->not->toHaveKey('fingerprint')
+        ->and($declined['payment_intent']['last_payment_error'])->toMatchArray(['message' => 'Your card was declined.', 'payment_method_type' => 'card'])
+        ->and($unknown)->toMatchArray(['code' => 'resource_missing', 'message' => "No such payment_intent: 'pi_unknown'"])
+        ->and($again)->toMatchArray(['code' => 'payment_intent_unexpected_state', 'message' => 'A processing error occurred.']);
+});
+
+it('shows a page less of a payment method than a server', function () {
+    $server = new Server;
+    askAsShop($server, 'GET', '/v1/customers');
+
+    $method = pageGets($server, ['do' => 'payment_method'] + typedCard())['paymentMethod'];
+    $token = pageGets($server, ['do' => 'confirmation_token'] + typedCard())['confirmationToken'];
+
+    expect($method)->not->toHaveKey('metadata')
+        ->and($method['card'])->not->toHaveKey('fingerprint')
+        ->and($method['card']['checks']['cvc_check'])->toBeNull()
+        ->and($token)->not->toHaveKey('mandate_data')
+        ->and($token['payment_method_preview']['card'])->not->toHaveKey('fingerprint');
+});
+
+it('refuses a confirmation token whose types the payment does not name', function (string $path, array $params) {
+    $server = new Server;
+    askAsShop($server, 'GET', '/v1/customers');
+    $usage = str_contains($path, 'setup') ? ['setup_future_usage' => 'off_session'] : [];
+    $token = pageGets($server, ['do' => 'confirmation_token', 'typesNamedBy' => 'allowed_payment_method_types', 'return_url' => 'https://shop.example'] + $usage + typedCard())['confirmationToken']['id'];
+    $ask = fn (array $more): Answer => $server->answer(new Request('POST', $path, ['authorization' => 'Bearer sk_test_pages', 'content-type' => 'application/x-www-form-urlencoded'], http_build_query(['confirm' => 'true', 'confirmation_token' => $token] + $params + $more)));
+
+    $automatic = $ask(['automatic_payment_methods' => ['enabled' => 'true']]);
+    $named = $ask(['allowed_payment_method_types' => ['card']]);
+
+    expect($automatic->status)->toBe(400)
+        ->and($automatic->body)->toContain('uses automatic payment methods')
+        ->and($named->status)->toBe(200, $named->body);
+})->with([['/v1/payment_intents', ['amount' => 5000, 'currency' => 'usd']], ['/v1/setup_intents', []]]);
