@@ -80,6 +80,33 @@ final class PhasePreviewStories
                 $plan([['price' => ['unit_amount' => 2000], 'trial' => true]], firstDays: 10);
                 $story->tell('within it', fn () => self::preview($story, ['schedule' => $schedule]));
             }),
+            'preview a phase with a fee' => self::story(function (Story $story, string $subscription, string $schedule, Closure $plan): void {
+                $fee = ['add_invoice_items' => [['price' => self::fee($story)]]];
+                foreach (['create_prorations', 'always_invoice', 'none'] as $proration) {
+                    $plan([['price' => ['unit_amount' => 2000], 'proration_behavior' => $proration] + $fee], firstDays: 10);
+                    $story->tell($proration, fn () => self::preview($story, ['schedule' => $schedule]));
+                }
+                $plan([['price' => ['unit_amount' => 3000], 'proration_behavior' => 'always_invoice'] + $fee], firstDays: 10);
+                $story->tell('only the fee', fn () => self::preview($story, ['schedule' => $schedule]));
+                $plan([['price' => self::YEARLY, 'days' => 400] + $fee], firstDays: 10);
+                $story->tell('another interval', fn () => self::preview($story, ['schedule' => $schedule]));
+                $plan([['price' => self::YEARLY, 'days' => 400] + $fee]);
+                $story->tell('another interval with the period', fn () => self::preview($story, ['schedule' => $schedule]));
+            }),
+            'preview a phase with a trial and a fee' => self::story(function (Story $story, string $subscription, string $schedule, Closure $plan): void {
+                $phase = ['price' => ['unit_amount' => 2000], 'trial' => true, 'add_invoice_items' => [['price' => self::fee($story)]]];
+                $plan([$phase]);
+                $story->tell('with the period', fn () => self::preview($story, ['schedule' => $schedule]));
+                $plan([$phase], firstDays: 10);
+                $story->tell('within it', fn () => self::preview($story, ['schedule' => $schedule]));
+            }),
+            'preview a trial after a trial' => self::story(function (Story $story, string $subscription, string $schedule, Closure $plan): void {
+                $end = $story->stripe->subscriptionSchedules->retrieve($schedule)->phases[0]->end_date;
+                $plan([['price' => ['unit_amount' => 1000], 'trial' => true, 'days' => 7]], first: ['trial_end' => $end]);
+                $story->tell('without a fee', fn () => self::preview($story, ['schedule' => $schedule]));
+                $plan([['price' => ['unit_amount' => 1000], 'trial' => true, 'days' => 7, 'add_invoice_items' => [['price' => self::fee($story)]]]], first: ['trial_end' => $end]);
+                $story->tell('with a fee', fn () => self::preview($story, ['schedule' => $schedule]));
+            }, ['trial_period_days' => 14]),
             'preview the phase after a trial' => self::story(function (Story $story, string $subscription, string $schedule, Closure $plan): void {
                 $story->tell('the same price', fn () => self::preview($story, ['schedule' => $schedule]));
                 $end = $story->stripe->subscriptionSchedules->retrieve($schedule)->phases[0]->end_date;

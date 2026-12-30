@@ -48,9 +48,8 @@ final readonly class PlanChanges
     public function ensurePossible(Subscription $changed, int $oldEnd, PlanChange $change, Parameters $params, ApiVersion $version): void
     {
         $this->ensureSameUsageType($changed, $change);
-        $isChanged = $this->changesPrice($changed->items, $change->items) || $change->restarts;
-        if ($changed->status === 'paused' && $isChanged) {
-            throw $params->unsupported('changing the items of a subscription that is paused');
+        if ($changed->status === 'paused') {
+            $this->ensureFitsPause($change, $params);
         }
         if (! in_array($changed->status, ['incomplete', 'unpaid'], true)) {
             return;
@@ -63,6 +62,23 @@ final readonly class PlanChanges
         }
         if ($lines !== [] || ($change->proration === 'always_invoice' && $items !== [])) {
             throw $params->unsupported('an invoice for a change of a subscription that is unpaid');
+        }
+    }
+
+    /**
+     * Its items can change, which costs nothing until it goes on. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/trials/free-trials#resume-a-paused-subscription
+     */
+    private function ensureFitsPause(PlanChange $change, Parameters $params): void
+    {
+        foreach (['cancel_at_period_end', 'proration_behavior', 'trial_end'] as $name) {
+            if ($params->has($name)) {
+                throw StripeError::billingRule("A paused subscription does not take {$name}. Resume it first.");
+            }
+        }
+        if ($change->restarts) {
+            throw StripeError::billingRule('The billing_cycle_anchor of a paused subscription cannot be now. Resume it first.');
         }
     }
 
@@ -89,6 +105,12 @@ final readonly class PlanChanges
             $this->billing->dropPendingUpdate($subscription, isInTime: true);
             $before->pendingUpdate = $before->goal = null;
         }
+        if ($subscription->status === 'paused') {
+            $subscription->items = $change->items;
+            $this->events->changed('customer.subscription.updated', $before, $subscription);
+
+            return false;
+        }
         if ($isInTrial) {
             return $this->applyInTrial($subscription, $before, $change, $isChanged, $params, $version);
         }
@@ -96,17 +118,52 @@ final readonly class PlanChanges
         $moved = $this->moveEnd($subscription, $before->periodEnd, $change->proration !== 'none', $version);
         [$prorations, $lines] = $this->prorate($subscription, $change, $version);
         $prorations = [...$moved, ...$prorations];
-        if ($lines !== [] || ($change->proration === 'always_invoice' && $prorations !== [])) {
-            $lines = [...$this->withWaiting($subscription, $prorations, $change, startsPeriod: $lines !== []), ...$lines];
+        $fees = self::feesNow($subscription, $change);
+        if ($this->isBilledNow($subscription, $change, $prorations, $lines)) {
+            $lines = [...$this->withWaiting($subscription, [...$fees, ...$prorations], $change, startsPeriod: $lines !== []), ...$lines];
 
-            return $this->bill($subscription, $before, $change, $lines, $prorations, $params, $version);
+            return $this->bill($subscription, $before, $change, $lines, [...$fees, ...$prorations], $params, $version);
         }
-        foreach ($prorations as $item) {
+        foreach ([...$fees, ...$prorations] as $item) {
             $this->billing->addItem($item);
         }
         $this->events->changed('customer.subscription.updated', $before, $subscription);
 
         return false;
+    }
+
+    /**
+     * Whether a change makes an invoice at once. The flexible billing mode does not make one for the fees of a phase alone. Checked in Stripe
+     * test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/prorations
+     *
+     * @param  list<InvoiceItem>  $prorations
+     * @param  list<InvoiceLine>  $lines  For a full period or a trial.
+     */
+    public function isBilledNow(Subscription $subscription, PlanChange $change, array $prorations, array $lines): bool
+    {
+        return $lines !== [] || ($change->proration === 'always_invoice' && ($prorations !== [] || ($change->fees !== [] && $subscription->isClassic())));
+    }
+
+    /**
+     * The fees of a phase that has just begun, for the period that the subscription is in. The classic billing mode gives them a whole
+     * period during a trial. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/subscription_schedules/create#create_subscription_schedule-phases-add_invoice_items
+     *
+     * @return list<InvoiceItem>
+     */
+    public static function feesNow(Subscription $subscription, PlanChange $change): array
+    {
+        foreach ($change->fees as $fee) {
+            $fee->subscription = $subscription;
+            $fee->period = $subscription->isClassic() && $subscription->status === 'trialing'
+                ? ['start' => $subscription->now(), 'end' => $change->items[0]->price->periodEnd($subscription->now())]
+                : ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd];
+        }
+
+        return $change->fees;
     }
 
     /**
@@ -356,12 +413,19 @@ final readonly class PlanChanges
             return $this->bill($subscription, $before, $change, $lines, [], $params, $version, endsTrial: true);
         }
         $oldEnd = $before->periodEnd;
+        if ($change->trialEnd !== null && $oldEnd <= $subscription->now()) { // The next phase of a schedule goes on with the trial. Checked in Stripe test mode on 2026-12-30.
+            $subscription->prolongTrial($change->trialEnd);
+            $fees = self::feesNow($subscription, $change);
+
+            return $this->bill($subscription, $before, $change, [...$this->withWaiting($subscription, $fees, $change, startsPeriod: true), ...$this->catalogue->invoiceLines($subscription)], $fees, $params, $version);
+        }
         if ($change->trialEnd !== null) {
             $subscription->moveTrialEnd($change->trialEnd);
         }
         // The flexible billing mode makes an invoice for the changed trial, also when it goes on because the subscription ends later.
-        // Checked in Stripe test mode on 2026-12-29.
-        if (! $subscription->isClassic() && ($isChanged || $change->trialEnd !== null || $subscription->periodEnd > $oldEnd)) {
+        // Checked in Stripe test mode on 2026-12-29. A schedule that makes it shorter makes none. Checked in Stripe test mode on 2026-12-30.
+        $isShorter = $change->isLater && $subscription->periodEnd < $oldEnd;
+        if (! $subscription->isClassic() && ($isChanged || ($change->trialEnd !== null && ! $isShorter) || $subscription->periodEnd > $oldEnd)) {
             $start = $isChanged ? $subscription->now() : min($oldEnd, $subscription->periodEnd);
 
             return $this->bill($subscription, $before, $change, $this->catalogue->invoiceLines($subscription, ['start' => $start, 'end' => $subscription->periodEnd]), [], $params, $version);

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
-use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use LogicException;
 
 /**
@@ -46,6 +45,10 @@ final readonly class Renewals
     /** The invoice for the next period, as it would be now. */
     private function upcoming(Subscription $subscription): Invoice
     {
+        $preview = $subscription->schedule === null ? null : $this->billing->lookAhead($subscription); // It can begin with a new phase.
+        if ($preview !== null) {
+            return $preview;
+        }
         $next = clone $subscription;
         $next->startNextPeriod();
 
@@ -203,9 +206,10 @@ final readonly class Renewals
      *
      * @link https://docs.stripe.com/billing/subscriptions/cancel#handle-invoice-items-when-canceling-subscriptions
      *
+     * @param  bool  $isForCard  Whether its trial ended without a card. Then the invoice counts as one that you made, and the subscription does not name it. Checked in Stripe test mode on 2026-12-30.
      * @return WebhookEvent customer.subscription.deleted
      */
-    public function end(Subscription $subscription): WebhookEvent
+    public function end(Subscription $subscription, bool $isForCard = false): WebhookEvent
     {
         $this->pass($subscription, $subscription->periodEnd - 1);
         $customer = $this->customer($subscription);
@@ -224,8 +228,9 @@ final readonly class Renewals
         if ($lines === []) {
             return $event;
         }
-        $invoice = Invoice::ofChange($subscription, $customer, 'subscription_cycle', $lines);
-        $subscription->latestInvoice = $invoice;
+        $invoice = Invoice::ofChange($subscription, $customer, $isForCard ? 'manual' : 'subscription_cycle', $lines);
+        $invoice->isApart = $isForCard;
+        $subscription->latestInvoice = $isForCard ? $subscription->latestInvoice : $invoice;
         $this->billing->addInvoice($invoice);
         if ($isCollected) {
             $invoice->collectLater();
@@ -245,11 +250,8 @@ final readonly class Renewals
     {
         $withoutCard = $this->card($subscription) === null ? $subscription->whenTrialEndsWithoutCard : null;
         $isSent = $subscription->collectionMethod === 'send_invoice';
-        if ($withoutCard === 'cancel' && ! $isSent && ! $subscription->endsWithPeriod() && $this->billing->waitingFor($subscription) !== []) {
-            throw new StripeFakeException("The subscription {$subscription->id} is cancelled because its trial ends without a payment method, while invoice items wait. Stripe then bills those on an invoice of their own, which stripe-fake does not support.");
-        }
         if ($subscription->endsWithPeriod() || ($withoutCard === 'cancel' && ! $isSent)) {
-            $this->end($subscription);
+            $this->end($subscription, isForCard: ! $subscription->endsWithPeriod());
         } elseif ($withoutCard === 'pause' && ! $isSent) {
             $before = clone $subscription;
             $subscription->pause();

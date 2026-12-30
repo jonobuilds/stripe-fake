@@ -488,6 +488,15 @@ final class Subscription
         $this->moveTrialEnd($end);
     }
 
+    /** Another trial follows the one that is over, without a new start. Checked in Stripe test mode on 2026-12-30. */
+    public function prolongTrial(int $end): void
+    {
+        $this->periodStart = $this->previousStart = $this->now();
+        $this->periods = 0;
+        $this->isTrialEndTold = false;
+        $this->moveTrialEnd($end);
+    }
+
     /** The trial ends at another time. */
     public function moveTrialEnd(int $end): void
     {

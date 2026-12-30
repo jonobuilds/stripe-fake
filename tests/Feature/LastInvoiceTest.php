@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Subscription;
@@ -125,12 +124,17 @@ it('collects nothing for the last invoice of a paused subscription', function (s
         ->and($invoice->amount_paid)->toBe(0);
 })->with([['void', 'void'], ['keep_as_draft', 'draft'], ['mark_uncollectible', 'uncollectible']])->with(['at once' => false, 'with a test clock' => true]);
 
-it('refuses to end a trial without a card while something else waits to be billed', function () {
+it('bills what waits when a trial ends without a card', function () {
     $customer = stripe()->customers->create()->id;
     $subscription = stripe()->subscriptions->create(['customer' => $customer, 'items' => [['price' => monthly()]], 'trial_period_days' => 5, 'trial_settings' => ['end_behavior' => ['missing_payment_method' => 'cancel']]]);
     stripe()->invoiceItems->create(['customer' => $customer, 'amount' => 250, 'currency' => 'gbp']);
 
-    expect(fn () => $this->fake->subscription($subscription->id)->trialEnds())->toThrow(StripeFakeException::class, 'invoice items wait');
+    $this->fake->subscription($subscription->id)->trialEnds();
+    $last = stripe()->invoices->all(['customer' => $customer])->data[0];
+
+    expect([$last->billing_reason, $last->total, $last->status])->toBe(['manual', 250, 'open'])
+        ->and(again($subscription)->status)->toBe('canceled')
+        ->and(again($subscription)->latest_invoice)->toBe($subscription->latest_invoice);
 });
 
 it('uses up a coupon with the last invoice', function () {

@@ -203,7 +203,6 @@ final class SubscriptionSchedules implements Endpoints
         $values['end_behavior'] = $given['end_behavior'] ?? $values['end_behavior'];
         if (isset($given['phases'])) {
             $values['phases'] = $this->newPhases($schedule, self::entries($given['phases']), $now, $request, $version);
-            $this->ensureSameTrial($schedule, $values['phases'], $now, $request);
         }
         if (! isset($given['phases'])) { // What is over is gone after any update. Checked with a test clock on 2026-12-30.
             $values['phases'] = array_values(array_filter(self::phasesOf($schedule), fn (array $phase): bool => self::endOf($phase) > $now));
@@ -227,26 +226,19 @@ final class SubscriptionSchedules implements Endpoints
     }
 
     /**
-     * Changing the trial of the phase that runs was not compared with Stripe.
+     * Another trial for the phase that runs begins, moves or ends the trial of the subscription at once. Checked in Stripe test mode on 2026-12-30.
      *
-     * @param  list<Phase>  $phases
+     * @link https://docs.stripe.com/billing/subscriptions/subscription-schedules#updating
+     *
+     * @param  Phase  $phase
+     * @return array{trial_end?: string}
      */
-    private function ensureSameTrial(Record $schedule, array $phases, int $now, RecordedRequest $request): void
+    private static function newTrial(Subscription $subscription, array $phase, int $now): array
     {
-        $subscription = $this->subscription($schedule);
-        if ($subscription === null) {
-            return;
-        }
         $current = $subscription->status === 'trialing' ? $subscription->trialEnd : null;
-        foreach ($phases as $phase) {
-            if (self::startOf($phase) > $now || self::endOf($phase) <= $now) {
-                continue;
-            }
-            $wanted = is_int($phase['trial_end'] ?? null) && $phase['trial_end'] > $now ? $phase['trial_end'] : null;
-            if ($wanted !== $current) {
-                throw UnsupportedRequest::detail($request->method, $request->path, 'another trial for the phase that runs');
-            }
-        }
+        $wanted = is_int($phase['trial_end'] ?? null) && $phase['trial_end'] > $now ? $phase['trial_end'] : null;
+
+        return $wanted === $current ? [] : ['trial_end' => $wanted === null ? 'now' : (string) $wanted];
     }
 
     /**
@@ -452,7 +444,7 @@ final class SubscriptionSchedules implements Endpoints
             $this->renewals->renew($subscription, atItsStart: fn () => $this->subscriptions->changeWithPeriod($subscription, $params, $this->fees($phase), $version));
         } else {
             $this->renewals->pass($subscription, $start);
-            $this->subscriptions->changeInSchedule($subscription, $params, $version);
+            $this->subscriptions->changeInSchedule($subscription, $params, $version, $this->fees($phase));
             $this->renewals->pass($subscription, max($start, $subscription->now()) + self::HOUR);
         }
     }
@@ -472,7 +464,7 @@ final class SubscriptionSchedules implements Endpoints
         $subscription->phaseEnd = self::endOf($phase);
         $this->isBusy = true;
         try {
-            $this->subscriptions->changeInSchedule($subscription, $this->changes($schedule, $phase, $subscription, $place) + ['proration_behavior' => $proration], $version);
+            $this->subscriptions->changeInSchedule($subscription, $this->changes($schedule, $phase, $subscription, $place) + ['proration_behavior' => $proration] + self::newTrial($subscription, $phase, $now), $version);
         } finally {
             $this->isBusy = false;
         }
@@ -799,9 +791,6 @@ final class SubscriptionSchedules implements Endpoints
             $trial = ($phase['trial'] ?? false) === true ? $end : (isset($phase['trial_end']) ? self::time($phase['trial_end'], $now ?? $this->now($schedule)) : null); // An update also takes now, so it comes as text.
             if ($trial !== null && ($trial <= $start || $trial > $end)) {
                 throw StripeError::billingRule('The trial_end of a phase has to be within that phase.'); // Checked in Stripe test mode on 2026-12-29.
-            }
-            if ($trial !== null && $place > 0 && (($phase['add_invoice_items'] ?? []) !== [] || ($phases[$place - 1]['trial_end'] ?? null) === $start)) {
-                throw $refuse('trial_end] with add_invoice_items or after another phases['.($place - 1).'][trial_end');
             }
             $fees = [];
             foreach (self::entries($phase['add_invoice_items'] ?? null) as $number => $fee) {

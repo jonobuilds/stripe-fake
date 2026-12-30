@@ -282,13 +282,16 @@ it('runs faster than the real time', function () {
 });
 
 it('stops when something cannot happen, and says so once', function () {
-    $subscription = subscribe(extra: ['trial_period_days' => 5, 'trial_settings' => ['end_behavior' => ['missing_payment_method' => 'cancel']], 'customer' => $customer = member(null)]);
-    stripe()->invoiceItems->create(['customer' => $customer, 'amount' => 700, 'currency' => 'gbp', 'subscription' => $subscription->id]);
+    $this->fake->chargesTax(20);
+    stripe()->customers->update($customer = member(), ['address' => ['country' => 'GB']]);
+    $price = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 1000, 'tax_behavior' => 'exclusive', 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => 'Plan']])->id;
+    stripe()->subscriptions->create(['customer' => $customer, 'items' => [['price' => $price]], 'automatic_tax' => ['enabled' => true]]);
+    stripe()->invoiceItems->create(['customer' => $customer, 'amount' => 700, 'currency' => 'gbp']);
     $this->fake->timeRuns(DAY);
-    Time::$skipped += 10;
+    Time::$skipped += 32;
 
-    expect(fn () => stripe()->customers->all())->toThrow(StripeFakeException::class, 'ends without a payment method')
-        ->and(stripe()->customers->all()->data)->toHaveCount(2)
+    expect(fn () => stripe()->customers->all())->toThrow(StripeFakeException::class, 'has no tax_behavior')
+        ->and(stripe()->customers->all()->data)->toHaveCount(1)
         ->and(StripeFake::finish())->toHaveCount(1);
 });
 

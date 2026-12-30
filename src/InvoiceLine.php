@@ -119,7 +119,7 @@ final class InvoiceLine
         $withoutTax = $this->amount() - $sums->inside($this->id);
         $discounts = array_map(fn (array $one): array => ['amount' => $one['amount'], 'discount' => $one['discount']->id], $sums->discounts[$this->id]);
         $item = $this->item instanceof InvoiceItem ? $this->item : null;
-        $subscription = $item?->isLeftOver && $this->subscription?->isClassic() ? null : $this->subscription;
+        $subscription = $invoice->isApart || ($item?->isLeftOver && $this->subscription?->isClassic()) ? null : $this->subscription;
         $ofSubscription = match (true) {
             $item === null => $this->item,
             $item->isLeftOver => null,

@@ -284,6 +284,9 @@ final readonly class PlanReader
         if (! $params->has($name)) {
             return [null, false];
         }
+        if ($subscription->status === 'paused') { // Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::billingRule('A paused subscription does not take trial_end. Resume it first.');
+        }
         $isInTrial = $subscription->status === 'trialing';
         if ($params->string($name) === 'now') {
             return [null, $isInTrial];

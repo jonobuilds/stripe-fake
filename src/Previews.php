@@ -25,7 +25,23 @@ final readonly class Previews implements Endpoints
 
     private const FOR_PREVIEW = ['billing_mode', ...self::DETAILS];
 
-    public function __construct(private Vault $vault, private Catalogue $catalogue, private Billing $billing, private PlanReader $reader, private PlanChanges $changes, private Periods $periods, private Discounts $discounts, private TaxRates $taxRates, private SubscriptionTerms $terms, private Library $library, private SubscriptionSchedules $schedules, private Subscriptions $subscriptions) {}
+    public function __construct(private Vault $vault, private Catalogue $catalogue, private Billing $billing, private PlanReader $reader, private PlanChanges $changes, private Periods $periods, private Discounts $discounts, private TaxRates $taxRates, private SubscriptionTerms $terms, private Library $library, private SubscriptionSchedules $schedules, private Subscriptions $subscriptions, Events $events)
+    {
+        $billing->onLookingAhead(fn (Subscription $subscription): Invoice => $this->next($subscription, $events->version()));
+    }
+
+    /**
+     * The next invoice of a subscription as it is, for the event that announces it.
+     *
+     * @link https://docs.stripe.com/api/events/types#event_types-invoice.upcoming
+     */
+    private function next(Subscription $subscription, ApiVersion $version): Invoice
+    {
+        $none = Parameters::ofPage(RecordedRequest::fromStripePhp('POST', '/v1/invoices/create_preview', [], [], 0));
+        $customer = $this->vault->customer($subscription->customer, $subscription->account) ?? throw StripeError::missingInvoiceCustomer();
+
+        return $this->ofChange(clone $subscription, $customer, $this->reader->change($subscription, $none, $version), $subscription, $none, '', $version, hasCoupon: false);
+    }
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -236,6 +252,9 @@ final readonly class Previews implements Endpoints
         if ($details->boolean("{$prefix}cancel_now")) {
             return $this->ofEnd($subscription, $customer, $change, $real, $details, $prefix);
         }
+        if ($real->status === 'paused') { // Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::nothingUpcoming();
+        }
         $subscription->automaticTax?->ensureFits($change->items, $subscription->taxRates);
         $oldEnd = $subscription->periodEnd;
         $this->terms->end($subscription, $details, $prefix);
@@ -309,11 +328,11 @@ final readonly class Previews implements Endpoints
                 $waiting = [...$waiting, ...$this->subscriptions->feesWithPeriod($subscription, $phase['fees'], $change->items, $version)];
                 break;
             }
-            if ($subscription->status === 'trialing') {
+            $change = $change->later($this->subscriptions->feesOf($subscription, $phase['fees'], $version));
+            if ($subscription->status === 'trialing') { // Another trial follows.
                 $subscription->items = $change->items;
-                if ($change->trialEnd !== null) {
-                    $subscription->moveTrialEnd($change->trialEnd);
-                }
+                $subscription->prolongTrial($change->trialEnd ?? $subscription->periodEnd);
+                $lines = [...$this->changes->withWaiting($subscription, [...PlanChanges::feesNow($subscription, $change), ...$new], $change, startsPeriod: true), ...$this->catalogue->invoiceLines($subscription)];
 
                 continue;
             }
@@ -325,8 +344,8 @@ final readonly class Previews implements Endpoints
             foreach ($subscription->isClassic() ? $prorations : [] as $item) { // There a credit does not name a line that is on no invoice yet.
                 $item->credits = array_filter($new, fn (InvoiceItem $other): bool => $item->credits?->isFor($other) === true) === [] ? $item->credits : null;
             }
-            $new = [...$new, ...$prorations];
-            if ($full !== [] || ($prorations !== [] && $change->proration === 'always_invoice')) {
+            $new = [...$new, ...PlanChanges::feesNow($subscription, $change), ...$prorations];
+            if ($this->changes->isBilledNow($subscription, $change, $prorations, $full)) {
                 $lines = [...$this->changes->withWaiting($subscription, $new, $change, startsPeriod: $full !== []), ...$full];
             }
         }

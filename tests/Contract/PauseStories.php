@@ -94,7 +94,29 @@ final class PauseStories
             };
         }
 
-        return $stories + ['resume and do not pay' => function (Story $story): void {
+        return $stories + ['change a paused subscription' => function (Story $story): void {
+            $stripe = $story->stripe;
+            $customer = $story->customer(null, hasClock: true);
+            $price = SubscriptionScenarios::price($stripe);
+            $subscription = $stripe->subscriptions->create(['customer' => $customer, 'items' => [['price' => $price]], 'trial_period_days' => 7, 'trial_settings' => ['end_behavior' => ['missing_payment_method' => 'pause']]]);
+            $id = $subscription->id;
+            $item = $subscription->items->data[0]->id;
+            $story->periodEnds($id, fn (SubscriptionTimes $times) => $times->trialEnds(), hoursLater: 0);
+            $change = ['items' => [['id' => $item, 'price' => SubscriptionScenarios::price($stripe, ['unit_amount' => 3000]), 'quantity' => 2]]];
+            foreach (['proration_behavior' => 'none', 'trial_end' => time() + 86400 * 30, 'cancel_at_period_end' => true] as $name => $value) {
+                $story->tell("with {$name}", fn () => $stripe->subscriptions->update($id, [$name => $value] + $change));
+            }
+            $story->tell('from now', fn () => $stripe->subscriptions->update($id, $change + ['billing_cycle_anchor' => Version::isBefore('2026-09-30.endive') ? 'now' : ['type' => 'now']]));
+            $story->tell('dearer', fn () => $stripe->subscriptions->update($id, $change));
+            $added = $story->tell('one more', fn () => $stripe->subscriptionItems->create(['subscription' => $id, 'price' => $price]));
+            $story->tell('more of it', fn () => $stripe->subscriptionItems->update($added->id, ['quantity' => 3]));
+            $story->tell('prorated', fn () => $stripe->subscriptionItems->update($added->id, ['quantity' => 4, 'proration_behavior' => 'always_invoice']));
+            $story->tell('taken away', fn () => $stripe->subscriptionItems->delete($added->id));
+            PlanStories::look($story, 'after that', $id);
+            $story->chooseCard('pm_card_visa');
+            $story->tell('resumed', fn () => $stripe->subscriptions->resume($id));
+            PlanStories::look($story, 'resumed', $id);
+        }, 'cancel after a trial while items wait' => self::itemsWait(2000), 'cancel after a trial while a credit waits' => self::itemsWait(-2000), 'resume and do not pay' => function (Story $story): void {
             $stripe = $story->stripe;
             $customer = $story->customer(null, hasClock: true);
             $id = $stripe->subscriptions->create(['customer' => $customer, 'items' => [['price' => SubscriptionScenarios::price($stripe)]], 'trial_period_days' => 7, 'trial_settings' => ['end_behavior' => ['missing_payment_method' => 'pause']]])->id;
@@ -103,6 +125,25 @@ final class PauseStories
             $story->daysPass(1, $id, fn (SubscriptionTimes $times) => $times->expires());
             PlanStories::look($story, 'after a day', $id);
         }];
+    }
+
+    /**
+     * A trial ends without a card, and with it the subscription.
+     *
+     * @return Closure(Story): void
+     */
+    private static function itemsWait(int $amount): Closure
+    {
+        return function (Story $story) use ($amount): void {
+            $stripe = $story->stripe;
+            $customer = $story->customer(null, hasClock: true);
+            $id = $stripe->subscriptions->create(['customer' => $customer, 'items' => [['price' => SubscriptionScenarios::price($stripe)]], 'trial_period_days' => 7, 'trial_settings' => ['end_behavior' => ['missing_payment_method' => 'cancel']]])->id;
+            $stripe->invoiceItems->create(['customer' => $customer, 'currency' => 'gbp', 'amount' => 700, 'description' => 'Of the customer']);
+            $stripe->invoiceItems->create(['customer' => $customer, 'subscription' => $id, 'currency' => 'gbp', 'amount' => $amount, 'description' => 'Of the subscription']);
+            $story->periodEnds($id, fn (SubscriptionTimes $times) => $times->trialEnds());
+            PlanStories::look($story, 'after the trial', $id);
+            $story->tell('invoices', fn () => $stripe->invoices->all(['customer' => $customer]));
+        };
     }
 
     /** @return array<string, Closure(Story): void> */
@@ -129,6 +170,7 @@ final class PauseStories
             'bill on another day with a coupon' => ['billing_cycle_anchor' => 10, 'coupon' => 50],
             'bill on another day with a coupon for one invoice' => ['billing_cycle_anchor' => 10, 'coupon' => 50, 'duration' => 'once'],
             'bill on another day with a fee' => ['billing_cycle_anchor' => 10, 'fee' => 1500],
+            'bill on another day with a fee and nothing before' => ['billing_cycle_anchor' => 10, 'fee' => 1500, 'proration_behavior' => 'none'],
         ] + (Version::isBefore('2023-10-16') ? [] : ['bill on the first of the month' => ['billing_cycle_anchor_config' => ['day_of_month' => 1]], 'bill on a day and time' => ['billing_cycle_anchor_config' => ['day_of_month' => 31, 'hour' => (int) gmdate('G', time()), 'minute' => (int) gmdate('i', time()), 'second' => 0]]]) as $name => $params) {
             $stories[$name] = function (Story $story) use ($params): void {
                 $stripe = $story->stripe;
