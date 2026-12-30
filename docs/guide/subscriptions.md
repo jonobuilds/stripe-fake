@@ -140,6 +140,10 @@ $stripe->subscription($subscription->id)->ends(); // canceled
 
 What was used, and prorations that waited, are billed on a last invoice.
 
+### The dates of events
+
+The webhook events of these methods carry the day on which they happen, like the invoices they are about. After `renews()`, `created` of `invoice.paid` is a month later than today. Events about customers with a [test clock](#test-clocks) carry the real time, as at Stripe.
+
 ### Every step
 
 | Method | What happens | Status after it |
@@ -177,7 +181,7 @@ $client->subscriptions->update($subscription->id, [
 
 With `pending_if_incomplete`, a payment that fails leaves the old plan in place. The customer has 23 hours to pay the invoice. To let that time run out, use `$stripe->subscription($subscription->id)->expires()`.
 
-To find out beforehand what a change will cost, use `invoices->createPreview()`, or `invoices->upcoming()` before stripe-php 17. A preview can also show what it costs to end the subscription, with `cancel_at`, `cancel_at_period_end` or `cancel_now`.
+To find out beforehand what a change will cost, use `invoices->createPreview()`, or `invoices->upcoming()` before stripe-php 17. A preview can also show what it costs to end the subscription, with `cancel_at`, `cancel_at_period_end` or `cancel_now`. To preview a change that is planned for later, see [Schedules](#schedules).
 
 You can also pause and resume subscriptions, set them to end on a date, add discounts and tax rates, and send their invoices by email.
 
@@ -189,6 +193,16 @@ A subscription schedule changes a subscription in phases. Use the `subscriptionS
 $stripe->subscriptionSchedule($schedule->id)->starts();
 $stripe->subscriptionSchedule($schedule->id)->phaseEnds();
 ```
+
+To find out what the customer will pay next, preview the schedule. When its next phase begins before or with the next invoice, the preview includes what that phase changes:
+
+```php
+$preview = $client->invoices->createPreview(['schedule' => $schedule->id]);
+
+$preview->total; // the price of the next phase
+```
+
+A preview of the subscription itself gives the same answer. A schedule that has not started yet previews its first invoice.
 
 ## Billing modes
 
