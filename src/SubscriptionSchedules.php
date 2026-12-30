@@ -566,7 +566,7 @@ final class SubscriptionSchedules implements Endpoints
         $days = self::named($phase['invoice_settings'] ?? null)['days_until_due'] ?? self::named($settings['invoice_settings'] ?? null)['days_until_due'] ?? null;
 
         return [
-            'automatic_tax' => ['enabled' => self::isTaxed($phase, $settings) ? 'true' : 'false'],
+            'automatic_tax' => self::taxTerms($phase, $settings),
             'collection_method' => $method,
             'days_until_due' => $method === 'send_invoice' ? $days : null,
             'default_payment_method' => $phase['default_payment_method'] ?? $settings['default_payment_method'] ?? null,
@@ -723,10 +723,10 @@ final class SubscriptionSchedules implements Endpoints
         $tax = self::tax($subscription->automaticTax, $subscription->taxStoppedFor);
         $shown = self::named($phase['automatic_tax'] ?? $schedule->map('default_settings')['automatic_tax'] ?? null);
 
-        return ($shown['enabled'] ?? false) !== $tax['enabled'] || ($tax['disabled_reason'] !== null && $tax['disabled_reason'] !== ($shown['disabled_reason'] ?? null));
+        return ($shown['enabled'] ?? false) !== $tax['enabled'] || ($shown['liability'] ?? null) !== $tax['liability'] || ($tax['disabled_reason'] !== null && $tax['disabled_reason'] !== ($shown['disabled_reason'] ?? null));
     }
 
-    /** @return array{disabled_reason: string|null, enabled: bool, liability: array{type: string}|null} */
+    /** @return array{disabled_reason: string|null, enabled: bool, liability: array{type: string, account?: string}|null} */
     private static function tax(?AutomaticTax $tax, ?string $stoppedFor = null): array
     {
         $shown = AutomaticTax::show($tax, $stoppedFor);
@@ -743,6 +743,21 @@ final class SubscriptionSchedules implements Endpoints
     private static function isTaxed(array $phase, array $settings): bool
     {
         return (self::named($phase['automatic_tax'] ?? $settings['automatic_tax'] ?? null)['enabled'] ?? false) === true;
+    }
+
+    /**
+     * @param  Phase  $phase
+     * @param  array<array-key, mixed>  $settings
+     * @return array<string, mixed>
+     */
+    private static function taxTerms(array $phase, array $settings): array
+    {
+        if (! self::isTaxed($phase, $settings)) {
+            return ['enabled' => 'false'];
+        }
+        $liability = self::named($phase['automatic_tax'] ?? $settings['automatic_tax'] ?? null)['liability'] ?? null;
+
+        return ['enabled' => 'true'] + (is_array($liability) ? ['liability' => $liability] : []);
     }
 
     /**

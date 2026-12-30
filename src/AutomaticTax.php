@@ -18,16 +18,17 @@ use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 final readonly class AutomaticTax
 {
     /**
-     * @param  array{country: string, state: string|null, source: string}|null  $place  Null when Stripe cannot tell where the customer is.
+     * @param  array{country: string, state: string|null, city: string|null, source: string}|null  $place  Null when Stripe cannot tell where the customer is.
      * @param  string  $exempt  The tax_exempt of the customer.
      * @param  bool  $hasCountry  Whether Stripe at least knows the country.
+     * @param  string|null  $liable  The connected account that owes the tax. Your own account when null.
      */
-    public function __construct(private Tax $tax, private ?array $place = null, private string $exempt = 'none', private bool $hasCountry = false) {}
+    public function __construct(private Tax $tax, private ?array $place = null, private string $exempt = 'none', private bool $hasCountry = false, private ?string $liable = null) {}
 
     /** @param  string|null  $card  What pays for it. The default card of the customer when null. */
     public function at(Customer $customer, ?string $card = null): self
     {
-        return new self($this->tax, $this->tax->locate($customer, $card), $customer->taxExempt, $this->tax->hasCountry($customer, $card));
+        return new self($this->tax, $this->tax->locate($customer, $card), $customer->taxExempt, $this->tax->hasCountry($customer, $card), $this->liable);
     }
 
     /**
@@ -38,7 +39,13 @@ final readonly class AutomaticTax
      */
     public function entered(?array $shipping, ?array $billing, string $exempt = 'none'): self
     {
-        return new self($this->tax, $this->tax->place($shipping, 'shipping_destination') ?? $this->tax->place($billing, 'billing_address'), $exempt);
+        return new self($this->tax, $this->tax->place($shipping, 'shipping_destination') ?? $this->tax->place($billing, 'billing_address'), $exempt, liable: $this->liable);
+    }
+
+    /** @param  string|null  $liable  The connected account that owes the tax from now on. */
+    public function owedBy(?string $liable): self
+    {
+        return new self($this->tax, $this->place, $this->exempt, $this->hasCountry, $liable);
     }
 
     public function isLocated(): bool
@@ -119,9 +126,8 @@ final readonly class AutomaticTax
         }
         $behaviour = $this->tax->behaviour($behaviour, $currency, $account)
             ?? throw new StripeFakeException("{$what} has no tax_behavior, and is on something with automatic tax. stripe-fake does not support that.");
-        $reason = $this->tax->reason($this->place['country'], $code, $this->exempt);
 
-        return ['rate' => $this->tax->rateOf($this->place, $behaviour === 'inclusive', $reason, $code, $account), 'reason' => $reason];
+        return $this->tax->on($this->place, $behaviour === 'inclusive', $code, $this->exempt, $account);
     }
 
     /**
@@ -129,7 +135,7 @@ final readonly class AutomaticTax
      *
      * @param  string|null  $stoppedFor  Why Stripe switched it off by itself.
      * @param  bool  $isEmpty  Whether there is nothing to tax yet, for which Stripe needs only the country. Checked in Stripe test mode on 2026-12-29.
-     * @return array{enabled: bool, status: string|null, disabled_reason: string|null, liability: array{type: string}|null, provider: string|null}
+     * @return array{enabled: bool, status: string|null, disabled_reason: string|null, liability: array{type: string, account?: string}|null, provider: string|null}
      */
     public static function show(?self $tax, ?string $stoppedFor = null, bool $isEmpty = false): array
     {
@@ -137,7 +143,7 @@ final readonly class AutomaticTax
             'enabled' => $tax !== null,
             'status' => $tax === null ? null : ($tax->isLocated() || ($isEmpty && $tax->hasCountry) ? 'complete' : 'requires_location_inputs'),
             'disabled_reason' => $tax === null ? $stoppedFor : null,
-            'liability' => $tax === null ? null : ['type' => 'self'],
+            'liability' => $tax === null ? null : ($tax->liable === null ? ['type' => 'self'] : ['account' => $tax->liable, 'type' => 'account']),
             'provider' => $tax === null ? null : 'stripe',
         ];
     }

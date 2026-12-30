@@ -335,7 +335,7 @@ final readonly class Sums
         $groups = $taxes = [];
         foreach ($lines as $id => $line) {
             $taxes[$id] = [['rate' => $line['rate'], 'amount' => 0, 'taxable' => 0, 'reason' => $line['reason']]];
-            if ($line['reason'] === 'standard_rated') {
+            if (in_array($line['reason'], Tax::TAXED, true)) {
                 $groups[$line['rate']->id.($line['amount'] < 0 ? '-' : '+')][$id] = $line['amount'];
             }
         }
@@ -354,7 +354,7 @@ final readonly class Sums
                     'rate' => $rate,
                     'amount' => $tax + ($place++ < abs($difference) ? $difference <=> 0 : 0),
                     'taxable' => $rate->is('inclusive') ? self::divided($amounts[$id], self::PARTS, $whole) : $amounts[$id],
-                    'reason' => 'standard_rated',
+                    'reason' => $lines[$id]['reason'],
                 ]];
             }
         }

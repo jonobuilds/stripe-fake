@@ -254,12 +254,22 @@ final readonly class Previews implements Endpoints
         if (! $params->has('customer_details')) {
             return $customer;
         }
-        $details = $params->nested('customer_details', ['address', 'shipping', 'tax', 'tax_exempt']);
+        $details = $params->nested('customer_details', ['address', 'shipping', 'tax', 'tax_exempt', 'tax_ids']);
         $described = $customer === null ? new Customer($account) : clone $customer;
         $described->address = $details->has('address') ? Customers::address($details) : $described->address;
         $described->shipping = Customers::shipping($described, $details);
         $described->ipAddress = $details->nested('tax', ['ip_address'])->notEmpty('ip_address') ?? $described->ipAddress;
         $described->taxExempt = $details->oneOf('tax_exempt', ['exempt', 'none', 'reverse']) ?? $described->taxExempt;
+        if ($details->has('tax_ids')) {
+            if ($details->isEmpty('tax_ids')) {
+                throw StripeError::emptyParameter('customer_details[tax_ids]');
+            }
+            $ids = array_map(fn (Parameters $one): Record => new Record('tax_id', '', $account, ['type' => $one->required('type'), 'value' => $one->required('value')]), $details->each('tax_ids', ['type', 'value']));
+            foreach ($ids as $place => $id) {
+                TaxIds::ensureValid((string) $id->text('type'), (string) $id->text('value'), "customer_details[tax_ids][{$place}][value]");
+            }
+            $described->taxIds = fn (): array => $ids; // They take the place of those that the customer has. Checked in Stripe test mode on 2026-12-30.
+        }
 
         return $described;
     }
