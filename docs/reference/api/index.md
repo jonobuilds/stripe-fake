@@ -100,10 +100,13 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | [`verification()`](./other-products#verification) and [`verificationFlow()`](./other-products#verification-flow) | A person proves who they are to Identity, or fails to. |
 | [`issuedCard()`](./other-products#issued-card) and [`issuedDispute()`](./other-products#issued-dispute) | Someone pays with a card of Issuing, and disputes are decided. |
 | [`asksAboutPurchases()`](./other-products#asks-about-purchases) and [`challengesFraud()`](./other-products#challenges-fraud) | Every purchase asks your application, or the cardholder. |
+| [`checksCardholders()`](./other-products#checks-cardholders) | Stripe looks for what the terms for cardholders need. |
 | [`issuedCardholder()`](./other-products#issued-cardholder) | Stripe needs something from a person who has a card. |
 | [`banksWith()`](./other-products#banks-with) | Payouts go to a financial account of Treasury. |
 | [`connectBank()`](./other-products#connect-bank) and [`connectedBank()`](./other-products#connected-bank) | A customer connects a bank account, and the bank answers. |
 | [`reportRun()`](./other-products#report-run) and [`runScheduledQuery()`](./other-products#run-scheduled-query) | A financial report or a query of Sigma is ready. |
+| [`fileContent()`](./other-products#file-content) | What is in a file, such as the CSV of a report. |
+| [`hasSavedQuery()`](./other-products#has-saved-query) | Someone saved a query of Sigma in the Dashboard. |
 | [`reportType()`](./other-products#report-type) | Stripe has data for a report, or not. |
 | [`climateOrder()`](./other-products#climate-order) | Carbon removal is delivered, delayed or cancelled. |
 | [`climateProduct()`](./other-products#climate-product) and [`addClimateProduct()`](./other-products#add-climate-product) | Carbon removal sells out, changes its price or is new. |
@@ -115,7 +118,7 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | [`connectAccount()`](./connect#connect-account) | A connected account that is ready before the test. |
 | [`connectedAccount()`](./connect#connected-account) | The owner of an account finishes onboarding or disconnects. |
 | [`hasFinancialAccount()`](./v2#has-financial-account) | A financial account to pay other people from. |
-| [`hasExchangeRate()`](./v2#has-exchange-rate) | The rate for payouts that change the currency. |
+| [`hasExchangeRate()`](./v2#has-exchange-rate) | The rate for payouts and purchases that change the currency. |
 | [`hasPayoutFee()`](./v2#has-payout-fee) | What Stripe charges for a payout. |
 | [`payoutIntent()`](./v2#payout-intent), [`outboundPayment()`](./v2#outbound-payment) and [`inboundTransfer()`](./v2#inbound-transfer) | What the bank does with money in and out of it. |
 | [`catalogueImport()`](./v2#catalogue-import) | What Stripe finds in an import file. |

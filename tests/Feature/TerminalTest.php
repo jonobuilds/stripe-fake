@@ -256,3 +256,141 @@ it('keeps a payment in person apart from one online', function () {
 
     expect(thrownBy(fn () => stripe()->paymentIntents->confirm($payment, ['payment_method' => 'pm_card_visa'])))->toBeInstanceOf(InvalidRequestException::class);
 });
+
+function chargedOn(string $payment, string $type = 'card_present'): mixed
+{
+    return stripe()->paymentIntents->retrieve($payment, ['expand' => ['latest_charge']])->latest_charge->payment_method_details->{$type};
+}
+
+// https://docs.stripe.com/terminal/features/saving-payment-details/save-after-payment
+it('saves a card of Interac when it belongs to Visa as well', function (?string $number, ?string $brand) {
+    $reader = till();
+    $customer = stripe()->customers->create()->id;
+    $payment = inPerson(['currency' => 'cad', 'customer' => $customer, 'setup_future_usage' => 'off_session', ...methodTypes('interac_present')]);
+    onReader($reader, 'process_payment_intent', ['payment_intent' => $payment, 'process_config' => ['allow_redisplay' => 'always']]);
+    $this->fake->reader($reader)->presentsCard($number);
+    $paid = chargedOn($payment, 'interac_present');
+
+    expect($paid->network)->toBe('interac')
+        ->and($paid->generated_card === null)->toBe($brand === null)
+        ->and($brand === null ? null : stripe()->paymentMethods->retrieve($paid->generated_card)->card->brand)->toBe($brand);
+
+    // The same card has to be there for the refund.
+    onReader($reader, 'refund_payment', ['payment_intent' => $payment]);
+    expect($this->fake->reader($reader)->presentsCard()->type)->toBe('terminal.reader.action_succeeded');
+})->with([['4242424242424242', 'visa'], [null, null]])->skip(Version::isBefore('2024-09-30.acacia'), 'A payment on a reader saves its card from 2024-09-30.acacia on.');
+
+// https://docs.stripe.com/terminal/payments/regional?integration-country=AU#routing-multi-network-debit-cards
+it('sends an Australian card through eftpos or through its brand', function (string $number, array $extra, ?string $chosen, string $network, string $status) {
+    $reader = till();
+    onReader($reader, 'process_payment_intent', ['payment_intent' => $payment = inPerson(['currency' => 'aud', ...$extra])]);
+    $this->fake->reader($reader)->presentsCard($number, network: $chosen);
+
+    expect(chargedOn($payment)->network)->toBe($network)
+        ->and(stripe()->paymentIntents->retrieve($payment)->status)->toBe($status);
+})->with(function () {
+    $options = fn (array $options): array => ['payment_method_options' => ['card_present' => $options]];
+    $both = '4000050360000001';
+    yield 'eftpos by default' => [$both, [], null, 'eftpos_au', 'succeeded'];
+    yield 'chosen by the customer' => [$both, [], 'visa', 'visa', 'succeeded'];
+    yield 'international' => [$both, $options(['routing' => ['requested_priority' => 'international']]), 'eftpos_au', 'visa', 'succeeded'];
+    yield 'domestic' => [$both, $options(['routing' => ['requested_priority' => 'domestic']]), 'visa', 'eftpos_au', 'succeeded'];
+    yield 'waits with Visa' => [$both, $options(['capture_method' => 'manual_preferred']), null, 'visa', 'requires_capture'];
+    yield 'eftpos does not wait' => [$both, $options(['capture_method' => 'manual_preferred', 'routing' => ['requested_priority' => 'domestic']]), null, 'eftpos_au', 'succeeded'];
+    yield 'manual' => [$both, ['capture_method' => 'manual'], null, 'visa', 'requires_capture'];
+    yield 'eftpos alone' => ['6280000360000978', $options(['capture_method' => 'manual_preferred']), null, 'eftpos_au', 'succeeded'];
+    yield 'eftpos alone cannot wait' => ['6280000360000978', ['capture_method' => 'manual'], null, 'eftpos_au', 'requires_payment_method'];
+})->skip(Version::isBefore('2024-04-10'), 'routing came with 2024-04-10.');
+
+// https://docs.stripe.com/terminal/features/mail-telephone-orders/overview
+it('takes a card number that is typed in on a reader', function () {
+    $reader = till();
+    $payment = stripe()->paymentIntents->create(['amount' => 1000, 'currency' => 'gbp', ...methodTypes('card')])->id;
+    $process = fn (array $config = []) => onReader($reader, 'process_payment_intent', ['payment_intent' => $payment] + $config);
+    expect($process)->toThrow(InvalidRequestException::class, 'card_present');
+    $process(['process_config' => ['moto' => true]]);
+    expect(fn () => $this->fake->reader($reader)->presentsCard())->toThrow(StripeFakeException::class, 'process_config[moto]')
+        ->and($this->fake->reader($reader)->typesCard('4000000000000002')->type)->toBe('terminal.reader.action_failed');
+
+    $process(['process_config' => ['moto' => true]]);
+    expect($this->fake->reader($reader)->typesCard()->type)->toBe('terminal.reader.action_succeeded')
+        ->and(chargedOn($payment, 'card')->last4)->toBe('4242');
+});
+
+it('saves a card number that is typed in on a reader', function () {
+    $reader = till();
+    $customer = stripe()->customers->create()->id;
+    $setup = stripe()->setupIntents->create(['customer' => $customer, ...methodTypes('card')])->id;
+    onReader($reader, 'process_setup_intent', ['setup_intent' => $setup, 'allow_redisplay' => 'always', 'process_config' => ['moto' => true]]);
+    stripe()->testHelpers->terminal->readers->presentPaymentMethod($reader, ['type' => 'card', 'card' => ['number' => '5555555555554444', 'exp_month' => 5, 'exp_year' => (int) date('Y') + 2, 'cvc' => '123']]);
+    $saved = stripe()->paymentMethods->retrieve(stripe()->setupIntents->retrieve($setup)->payment_method);
+
+    expect([$saved->type, $saved->customer, $saved->card->last4, $saved->card->exp_month])->toBe(['card', $customer, '4444', 5]);
+})->skip(Version::isBefore('2025-08-27'), 'The test helper takes a typed card since 2025-08-27.basil.');
+
+// Checked in Stripe test mode on 2026-12-30.
+it('leaves the refunds of the Terminal SDK to that', function () {
+    expect(fn () => stripe()->request('post', '/v1/terminal/refunds', [], []))->toThrow(InvalidRequestException::class, 'session key');
+});
+
+it('knows the provinces of Italy and Spain and the areas of Hong Kong', function (string $country, string $state, bool $isKnown) {
+    $create = fn () => stripe()->terminal->locations->create(['display_name' => 'Shop', 'address' => ['line1' => '1', 'city' => 'City', 'country' => $country, 'state' => $state] + ($country === 'HK' ? [] : ['postal_code' => '28001'])]);
+    $isKnown ? expect($create()->address->state)->toBe($state) : expect($create)->toThrow(InvalidRequestException::class, 'state or province');
+})->with([['IT', 'RM', true], ['IT', 'Forlì-Cesena', true], ['IT', 'Rome', false], ['ES', 'málaga', true], ['ES', 'XX', false], ['HK', 'Kowloon', true], ['HK', 'KO', false]]);
+
+/** The file of an app, with nothing in it but its version. */
+function androidApp(int $code, string $name): string
+{
+    $text = fn (string $one): string => pack('v', strlen($one)).mb_convert_encoding($one, 'UTF-16LE').pack('v', 0);
+    $texts = [$text($name), $text('manifest')];
+    $pool = pack('V2', 0, strlen($texts[0])).implode('', $texts);
+    $pool = str_pad($pool, (int) ceil(strlen($pool) / 4) * 4, "\0");
+    $attribute = fn (int $attribute, int $type, int $value): string => pack('V3vCCV', 0xFFFFFFFF, $attribute, $type === 3 ? $value : 0xFFFFFFFF, 8, 0, $type, $value);
+    $chunk = fn (int $type, string $rest, int $header): string => pack('vvV', $type, $header, 8 + strlen($rest)).$rest;
+    $manifest = $chunk(3, $chunk(1, pack('V5', 2, 0, 0, 36, 0).$pool, 28)
+        .$chunk(0x180, pack('V2', 0x0101021B, 0x0101021C), 8)
+        .$chunk(0x102, pack('V4v6', 1, 0xFFFFFFFF, 0xFFFFFFFF, 1, 20, 20, 2, 0, 0, 0).$attribute(0, 0x10, $code).$attribute(1, 3, 0), 16), 8);
+    $packed = gzdeflate($manifest);
+    $file = 'AndroidManifest.xml';
+    $about = pack('v5V3v2', 20, 0, 8, 0, 0, crc32($manifest), strlen($packed), strlen($manifest), strlen($file), 0);
+    $local = "PK\3\4{$about}{$file}{$packed}";
+    $central = "PK\1\2".pack('v', 20).$about.pack('v3V2', 0, 0, 0, 0, 0).$file;
+
+    return $local.$central."PK\5\6".pack('v4V2v', 0, 0, 1, 1, strlen($central), strlen($local), 0);
+}
+
+it('reads the version of an app from its file', function () {
+    $path = tempnam(sys_get_temp_dir(), 'apk').'.apk';
+    file_put_contents($path, androidApp(42, '1.4.2'));
+    $ask = fn (string $path, array $params) => stripe()->request('post', "/v1/terminal/{$path}", $params, []);
+    $app = $ask('device_assets', ['name' => 'Till', 'type' => 'android_apk', 'android_apk' => ['package_name' => 'com.example.till']])->id;
+    $file = stripe()->files->create(['purpose' => 'dispute_evidence', 'file' => fopen($path, 'r')])->id;
+    unlink($path);
+    $version = $ask('device_asset_versions', ['device_asset' => $app, 'file' => $file, 'compatible_device_types' => ['stripe_s700']]);
+
+    expect([$version->android_apk->version_code, $version->android_apk->version_name])->toBe([42, '1.4.2']);
+})->skip(Version::isBefore('2026-12-16.endive'), 'Apps came later.');
+
+it('counts the readers that installed an app', function () {
+    $ask = fn (string $path, array $params = [], string $method = 'post') => stripe()->request($method, "/v1/terminal/{$path}", $params, []);
+    $file = stripe()->files->create(['purpose' => 'dispute_evidence', 'file' => fopen(__FILE__, 'r')])->id;
+    $app = $ask('device_assets', ['name' => 'Till', 'type' => 'android_apk', 'android_apk' => ['package_name' => 'com.example.till']])->id;
+    $version = $ask('device_asset_versions', ['device_asset' => $app, 'file' => $file, 'compatible_device_types' => ['stripe_s700']])->id;
+    $this->fake->appReview($version)->approves();
+    $group = $ask('device_deploy_groups', ['name' => 'Alpha', 'compatible_device_types' => ['stripe_s700']])->id;
+    $place = stripe()->terminal->locations->create(['display_name' => 'Shop', 'address' => ['line1' => '1 High Street', 'city' => 'Leeds', 'postal_code' => 'LS1 1AA', 'country' => 'GB']])->id;
+    $ask("locations/{$place}", ['device_deploy_groups' => [$group]]);
+    $readers = array_map(fn (string $code) => stripe()->terminal->readers->create(['registration_code' => $code, 'location' => $place])->id, ['simulated-s700', 'simulated-s700', 'simulated-s700', 'simulated-wpe']);
+    $this->fake->reader($readers[2])->goesOffline();
+    $plan = $ask('deploy_plans', ['device_deploy_group' => $group, 'device_asset_versions_to_install' => [$version], 'mandatory_update_configuration' => ['type' => 'immediate'], 'rollout_percentages' => [10, 100]])->id;
+    $installed = fn ($plan) => $plan->install_deploy_statuses[0]->progress->toArray();
+
+    expect($installed($ask("deploy_plans/{$plan}/activate")))->toBe(['applied' => 1, 'error' => 0, 'pending' => 2, 'served' => 0]);
+    $all = $ask("deploy_plans/{$plan}/advance", ['target_rollout_percentage' => 100]);
+    expect($installed($all)['applied'])->toBe(2)
+        ->and([$all->total_device_count, $all->current_rollout_stage->served_device_count, $all->current_rollout_stage->cumulative_served_device_count])->toBe([3, 1, 2]);
+
+    $this->fake->reader($readers[2])->comesOnline();
+    expect($installed($ask("deploy_plans/{$plan}", [], 'get'))['applied'])->toBe(3)
+        ->and($ask("device_deploy_groups/{$group}", [], 'get')->total_device_count)->toBe(3);
+})->skip(Version::isBefore('2026-12-16.endive'), 'Apps came later.');

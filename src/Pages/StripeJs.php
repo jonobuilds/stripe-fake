@@ -589,13 +589,13 @@ final readonly class StripeJs
             throw StripeError::rule('This client secret belongs to no session for Financial Connections.', 'client_secret', 'resource_missing');
         }
         if (($asked['connects'] ?? null) === true) {
-            $this->connections->connect($session, []);
+            $bank = $this->connections->connect($session, []);
         }
         $shown = $this->inside->call('GET /v1/financial_connections/sessions/{id}', [], $account, $version, $session->id);
         $accounts = Tree::map($shown, 'accounts');
 
         return ['financialConnectionsSession' => ['accounts' => $accounts['data'] ?? []] + $shown]
-            + (($asked['connects'] ?? null) === true && ($asked['token'] ?? null) === true ? ['token' => self::bankToken('btok_us_verified', ['last4' => '6789'])] : []);
+            + (isset($bank) && ($asked['token'] ?? null) === true ? ['token' => $this->connections->token($bank)->toArray($version)] : []);
     }
 
     /**

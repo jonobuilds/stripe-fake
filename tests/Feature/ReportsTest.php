@@ -9,7 +9,7 @@ use Stripe\Reporting\ReportRun;
 
 /*
  * Financial reports: https://docs.stripe.com/reports/api, and Sigma: https://docs.stripe.com/sigma/scheduled-queries
- * A story compares reports with Stripe. Sigma follows the documentation, because test mode does not have it.
+ * A story compares reports with Stripe. Queries of Sigma are in SigmaTest.php.
  */
 
 beforeEach(function () {

@@ -175,11 +175,13 @@ final readonly class PaymentTypes
             }
         }
         if ($given->has(self::PRESENT)) {
-            $present = $given->nested(self::PRESENT, ['capture_method', 'request_extended_authorization', 'request_incremental_authorization_support']);
+            $present = $given->nested(self::PRESENT, ['capture_method', 'request_extended_authorization', 'request_incremental_authorization_support', 'routing']);
             $wanted[self::PRESENT] = ['capture_method' => $present->oneOf('capture_method', ['manual', 'manual_preferred'])];
             foreach (['request_extended_authorization', 'request_incremental_authorization_support'] as $name) {
                 $wanted[self::PRESENT][$name] = $present->has($name) ? $present->boolean($name) : null;
             }
+            $priority = $present->nested('routing', ['requested_priority'])->oneOf('requested_priority', ['domestic', 'international']);
+            $wanted[self::PRESENT]['routing'] = $priority === null ? null : ['requested_priority' => $priority];
         }
         if ($given->has(self::INTERAC)) {
             $given->nested(self::INTERAC, []); // It has no options yet.
@@ -325,6 +327,21 @@ final readonly class PaymentTypes
             $type === self::INTERAC && $wanted === 'manual_preferred' => $ofPayment === 'manual' ? 'automatic' : $ofPayment,
             default => 'manual',
         };
+    }
+
+    /** Whether a card on a reader waits for its capture where its network can do that. */
+    public function prefersToWait(): bool
+    {
+        return ($this->wanted[self::PRESENT]['capture_method'] ?? null) === 'manual_preferred';
+    }
+
+    /** The network that the application prefers for a card on a reader that belongs to two: domestic or international. */
+    public function preferredNetwork(): ?string
+    {
+        $routing = $this->wanted[self::PRESENT]['routing'] ?? null;
+        $asked = is_array($routing) ? $routing['requested_priority'] ?? null : null;
+
+        return is_string($asked) ? $asked : null;
     }
 
     /** @link https://docs.stripe.com/payments/multicapture */

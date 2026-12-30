@@ -142,10 +142,10 @@ final readonly class Onboarding
         return ! $this->isOnlyPaid($account) && $this->library->onAnyAccount('account', $account->id) !== null;
     }
 
-    /** @return list<string> Such as "STRIPE TEST BANK, ending in 6789". */
+    /** @return list<array{name: string, last4: string, is_default: bool}> */
     public function banks(Record $account): array
     {
-        return array_values(array_map(fn (Record $bank): string => $bank->text('bank_name').', ending in '.$bank->text('last4').($bank->is('default_for_currency') ? ', gets your payouts' : ''), $this->library->records('bank_account', $account->id)));
+        return array_values(array_map(fn (Record $bank): array => ['name' => (string) $bank->text('bank_name'), 'last4' => (string) $bank->text('last4'), 'is_default' => $bank->is('default_for_currency')], $this->library->records('bank_account', $account->id)));
     }
 
     /** @param  array<string, string>  $details  As in the bank_account of /v1. */

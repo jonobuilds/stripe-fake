@@ -54,7 +54,7 @@ $report = $client->identity->verificationReports->retrieve($session->last_verifi
 $client->fileLinks->create(['file' => $report->document->files[0], 'expires_at' => time() + 20]);
 ```
 
-There is no picture behind the link.
+The picture is a small grey square, because there is no person. A request for it through stripe-php gets it, and so does [`fileContent()`](/reference/api/other-products#file-content).
 
 ## Verification flows <Badge type="info" text="Since 0.14.0" />
 
@@ -102,5 +102,4 @@ $stripe->verification($session->id)->isRedacted();
 
 ## What is not supported
 
-- The picture in a file. The file has an ID, a size and a link, and nothing to download.
 - `options` together with `verification_flow`, which Stripe does not document.

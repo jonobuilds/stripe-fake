@@ -73,6 +73,7 @@ final class StripeFake
         private readonly Climate $climate,
         private readonly FinancialConnections $connections,
         private readonly Reports $reports,
+        private readonly Files $files,
         private readonly Outbox $outbox,
         private readonly Pages $pages,
         private readonly StripeJs $stripeJs,
@@ -221,11 +222,11 @@ final class StripeFake
         $signals = new Signals($library, $thinEvents);
         $files = new Files($library, $events);
         $identity = new Identity($library, $events, $files);
-        $issuing = new Issuing($library, $events);
-        $issuedPurchases = new IssuedPurchases($library, $events, $issuedMoney, new IssuingRules);
+        $issuing = new Issuing($library, $events, $issuingRules = new IssuingRules);
+        $issuedPurchases = new IssuedPurchases($library, $events, $issuedMoney, $issuingRules, $exchangeRates);
         $climate = new Climate($library, $events, $balance);
         $connections = new FinancialConnections($library, $events, $vault);
-        $reports = new Reports($library, $events, $files);
+        $reports = new Reports($library, $events, $files, new ReportContents($library, $taxEntries = new TaxEntries($library, $exchangeRates)), new Sigma($library, $accounts, $taxEntries));
         $terminalUpdates = new TerminalUpdates($library, $events);
         $readerActions = new ReaderActions($library, $events, $paymentIntents, $setupIntents, $refunds);
         $timePassing = new TimePassing($library, $vault, $billing, $renewals, $schedules, $events);
@@ -363,6 +364,7 @@ final class StripeFake
             $climate,
             $connections,
             $reports,
+            $files,
             new Outbox($library, $events, $thinEvents),
             new Pages($library, $billing, $checkout, $paymentLinks, $paymentIntents, $setupIntents, $events, $inside, new Onboarding($library, $accounts, $coreAccounts, $inside, $events), $accounts, $exchangeRates, $mandates),
             new StripeJs($library, $vault, $paymentIntents, $setupIntents, $inside, new CheckoutElements($library, $checkout), $connections, $identity, $events),
@@ -459,6 +461,28 @@ final class StripeFake
     public function expect(Deadlines $more): void
     {
         $this->calendar->watch([$more]);
+    }
+
+    /**
+     * The purchases with issued cards that wait for what the application answers to a webhook.
+     *
+     * @internal
+     *
+     * @return list<string>
+     */
+    public function purchasesThatWait(): array
+    {
+        return $this->issuedPurchases->unanswered();
+    }
+
+    /**
+     * What it answered.
+     *
+     * @internal
+     */
+    public function decidePurchase(string $id, mixed $said, string $problem): void
+    {
+        $this->issuedPurchases->decidedByWebhook($id, $said, $problem);
     }
 
     /**
@@ -783,7 +807,8 @@ final class StripeFake
     }
 
     /**
-     * The exchange rate for payouts from a financial account that change the currency. Without one, such a payout fails the test.
+     * The exchange rate for payouts from a financial account that change the currency, and for purchases with issued cards in another one. Without
+     * one, those fail the test.
      *
      * @link https://docs.stripe.com/global-payouts/send-money
      *
@@ -1048,6 +1073,17 @@ final class StripeFake
     }
 
     /**
+     * What is in a file, such as the CSV of a report or an upload of your application, for a test that looks at it. Your application downloads it
+     * from the url of the file.
+     *
+     * @link https://docs.stripe.com/file-upload#download-file-contents
+     */
+    public function fileContent(string $id): string
+    {
+        return $this->files->content($id);
+    }
+
+    /**
      * What Stripe has for one type of financial report, such as balance.summary.1.
      *
      * @link https://docs.stripe.com/api/reporting/report_type/object
@@ -1062,14 +1098,26 @@ final class StripeFake
      *
      * @link https://docs.stripe.com/sigma/scheduled-queries
      *
-     * @param  string  $csv  What it found. The file says how large it is, but the fake does not serve what is in it.
+     * @param  string|null  $csv  What it found. Without it, the fake runs the query on what happened in the test, which needs the PHP extension sqlite3.
      * @param  string|null  $error  Why it failed.
      */
-    public function runScheduledQuery(string $title, string $sql, string $csv = '', ?string $error = null): WebhookEvent
+    public function runScheduledQuery(string $title, string $sql, ?string $csv = null, ?string $error = null): WebhookEvent
     {
         $this->reports->runQuery($title, $sql, $csv, $error);
 
         return $this->events->last('sigma.scheduled_query_run.created');
+    }
+
+    /**
+     * Someone saved a query of Sigma in the dashboard, so that your application can change it.
+     *
+     * @link https://docs.stripe.com/api/sigma/saved_query/update
+     *
+     * @return string The ID of the query.
+     */
+    public function hasSavedQuery(string $name, string $sql): string
+    {
+        return $this->reports->saveQuery($name, $sql);
     }
 
     /** What Stripe finds out about someone who has a card that your application issued. */
@@ -1084,13 +1132,28 @@ final class StripeFake
      * Give the event to your webhook route in the function, and return what it answers, such as ['approved' => true]. Null means that there was
      * no answer within 2 seconds. Stripe then declines, and also when it cannot read the answer.
      *
+     * With true instead of a function, the local server sends the event to your webhook endpoint and reads its response. In a test without the
+     * server, a purchase then waits for issuedCard()->answers().
+     *
      * @link https://docs.stripe.com/issuing/controls/real-time-authorizations
      *
-     * @param  (Closure(WebhookEvent): (array<string, mixed>|bool|null))|null  $answer  Null to switch it off again.
+     * @param  (Closure(WebhookEvent): (array<string, mixed>|bool|null))|bool|null  $answer  False or null to switch it off again.
      */
-    public function asksAboutPurchases(?Closure $answer): void
+    public function asksAboutPurchases(Closure|bool|null $answer): void
     {
-        $this->issuedPurchases->rules->answer = $answer;
+        $this->issuedPurchases->rules->answer = $answer instanceof Closure ? $answer : null;
+        $this->issuedPurchases->rules->asksByWebhook = $answer === true;
+    }
+
+    /**
+     * Stripe checks from now on whether a person is complete before it activates their cards, as it does for cards of Celtic Bank. It needs the first
+     * and the last name, and when and where the person accepted the terms for authorized users.
+     *
+     * @link https://docs.stripe.com/issuing/cards/virtual/issue-cards#accept-authorized-user-terms
+     */
+    public function checksCardholders(): void
+    {
+        $this->issuedPurchases->rules->checksCardholders = true;
     }
 
     /**

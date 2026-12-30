@@ -92,7 +92,7 @@ final readonly class SellerSettings
             }
         }
 
-        return '<div class="box"><h2>Payment methods</h2><p>Choose what your customers can pay with.</p><form method="post"><fieldset>'.$written.'</fieldset><button class="main" name="do" value="methods">Save</button></form></div>';
+        return '<div class="box"><h2>'.Html::in('Payment methods').'</h2><p>'.Html::in('Choose what your customers can pay with.').'</p><form method="post"><fieldset>'.$written.'</fieldset><button class="main" name="do" value="methods">'.Html::in('Save').'</button></form></div>';
     }
 
     /**
@@ -139,11 +139,11 @@ final readonly class SellerSettings
             }
             $code = Html::text($settings, 'defaults.tax_code');
             $codes = Html::select('What you sell most', 'tax_code', $names + ($code === '' ? [] : [$code => $code]), $code)
-                .Html::select('Tax in your prices', 'tax_behavior', self::BEHAVIOURS, Html::text($settings, 'defaults.tax_behavior') ?: 'inferred_by_currency');
+                .Html::select('Tax in your prices', 'tax_behavior', Words::each(self::BEHAVIOURS), Html::text($settings, 'defaults.tax_behavior') ?: 'inferred_by_currency');
         }
 
-        return '<div class="box"><h2>Tax settings</h2><p>'.(Html::text($settings, 'status') === 'active' ? 'Taxes can be calculated.' : 'Add your head office before taxes can be calculated.').'</p><form method="post">'
-            .Html::address('address', Tree::map($settings, 'head_office.address'), self::countries($seller, 'DisplayHeadOfficeCountries')).$codes.'<button class="main" name="do" value="tax">Save</button></form></div>';
+        return '<div class="box"><h2>'.Html::in('Tax settings').'</h2><p>'.Html::in(Html::text($settings, 'status') === 'active' ? 'Taxes can be calculated.' : 'Add your head office before taxes can be calculated.').'</p><form method="post">'
+            .Html::address('address', Tree::map($settings, 'head_office.address'), self::countries($seller, 'DisplayHeadOfficeCountries')).$codes.'<button class="main" name="do" value="tax">'.Html::in('Save').'</button></form></div>';
     }
 
     /**
@@ -171,16 +171,16 @@ final readonly class SellerSettings
             $options = Tree::map($one, 'country_options.'.strtolower($country));
             $place = Html::text($options, 'state') ?: Html::text($options, 'province_standard.province');
             $isActive = Html::text($one, 'status') === 'active';
-            $written .= '<li><div class="row"><span>'.Html::e($country.($place === '' ? '' : ", {$place}")).'<br><span class="soft">'.Html::e(Seller::words(Html::text($options, 'type'))).'</span></span><span>'
-                .Html::e($isActive ? 'since '.Html::date(Html::number($one, 'active_from')) : Html::text($one, 'status')).'</span></div>'.($isActive ? Html::button('End it now', 'end', ['id' => Html::text($one, 'id')]) : '').'</li>';
+            $written .= '<li><div class="row"><span>'.Html::e($country.($place === '' ? '' : ", {$place}")).'<br><span class="soft">'.Html::in(self::KINDS[Html::text($options, 'type')] ?? self::KINDS['']).'</span></span><span>'
+                .Html::e($isActive ? Words::in('since {date}', ['date' => Html::date(Html::number($one, 'active_from'))]) : Words::in(Html::text($one, 'status'))).'</span></div>'.($isActive ? Html::button('End it now', 'end', ['id' => Html::text($one, 'id')]) : '').'</li>';
         }
         $countries = self::countries($seller, 'DisplayCountries') ?: array_map(strtoupper(...), array_keys(self::options()));
 
         return Seller::list('Tax registrations', $written, 'There are none yet. Taxes are only collected where you are registered.')
-            .'<div class="box"><h2>Add a registration</h2><form method="post">'.Html::select('Country', 'country', array_combine($countries, $countries), '', areCountries: true)
+            .'<div class="box"><h2>'.Html::in('Add a registration').'</h2><form method="post">'.Html::select('Country', 'country', array_combine($countries, $countries), '', areCountries: true)
             .Html::field('State or province, for the United States and Canada', 'state', '', ['maxlength' => 2, 'placeholder' => 'CA'], false)
-            .'<div class="field"><label for="f-kind">Kind</label><select id="f-kind" name="kind">'.implode('', array_map(fn (string $kind, string $name): string => "<option value=\"{$kind}\">{$name}</option>", array_keys(self::KINDS), self::KINDS))
-            .'</select></div><button class="main" name="do" value="register">Add</button></form></div>';
+            .'<div class="field"><label for="f-kind">'.Html::in('Kind').'</label><select id="f-kind" name="kind">'.implode('', array_map(fn (string $kind, string $name): string => "<option value=\"{$kind}\">".Html::in($name).'</option>', array_keys(self::KINDS), self::KINDS))
+            .'</select></div><button class="main" name="do" value="register">'.Html::in('Add').'</button></form></div>';
     }
 
     /**

@@ -25,7 +25,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 - Checkout converting a price to a currency that it has no `currency_options` for, as Adaptive Pricing does. The rates are Stripe's own.
 - Pages and files, such as Checkout, the customer portal, hosted invoices and PDFs, in a PHP test. Their addresses open on the [local server](/guide/local-server#pages-in-a-browser) only, and look different from Stripe's.
-- The pages for sellers in other languages: Connect onboarding, the dashboard and the embedded components of Connect are in English, like the pages for microdeposits, mandates and bank transfers. So is what stripe-fake says about itself. The pages for customers speak [the languages of Stripe](/guide/local-server#languages).
+- The pages in other languages keep what stripe-fake says about itself in English, such as the line at the top and the choice of what Stripe finds. The rest speaks [the languages of Stripe](/guide/local-server#languages).
 - A subscription in Checkout by a bank account that waits for microdeposits. Stripe does not say how the subscription begins. A payment and a saved account work.
 - With the [stand-in for Stripe.js](/guide/card-forms#what-is-missing): some elements and methods, which are listed there. The script stops with an `IntegrationError` that names what is missing.
 - On the onboarding page of the local server: numbers that Stripe has no name for below `/v2`, such as the one of a person in Australia. The page takes them, and an account made with `/v2/core/accounts` does not show them.
@@ -47,29 +47,26 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 ### Payments in person
 
-- `terminal/refunds`, because Stripe does not document its fields. Saving a card of Interac, the routing of eftpos, and typing a card number into a reader.
-- An address in Japan in only one of kana and kanji, because Stripe writes the other one. Whether a postal code exists, and the provinces of Italy, Spain and Hong Kong.
-- How many readers installed an app, and the version numbers inside its file.
+- `terminal/refunds`, which only the session key of Stripe's own SDK may use. Saving a card of Interac or eftpos alone with a SetupIntent, which Stripe does not document.
+- An address in Japan in only one of kana and kanji, because Stripe writes the other one. Whether a postal code exists.
 - Readers that you connect with one of Stripe's SDKs, which happens outside your code.
 
 ### Issuing
 
-- Exchange rates. A purchase in another currency needs both amounts, and without them the test stops.
-- Blocking a card after wrong PINs. A `pin` is accepted and never shown, as at Stripe, whose test mode uses 0000 for every card.
-- Finding out by itself which cardholders are incomplete or a risk. Your test says so with `issuedCardholder()`, or with `risk_assessment`.
-- Fraud challenges by email, which are a private preview. `asksAboutPurchases()` on the local server, which cannot take a function.
+- How risky a cardholder or a purchase is, which only Stripe knows. Your test says so with `issuedCardholder()`, or with `risk_assessment`.
+- Exchange rates. A purchase in another currency needs both amounts or `hasExchangeRate()`, and without them the test stops.
+- Fraud challenges by email, which are a private preview.
 
 ### Treasury
 
 - ACH on the same day, which is a private preview. Stripe refuses its parameters without access.
-- Money that arrives after an account was closed, which `forwarding_settings` would send on. The settings are checked and not used.
-- What becomes of money that others send to an account with `platform_restrictions`, and reversing a payout that went to a financial account.
 
 ### Identity, bank connections, reports and Climate
 
-- The pictures of documents and faces. Their files have an ID and a link, and nothing to download. `options` together with `verification_flow`.
-- `us_bank_account[financial_connections_account]` inside `payment_method_data`, and external accounts whose tokenized number ends.
-- The content of a report, which your test gives. Saved queries of Sigma, for which stripe-php has no method, and running SQL.
+- `options` together with `verification_flow` in Identity, which Stripe does not document.
+- Rows for the reports whose columns Stripe does not explain: exports, the balance of financial accounts, pay-ins, the product catalogue and `tax.transactions.summarized`. Your test can give them.
+- 133 of the 256 tables of Sigma, which are about products or data that the fake does not have. Lambdas and grouping sets in a query.
+- The reports and queries of `/v2/data`, which Stripe has only in a preview version of the API.
 
 ### Connected accounts and payouts
 
@@ -104,7 +101,7 @@ Most of the fake was compared with Stripe test mode, on every [API version that 
 - payouts that fail or are reversed, and top-ups
 - authorisations that expired
 - failed connections and rate limits
-- all of Issuing, Treasury and Sigma, because the account used for the comparison does not have them
+- all of Issuing and Treasury, and the scheduled queries of Sigma, because the account used for the comparison does not have them
 - readers that are offline or lose their connection, and customers who cancel at a reader
 - the results of an identity check, bank accounts after a customer connected them, and what Stripe does with a Climate order later
 

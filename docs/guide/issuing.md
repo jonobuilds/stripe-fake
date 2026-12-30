@@ -77,6 +77,8 @@ $stripe->asksAboutPurchases(function ($event) {
 
 Return null when your application would take longer than two seconds.
 
+On the [local server](/guide/local-server), pass `true` instead of a function. The server then sends the event to your webhook endpoint, and reads the answer from its response.
+
 ### Purchases that Stripe refuses
 
 Stripe does not ask your application when the card is inactive or a spending control says no. The `requests` method then returns `issuing_authorization.created`, with an authorisation that was declined:
@@ -97,6 +99,19 @@ For a refusal that the fake cannot work out, call `isDeclined`:
 $stripe->issuedCard($card->id)->isDeclined(5000, 'insufficient_funds');
 ```
 
+### PINs <Badge type="info" text="Since 0.14.0" />
+
+The `entersPin` method pays with the card and its PIN. The third wrong PIN in a row blocks the card, until your application makes it active again:
+
+```php
+$person = $stripe->issuedCard($card->id);
+
+$person->entersPin(5000); // approved
+$person->entersPin(5000, isRight: false); // declined with verification_failed
+```
+
+In the United Kingdom, Ireland and France, terminals check the PIN by themselves. With `isOffline`, a wrong PIN is null the first two times, because Stripe does not hear of it. The third blocks only the PIN, until your application changes it.
+
 ### Cardholders whom Stripe asks for more <Badge type="info" text="Since 0.14.0" />
 
 Stripe can need more information about a cardholder. Until your application sends it, all their cards are declined:
@@ -105,6 +120,12 @@ Stripe can need more information about a cardholder. Until your application send
 $stripe->issuedCardholder($cardholder->id)->needs('individual.verification.document');
 
 $client->issuing->cardholders->retrieve($cardholder->id)->requirements->past_due;
+```
+
+Some programs need the name of a person, and when they accepted the terms for authorized users. After `checksCardholders`, the fake looks for those itself, and lists what is missing in `requirements`:
+
+```php
+$stripe->checksCardholders();
 ```
 
 ### Fraud challenges <Badge type="info" text="Since 0.14.0" />
@@ -147,7 +168,7 @@ $client->issuing->transactions->all(['card' => $card->id])->data[0]->amount; // 
 
 ### Other currencies <Badge type="info" text="Since 0.14.0" />
 
-The fake knows no exchange rates. For a purchase in another currency, give both amounts, and the rest of its life uses that rate:
+The fake knows no exchange rates. For a purchase in another currency, give a rate with [`hasExchangeRate()`](/reference/api/v2#has-exchange-rate), or both amounts. The rest of its life uses that rate:
 
 ```php
 $helpers->authorizations->create([
@@ -180,7 +201,7 @@ $stripe->issuedCard($card->id)->isAddedTo('apple_pay');
 
 ## What is not supported
 
-- Exchange rates. A purchase in another currency needs both amounts.
-- A `pin`, which is accepted and never shown. Stripe's test mode uses 0000 for every card. The fake does not block a card after wrong PINs by itself.
+- What a `pin` is, which Stripe never shows. Its test mode uses 0000 for every card, and your test says whether the right one was entered.
 - Fraud challenges by email, which Stripe has in a private preview.
-- Which cardholders Stripe finds incomplete. Your test says so with `issuedCardholder()`.
+- How risky a cardholder or a purchase is. Your test says so with `issuedCardholder()` and `risk_assessment`.
+- Exchange rates. A purchase in another currency needs both amounts, or a rate from `hasExchangeRate()`.

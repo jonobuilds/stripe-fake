@@ -37,6 +37,14 @@ final readonly class DashboardScreen
         ...SellerReports::COMPONENTS, ...SellerSettings::COMPONENTS, ...SellerMoney::COMPONENTS, ...HardwareShop::COMPONENTS,
     ];
 
+    /** What the browser calls a part, which only matters when it is opened by itself. */
+    private const TITLES = [
+        'notification-banner' => 'Add information', 'payment-details' => 'Payments', 'payment-disputes' => 'Disputes', 'disputes-list' => 'Disputes', 'payouts' => 'Payouts', 'payout-details' => 'Payouts', 'balance-report' => 'Balance summary',
+        'payout-reconciliation-report' => 'Payout reconciliation', 'reporting-chart' => 'Payments', 'documents' => 'Documents', 'payment-method-settings' => 'Payment methods', 'tax-settings' => 'Tax settings',
+        'tax-registrations' => 'Tax registrations', 'financial-account' => 'Financial account', 'financial-account-transactions' => 'Transactions', 'issuing-card' => 'Card', 'issuing-cards-list' => 'Cards',
+        'instant-payouts-promotion' => 'Pay out instantly', 'terminal-hardware-shop' => 'Card readers', 'terminal-hardware-orders' => 'Hardware orders',
+    ];
+
     private const INTERVALS = ['daily' => 'Every day', 'weekly' => 'Every week', 'monthly' => 'Every month', 'manual' => 'When I ask for it'];
 
     private const DAYS = ['monday' => 'Monday', 'tuesday' => 'Tuesday', 'wednesday' => 'Wednesday', 'thursday' => 'Thursday', 'friday' => 'Friday'];
@@ -67,6 +75,7 @@ final readonly class DashboardScreen
      */
     public function express(Record $link, string $method, array $query, array $form): Answer
     {
+        Words::speakToSeller(null);
         $visit = $link->text('visit');
         $account = $this->library->onAnyAccount('account', $link->text('account') ?? '');
         if ($account === null || ($visit === null ? Clock::now() >= $link->number('expires_at') : ! hash_equals($visit, Html::text($query, 'visit')))) {
@@ -82,7 +91,7 @@ final readonly class DashboardScreen
         $name = Html::text($account->values, 'business_profile.name') ?: Html::text($account->values, 'email') ?: $account->id;
         $links = '';
         foreach (self::SECTIONS as $one => $title) {
-            $links .= '<a class="button'.($one === $section ? ' main" aria-current="page' : '')."\" href=\"?visit={$visit}&amp;section={$one}\">{$title}</a>";
+            $links .= '<a class="button'.($one === $section ? ' main" aria-current="page' : '')."\" href=\"?visit={$visit}&amp;section={$one}\">".Html::in($title).'</a>';
         }
 
         return $this->section($account, $section, self::EXPRESS, $method, $form, $query, '<h1>'.Html::e($name).'</h1><nav class="actions" aria-label="Dashboard">'.$links.'</nav>'.($section === 'balances' ? $this->news($account) : ''), ($link->kind === 'login_link' ? '/express/' : '/setup/c/')."{$account->id}/{$link->id}?visit={$visit}&section={$section}");
@@ -96,6 +105,9 @@ final readonly class DashboardScreen
      */
     public function component(Record $session, string $component, string $method, array $query, array $form): Answer
     {
+        $locale = Html::text($query, 'locale');
+        Words::speakToSeller($locale);
+        $here = "/connect/{$session->id}/{$component}".($locale === '' ? '' : '?locale='.rawurlencode($locale));
         $account = $this->library->onAnyAccount('account', $session->text('account') ?? '');
         $settings = Tree::map($session->map('components'), str_replace('-', '_', $component));
         $problem = match (true) {
@@ -108,26 +120,26 @@ final readonly class DashboardScreen
             return Html::inFrame(Html::page('This does not work', Seller::tell(['error' => $problem]).Html::problem($problem), isNarrow: true));
         }
         if ($component === 'account-onboarding') {
-            return Html::inFrame(Html::text($query, 'left') === '' ? $this->openForm($account, 'account_onboarding', "/connect/{$session->id}/{$component}?left=1") : Html::page('Thank you', Seller::tell(['event' => 'exit']).'<div class="box"><h1>Thank you</h1><p>You have left the form.</p></div>', isNarrow: true));
+            return Html::inFrame(Html::text($query, 'left') === '' ? $this->openForm($account, 'account_onboarding', $here.($locale === '' ? '?' : '&').'left=1', $locale) : Html::page('Thank you', Seller::tell(['event' => 'exit']).'<div class="box"><h1>'.Html::in('Thank you').'</h1><p>'.Html::in('You have left the form.').'</p></div>', isNarrow: true));
         }
         if ($component === 'notification-banner') {
             $due = count(Tree::map($account->values, 'requirements.currently_due'));
             if ($method === 'POST') {
-                return Html::inFrame($this->openForm($account, 'account_onboarding', "/connect/{$session->id}/{$component}"));
+                return Html::inFrame($this->openForm($account, 'account_onboarding', $here, $locale));
             }
 
-            return Html::inFrame(Html::page('News', Seller::tell(['event' => 'notifications', 'total' => $due === 0 ? 0 : 1, 'actionRequired' => $due === 0 ? 0 : 1]).$this->news($account)));
+            return Html::inFrame(Html::page(self::TITLES[$component], Seller::tell(['event' => 'notifications', 'total' => $due === 0 ? 0 : 1, 'actionRequired' => $due === 0 ? 0 : 1]).$this->news($account)));
         }
         $can = array_map(fn (mixed $is): bool => $is === true, Tree::map($settings, 'features'));
 
-        return Html::inFrame($this->section($account, $component, $can, $method, $form, $query, '', "/connect/{$session->id}/{$component}"));
+        return Html::inFrame($this->section($account, $component, $can, $method, $form, $query, '', $here));
     }
 
     /** The page of an account link, which comes back here. */
-    private function openForm(Record $account, string $type, string $back): Answer
+    private function openForm(Record $account, string $type, string $back, string $locale): Answer
     {
         $link = $this->accounts->addLink($account->id, ['return_url' => $back, 'refresh_url' => $back], $type);
-        $link->values['is_framed'] = true;
+        $link->values = ['is_framed' => true, 'locale' => $locale === '' ? null : $locale] + $link->values;
 
         return Html::go("/setup/c/{$account->id}/{$link->id}");
     }
@@ -136,7 +148,7 @@ final readonly class DashboardScreen
     {
         $due = Tree::words($account->values, 'requirements.currently_due');
 
-        return $due === [] ? '' : '<div class="notice"><p>Stripe needs more information from you before it can pay you.</p>'.Html::button('Add information', 'form', isMain: true).'</div>';
+        return $due === [] ? '' : '<div class="notice"><p>'.Html::in('Stripe needs more information from you before it can pay you.').'</p>'.Html::button('Add information', 'form', isMain: true).'</div>';
     }
 
     /**
@@ -159,7 +171,7 @@ final readonly class DashboardScreen
         if ($method === 'POST') {
             try {
                 if (in_array(Html::text($form, 'do'), ['form', 'edit'], true)) {
-                    return $this->openForm($account, Html::text($form, 'do') === 'form' ? 'account_onboarding' : 'account_update', $here);
+                    return $this->openForm($account, Html::text($form, 'do') === 'form' ? 'account_onboarding' : 'account_update', $here, $seller->told('locale'));
                 }
                 [$notice, $told] = $part === null ? [$this->act($seller, $form), ''] : $part->act($seller, $section, $form);
             } catch (Refused|StripeFakeException|StripeError $refusal) {
@@ -180,7 +192,7 @@ final readonly class DashboardScreen
             return $body;
         }
 
-        return Html::page(self::SECTIONS[$section] ?? ucfirst(str_replace('-', ' ', $section)), $head.Html::problem($problem).($notice === null ? '' : '<p class="notice" role="status">'.Html::e($notice).'</p>').$told.$body);
+        return Html::page(self::SECTIONS[$section] ?? self::TITLES[$section] ?? 'Account', $head.Html::problem($problem).($notice === null ? '' : '<p class="notice" role="status">'.Html::in($notice).'</p>').$told.$body);
     }
 
     private function own(Seller $seller, string $section): string
@@ -250,23 +262,23 @@ final readonly class DashboardScreen
                 $sums[Html::text($sum, 'currency')][$kind] = Html::number($sum, 'amount');
             }
         }
-        $written = '<div class="box"><h2>Your balance</h2>';
+        $written = '<div class="box"><h2>'.Html::in('Your balance').'</h2>';
         foreach ($sums as $currency => $sum) {
             $available = $sum['available'] ?? 0;
             $written .= '<dl>'.Html::row('On its way to your balance', Html::money($sum['pending'] ?? 0, $currency)).Html::row('Available', Html::money($available, $currency), true).'</dl>';
             if ($available > 0 && ($seller->may('standard_payouts') || $seller->may('instant_payouts'))) {
                 $written .= '<form method="post">'.Html::hidden(['currency' => $currency, 'all' => $available])
-                    .Html::field('How much, or empty for all of it ('.strtoupper($currency).')', 'amount', '', ['inputmode' => 'decimal'], false).'<div class="actions">'
-                    .($seller->may('standard_payouts') ? '<button class="main" name="do" value="payout">Pay out</button>' : '').($seller->may('instant_payouts') ? '<button name="do" value="instant">Pay out instantly</button>' : '').'</div></form>';
+                    .Html::field(Words::in('How much, or empty for all of it ({currency})', ['currency' => strtoupper($currency)]), 'amount', '', ['inputmode' => 'decimal'], false).'<div class="actions">'
+                    .($seller->may('standard_payouts') ? '<button class="main" name="do" value="payout">'.Html::in('Pay out').'</button>' : '').($seller->may('instant_payouts') ? '<button name="do" value="instant">'.Html::in('Pay out instantly').'</button>' : '').'</div></form>';
             }
         }
         $schedule = Tree::map($seller->account->values, 'settings.payouts.schedule');
         $interval = Html::text($schedule, 'interval');
         if ($seller->may('edit_payout_schedule')) {
-            $written .= '<form method="post">'.Html::select('Payouts', 'interval', self::INTERVALS, $interval).Html::select('Day, for every week', 'day', self::DAYS, Html::text($schedule, 'weekly_anchor') ?: 'monday')
-                .Html::field('Date, for every month', 'date', Html::text($schedule, 'monthly_anchor') ?: '1', ['type' => 'number', 'min' => 1, 'max' => 31], false).'<button name="do" value="schedule">Save the schedule</button></form>';
+            $written .= '<form method="post">'.Html::select('Payouts', 'interval', Words::each(self::INTERVALS), $interval).Html::select('Day, for every week', 'day', Words::each(self::DAYS), Html::text($schedule, 'weekly_anchor') ?: 'monday')
+                .Html::field('Date, for every month', 'date', Html::text($schedule, 'monthly_anchor') ?: '1', ['type' => 'number', 'min' => 1, 'max' => 31], false).'<button name="do" value="schedule">'.Html::in('Save the schedule').'</button></form>';
         } else {
-            $written .= '<p>Payouts: '.strtolower(self::INTERVALS[$interval] ?? $interval).'.</p>';
+            $written .= '<p>'.Html::in('Payouts').': '.Html::e(Words::within(self::INTERVALS[$interval] ?? $interval)).'</p>';
         }
 
         return "{$written}</div>";
@@ -289,18 +301,18 @@ final readonly class DashboardScreen
             ]))) {
                 continue;
             }
-            $written .= Seller::line($charge, Html::text($charge, 'description') ?: 'Payment', $amount, $currency, match (true) {
+            $written .= Seller::line($charge, Html::text($charge, 'description') ?: Words::in('Payment'), $amount, $currency, match (true) {
                 Html::text($charge, 'refunded') === '1' => 'refunded',
-                $back > 0 => Html::money($back, $currency).' refunded',
+                $back > 0 => Words::in('{amount} refunded', ['amount' => Html::money($back, $currency)]),
                 $isWaiting => 'waits to be captured',
                 default => Html::text($charge, 'status'),
             }, ($isWaiting && $seller->may('capture_payments') ? Html::button('Capture', 'capture', ['id' => Html::text($charge, 'payment_intent')]) : '')
-                .(! $isWaiting && Html::text($charge, 'status') === 'succeeded' && $back < $amount && $seller->may('refund_management') ? Html::button('Refund', 'refund', ['id' => Html::text($charge, 'id')]) : ''));
+                .(! $isWaiting && Html::text($charge, 'status') === 'succeeded' && $back < $amount && $seller->may('refund_management') ? Html::button('Refund it', 'refund', ['id' => Html::text($charge, 'id')]) : ''));
         }
         $transfers = $seller->askAsPlatform('GET /v1/transfers', ['destination' => $seller->account->id, 'limit' => 100]);
         foreach (Tree::map($transfers, 'data') as $transfer) {
             if (is_array($transfer) && ($id === null || in_array($id, [Html::text($transfer, 'id'), Html::text($transfer, 'destination_payment')], true)) && self::isWanted($filters, $transfer, ['successful' => true])) {
-                $written .= Seller::line($transfer, Html::text($transfer, 'description') ?: 'From the platform', Html::number($transfer, 'amount'), Html::text($transfer, 'currency'), Html::text($transfer, 'reversed') === '1' ? 'taken back' : 'paid');
+                $written .= Seller::line($transfer, Html::text($transfer, 'description') ?: Words::in('From the platform'), Html::number($transfer, 'amount'), Html::text($transfer, 'currency'), Html::text($transfer, 'reversed') === '1' ? 'taken back' : 'paid');
             }
         }
 
@@ -339,7 +351,7 @@ final readonly class DashboardScreen
         $written = '';
         foreach ($seller->all('GET /v1/payouts') as $payout) {
             if ($id === null || $id === Html::text($payout, 'id')) {
-                $written .= Seller::line($payout, 'Arrives on '.Html::date(Html::number($payout, 'arrival_date')), Html::number($payout, 'amount'), Html::text($payout, 'currency'), str_replace('_', ' ', Html::text($payout, 'status')));
+                $written .= Seller::line($payout, Words::in('Arrives on {date}', ['date' => Html::date(Html::number($payout, 'arrival_date'))]), Html::number($payout, 'amount'), Html::text($payout, 'currency'), str_replace('_', ' ', Html::text($payout, 'status')));
             }
         }
 
@@ -354,9 +366,9 @@ final readonly class DashboardScreen
                 continue;
             }
             $id = ['id' => Html::text($dispute, 'id')];
-            $written .= Seller::line($dispute, ucfirst(str_replace('_', ' ', Html::text($dispute, 'reason'))), Html::number($dispute, 'amount'), Html::text($dispute, 'currency'), str_replace('_', ' ', Html::text($dispute, 'status')),
+            $written .= Seller::line($dispute, Seller::words(Html::text($dispute, 'reason')), Html::number($dispute, 'amount'), Html::text($dispute, 'currency'), str_replace('_', ' ', Html::text($dispute, 'status')),
                 Html::text($dispute, 'status') === 'needs_response' && $seller->may('dispute_management')
-                    ? '<form method="post">'.Html::hidden($id).Html::field('Why the payment is right', 'evidence', '', [], false).'<div class="actions"><button name="do" value="counter">Send evidence</button><button name="do" value="accept">Accept the dispute</button></div></form>' : '');
+                    ? '<form method="post">'.Html::hidden($id).Html::field('Why the payment is right', 'evidence', '', [], false).'<div class="actions"><button name="do" value="counter">'.Html::in('Send evidence').'</button><button name="do" value="accept">'.Html::in('Accept the dispute').'</button></div></form>' : '');
         }
 
         return Seller::tell(['event' => 'disputes', 'total' => substr_count($written, '<li>')]).Seller::list('Disputes', $written, 'There are no disputes.');
@@ -366,7 +378,7 @@ final readonly class DashboardScreen
     {
         $banks = '';
         foreach ($seller->all('GET /v1/accounts/{id}/external_accounts', $seller->account->id) as $bank) {
-            $banks .= Html::row(Html::text($bank, 'bank_name').' ('.strtoupper(Html::text($bank, 'currency')).')', 'ending in '.Html::text($bank, 'last4'));
+            $banks .= Html::row(Html::text($bank, 'bank_name').' ('.strtoupper(Html::text($bank, 'currency')).')', '•••• '.Html::text($bank, 'last4'));
         }
         $rows = '';
         foreach (['Business' => 'business_profile.name', 'Website' => 'business_profile.url', 'Email' => 'email', 'Country' => 'country', 'Name' => 'company.name'] as $name => $path) {
@@ -374,6 +386,6 @@ final readonly class DashboardScreen
             $rows .= $value === '' ? '' : Html::row($name, $value);
         }
 
-        return "<div class=\"box\"><h2>Your account</h2><dl>{$rows}</dl><h2>Bank accounts</h2>".($banks === '' ? '<p>There is none yet.</p>' : "<dl>{$banks}</dl>").Html::button('Change these details', 'edit').'</div>';
+        return '<div class="box"><h2>'.Html::in('Your account')."</h2><dl>{$rows}</dl><h2>".Html::in('Bank accounts').'</h2>'.($banks === '' ? '<p>'.Html::in('There is none yet.').'</p>' : "<dl>{$banks}</dl>").Html::button('Change these details', 'edit').'</div>';
     }
 }

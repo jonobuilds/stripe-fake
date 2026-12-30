@@ -127,7 +127,7 @@ final readonly class CheckoutScreen
     /** @param  array<array-key, mixed>  $form */
     private function chooseAmount(Record $session, array $form): void
     {
-        $typed = str_replace(',', '', Html::text($form, 'amount'));
+        $typed = Words::typed(Html::text($form, 'amount'));
         if (preg_match('/^\d{1,9}(\.\d{1,2})?$/', $typed) !== 1) {
             throw new Refused('Type an amount, such as 25.00.');
         }

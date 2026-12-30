@@ -34,6 +34,7 @@
         "phpstan/phpstan": "^2.1"
     },
     "suggest": {
+        "ext-sqlite3": "Runs the SQL of Sigma queries on what happened in the test.",
         "pestphp/pest": "Adds the toHaveCaptured() family of expectations and automatic clean-up."
     },
     "bin": [

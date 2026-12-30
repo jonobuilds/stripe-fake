@@ -151,6 +151,16 @@ final class Html
         return htmlspecialchars($text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
     }
 
+    /**
+     * A text in the language of the page, for between two tags.
+     *
+     * @param  array<string, string|int>  $values
+     */
+    public static function in(string $text, array $values = []): string
+    {
+        return self::e(Words::in($text, $values));
+    }
+
     public static function problem(?string $text): string
     {
         return $text === null ? '' : '<p class="problem" role="alert">'.self::e(Words::in($text)).'</p>';
@@ -230,7 +240,7 @@ final class Html
         return self::field('Card number', 'number', self::text($form, 'number'), ['inputmode' => 'numeric', 'autocomplete' => 'off', 'data-late' => 1])
             .'<div class="pair">'.self::field('Expiry date', 'expiry', self::text($form, 'expiry'), ['autocomplete' => 'off', 'placeholder' => '12/34', 'data-late' => 1])
             .self::field('Security code', 'cvc', self::text($form, 'cvc'), ['inputmode' => 'numeric', 'autocomplete' => 'off', 'maxlength' => 4, 'data-late' => 1]).'</div>'
-            ."<details><summary>Fill in a test card</summary><div class=\"cards\">{$cards}</div></details>";
+            ."<details lang=\"en\" dir=\"ltr\"><summary>Fill in a test card</summary><div class=\"cards\">{$cards}</div></details>";
     }
 
     /** @param  array<array-key, mixed>  $values */
