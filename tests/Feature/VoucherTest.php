@@ -49,7 +49,7 @@ it('gives no money back for some vouchers', function (string $type, string $curr
         ->and($this->fake->captured($currency))->toBe(20000);
 })->with([['oxxo', 'mxn'], ['boleto', 'brl']]);
 
-// Checked in Stripe test mode on 2026-12-30, and Affirm: https://docs.stripe.com/payments/affirm
+// Checked in Stripe test mode on 2026-12-30.
 it('captures only the whole amount of some payments', function (string $type, string $currency, string $since) {
     onlySince($since);
     $id = madeBy($type, $currency, ['capture_method' => 'manual'])->id;

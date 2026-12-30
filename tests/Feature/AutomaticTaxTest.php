@@ -9,6 +9,7 @@ use Stripe\Exception\InvalidRequestException;
 use Stripe\Invoice;
 use Stripe\Subscription;
 use Stripe\SubscriptionSchedule;
+use Stripe\Tax\Calculation;
 
 const AUTOMATIC = ['automatic_tax' => ['enabled' => true]];
 const IN_LEEDS = ['line1' => '1 High Street', 'city' => 'Leeds', 'postal_code' => 'LS1 1AA', 'country' => 'GB'];
@@ -334,6 +335,110 @@ it('taxes a state and its city as one', function () {
         ->and($total(['city' => 'Portland', 'state' => 'OR', 'postal_code' => '97201']))->toBe(10_000)
         ->and($calculation->tax_amount_exclusive)->toBe(1035);
 });
+
+/** @param  list<array<string, mixed>>  $lines */
+function calculateIn(string $city, array $lines, array $more = [], string $state = 'NY'): Calculation
+{
+    return stripe()->tax->calculations->create($more + [
+        'currency' => 'usd', 'line_items' => array_map(fn (array $line, int $number): array => $line + ['reference' => "line {$number}"], $lines, array_keys($lines)),
+        'customer_details' => ['address' => ['city' => $city, 'state' => $state, 'postal_code' => '11530', 'country' => 'US'], 'address_source' => 'shipping'],
+        'expand' => ['line_items.data.tax_breakdown'],
+    ]);
+}
+
+/** @return list<array{string, string, int, string|null, string}> */
+function placesOf(array $breakdown): array
+{
+    return array_map(fn (object $tax): array => [$tax->jurisdiction->level, $tax->jurisdiction->display_name, $tax->amount, $tax->tax_rate_details?->percentage_decimal, $tax->taxability_reason], $breakdown);
+}
+
+// The answers of Stripe are in SandboxStories. https://docs.stripe.com/tax/calculating#tax-breakdowns
+it('shows the taxes of a state, a county, a city and districts one by one', function () {
+    $this->fake->chargesSalesTax('NY', 4, county: ['New York' => 0], city: ['New York (New York)' => 4.5], districts: ['MCTD' => 0.375], in: 'New York');
+    $made = calculateIn('New York', [['amount' => 1234]]);
+
+    expect($made->tax_amount_exclusive)->toBe(110)
+        ->and($made->tax_breakdown)->toHaveCount(1)
+        ->and($made->tax_breakdown[0]->tax_rate_details->percentage_decimal)->toBe('8.875')
+        ->and(placesOf($made->line_items->data[0]->tax_breakdown))->toBe([
+            ['state', 'New York', 50, '4.0', 'standard_rated'],
+            ['county', 'New York', 0, null, 'not_subject_to_tax'],
+            ['city', 'New York (New York)', 55, '4.5', 'standard_rated'],
+            ['district', 'MCTD', 5, '0.375', 'standard_rated'],
+        ]);
+});
+
+// The shares are those of Stripe test mode on 2026-12-30.
+it('shares a rounded tax like Stripe', function (int $amount, int $total, array $shares) {
+    $this->fake->chargesSalesTax('CA', 6, county: ['San Mateo' => 1.25], districts: ['A' => 0.5, 'B' => 0.5, 'C' => 0.5, 'D' => 0.5, 'E' => 0.5, 'F' => 0.125]);
+    $line = calculateIn('South San Francisco', [['amount' => $amount]], state: 'CA')->line_items->data[0];
+
+    expect($line->amount_tax)->toBe($total)
+        ->and(array_column(placesOf($line->tax_breakdown), 2))->toBe($shares);
+})->with([
+    [1, 0, [0, 0, 0, 0, 0, 0, 0, 0]],
+    [55, 5, [4, 1, 0, 0, 0, 0, 0, 0]],
+    [333, 33, [19, 4, 2, 2, 2, 2, 2, 0]],
+    [999, 99, [60, 13, 5, 5, 5, 5, 5, 1]],
+    [1234, 122, [75, 15, 6, 6, 6, 6, 6, 2]],
+    [3333, 329, [199, 41, 17, 17, 17, 17, 17, 4]],
+    [4567, 451, [273, 57, 23, 23, 23, 23, 23, 6]],
+    [12345, 1219, [740, 154, 62, 62, 62, 62, 62, 15]],
+]);
+
+it('changes the tax of one place for a tax code', function () {
+    $this->fake->chargesSalesTax('NY', 4, county: ['Nassau' => 4.25], districts: ['MCTD' => 0.375]);
+    $this->fake->chargesSalesTax('NY', 0, taxCode: 'txcd_30011000');
+    $this->fake->chargesSalesTax('NY', 1, taxCode: 'txcd_40060003');
+    $this->fake->chargesTax(0, 'sales_tax', 'US', 'NY', taxCode: 'txcd_35010000');
+    $places = fn (string $code): array => array_column(placesOf(calculateIn('Garden City', [['amount' => 10_000, 'tax_code' => $code]])->line_items->data[0]->tax_breakdown), 4, 1);
+
+    expect($places('txcd_30011000'))->toBe(['New York' => 'product_exempt', 'Nassau' => 'standard_rated', 'MCTD' => 'standard_rated'])
+        ->and($places('txcd_40060003'))->toBe(['New York' => 'reduced_rated', 'Nassau' => 'standard_rated', 'MCTD' => 'standard_rated'])
+        ->and($places('txcd_35010000'))->toBe(['New York' => 'product_exempt', 'Nassau' => 'product_exempt', 'MCTD' => 'product_exempt']);
+
+    // Two taxes with a different reason are both in the price.
+    $reduced = calculateIn('Garden City', [['amount' => 10_000, 'tax_code' => 'txcd_40060003', 'tax_behavior' => 'inclusive']]);
+    expect(array_map(fn ($tax): array => [$tax->amount, $tax->taxable_amount, $tax->taxability_reason], $reduced->tax_breakdown))->toBe([[95, 9467, 'reduced_rated'], [438, 9467, 'standard_rated']])
+        ->and($reduced->tax_amount_inclusive)->toBe(533);
+});
+
+it('rounds the tax of a calculation over all lines', function () {
+    $this->fake->chargesTax(8.875, 'sales_tax', 'US', 'NY');
+    $made = stripe()->tax->calculations->create(['currency' => 'usd', 'line_items' => array_map(fn (int $amount): array => ['amount' => $amount, 'reference' => "for {$amount}"], [55, 155, 255, 355]), 'customer_details' => ['address' => ['state' => 'NY', 'postal_code' => '10118', 'country' => 'US'], 'address_source' => 'shipping'], 'expand' => ['line_items']]);
+
+    expect($made->tax_amount_exclusive)->toBe(73)
+        ->and(array_column($made->line_items->toArray()['data'], 'amount_tax', 'amount'))->toEqual([55 => 5, 155 => 14, 255 => 23, 355 => 31]);
+});
+
+it('says whose place decides a tax', function (string $office, string $state, array $expected) {
+    stripe()->tax->settings->update(['head_office' => ['address' => ['line1' => '1 Main St', 'city' => 'Springfield', 'state' => $office, 'postal_code' => '90001', 'country' => 'US']]]);
+    $this->fake->chargesSalesTax($state, 6, county: ['County' => 1], districts: ['District' => 1]);
+    $lines = calculateIn('Springfield', [['amount' => 1000]], state: $state)->line_items->data;
+
+    expect(array_map(fn (object $tax): string => $tax->sourcing, $lines[0]->tax_breakdown))->toBe($expected);
+})->with([
+    ['CA', 'CA', ['origin', 'origin', 'destination']],
+    ['NY', 'CA', ['destination', 'destination', 'destination']],
+    ['TX', 'TX', ['origin', 'origin', 'origin']],
+    ['NY', 'NY', ['destination', 'destination', 'destination']],
+]);
+
+it('stops when a test asks for places that it did not name', function () {
+    $this->fake->chargesTax(8.875, 'sales_tax', 'US', 'NY');
+
+    expect(fn () => calculateIn('New York', [['amount' => 1234]]))->toThrow(StripeFakeException::class, 'chargesSalesTax()');
+    StripeFake::finish();
+});
+
+it('refuses a sales tax that cannot be', function (Closure $says, string $message) {
+    expect(fn () => $says($this->fake))->toThrow(StripeFakeException::class, $message);
+})->with([
+    [fn (StripeFake $fake) => $fake->chargesSalesTax('XX', 4), "'XX' is not a state"],
+    [fn (StripeFake $fake) => $fake->chargesSalesTax('NY', 4, county: [4.25]), 'with its name'],
+    [fn (StripeFake $fake) => $fake->chargesSalesTax('NY', 4, city: ['New York' => -1]), 'A tax of -1% for New York'],
+    [fn (StripeFake $fake) => $fake->chargesSalesTax('NY', 90, city: ['New York' => 20]), '110%'],
+]);
 
 // Checked in Stripe test mode on 2026-12-30, on 2026-12-16.endive.
 it('names the state for all taxes of a place in the United States', function (string $state, string $exempt, array $expected) {

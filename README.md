@@ -36,7 +36,7 @@ You need PHP 8.3 or later, and any stripe-php release from 12.8.1 to 24.0.0.
 composer require --dev jonobuilds/stripe-fake
 ```
 
-Pest finds the plugin by itself, and Laravel needs no setup. In PHPUnit, add the `JonoBuilds\StripeFake\PHPUnit\CleansUpStripeFake` trait to your test case.
+It works with Pest 3, 4 and 5. Pest finds the plugin by itself, and Laravel needs no setup. In PHPUnit, add the `JonoBuilds\StripeFake\PHPUnit\CleansUpStripeFake` trait to your test case.
 
 Tests in [Go, Rust, JavaScript, Python, Ruby and other languages](https://jonobuilds.github.io/stripe-fake/guide/other-languages) can use the fake too, through a [local server](https://jonobuilds.github.io/stripe-fake/guide/local-server) from npm (`npx stripe-fake`), with a [crate for Rust](https://crates.io/crates/stripe-fake). That is experimental.
 

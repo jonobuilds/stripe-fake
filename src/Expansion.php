@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 
 /**
@@ -54,6 +55,7 @@ final readonly class Expansion
         'checkout.session.line_items' => 'item',
         'payment_link.line_items' => 'item',
         'quote.line_items' => 'item',
+        'tax.calculation.line_items' => 'tax.calculation_line_item',
     ];
 
     /**
@@ -254,7 +256,7 @@ final readonly class Expansion
         }
         $record = is_string($id) ? $this->library->record($kind, $id, $account) : null;
 
-        return $record !== null && Specification::has($kind, $field, $version) && ! isset($record->values[$field]);
+        return $record !== null && $field !== 'tax_breakdown' && Specification::has($kind, $field, $version) && ! isset($record->values[$field]);
     }
 
     /** @return list<Tier> */
@@ -305,7 +307,7 @@ final readonly class Expansion
             // https://docs.stripe.com/changelog/dahlia/2026-05-27/invoice-object-amount-paid-off-stripe-property
             $name === 'invoice.amount_paid_off_stripe' && $invoice !== null => $invoice->isPaidElsewhere ? $invoice->amountDue() : 0,
             $name === 'invoice.confirmation_secret' && $invoice !== null => $invoice->confirmationSecret(),
-            default => $this->recorded($name, $id, $account, $version) ?? throw $refuse(), // Stripe would add it.
+            default => $this->recorded($name, $id, $account, $version) ?? throw (str_ends_with($name, '.tax_breakdown') ? self::unknownPlaces() : $refuse()), // Stripe would add it.
         };
     }
 
@@ -318,6 +320,11 @@ final readonly class Expansion
         $shown = Specification::hidden('customer', 'tax', ['tax' => $tax($customer)], $version);
 
         return is_array($shown) ? $shown : null;
+    }
+
+    private static function unknownPlaces(): StripeFakeException
+    {
+        return new StripeFakeException('The fake does not know which places share this tax, so it cannot show tax_breakdown. For a state in which you collect tax, name them with $stripe->chargesSalesTax().');
     }
 
     /** @return array<array-key, mixed>|string|null */

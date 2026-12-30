@@ -14,7 +14,9 @@ This page is about PHP. For Go, Rust, JavaScript, Python, Ruby and the rest, rea
 
 ## Installation
 
-You need PHP 8.3 or later, and any stripe-php release from 12.8.1 to 24.0.0. Install the package with Composer as a development dependency:
+You need PHP 8.3 or later, and any stripe-php release from 12.8.1 to 24.0.0. Pest 3, 4 and 5 all work, and Pest 5 itself needs PHP 8.4 or later. [Supported versions](/reference/versions) lists what is tested.
+
+Install the package with Composer as a development dependency:
 
 ```bash
 composer require --dev jonobuilds/stripe-fake

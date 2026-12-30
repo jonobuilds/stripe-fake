@@ -1,10 +1,22 @@
 ---
-description: The versions of stripe-php and of Stripe's API that the fake works with, and how they are tested.
+description: The versions of stripe-php, Stripe's API and Pest that the fake works with, and how they are tested.
 ---
 
 # Supported versions
 
 Every stable release of stripe-php from 12.8.1 to 24.0.0 works, which is 99 releases and 32 API versions. The fake answers in the API version of the release that you have installed.
+
+## Pest
+
+Pest 3, 4 and 5 work. Each is tested on every change with one PHP version:
+
+| Pest | Tested with | PHP that Pest needs |
+| --- | --- | --- |
+| 3 | PHP 8.3 | 8.2 or later |
+| 4 | PHP 8.4 | 8.3 or later |
+| 5 | PHP 8.5 | 8.4 or later |
+
+The fake itself needs PHP 8.3 or later, also with Pest 3.
 
 ## Tested on every change
 

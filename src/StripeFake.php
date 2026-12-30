@@ -1238,6 +1238,26 @@ final class StripeFake
     }
 
     /**
+     * What Stripe Tax charges for a state of the United States, its county, its city and its districts, one by one.
+     *
+     * An invoice shows them as one tax, like with Stripe. A calculation of the Stripe Tax API and the reports about tax show each of them.
+     *
+     * @link https://docs.stripe.com/tax/calculating#tax-breakdowns
+     *
+     * @param  string  $state  Its code, such as NY.
+     * @param  float  $percentage  Of the state alone, such as 4.
+     * @param  array<string, float|int>  $county  Such as ['Nassau' => 4.25]. A percentage of 0 is a county without a tax of its own.
+     * @param  array<string, float|int>  $city  Such as ['New York (New York)' => 4.5].
+     * @param  array<string, float|int>  $districts  Such as ['Metropolitan Commuter Transportation District' => 0.375].
+     * @param  string|null  $in  The city in the address of the customer, such as Garden City. The whole state when null.
+     * @param  string|null  $taxCode  For products with this tax code only. A place that you leave out charges what it charges for others.
+     */
+    public function chargesSalesTax(string $state, float $percentage, array $county = [], array $city = [], array $districts = [], ?string $in = null, ?string $taxCode = null): void
+    {
+        $this->tax->chargeSales($state, $percentage, $county, $city, $districts, $in, $taxCode);
+    }
+
+    /**
      * Where Stripe Tax finds an IP address, for a customer with tax[ip_address] and no address. The fake cannot look it up.
      *
      * @link https://docs.stripe.com/tax/customer-locations#ip-address-accuracy
