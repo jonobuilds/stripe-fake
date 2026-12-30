@@ -466,11 +466,13 @@ final class Subscription
         }
     }
 
-    /** The current period gets the length of the new interval. */
+    /** The current period becomes the one of the new interval that the time lies in, counted from the anchor. Checked in Stripe test mode on 2026-12-30. */
     public function useNewInterval(): void
     {
-        $this->countsFrom = $this->periodStart;
-        $this->periods = 1;
+        $this->countsFrom = $this->anchor;
+        for ($this->periods = 1; $this->boundary($this->periods) <= $this->now(); $this->periods++);
+        for (; $this->boundary($this->periods - 1) > $this->now(); $this->periods--);
+        $this->periodStart = $this->boundary($this->periods - 1);
         $this->wholeUntil = null;
         $this->fitPeriod();
     }
@@ -690,8 +692,9 @@ final class Subscription
                 'type' => 'subscription',
             ]]] : []),
         ], $version) + [
-            // Stripe shows it although its specification does not have it, and Laravel Cashier reads it. Checked in Stripe test mode on 2026-12-29.
-            'quantity' => $only === null || $only->isMetered() ? null : $only->quantity,
+            // Stripe shows these although its specification does not have them, and Laravel Cashier reads the quantity. Checked in Stripe test mode on 2026-12-30.
+            'plan' => $only === null ? null : Plans::of($only->price)->toArray($version),
+            'quantity' => $only !== null && $only->isMetered() ? 1 : $only?->quantity,
         ];
     }
 }

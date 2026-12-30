@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
-use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 
 /**
  * What the next invoice of a subscription would be, now or after a change. Nothing changes.
@@ -181,12 +180,16 @@ final readonly class Previews implements Endpoints
         if ($subscription->endsWithPeriod() || $subscription->hasEnded() || $subscription->status === 'paused') {
             throw StripeError::nothingUpcoming();
         }
-        if ($change->items[0]->price->recurring !== $subscription->items[0]->price->recurring) {
-            throw new StripeFakeException('stripe-fake does not support a preview of what recurs with another interval. Stripe shows a period without any time then.');
-        }
-        $period = ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd];
+        $isOther = $change->items[0]->price->recurring !== $subscription->items[0]->price->recurring;
         $from = $change->changes($subscription) ? $subscription->now() : null;
         $subscription->items = $change->items;
+        $start = $subscription->periodStart;
+        if ($isOther) { // Checked in Stripe test mode on 2026-12-30.
+            $changed = $subscription->isTrialPeriod() ? clone $subscription : $subscription; // The trial ends as it would have.
+            $changed->isClassic() ? $changed->restart($changed->now()) : $changed->useNewInterval();
+            $start = $subscription->isTrialPeriod() ? max($start, $changed->periodStart) : $changed->periodStart;
+        }
+        $period = ['start' => $start, 'end' => $subscription->periodEnd];
         self::keepLasting($subscription);
         $subscription->startNextPeriod();
         $preview = Invoice::preview($subscription, $customer, 'upcoming', $this->periods->lines($subscription, $version), $period, isLater: true, from: $from);

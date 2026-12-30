@@ -42,6 +42,17 @@ it('previews what a subscription costs every time', function () {
         ->and(refusedPreview($of + ['preview_mode' => 'recurring', 'subscription_details' => ['cancel_now' => true]])[0])->toContain('no prorations');
 });
 
+// Checked in Stripe test mode on 2026-12-30.
+it('previews what recurs with another interval', function () {
+    $subscription = subscribe(extra: ['items' => [['price' => monthly(2000)]]]);
+    $start = $subscription->start_date;
+    $yearly = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 20000, 'recurring' => ['interval' => 'year'], 'product_data' => ['name' => 'Pro']])->id;
+    $preview = previewOf(['subscription' => $subscription->id, 'preview_mode' => 'recurring', 'subscription_details' => ['items' => [['id' => $subscription->items->data[0]->id, 'price' => $yearly]]]]);
+    $year = strtotime('+1 year', $start);
+
+    expect([$preview->total, $preview->period_start, $preview->period_end, $preview->lines->data[0]->period->start])->toBe([20000, $start, $year, $year]);
+});
+
 it('previews a schedule that does not exist', function () {
     $phase = ['items' => [['price' => monthly(5000), 'quantity' => 2]]];
     $schedule = fn (array $phase): array => ['customer' => customer(), 'schedule_details' => ['phases' => [$phase]]];

@@ -120,6 +120,6 @@ final readonly class SubscriptionItem
             'current_period_start' => $subscription->status === 'paused' && ! $subscription->isClassic() ? max($subscription->periodStart, $this->created) : $subscription->periodStart, // Checked in Stripe test mode on 2026-12-30.
             'current_trial' => null,
             'discounts' => array_column($this->discounts, 'id'),
-        ], $version);
+        ], $version) + ['plan' => Plans::of($this->price)->toArray($version)]; // Every version still shows it. Checked in Stripe test mode on 2026-12-30.
     }
 }
