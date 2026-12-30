@@ -79,7 +79,7 @@ Give one or more names. Call `finishesOnboarding` for the moment when the owner 
 
 ### connectedAccount()->hasNoReserves() <Badge type="info" text="Since 0.14.0" /> {#has-no-reserves}
 
-The `hasNoReserves` method is for a platform without [connected reserves](https://docs.stripe.com/connect/account-balances#understanding-connected-reserve-balances), as some platforms from before 2017 are. Reversing a transfer then fails with `balance_insufficient` when the account has too little available:
+The `hasNoReserves` method is for a platform without [connected reserves](https://docs.stripe.com/connect/account-balances#understanding-connected-reserve-balances), as some platforms from before 2017 are. Reversing a transfer, or refunding a payment with `reverse_transfer`, then fails with `balance_insufficient` when the account has too little available:
 
 ```php
 $stripe->connectedAccount($account->id)->hasNoReserves();

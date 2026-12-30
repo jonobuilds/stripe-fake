@@ -81,6 +81,15 @@ final class Events
     /** @var (Closure(): list<ApiVersion>)|null The versions of all webhook endpoints that the server delivers to. */
     public ?Closure $endpointVersions = null;
 
+    /** The version of the webhook endpoint of a test, when it is older than the ones that stripe-php asks for. */
+    public ?string $receivedOlder = null;
+
+    /** @var (Closure(): list<string>)|null The older versions of webhook endpoints that the server delivers to. */
+    public ?Closure $endpointOlderVersions = null;
+
+    /** Goes back to them. */
+    public ?OlderVersions $olderVersions = null;
+
     /** The version in which an event is being built for another endpoint. */
     private ?ApiVersion $other = null;
 
@@ -158,7 +167,7 @@ final class Events
     public function last(string $type): WebhookEvent
     {
         foreach (array_reverse($this->sent) as $event) {
-            if ($event->type === $type) {
+            if ($event->type === $type && ! $event->isOnlyElsewhere()) {
                 return $event;
             }
         }
@@ -290,8 +299,8 @@ final class Events
 
     public function refundCreated(Refund $refund): void
     {
-        if ($this->sendsRefundEvents()) {
-            $this->record('refund.created', $refund, new stdClass);
+        if ($this->sendsRefundEvents() || $this->sendsRefundEventsElsewhere()) {
+            $this->record('refund.created', $refund, new stdClass, ! $this->sendsRefundEvents());
         }
     }
 
@@ -309,12 +318,12 @@ final class Events
         if (! $isNamed || ($refund instanceof Refund && $before instanceof Refund && ! $refund->isByCard() && $before->status !== $refund->status)) {
             $shown = new stdClass; // Stripe does not say what changed. Checked in Stripe test mode on 2026-12-30.
         }
-        $event = $this->sendsRefundEvents()
-            ? $this->record($refund instanceof Refund && $before instanceof Refund && $refund->status === 'failed' && $before->status !== 'failed' ? 'refund.failed' : 'refund.updated', $refund, $shown)
-            : null;
+        $isForAll = $this->sendsRefundEvents();
+        $type = $refund instanceof Refund && $before instanceof Refund && $refund->status === 'failed' && $before->status !== 'failed' ? 'refund.failed' : 'refund.updated';
+        $event = $isForAll || $this->sendsRefundEventsElsewhere() ? $this->record($type, $refund, $shown, ! $isForAll) : null;
         $older = $this->record('charge.refund.updated', $refund, $shown);
 
-        return $event ?? $older;
+        return $isForAll ? $event : $older;
     }
 
     /**
@@ -380,7 +389,7 @@ final class Events
     }
 
     /** @param  array<array-key, mixed>|stdClass|(Closure(): array<array-key, mixed>)|null  $previous  A function when it depends on the version of the event. */
-    public function record(string $type, PaymentIntent|SetupIntent|Refund|Customer|PaymentMethod|Product|Price|Subscription|Invoice|InvoiceItem|Charge|Discount|Record|ReceivedPayment|SharedPaymentToken $object, array|stdClass|Closure|null $previous = null): WebhookEvent
+    public function record(string $type, PaymentIntent|SetupIntent|Refund|Customer|PaymentMethod|Product|Price|Subscription|Invoice|InvoiceItem|Charge|Discount|Record|ReceivedPayment|SharedPaymentToken $object, array|stdClass|Closure|null $previous = null, bool $isOnlyElsewhere = false): WebhookEvent
     {
         // A recurring price is also a plan. Checked in Stripe test mode on 2026-12-28.
         if ($object instanceof Price && $object->recurring !== null) {
@@ -401,6 +410,7 @@ final class Events
                 default => $object->account,
             },
             $this->time($object),
+            $isOnlyElsewhere,
         );
         if ($object instanceof Subscription && $this->afterSubscription !== null) {
             ($this->afterSubscription)($object);
@@ -440,7 +450,7 @@ final class Events
      * @param  array<array-key, mixed>|(Closure(): array<array-key, mixed>)  $object
      * @param  array<array-key, mixed>|stdClass|(Closure(): array<array-key, mixed>)|null  $previous
      */
-    private function build(string $type, array|Closure $object, array|stdClass|Closure|null $previous, ?string $account, ?int $created = null): WebhookEvent
+    private function build(string $type, array|Closure $object, array|stdClass|Closure|null $previous, ?string $account, ?int $created = null, bool $isOnlyElsewhere = false): WebhookEvent
     {
         [$id, $created] = [Id::make('evt'), $created ?? $this->time(null)];
         $payload = function (string $version) use ($type, $object, $previous, $account, $id, $created): string {
@@ -454,6 +464,8 @@ final class Events
                 'api_version' => $version,
                 'created' => $created,
                 'data' => ['object' => $shown, ...($before === null ? [] : ['previous_attributes' => $before])],
+                // "Connect events include both the context and account fields.": https://docs.stripe.com/changelog/basil/2025-04-30/additional-context-organization-events
+                ...($account === null || $version < ApiVersion::April2025->value ? [] : ['context' => $account]),
                 'livemode' => false,
                 'pending_webhooks' => 1, // The delivery to your application, which has not answered yet.
                 'request' => $this->request,
@@ -461,13 +473,18 @@ final class Events
             ], JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
         };
         $isShown = $this->received !== null || $this->version !== null;
+        $sent = $payload($isShown ? $this->shown()->value : StripePhpVersion::CURRENT);
+        $elsewhere = $isShown ? $this->inOtherVersions(fn (): string => $payload($this->shown()->value)) : [];
+        $older = $this->olderVersions;
+        if ($isShown && $older !== null) {
+            $first = $elsewhere[ApiVersion::August2023->value] ?? $sent;
+            foreach ($this->endpointOlderVersions === null ? [] : ($this->endpointOlderVersions)() as $name) {
+                $elsewhere[$name] = $older->payload($first, $name, $account);
+            }
+            $sent = $this->receivedOlder === null ? $sent : $older->payload($sent, $this->receivedOlder, $account);
+        }
 
-        return new WebhookEvent(
-            $type,
-            $payload($isShown ? $this->shown()->value : StripePhpVersion::CURRENT),
-            $account,
-            $isShown ? $this->inOtherVersions(fn (): string => $payload($this->shown()->value)) : [],
-        );
+        return new WebhookEvent($type, $sent, $account, $elsewhere, $isOnlyElsewhere);
     }
 
     /**
@@ -478,6 +495,12 @@ final class Events
     private function sendsRefundEvents(): bool
     {
         return ! $this->shown()->isBefore(ApiVersion::October2024);
+    }
+
+    /** Whether only a webhook endpoint of the server has a version with those events. */
+    private function sendsRefundEventsElsewhere(): bool
+    {
+        return array_filter($this->endpointVersions === null ? [] : ($this->endpointVersions)(), fn (ApiVersion $version): bool => ! $version->isBefore(ApiVersion::October2024)) !== [];
     }
 
     /** Whether there has been a request, which decides the API version of the events. */

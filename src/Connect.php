@@ -22,6 +22,7 @@ final readonly class Connect
         public Accounts $accounts,
         private Transfers $transfers,
         private ApplicationFees $fees,
+        private Delays $delays,
     ) {}
 
     /**
@@ -37,6 +38,7 @@ final readonly class Connect
     public function pass(PaymentIntent $payment, Charge $charge, int $amount, ?Refund $release = null, bool $isAnother = false): void
     {
         $terms = $payment->terms;
+        $charge->settlesLater = $this->delays->isOn();
         // "we cap the application fee at the captured amount"
         $fee = $terms->fee === null ? 0 : min(self::left($payment, $terms->fee, $charge->fees), $amount);
         $isDirect = $terms->destination === null && $payment->account !== null;
@@ -94,6 +96,17 @@ final readonly class Connect
         $this->balance->move('payment', $charge->balanceTransaction, 'payment', $charge->id, $payment->amount, $payment->currency, $charge->description, $payment->account, settles: $payment->settlesIn);
         $charge->failureBalanceTransaction = Id::make('txn');
         $this->balance->move('failure', $charge->failureBalanceTransaction, 'payment_failure_refund', $charge->id, -$payment->amount, $payment->currency, "Funds reversed due to payment {$charge->id} failed", $payment->account, reported: 'charge_failure', undoes: $charge->balanceTransaction);
+    }
+
+    /** Whether the transfers of a charge can give back their part of a refund. They all went to the same account. */
+    public function ensureReturnable(Charge $charge, int $amount, int $total, bool $isLast): void
+    {
+        if ($charge->transfers !== []) {
+            $this->transfers->ensureReversible($charge->transfers[0], array_sum(array_map(
+                fn (Record $transfer): int => ApplicationFees::share($transfer->number('amount'), $transfer->number('amount_reversed'), $amount, $total, $isLast),
+                $charge->transfers,
+            )));
+        }
     }
 
     /**

@@ -76,6 +76,31 @@ it('takes a file, and shares it with a link', function () {
         ->and(stripe()->fileLinks->update($link->id, ['expires_at' => 'now'])->expired)->toBeTrue();
 });
 
+// https://docs.stripe.com/file-upload#download-file-contents
+it('gives back what is in a file', function () {
+    $path = tempnam(sys_get_temp_dir(), 'receipt').'.png';
+    $content = str_repeat("\x89image", 5000);
+    file_put_contents($path, $content);
+    $file = stripe()->files->create(['purpose' => 'dispute_evidence', 'file' => fopen($path, 'r')]);
+    unlink($path);
+    $key = ['Authorization: Bearer sk_test_x', 'Stripe-Version: '.Stripe\Stripe::getApiVersion()];
+    $chunks = [];
+
+    [$whole, $status, $headers] = installedClient()->request('get', $file->url, $key, [], false);
+    installedClient('_streamingHttpClient')->requestStream('get', $file->url, $key, [], false, function (string $chunk) use (&$chunks) {
+        $chunks[] = $chunk;
+    });
+    [$error, $missing] = installedClient()->request('get', 'https://files.stripe.com/v1/files/file_unknown/contents', $key, [], false);
+
+    expect($whole)->toBe($content)
+        ->and($status)->toBe(200)
+        ->and($headers['Content-Type'])->toBe('image/png')
+        ->and(implode('', $chunks))->toBe($content)
+        ->and(count($chunks))->toBeGreaterThan(1)
+        ->and($missing)->toBe(404)
+        ->and($error)->toContain('file_unknown');
+});
+
 // https://docs.stripe.com/api/radar/value_lists Checked in Stripe test mode on 2026-12-28.
 it('keeps lists of values', function () {
     $list = stripe()->radar->valueLists->create(['alias' => 'blocked', 'name' => 'Blocked', 'item_type' => 'email']);

@@ -132,6 +132,9 @@ final class Refunds implements Deadlines, Endpoints
         if ($payment->latestCharge !== null) {
             $this->disputes->ensureRefundable($payment->latestCharge);
             Connect::ensureRefundable($payment->latestCharge, $amount, $isReversing, $isRefundingFee);
+            if ($isReversing) {
+                $this->connect->ensureReturnable($payment->latestCharge, $amount, $this->taken($payment), $this->total($payment) + $amount === $this->taken($payment));
+            }
         }
     }
 

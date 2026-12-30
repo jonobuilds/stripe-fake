@@ -19,7 +19,7 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
  * @link https://docs.stripe.com/sandboxes/claimable-sandboxes
  * @link https://docs.stripe.com/api/v2/core/claimable-sandboxes
  */
-final readonly class ClaimableSandboxes implements Endpoints
+final readonly class ClaimableSandboxes implements Deadlines, Endpoints
 {
     private const KIND = 'v2.core.claimable_sandbox';
 
@@ -147,6 +147,7 @@ final readonly class ClaimableSandboxes implements Endpoints
     public function warn(Record $sandbox): void
     {
         $this->ensure($sandbox, 'unclaimed', 'expire');
+        $sandbox->values['isWarned'] = true;
         $this->objects->tell($sandbox, 'expiring', self::PATH, isAsked: false);
     }
 
@@ -155,6 +156,20 @@ final readonly class ClaimableSandboxes implements Endpoints
         $this->ensure($sandbox, 'unclaimed', 'expire');
         $sandbox->values = ['status' => 'expired', 'onboarding_link_details' => null] + $sandbox->values;
         $this->objects->tell($sandbox, 'expired', self::PATH, isAsked: false);
+    }
+
+    /** "Claimable sandboxes expire 60 days after creation", and the reminder comes seven days before. */
+    public function deadlines(): array
+    {
+        $all = [];
+        foreach ($this->objects->library->everywhere(self::KIND) as $sandbox) {
+            if ($sandbox->text('status') === 'unclaimed') {
+                $end = (int) strtotime((string) $sandbox->text('expires_at'));
+                $all[] = $sandbox->is('isWarned') ? [$end, fn () => $this->expire($sandbox)] : [$end - 7 * self::DAY, fn () => $this->warn($sandbox)];
+            }
+        }
+
+        return $all;
     }
 
     private function ensure(Record $sandbox, string $status, string $what): void

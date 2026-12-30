@@ -26,7 +26,7 @@ final readonly class Search implements Endpoints
      *
      * @link https://docs.stripe.com/search#supported-query-fields-for-each-resource
      */
-    private const FIELDS = [
+    public const FIELDS = [
         'charge' => ['amount' => 'number', 'billing_details.address.postal_code' => 'word', 'created' => 'number', 'currency' => 'word', 'customer' => 'word', 'disputed' => 'word', 'metadata' => 'word', 'payment_method_details.card.brand' => 'word', 'payment_method_details.card.exp_month' => 'word', 'payment_method_details.card.exp_year' => 'word', 'payment_method_details.card.fingerprint' => 'word', 'payment_method_details.card.last4' => 'word', 'refunded' => 'word', 'status' => 'word'],
         'customer' => ['created' => 'number', 'email' => 'address', 'metadata' => 'word', 'name' => 'text', 'phone' => 'text'],
         'invoice' => ['created' => 'number', 'currency' => 'word', 'customer' => 'word', 'metadata' => 'word', 'number' => 'word', 'receipt_number' => 'word', 'status' => 'word', 'subscription' => 'word', 'total' => 'number'],
@@ -39,7 +39,7 @@ final readonly class Search implements Endpoints
     /** One clause, such as -metadata["order"]:"7". */
     private const CLAUSE = '/\G\s*(-?)([a-z0-9_.]+)(?:\[(?:"([^"]*)"|\'([^\']*)\')\])?\s*(:|~|<=|>=|<|>|=)\s*(?:"((?:[^"\\\\]|\\\\.)*)"|\'((?:[^\'\\\\]|\\\\.)*)\'|(null|-?[0-9.]+))\s*/';
 
-    public function __construct(private Library $library) {}
+    public function __construct(private Library $library, private SearchIndex $index) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -61,11 +61,12 @@ final readonly class Search implements Endpoints
         [$clauses, $isEither] = $this->clauses($query, $kind);
         $found = [];
         foreach (array_reverse($this->library->all($kind, $request->account())) as $object) {
-            $shown = json_decode(json_encode(Library::show($object, $version), JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION), true);
-            if (! is_array($shown) || isset($shown['deleted'])) {
+            $shown = self::read($object, $version);
+            $known = isset($shown['deleted']) ? null : $this->index->find($kind, $shown);
+            if ($known === null) {
                 continue;
             }
-            $matches = array_map(fn (callable $clause): bool => $clause($shown), $clauses);
+            $matches = array_map(fn (callable $clause): bool => $clause($known), $clauses);
             if ($isEither ? in_array(true, $matches, true) : ! in_array(false, $matches, true)) {
                 $found[] = Library::show($object, $version);
             }
@@ -85,6 +86,14 @@ final readonly class Search implements Endpoints
             'next_page' => $hasMore ? base64_encode((string) ((int) $start + $limit)) : null,
             'url' => $request->path,
         ]);
+    }
+
+    /** @return array<string, mixed> */
+    public static function read(object $object, ApiVersion $version): array
+    {
+        $shown = json_decode(json_encode(Library::show($object, $version), JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION), true);
+
+        return is_array($shown) ? Library::named($shown) : [];
     }
 
     /** @return array{list<Closure(array<array-key, mixed>): bool>, bool} What every object is asked, and whether one yes is enough. */

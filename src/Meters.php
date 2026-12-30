@@ -28,13 +28,13 @@ final class Meters implements Endpoints
 
     public const MINUTES_AHEAD = 5;
 
-    /** @var array<string, array{meter: string, customer: string, value: float, at: int}> By identifier. */
+    /** @var array<string, array{meter: string, customer: string, value: float, at: int, received: int}> By identifier. */
     private array $reported = [];
 
     /** @var array<string, true> Identifiers of events that were taken back, which Stripe goes on knowing. */
     private array $takenBack = [];
 
-    public function __construct(private readonly Library $library, private readonly Events $events, private readonly Billing $billing, private readonly Usage $usage) {}
+    public function __construct(private readonly Library $library, private readonly Events $events, private readonly Billing $billing, private readonly Usage $usage, private readonly Delays $delays) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -132,7 +132,7 @@ final class Meters implements Endpoints
     public function count(Record $meter, ?string $account, string $customer, float $value, int $time, int $now, string $identifier): void
     {
         $identifier = self::within($account, $identifier);
-        $this->reported[$identifier] = ['meter' => $meter->id, 'customer' => $customer, 'value' => $value, 'at' => $time];
+        $this->reported[$identifier] = ['meter' => $meter->id, 'customer' => $customer, 'value' => $value, 'at' => $time, 'received' => Clock::now()];
         foreach ($this->billing->running($customer) as $subscription) {
             foreach ($subscription->items as $item) {
                 if ($item->price->meter === $meter->id) {
@@ -193,7 +193,8 @@ final class Meters implements Endpoints
         };
         $groups = [];
         foreach ($this->reported as $event) {
-            if ($event['meter'] === $id && $event['customer'] === ($given['customer'] ?? null) && $event['at'] >= $start && $event['at'] < $end) {
+            // "aggregated usage in meter event summaries [...] might not immediately reflect recently received meter events"
+            if ($event['received'] <= $this->delays->until() && $event['meter'] === $id && $event['customer'] === ($given['customer'] ?? null) && $event['at'] >= $start && $event['at'] < $end) {
                 $groups[$start + intdiv($event['at'] - $start, $window) * $window][] = $event['value'];
             }
         }

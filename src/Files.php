@@ -7,8 +7,7 @@ namespace JonoBuilds\StripeFake;
 use Closure;
 
 /**
- * Files that your application uploads, such as the evidence for a dispute, and links to them. The fake keeps their names
- * and sizes, and the local server what is in them too.
+ * Files that your application uploads, such as the evidence for a dispute, what is in them, and links to them.
  *
  * Checked in Stripe test mode on 2026-12-28.
  *
@@ -28,6 +27,12 @@ final readonly class Files implements Endpoints
     /** Stripe goes by the ending of the name, and calls these something else. */
     private const TYPES = ['jpeg' => 'jpg'];
 
+    /** What a file is called when it is downloaded. */
+    private const KINDS = ['csv' => 'text/csv', 'gif' => 'image/gif', 'jpg' => 'image/jpeg', 'pdf' => 'application/pdf', 'png' => 'image/png'];
+
+    /** The smallest picture there is, of one black point. */
+    private const PICTURE = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==';
+
     public function __construct(private Library $library, private Events $events) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -42,6 +47,7 @@ final readonly class Files implements Endpoints
 
                 return new Response(200, $file->toArray($version));
             },
+            'GET '.self::PATH.'/{id}/contents' => $this->download(...),
             ...(new Resource(
                 $this->library, $this->events, 'file_link', self::LINKS, 'link', 'link',
                 create: fn (array $given, RecordedRequest $request): array => $this->link($given, $request->account()),
@@ -82,18 +88,35 @@ final readonly class Files implements Endpoints
         return new Response(200, $file->toArray($version));
     }
 
-    /** A CSV file that Stripe made. */
-    public function make(?string $account, string $purpose, string $filename, string $title, int $size, ?int $expiresAt): Record
+    /**
+     * What is in a file. Stripe answers this at files.stripe.com.
+     *
+     * @link https://docs.stripe.com/file-upload#download-file-contents
+     */
+    private function download(RecordedRequest $request, ApiVersion $version, string $id): Response
     {
-        return $this->keep(Id::make('file'), $account, ['expires_at' => $expiresAt, 'filename' => $filename, 'purpose' => $purpose, 'size' => $size, 'title' => $title, 'type' => 'csv']);
+        $file = $this->library->record('file', $id, $request->account());
+        $content = $file?->values['_content'] ?? null;
+        if (! is_string($content)) {
+            throw StripeError::noSuch(404, 'file', $id, 'file');
+        }
+
+        return new Response(200, [], headers: ['Content-Type' => self::KINDS[(string) $file->text('type')] ?? 'application/octet-stream'], file: $content);
+    }
+
+    /** A CSV file that Stripe made. */
+    public function make(?string $account, string $purpose, string $filename, string $title, string $content, ?int $expiresAt): Record
+    {
+        return $this->keep(Id::make('file'), $account, ['expires_at' => $expiresAt, 'filename' => $filename, 'purpose' => $purpose, 'size' => strlen($content), 'title' => $title, 'type' => 'csv', '_content' => $content]);
     }
 
     /** A picture that a person took on Stripe's page. */
     public function picture(?string $account, string $purpose, string $report): Record
     {
         $id = Id::make('file');
+        $content = (string) base64_decode(self::PICTURE, true);
 
-        return $this->keep($id, $account, ['expires_at' => null, 'filename' => "{$id}.png", 'purpose' => $purpose, 'size' => 1024, 'title' => null, 'type' => 'png', '_report' => $report]);
+        return $this->keep($id, $account, ['expires_at' => null, 'filename' => "{$id}.png", 'purpose' => $purpose, 'size' => strlen($content), 'title' => null, 'type' => 'png', '_content' => $content, '_report' => $report]);
     }
 
     /** @param  array<string, mixed>  $values */

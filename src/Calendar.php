@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
 use DateTimeImmutable;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 
@@ -24,7 +25,16 @@ final class Calendar
     /** @var list<Deadlines> */
     private array $all = [];
 
+    /** @var list<Closure(int, int): void> What has to look before the time goes on, from one moment to another. */
+    private array $before = [];
+
     public function __construct(public readonly Clock $clock) {}
+
+    /** @param  Closure(int, int): void  $look */
+    public function beforeEachStep(Closure $look): void
+    {
+        $this->before[] = $look;
+    }
 
     /** @param  list<Deadlines>  $more  Several accounts share the time of a test. */
     public function watch(array $more): void
@@ -35,14 +45,30 @@ final class Calendar
     /** @param  string  $time  Such as '31 days'. */
     public function pass(string $time): void
     {
-        if (preg_match('/^[1-9]\d{0,5} (second|minute|hour|day|week|month|year)s?$/', $time) !== 1) {
-            throw new StripeFakeException("'{$time}' is not a length of time. Write a number and a unit, such as '31 days', '2 hours' or '1 month'.");
-        }
+        self::after(0, $time);
         if ($this->clock->isFollowing()) {
             throw new StripeFakeException('The time follows the clock of your application. Move that one instead of calling timePasses().');
         }
         $this->catchUp();
-        $this->goTo((new DateTimeImmutable('@'.$this->clock->read()))->modify("+{$time}")->getTimestamp());
+        $this->goTo(self::after($this->clock->read(), $time));
+    }
+
+    /** The moment that is a length of time later. */
+    public static function after(int $from, string $time): int
+    {
+        if (preg_match('/^[1-9]\d{0,5} (second|minute|hour|day|week|month|year)s?$/', $time) !== 1) {
+            throw new StripeFakeException("'{$time}' is not a length of time. Write a number and a unit, such as '31 days', '2 hours' or '1 month'.");
+        }
+
+        return (new DateTimeImmutable("@{$from}"))->modify("+{$time}")->getTimestamp();
+    }
+
+    private function step(int $time): void
+    {
+        foreach ($this->before as $look) {
+            $look($this->clock->read(), $time);
+        }
+        $this->clock->moveTo($time);
     }
 
     /** A clock that runs is looked at only now and then. This does what should have happened since. */
@@ -71,10 +97,10 @@ final class Calendar
                 if ($atOnce > self::MOST_AT_ONCE) {
                     throw new StripeFakeException('The time does not go on, because the same thing happens again and again. Please report this as a bug of stripe-fake.');
                 }
-                $this->clock->moveTo($next[0]);
+                $this->step($next[0]);
                 $next[1]();
             }
-            $this->clock->moveTo($until);
+            $this->step($until);
         } finally {
             $this->isBusy = false;
             if (! $keepsPace) {
