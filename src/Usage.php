@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
-use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
-
 /**
  * How much customers have used of what is billed by usage. Stripe bills that after the period in which it was used.
  *
@@ -25,7 +23,7 @@ final class Usage
 
     private int $reports = 0;
 
-    public function __construct(private readonly Events $events, private readonly Credits $credits) {}
+    public function __construct(private readonly Events $events) {}
 
     public function add(SubscriptionItem $item, float $value, int $at, ?string $id = null): void
     {
@@ -106,10 +104,6 @@ final class Usage
         $start = $subscription->isClassic() && $from <= $subscription->created ? self::firstStart($subscription, $item) : self::edge($item, $from);
         $end = $isEnd ? ($item->price->meter === null ? $to : self::edge($item, $to + 59)) : self::edge($item, $to);
         $isFree = $subscription->trialEnd !== null && $to <= $subscription->trialEnd;
-        if (! $isFree && $this->total($item, $start, $end) > 0 && $this->credits->has($subscription->customer, $subscription->account)) {
-            throw new StripeFakeException("Stripe would take the billing credits of {$subscription->customer} off this invoice, which the fake does not do yet. Test metered use and credits apart.");
-        }
-
         $period = ['start' => $start, 'end' => $end];
 
         // Even a tiered price costs nothing in a trial. Checked with test clocks on 2026-12-28.

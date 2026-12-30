@@ -28,9 +28,6 @@ final class TimePassing implements Deadlines
      */
     private const DAYS_BEFORE_RENEWAL = 7;
 
-    /** After this many the settings of the account decide. */
-    public const MOST_ATTEMPTS = 4;
-
     /**
      * What the settings of the account do after the last retry. Null when the test has not said so.
      *
@@ -112,6 +109,7 @@ final class TimePassing implements Deadlines
             foreach ($this->billing->running($customer->id) as $subscription) {
                 $this->renewals->pass($subscription, $until);
             }
+            $customer->credits?->settle($customer, $until);
         } finally {
             $this->renewals->waiting->isOn = false;
         }
@@ -177,12 +175,13 @@ final class TimePassing implements Deadlines
         if ($subscription->status === 'trialing' && ! $subscription->isTrialEndTold && $warning > $subscription->now()) {
             return [$warning, fn () => $this->warnOfTrialEnd($subscription, $warning)];
         }
+        // The invoice of the period that has just begun may still be a draft while Stripe goes on trying an earlier one.
+        $draft = $subscription->latestInvoice;
         $attempt = $this->attempt($subscription);
-        if ($attempt?->nextAttemptAt !== null && $attempt->nextAttemptAt <= $subscription->periodEnd) {
+        $before = min($subscription->periodEnd, $subscription->phaseEnd ?? PHP_INT_MAX, $draft?->isDraft() === true && $draft->isCollecting ? $draft->nextAttemptAt ?? PHP_INT_MAX : PHP_INT_MAX);
+        if ($attempt?->nextAttemptAt !== null && $attempt->nextAttemptAt <= $before) {
             return [$attempt->nextAttemptAt, fn () => $this->tryAgain($attempt, $subscription)];
         }
-        // The invoice of the period that has just begun is still a draft.
-        $draft = $subscription->latestInvoice;
         if ($draft !== null && $draft->isDraft() && $draft->isCollecting && $draft->nextAttemptAt !== null) {
             return [$draft->nextAttemptAt, fn () => $this->renewals->pass($subscription, (int) $draft->nextAttemptAt)];
         }
@@ -199,7 +198,7 @@ final class TimePassing implements Deadlines
 
     private function tryAgain(Invoice $invoice, Subscription $subscription): void
     {
-        if ($invoice->attemptCount >= self::MOST_ATTEMPTS) {
+        if ($invoice->attemptCount >= $this->billing->retries->count()) {
             $status = $this->afterLastRetry ?? ($subscription->clock === null ? 'canceled' : null);
             if ($status !== null) {
                 $this->renewals->giveUp($invoice, $status, null);
@@ -217,11 +216,13 @@ final class TimePassing implements Deadlines
         $this->events->record('customer.subscription.trial_will_end', $subscription);
     }
 
-    /** The invoice that failed and is tried again. */
+    /** The failed invoice whose turn it is first. Stripe tries each of them on its own days. Checked with a test clock on 2026-12-30. */
     private function attempt(Subscription $subscription): ?Invoice
     {
-        $invoice = $subscription->latestInvoice;
+        $all = array_filter($this->billing->invoices($subscription->account), fn (Invoice $invoice): bool => $invoice->subscription === $subscription
+            && $invoice->status === 'open' && $invoice->attemptCount > 0 && $invoice->nextAttemptAt !== null && ! $invoice->isSent() && $invoice->payment?->status !== 'requires_action');
+        usort($all, fn (Invoice $one, Invoice $other): int => $one->nextAttemptAt <=> $other->nextAttemptAt);
 
-        return $invoice !== null && $invoice->status === 'open' && $invoice->attemptCount > 0 && $invoice->payment?->status !== 'requires_action' ? $invoice : null;
+        return $all[0] ?? null;
     }
 }

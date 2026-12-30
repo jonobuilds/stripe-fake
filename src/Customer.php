@@ -60,6 +60,9 @@ final class Customer
     /** @var (Closure(): list<Record>)|null Their tax IDs. */
     public ?Closure $taxIds = null;
 
+    /** Where their billing credits are. */
+    public ?Credits $credits = null;
+
     public int $invoices = 0;
 
     /** What they owe, or have as credit when it is negative, in their own currency. */
