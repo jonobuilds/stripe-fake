@@ -193,6 +193,12 @@ it('evaluates a payment that is made elsewhere', function () {
         'payment_details' => ['amount' => 2000, 'currency' => 'gbp', 'payment_method_details' => ['payment_method' => $card]],
     ]);
 
+    if (Version::isBefore('2026-03-25.dahlia')) {
+        expect($evaluate('pm_card_riskLevelHighest')->insights->fraudulent_dispute->recommended_action)->toBe('block');
+
+        return;
+    }
+
     expect($evaluate('pm_card_visa')->recommended_action)->toBe('continue')
         ->and($evaluate('pm_card_riskLevelHighest')->recommended_action)->toBe('block');
     $fake->radarSees(['fraudulent_payment_score' => 68]);
