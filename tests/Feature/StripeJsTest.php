@@ -180,11 +180,11 @@ it('refuses a confirmation token whose types the payment does not name', functio
     $server = new Server;
     askAsShop($server, 'GET', '/v1/customers');
     $usage = str_contains($path, 'setup') ? ['setup_future_usage' => 'off_session'] : [];
-    $token = pageGets($server, ['do' => 'confirmation_token', 'typesNamedBy' => 'payment_method_types', 'return_url' => 'https://shop.example'] + $usage + typedCard())['confirmationToken']['id'];
+    $token = pageGets($server, ['do' => 'confirmation_token', 'typesNamedBy' => 'allowed_payment_method_types', 'return_url' => 'https://shop.example'] + $usage + typedCard())['confirmationToken']['id'];
     $ask = fn (array $more): Answer => $server->answer(new Request('POST', $path, ['authorization' => 'Bearer sk_test_pages', 'content-type' => 'application/x-www-form-urlencoded'], http_build_query(['confirm' => 'true', 'confirmation_token' => $token] + $params + $more)));
 
     $automatic = $ask(['automatic_payment_methods' => ['enabled' => 'true']]);
-    $named = $ask(methodTypes('card'));
+    $named = $ask(['allowed_payment_method_types' => ['card']]);
 
     expect($automatic->status)->toBe(400)
         ->and($automatic->body)->toContain('uses automatic payment methods')
