@@ -774,7 +774,7 @@ final class Tax implements Endpoints
             }
             $shipping = is_array($customer->shipping['address'] ?? null) ? $customer->shipping['address'] : null;
             $address = $shipping ?? $customer->address ?? throw StripeError::rule('The customer has no address, so the tax is not known.', 'customer');
-            $details ??= [
+            $details = [
                 'address' => $address,
                 'address_source' => $shipping === null ? 'billing' : 'shipping',
                 'taxability_override' => ['exempt' => 'customer_exempt', 'reverse' => 'reverse_charge'][$customer->taxExempt] ?? 'none',
