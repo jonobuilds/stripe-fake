@@ -8,7 +8,7 @@ use Closure;
 
 /**
  * Files that your application uploads, such as the evidence for a dispute, and links to them. The fake keeps their names
- * and sizes, not what is in them.
+ * and sizes, and the local server what is in them too.
  *
  * Checked in Stripe test mode on 2026-12-28.
  *
