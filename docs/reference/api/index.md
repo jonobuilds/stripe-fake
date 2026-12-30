@@ -65,6 +65,7 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | --- | --- |
 | [`timePasses()`](./later#time-passes) | Time goes by, and everything that is due happens. |
 | [`timeRuns()`](./later#time-runs) and [`timeStops()`](./later#time-stops) | Time passes by itself, also faster. |
+| [`retriesPayments()`](./subscriptions#retries-payments) and [`retriesPaymentsAfter()`](./subscriptions#retries-payments-after) | How often your account retries a failed payment. |
 | [`afterLastRetry()`](./subscriptions#after-last-retry) | What your account does when the last retry fails. |
 | [`lastPayment()`](./later#last-payment) | A payment that is processing settles or fails. |
 | [`lastRefund()`](./later#last-refund) | A refund fails, or a pending one succeeds. |

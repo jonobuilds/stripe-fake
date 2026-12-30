@@ -257,7 +257,7 @@ final class ScheduleStories
      * @param  array<string, mixed>  $extra
      * @return array<string, mixed>
      */
-    private static function phase(string $price, array $extra = []): array
+    public static function phase(string $price, array $extra = []): array
     {
         $item = ['price' => $price, 'quantity' => $extra['quantity'] ?? 1];
         unset($extra['quantity']);
@@ -300,7 +300,7 @@ final class ScheduleStories
     }
 
     /** The schedule and its subscription. */
-    private static function look(Story $story, string $step, string $id): void
+    public static function look(Story $story, string $step, string $id): void
     {
         $schedule = $story->tell("{$step}: schedule", fn (): SubscriptionSchedule => $story->stripe->subscriptionSchedules->retrieve($id));
         $subscription = $schedule->subscription ?? $schedule->released_subscription;

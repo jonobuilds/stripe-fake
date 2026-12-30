@@ -228,4 +228,4 @@ A few things differ from the `subscription` method:
 - The invoice of a renewal stays a draft for an hour, as at Stripe.
 - `invoice.upcoming` is sent seven days before a renewal.
 - The clock is `ready` when you next look at it.
-- How often Stripe retries a declined card is a setting of your account. The test therefore stops at the last retry, and asks you to decide with `stopsRetrying`. You can also decide beforehand with [`afterLastRetry`](/guide/time#after-the-last-retry).
+- How often Stripe retries a declined card is a setting of your account. The test therefore stops at the last retry, and asks you to decide with `stopsRetrying`. You can also decide beforehand with [`afterLastRetry`](/guide/time#after-the-last-retry), and change [how often a payment is retried](/guide/time#how-often-a-payment-is-retried).

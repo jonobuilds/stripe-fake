@@ -73,6 +73,10 @@ When Stripe cannot tell where the customer is:
 - a new subscription is refused, with the code `customer_tax_location_invalid`
 - a renewal is billed without tax, and switches automatic tax off
 
+### Subscription schedules
+
+In a subscription schedule, `default_settings[automatic_tax]` applies to every phase that does not have its own `automatic_tax`. When a phase begins, automatic tax is switched on or off for the subscription. Stripe checks the prices of all phases, and where the customer is, when you create the schedule, and so does the fake.
+
 ### Prices
 
 A price needs a `tax_behavior`, unless your tax settings have a default.

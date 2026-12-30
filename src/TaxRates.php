@@ -36,6 +36,11 @@ final readonly class TaxRates
         return $given->boolean('enabled') ? $current ?? $this->tax->automatic() : null;
     }
 
+    public function switchedOn(): AutomaticTax
+    {
+        return $this->tax->automatic();
+    }
+
     /**
      * The same for what Input has read.
      *

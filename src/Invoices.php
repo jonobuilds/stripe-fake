@@ -583,7 +583,7 @@ final readonly class Invoices implements Deadlines, Endpoints
             // Its events say what went wrong.
             if ($isRetry && $invoice->status === 'open' && $invoice->payment?->status !== 'requires_action') {
                 $invoice->attemptCount++;
-                if ($invoice->attemptCount <= TimePassing::MOST_ATTEMPTS) {
+                if ($invoice->attemptCount <= $this->billing->retries->count()) {
                     $this->billing->planNextAttempt($invoice);
                 }
             }

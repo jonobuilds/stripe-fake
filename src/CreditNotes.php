@@ -63,7 +63,7 @@ final readonly class CreditNotes implements Endpoints
     {
         $given = Input::read($request, $version, 'GET '.self::PATH.$path);
 
-        return $this->draw(array_diff_key($given, array_flip(Page::PARAMETERS)), $this->invoice($given, $request), $request, $version, $path === '/preview' ? 'cnli' : 'cnli_preview');
+        return $this->draw(array_diff_key($given, array_flip(Page::PARAMETERS)), $this->invoice($given, $request), $request, $version, $path === '/preview' ? 'cnli' : 'cnli_preview', isPreview: true);
     }
 
     private function retrieve(RecordedRequest $request, ApiVersion $version, string $id): Response
@@ -119,7 +119,7 @@ final readonly class CreditNotes implements Endpoints
      *
      * @param  array<string, mixed>  $given
      */
-    private function draw(array $given, Invoice $invoice, RecordedRequest $request, ApiVersion $version, string $prefix): Record
+    private function draw(array $given, Invoice $invoice, RecordedRequest $request, ApiVersion $version, string $prefix, bool $isPreview = false): Record
     {
         foreach (array_keys($given) as $name) {
             if (! in_array($name, self::HANDLED, true)) {
@@ -150,6 +150,9 @@ final readonly class CreditNotes implements Endpoints
         if ($total > ($isPaid ? $invoice->amountDue() - $invoice->creditedAfter : $invoice->amountDue())) {
             throw StripeError::billingRule('The credit note is for more than what is left of the invoice.');
         }
+        if ($isPreview && $isPaid && array_intersect_key($given, ['credit_amount' => 1, 'out_of_band_amount' => 1, 'refund' => 1, 'refund_amount' => 1, 'refunds' => 1]) === []) {
+            $given['out_of_band_amount'] = $total; // Only a preview need not say where it goes. Checked in Stripe test mode on 2026-12-30.
+        }
         $this->ensureCovered($given, $total, $isPaid);
         $off = $this->discounts($lines);
         $taxes = $this->taxes($lines);
@@ -172,7 +175,7 @@ final readonly class CreditNotes implements Endpoints
             'pdf' => "https://pay.stripe.com/credit_notes/{$id}/pdf",
             'post_payment_amount' => $isPaid ? $total : 0,
             'pre_payment_amount' => $isPaid ? 0 : $total,
-            'pretax_credit_amounts' => array_map(fn (array $one): array => $one + ['type' => 'discount'], $off),
+            'pretax_credit_amounts' => [...array_map(fn (array $one): array => $one + ['type' => 'discount'], $off), ...self::credits($lines)],
             'reason' => $given['reason'] ?? null,
             'status' => 'issued',
             'subtotal' => $sums['subtotal'],
@@ -313,7 +316,13 @@ final readonly class CreditNotes implements Endpoints
             foreach ($own === null ? [] : $sums->discounts[$own->id] as $one) {
                 $off[] = ['amount' => Rounding::nearest($one['amount'] * $amount / max(1, $most)), 'discount' => $one['discount']->id];
             }
-            $taxes = Sums::taxesOn($amount - array_sum(array_column($off, 'amount')), $rates ?? [], $own === null ? null : $sums->taxes[$own->id][0]['reason'] ?? null);
+            // Billing credits stay used, so they lower the credit note. Checked in Stripe test mode on 2026-12-30.
+            $credits = [];
+            foreach ($own === null ? [] : Credits::show($sums->credits[$own->id] ?? []) as $one) {
+                $credits[] = ['amount' => Rounding::nearest($one['amount'] * $amount / max(1, $most))] + $one;
+            }
+            $credited = array_sum(array_column($credits, 'amount'));
+            $taxes = Sums::taxesOn($amount - array_sum(array_column($off, 'amount')) - $credited, $rates ?? [], $own === null ? null : $sums->taxes[$own->id][0]['reason'] ?? null);
             $inside = array_sum(array_map(fn (array $tax): int => $tax['rate']->is('inclusive') ? $tax['amount'] : 0, $taxes));
             $lines[] = new Record('credit_note_line_item', Id::make($prefix), $request->account(), [
                 'amount' => $amount,
@@ -322,7 +331,7 @@ final readonly class CreditNotes implements Endpoints
                 'discount_amount' => array_sum(array_column($off, 'amount')),
                 'discount_amounts' => $off,
                 ...($own === null ? [] : ['invoice_line_item' => $own->id]),
-                'pretax_credit_amounts' => array_map(fn (array $one): array => $one + ['type' => 'discount'], $off),
+                'pretax_credit_amounts' => [...array_map(fn (array $one): array => $one + ['type' => 'discount'], $off), ...$credits],
                 'quantity' => $quantity,
                 'tax_amounts' => InvoiceLine::taxAmounts($taxes),
                 'tax_rates' => $rates ?? [],
@@ -332,6 +341,7 @@ final readonly class CreditNotes implements Endpoints
                 'unit_amount_decimal' => is_numeric($unit) ? (string) $unit : null,
                 'unit_amount_excluding_tax' => $quantity === null || $quantity === 0 ? null : (string) Rounding::nearest(($amount - $inside) / $quantity),
                 'fake_taxes' => $taxes,
+                'fake_credited' => $credited,
             ]);
         }
 
@@ -348,14 +358,23 @@ final readonly class CreditNotes implements Endpoints
         foreach ($lines as $line) {
             $tax = array_sum(array_column($line->map('fake_taxes'), 'amount'));
             $inside = $line->number('amount') - $line->number('amount_excluding_tax');
-            $sums['subtotal'] += $line->number('amount');
+            $sums['subtotal'] += $line->number('amount') - $line->number('fake_credited');
             $sums['inside'] += $inside;
             $sums['tax'] += $tax;
             $sums['off'] += $line->number('discount_amount');
-            $sums['total'] += $line->number('amount') - $line->number('discount_amount') + $tax - $inside;
+            $sums['total'] += $line->number('amount') - $line->number('fake_credited') - $line->number('discount_amount') + $tax - $inside;
         }
 
         return $sums;
+    }
+
+    /**
+     * @param  list<Record>  $lines
+     * @return list<mixed>
+     */
+    private static function credits(array $lines): array
+    {
+        return array_values(array_filter(array_merge(...array_map(fn (Record $line): array => array_values($line->map('pretax_credit_amounts')), $lines)), fn (mixed $one): bool => is_array($one) && $one['type'] !== 'discount'));
     }
 
     /**

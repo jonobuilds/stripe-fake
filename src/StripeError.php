@@ -971,6 +971,12 @@ final class StripeError extends Exception
         return new self($this->status, $this->error, $storage);
     }
 
+    /** Stripe calls this an api_error, although the request is wrong. Checked in Stripe test mode on 2026-12-30. */
+    public static function usedCredits(string $grant): self
+    {
+        return (new self(400, ['type' => 'api_error', 'code' => 'credit_grant_applied_void', 'message' => "The credit grant {$grant} was used for an invoice, so it cannot be voided. Expire what is left of it."]))->stored(ErrorStorage::Undocumented);
+    }
+
     /** Whether the parameter that it names fits a pattern. */
     public function isAbout(string $pattern): bool
     {

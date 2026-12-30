@@ -38,7 +38,6 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - Itemised proration discounts.
 - `add_invoice_items` together with `billing_cycle_anchor` and `proration_behavior=none`. Stripe bills them with the next invoice, and the fake at once.
 - The exact share of a first period with the billing mode `classic` when a subscription starts on the 29th or 30th with `billing_cycle_anchor_config[day_of_month]=31`. Stripe counts a longer month there.
-- Billing credits on an invoice. A test that would need them stops.
 - Changing the items of a `paused` subscription, and charging at once for a change of an `unpaid` one.
 - In schedules: a trial right after another trial, a trial together with `add_invoice_items` in any phase but the first, and another trial for the phase that runs. Discounts on single lines of a quote.
 - `schedule_details` and `preview_mode=recurring` in a preview.
@@ -47,7 +46,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 ### Tax
 
-- Automatic tax in subscription schedules, for a connected account that owes it (`liability[type]=account`), with `customer_details[tax_ids]` in a preview, and by IP address. The tax is one percentage for each country, without states, cities or reduced rates for a tax code.
+- Automatic tax for a connected account that owes it (`liability[type]=account`), with `customer_details[tax_ids]` in a preview, and by IP address. The tax is one percentage for each country, without states, cities or reduced rates for a tax code.
 
 ### Payments in person
 
