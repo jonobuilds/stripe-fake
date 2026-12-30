@@ -45,6 +45,24 @@ final class TestBankAccounts
     /** The same for Canada, where only its number names it. */
     private const UNVERIFIED_IN_CANADA = 'pm_acssDebit_failMicrodeposits';
 
+    /** Only a token stands for it, which Stripe has for a currency that a bank account does not take. */
+    private const OF_ANOTHER_CURRENCY = 'pm_usBankAccount_invalidCurrency';
+
+    /**
+     * Stripe's test tokens for a bank account: which account it is, and whether it is verified. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/connect/testing
+     */
+    private const TOKENS = [
+        'btok_us' => ['pm_usBankAccount_success', 'new'],
+        'btok_us_verified' => ['pm_usBankAccount_success', 'verified'],
+        'btok_us_verified_accountClosed' => ['pm_usBankAccount_accountClosed', 'verified'],
+        'btok_us_verified_debitNotAuthorized' => ['pm_usBankAccount_debitNotAuthorized', 'verified'],
+        'btok_us_verified_insufficientFunds' => ['pm_usBankAccount_insufficientFunds', 'verified'],
+        'btok_us_verified_invalidCurrency' => [self::OF_ANOTHER_CURRENCY, 'verified'],
+        'btok_us_verified_noAccount' => ['pm_usBankAccount_noAccount', 'verified'],
+    ];
+
     /** Radar blocks it. */
     private const RISKY = 'pm_usBankAccount_riskLevelHighest';
 
@@ -74,6 +92,7 @@ final class TestBankAccounts
         'pm_usBankAccount_debitNotAuthorized' => ['3335', 'debit_not_authorized'],
         'pm_usBankAccount_insufficientFunds' => ['2227', 'insufficient_funds'],
         'pm_usBankAccount_noAccount' => ['1116', 'no_account'],
+        self::OF_ANOTHER_CURRENCY => ['4440', null],
         'pm_usBankAccount_dispute' => ['5559', null],
         'pm_usBankAccount_weeklyLimitExceeded' => ['7771', null],
         self::RISKY => ['4954', null],
@@ -165,13 +184,19 @@ final class TestBankAccounts
     /** Whether it is one of these accounts, also one that an application cannot name. */
     public static function isKnown(string $name): bool
     {
-        return isset(self::BY_NUMBER[$name]) || self::isNamed($name);
+        return isset(self::BY_NUMBER[$name]) || $name === self::OF_ANOTHER_CURRENCY || self::isNamed($name);
+    }
+
+    /** @return array{string, string}|null The name of the account that a token stands for, and its status as a source. */
+    public static function fromToken(string $token): ?array
+    {
+        return self::TOKENS[$token] ?? null;
     }
 
     /** Whether an application can send this name in place of a payment method. */
     public static function isNamed(string $name): bool
     {
-        return isset(self::ACCOUNTS[$name]) || self::sepa($name) !== null;
+        return ($name !== self::OF_ANOTHER_CURRENCY && isset(self::ACCOUNTS[$name])) || self::sepa($name) !== null;
     }
 
     /**
@@ -195,7 +220,7 @@ final class TestBankAccounts
             return null;
         }
         foreach (self::ACCOUNTS as $name => [$end]) {
-            if (self::type($name) === $type && $end === $last4) {
+            if (self::type($name) === $type && $end === $last4 && $name !== self::OF_ANOTHER_CURRENCY) {
                 return $name;
             }
         }
@@ -238,7 +263,7 @@ final class TestBankAccounts
     {
         $names = $type === PaymentTypes::SEPA
             ? ['pm_sepaDebit_success_de', 'pm_sepaDebit_failed_de', 'pm_sepaDebit_insufficientFunds_de', 'pm_sepaDebit_mandateRevoked_de']
-            : array_filter(array_keys(self::ACCOUNTS), fn (string $name): bool => self::type($name) === $type && ! self::isUnverified($name) && ! str_ends_with($name, 'Delayed'));
+            : array_filter(array_keys(self::ACCOUNTS), fn (string $name): bool => self::type($name) === $type && $name !== self::OF_ANOTHER_CURRENCY && ! self::isUnverified($name) && ! str_ends_with($name, 'Delayed'));
 
         return array_map(fn (?string $problem): string => $problem === null ? 'Pays' : self::MESSAGES[$problem], array_combine($names, array_map(self::problem(...), $names)));
     }

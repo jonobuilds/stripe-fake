@@ -31,6 +31,9 @@ final class Customer
 
     public ?string $defaultPaymentMethod = null;
 
+    /** Their first card or bank account from before payment methods, or the one that was chosen since. */
+    public ?string $defaultSource = null;
+
     /** @var array<array-key, mixed>|null */
     public ?array $shipping = null;
 
@@ -59,6 +62,9 @@ final class Customer
 
     /** @var (Closure(): list<Record>)|null Their tax IDs. */
     public ?Closure $taxIds = null;
+
+    /** @var (Closure(): list<Source>)|null Their cards and bank accounts from before payment methods, the default first. */
+    public ?Closure $sources = null;
 
     /** Where their billing credits are. */
     public ?Credits $credits = null;
@@ -149,7 +155,7 @@ final class Customer
             'balance' => $this->balance,
             'created' => $this->created,
             'currency' => $this->currency,
-            'default_source' => null,
+            'default_source' => $this->defaultSource,
             'delinquent' => $this->isDelinquent,
             'description' => $this->description,
             'discount' => $this->discount?->toArray($version),

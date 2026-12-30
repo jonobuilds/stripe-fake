@@ -33,7 +33,7 @@ final readonly class Renewals
     /** The card that Stripe charges: that of the subscription, or else the default card of the customer. */
     public function card(Subscription $subscription): ?PaymentMethod
     {
-        return $this->vault->payer($subscription->defaultPaymentMethod ?? $this->customer($subscription)->defaultPaymentMethod);
+        return $this->vault->payer(Payer::of($this->customer($subscription), $subscription)->id);
     }
 
     /** What the customer has to pay for the next period. */
@@ -299,6 +299,12 @@ final readonly class Renewals
         $invoice->nextAttemptAt = null;
         $this->events->changed('invoice.updated', $before, $invoice);
         $this->events->record('invoice.payment_failed', $invoice);
+        $this->endUnpaid($subscription, $status);
+    }
+
+    /** @param  'canceled'|'past_due'|'unpaid'  $status */
+    private function endUnpaid(Subscription $subscription, string $status): void
+    {
         $this->billing->stopCollecting($subscription);
 
         $before = clone $subscription;
@@ -390,11 +396,27 @@ final readonly class Renewals
             return;
         }
         $invoice->fail();
+        if ($invoice->payment?->isLegacyDebit === true) {
+            $invoice->stopCollecting();
+        }
         $this->events->changed('invoice.updated', $draft, $invoice);
+        if ($invoice->payment?->isLegacyDebit === true) {
+            $this->endWithoutRetry($subscription, $invoice);
+
+            return;
+        }
         $this->billing->markDelinquent($invoice, true);
         $this->becomePastDue($subscription);
         $this->billing->planNextAttempt($invoice);
         $this->events->record('invoice.payment_failed', $invoice);
+    }
+
+    /** Stripe does not try a bank account again that it has as a source. What follows the last retry comes at once. Checked in Stripe test mode on 2026-12-30. */
+    private function endWithoutRetry(Subscription $subscription, Invoice $invoice): void
+    {
+        $this->events->record('invoice.payment_failed', $invoice);
+        $this->billing->markDelinquent($invoice, true);
+        $this->endUnpaid($subscription, $this->billing->retries->afterLast ?? 'canceled');
     }
 
     /**

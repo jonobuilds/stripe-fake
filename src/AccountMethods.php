@@ -17,9 +17,13 @@ final class AccountMethods
     /** Whether it may send the numbers of cards. */
     public static bool $takesCardNumbers = false;
 
+    /** Whether it may still save cards by tokens such as tok_visa. */
+    public static bool $takesCardTokens = false;
+
     public static function reset(): void
     {
         self::$switchedOff = [];
         self::$takesCardNumbers = false;
+        self::$takesCardTokens = false;
     }
 }

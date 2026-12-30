@@ -48,6 +48,7 @@ final readonly class Expansion
     /** Lists inside an object, and what they contain. The name of a field in one goes through data, as in items.data.price. */
     private const LISTS = [
         'charge.refunds' => 'refund',
+        'customer.sources' => Source::BANK_ACCOUNT, // Cards in it can expand the same: the customer.
         'customer.subscriptions' => 'subscription',
         'invoice.lines' => 'line_item',
         'invoice.payments' => 'invoice_payment',
@@ -291,6 +292,7 @@ final readonly class Expansion
                 'has_more' => false,
                 'url' => "/v1/customers/{$id}/subscriptions",
             ],
+            $name === 'customer.sources' && $customer instanceof Customer => $this->customerSources($customer, $version),
             $name === 'customer.tax_ids' => [
                 'object' => 'list',
                 'data' => array_map(fn (Record $taxId): array => $taxId->toArray($version), array_reverse(array_values(array_filter($this->library->records('tax_id', $account), fn (Record $taxId): bool => $taxId->text('customer') === $id)))),
@@ -337,6 +339,24 @@ final readonly class Expansion
         return is_array($value) || is_string($value) ? $value : null;
     }
 
+    /**
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @return array<string, mixed>
+     */
+    private function customerSources(Customer $customer, ApiVersion $version): array
+    {
+        $all = $customer->sources === null ? [] : ($customer->sources)();
+
+        return [
+            'object' => 'list',
+            'data' => array_map(fn (Source $source): array => $source->toArray($version), array_slice($all, 0, 10)),
+            'has_more' => count($all) > 10,
+            'total_count' => count($all),
+            'url' => "/v1/customers/{$customer->id}/sources",
+        ];
+    }
+
     /** @return array<string, mixed> */
     private function refunds(string $charge, ?string $account, ApiVersion $version): array
     {
@@ -361,6 +381,9 @@ final readonly class Expansion
             }
         }
         $object = $this->library->find($kind, $id, $account);
+        if ($object === null && ($kind === Source::BANK_ACCOUNT || $kind === Source::CARD)) {
+            $object = $this->library->find('payment_source', $id, $account);
+        }
 
         return $object instanceof Charge && ! $object->isKnown() ? null : ($object === null ? null : Library::show($object, $version));
     }
@@ -369,6 +392,7 @@ final readonly class Expansion
     private function kind(RecordedRequest $request, ApiVersion $version): string
     {
         $answer = Specification::answer($request, $version);
+        $answer = $answer === 'payment_source' ? Source::BANK_ACCOUNT : $answer; // Or a card, which can expand the same.
         if ($answer !== null) {
             return str_ends_with($answer, '[]') ? substr($answer, 0, -2) : $answer;
         }

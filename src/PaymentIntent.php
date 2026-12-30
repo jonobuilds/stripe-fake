@@ -21,6 +21,12 @@ final class PaymentIntent
 
     public ?string $paymentMethod = null;
 
+    /** Whether the payment method was named as a source, the way from before payment methods. */
+    public bool $isBySource = false;
+
+    /** Whether it was tried with a bank account as a source, which Stripe no longer debits. */
+    public bool $isLegacyDebit = false;
+
     /** The charge of the last attempt that reached the bank. */
     public ?Charge $latestCharge = null;
 
@@ -327,12 +333,16 @@ final class PaymentIntent
     public function lastError(ApiVersion $version): ?array
     {
         return $this->lastPaymentError === null || $this->refused === null ? $this->lastPaymentError
-            : $this->lastPaymentError + $this->refused($version) + ['payment_method_type' => $this->refused->type()];
+            : $this->lastPaymentError + $this->refused($version) + ['payment_method_type' => $this->isLegacyDebit ? PaymentTypes::LEGACY_DEBIT : $this->refused->type()];
     }
 
-    /** @return array{payment_method?: array<string, mixed>} */
+    /** @return array{payment_method?: array<string, mixed>, source?: array<string, mixed>} */
     public function refused(ApiVersion $version): array
     {
+        if ($this->isBySource && $this->refused?->source !== null) {
+            return ['source' => $this->refused->source->toArray($version)];
+        }
+
         return $this->refused === null ? [] : ['payment_method' => $this->refused->toArray($version)];
     }
 
@@ -374,7 +384,7 @@ final class PaymentIntent
             'metadata' => (object) $this->metadata,
             'next_action' => $this->nextAction,
             'on_behalf_of' => $this->terms->onBehalfOf,
-            'payment_method' => $this->paymentMethod,
+            'payment_method' => $this->isBySource ? null : $this->paymentMethod,
             'payment_method_configuration_details' => null,
             'payment_method_options' => $this->types->options(),
             'payment_method_types' => $this->types->types,
@@ -392,6 +402,9 @@ final class PaymentIntent
             ...($this->recordId === null ? [] : ['payment_record' => $this->recordId]),
         ], $version);
         $shown['shared_payment_granted_token'] = null; // Every API version shows it, and the specification of none. Checked in Stripe test mode on 2026-12-30.
+        if ($this->isBySource) {
+            $shown['source'] = $this->paymentMethod; // The specification has it in no version.
+        }
         if ($this->sharedToken !== null) {
             // Every API version shows both. A payment that was declined no longer names it.
             $shown['next_action'] = $this->nextAction;

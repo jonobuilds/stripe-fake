@@ -191,10 +191,11 @@ final readonly class PaymentMethods implements Endpoints
         if ($card->customer === null && ! $card->isOwn) {
             throw StripeError::notAttached($id);
         }
+        $before = clone $card;
         $this->vault->detach($card);
         $this->billing->cardDetached($card);
 
-        return new Response(200, $card->toArray($version));
+        return new Response(200, ($card->source === null ? $card : $before)->toArray($version)); // A source still shows its customer. Checked in Stripe test mode on 2026-12-30.
     }
 
     /** "If not provided, the response list will be empty." @link https://docs.stripe.com/api/payment_methods/list#list_payment_methods-customer */

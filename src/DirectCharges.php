@@ -74,14 +74,31 @@ final readonly class DirectCharges implements Endpoints
         }
 
         throw match (true) {
-            $source === null => StripeError::noCardToChargeDirectly(),
-            $customer === null => $this->alone($source, $request),
-            default => $this->ofCustomer($source, $request),
+            $customer === null => $this->alone((string) $source, $request),
+            default => $this->bySource($source, $this->vault->customer($customer, $request->account()), $currency, $request)
+                ?? ($source === null ? StripeError::noCardToChargeDirectly() : $this->ofCustomer($source, $request)),
+        };
+    }
+
+    /** What the customer has from before payment methods, which is what a charge without a source takes. Checked in Stripe test mode on 2026-12-30. */
+    private function bySource(?string $id, ?Customer $customer, string $currency, RecordedRequest $request): ?StripeError
+    {
+        $method = $this->vault->source($id ?? $customer->defaultSource ?? '', $customer);
+
+        return match (true) {
+            $method === null => null,
+            $method->type() === PaymentTypes::CARD => throw UnsupportedRequest::detail($request->method, $request->path, "a charge to a saved card. Stripe has ended charges from cards for most accounts, so the fake makes none. Use a PaymentIntent with payment_method={$method->id}, which"),
+            $method->isUnverified() => StripeError::bankAccountUnverified(),
+            $currency !== 'usd' => StripeError::rule('A bank account in the United States is only charged in usd.', 'currency'),
+            default => StripeError::legacyDebitsEnded(),
         };
     }
 
     private function alone(string $source, RecordedRequest $request): StripeError
     {
+        if (TestBankAccounts::fromToken($source) !== null) {
+            return StripeError::legacyDebitsEnded();
+        }
         if (str_starts_with($source, 'card_')) {
             return StripeError::refusedValue('This card belongs to a customer, and the request does not name one.');
         }
@@ -102,7 +119,7 @@ final readonly class DirectCharges implements Endpoints
     /** What Stripe says about an existing payment method, and about nothing else. */
     private function paymentMethod(string $source, RecordedRequest $request): ?StripeError
     {
-        if (preg_match('/^(tok|card|pm)_/', $source) !== 1) {
+        if (preg_match('/^(tok|btok|card|ba|pm)_/', $source) !== 1) {
             throw UnsupportedRequest::detail($request->method, $request->path, "the source '{$source}'");
         }
 
