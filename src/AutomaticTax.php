@@ -102,7 +102,7 @@ final readonly class AutomaticTax
         return StripeError::billingRule('Automatic tax and tax rates do not go together. Leave out the tax rates, or switch automatic tax off.');
     }
 
-    /** @return array{rate: Record, reason: string}|null Null while nobody knows where the customer is. */
+    /** @return non-empty-list<array{rate: Record, reason: string}>|null Null while nobody knows where the customer is. */
     public function on(Price $price): ?array
     {
         return $this->rate($price->taxBehaviour, $this->tax->codeOfProduct($price->product, $price->account), $price->currency, $price->account, "The price {$price->id}");
@@ -111,14 +111,14 @@ final readonly class AutomaticTax
     /**
      * The tax on what sending something costs.
      *
-     * @return array{rate: Record, reason: string}|null
+     * @return non-empty-list<array{rate: Record, reason: string}>|null
      */
     public function onShipping(Record $rate, string $currency): ?array
     {
         return $this->rate($rate->text('tax_behavior') ?? 'unspecified', $rate->text('tax_code'), $currency, $rate->account, "The shipping rate {$rate->id}");
     }
 
-    /** @return array{rate: Record, reason: string}|null */
+    /** @return non-empty-list<array{rate: Record, reason: string}>|null */
     private function rate(string $behaviour, ?string $code, string $currency, ?string $account, string $what): ?array
     {
         if ($this->place === null) {

@@ -137,6 +137,35 @@ Call it once for each place in which you collect tax. Customers anywhere else th
 
 **Throws** [`StripeFakeException`](./exceptions#stripe-fake-exception) for any other percentage.
 
+### chargesSalesTax() <Badge type="info" text="Since 0.15.0" /> {#charges-sales-tax}
+
+The `chargesSalesTax` method says what a state of the United States, its county, its city and its districts charge, one by one:
+
+```php
+$stripe->chargesSalesTax('NY', 4, county: ['Nassau' => 4.25], districts: ['Commuter District' => 0.375], in: 'Garden City');
+$stripe->chargesSalesTax('NY', 0, taxCode: 'txcd_30011000'); // the state has no tax on clothes, and the others do
+```
+
+```php [Signature]
+public function chargesSalesTax(string $state, float $percentage, array $county = [], array $city = [], array $districts = [], ?string $in = null, ?string $taxCode = null): void
+```
+
+The places are in `tax_breakdown` of the lines of a [tax calculation](https://docs.stripe.com/api/tax/calculations/line_items), when your code expands it, and in the [reports](/guide/reports) about tax. An invoice shows one tax with the sum, as with Stripe. It shows two when only some of the places tax the product.
+
+| Parameter | Meaning |
+| --- | --- |
+| `$state` | The code of the state, such as `'NY'`. |
+| `$percentage` | Of the state alone, such as `4`. |
+| `$county` | Its name and percentage, such as `['Nassau' => 4.25]`. With `0`, Stripe shows it as `not_subject_to_tax`. |
+| `$city` | The same for a city, such as `['New York (New York)' => 4.5]`. |
+| `$districts` | The same for each district. |
+| `$in` | The city in the address of the customer, such as `'Garden City'`. The whole state without it. |
+| `$taxCode` | Only for products with this [tax code](https://docs.stripe.com/tax/tax-codes). Places that you leave out charge what they charge for other products. |
+
+You can use it together with [`chargesTax()`](#charges-tax). For the same place and tax code, the last call counts. A tax code with 0% there is exempt in every place.
+
+**Throws** [`StripeFakeException`](./exceptions#stripe-fake-exception) for an unknown state, a place without a name, or a percentage below 0 or above 100 in all.
+
 ### chargesFees() <Badge type="info" text="Since 0.14.0" /> {#charges-fees}
 
 The `chargesFees` method says what Stripe keeps of each payment. Your prices are in your contract with Stripe, so the fake takes nothing without it:

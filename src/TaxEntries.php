@@ -13,6 +13,8 @@ namespace JonoBuilds\StripeFake;
  * @internal
  *
  * @link https://docs.stripe.com/tax/reports
+ *
+ * @phpstan-import-type Part from Jurisdictions
  */
 final readonly class TaxEntries
 {
@@ -204,12 +206,14 @@ final readonly class TaxEntries
             ];
             foreach (is_array($transaction->values['lines'] ?? null) ? $transaction->values['lines'] : [] as $line) {
                 if ($line instanceof Record) {
-                    $rows[] = $this->external($line->values + ['id' => $line->id], $common, (string) $transaction->text('currency'), $address);
+                    $rows = [...$rows, ...$this->external($line->values + ['id' => $line->id], $common, (string) $transaction->text('currency'), $address)];
                 }
             }
             $shipping = $transaction->map('shipping_cost');
             if ($shipping !== []) {
-                $rows[] = [...$this->external($shipping, $common, (string) $transaction->text('currency'), $address), 'quantity' => null, 'quantity_decimal' => null, '_isShipping' => true];
+                foreach ($this->external($shipping + ['reference' => $shipping['_reference'] ?? 'shipping'], $common, (string) $transaction->text('currency'), $address) as $row) {
+                    $rows[] = [...$row, 'quantity' => null, 'quantity_decimal' => null, '_isShipping' => true];
+                }
             }
         }
 
@@ -220,7 +224,7 @@ final readonly class TaxEntries
      * @param  array<array-key, mixed>  $line
      * @param  array<string, mixed>  $common
      * @param  array<array-key, mixed>  $address
-     * @return array<string, mixed>
+     * @return list<array<string, mixed>>
      */
     private function external(array $line, array $common, string $currency, array $address): array
     {
@@ -231,7 +235,7 @@ final readonly class TaxEntries
         $state = is_string($line['_state'] ?? null) ? $line['_state'] : null;
         $city = is_string($line['_city'] ?? null) ? $line['_city'] : null;
 
-        return $this->amounts([
+        return $this->split([
             ...$common,
             'line_item_id' => $line['reference'] ?? null,
             'product_id' => $line['product'] ?? null,
@@ -240,7 +244,7 @@ final readonly class TaxEntries
             '_line' => $line['id'] ?? null,
             '_lineMetadata' => $line['metadata'] ?? [],
         ], $currency, is_int($amount) ? $amount : 0, is_int($tax) ? $tax : 0, $line['tax_behavior'] === 'inclusive', is_string($line['_reason'] ?? null) ? $line['_reason'] : 'standard_rated', [
-            'country' => $country, 'jurisdiction' => $city ?? $state ?? Tax::countryName($country), 'jurisdiction_level' => $city !== null ? 'multiple' : ($state !== null ? 'state' : 'country'), 'state' => $state, 'percentage' => is_numeric($rate) ? (float) $rate : 0.0, 'tax_type' => $line['_type'] ?? 'vat',
+            'country' => $country, 'jurisdiction' => $city ?? $state ?? Tax::countryName($country), 'jurisdiction_level' => $city !== null ? 'multiple' : ($state !== null ? 'state' : 'country'), 'state' => $state, 'percentage' => is_numeric($rate) ? (float) $rate : 0.0, 'tax_type' => $line['_type'] ?? 'vat', '_parts' => $line['_parts'] ?? [],
         ]);
     }
 
@@ -261,8 +265,9 @@ final readonly class TaxEntries
         }
         foreach ($lines as $line) {
             $line = is_array($line) ? $line : [];
-            foreach (is_array($line['taxes'] ?? null) ? $line['taxes'] : [] as $tax) {
-                $tax = is_array($tax) ? $tax : [];
+            $taxes = array_filter(is_array($line['taxes'] ?? null) ? $line['taxes'] : [], is_array(...));
+            $all = array_sum(array_filter(array_column($taxes, 'amount'), is_int(...)));
+            foreach ($taxes as $tax) {
                 $rate = Tree::get($tax, 'tax_rate_details.tax_rate');
                 $rate = ($tax['rate'] ?? null) instanceof Record ? $tax['rate'] : $this->library->record('tax_rate', is_string($rate) ? $rate : '', $account);
                 if ($rate === null || ($rate->values['_isByStripe'] ?? false) !== true) {
@@ -272,14 +277,14 @@ final readonly class TaxEntries
                 $amount = $line['amount_subtotal'] ?? $line['amount'] ?? 0;
                 $price = $line['price'] ?? null;
                 $product = $price instanceof Price ? $price->product : Tree::get($line, 'pricing.price_details.product');
-                $rows[] = $this->amounts([
+                $rows = [...$rows, ...$this->split([
                     ...$common,
                     'line_item_id' => $line['id'] ?? null,
                     'product_id' => is_string($product) ? $product : null,
                     'quantity' => isset($line['isShipping']) ? null : $line['quantity'] ?? 1,
                     'tax_code' => isset($line['isShipping']) ? self::SHIPPING_CODE : $this->codeOf($product, $account),
                     '_isShipping' => isset($line['isShipping']),
-                ], (string) self::word($of, 'currency'), $sign * ((is_int($amount) ? $amount : 0) - $off), $sign * (is_int($tax['amount'] ?? null) ? $tax['amount'] : 0), $rate->values['inclusive'] === true, self::word($tax, 'taxability_reason') ?? 'standard_rated', $rate->values);
+                ], (string) self::word($of, 'currency'), $sign * ((is_int($amount) ? $amount : 0) - $off), $sign * (is_int($tax['amount'] ?? null) ? $tax['amount'] : 0), $rate->values['inclusive'] === true, self::word($tax, 'taxability_reason') ?? 'standard_rated', $rate->values, $sign * $all)];
             }
         }
 
@@ -287,13 +292,40 @@ final readonly class TaxEntries
     }
 
     /**
+     * A row for each state, county, city and district, when the test named them. It has the usual rate also when nothing is due.
+     * Checked in a report of Stripe test mode on 2026-12-30, with sales tax in California.
+     *
+     * @link https://docs.stripe.com/tax/reports#itemized-exports
+     *
      * @param  array<string, mixed>  $row
      * @param  array<string, mixed>  $rate
+     * @param  int|null  $all  Every tax on the line. Only this one when null.
+     * @return list<array<string, mixed>>
+     */
+    private function split(array $row, string $currency, int $amount, int $tax, bool $isInclusive, string $reason, array $rate, ?int $all = null): array
+    {
+        /** @var list<Part> $parts */
+        $parts = $rate['_parts'] ?? [];
+        if ($parts === []) {
+            return [$this->amounts($row, $currency, $amount, $tax, $isInclusive, $reason, $rate, $all ?? $tax)];
+        }
+
+        return array_map(fn (array $part, int $share): array => [
+            ...$this->amounts($row, $currency, $amount, $share, $isInclusive, $part['reason'], ['jurisdiction' => $part['name'], 'jurisdiction_level' => $part['level'], 'percentage' => $part['percentage']] + $rate, $all ?? $tax),
+            'tax_rate' => self::decimal(round((in_array($part['reason'], Tax::TAXED, true) ? $part['percentage'] : $part['usual']) / 100, 8)),
+            ...($part['reason'] === 'not_subject_to_tax' ? ['tax_name' => null, 'tax_type' => null] : []),
+        ], $parts, Jurisdictions::share($tax, $parts));
+    }
+
+    /**
+     * @param  array<string, mixed>  $row
+     * @param  array<string, mixed>  $rate
+     * @param  int  $all  Every tax on the line.
      * @return array<string, mixed>
      */
-    private function amounts(array $row, string $currency, int $amount, int $tax, bool $isInclusive, string $reason, array $rate): array
+    private function amounts(array $row, string $currency, int $amount, int $tax, bool $isInclusive, string $reason, array $rate, int $all): array
     {
-        $net = $isInclusive ? $amount - $tax : $amount;
+        $net = $isInclusive ? $amount - $all : $amount;
         $isTaxed = in_array($reason, Tax::TAXED, true);
         $type = is_string($rate['tax_type'] ?? null) ? $rate['tax_type'] : 'vat';
         $country = is_string($rate['country'] ?? null) ? $rate['country'] : '';
@@ -315,7 +347,7 @@ final readonly class TaxEntries
             'filing_non_taxable_amount' => $in($isTaxed ? 0 : $net),
             'filing_tax_amount' => $in($tax),
             'filing_taxable_amount' => $in($isTaxed ? $net : 0),
-            'filing_total' => $in($net + $tax),
+            'filing_total' => $in($net + $all),
             'gross_amount' => $net,
             'jurisdiction_level' => $rate['jurisdiction_level'] ?? 'country',
             'jurisdiction_name' => strtoupper(is_string($rate['jurisdiction'] ?? null) ? $rate['jurisdiction'] : $country),
@@ -330,7 +362,7 @@ final readonly class TaxEntries
             'taxability' => $isTaxed ? 'taxable' : 'non_taxable',
             'taxability_reason' => $reason,
             'taxable_amount' => $isTaxed ? $net : 0,
-            'total' => $net + $tax,
+            'total' => $net + $all,
         ];
     }
 
