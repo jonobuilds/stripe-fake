@@ -184,6 +184,9 @@ final class TerminalStories
                 $open('America in full', ['country' => 'US', 'postal_code' => '94111', 'state' => 'california']);
                 $open('America', ['country' => 'US', 'postal_code' => '94111', 'state' => 'ZZ']);
                 $open('Japan', ['country' => 'JP', 'postal_code' => '1500001']);
+                if (Version::isBefore('2025-09-30.clover')) { // Without addresses in kana and kanji.
+                    return;
+                }
                 $latin = ['city' => 'x', 'country' => 'JP', 'line1' => '27-15', 'postal_code' => '150-0001', 'state' => 'y', 'town' => 'z'];
                 $params = ['address_kana' => ['city' => 'シブヤ', 'state' => 'トウキヨウト', 'town' => 'ジングウマエ'] + $latin, 'address_kanji' => ['city' => '渋谷区', 'state' => '東京都', 'town' => '神宮前'] + $latin];
                 $story->tell('no name', fn () => $terminal->locations->create($params));

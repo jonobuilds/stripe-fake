@@ -76,6 +76,9 @@ final readonly class Identity implements Endpoints
     private function create(array $given, RecordedRequest $request): array
     {
         $flow = $given['verification_flow'] ?? null;
+        if (is_string($flow)) {
+            $checks = $this->library->record(self::FLOW, $flow, null)?->map('checks') ?? throw StripeError::noSuch(400, 'VerificationFlow', $flow, 'verification_flow');
+        }
         if (isset($given['type']) === is_string($flow)) {
             throw StripeError::rule('Send exactly one of type and verification_flow.');
         }
@@ -90,11 +93,8 @@ final readonly class Identity implements Endpoints
         }
         StripeError::ensureReturnUrl($given['return_url'] ?? null, needsHttps: false);
         self::ensureEmail($given);
-        if (is_string($flow)) {
-            if (isset($given['options'])) {
-                throw UnsupportedRequest::detail($request->method, $request->path, 'the options parameter together with verification_flow');
-            }
-            $checks = $this->library->record(self::FLOW, $flow, null)?->map('checks') ?? throw StripeError::noSuch(400, 'VerificationFlow', $flow, 'verification_flow');
+        if (is_string($flow) && isset($given['options'])) {
+            throw UnsupportedRequest::detail($request->method, $request->path, 'the options parameter together with verification_flow');
         }
         $id = Id::make('vs');
         $given['_provided'] = $given['provided_details'] ?? null;

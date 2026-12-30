@@ -456,10 +456,12 @@ final class SetupIntents implements Endpoints
         }
         if ($method !== null) {
             $method->isApproved = true;
-            $method->isOwn = $setup->isForSelf === true;
             $method->mandate = $setup->mandate;
         }
         $this->vault->save($setup->paymentMethod, $setup->usage, $setup->customer);
+        if ($method !== null && $setup->isForSelf === true) {
+            $this->vault->keepForSelf($method);
+        }
     }
 
     /** @param  bool  $isNew  Its setup_intent.created event already shows the attempt. Checked in Stripe test mode on 2026-12-28. */

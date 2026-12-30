@@ -278,6 +278,15 @@ final class Vault
         }
     }
 
+    /** The bank account belongs to the Stripe account now. Checked in Stripe test mode on 2026-12-30. */
+    public function keepForSelf(PaymentMethod $account): void
+    {
+        if (! $account->isOwn) {
+            $account->isOwn = true;
+            $this->events->record('payment_method.attached', $account);
+        }
+    }
+
     /** Saves the bank account that Stripe learns from a payment by iDEAL or Bancontact, for debits by SEPA. @link https://docs.stripe.com/payments/ideal/set-up-payment */
     public function saveAccountOf(PaymentMethod $method, string $name, string $usage, ?string $customer): PaymentMethod
     {
@@ -302,7 +311,7 @@ final class Vault
         }
         $previous = $card->customer;
         $card->detach();
-        $this->events->record('payment_method.detached', $card, ['customer' => $previous]);
+        $this->events->record('payment_method.detached', $card, $previous === null ? [] : ['customer' => $previous]);
     }
 
     /**
