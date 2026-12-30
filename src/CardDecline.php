@@ -54,8 +54,11 @@ final class CardDecline
      * @link https://docs.stripe.com/testing#declined-payments
      */
     private const MESSAGES = [
+        'call_issuer' => 'Your card was declined. You can call your bank for details.',
         'card_velocity_exceeded' => "Your card's balance, credit limit, or transaction amount limit was exceeded. Contact your card issuer.",
         'insufficient_funds' => 'Your card has insufficient funds. Use a different payment method to complete this purchase.',
+        'incorrect_pin' => 'Incorrect PIN.', // This one, call_issuer and pin_try_exceeded were checked on a reader on 2026-12-30.
+        'pin_try_exceeded' => 'Allowable number of PIN tries exceeded.',
     ];
 
     public static function ensureSupported(string $declineCode): void

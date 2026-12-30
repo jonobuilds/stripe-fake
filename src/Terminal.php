@@ -11,7 +11,7 @@ use stdClass;
 /**
  * What an application sets up to take payments in person: locations, readers and their configurations.
  *
- * Checked in Stripe test mode on 2026-12-29.
+ * Checked in Stripe test mode on 2026-12-29 and 2026-12-30.
  *
  * @internal
  *
@@ -35,6 +35,8 @@ final readonly class Terminal implements Endpoints
 
     private const ADDRESS = ['city' => '', 'country' => '', 'line1' => '', 'line2' => '', 'postal_code' => '', 'state' => ''];
 
+    private const JAPANESE_ADDRESS = ['city' => '', 'country' => '', 'line1' => '', 'line2' => '', 'postal_code' => '', 'state' => '', 'town' => ''];
+
     /** Tips are chosen from this many percentages or more. */
     private const FEWEST_PERCENTAGES = 3;
 
@@ -44,7 +46,7 @@ final readonly class Terminal implements Endpoints
 
     private Resource $configurations;
 
-    public function __construct(private Library $library, Events $events)
+    public function __construct(private Library $library, Events $events, private TerminalUpdates $updates)
     {
         $path = self::PATH;
         $this->locations = new Resource(
@@ -70,9 +72,9 @@ final readonly class Terminal implements Endpoints
             ...$this->readers->routes(),
             'GET '.self::PATH.'/readers/{id}' => $this->retrieveReader(...),
             'DELETE '.self::PATH.'/readers/{id}' => $this->deleteReader(...),
-            ...$this->configurations->routes(),
-            'GET '.self::PATH.'/configurations/{id}' => $this->retrieveConfiguration(...),
-            'DELETE '.self::PATH.'/configurations/{id}' => $this->deleteConfiguration(...),
+            ...array_map($this->withDefault(...), $this->configurations->routes()),
+            'GET '.self::PATH.'/configurations/{id}' => $this->withDefault($this->retrieveConfiguration(...)),
+            'DELETE '.self::PATH.'/configurations/{id}' => $this->withDefault($this->deleteConfiguration(...)),
             'POST '.self::PATH.'/connection_tokens' => $this->connect(...),
             'POST '.self::PATH.'/onboarding_links' => $this->onboard(...),
         ];
@@ -87,16 +89,13 @@ final readonly class Terminal implements Endpoints
     private function location(array $given, RecordedRequest $request): array
     {
         if (! isset($given['address'], $given['display_name'])) {
-            // An address in kana or kanji is for Japan.
-            foreach (['address_kana', 'address_kanji', 'display_name_kana', 'display_name_kanji'] as $name) {
-                if (isset($given[$name])) {
-                    throw UnsupportedRequest::detail($request->method, $request->path, "{$name} without address and display_name");
-                }
+            if (isset($given['address_kana']) || isset($given['address_kanji'])) {
+                return $this->withOverrides([...$given, ...self::japanese($given, $request), 'device_deploy_group_details' => new stdClass, 'device_deploy_groups' => []], $given, $request);
             }
             throw StripeError::rule('A location needs an address and a display_name.', null, 'parameter_missing');
         }
         $address = is_array($given['address']) ? $given['address'] : [];
-        self::ensureComplete($address);
+        PlaceRules::ensure($address);
 
         return $this->withOverrides([
             ...$given,
@@ -114,33 +113,54 @@ final readonly class Terminal implements Endpoints
      */
     private function move(array $given, Record $location, RecordedRequest $request): array
     {
-        if (isset($given['device_deploy_groups'])) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'the device_deploy_groups parameter');
+        $groups = $this->updates->groupsOf($given, $location, $request);
+        if ($location->map('address_kana') !== []) {
+            if (isset($given['address'])) {
+                throw StripeError::rule('The address of a location in JP goes in address_kana or address_kanji.');
+            }
+            $merged = Input::merge($location->values, $given);
+
+            return $this->withOverrides([...$merged, ...self::japanese($merged, $request), ...$groups], $given, $request);
         }
         $address = is_array($given['address'] ?? null) ? $given['address'] : [];
         if (isset($address['country']) && $address['country'] !== $location->map('address')['country']) {
             throw StripeError::refusedValue('The country of a location cannot change.', 'address[country]');
         }
         $address = array_map(fn (mixed $value): mixed => $value ?? '', array_replace($location->map('address'), $address));
-        self::ensureComplete($address);
-        $values = [...Input::merge($location->values, $given), 'address' => $address];
+        PlaceRules::ensure($address);
+        $values = [...Input::merge($location->values, $given), 'address' => $address, ...$groups];
 
         return $this->withOverrides($values, $given, $request);
     }
 
-    /** @param  array<array-key, mixed>  $address */
-    private static function ensureComplete(array $address): void
+    /**
+     * In Japan an address is in kana, in kanji or in both. Stripe writes the one that is missing itself, which the fake cannot.
+     *
+     * @param  array<string, mixed>  $given
+     * @return array<string, mixed>
+     */
+    private static function japanese(array $given, RecordedRequest $request): array
     {
-        $country = is_string($address['country'] ?? null) ? $address['country'] : '';
-        if (preg_match('/^[A-Z]{2}$/', $country) !== 1 || $country === 'ZZ') {
-            throw StripeError::refusedValue("The country '{$country}' is not one of the two-letter codes.", 'address[country]');
+        if (array_filter(['display_name', 'display_name_kana', 'display_name_kanji'], fn (string $name): bool => isset($given[$name])) === []) {
+            throw StripeError::rule('A location needs a display_name, a display_name_kana or a display_name_kanji.', null, 'parameter_missing');
         }
-        $needed = ['line1', 'city', 'postal_code', ...(in_array($country, ['AU', 'CA', 'US'], true) ? ['state'] : [])];
-        foreach ($needed as $name) {
-            if (($address[$name] ?? '') === '') {
-                throw StripeError::rule("A location in {$country} needs address[{$name}].", null, 'parameter_missing');
+        $values = ['address' => array_fill_keys(array_keys(self::ADDRESS), null), 'display_name' => $given['display_name'] ?? '', 'display_name_kana' => $given['display_name_kana'] ?? null, 'display_name_kanji' => $given['display_name_kanji'] ?? null];
+        foreach (['kana', 'kanji'] as $script) {
+            $address = is_array($given["address_{$script}"] ?? null) ? $given["address_{$script}"] : [];
+            if (($address['country'] ?? 'JP') !== 'JP') {
+                throw StripeError::refusedValue('An address in kana or kanji is in JP.', "address_{$script}[country]");
             }
+            foreach (['city', 'postal_code', 'state', 'town'] as $name) {
+                if (($address[$name] ?? '') === '') {
+                    throw UnsupportedRequest::detail($request->method, $request->path, "an address in Japan without address_{$script}[{$name}], which Stripe then writes itself,");
+                }
+            }
+            // Checked in Stripe test mode on 2026-12-30: no hyphen, and in kanji the wide digits of a Japanese keyboard.
+            $code = str_replace('-', '', is_string($address['postal_code']) ? $address['postal_code'] : '');
+            $values["address_{$script}"] = [...self::JAPANESE_ADDRESS, ...$address, 'country' => 'JP', 'postal_code' => $script === 'kanji' ? mb_convert_kana($code, 'N') : $code];
         }
+
+        return $values;
     }
 
     /**
@@ -236,6 +256,24 @@ final readonly class Terminal implements Endpoints
     }
 
     /**
+     * Every account has a configuration from the start. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @param  Closure(RecordedRequest, ApiVersion, string, string): Response  $answer
+     * @return Closure(RecordedRequest, ApiVersion, string, string): Response
+     */
+    private function withDefault(Closure $answer): Closure
+    {
+        return function (RecordedRequest $request, ApiVersion $version, string $id, string $other) use ($answer): Response {
+            $account = $request->account();
+            if (array_filter($this->library->records('terminal.configuration', $account), fn (Record $one): bool => $one->is('is_account_default')) === []) {
+                $this->library->add(new Record('terminal.configuration', Id::make('tmc_test'), $account, ['is_account_default' => true, 'name' => 'Default test configuration']));
+            }
+
+            return $answer($request, $version, $id, $other);
+        };
+    }
+
+    /**
      * @link https://docs.stripe.com/api/terminal/configuration/create
      *
      * @param  array<string, mixed>  $given
@@ -289,6 +327,9 @@ final readonly class Terminal implements Endpoints
     {
         Input::read($request, $version, 'DELETE '.self::PATH.'/configurations/{id}');
         $configuration = $this->findConfiguration($id, $request);
+        if ($configuration->is('is_account_default')) {
+            throw UnsupportedRequest::detail($request->method, $request->path, 'deleting the default configuration of an account');
+        }
         foreach ($this->library->records('terminal.location', $request->account()) as $location) {
             if ($location->text('configuration_overrides') === $id) {
                 throw StripeError::refusedValue("The configuration cannot be deleted while the location {$location->id} uses it.", 'configuration');

@@ -460,7 +460,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         }
         $this->group($payment);
         $this->saveCard($payment);
-        if ($payment->captureMethod !== 'manual') {
+        if ($payment->captureFor($method->type()) !== 'manual') {
             $this->take($payment);
         }
     }
@@ -670,7 +670,10 @@ final class PaymentIntents implements Deadlines, Endpoints
     public function payOnReader(PaymentIntent $payment): void
     {
         $card = $this->cardFor($payment);
-        $code = $card->presented->declineCode ?? TestCards::decline($card->testCard);
+        $code = $card->presented?->declines($card->testCard, $payment->amount);
+        if ($card->type() === PaymentTypes::INTERAC && $payment->captureFor($card->type()) === 'manual') {
+            $code ??= 'generic_decline'; // "Interac card payments are always declined."
+        }
         $planned = $code === null ? new PlannedOutcome(Outcome::Succeeds) : new PlannedOutcome(Outcome::Declines, $code);
         $this->carryOut($payment, $planned, isChosen: true, isOffSession: false, isByStripe: false, returnUrl: null);
         $generated = $this->vault->card($card->presented?->generatedCard);
@@ -839,7 +842,8 @@ final class PaymentIntents implements Deadlines, Endpoints
 
         if ($declineCode !== null) {
             $this->vault->wasDeclined($payment->paymentMethod);
-            $payment->decline(CardDecline::error($declineCode), $card, ! $isChosen && TestCards::isAskedByBank($card));
+            $error = CardDecline::error($declineCode);
+            $payment->decline($card->presented?->explain($error) ?? $error, $card, ! $isChosen && TestCards::isAskedByBank($card));
             if ($isRefused && $isByStripe) {
                 $this->events->payment($payment);
                 $payment->tryAgainWithAuthentication($card);
@@ -1091,7 +1095,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         $this->vault->hasPaid($payment->paymentMethod);
         $card = $this->vault->card($payment->paymentMethod);
         if ($card?->presented !== null) {
-            if ($payment->setupFutureUsage !== null && $payment->allowRedisplay !== null) {
+            if ($payment->setupFutureUsage !== null && $payment->allowRedisplay !== null && $card->type() === PaymentTypes::PRESENT) {
                 $this->vault->generateCard($card, $card->presented, $payment->setupFutureUsage, $payment->allowRedisplay);
             }
 
@@ -1329,7 +1333,7 @@ final class PaymentIntents implements Deadlines, Endpoints
                 }];
             }
             if ($payment->status === 'requires_capture' && $payment->amountReceived === 0 && $payment->latestCharge !== null) {
-                $all[] = [$payment->latestCharge->created + Charge::TIME_TO_CAPTURE, fn () => $this->expire($payment, $this->events->version())];
+                $all[] = [$payment->latestCharge->capturesBefore(), fn () => $this->expire($payment, $this->events->version())];
             }
         }
 

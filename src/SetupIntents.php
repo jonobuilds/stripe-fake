@@ -368,6 +368,7 @@ final class SetupIntents implements Endpoints
     public function present(SetupIntent $setup, string $testCard, PresentedCard $presented, string $allowRedisplay): void
     {
         $card = $this->vault->makeCard($testCard, $setup->account, $presented);
+        $setup->types = $setup->types->including($card->type());
         $card->isUsed = $card->isSpent = true;
         $setup->start();
         $presented->setupAttempt = $setup->latestAttempt;

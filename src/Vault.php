@@ -187,8 +187,8 @@ final class Vault
         if ($card->isDetached) {
             throw StripeError::detachedCard($card->id);
         }
-        if ($card->type() === PaymentTypes::PRESENT) {
-            throw StripeError::refusedValue('A payment method of type card_present cannot be attached to a customer. Attach the card that was generated from it.');
+        if (PaymentTypes::isPresent($card->type())) {
+            throw StripeError::refusedValue("A payment method of type {$card->type()} cannot be attached to a customer. Attach the card that was generated from it.");
         }
         if ($card->type() === PaymentTypes::CASH) {
             throw $params->unsupported('attaching a payment method for customer_balance');

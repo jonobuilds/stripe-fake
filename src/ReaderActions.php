@@ -11,7 +11,7 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 /**
  * What a reader does when an application asks it to, and what the customer does in front of it.
  *
- * Checked in Stripe test mode on 2026-12-29.
+ * Checked in Stripe test mode on 2026-12-29 and 2026-12-30, except for Interac, which follows the documentation.
  *
  * @internal
  *
@@ -26,7 +26,17 @@ final readonly class ReaderActions implements Endpoints
     /** What the simulated reader enters by itself. */
     private const ENTERED = ['email' => 'someone@example.com', 'numeric' => '2907981236', 'phone' => '+15555551234', 'signature' => 'file_abcd', 'text' => 'Jane Doe'];
 
-    public function __construct(private Library $library, private Events $events, private PaymentIntents $payments, private SetupIntents $setups) {}
+    /** Why a reader with a connection does nothing. @link https://docs.stripe.com/terminal/payments/collect-card-payment?terminal-sdk-platform=server-driven#handle-errors */
+    private const REFUSALS = [
+        self::BUSY => 'The reader is busy with something else. Wait for it to finish, and try again.',
+        self::TIMEOUT => 'The reader did not answer in time. It may have done what you asked all the same.',
+    ];
+
+    public const BUSY = 'terminal_reader_busy';
+
+    public const TIMEOUT = 'terminal_reader_timeout';
+
+    public function __construct(private Library $library, private Events $events, private PaymentIntents $payments, private SetupIntents $setups, private Refunds $refunds) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -43,24 +53,30 @@ final readonly class ReaderActions implements Endpoints
         ];
         $routes = [];
         foreach ($actions as $name => $act) {
-            $routes[self::PATH.$name] = fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->answer($request, $version, $id, self::PATH.$name, function (array $given, Record $reader, ApiVersion $version) use ($act): void {
+            $routes[self::PATH.$name] = fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->answer($request, $version, $id, self::PATH.$name, function (array $given, Record $reader, ApiVersion $version) use ($act, $request): void {
                 if ($reader->text('status') === 'offline') {
                     throw StripeError::rule('The reader is offline. Check that it has power and an internet connection.', null, 'terminal_reader_offline'); // As documented.
                 }
-                $act(Library::named($given), $reader, $version);
+                $refusal = $reader->text('_refusal');
+                if ($refusal !== null) {
+                    unset($reader->values['_refusal']);
+
+                    throw StripeError::rule(self::REFUSALS[$refusal], null, $refusal);
+                }
+                $act(Library::named($given), $reader, $version, $request);
             });
         }
 
         return [
             ...$routes,
             self::TEST_PATH.'present_payment_method' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->answer($request, $version, $id, self::TEST_PATH.'present_payment_method', function (array $given, Record $reader) use ($request): void {
-                foreach (['card', 'interac_present'] as $type) {
-                    if (isset($given[$type]) || ($given['type'] ?? null) === $type) {
-                        throw UnsupportedRequest::detail($request->method, $request->path, "a payment method of type {$type}");
-                    }
+                if (isset($given[PaymentTypes::CARD]) || ($given['type'] ?? null) === PaymentTypes::CARD) {
+                    throw UnsupportedRequest::detail($request->method, $request->path, 'a payment method of type card, which is typed in on the reader');
                 }
-                $number = is_array($given['card_present'] ?? null) ? $given['card_present']['number'] ?? null : null;
-                $card = TestCards::presented(is_string($number) ? $number : '4242424242424242')
+                $about = $given[PaymentTypes::INTERAC] ?? $given[PaymentTypes::PRESENT] ?? null;
+                $number = is_array($about) ? $about['number'] ?? null : null;
+                $isInterac = ($given['type'] ?? null) === PaymentTypes::INTERAC || isset($given[PaymentTypes::INTERAC]) || $this->takesInteracOnly($reader);
+                $card = TestCards::presented(is_string($number) ? $number : ($isInterac ? TestCards::INTERAC : 'pm_card_visa'))
                     ?? throw UnsupportedRequest::detail($request->method, $request->path, 'a card number that is not one of the test cards for a reader that the fake knows');
                 $this->present($reader, $card, is_int($given['amount_tip'] ?? null) ? $given['amount_tip'] : 0);
             }),
@@ -87,12 +103,21 @@ final readonly class ReaderActions implements Endpoints
      */
     public function present(Record $reader, string $testCard, int $tip = 0, ?string $declineCode = null): void
     {
-        $action = $this->waiting($reader, ['process_payment_intent', 'collect_payment_method', 'process_setup_intent'])
+        $action = $this->waiting($reader, ['process_payment_intent', 'collect_payment_method', 'process_setup_intent', 'refund_payment'])
             ?? throw StripeError::rule('The reader is not waiting for a card.');
         $card = new PresentedCard($reader->id, $reader->text('location'));
         $card->declineCode = $declineCode;
         $about = $reader->map('action')[$action];
         $about = is_array($about) ? $about : [];
+        if ($action === 'refund_payment') {
+            $this->giveBack($reader, $testCard, $card, $about);
+
+            return;
+        }
+        if ($testCard === TestCards::EFTPOS) {
+            // The action goes on. Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::rule('This eftpos card needs a payment that is routed through eftpos.');
+        }
         if ($action === 'process_setup_intent') {
             $setup = $this->setupOf($reader);
             $this->setups->present($setup, $testCard, $card, $reader->text('_allow_redisplay') ?? 'always'); // Older versions ask for customer_consent_collected.
@@ -253,10 +278,42 @@ final readonly class ReaderActions implements Endpoints
         $this->start($reader, 'process_setup_intent', ['setup_intent' => $setup->id] + ($config === [] ? [] : ['process_config' => $config]), $given);
     }
 
-    /** Only Interac needs the card again for a refund. */
-    private function refund(): never
+    /**
+     * Only Interac needs the card again for a refund.
+     *
+     * @link https://docs.stripe.com/terminal/payments/regional?integration-country=CA#refund-an-interac-payment
+     *
+     * @param  array<string, mixed>  $given
+     */
+    private function refund(array $given, Record $reader, ApiVersion $version, RecordedRequest $request): void
     {
-        throw StripeError::rule('Only a payment of type interac_present is refunded on a reader. Create a refund for any other payment.');
+        $refund = $this->refunds->onReader($request);
+        $config = is_array($given['refund_payment_config'] ?? null) ? ['refund_payment_config' => $given['refund_payment_config'] + ['enable_customer_cancellation' => false]] : [];
+        $this->start($reader, 'refund_payment', [
+            ...array_intersect_key($given, ['charge' => 1, 'metadata' => 1, 'payment_intent' => 1, 'refund_application_fee' => 1, 'reverse_transfer' => 1]), 'amount' => $refund->amount, ...$config,
+        ], null);
+        $reader->values['_refund'] = $refund;
+    }
+
+    /** @param  array<array-key, mixed>  $about */
+    private function giveBack(Record $reader, string $testCard, PresentedCard $card, array $about): void
+    {
+        $refund = $reader->values['_refund'] ?? null;
+        if (! $refund instanceof PendingRefund || $testCard !== TestCards::INTERAC) { // "The currency and the card used for refund processing must match those of the original charge"
+            throw StripeError::rule('The refund needs the card that paid.');
+        }
+        // "To test a declined refund, create a partial refund with an amount ending with the following decimal values"
+        $isPart = $refund->amount < $refund->payment->amountReceived;
+        $code = $card->declineCode ?? ($isPart ? PresentedCard::declineByAmount($refund->amount) : null);
+        $this->end($reader, $code === null ? null : CardDecline::error($code), $code === null ? [...$about, 'refund' => $this->refunds->giveOnReader($refund)->id] : $about);
+    }
+
+    /** Without a number, the simulated reader then holds the test card of Interac against itself. */
+    public function takesInteracOnly(Record $reader): bool
+    {
+        $action = $this->waiting($reader, ['process_payment_intent', 'collect_payment_method', 'refund_payment']);
+
+        return $action === 'refund_payment' || ($action !== null && $this->payments->named($this->idIn($reader, 'payment_intent'), $reader->account)?->types->types === [PaymentTypes::INTERAC]);
     }
 
     /** @param  array<string, mixed>  $given */
@@ -334,7 +391,7 @@ final readonly class ReaderActions implements Endpoints
 
     private static function ensureInPerson(PaymentTypes $types): void
     {
-        if (! in_array(PaymentTypes::PRESENT, $types->types, true)) {
+        if (array_filter($types->types, PaymentTypes::isPresent(...)) === []) {
             throw StripeError::rule('The payment method types have to include card_present for a reader.', null, 'payment_method_unsupported_type');
         }
     }

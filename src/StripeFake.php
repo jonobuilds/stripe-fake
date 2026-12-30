@@ -49,6 +49,7 @@ final class StripeFake
         private readonly ClaimableSandboxes $claimableSandboxes,
         private readonly Signals $signals,
         private readonly ReaderActions $readerActions,
+        private readonly TerminalUpdates $terminalUpdates,
         private readonly Identity $identity,
         private readonly Issuing $issuing,
         private readonly IssuedPurchases $issuedPurchases,
@@ -193,7 +194,8 @@ final class StripeFake
         $reports = new Reports($library, $events, $files);
         $treasury = new Treasury($library, $events);
         $flows = new TreasuryFlows($library, $events, $treasury);
-        $readerActions = new ReaderActions($library, $events, $paymentIntents, $setupIntents);
+        $terminalUpdates = new TerminalUpdates($library, $events);
+        $readerActions = new ReaderActions($library, $events, $paymentIntents, $setupIntents, $refunds);
         $timePassing = new TimePassing($library, $vault, $billing, $renewals, $schedules, $events);
         $invoices = new Invoices($vault, $billing, $paymentIntents, $planReader, $events, $discounts, $taxRates, $accounts);
         $quotes = new Quotes($library, $vault, $billing, $subscriptions, $schedules, $basketReader, $discounts, $events, $accounts, $taxRates);
@@ -214,8 +216,10 @@ final class StripeFake
             $catalogueImports,
             $claimableSandboxes,
             $signals,
-            new Terminal($library, $events),
+            new Terminal($library, $events, $terminalUpdates),
+            $terminalUpdates,
             $readerActions,
+            $terminalUpdates,
             $identity,
             $issuing,
             $issuedPurchases,
@@ -313,6 +317,7 @@ final class StripeFake
             $claimableSandboxes,
             $signals,
             $readerActions,
+            $terminalUpdates,
             $identity,
             $issuing,
             $issuedPurchases,
@@ -753,6 +758,16 @@ final class StripeFake
     public function reader(string $id): ReaderTimes
     {
         return new ReaderTimes($this->readerActions, $this->events, $this->readerActions->named($id));
+    }
+
+    /**
+     * What Stripe decides about a version of an app for your readers, which is a device asset version.
+     *
+     * @link https://docs.stripe.com/terminal/features/apps-on-devices/app-review
+     */
+    public function appReview(string $id): AppReview
+    {
+        return new AppReview($this->terminalUpdates->named($id) ?? throw new StripeFakeException("There is no device asset version {$id} in this test."));
     }
 
     /**
