@@ -225,6 +225,9 @@ final class Specification
     /** @return Fields */
     private static function fields(string $kind, ApiVersion $version): array
     {
+        // The events about it are older than its endpoints, under another name. Stripe does not say that the object was different.
+        $version = $kind === Apps::INSTALL && $version->isBefore(ApiVersion::September2026) ? ApiVersion::September2026 : $version;
+
         return self::of('object-fields.php', $kind, $version) ?? [];
     }
 

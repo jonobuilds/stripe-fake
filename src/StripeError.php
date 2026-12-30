@@ -249,6 +249,18 @@ final class StripeError extends Exception
         return self::invalidRequest($status, 'resource_missing', "No such {$kind}: '{$id}'.", $param)->stored(ErrorStorage::Undocumented);
     }
 
+    /** Checked in Stripe test mode on 2026-12-30. */
+    public static function noSuchApp(): self
+    {
+        return self::invalidRequest(404, 'resource_missing', 'An app was not found matching that id.', null)->stored(ErrorStorage::Undocumented);
+    }
+
+    /** Checked in Stripe test mode on 2026-12-30. */
+    public static function noSuchInstall(string $id): self
+    {
+        return self::invalidRequest(404, 'resource_missing', "No such install: {$id}", null)->stored(ErrorStorage::Undocumented);
+    }
+
     /** Checked in Stripe test mode on 2026-12-28. */
     public static function quoteIsOver(string $id, string $status): self
     {

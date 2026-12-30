@@ -142,13 +142,13 @@ final readonly class OAuth implements Endpoints
 
         return match ($given('grant_type')) {
             null => throw StripeError::oauth(400, 'invalid_request', 'No grant type specified'),
-            'authorization_code' => $this->spend($given('code') ?? throw StripeError::oauth(400, 'invalid_request', 'No authorization code provided')),
+            'authorization_code' => $this->spend($given('code') ?? throw StripeError::oauth(400, 'invalid_request', 'No authorization code provided'), $given('code_verifier')),
             'refresh_token' => $this->refresh($given('refresh_token') ?? throw StripeError::oauth(400, 'invalid_request', 'No refresh token provided'), $given('scope')),
             default => throw StripeError::oauth(400, 'unsupported_grant_type'),
         };
     }
 
-    private function spend(string $name): Response
+    private function spend(string $name, ?string $verifier): Response
     {
         $code = $this->library->onAnyAccount('oauth_code', $name) ?? throw StripeError::oauth(400, 'invalid_grant', "Authorization code does not exist: {$name}");
         if ($code->is('is_used')) {
@@ -162,6 +162,10 @@ final readonly class OAuth implements Endpoints
         }
         if (Clock::now() >= $code->number('expires_at')) {
             throw StripeError::oauth(400, 'invalid_grant', "Authorization code expired: {$name}");
+        }
+        $challenge = $code->text('code_challenge');
+        if ($challenge !== null && ! hash_equals($challenge, rtrim(strtr(base64_encode(hash('sha256', (string) $verifier, true)), '+/', '-_'), '='))) { // https://datatracker.ietf.org/doc/html/rfc7636#section-4.6
+            throw StripeError::oauth(400, 'invalid_grant', 'The code_verifier does not match the code_challenge.');
         }
         $code->values['is_used'] = true;
         if (! $code->is('is_app')) {

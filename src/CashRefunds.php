@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use LogicException;
+
 /**
  * Refunds of money that a customer sent by bank transfer and that no payment has used. They belong to no payment.
  *
@@ -86,7 +88,7 @@ final readonly class CashRefunds
             $this->cash->return($refund, isUndone: true);
         }
 
-        return $this->events->refundChanged($before, $refund) ?? throw new \LogicException('The refund did not change.');
+        return $this->events->refundChanged($before, $refund) ?? throw new LogicException('The refund did not change.');
     }
 
     /** @return list<Record> Of every account, oldest first. */

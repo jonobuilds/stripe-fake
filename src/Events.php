@@ -471,7 +471,7 @@ final class Events
                 'livemode' => false,
                 'pending_webhooks' => 1, // The delivery to your application, which has not answered yet.
                 'request' => $this->request,
-                'type' => $type,
+                'type' => OlderVersions::typeOf($type, $version),
             ], JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
         };
         $isShown = $this->received !== null || $this->version !== null;
@@ -486,7 +486,7 @@ final class Events
             $sent = $this->receivedOlder === null ? $sent : $older->payload($sent, $this->receivedOlder, $account);
         }
 
-        return new WebhookEvent($type, $sent, $account, $elsewhere, $isOnlyElsewhere);
+        return new WebhookEvent(OlderVersions::typeOf($type, $isShown ? $this->shown()->value : null), $sent, $account, $elsewhere, $isOnlyElsewhere);
     }
 
     /**

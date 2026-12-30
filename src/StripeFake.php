@@ -48,6 +48,7 @@ final class StripeFake
         private readonly PaymentLinks $paymentLinks,
         private readonly Accounts $accounts,
         private readonly OAuth $oauth,
+        private readonly Apps $apps,
         private readonly Payouts $payouts,
         private readonly AutomaticPayouts $automaticPayouts,
         private readonly TopUps $topUps,
@@ -304,6 +305,7 @@ final class StripeFake
             $balance,
             $accounts,
             $oauth = new OAuth($library, $accounts),
+            $apps = new Apps($library, $events, $accounts, $oauth),
             $transfers,
             $fees,
             $payouts,
@@ -349,6 +351,7 @@ final class StripeFake
             $paymentLinks,
             $accounts,
             $oauth,
+            $apps,
             $payouts,
             $automaticPayouts,
             $topUps,
@@ -817,7 +820,7 @@ final class StripeFake
      */
     public function agreeToConnect(string $url, ?string $account = null, string $country = 'US', ?string $returnUrl = null): string
     {
-        return $this->oauth->answer($url, true, $account, $country, $returnUrl);
+        return $this->apps->answer($url, true, $account, $country, $returnUrl) ?? $this->oauth->answer($url, true, $account, $country, $returnUrl);
     }
 
     /**
@@ -827,7 +830,31 @@ final class StripeFake
      */
     public function refuseToConnect(string $url, ?string $returnUrl = null): string
     {
-        return $this->oauth->answer($url, false, returnUrl: $returnUrl);
+        return $this->apps->answer($url, false, null, 'US', $returnUrl) ?? $this->oauth->answer($url, false, returnUrl: $returnUrl);
+    }
+
+    /**
+     * A Stripe App that has been uploaded, with what it asks for in its manifest.
+     *
+     * @link https://docs.stripe.com/stripe-apps/reference/app-manifest
+     *
+     * @param  string|null  $id  Such as the one in your settings. A new one when null.
+     * @param  list<string>  $permissions  Such as ['customer_read'].
+     * @param  array<string, list<string>>  $contentSecurityPolicy  With connect_src and image_src.
+     * @param  list<string>  $endpoints  URLs.
+     * @param  bool  $isPrivate  Whether only your own account can install it.
+     * @param  bool  $usesOAuth  Whether it gets an access token for each account that installs it.
+     * @param  bool  $isYours  False for the app of another developer, who lets your platform install it on connected accounts.
+     */
+    public function hasApp(?string $id = null, array $permissions = [], array $contentSecurityPolicy = [], array $endpoints = [], bool $isPrivate = false, bool $usesOAuth = false, bool $isYours = true): App
+    {
+        return new App($this->apps, $this->apps->add($id, ['permissions' => $permissions, 'content_security_policy' => $contentSecurityPolicy, 'endpoints' => $endpoints], $isPrivate, $usesOAuth, $isYours));
+    }
+
+    /** An app from hasApp(), and what the people who install it do. */
+    public function app(string $id): App
+    {
+        return new App($this->apps, $this->apps->named($id));
     }
 
     /**
