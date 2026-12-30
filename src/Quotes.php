@@ -471,7 +471,8 @@ final class Quotes implements Deadlines, Endpoints
     private function pdf(RecordedRequest $request, ApiVersion $version, string $id): Response
     {
         Input::read($request, $version, 'GET '.self::PATH.'/{id}/pdf');
-        $file = (new QuoteFile($this->find($id, $request)))->answer();
+        $quote = $this->find($id, $request);
+        $file = (new QuoteFile($quote, $this->vault->customer($quote->text('customer') ?? '', $quote->account)))->answer();
 
         return new Response(200, [], headers: $file->headers, file: $file->body);
     }

@@ -32,11 +32,12 @@ final class Html
         .soft{color:var(--soft);font-size:.9375rem}
         .box{background:var(--card);border:1px solid var(--line);border-radius:.75rem;padding:1.25rem}
         .box h2:first-child{margin-top:0}
+        main>.box+.box,form>.box+.box,.filters+.box{margin-top:1rem}
         dl,.rows{margin:0;padding:0;list-style:none}
         .row{display:flex;justify-content:space-between;gap:1rem;padding:.625rem 0;border-bottom:1px solid var(--line)}
         .row:last-child{border-bottom:0}
         .row>:first-child{min-width:0;overflow-wrap:anywhere}
-        .row>:last-child{margin:0;text-align:right;font-variant-numeric:tabular-nums;flex-shrink:0;max-width:60%}
+        .row>:last-child{margin:0;text-align:end;font-variant-numeric:tabular-nums;flex-shrink:0;max-width:60%}
         .total{font-weight:650}
         label,legend{display:block;font-weight:550;font-size:.9375rem;margin:0 0 .25rem;padding:0}
         .field{margin:0 0 1rem}
@@ -47,7 +48,7 @@ final class Html
         input[readonly]{background:var(--bg)}
         .pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(8rem,1fr));gap:0 1rem;align-items:end}
         .choice{display:flex;gap:.625rem;align-items:flex-start;font-weight:400;padding:.5rem 0;margin:0}
-        .choice span:last-child:not(:first-of-type){margin-left:auto;font-variant-numeric:tabular-nums}
+        .choice span:last-child:not(:first-of-type){margin-inline-start:auto;font-variant-numeric:tabular-nums}
         .inline{display:flex;gap:.5rem;align-items:flex-end}
         .inline>.field{flex:1;min-width:0}
         .inline button{margin-bottom:1rem}
@@ -60,6 +61,18 @@ final class Html
         .actions form{margin:0}
         nav.actions{margin-bottom:1rem}
         :focus-visible{outline:3px solid var(--brand);outline-offset:2px}
+        [hidden]{display:none}
+        .filters{display:flex;flex-wrap:wrap;gap:0 .75rem;align-items:flex-end}
+        .filters>button{margin-bottom:1rem}
+        .filters>.field{flex:1 1 9rem}
+        .chart{display:flex;gap:.5rem;font-size:.8125rem;color:var(--soft);font-variant-numeric:tabular-nums}
+        .chart>div:first-child{display:flex;flex-direction:column;justify-content:space-between;text-align:right}
+        .bars{flex:1;display:flex;gap:2px;min-width:0;border-bottom:1px solid var(--line)}
+        .bars>div{flex:1;max-width:24px;min-width:0;display:flex;flex-direction:column}
+        .bars>div:hover{background:var(--tint)}
+        .bars i{display:block;background:var(--brand)}
+        .bars .up{border-radius:4px 4px 0 0}
+        .bars .down{border-radius:0 0 4px 4px}
         .problem{border:1px solid var(--bad);color:var(--bad);background:var(--card);border-radius:.5rem;padding:.75rem 1rem;margin:0 0 1rem;overflow-wrap:anywhere}
         .notice{background:var(--tint);border-radius:.5rem;padding:.75rem 1rem;margin:0 0 1rem}
         .first{position:absolute;width:1px;height:1px;min-height:0;padding:0;overflow:hidden;clip-path:inset(50%);border:0}
@@ -78,8 +91,9 @@ final class Html
         for(const b of document.querySelectorAll('[data-card]'))b.addEventListener('click',()=>{const f=b.closest('form');f.elements.number.value=b.dataset.card;f.elements.expiry.value='12/'+String(new Date().getFullYear()+3).slice(2);f.elements.cvc.value='123';});
         for(const b of document.querySelectorAll('[data-fill]'))b.addEventListener('click',()=>{for(const i of b.closest('form').querySelectorAll('input,select')){if(i.type==='checkbox')i.checked=true;else if(!i.value&&i.dataset.test)i.value=i.dataset.test;else if(!i.value&&i.matches('select[required]'))i.selectedIndex=1;}});
         for(const i of document.querySelectorAll('[data-send]'))i.addEventListener('change',()=>i.form.requestSubmit(i.form.querySelector('[value='+i.dataset.send+']')));
-        try{const n=new Intl.DisplayNames(['en'],{type:'region'});for(const s of document.querySelectorAll('select[data-countries]')){const o=[...s.options].filter(o=>o.value);for(const c of o)c.textContent=n.of(c.value);o.sort((a,b)=>a.textContent.localeCompare(b.textContent)).forEach(c=>s.append(c));}}catch{}
-        if(parent!==window){const tell=()=>parent.postMessage({stripeFake:'height',height:document.body.offsetHeight},'*');new ResizeObserver(tell).observe(document.body);tell();const t=document.querySelector('[data-tell]');if(t)parent.postMessage({stripeFake:'tell',...JSON.parse(t.dataset.tell)},'*');const d=document.querySelector('[data-done]');if(d)parent.postMessage({stripeFake:'complete',go:d.dataset.done||null},'*');}
+        try{const n=new Intl.DisplayNames([document.documentElement.lang],{type:'region'});for(const s of document.querySelectorAll('select[data-countries]')){const o=[...s.options].filter(o=>o.value);for(const c of o)c.textContent=n.of(c.value);o.sort((a,b)=>a.textContent.localeCompare(b.textContent)).forEach(c=>s.append(c));}}catch{}
+        if(parent!==window){const tell=()=>parent.postMessage({stripeFake:'height',height:document.body.offsetHeight},'*');new ResizeObserver(tell).observe(document.body);tell();for(const t of document.querySelectorAll('[data-tell]'))parent.postMessage({stripeFake:'tell',...JSON.parse(t.dataset.tell)},'*');const d=document.querySelector('[data-done]');if(d)parent.postMessage({stripeFake:'complete',go:d.dataset.done||null},'*');
+        addEventListener('message',e=>{if(e.source!==parent||!e.data||e.data.stripeFake!=='key')return;const f=document.querySelector('[data-key]');if(f&&f.dataset.key===e.data.card){f.elements.secret.value=e.data.secret;f.elements.nonce.value=e.data.nonce;f.hidden=false;}});}
         JS;
 
     public const COUNTRIES = 'AD AE AF AG AI AL AM AO AQ AR AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CD CF CG CH CI CK CL CM CN CO CR CV CW CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HN HR HT HU ID IE IL IM IN IO IQ IS IT JE JM JO JP KE KG KH KI KM KN KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MK ML MM MN MO MQ MR MS MT MU MV MW MX MY MZ NA NC NE NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PY QA RE RO RS RU RW SA SB SC SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SZ TA TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG US UY UZ VA VC VE VG VN VU WF WS XK YE YT ZA ZM ZW';
@@ -88,8 +102,8 @@ final class Html
     public static function page(string $title, string $body, int $status = 200, bool $isNarrow = false): Answer
     {
         $nonce = bin2hex(random_bytes(12));
-        $html = '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>'.self::e($title).'</title><style>'.self::STYLE.'</style></head>'
-            .'<body><div class="strip">stripe-fake test page. No real money moves. Use test cards and made-up details only.</div><main'.($isNarrow ? ' class="narrow"' : '').'>'.$body.'</main>'
+        $html = '<!DOCTYPE html><html lang="'.Words::language().'"'.(Words::isFromRight() ? ' dir="rtl"' : '').'><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>'.self::e(Words::in($title)).'</title><style>'.self::STYLE.'</style></head>'
+            .'<body><div class="strip" lang="en" dir="ltr">stripe-fake test page. No real money moves. Use test cards and made-up details only.</div><main'.($isNarrow ? ' class="narrow"' : '').'>'.$body.'</main>'
             ."<script nonce=\"{$nonce}\">".self::SCRIPT.'</script></body></html>';
 
         return new Answer($status, $html, [
@@ -103,7 +117,7 @@ final class Html
     /** A page that only says something. */
     public static function say(string $title, string $text, ?string $link = null, string $linkText = 'Continue', int $status = 200): Answer
     {
-        return self::page($title, '<div class="box"><h1>'.self::e($title).'</h1><p>'.self::e($text).'</p>'.($link !== null && self::opens($link) ? '<a class="button main" href="'.self::e($link).'">'.self::e($linkText).'</a>' : '').'</div>', $status, true);
+        return self::page($title, '<div class="box"><h1>'.self::e(Words::in($title)).'</h1><p>'.self::e(Words::in($text)).'</p>'.($link !== null && self::opens($link) ? '<a class="button main" href="'.self::e($link).'">'.self::e(Words::in($linkText)).'</a>' : '').'</div>', $status, true);
     }
 
     /** The same page, for a frame inside a page of the application. */
@@ -115,7 +129,7 @@ final class Html
     /** The last page in a frame. stripe.js then tells the application, or leaves for the address. */
     public static function done(?string $address): Answer
     {
-        return self::page('Thank you', '<div class="box" data-done="'.self::e($address ?? '').'"><h1>Thank you</h1><p>Your order is complete.</p></div>', isNarrow: true);
+        return self::page('Thank you', '<div class="box" data-done="'.self::e($address ?? '').'"><h1>'.self::e(Words::in('Thank you')).'</h1><p>'.self::e(Words::in('Your order is complete.')).'</p></div>', isNarrow: true);
     }
 
     /** Another page, which the browser asks for with GET. */
@@ -139,12 +153,12 @@ final class Html
 
     public static function problem(?string $text): string
     {
-        return $text === null ? '' : '<p class="problem" role="alert">'.self::e($text).'</p>';
+        return $text === null ? '' : '<p class="problem" role="alert">'.self::e(Words::in($text)).'</p>';
     }
 
     public static function row(string $name, string $value, bool $isTotal = false): string
     {
-        return '<div class="row'.($isTotal ? ' total' : '').'"><dt>'.self::e($name).'</dt><dd>'.self::e($value).'</dd></div>';
+        return '<div class="row'.($isTotal ? ' total' : '').'"><dt>'.self::e(Words::in($name)).'</dt><dd>'.self::e($value).'</dd></div>';
     }
 
     /**
@@ -158,7 +172,7 @@ final class Html
             $written .= " {$attribute}=\"".self::e((string) $one).'"';
         }
 
-        return '<div class="field"><label for="'.self::e($id).'">'.self::e($label).($isRequired ? '' : ' <span class="soft">(optional)</span>').'</label><input id="'.self::e($id).'" name="'.self::e($name).'" value="'.self::e($value).'"'.$written.($isRequired && ! isset($attributes['data-late']) ? ' required' : '').'></div>';
+        return '<div class="field"><label for="'.self::e($id).'">'.self::e(Words::in($label)).($isRequired ? '' : ' <span class="soft">('.self::e(Words::in('optional')).')</span>').'</label><input id="'.self::e($id).'" name="'.self::e($name).'" value="'.self::e($value).'"'.$written.($isRequired && ! isset($attributes['data-late']) ? ' required' : '').'></div>';
     }
 
     /**
@@ -167,12 +181,12 @@ final class Html
     public static function select(string $label, string $name, array $options, string $chosen, bool $isRequired = true, bool $areCountries = false): string
     {
         $id = 'f-'.preg_replace('/[^a-z0-9]+/i', '-', $name);
-        $written = '<option value="">Choose</option>';
+        $written = '<option value="">'.self::e(Words::in('Choose')).'</option>';
         foreach ($options as $value => $text) {
             $written .= '<option value="'.self::e((string) $value).'"'.((string) $value === $chosen ? ' selected' : '').'>'.self::e($text).'</option>';
         }
 
-        return '<div class="field"><label for="'.self::e($id).'">'.self::e($label).($isRequired ? '' : ' <span class="soft">(optional)</span>').'</label><select id="'.self::e($id).'" name="'.self::e($name).'"'.($isRequired ? ' required' : '').($areCountries ? ' data-countries' : '').">{$written}</select></div>";
+        return '<div class="field"><label for="'.self::e($id).'">'.self::e(Words::in($label)).($isRequired ? '' : ' <span class="soft">('.self::e(Words::in('optional')).')</span>').'</label><select id="'.self::e($id).'" name="'.self::e($name).'"'.($isRequired ? ' required' : '').($areCountries ? ' data-countries' : '').">{$written}</select></div>";
     }
 
     /**
@@ -234,7 +248,7 @@ final class Html
     /** @param  array<array-key, mixed>  $hidden */
     public static function button(string $text, string $do, array $hidden = [], bool $isMain = false): string
     {
-        return '<form method="post">'.self::hidden($hidden).'<button name="do" value="'.self::e($do).'"'.($isMain ? ' class="main"' : '').'>'.self::e($text).'</button></form>';
+        return '<form method="post">'.self::hidden($hidden).'<button name="do" value="'.self::e($do).'"'.($isMain ? ' class="main"' : '').'>'.self::e(Words::in($text)).'</button></form>';
     }
 
     /** What stands at a path, or an empty text. */
@@ -254,12 +268,12 @@ final class Html
 
     public static function money(int $amount, string $currency): string
     {
-        return ChargeLimits::written($amount, $currency).(ChargeLimits::hasSign($currency) ? '' : ' '.strtoupper($currency));
+        return Words::amount(ChargeLimits::written($amount, $currency).(ChargeLimits::hasSign($currency) ? '' : ' '.strtoupper($currency)));
     }
 
     public static function date(int $time): string
     {
-        return date('j F Y', $time);
+        return Words::date($time);
     }
 
     /** @param  mixed  $recurring  As a price has it, such as "per month" or "every 3 months". */
@@ -268,7 +282,7 @@ final class Html
         $unit = self::text($recurring, 'interval');
         $count = self::number($recurring, 'interval_count');
 
-        return $unit === '' ? '' : ($count > 1 ? "every {$count} {$unit}s" : "per {$unit}");
+        return $unit === '' ? '' : ($count > 1 ? Words::in("every {count} {$unit}s", ['count' => $count]) : Words::in("per {$unit}"));
     }
 
     private static function inHeader(string $address): string

@@ -44,7 +44,7 @@ final readonly class BankTransfers implements Endpoints
                 $request,
                 $version,
                 $customer,
-                fn (string $currency) => $this->reconcile($customer, $currency, $request),
+                fn (string $currency, ?string $reference, int $amount) => $this->reconcile($customer, $currency, $request, $reference, $amount),
             ),
         ];
     }
@@ -84,24 +84,121 @@ final readonly class BankTransfers implements Endpoints
     }
 
     /**
-     * Cash that comes in goes to the payment that waits for it, and so does cash that a canceled payment gives back (checked in Stripe test
-     * mode on 2026-12-29). When several wait, Stripe follows a long list of rules, which the fake
-     * does not have.
+     * Cash that comes in goes to what waits for it, and so does cash that a canceled payment gives back (checked in Stripe test mode on
+     * 2026-12-29). First to the invoice or payment that the reference of the transfer names, then to a group that needs exactly what there is,
+     * then to invoices that it covers, and then to payments, also in part. Checked in Stripe test mode on 2026-12-30, except in yen.
+     *
+     * @param  string|null  $reference  What the customer wrote on the transfer.
+     * @param  int  $transferred  How much they sent.
      */
-    private function reconcile(string $customer, string $currency, RecordedRequest $request): void
+    private function reconcile(string $customer, string $currency, RecordedRequest $request, ?string $reference = null, int $transferred = 0): void
     {
         if (! $this->cash->isAutomatic($customer, $request->account())) {
             return;
         }
-        $waiting = array_values(array_filter(
-            $this->payments->all($request->account()),
-            fn (PaymentIntent $payment): bool => $payment->customer === $customer && $payment->currency === $currency && $payment->waitsFor('display_bank_transfer_instructions'),
-        ));
-        if (count($waiting) > 1) {
-            throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, 'cash of a customer while several payments wait for it (set cash_balance[settings][reconciliation_mode]=manual for the customer and choose the payment with applyCustomerBalance())');
+        $waiting = fn (): array => $this->waiting($customer, $currency, $request->account());
+        foreach ($reference === null || $currency === 'jpy' ? [] : $waiting() as $payment) {
+            $needed = $payment->amount - $payment->amountFunded;
+            $most = min($transferred, $this->cash->available($payment));
+            if (self::isInvoice($payment) ? $payment->invoice?->number === $reference && $needed <= $most : $this->cash->reference($payment) === $reference) {
+                $this->give($payment, min($needed, $most));
+
+                break;
+            }
         }
-        foreach ($waiting as $payment) {
-            $this->fund($payment, min($this->cash->available($payment), $payment->amount - $payment->amountFunded), isByStripe: true); // Its events name this request too. Checked in Stripe test mode on 2026-12-28.
+        $group = ($left = $waiting()) === [] ? [] : self::exactly($this->cash->available($left[0]), $left);
+        $group = array_filter($this->payments->all($request->account()), fn (PaymentIntent $payment): bool => in_array($payment, $group, true)); // Oldest first.
+        foreach ($group === [] ? $left : $group as $payment) {
+            $available = $this->cash->available($payment);
+            $needed = $payment->amount - $payment->amountFunded;
+            if ($available > 0 && (! self::isInvoice($payment) || $needed <= $available)) {
+                $this->give($payment, min($needed, $available));
+            }
+        }
+    }
+
+    /**
+     * What waits for cash, in the order in which Stripe pays it: invoices by their due date, and then payments from the oldest on. In yen, the
+     * time when they were finalised or confirmed counts.
+     *
+     * @return list<PaymentIntent>
+     */
+    private function waiting(string $customer, string $currency, ?string $account): array
+    {
+        $isLate = fn (?Invoice $invoice): bool => $invoice?->dueDate !== null && $invoice->dueDate < $this->cash->now($customer, $account) - 365 * 86400;
+        $waiting = array_values(array_filter(
+            $this->payments->all($account),
+            fn (PaymentIntent $payment): bool => $payment->customer === $customer && $payment->currency === $currency
+                && ($payment->waitsFor('display_bank_transfer_instructions') || (PaymentIntents::waitsForCash($payment) && ! $isLate($payment->invoice))),
+        ));
+        $age = fn (PaymentIntent $payment): array => self::isInvoice($payment)
+            ? [0, $currency === 'jpy' ? $payment->created : $payment->invoice->dueDate ?? PHP_INT_MAX]
+            : [1, $currency === 'jpy' ? $payment->waitsSince ?? $payment->created : $payment->created];
+        usort($waiting, fn (PaymentIntent $one, PaymentIntent $other): int => $age($one) <=> $age($other));
+
+        return $waiting;
+    }
+
+    /** An invoice that the customer has not chosen a way to pay for yet. It is only paid whole. */
+    private static function isInvoice(PaymentIntent $payment): bool
+    {
+        return $payment->invoice !== null && $payment->nextAction === null;
+    }
+
+    /**
+     * "We search for a group of between one and five invoices and PaymentIntents awaiting the exact amount": the smallest, then the one with the
+     * most invoices, then the one with the oldest payments.
+     *
+     * @link https://docs.stripe.com/payments/customer-balance/reconciliation#automatic-cash-reconciliation
+     *
+     * @param  list<PaymentIntent>  $waiting
+     * @return list<PaymentIntent>
+     */
+    private static function exactly(int $amount, array $waiting): array
+    {
+        for ($size = 1; $size <= min(5, count($waiting)); $size++) {
+            $best = [];
+            $mostInvoices = -1;
+            foreach (self::groups($amount, $waiting, $size) as $group) {
+                $invoices = count(array_filter($group, self::isInvoice(...)));
+                if ($invoices > $mostInvoices) {
+                    [$best, $mostInvoices] = [$group, $invoices];
+                }
+            }
+            if ($best !== []) {
+                return $best;
+            }
+        }
+
+        return [];
+    }
+
+    /**
+     * @param  list<PaymentIntent>  $waiting
+     * @return iterable<list<PaymentIntent>> Those that need the amount together, with the oldest first.
+     */
+    private static function groups(int $amount, array $waiting, int $size, int $from = 0): iterable
+    {
+        for ($place = $from; $place < count($waiting); $place++) {
+            $left = $amount - $waiting[$place]->amount + $waiting[$place]->amountFunded;
+            if ($size === 1) {
+                if ($left === 0) {
+                    yield [$waiting[$place]];
+                }
+            } elseif ($left > 0) {
+                foreach (self::groups($left, $waiting, $size - 1, $place + 1) as $others) {
+                    yield [$waiting[$place], ...$others];
+                }
+            }
+        }
+    }
+
+    private function give(PaymentIntent $payment, int $amount): void
+    {
+        if ($payment->invoice !== null && self::isInvoice($payment)) {
+            $this->payments->payFromCash($payment->invoice);
+        } else {
+            $this->fund($payment, $amount, isByStripe: true); // Its events name this request too. Checked in Stripe test mode on 2026-12-28.
         }
     }
 

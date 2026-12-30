@@ -343,3 +343,5 @@ function refusal(Closure $call): array
 
     return $error instanceof ApiErrorException ? [$error->getHttpStatus(), $error->getStripeCode(), $error->getStripeParam()] : throw $error;
 }
+
+require_once __DIR__.'/pages.php';

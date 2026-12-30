@@ -44,6 +44,27 @@ final class PaymentIntent
 
     public ?int $canceledAt = null;
 
+    /** @var array<string, mixed>|null How the customer agreed to a debit, when the request said so. */
+    public ?array $acceptance = null;
+
+    /** The mandate that a request named. */
+    public ?string $mandate = null;
+
+    /** Whether the network of its card has no multicapture where your account is. */
+    public bool $isCapturedOnce = false;
+
+    /** Whether each capture names its own application_fee_amount or transfer_data[amount]. */
+    public ?string $sharesEachCapture = null;
+
+    /** The currency of the connected account that it is made for with on_behalf_of, when settlesIn() converts. */
+    public ?string $settlesIn = null;
+
+    /** Since when it waits for a bank transfer. */
+    public ?int $waitsSince = null;
+
+    /** Since when a saved payment method such as Pix is being charged. */
+    public ?int $processingSince = null;
+
     public ?string $cancellationReason = null;
 
     /** The customer has passed authentication, so the next server confirmation does not ask again. */
@@ -199,7 +220,17 @@ final class PaymentIntent
     public function process(PaymentMethod $card): void
     {
         $this->status = 'processing';
+        $this->processingSince = null;
         $this->addCharge(new Charge($this, $card, isDelayed: true));
+        $this->lastPaymentError = null;
+        $this->nextAction = null;
+    }
+
+    /** The same without a charge, which Stripe makes once the bank has answered. */
+    public function processSaved(): void
+    {
+        $this->status = 'processing';
+        $this->processingSince = Clock::now();
         $this->lastPaymentError = null;
         $this->nextAction = null;
     }
@@ -260,6 +291,7 @@ final class PaymentIntent
         $this->status = 'requires_action';
         $this->lastPaymentError = null;
         $this->nextAction = $nextAction;
+        $this->waitsSince ??= Clock::now();
         $this->wrongMicrodeposits = 0; // Each bank account gets microdeposits of its own. Checked in Stripe test mode on 2026-12-29.
     }
 
@@ -274,6 +306,13 @@ final class PaymentIntent
     {
         $this->amount = $this->amountCapturable = $amount;
         $this->latestCharge?->raise($amount);
+    }
+
+    /** "The captured PaymentIntent that returns has an updated amount" @link https://docs.stripe.com/payments/overcapture */
+    public function overcapture(int $amount): void
+    {
+        $this->amount = $amount;
+        $this->latestCharge?->overcapture($amount);
     }
 
     /** The customer can still pay with the card that needed them. */
@@ -298,7 +337,7 @@ final class PaymentIntent
         $shown = Specification::only('payment_intent', [
             'id' => $this->id,
             'object' => 'payment_intent',
-            'allowed_payment_method_types' => $this->types->namedBy === 'allowed_payment_method_types' ? $this->types->types : null, // Checked in Stripe test mode on 2026-12-29.
+            'allowed_payment_method_types' => $this->types->allowed, // Checked in Stripe test mode on 2026-12-29.
             'amount' => $this->amount,
             'amount_capturable' => $this->amountCapturable,
             'amount_details' => [...$this->amountDetails, 'tip' => $this->tip === null ? new stdClass : ['amount' => $this->tip]],
@@ -338,10 +377,11 @@ final class PaymentIntent
             'invoice' => $this->invoice?->id,
             ...($this->recordId === null ? [] : ['payment_record' => $this->recordId]),
         ], $version);
+        $shown['shared_payment_granted_token'] = null; // Every API version shows it, and the specification of none. Checked in Stripe test mode on 2026-12-30.
         if ($this->sharedToken !== null) {
-            // Every API version shows both, and the specification of none. A payment that was declined no longer names it.
+            // Every API version shows both. A payment that was declined no longer names it.
             $shown['next_action'] = $this->nextAction;
-            $shown['shared_payment_granted_token'] = $this->status === 'requires_payment_method' && $this->lastPaymentError !== null ? null : $this->sharedToken->id;
+            $shown['shared_payment_granted_token'] = in_array($this->status, ['requires_payment_method', 'requires_confirmation'], true) ? null : $this->sharedToken->id;
         }
 
         return $shown;

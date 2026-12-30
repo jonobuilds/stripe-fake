@@ -283,6 +283,12 @@ final class Accounts implements Endpoints
         return $this->library->onAnyAccount('platform', 'platform') ?? $this->library->add(new Record('platform', 'platform', null, ['account' => 'acct_'.substr(Id::make(''), 1, 16)]));
     }
 
+    /** Where an account is. Your own one is in the United States. */
+    public function countryOf(?string $account): string
+    {
+        return $account === null ? 'US' : $this->library->onAnyAccount('account', $account)?->text('country') ?? 'US';
+    }
+
     /** Your own account. It leaves out what only your platform sees of a connected one. Checked in Stripe test mode on 2026-12-28. */
     private function platform(): Record
     {
@@ -302,13 +308,13 @@ final class Accounts implements Endpoints
     private function read(RecordedRequest $request, ApiVersion $version, string $endpoint): array
     {
         $given = Input::read($request->without('external_account'), $version, $endpoint);
-        foreach (['account_token', 'bank_account', 'documents'] as $name) {
+        foreach (['bank_account', 'documents'] as $name) {
             if (isset($given[$name])) {
                 throw UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter");
             }
         }
 
-        return [$given, $request->params['external_account'] ?? null];
+        return [DetailTokens::spend($this->library, 'account', $given, $request), $request->params['external_account'] ?? null];
     }
 
     /** @param  array<string, mixed>  $given */

@@ -9,8 +9,8 @@ use JonoBuilds\StripeFake\Server\Answer;
 /**
  * A plain document of rows, each with a text on the left and perhaps one on the right. Western European letters have a font that every
  * reader brings along. For Greek, Cyrillic, Armenian, Georgian, Vietnamese and the rest of Latin the file has a font of its own, and for
- * Chinese, Japanese and Korean it names one that the reader has or finds a replacement for. What goes from right to left, or joins its
- * letters, becomes a question mark.
+ * Chinese, Japanese and Korean it names one that the reader has or finds a replacement for. Script writes Arabic, Hebrew, Hindi and Thai.
+ * Letters of any other alphabet become question marks.
  *
  * @internal
  *
@@ -32,11 +32,17 @@ final class Pdf
         'F4' => ['STSong-Light', 'UniGB-UTF16-H', 'GB1', 2], 'F5' => ['HeiseiKakuGo-W5', 'UniJIS-UTF16-H', 'Japan1', 2], 'F6' => ['HYGoThic-Medium', 'UniKS-UTF16-H', 'Korea1', 1],
     ];
 
+    /** The fonts of Script. */
+    private const SHAPED = ['F7' => true, 'F8' => true, 'F9' => true, 'F10' => true];
+
     /** @var list<string> */
     private array $pages = [];
 
     /** @var array<string, true> The fonts that the text needs besides Helvetica. */
     private array $fonts = [];
+
+    /** @var array<string, list<array{int, string}>> For the fonts of Script, the glyphs in use with the letters that they stand for. */
+    private array $codes = [];
 
     /** @var array{size: int, box: string, letters: array<int, array{int, int}>}|null */
     private static ?array $own = null;
@@ -50,16 +56,17 @@ final class Pdf
         $room = ($right === '' ? self::WIDTH - 2 * self::MARGIN : 340) * 1000 / $size;
         $lines = [];
         foreach (explode("\n", $left) as $paragraph) {
-            $lines = [...$lines, ...$this->wrap($paragraph, $room)];
+            $isRight = Direction::isRight($paragraph);
+            $lines = [...$lines, ...array_map(fn (string $line): array => [$line, $isRight], $this->wrap($paragraph, $room))];
         }
-        foreach ($lines as $place => $line) {
+        foreach ($lines as $place => [$line, $isRight]) {
             if ($this->y < self::MARGIN) {
                 $this->pages[] = $this->page;
                 [$this->page, $this->y] = ['', self::HEIGHT - self::MARGIN];
             }
-            $this->write($line, self::MARGIN, $size, $isBold);
+            $this->write($line, self::MARGIN, $size, $isBold, $isRight);
             if ($place === 0 && $right !== '') {
-                $this->write($right, (int) (self::WIDTH - self::MARGIN - $this->width($right) * $size / 1000), $size, $isBold);
+                $this->write($right, (int) (self::WIDTH - self::MARGIN - $this->width($right) * $size / 1000), $size, $isBold, Direction::isRight($right));
             }
             $this->y -= (int) ($size * 1.6);
         }
@@ -117,7 +124,9 @@ final class Pdf
             if ($lines[$last] !== '' && $this->width($lines[$last].rtrim($word)) > $room) {
                 $lines[++$last] = '';
             }
-            foreach (mb_str_split($word) as $letter) { // A word can be longer than a line.
+            // A word can be longer than a line, and Thai has no spaces. A mark stays with its letter, and so does a sign that stands before it.
+            preg_match_all('/[\x{0e40}-\x{0e44}]?(?:\X\x{094d})*\X/u', $word, $letters);
+            foreach ($letters[0] as $letter) {
                 if ($this->width($lines[$last].$letter) > $room && $letter !== ' ') {
                     $lines[++$last] = '';
                 }
@@ -129,32 +138,39 @@ final class Pdf
     }
 
     /**
-     * The parts of a text that share a font.
+     * The parts of a text that share a font and a direction.
      *
-     * @return list<array{string, string}> Each font with its part.
+     * @return list<array{string, string, int}> Each font with its part and the level that Direction gives it.
      */
-    private function parts(string $text): array
+    private function parts(string $text, bool $isRight = false): array
     {
+        $letters = mb_str_split(mb_scrub($text, 'UTF-8'));
+        $levels = $isRight || Direction::hasRight($text) ? Direction::levels($letters, $isRight) : [];
         $han = match (true) {
             preg_match('/[\x{3040}-\x{30ff}]/u', $text) === 1 => 'F5',
             preg_match('/[\x{1100}-\x{11ff}\x{ac00}-\x{d7af}]/u', $text) === 1 => 'F6',
             default => 'F4',
         };
         $parts = [];
-        foreach (mb_str_split(mb_scrub($text, 'UTF-8')) as $letter) {
+        foreach ($letters as $place => $letter) {
+            if ($letter === "\u{200e}" || $letter === "\u{200f}") { // These only say which way the text goes.
+                continue;
+            }
             $code = mb_ord($letter);
+            $last = count($parts) - 1;
             $font = match (true) {
                 self::isWestern($letter) => 'F1',
+                Script::isMark($letter) && $last >= 0 && isset(self::SHAPED[$parts[$last][0]]) => $parts[$last][0],
                 isset(self::own()['letters'][$code]) => 'F3',
                 $code >= 0x2E80 && $code <= 0x9FFF, $code >= 0xAC00 && $code <= 0xD7AF, $code >= 0x1100 && $code <= 0x11FF, $code >= 0xF900 && $code <= 0xFAFF, $code >= 0xFF00 && $code <= 0xFFEF => $han,
-                default => 'F1',
+                default => Script::of($letter) ?? 'F1',
             };
+            $level = $levels[$place] ?? 0;
             $letter = $font === 'F1' && ! self::isWestern($letter) ? '?' : $letter;
-            $last = count($parts) - 1;
-            if ($last >= 0 && $parts[$last][0] === $font) {
+            if ($last >= 0 && $parts[$last][0] === $font && $parts[$last][2] === $level) {
                 $parts[$last][1] .= $letter;
             } else {
-                $parts[] = [$font, $letter];
+                $parts[] = [$font, $letter, $level];
             }
         }
 
@@ -184,7 +200,7 @@ final class Pdf
         if ($name === 'F1' || $name === 'F2') {
             return ['<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica'.($name === 'F2' ? '-Bold' : '').' /Encoding /WinAnsiEncoding >>'];
         }
-        if ($name !== 'F3') {
+        if (isset(self::EASTERN[$name])) {
             [$font, $encoding, $order, $supplement] = self::EASTERN[$name];
 
             return [
@@ -193,49 +209,108 @@ final class Pdf
                 "<< /Type /FontDescriptor /FontName /{$font} /Flags 4 /FontBBox [-200 -300 1100 1000] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 880 /StemV 90 >>",
             ];
         }
-        ['size' => $size, 'box' => $box, 'letters' => $letters] = self::own();
-        $widths = $names = '';
+        $widths = $names = $map = '';
         $lines = [];
-        foreach ($letters as $code => [$glyph, $width]) {
-            $widths .= "{$glyph} [{$width}] ";
-            $lines[] = sprintf('<%04X> <%04X>', $glyph, $code);
+        if ($name === 'F3') {
+            ['size' => $size, 'box' => $box, 'letters' => $letters] = self::own();
+            foreach ($letters as $code => [$glyph, $width]) {
+                $widths .= "{$glyph} [{$width}] ";
+                $lines[] = sprintf('<%04X> <%04X>', $glyph, $code);
+            }
+            [$called, $path] = ['StripeFakeSans', 'letters.font'];
+        } else {
+            $script = Script::from($name);
+            ['size' => $size, 'box' => $box, 'widths' => $all] = $script->table;
+            $map = "\0\0";
+            foreach ($this->codes[$name] ?? [] as $code => [$glyph, $said]) {
+                $map .= pack('n', $glyph);
+                $widths .= ($code + 1)." [{$all[$glyph]}] ";
+                $lines[] = sprintf('<%04X> <%s>', $code + 1, strtoupper(bin2hex(mb_convert_encoding($said, 'UTF-16BE', 'UTF-8'))));
+            }
+            [$called, $path] = ['StripeFake'.ucfirst($script->name), "scripts/{$script->name}.font"];
         }
         foreach (array_chunk($lines, 100) as $some) {
             $names .= count($some)." beginbfchar\n".implode("\n", $some)."\nendbfchar\n";
         }
         $names = "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CMapName /StripeFake def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n{$names}endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend";
-        $file = (string) file_get_contents(__DIR__.'/letters.font');
+        $file = (string) file_get_contents(__DIR__.'/'.$path);
 
         return [
-            '<< /Type /Font /Subtype /Type0 /BaseFont /StripeFakeSans /Encoding /Identity-H /DescendantFonts ['.($first + 1).' 0 R] /ToUnicode '.($first + 3).' 0 R >>',
-            '<< /Type /Font /Subtype /CIDFontType2 /BaseFont /StripeFakeSans /CIDToGIDMap /Identity /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 600 /W ['.trim($widths).'] /FontDescriptor '.($first + 2).' 0 R >>',
-            "<< /Type /FontDescriptor /FontName /StripeFakeSans /Flags 4 /FontBBox [{$box}] /ItalicAngle 0 /Ascent 928 /Descent -236 /CapHeight 729 /StemV 80 /FontFile2 ".($first + 4).' 0 R >>',
+            "<< /Type /Font /Subtype /Type0 /BaseFont /{$called} /Encoding /Identity-H /DescendantFonts [".($first + 1).' 0 R] /ToUnicode '.($first + 3).' 0 R >>',
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{$called} /CIDToGIDMap ".($map === '' ? '/Identity' : ($first + 5).' 0 R').' /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 600 /W ['.trim($widths).'] /FontDescriptor '.($first + 2).' 0 R >>',
+            "<< /Type /FontDescriptor /FontName /{$called} /Flags 4 /FontBBox [{$box}] /ItalicAngle 0 /Ascent 928 /Descent -236 /CapHeight 729 /StemV 80 /FontFile2 ".($first + 4).' 0 R >>',
             '<< /Length '.strlen($names)." >>\nstream\n{$names}\nendstream",
             '<< /Length '.strlen($file)." /Length1 {$size} /Filter /FlateDecode >>\nstream\n{$file}\nendstream",
+            ...$map === '' ? [] : ['<< /Length '.strlen($map)." >>\nstream\n{$map}\nendstream"],
         ];
     }
 
-    private function write(string $text, int $x, int $size, bool $isBold): void
+    private function write(string $text, int $x, int $size, bool $isBold, bool $isRight): void
     {
         $shown = '';
-        foreach ($this->parts($text) as [$font, $part]) {
+        foreach (Direction::order($this->parts($text, $isRight)) as [$font, $part, $level]) {
+            $isTurned = $level % 2 === 1;
             $isOwn = $font !== 'F1';
             $this->fonts[$font === 'F1' && $isBold ? 'F2' : $font] = true;
+            $part = $isTurned && ! isset(self::SHAPED[$font]) ? Direction::turn($part) : $part;
             $written = match ($font) {
-                'F1' => '('.addcslashes(mb_convert_encoding($part, 'Windows-1252', 'UTF-8'), '\\()').')',
-                'F3' => '<'.implode('', array_map(fn (string $letter): string => sprintf('%04X', self::own()['letters'][mb_ord($letter)][0]), mb_str_split($part))).'>',
-                default => '<'.strtoupper(bin2hex(mb_convert_encoding($part, 'UTF-16BE', 'UTF-8'))).'>',
+                'F1' => '('.addcslashes(mb_convert_encoding($part, 'Windows-1252', 'UTF-8'), '\\()').') Tj',
+                'F3' => '<'.implode('', array_map(fn (string $letter): string => sprintf('%04X', self::own()['letters'][mb_ord($letter)][0]), mb_str_split($part))).'> Tj',
+                'F4', 'F5', 'F6' => '<'.strtoupper(bin2hex(mb_convert_encoding($part, 'UTF-16BE', 'UTF-8'))).'> Tj',
+                default => $this->shaped($font, $part, $isTurned, $size),
             };
             // The other fonts have no bold letters, so those get an outline.
-            $shown .= '/'.($font === 'F1' && $isBold ? 'F2' : $font)." {$size} Tf ".($isOwn && $isBold ? '2 Tr '.round($size / 40, 2).' w ' : '0 Tr ')."{$written} Tj ";
+            $shown .= '/'.($font === 'F1' && $isBold ? 'F2' : $font)." {$size} Tf ".($isOwn && $isBold ? '2 Tr '.round($size / 40, 2).' w ' : '0 Tr ')."{$written} ";
         }
         $this->page .= "BT {$x} {$this->y} Td {$shown}ET\n";
+    }
+
+    /** What draws the letters of a script, each glyph moved from where the one before it ends. */
+    private function shaped(string $font, string $text, bool $isTurned, int $size): string
+    {
+        $script = Script::from($font);
+        [$width, $letters] = $script->shape($text, $isTurned);
+        $pen = $height = 0;
+        $drawn = '';
+        foreach ($letters as [$said, $glyphs]) {
+            // The widest glyph stands for the letter that was given, so that this is what a reader copies. The others stand for nothing.
+            $wide = array_map(fn (array $glyph): int => $script->table['widths'][$glyph[0]], $glyphs);
+            $main = $wide === [] ? null : array_search(max($wide), $wide, true);
+            foreach ($glyphs as $place => [$glyph, $x, $y]) {
+                $code = $this->code($font, $glyph, $place === $main ? $said : '');
+                $drawn .= ($y === $height ? '' : round($y * $size / 1000, 3).' Ts ').($x === $pen ? '' : '['.($pen - $x).'] TJ ').sprintf('<%04X> Tj ', $code);
+                $height = $y;
+                $pen = $x + $script->table['widths'][$glyph];
+            }
+        }
+
+        $drawn .= ($pen === $width ? '' : '['.($pen - $width).'] TJ ').'0 Ts';
+
+        // Readers that take a gap between two letters for a space find the text itself here. From right to left they would turn it around.
+        return $isTurned ? $drawn : '/Span << /ActualText <FEFF'.strtoupper(bin2hex(mb_convert_encoding($text, 'UTF-16BE', 'UTF-8')))."> >> BDC {$drawn} EMC";
+    }
+
+    /** The number by which the text names a glyph of a script. One glyph has several when it is a part of several letters. */
+    private function code(string $font, int $glyph, string $said): int
+    {
+        $known = array_search([$glyph, $said], $this->codes[$font] ?? [], true);
+        if ($known === false) {
+            $this->codes[$font][] = [$glyph, $said];
+            $known = count($this->codes[$font]) - 1;
+        }
+
+        return $known + 1;
     }
 
     private function width(string $text): int
     {
         $width = 0;
         foreach ($this->parts($text) as [$font, $part]) {
+            if (isset(self::SHAPED[$font])) {
+                $width += Script::from($font)->shape($part, false)[0];
+
+                continue;
+            }
             foreach (mb_str_split($part) as $letter) {
                 $width += match ($font) {
                     'F1' => self::WIDTHS[$letter] ?? (ctype_upper($letter) ? 700 : 556),

@@ -29,7 +29,7 @@ test('takes a seller through onboarding inside the page', async ({page, app, fak
     expect((await fake.get(`accounts/${account.id}`)).payouts_enabled).toBe(true);
 });
 
-test('works with the package of Stripe, and says what is missing', async ({page, app, fake}) => {
+test('works with the package of Stripe', async ({page, app, fake}) => {
     const {result: account} = await fake.call(['connectAccount']);
     const secret = await session(fake, account.id, ['payments']);
     await open(page, app, fake);
@@ -49,9 +49,60 @@ test('works with the package of Stripe, and says what is missing', async ({page,
     await expect.poll(() => page.evaluate(() => errors[0])).toContain('components[payouts][enabled]');
     expect(await page.evaluate(() => {
         try {
-            StripeConnect.init({publishableKey: 'pk_test_shop', fetchClientSecret: async () => ''}).create('tax-settings');
+            StripeConnect.init({publishableKey: 'pk_test_shop', fetchClientSecret: async () => ''}).create('sales-robot');
         } catch (error) {
             return error.message;
         }
-    })).toBe('stripe-fake does not have the component tax-settings.');
+    })).toBe('There is no component sales-robot.');
+});
+
+test('tells the page about taxes, and shows a chart and nothing for no money', async ({page, app, fake}) => {
+    const {result: account} = await fake.call(['connectAccount']);
+    await fake.post('payment_intents', {amount: 5000, currency: 'usd', payment_method: 'pm_card_visa', allowed_payment_method_types: ['card'], confirm: true}, account.id);
+    const secret = await session(fake, account.id, ['tax_registrations', 'reporting_chart', 'instant_payouts_promotion']);
+    await open(page, app, fake);
+    await page.evaluate((secret) => {
+        window.events = [];
+        const connect = StripeConnect.init({publishableKey: 'pk_test_shop', fetchClientSecret: async () => secret});
+        const taxes = connect.create('tax-registrations');
+        taxes.setDisplayCountries(['GB', 'IE']);
+        taxes.setOnAfterTaxRegistrationAdded(({id}) => events.push(id.slice(0, 7)));
+        const chart = connect.create('reporting-chart');
+        chart.setReportName('gross_volume');
+        chart.setIntervalStart(new Date(Date.UTC(2020, 0, 1)));
+        chart.setHeight('320px');
+        const promotion = connect.create('instant-payouts-promotion');
+        promotion.setOnInstantPayoutsPromotionLoaded(({promotionShown}) => events.push(promotionShown));
+        document.body.append(taxes, chart, promotion);
+    }, secret);
+
+    const taxes = page.frameLocator('stripe-connect-tax-registrations iframe');
+    await expect(taxes.getByLabel('Country').locator('option')).toHaveText(['Choose', 'Ireland', 'United Kingdom']);
+    await taxes.getByLabel('Country').selectOption('GB');
+    await taxes.getByRole('button', {name: 'Add'}).click();
+    await expect(taxes.getByText('Your registration was added.')).toBeVisible();
+    await expect(page.frameLocator('stripe-connect-reporting-chart iframe').getByRole('img', {name: 'Gross volume'})).toBeVisible();
+    await expect(page.locator('stripe-connect-reporting-chart iframe')).toHaveCount(1);
+    await expect(page.locator('stripe-connect-instant-payouts-promotion iframe')).toBeHidden();
+    expect((await page.evaluate(() => events)).sort()).toEqual([false, 'taxreg_']);
+});
+
+test('shows the number of an issued card with a key of the platform', async ({page, app, fake}) => {
+    const {result: account} = await fake.call(['connectAccount']);
+    const holder = await fake.post('issuing/cardholders', {type: 'company', name: 'Pots', billing: {address: {line1: '1 Main St', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US'}}}, account.id);
+    const card = await fake.post('issuing/cards', {cardholder: holder.id, currency: 'usd', type: 'virtual'}, account.id);
+    const secret = await session(fake, account.id, ['issuing_card']);
+    await page.exposeFunction('askPlatform', async (issuingCard, nonce) => (await fake.post('ephemeral_keys', {issuing_card: issuingCard, nonce}, account.id)).secret);
+    await open(page, app, fake);
+    await page.evaluate(([secret, card]) => {
+        const element = StripeConnect.init({publishableKey: 'pk_test_shop', fetchClientSecret: async () => secret}).create('issuing-card');
+        element.setDefaultCard(card);
+        element.setFetchEphemeralKey(async ({issuingCard, nonce}) => ({issuingCard, nonce, ephemeralKeySecret: await askPlatform(issuingCard, nonce)}));
+        document.body.append(element);
+    }, [secret, card.id]);
+
+    const frame = page.frameLocator('stripe-connect-issuing-card iframe');
+    await frame.getByRole('button', {name: 'Show numbers'}).click();
+    await expect(frame.getByText(card.last4, {exact: false}).last()).toBeVisible();
+    await expect(frame.getByText('Security code')).toBeVisible();
 });

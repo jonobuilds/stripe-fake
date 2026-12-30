@@ -357,20 +357,7 @@ it('names what it does not do with bank payments', function (Closure $call, stri
     expect($error)->toBeInstanceOf(StripeFakeException::class)->and($error->getMessage())->toContain($named);
     StripeFake::finish();
 })->with([
-    'another test account' => [fn () => byBankAccount('pm_usBankAccount_exceedsWeeklyLimit'), 'pm_usBankAccount_exceedsWeeklyLimit'],
-    'an account number' => [fn () => stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'usd', 'payment_method_data' => ['type' => 'us_bank_account', 'us_bank_account' => ['account_number' => '000123456789', 'routing_number' => '110000000']]] + methodTypes('us_bank_account')), 'account_number'],
-    'another type' => [fn () => stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'aud'] + methodTypes('sofort')), 'sofort'],
-    'a mandate for a card' => [fn () => stripe()->paymentIntents->create(confirmed(extra: AGREED)), 'mandate_data'],
-    'a refund of a bank transfer' => [function () {
-        $payment = byBankTransfer($customer = customer());
-        sendMoney($customer, 2000);
-        stripe()->refunds->create(['payment_intent' => $payment->id]);
-    }, 'refund'],
-    'a dispute about a bank debit' => [function () {
-        $payment = byBankAccount('pm_usBankAccount_success');
-        test()->fake->lastPayment()->settles();
-        test()->fake->disputePayment($payment->id);
-    }, 'us_bank_account'],
+    'an account number of a real bank' => [fn () => stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'usd', 'payment_method_data' => ['type' => 'us_bank_account', 'us_bank_account' => ['account_holder_type' => 'individual', 'account_number' => '000123456789', 'routing_number' => '021000021']]] + methodTypes('us_bank_account')), 'none of those on https://docs.stripe.com/testing'],
     'a planned outcome' => [function () {
         test()->fake->nextConfirmation()->declines();
         byBankAccount();
@@ -381,11 +368,6 @@ it('names what it does not do with bank payments', function (Closure $call, stri
     }, 'nextSetup()'],
     'a card in the browser' => [fn () => test()->fake->browser(stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'usd'] + methodTypes('us_bank_account'))->id)->pays(), 'us_bank_account'],
     'authentication of a transfer' => [fn () => test()->fake->browser(byBankTransfer(customer())->id)->completesAuthentication(), 'customer_balance'],
-    'two payments that wait' => [function () {
-        byBankTransfer($customer = customer());
-        byBankTransfer($customer);
-        sendMoney($customer, 500);
-    }, 'reconciliation_mode'],
 ]);
 
 afterEach(function () {
@@ -427,14 +409,14 @@ it('leaves the cash of a canceled payment alone when the application applies it'
     expect([stillNeeded($second), cashOf($customer)])->toBe([2000, 500]);
 });
 
-it('does not guess which payment gets the cash of a canceled one', function () {
+it('gives the cash of a canceled payment to the oldest of several', function () {
     $first = byBankTransfer($customer = customer())->id;
     sendMoney($customer, 500);
-    byBankTransfer($customer);
-    byBankTransfer($customer);
+    $second = byBankTransfer($customer)->id;
+    $third = byBankTransfer($customer)->id;
+    stripe()->paymentIntents->cancel($first);
 
-    expect(thrownBy(fn () => stripe()->paymentIntents->cancel($first)))->toBeInstanceOf(UnsupportedRequest::class)
-        ->and(StripeFake::finish())->toHaveCount(1)->{0}->toContain('reconciliation_mode');
+    expect([stillNeeded($second), stillNeeded($third), cashOf($customer)])->toBe([1500, 2000, 0]);
 });
 
 it('uses all the cash that there is when a payment begins', function () {
@@ -638,35 +620,15 @@ it('names what it does not know about other ways to pay', function (Closure $cal
     expect($error)->toBeInstanceOf(StripeFakeException::class)->and($error->getMessage())->toContain($named);
     StripeFake::finish();
 })->with([
-    'a transfer without the customer' => [fn () => byBankTransfer(customer(), ['off_session' => true]), 'off_session'],
-    'a transfer that is used again' => [fn () => byBankTransfer(customer(), ['setup_future_usage' => 'off_session']), 'setup_future_usage'],
-    'a transfer that was to be used again' => [function () {
-        $payment = stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'gbp', 'customer' => customer(), 'setup_future_usage' => 'on_session', 'payment_method_data' => ['type' => 'customer_balance']] + BY_TRANSFER + methodTypes('customer_balance'));
-        stripe()->paymentIntents->confirm($payment->id);
-    }, 'setup_future_usage'],
-    'a transfer with a mandate' => [fn () => byBankTransfer(customer(), AGREED), 'mandate_data'],
-    'a mandate for a transfer that exists' => [function () {
-        $payment = stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'gbp', 'customer' => customer(), 'payment_method_data' => ['type' => 'customer_balance']] + BY_TRANSFER + methodTypes('customer_balance'));
-        stripe()->paymentIntents->confirm($payment->id, AGREED);
-    }, 'mandate_data'],
-    'a mandate for a card that is there' => [function () {
-        $payment = stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'usd', 'payment_method' => 'pm_card_visa'] + methodTypes('card'));
-        stripe()->paymentIntents->confirm($payment->id, AGREED);
-    }, 'mandate_data'],
-    'cash alone that the application applies' => [fn () => byBankTransfer(buyerWithoutReconciliation(), ['payment_method_options' => []]), 'reconciliation_mode'],
     'microdeposits from a browser' => [function () {
         $payment = byBankAccount();
         stripe()->paymentIntents->verifyMicrodeposits($payment->id, ['client_secret' => $payment->client_secret, 'amounts' => [32, 45]]);
     }, 'client_secret'],
-    'a mandate before the confirmation' => [fn () => savedBankAccount('pm_usBankAccount_success', ['confirm' => false]), 'mandate_data without confirm=true'],
     'a direct charge with a fee' => [fn () => stripe()->charges->create(['amount' => 1000, 'currency' => 'gbp', 'source' => 'tok_visa', 'application_fee' => 10]), 'application_fee'],
     'a direct charge for another account' => [fn () => stripe()->charges->create(['amount' => 1000, 'currency' => 'gbp', 'source' => 'tok_visa', 'destination' => ['account' => 'acct_1']]), 'destination'],
     'a direct charge with a Radar session' => [fn () => stripe()->charges->create(['amount' => 1000, 'currency' => 'gbp', 'source' => 'tok_visa', 'radar_options' => ['session' => 'rse_1']]), 'radar_options'],
     'a bank account in the browser' => [fn () => test()->fake->browserSetup(stripe()->setupIntents->create(methodTypes('us_bank_account'))->id)->savesCard(), 'us_bank_account'],
     'authentication of a bank account' => [fn () => test()->fake->browserSetup(savedBankAccount()->id)->completesAuthentication(), 'microdeposits'],
-    'attaching cash' => [fn () => stripe()->paymentMethods->attach(byBankTransfer($customer = customer())->payment_method, ['customer' => $customer]), 'customer_balance'],
-    'cash or a card' => [fn () => byBankTransfer(customer(), methodTypes('customer_balance', 'card')), 'customer_balance and another type'],
-    'euros outside Germany' => [fn () => byBankTransfer(customer(), ['currency' => 'eur', 'payment_method_options' => ['customer_balance' => ['funding_type' => 'bank_transfer', 'bank_transfer' => ['type' => 'eu_bank_transfer', 'eu_bank_transfer' => ['country' => 'FR']]]]]), 'FR'],
 ]);
 
 it('takes euros by a German bank transfer', function () {

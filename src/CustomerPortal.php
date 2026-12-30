@@ -37,7 +37,7 @@ final readonly class CustomerPortal implements Endpoints
 
     private Resource $sessions;
 
-    public function __construct(private Library $library, Events $events, private Vault $vault)
+    public function __construct(private Library $library, Events $events, private Vault $vault, private Billing $billing)
     {
         $this->configurations = new Resource(
             $library, $events, 'billing_portal.configuration', '/v1/billing_portal/configurations', 'bpc', 'configuration',
@@ -93,12 +93,17 @@ final readonly class CustomerPortal implements Endpoints
     {
         $new = Input::merge($values, array_diff_key($given, ['features' => 1, 'login_page' => 1]));
         $features = is_array($values['features'] ?? null) ? $values['features'] : [];
+        self::ensureDurations(Tree::map($given, 'features.subscription_pause.duration'));
         foreach (is_array($given['features'] ?? null) ? $given['features'] : [] as $name => $feature) {
             $features[$name] = array_replace(is_array($features[$name] ?? null) ? $features[$name] : [], is_array($feature) ? $feature : []);
         }
         $reason = is_array($features['subscription_cancel'] ?? null) ? $features['subscription_cancel']['cancellation_reason'] ?? null : null;
         if (is_array($reason)) {
             $features['subscription_cancel']['cancellation_reason'] = $reason + self::FEATURES['subscription_cancel']['cancellation_reason'];
+        }
+        if (is_array($features['subscription_pause'] ?? null) && is_array($features['subscription_pause']['duration'] ?? null)) {
+            $options = Tree::map($features, 'subscription_pause.duration.interval_options');
+            $features['subscription_pause']['duration']['interval_options'] = array_map(fn (mixed $one): array => (is_array($one) ? $one : []) + ['interval_count' => 1], $options);
         }
         $new['features'] = $features;
         $new['features.subscription_update.products'] = is_array($features['subscription_update'] ?? null) ? $features['subscription_update']['products'] ?? null : null; // Only shown when expanded.
@@ -108,6 +113,39 @@ final readonly class CustomerPortal implements Endpoints
         }
 
         return $new;
+    }
+
+    /**
+     * How long a customer may pause. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/customer-management/pause-subscriptions
+     *
+     * @param  array<array-key, mixed>  $duration
+     */
+    private static function ensureDurations(array $duration): void
+    {
+        if ($duration === []) {
+            return;
+        }
+        $param = 'features[subscription_pause][duration][interval_options]';
+        $seen = [];
+        foreach (array_values(array_filter(Tree::map($duration, 'interval_options'), is_array(...))) as $place => $one) {
+            $interval = is_string($one['interval'] ?? null) ? $one['interval'] : '';
+            $count = $one['interval_count'] ?? 1;
+            if (! is_int($count) || $count < 1) {
+                throw StripeError::notAnInteger("{$param}[{$place}][interval_count]");
+            }
+            if ($count > (['day' => 3 * 365, 'week' => 3 * 52, 'month' => 36, 'year' => 3][$interval] ?? 0)) {
+                throw StripeError::rule('A pause takes three years at most.', "{$param}[{$place}][interval_count]");
+            }
+            $seen[] = "{$count} {$interval}";
+        }
+        if (($duration['type'] ?? null) === 'interval_options' && $seen === []) {
+            throw StripeError::rule('Name at least one duration.', $param);
+        }
+        if (count($seen) > 5 || $seen !== array_unique($seen)) {
+            throw StripeError::rule('Name five different durations at most.', $param);
+        }
     }
 
     /**
@@ -131,12 +169,43 @@ final readonly class CustomerPortal implements Endpoints
             throw StripeError::noSuch(400, 'configuration', $configuration, 'configuration');
         }
 
+        $configuration = is_string($configuration) ? $configuration : $this->usual($request);
+        if (Tree::get($given, 'flow_data.type') === 'subscription_pause') {
+            $this->ensureCanPause($given, $configuration, $request);
+        }
+
         return [
             ...array_diff_key($given, ['flow_data' => 1]),
-            'configuration' => $configuration ?? $this->usual($request),
+            'configuration' => $configuration,
             'flow' => self::flow($given['flow_data'] ?? null),
             'url' => 'https://billing.stripe.com/p/session/test_'.bin2hex(random_bytes(24)),
         ];
+    }
+
+    /**
+     * Only these are looked at here. The page says what else is in the way. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/customer-management/portal-deep-links
+     *
+     * @param  array<string, mixed>  $given
+     */
+    private function ensureCanPause(array $given, string $configuration, RecordedRequest $request): void
+    {
+        $id = Tree::get($given, 'flow_data.subscription_pause.subscription');
+        if (! is_string($id)) {
+            throw StripeError::missingParameter('flow_data[subscription_pause]');
+        }
+        $features = $this->library->record('billing_portal.configuration', $configuration, $request->account())?->map('features') ?? [];
+        if (Tree::get($features, 'subscription_pause.enabled') !== true) {
+            throw StripeError::rule('The subscription_pause feature of this configuration is off.');
+        }
+        $subscription = $this->billing->subscription($id, $request->account());
+        if ($subscription === null || $subscription->customer !== ($given['customer'] ?? null)) {
+            throw StripeError::noSuch(400, 'subscription', $id, 'flow_data[subscription_pause][subscription]');
+        }
+        if ($subscription->isClassic()) {
+            throw StripeError::billingRule("The subscription {$id} has the classic billing mode, so it cannot be paused in the portal. Migrate it first.");
+        }
     }
 
     /** The settings from the Dashboard, which a session uses when it names none. */

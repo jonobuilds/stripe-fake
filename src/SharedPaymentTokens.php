@@ -198,9 +198,10 @@ final class SharedPaymentTokens implements Deadlines, Endpoints
     }
 
     /** A payment that was tried with a token takes no other one, and no card either. */
-    public static function ensureSame(?SharedPaymentToken $token, PaymentIntent $payment, Parameters $params): void
+    public static function ensureSame(?SharedPaymentToken $token, PaymentIntent $payment, Parameters $params, ?PaymentMethod $current): void
     {
-        $isOther = $token !== null || $params->has('payment_method') || $params->has('payment_method_data');
+        // The payment keeps in mind that it was tried with one, also after an update gave it a card. Checked in Stripe test mode on 2026-12-30.
+        $isOther = $token !== null || ($current !== null && $current->sharedToken === null) || $params->has('payment_method') || $params->has('payment_method_data');
         if ($payment->sharedToken !== null && $isOther && $payment->sharedToken !== $token) {
             throw StripeError::rule('This payment was tried with a shared payment token before, and can only be confirmed with the same one.');
         }

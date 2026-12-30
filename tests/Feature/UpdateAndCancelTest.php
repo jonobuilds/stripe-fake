@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use Stripe\Exception\InvalidRequestException;
 
@@ -76,12 +75,18 @@ it('will not change the amount of a payment that is authorised or paid', functio
         ->and(stripe()->paymentIntents->retrieve($id)->amount)->toBe(10000);
 })->with(['paid' => [fn () => paid()], 'authorised' => [fn () => authorised()]]);
 
-it('stops the test when it does not know if a field can still change', function () {
-    $id = authorised();
+// Stripe test mode, checked on 2026-12-30.
+it('knows which fields can still change', function (Closure $payment, array $change, bool $isTaken) {
+    $id = $payment();
+    $update = fn () => stripe()->paymentIntents->update($id, $change);
 
-    expect(thrownBy(fn () => stripe()->paymentIntents->update($id, ['transfer_group' => 'x'])))->toBeInstanceOf(UnsupportedRequest::class)
-        ->and(StripeFake::finish())->toHaveCount(1)->{0}->toContain('transfer_group')->toContain('requires_capture');
-});
+    $isTaken ? expect($update()->toArray())->toMatchArray($change) : expect(thrownBy($update)->getStripeCode())->toBe('payment_intent_unexpected_state');
+})->with([
+    'the group of an authorised payment' => [fn () => authorised(), ['transfer_group' => 'x'], true],
+    'the group of a paid payment' => [fn () => paid(), ['transfer_group' => 'x'], true],
+    'saving the card of a paid payment' => [fn () => paid(), ['setup_future_usage' => 'off_session'], false],
+    'the capture method of an authorised payment' => [fn () => authorised(), ['capture_method' => 'automatic'], false],
+]);
 
 it('changes nothing when one parameter of an update is wrong', function (array $params) {
     $id = unpaid();

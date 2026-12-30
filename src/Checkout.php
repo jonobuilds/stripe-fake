@@ -280,6 +280,16 @@ final class Checkout implements Deadlines, Endpoints
         if (isset($given['shipping_options']) && $mode !== 'payment') { // Checked in Stripe test mode on 2026-12-29.
             throw StripeError::refusedValue('shipping_options belong to mode=payment.');
         }
+        foreach (['payment_method_types', 'allowed_payment_method_types'] as $name) { // Checked in Stripe test mode on 2026-12-30.
+            $types = is_array($given[$name] ?? null) ? array_filter($given[$name], is_string(...)) : [];
+            $off = array_values(array_filter($types, PaymentTypes::isSwitchedOff(...)));
+            if ($off !== [] && $mode !== 'setup' && count($off) === count($types)) {
+                throw StripeError::refusedValue("None of the types in {$name} is switched on in your Stripe account.");
+            }
+            if ($off !== [] && ($name === 'payment_method_types' || count($off) === count($types))) {
+                throw $name === 'payment_method_types' ? StripeError::typeNotBilled($off[0], $name) : StripeError::allTypesSwitchedOff($name);
+            }
+        }
         $isInside = ! in_array($given['ui_mode'] ?? null, ['hosted', 'hosted_page', null], true);
         if (! $isInside && ! isset($given['success_url'])) {
             throw StripeError::missingParameter('success_url');
@@ -674,7 +684,7 @@ final class Checkout implements Deadlines, Endpoints
         if ($this->savedCard($name, $session) !== null) {
             return;
         }
-        $isAccount = TestBankAccounts::isKnown($name);
+        $isAccount = TestBankAccounts::isNamed($name);
         if (TestCards::isKnown($name) && ! $isAccount) {
             $type = PaymentTypes::CARD;
             if (TestCards::decline($name) !== null) {
@@ -684,6 +694,9 @@ final class Checkout implements Deadlines, Endpoints
             $type = $isAccount ? TestBankAccounts::type($name) : $name;
         } else {
             throw new StripeFakeException("completes() takes the name of a test card, such as pm_card_visa, of a test bank account, such as pm_bacsDebit_success, or a type such as klarna, not '{$name}'.");
+        }
+        if (PaymentTypes::isSwitchedOff($type)) {
+            throw new StripeFakeException("The page of the Checkout Session {$session->id} does not have the payment method type {$type}, because the test switched it off.");
         }
         $named = $cart->given['payment_method_types'] ?? $cart->given['allowed_payment_method_types'] ?? null;
         if (is_array($named) && ! in_array($type, $named, true)) {
@@ -696,13 +709,14 @@ final class Checkout implements Deadlines, Endpoints
         $isInvoiced = ($cart->data('invoice_creation')['enabled'] ?? false) === true;
         $usage = $mode === 'payment' ? $cart->data('payment_intent_data')['setup_future_usage'] ?? null : 'off_session';
         $usage = is_string($usage) ? $usage : null;
-        if (! $isAccount && $usage !== null && ! RedirectMethods::isSavedOtherwise($type) && (! in_array($usage, RedirectMethods::usages($type), true) || ($mode === 'subscription' && ! RedirectMethods::paysSubscriptions($type)))) {
+        if (! $isAccount && $usage !== null && ! RedirectMethods::isUnknown($type, $usage) && (! in_array($usage, RedirectMethods::usages($type), true) || ($mode === 'subscription' && ! RedirectMethods::paysSubscriptions($type)))) {
             throw new StripeFakeException("The page of the Checkout Session {$session->id} does not have the payment method type {$type}, because it cannot be saved for later payments ".($mode === 'subscription' ? 'by subscriptions.' : "with {$usage}."));
         }
         $problem = match (true) {
-            $isAccount && TestBankAccounts::isUnverified($name) => 'an account that waits for microdeposits',
+            $isAccount && $mode === 'subscription' && TestBankAccounts::isUnverified($name) => 'an account that waits for microdeposits',
             $type === PaymentTypes::ACSS => 'payment_method_options for its mandate',
-            ! $isAccount && $usage !== null && RedirectMethods::isSavedOtherwise($type) => 'a mandate of its own',
+            ! $isAccount && $usage !== null && RedirectMethods::isUnknown($type, $usage) => 'setup_future_usage=on_session, which Stripe does not document,',
+            RedirectMethods::isRefused($type) => 'a payment method that Stripe has discontinued',
             $isAccount && $isInvoiced => 'invoice_creation',
             default => null,
         };
@@ -1088,7 +1102,7 @@ final class Checkout implements Deadlines, Endpoints
         if ($card !== null) {
             if (RedirectMethods::isKnown($card->type())) { // The customer agrees to it on the page of the provider.
                 $card->isApproved = true;
-                $card->mandate = Id::make('mandate');
+                $card->mandate = RedirectMethods::hasMandate($card->type()) ? Id::make('mandate') : null;
                 $card->setUpFor = 'off_session';
             }
             $this->inside->call('POST /v1/payment_methods/{id}/attach', ['customer' => $customer->id], $session->account, $cart->version, $card->id);

@@ -328,7 +328,7 @@ it('shows a part of the dashboard in a frame', function () {
         ->and($payments->body)->toContain('Refund')
         ->and($frame('payments')->body)->toContain('refunded')
         ->and($frame('payouts')->body)->toContain('components[payouts][enabled]')
-        ->and($frame('tax-settings')->status)->toBe(404)
+        ->and($frame('sales-robot')->status)->toBe(404)
         ->and($script->body)->toContain('window.StripeConnect')->not->toContain('__COMPONENTS__');
 });
 
@@ -357,3 +357,23 @@ it('keeps what Stripe asks for later', function () {
         ->and($account['charges_enabled'])->toBeTrue()
         ->and($contents->body)->toBe('PICTURE');
 });
+
+// https://docs.stripe.com/api/v2/core/accounts/create#v2_create_accounts-identity-business_details-id_numbers-type
+it('keeps every number that Stripe asks for later, below v2 too', function (string $country, array $asked, array $company, array $person) {
+    $server = new Server;
+    $id = sellerBelowV2($server, ['identity' => ['country' => $country, 'entity_type' => 'company']]);
+    openOnboarding($server, onboardingLink($server, $id))(['do' => 'submit', 'type' => 'company', 'company_name' => 'Rosen Ltd', 'address' => ['line1' => 'address_full_match', 'city' => 'Austin', 'state' => 'TX', 'postal_code' => '78701']] + SELLER);
+    askOnboarding($server, 'POST', '/_fake', [['connectedAccount', $id], ['needsInformation', ...array_keys($asked)]], true);
+    openOnboarding($server, onboardingLink($server, $id))(['do' => 'submit', 'more' => $asked]);
+    $identity = askOnboarding($server, 'GET', "/v2/core/accounts/{$id}?include[0]=identity")['identity'];
+    $representative = askOnboarding($server, 'GET', "/v2/core/accounts/{$id}/persons")['data'][0];
+
+    expect(array_column($identity['business_details']['id_numbers'], 'type'))->toBe($company)
+        ->and(array_column($representative['id_numbers'], 'type'))->toBe($person)
+        ->and($identity['business_details']['id_numbers'][0] ?? [])->not->toHaveKey('value');
+})->with([
+    'Germany' => ['DE', ['company.tax_id' => 'HRB 1234', 'company.vat_id' => 'DE123456789', 'representative.id_number' => '12'], ['de_hrn', 'de_vat'], ['de_stn']],
+    'the United States' => ['US', ['company.tax_id' => '000000000', 'representative.ssn_last_4' => '0000', 'representative.id_number' => '000000000'], ['us_ein'], ['us_ssn_last_4', 'us_ssn']],
+    'Brazil' => ['BR', ['company.tax_id' => '1', 'representative.id_number' => '2'], ['br_cnpj'], ['br_cpf']],
+    'Thailand' => ['TH', ['company.registration_number' => '1', 'representative.id_number' => '2', 'representative.id_number_secondary' => 'JT1'], ['th_crn'], ['th_pin', 'th_lc']],
+]);

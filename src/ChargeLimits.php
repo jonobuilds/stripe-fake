@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+
 /**
  * The smallest and the largest amount that Stripe charges.
  *
- * At Stripe the smallest one depends on the currency in which your account is paid out. The fake has no such currency, so it acts as if
+ * At Stripe the smallest one depends on the currency in which your account is paid out. Unless settlesIn() names it, the fake acts as if
  * that is the currency of the charge, which is the figure that Stripe documents. Without a figure there is no smallest amount.
  *
  * The messages, codes and params come from Stripe test mode, checked on 2026-12-29.
@@ -46,11 +48,36 @@ final class ChargeLimits
         'xpf' => '# Fr', 'yer' => '# ﷼', 'zar' => 'R#', 'zmw' => '# ZK',
     ];
 
+    /** The other currencies that Stripe takes. */
+    private const WITHOUT_SIGN = ['bhd', 'btn', 'eek', 'ghs', 'jod', 'kwd', 'ltl', 'lvl', 'mro', 'omr', 'sll', 'svc', 'tnd', 'usdc', 'vef'];
+
     /** Those without a smaller unit. */
     private const WHOLE = ['bif', 'clp', 'djf', 'gnf', 'jpy', 'kmf', 'krw', 'mga', 'pyg', 'rwf', 'vnd', 'vuv', 'xaf', 'xof', 'xpf'];
 
     /** Whether a test lets every amount through, however small. */
+    private static ?float $overcapture = null;
+
     private static bool $acceptsSmall = false;
+
+    /** @param  float|null  $percentage  How much more than the hold your account may capture. */
+    public static function allowOvercapture(?float $percentage): void
+    {
+        if ($percentage !== null && ($percentage <= 0 || $percentage > 100)) {
+            throw new StripeFakeException("{$percentage} is not a limit of overcapture. Use the percentage for your kind of business, such as 15.");
+        }
+        self::$overcapture = $percentage;
+    }
+
+    public static function allowsOvercapture(): bool
+    {
+        return self::$overcapture !== null;
+    }
+
+    /** The most that can be captured of a hold. */
+    public static function withOvercapture(int $amount): int
+    {
+        return (int) floor($amount * (100 + (self::$overcapture ?? 0)) / 100);
+    }
 
     public static function acceptSmall(bool $accepts): void
     {
@@ -70,12 +97,19 @@ final class ChargeLimits
     /** An amount of nothing is too small as well, but Stripe has other errors for it. */
     public static function isTooSmall(int $amount, string $currency): bool
     {
-        return $amount < self::smallest($currency);
+        $rate = Settlement::rate($currency);
+
+        return $rate === null ? $amount < self::smallest($currency) : Settlement::convert($amount, $currency) < self::smallest(Settlement::currency());
     }
 
     /** Refuses what Stripe does not charge. */
     public static function ensure(int $amount, string $currency, ?string $param = null): void
     {
+        if (self::isTooSmall($amount, $currency) && Settlement::rate($currency) !== null) { // Checked in Stripe test mode on 2026-12-30.
+            $into = Settlement::currency();
+
+            throw StripeError::outsideLimits('amount_too_small', 'Amount must convert to at least '.self::spoken(self::smallest($into), $into).'. '.self::written($amount, $currency).' converts to approximately '.self::written(Settlement::convert($amount, $currency), $into).'.');
+        }
         if (self::isTooSmall($amount, $currency)) {
             throw StripeError::outsideLimits('amount_too_small', 'Amount must be at least '.self::money(self::smallest($currency), $currency), $param);
         }
@@ -137,6 +171,16 @@ final class ChargeLimits
         return self::written($amount, $currency).($currency === 'chf' ? '' : ' '.strtoupper($currency));
     }
 
+    /** How Stripe names a small amount in a sentence, which was only seen for pounds. */
+    private static function spoken(int $amount, string $currency): string
+    {
+        return match (true) {
+            $currency === 'gbp' => "{$amount} pence",
+            in_array($currency, ['aud', 'cad', 'eur', 'hkd', 'nzd', 'sgd', 'usd'], true) => "{$amount} cents",
+            default => self::money($amount, $currency),
+        };
+    }
+
     /** Such as "£0.30", or "0.30" for a currency without a sign. */
     public static function written(int $amount, string $currency): string
     {
@@ -149,6 +193,12 @@ final class ChargeLimits
     public static function places(string $currency): int
     {
         return in_array($currency, self::WHOLE, true) ? 0 : 2;
+    }
+
+    /** Checked in Stripe test mode on 2026-12-30. */
+    public static function isCurrency(string $code): bool
+    {
+        return self::hasSign($code) || in_array($code, self::WITHOUT_SIGN, true);
     }
 
     public static function hasSign(string $currency): bool
