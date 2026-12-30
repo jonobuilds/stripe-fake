@@ -208,22 +208,23 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 
 | Endpoint | What works | Notes |
 | --- | --- | --- |
-| `/v2/core/accounts` | Create, retrieve, update, list, `close`, `reject`, `unreject` | From stripe-php 19.1, the last two from 24.0. No documents, test clocks, default payment methods, or accounts made with `/v1/accounts`. |
-| `/v2/core/accounts/{id}/persons` | Create, retrieve, update, delete, list | No documents. |
+| `/v2/core/accounts` | Create, retrieve, update, list, `close`, `reject`, `unreject` | From stripe-php 19.1, the last two from 24.0. The same accounts as in `/v1/accounts`. See [Accounts in the v2 API](/guide/connect#accounts-in-the-v2-api). |
+| `/v2/core/accounts/{id}/persons` | Create, retrieve, update, delete, list |  |
 | `/v2/core/account_links`, `/v2/core/account_tokens`, `/v2/core/accounts/{id}/person_tokens` | Create, and retrieve for tokens |  |
 
 ## v2 payouts
 
 | Endpoint | What works | Notes |
 | --- | --- | --- |
-| `/v2/money_management/financial_accounts`, `transactions` | Retrieve, update, list | From stripe-php 22.1, like all of `/v2/money_management`. A test opens a financial account with `hasFinancialAccount()`. |
+| `/v2/money_management/financial_accounts`, `transactions` | Retrieve, update, list, and `refresh_regulatory_receipt` for transactions | From stripe-php 22.1, like all of `/v2/money_management`. A test opens a financial account with `hasFinancialAccount()`. |
 | `/v2/money_management/financial_addresses` | Create, retrieve, list, `credit` in test mode |  |
-| `/v2/money_management/transaction_entries`, `received_credits`, `adjustments` | Retrieve, list | There are never adjustments. |
+| `/v2/money_management/transaction_entries`, `received_credits`, `adjustments` | Retrieve, list | There are never adjustments, because only Stripe makes them. |
 | `/v2/money_management/outbound_payments` | Create, retrieve, list, `cancel` | In the currency of the financial account. Bank accounts in the US and Great Britain, and Stripe's test cards. |
 | `/v2/money_management/payout_intents` | Create, retrieve, update, list, `cancel`, `confirm`, `refresh_recipient_verification`, `refresh_fx_quote` | The same, and only to somebody else. |
 | `/v2/money_management/recipient_verifications` | Create, retrieve, `acknowledge` |  |
 | `/v2/money_management/outbound_setup_intents` | Create, retrieve, update, list, `cancel` |  |
 | `/v2/money_management/payout_methods` | Retrieve, list, `archive`, `unarchive` |  |
+| `/v2/money_management/payout_methods_bank_account_spec` | Retrieve |  |
 | `/v2/money_management/inbound_transfers` | Create, retrieve, list | From a bank account in the US. |
 | `/v2/core/vault/us_bank_accounts`, `gb_bank_accounts` | Create, retrieve, update (US), list, `archive`, `unarchive`, `send_microdeposits` and `confirm_microdeposits` (US) | From stripe-php 22.1. No `iban`, and only a `descriptor_code` for microdeposits. |
 

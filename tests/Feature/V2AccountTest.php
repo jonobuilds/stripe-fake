@@ -517,6 +517,22 @@ describe('one account in v1 and v2', function () {
             ->and(array_column(belowV2('get', "/v2/core/events?object_id={$id}&limit=50")['data'], 'type'))->toContain('v2.core.account[identity].updated', 'v2.core.account[configuration.merchant].updated', 'v2.core.account[defaults].updated');
     });
 
+    it('sends the events of v1 for a change below v2', function () {
+        $id = accountBelowV2()['id'];
+        belowV2('post', "/v2/core/accounts/{$id}", ['contact_email' => 'new@example.com']);
+
+        $event = json_decode($this->fake->lastEvent('account.updated')->payload, true);
+        expect($event['account'])->toBe($id)->and($event['data']['previous_attributes'])->toBe(['email' => 'sam@example.com']);
+    });
+
+    it('lets an account of v1 pay for a subscription', function () {
+        $id = stripe()->accounts->create(['type' => 'express', 'country' => 'GB'])->id;
+        belowV2('post', "/v2/core/accounts/{$id}", ['contact_email' => 'host@example.com', 'configuration' => ['customer' => new stdClass]]);
+        $subscription = stripe()->subscriptions->create(['customer_account' => $id, 'items' => [['price' => monthly()]], 'trial_period_days' => 5]);
+
+        expect(stripe()->accounts->retrieve($id)->email)->toBe('host@example.com')->and($subscription->customer_account)->toBe($id);
+    });
+
     it('shares people, who have an ID of their own in v1', function () {
         $id = accountBelowV2()['id'];
         $below = belowV2('post', "/v2/core/accounts/{$id}/persons", ['given_name' => 'Jenny', 'surname' => 'Rosen', 'date_of_birth' => ['day' => 1, 'month' => 2, 'year' => 1980], 'relationship' => ['owner' => true, 'percent_ownership' => '25.5']]);

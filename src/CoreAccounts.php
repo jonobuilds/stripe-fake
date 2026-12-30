@@ -256,7 +256,9 @@ final class CoreAccounts implements Endpoints
         $this->ensureChangeable($account, $given, $request);
         $this->follow($account, function () use ($account, $given, $request): void {
             $this->change($account, $given, $request);
-            $this->sync($account);
+            $known = $this->library->onAnyAccount('account', $account->id);
+            // The events of /v1 too. Checked in Stripe test mode on 2026-12-30.
+            $known === null ? $this->sync($account) : $this->accounts->tell($known, fn () => $this->sync($account));
         });
         $this->tokens->use($request, 'account_token', AccountTokens::OF_ACCOUNT);
 

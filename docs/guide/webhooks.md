@@ -106,6 +106,14 @@ An event destination can receive thin events, which only name the object. Put `v
 $stripe->lastEvent('v1.payment_intent.succeeded');
 ```
 
+Some thin events have no counterpart in `/v1`, because they say what changed about the object: <Badge type="info" text="Since 0.15.0" />
+
+```php
+$client->prices->update($price->id, ['active' => false]);
+
+$stripe->lastEvent('v1.price.deactivated');
+```
+
 `$client->v2->core->events->retrieve()` reads the whole event, with what changed.
 
 ## Amazon EventBridge and Azure Event Grid <Badge type="info" text="Since 0.15.0" /> {#amazon-eventbridge-and-azure-event-grid}

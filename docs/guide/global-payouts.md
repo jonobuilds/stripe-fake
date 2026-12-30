@@ -116,6 +116,8 @@ A payout can go to 112 countries. Use the test account that Stripe has for each 
 ],
 ```
 
+To find out which fields a country needs, your application can ask `/v2/money_management/payout_methods_bank_account_spec`. <Badge type="info" text="Since 0.15.0" />
+
 The recipient needs the capability `bank_accounts.local`, or `bank_accounts.swift` for a country that Stripe reaches by wire.
 
 Stripe's exchange rates change all the time, so give the one for your test:

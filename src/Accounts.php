@@ -586,8 +586,12 @@ final class Accounts implements Endpoints
         $this->around($account, fn () => $this->tell($account, $change));
     }
 
-    /** @param  Closure(): void  $change */
-    private function tell(Record $account, Closure $change): void
+    /**
+     * With the events of /v1.
+     *
+     * @param  Closure(): void  $change
+     */
+    public function tell(Record $account, Closure $change): void
     {
         $before = clone $account;
         $capabilities = array_map(fn (Record $capability): Record => clone $capability, $this->library->records('capability', $account->id));
