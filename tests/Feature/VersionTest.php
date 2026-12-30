@@ -28,13 +28,6 @@ it('lets a proration get another price only with the classic billing mode', func
     expect($change(['description' => 'Tea'])()->description)->toBe('Tea');
 });
 
-it('does not take itemised proration discounts', function () {
-    $mode = ['type' => 'flexible', 'flexible' => ['proration_discounts' => 'itemized']];
-
-    saysUnsupported('proration_discounts', fn () => subscribe(extra: ['billing_mode' => $mode]), fn () => stripe()->quotes->create(['customer' => customer(), 'line_items' => [['price' => monthly()]], 'subscription_data' => ['billing_mode' => $mode]]),
-        fn () => stripe()->subscriptionSchedules->create(['customer' => customer(), 'start_date' => 'now', 'billing_mode' => $mode, 'phases' => [['items' => [['price' => monthly()]], 'end_date' => time() + 86400 * 31]]]));
-})->skip(fn () => Version::isBefore('2025-09-30.clover'), 'This API version has no such setting.');
-
 it('does not take a coupon and a list of discounts for one phase', function () {
     [$one, $two] = array_map(fn () => stripe()->coupons->create(['percent_off' => 10, 'duration' => 'forever'])->id, [1, 2]);
     $phase = ['items' => [['price' => monthly()]], 'iterations' => 1, 'coupon' => $one, 'discounts' => [['coupon' => $two]]];

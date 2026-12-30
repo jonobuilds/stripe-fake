@@ -58,6 +58,9 @@ final class InvoiceItem
     /** @var list<array{discount: Discount, amount: int}> What discounts take off its amount, when its subscription itemizes them. */
     public array $itemized = [];
 
+    /** @var list<array{discount: Discount, amount: int}> The same when it does not itemize them. */
+    private array $included = [];
+
     /** Whether the line of its invoice shows the discounts that it counts. */
     public bool $listsDiscounts = false;
 
@@ -98,12 +101,11 @@ final class InvoiceItem
      */
     public static function proration(Subscription $subscription, SubscriptionItem $item, Price $price, int $quantity, int $amount, string $description, int $start, int $end, ?Debit $credits, array $discounts = []): self
     {
-        $isItemized = $subscription->mode === BillingMode::Itemized;
-        $proration = new self($subscription->customer, $price, $quantity, $isItemized ? $amount : $amount - Periods::off($discounts), $subscription->account, $subscription->now());
+        $proration = new self($subscription->customer, $price, $quantity, $amount - Periods::off($discounts), $subscription->account, $subscription->now());
         $proration->subscription = $subscription;
         $proration->clock = $subscription->clock;
         $proration->subscriptionItem = $item;
-        $proration->itemized = $isItemized ? $discounts : [];
+        $proration->included = $discounts;
         $proration->taxRates = $subscription->isClassic() || $item->taxRates !== [] ? $item->taxRates : $credits?->taxRates() ?? [];
         $proration->isProration = true;
         $proration->isDiscountable = false;
@@ -113,9 +115,19 @@ final class InvoiceItem
         $proration->credits = $credits;
         $proration->isFrozen = ! $subscription->isClassic();
         $proration->countedDiscounts = $subscription->isClassic() ? [] : array_values(array_unique([...array_column([...$item->discounts, ...$subscription->discounts], 'id'), ...$credits?->countedDiscounts() ?? []]));
+        if ($subscription->mode === BillingMode::Itemized) {
+            $proration->itemize();
+        }
         $proration->creditedItems = $credits?->creditedByItem($subscription->isClassic());
 
         return $proration;
+    }
+
+    /** Shows its amount without its discounts, and those apart. */
+    public function itemize(): void
+    {
+        $this->amount += Periods::off($this->included);
+        [$this->itemized, $this->included] = [[...$this->itemized, ...$this->included], []];
     }
 
     /** What is left of its amount after the discounts that it itemizes. */

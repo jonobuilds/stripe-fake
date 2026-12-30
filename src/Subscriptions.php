@@ -538,7 +538,7 @@ final readonly class Subscriptions implements Endpoints
     }
 
     /**
-     * From now on the flexible billing mode decides, also for what was billed before. There is no way back.
+     * From now on the flexible billing mode decides, also for what was billed before. There is no way back. Items that wait itemize their discounts too.
      *
      * @link https://docs.stripe.com/api/subscriptions/migrate
      */
@@ -547,11 +547,17 @@ final readonly class Subscriptions implements Endpoints
         Input::read($request, $version, self::MIGRATE);
         $mode = BillingMode::named(Parameters::ofPage($request));
         $subscription = $this->billing->subscription($id, $request->account()) ?? throw StripeError::noSuch(404, 'subscription', $id, 'subscription');
-        if ($subscription->mode === $mode) {
+        if ($subscription->mode === BillingMode::Itemized && Parameters::ofPage($request)->nested('billing_mode', null)->nested('flexible', ['proration_discounts'])->string('proration_discounts') === 'included') {
+            throw StripeError::refusedValue('A subscription that itemizes the discounts of prorations goes on doing so.');
+        }
+        if ($subscription->mode === $mode || $subscription->mode === BillingMode::Itemized) {
             return new Response(200, $subscription->toArray($version)); // Without an event, and with the time of the first migration.
         }
         $before = clone $subscription;
-        [$subscription->mode, $subscription->modeSince] = [$mode, $subscription->now()];
+        [$subscription->mode, $subscription->modeSince] = [$mode, $subscription->isClassic() ? $subscription->now() : $subscription->modeSince];
+        foreach ($mode === BillingMode::Itemized ? $this->billing->waitingFor($subscription) : [] as $item) {
+            $item->itemize();
+        }
         $this->events->changed('customer.subscription.updated', $before, $subscription);
         $this->billing->tellSchedule($subscription);
 
