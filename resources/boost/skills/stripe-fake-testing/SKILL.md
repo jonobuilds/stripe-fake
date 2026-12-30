@@ -120,7 +120,7 @@ $stripe->verification($sessionId)->verifies(['first_name' => 'Ada']); // Identit
 $stripe->issuedCard($cardId)->requests(5000);                // Issuing. Returns issuing_authorization.request. Then answers(true) or timesOut()
 $stripe->issuedDispute($disputeId)->isWon();                 // or isLost()
 $bank = $stripe->connectBank($connectionsSessionId);         // Financial Connections. Then $bank->refreshesBalance(6000) and others
-$stripe->reportRun($runId)->succeeds();                      // or fails(). runScheduledQuery() is for Sigma
+$stripe->reportRun($runId)->succeeds();                      // or fails(). fileContent($id) reads the CSV. runScheduledQuery($title, $sql) runs the SQL of Sigma on the test
 $stripe->climateOrder($orderId)->isDelivered();              // or isDelayed(), isSubstituted() or isCanceled()
 $stripe->fundsBecomeAvailable();
 $stripe->payout($payoutId)->arrives();                       // or fails()

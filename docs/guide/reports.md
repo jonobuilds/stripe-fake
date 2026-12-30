@@ -25,12 +25,20 @@ A report also becomes ready by itself, a minute after the request, when [time pa
 
 ## The file of a report
 
-The result of a report is a file. Give its content as CSV, and the file has the right size:
+The result of a report is a CSV file <Badge type="info" text="Since 0.14.0" />. The fake fills it with what happened in the test:
+
+```php
+$run = $client->reporting->reportRuns->retrieve($run->id);
+
+$stripe->fileContent($run->result->id);
+// "category","description","net_amount","currency"
+// "starting_balance","Starting balance (2026-12-28)","0.00",
+```
+
+This works for the reports about the balance, payouts and tax, also those about connected accounts. To test with other rows, give the CSV yourself:
 
 ```php
 $stripe->reportRun($run->id)->succeeds("category,net_amount\ncharge,10.00\n");
-
-$client->reporting->reportRuns->retrieve($run->id)->result->size; // 33
 ```
 
 The `url` of the file gives that content back to a request through stripe-php's HTTP client, and on the [local server](/guide/local-server#uploading-files). If your code downloads it with another client, such as Guzzle, fake that request in the way that you fake others.
@@ -58,20 +66,48 @@ $client->reporting->reportRuns->retrieve($run->id)->error; // No data.
 A [scheduled query](https://docs.stripe.com/sigma/scheduled-queries) of Sigma is written in the Dashboard, and runs without a request from your application. The `runScheduledQuery` method runs one:
 
 ```php
-$event = $stripe->runScheduledQuery('Payments', 'select id from charges', "id\nch_1\n");
+$event = $stripe->runScheduledQuery('Sales', <<<'SQL'
+    select date_trunc('day', created) as day, sum(amount) / 100.0 as total
+    from charges
+    where currency = 'gbp' and paid
+    group by 1
+    SQL);
 
 $event->type; // sigma.scheduled_query_run.created
+$stripe->fileContent($event->decoded()->data->object->file->id); // the CSV
 ```
 
-For a query that fails, say why:
+### What the query reads <Badge type="info" text="Since 0.14.0" />
+
+The fake runs the SQL on what happened in the test. It needs the PHP extension `sqlite3`.
+
+123 of Stripe's 256 tables have rows, such as `charges`, `balance_transactions`, `subscriptions`, `invoices` and `tax_transactions`. Stripe's SQL is that of Trino, and the fake translates it. About 140 expressions with dates, amounts, texts and lists were compared with Stripe test mode, and the tests of the fake repeat that.
+
+When the fake cannot run a query, the test stops with the reason: a table or a column that it cannot fill, or a function that it does not know. Then say what the query gives:
 
 ```php
-$stripe->runScheduledQuery('Payments', 'select id from charges', error: 'The query took too long.');
+$stripe->runScheduledQuery('Sales', $sql, "day,total\n2026-12-28,35.00\n");
 ```
 
-The fake does not run the SQL. This part follows Stripe's documentation only.
+The fake is less strict than Stripe. It can run a query that Stripe refuses, for example one that compares a number with a text. `select *` shows a column that the fake cannot fill as empty.
+
+### Queries that fail
+
+```php
+$stripe->runScheduledQuery('Sales', $sql, error: 'The query took too long.');
+```
+
+### Saved queries <Badge type="info" text="Since 0.14.0" />
+
+Your application can change a query that someone saved in the Dashboard. stripe-php has no method for it, so send the request yourself:
+
+```php
+$id = $stripe->hasSavedQuery('Sales', 'select id from charges');
+
+$client->rawRequest('post', "/v1/sigma/saved_queries/{$id}", ['sql' => 'select id, amount from charges']);
+```
 
 ## What is not supported
 
-- What is in a report. Your test gives the CSV.
-- Saved queries of Sigma, for which stripe-php has no method, and running SQL.
+- Rows for the reports whose columns Stripe does not explain: exports, the balance of financial accounts, pay-ins, the product catalogue and `tax.transactions.summarized`. They have only the names of the columns, unless your test gives the CSV.
+- The other tables of Sigma, lambdas and grouping sets.

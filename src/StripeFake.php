@@ -1050,8 +1050,8 @@ final class StripeFake
     }
 
     /**
-     * What is in a file, such as the CSV of a report or an upload of your application. Stripe serves it at files.stripe.com, which stripe-php does
-     * not ask. Use this to fake that download.
+     * What is in a file, such as the CSV of a report or an upload of your application, for a test that looks at it. Your application downloads it
+     * from the url of the file.
      *
      * @link https://docs.stripe.com/file-upload#download-file-contents
      */

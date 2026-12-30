@@ -211,4 +211,4 @@ it('stops payouts to a connected bank account whose number ends', function () {
 
     $bank->hasTokenizedNumber();
     expect($status())->toBe('new');
-});
+})->skip(Version::isBefore('2025-11-17'), 'This API version has no account numbers.');

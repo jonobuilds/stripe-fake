@@ -120,11 +120,15 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 
 | Situation | What the fake answers | Why it is uncertain |
 | --- | --- | --- |
-| [Issuing](/guide/issuing), [Treasury](/guide/treasury) and Sigma | they follow the documentation. The codes and words of many errors are guesses | the account used for the comparison does not have these products |
+| [Issuing](/guide/issuing), [Treasury](/guide/treasury) and scheduled queries of Sigma | they follow the documentation. The codes and words of many errors are guesses | the account used for the comparison does not have these products |
 | A reader that is offline or loses its connection, and a customer who cancels at the reader | the documented code | a simulated reader cannot do it |
 | The results of an [identity check](/guide/identity) | they follow the documentation | a person has to send in a document |
 | The address of a Terminal location | the fields and the format of the postal code that a country needs | compared for Great Britain, Ireland, Hong Kong, France, the Netherlands, Spain, the United States and Japan. The others follow the documentation |
-| Interac, and apps on readers | they follow the documentation | the account used for the comparison is in Great Britain, and may not install apps |
+| Interac, eftpos, card numbers typed into a reader, and apps on readers | they follow the documentation | the account used for the comparison is in Great Britain, and may not install apps |
+| What a closed financial account shows of money that it [forwards](/guide/treasury#accounts-that-were-closed) | another financial account gets the received credit itself. For a bank account, the closed one shows the money coming in and going out | not documented |
+| The `reason` of a declined purchase with a wrong or blocked [PIN](/guide/issuing#pins) | `verification_failed` and `pin_blocked`. The result of the check is not on the object | Stripe's reference has no field for it |
+| How a [report](/guide/reports) about tax names a tax other than VAT | by its name in Stripe's tax reference | the comparison had VAT of Great Britain only |
+| A time in the CSV of a query of [Sigma](/guide/reports#what-the-query-reads) | `2026-12-30 13:04:05.000` | the values of queries were compared, but not a file of a scheduled query |
 | A purchase when the Issuing balance is empty | approved until your test puts money there for the first time, and declined with `insufficient_funds` afterwards | this is a choice of the fake, so that a test without a balance works |
 | Which reason a declined purchase gets on a card that ended by itself, and on a financial account that is restricted | `spending_controls` and `not_allowed` | not documented |
 | A dispute of a purchase from a financial account that is won | the debit reversal succeeds at once | Stripe gives no time |
