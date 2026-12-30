@@ -254,10 +254,9 @@ final class SetupIntents implements Endpoints
     /**
      * The setup of the card that will pay for a subscription later. Checked in Stripe test mode on 2026-12-28.
      *
-     * @param  string|null  $wanted  When the subscription asks for 3D Secure.
      * @return array{SetupIntent|null, bool} The setup, unless a bank account needs none, and whether the response is lost.
      */
-    public function forSubscription(Subscription $subscription, ?PaymentMethod $card, bool $isConfirmed, Parameters $params, ?string $wanted = null): array
+    public function forSubscription(Subscription $subscription, ?PaymentMethod $card, bool $isConfirmed, Parameters $params): array
     {
         $setup = new SetupIntent('off_session', $subscription->customer, null, $subscription->account);
         $setup->subscription = $subscription;
@@ -284,7 +283,7 @@ final class SetupIntents implements Endpoints
         }
 
         $setup->paymentMethod = $card->id;
-        $setup->types = $wanted === null ? $setup->types : $setup->types->wanting(PaymentTypes::CARD, 'request_three_d_secure', $wanted);
+        $setup->types = $setup->types->withCardOfInvoice($subscription->cardOptions);
         $planned = $this->outcomes->take() ?? (self::asks($setup, $card) ? new PlannedOutcome(Outcome::RequiresAction) : TestCards::setup($card, $setup->usage));
         if ($planned->code !== null) {
             throw $params->unsupported('a card that is declined while Stripe sets it up for a subscription');

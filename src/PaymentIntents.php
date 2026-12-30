@@ -1034,6 +1034,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         if ($named !== null) {
             $payment->types = new PaymentTypes($named, PaymentTypes::BY_SUBSCRIPTION, $invoice->bankTransfer === null ? [] : [PaymentTypes::CASH => $invoice->bankTransfer]);
         }
+        $payment->types = $payment->types->withCardOfInvoice($invoice->cardOptions);
         if ($card !== null) {
             $this->useForInvoice($payment, $card);
         }

@@ -532,7 +532,7 @@ final readonly class PaymentTypes
         if (! $settings->has('payment_method_options')) {
             return $before;
         }
-        $options = $settings->nested('payment_method_options', [self::CASH]);
+        $options = $settings->nested('payment_method_options', [self::CARD, self::CASH]);
 
         return match (true) {
             $options->isEmpty(self::CASH) => null,
@@ -542,15 +542,71 @@ final readonly class PaymentTypes
     }
 
     /**
+     * What payment_settings[payment_method_options] says about the card. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/overview#requires-action
+     *
+     * @param  array<string, mixed>|null  $before
+     * @return array<string, mixed>|null
+     */
+    public static function cardOfInvoice(Parameters $settings, ?array $before, bool $isSubscription): ?array
+    {
+        if ($settings->isEmpty('payment_method_options')) {
+            return null;
+        }
+        $options = $settings->nested('payment_method_options', [self::CARD, self::CASH]);
+        if ($options->isEmpty(self::CARD)) {
+            return null;
+        }
+        if (! $options->has(self::CARD)) {
+            return $before;
+        }
+        $secure = ['request_three_d_secure' => 'e:any|automatic|challenge'];
+        $given = $options->typed(self::CARD, $isSubscription
+            ? $secure + ['mandate_options' => ['amount' => 'i', 'amount_type' => 'e:fixed|maximum', 'description' => 's'], 'network' => Specification::options('POST /v1/payment_intents', $options->version())[self::CARD]['network'] ?? 's']
+            : $secure + ['installments' => ['enabled' => 'b', 'plan' => ['?' => true, '!' => ['type'], 'count' => 'i', 'interval' => 'e:month', 'type' => 'e:bonus|fixed_count|revolving']]]);
+
+        return ($given ?? []) + ($before ?? []) + ['request_three_d_secure' => 'automatic'];
+    }
+
+    /**
+     * For the payment of an invoice, with what the invoice says about its card.
+     *
+     * @param  array<string, mixed>|null  $card
+     */
+    public function withCardOfInvoice(?array $card): self
+    {
+        $types = $this;
+        foreach ($card ?? [] as $option => $value) {
+            $types = $types->wanting(self::CARD, $option, $option === 'mandate_options' && is_array($value) ? $value + ['description' => null, 'end_date' => null] : $value);
+        }
+
+        return $types;
+    }
+
+    /**
      * How an invoice or a subscription shows that again. Checked in Stripe test mode on 2026-12-30.
      *
      * @param  array<string, mixed>|null  $transfer
+     * @param  array<string, mixed>|null  $card
      * @return array<string, mixed>|null
      */
-    public static function optionsOfInvoice(?array $transfer): ?array
+    public static function optionsOfInvoice(?array $transfer, ?array $card, bool $isSubscription = false): ?array
     {
-        return $transfer === null ? null : [
-            self::ACSS => null, 'bancontact' => null, 'billie' => null, 'blik' => null, self::CARD => null, self::CASH => $transfer, 'konbini' => null, 'payto' => null, 'pix' => null,
+        if ($card !== null) {
+            $shown = array_intersect_key($card, $isSubscription ? ['mandate_options' => 1, 'network' => 1, 'request_three_d_secure' => 1] : ['installments' => 1, 'request_three_d_secure' => 1]);
+            if (is_array($shown['installments'] ?? null)) {
+                $shown['installments'] = ['enabled' => $shown['installments']['enabled'] ?? null];
+            }
+            if (is_array($shown['mandate_options'] ?? null)) {
+                $shown['mandate_options'] += ['amount' => null, 'amount_type' => null, 'description' => null];
+            }
+            $card = $shown + ($isSubscription ? ['network' => null] : []);
+            ksort($card);
+        }
+
+        return $transfer === null && $card === null ? null : [
+            self::ACSS => null, 'bancontact' => null, 'billie' => null, 'blik' => null, self::CARD => $card, self::CASH => $transfer, 'konbini' => null, 'payto' => null, 'pix' => null,
             self::SEPA => null, 'upi' => null, self::BANK_ACCOUNT => null,
         ];
     }

@@ -937,6 +937,7 @@ final readonly class Subscriptions implements Endpoints
             $subscription->paymentMethodTypes = $types;
         }
         $subscription->bankTransfer = PaymentTypes::transferOfInvoice($settings, $subscription->bankTransfer);
+        $subscription->cardOptions = PaymentTypes::cardOfInvoice($settings, $subscription->cardOptions, isSubscription: true);
         $type = $this->vault->card($subscription->defaultPaymentMethod)?->type();
         if ($type !== null && $subscription->paymentMethodTypes !== null && ! in_array($type, $subscription->paymentMethodTypes, true)) {
             throw StripeError::refusedValue("The default payment method is of type {$type}, which payment_settings[payment_method_types] does not have.", 'default_payment_method'); // Checked in Stripe test mode on 2026-12-29.

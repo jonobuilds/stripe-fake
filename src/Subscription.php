@@ -27,6 +27,9 @@ final class Subscription
     /** @var array<string, mixed>|null The bank transfer that pays its invoices. */
     public ?array $bankTransfer = null;
 
+    /** @var array<string, mixed>|null What payment_settings says about the card, such as when to ask for 3D Secure. */
+    public ?array $cardOptions = null;
+
     /** What happens when the trial ends and there is no card. */
     public string $whenTrialEndsWithoutCard = 'create_invoice';
 
@@ -814,7 +817,7 @@ final class Subscription
             'on_behalf_of' => $this->shared->onBehalfOf,
             'pause_collection' => $this->pausedCollection,
             'payment_settings' => [
-                'payment_method_options' => PaymentTypes::optionsOfInvoice($this->bankTransfer),
+                'payment_method_options' => PaymentTypes::optionsOfInvoice($this->bankTransfer, $this->cardOptions, isSubscription: true),
                 'payment_method_types' => $this->paymentMethodTypes,
                 'save_default_payment_method' => $this->saveDefaultPaymentMethod,
             ],
