@@ -106,6 +106,10 @@ final readonly class PlanChanges
         }
         if ($subscription->status === 'paused') {
             $subscription->items = $change->items;
+            foreach (self::feesNow($subscription, $change) as $fee) {
+                $this->discounts->replace([], $fee->discounts, $subscription->now());
+                $this->billing->addItem($fee);
+            }
             $this->events->changed('customer.subscription.updated', $before, $subscription);
 
             return false;
@@ -395,6 +399,37 @@ final readonly class PlanChanges
     }
 
     /**
+     * What is billed and given back when a subscription pauses now, oldest first. What is given back is not billed any more.
+     *
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/pause
+     *
+     * @return list<InvoiceItem>
+     */
+    public function creditsOfPause(Subscription $subscription, PauseTerms $terms): array
+    {
+        $from = match ($terms->unusedFrom) {
+            'item_current_period_start' => $subscription->periodStart,
+            'none' => null,
+            default => $subscription->now(),
+        };
+        $items = [];
+        foreach (array_reverse($subscription->items) as $item) {
+            $items = [...$items, ...match (true) {
+                $item->isMetered() => $terms->billsUsage ? [$this->catalogue->usageOfRemoved($subscription, $item)] : [],
+                $from !== null => $this->credits($subscription, $item, $terms->unusedFrom === 'item_current_period_start' ? $subscription->periodOf($item)['start'] : $from, [$subscription->periodEnd, $subscription->length()], isOlder: false),
+                default => [],
+            }];
+        }
+        if ($from !== null) {
+            $subscription->cutDebits($from);
+        }
+
+        return $items;
+    }
+
+    /**
      * What is left of an item that ends now. The flexible billing mode gives back what was billed, and the classic one what the item costs.
      *
      * @param  array{int, int}  $period  When it ends, and how long a whole one is.
@@ -528,7 +563,7 @@ final readonly class PlanChanges
         if ($invoice->amountDue() === 0) {
             $invoice->pay();
         } else {
-            $card = $this->vault->card($subscription->defaultPaymentMethod ?? $customer->defaultPaymentMethod);
+            $card = $this->vault->payer($subscription->defaultPaymentMethod ?? $customer->defaultPaymentMethod);
             if ($card !== null && PaymentTypes::isDebit($card->type()) && $change->payment === 'pending_if_incomplete') {
                 $undo();
 
@@ -542,7 +577,7 @@ final readonly class PlanChanges
                 $this->events->payment($payment);
                 $undo();
 
-                throw StripeError::noCardToCharge();
+                throw $this->vault->card($subscription->defaultPaymentMethod ?? $customer->defaultPaymentMethod) === null ? StripeError::noCardToCharge() : StripeError::notConfirmedForBilling();
             }
             if ($card !== null && $change->payment !== 'default_incomplete') {
                 $isLost = $this->payments->charge($payment, $change->isOffSession, null, $params, isByStripe: true);

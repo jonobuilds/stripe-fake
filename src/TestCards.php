@@ -176,6 +176,9 @@ final class TestCards
         '4000000000000119' => 'pm_card_chargeDeclinedProcessingError',
     ];
 
+    /** @var array<string, array{0: string|null, 1: string, 2: string, 3: string, 4?: array{fails?: array<string, string>, risk?: string, rule?: string, asks?: string|null, networks?: list<string>, is3ds?: bool, last4?: string}}>|null */
+    private static ?array $more = null;
+
     private const DECLINE = [
         'pm_card_visa_chargeDeclined' => 'generic_decline',
         'pm_card_visa_chargeDeclinedInsufficientFunds' => 'insufficient_funds',
@@ -187,9 +190,30 @@ final class TestCards
         'pm_card_chargeDeclinedProcessingError' => 'processing_error',
     ];
 
+    /** Stripe takes these with and without the brand. Checked in Stripe test mode on 2026-12-30. */
+    private const OTHER_NAMES = [
+        'pm_card_chargeDeclined' => 'pm_card_visa_chargeDeclined',
+        'pm_card_chargeDeclinedInsufficientFunds' => 'pm_card_visa_chargeDeclinedInsufficientFunds',
+        'pm_card_chargeDeclinedLostCard' => 'pm_card_visa_chargeDeclinedLostCard',
+        'pm_card_chargeDeclinedStolenCard' => 'pm_card_visa_chargeDeclinedStolenCard',
+        'pm_card_chargeDeclinedVelocityLimitExceeded' => 'pm_card_visa_chargeDeclinedVelocityLimitExceeded',
+        'pm_card_visa_chargeDeclinedExpiredCard' => 'pm_card_chargeDeclinedExpiredCard',
+        'pm_card_visa_chargeDeclinedFraudulent' => 'pm_card_chargeDeclinedFraudulent',
+        'pm_card_visa_chargeDeclinedIncorrectCvc' => 'pm_card_chargeDeclinedIncorrectCvc',
+        'pm_card_visa_chargeDeclinedProcessingError' => 'pm_card_chargeDeclinedProcessingError',
+    ];
+
+    /** The name under which the fake knows a test card. */
+    public static function named(string $name): string
+    {
+        return self::OTHER_NAMES[$name] ?? $name;
+    }
+
     public static function isKnown(string $name): bool
     {
-        return isset(self::CARDS[$name]);
+        $name = self::named($name);
+
+        return isset(self::CARDS[$name]) || $name === 'pm_card_us' || isset(self::more()[$name]);
     }
 
     /**
@@ -216,10 +240,29 @@ final class TestCards
         return ['offline_pin_cvm' => 'offline_pin', 'offline_pin_sca_retry' => 'offline_pin', 'online_pin_cvm' => 'online_pin', 'online_pin_sca_retry' => 'online_pin'][$name] ?? null;
     }
 
+    /** @link https://docs.stripe.com/testing#invalid-data "a card number that fails the Luhn check" */
+    public static function isNumber(string $number): bool
+    {
+        if (preg_match('/^[0-9]{12,19}$/', $number) !== 1) {
+            return false;
+        }
+        $sum = 0;
+        foreach (str_split(strrev($number)) as $place => $digit) {
+            $sum += $place % 2 === 0 ? (int) $digit : array_sum(str_split((string) ((int) $digit * 2)));
+        }
+
+        return $sum % 10 === 0;
+    }
+
     /** The name of the test card with this number, or null. */
     public static function fromNumber(string $number): ?string
     {
-        return self::NUMBERS[$number] ?? null;
+        if (isset(self::NUMBERS[$number])) {
+            return self::NUMBERS[$number];
+        }
+        $place = array_search($number, array_map(fn (array $card): ?string => $card[0], array_values(self::more())), true);
+
+        return $place === false ? null : array_keys(self::more())[$place];
     }
 
     /** What a page has to do with a card that a customer types for the first time: take it, ask for authentication, or say why it is declined. */
@@ -228,14 +271,98 @@ final class TestCards
         return match ($name) {
             self::ALWAYS_AUTHENTICATE, self::AUTHENTICATE_UNLESS_SET_UP, self::ALREADY_SET_UP, self::THREE_D_SECURE => new PlannedOutcome(Outcome::RequiresAction),
             self::DECLINE_WHEN_ATTACHED => $takesMoney ? new PlannedOutcome(Outcome::Declines, 'generic_decline') : new PlannedOutcome(Outcome::Succeeds),
-            default => self::decline($name) === null ? new PlannedOutcome(Outcome::Succeeds) : new PlannedOutcome(Outcome::Declines, self::decline($name)),
+            default => match (true) {
+                self::asks($name) => new PlannedOutcome(Outcome::RequiresAction),
+                $takesMoney && self::rule($name) !== null => new PlannedOutcome(Outcome::Declines, 'fraudulent'),
+                self::decline($name) === null => new PlannedOutcome(Outcome::Succeeds),
+                default => new PlannedOutcome(Outcome::Declines, self::decline($name)),
+            },
         };
     }
 
     /** @return array{string, string, string, string} Brand, last four digits, funding and country. */
     public static function details(string $name): array
     {
-        return self::CARDS[$name] ?? self::ONLY_PRESENTED[$name];
+        if (isset(self::more()[$name])) {
+            [$number, $brand, $funding, $country] = self::more()[$name];
+            $last4 = self::more()[$name][4]['last4'] ?? substr((string) $number, -4);
+
+            return [$brand, $last4, $funding, $country];
+        }
+
+        return self::CARDS[$name === 'pm_card_us' ? 'pm_card_visa' : $name] ?? self::ONLY_PRESENTED[$name];
+    }
+
+    /** @return array<string, array{0: string|null, 1: string, 2: string, 3: string, 4?: array{fails?: array<string, string>, risk?: string, rule?: string, asks?: string|null, networks?: list<string>, is3ds?: bool, last4?: string}}> See the file. */
+    private static function more(): array
+    {
+        if (self::$more === null) {
+            /** @var array<string, array{0: string|null, 1: string, 2: string, 3: string, 4?: array{fails?: array<string, string>, risk?: string, rule?: string, asks?: string|null, networks?: list<string>, is3ds?: bool, last4?: string}}> $read */
+            $read = require __DIR__.'/test-cards.php';
+            self::$more = $read;
+        }
+
+        return self::$more;
+    }
+
+    /** @return array<string, string> The checks that do not pass, and what they say instead. */
+    public static function failedChecks(string $name): array
+    {
+        return self::more()[$name][4]['fails'] ?? [];
+    }
+
+    /** How Radar rates a payment. */
+    public static function risk(string $name): string
+    {
+        return self::more()[$name][4]['risk'] ?? 'normal';
+    }
+
+    /** The rule of Radar that blocks its payments, or null. */
+    public static function rule(string $name): ?string
+    {
+        return self::more()[$name][4]['rule'] ?? null;
+    }
+
+    /** @return list<string> */
+    public static function networks(string $name): array
+    {
+        return [...self::more()[$name][4]['networks'] ?? [], self::details($name)[0]];
+    }
+
+    public static function is3ds(string $name): bool
+    {
+        return self::more()[$name][4]['is3ds'] ?? true;
+    }
+
+    /** Whether the customer has to authenticate, also a second time, which only the cards in the file say in this way. */
+    private static function asks(string $name): bool
+    {
+        return array_key_exists('asks', self::more()[$name][4] ?? []);
+    }
+
+    /** With what a payment is declined although the customer authenticated, or null. */
+    public static function declineAfterwards(string $name): ?string
+    {
+        return self::more()[$name][4]['asks'] ?? null;
+    }
+
+    /**
+     * The address that Stripe gives a card whose check of it does not pass.
+     *
+     * @return array<string, string>
+     */
+    public static function address(string $name): array
+    {
+        $checks = self::failedChecks($name);
+
+        return (isset($checks['address_line1_check']) ? ['line1' => '1234 Main Street'] : []) + (isset($checks['address_postal_code_check']) ? ['postal_code' => '94110'] : []);
+    }
+
+    /** With what a card is declined when it is attached to a customer. "You can't attach cards that simulate issuer declines" */
+    public static function declineAttached(string $name): ?string
+    {
+        // Of those that ask for authentication, only insufficient funds are no reason. Checked in Stripe test mode on 2026-12-30.
+        return self::decline($name) ?? (self::declineAfterwards($name) === 'generic_decline' ? 'generic_decline' : null);
     }
 
     /**
@@ -248,6 +375,12 @@ final class TestCards
         return $card->type() === PaymentTypes::CARD && in_array(self::details($card->testCard)[0], ['amex', 'mastercard', 'visa'], true);
     }
 
+    /** @link https://docs.stripe.com/payments/overcapture#availability */
+    public static function mayOvercapture(PaymentMethod $card): bool
+    {
+        return $card->type() === PaymentTypes::CARD && $card->testCard !== self::NEVER_INCREASED && in_array(self::details($card->testCard)[0], ['amex', 'discover', 'mastercard', 'visa'], true);
+    }
+
     /** The code with which a card is always declined, or null. */
     public static function decline(string $name): ?string
     {
@@ -255,33 +388,36 @@ final class TestCards
     }
 
     /**
-     * How a payment with this card ends. Null when the documentation does not settle it.
+     * How a payment with this card ends.
      *
      * @link https://docs.stripe.com/testing#authentication-and-setup
      */
-    public static function payment(PaymentMethod $card, bool $isOffSession): ?PlannedOutcome
+    public static function payment(PaymentMethod $card, bool $isOffSession): PlannedOutcome
     {
         return match ($card->testCard) {
             self::ALWAYS_AUTHENTICATE, self::THREE_D_SECURE => new PlannedOutcome(Outcome::RequiresAction),
             self::ALREADY_SET_UP => new PlannedOutcome($isOffSession ? Outcome::Succeeds : Outcome::RequiresAction),
             // Also without a customer. Checked in Stripe test mode on 2026-12-28.
             self::DECLINE_WHEN_ATTACHED => new PlannedOutcome(Outcome::Declines, 'generic_decline'),
-            // After setup, one table says that on-session payments still authenticate and the other that they do not.
-            self::AUTHENTICATE_UNLESS_SET_UP => match (true) {
-                $card->setUpFor === null => new PlannedOutcome(Outcome::RequiresAction),
-                $card->setUpFor === 'off_session' && $isOffSession => new PlannedOutcome(Outcome::Succeeds),
-                default => null,
+            // Stripe's two tables disagree about on-session payments after a setup. They ask again. Checked in Stripe test mode on 2026-12-30.
+            self::AUTHENTICATE_UNLESS_SET_UP => new PlannedOutcome($card->setUpFor === 'off_session' && $isOffSession ? Outcome::Succeeds : Outcome::RequiresAction),
+            default => match (true) {
+                self::rule($card->testCard) !== null => new PlannedOutcome(Outcome::Declines, 'fraudulent'),
+                self::asks($card->testCard) && $card->setUpFor === 'off_session' && $isOffSession => self::declineAfterwards($card->testCard) === null ? new PlannedOutcome(Outcome::Succeeds) : new PlannedOutcome(Outcome::Declines, self::declineAfterwards($card->testCard)),
+                self::asks($card->testCard) => new PlannedOutcome(Outcome::RequiresAction),
+                default => self::ordinary($card),
             },
-            default => self::ordinary($card),
         };
     }
 
     /** How setting this card up ends. Checked in Stripe test mode on 2026-12-28. */
-    public static function setup(PaymentMethod $card): PlannedOutcome
+    public static function setup(PaymentMethod $card, string $usage): PlannedOutcome
     {
         return match ($card->testCard) {
-            self::ALWAYS_AUTHENTICATE, self::AUTHENTICATE_UNLESS_SET_UP, self::ALREADY_SET_UP, self::THREE_D_SECURE => new PlannedOutcome(Outcome::RequiresAction),
-            default => self::ordinary($card),
+            // For payments on session there is nothing to authenticate yet. Checked in Stripe test mode on 2026-12-30.
+            self::AUTHENTICATE_UNLESS_SET_UP => new PlannedOutcome($usage === 'on_session' ? Outcome::Succeeds : Outcome::RequiresAction),
+            self::ALWAYS_AUTHENTICATE, self::ALREADY_SET_UP, self::THREE_D_SECURE => new PlannedOutcome(Outcome::RequiresAction),
+            default => self::asks($card->testCard) ? new PlannedOutcome(Outcome::RequiresAction) : self::ordinary($card),
         };
     }
 
@@ -291,7 +427,7 @@ final class TestCards
      */
     public static function isAskedByBank(PaymentMethod $card): bool
     {
-        return $card->testCard === self::AUTHENTICATE_UNLESS_SET_UP;
+        return in_array($card->testCard, [self::AUTHENTICATE_UNLESS_SET_UP, 'pm_card_authenticationRequiredChargeDeclinedInsufficientFunds'], true);
     }
 
     private static function ordinary(PaymentMethod $card): PlannedOutcome

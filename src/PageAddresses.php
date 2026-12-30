@@ -26,6 +26,9 @@ final readonly class PageAddresses
         'https://stripe-fake.invalid/connect/' => '/connect/',
         'https://files.stripe.com/links/' => '/links/',
         'https://stripe-fake.invalid/authenticate/' => '/authenticate/',
+        'https://stripe-fake.invalid/microdeposits/' => '/microdeposits/',
+        'https://stripe-fake.invalid/mandates/' => '/mandates/',
+        'https://stripe-fake.invalid/bank_transfers/' => '/bank_transfers/',
     ];
 
     /** What opens with the secret key only, so it is no page. */

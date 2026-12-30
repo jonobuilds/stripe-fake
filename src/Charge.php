@@ -52,9 +52,21 @@ final class Charge
 
     private int $amount;
 
+    /** What the bank held, when more than that was captured. */
+    private ?int $held = null;
+
     private readonly PaymentMethod $card;
 
-    private readonly string $mandate;
+    public readonly string $mandate;
+
+    /** The mandate from an earlier setup, when the request named it. */
+    public readonly ?string $savedMandate;
+
+    /** @var array<string, mixed>|null How the customer agreed to it. */
+    public readonly ?array $acceptance;
+
+    /** Whether they agreed to this payment only. */
+    public readonly bool $isAgreedOnce;
 
     /** Whether the application may still raise what the bank holds. @link https://docs.stripe.com/payments/incremental-authorization */
     public readonly bool $mayIncrease;
@@ -66,7 +78,12 @@ final class Charge
      */
     public readonly bool $mayCaptureAgain;
 
-    private readonly ?string $customer;
+    private readonly bool $showsMulticapture;
+
+    /** @link https://docs.stripe.com/payments/overcapture#availability */
+    private readonly bool $mayTakeMore;
+
+    private ?string $customer;
 
     private readonly ?string $invoice;
 
@@ -75,12 +92,18 @@ final class Charge
     /** @var array<array-key, mixed> */
     public array $metadata;
 
-    private readonly ?string $statementDescriptorSuffix;
+    private ?string $statementDescriptorSuffix;
 
     private ?string $transferGroup;
 
-    /** What your platform keeps of it. */
+    /** What your platform keeps of it, or of the first of several captures. */
     public ?Record $fee = null;
+
+    /** @var list<Record> What your platform keeps of each capture. */
+    public array $fees = [];
+
+    /** @var list<Record> What each capture passed on. */
+    public array $transfers = [];
 
     /** What passed its money on to a connected account. */
     public ?Record $transfer = null;
@@ -128,7 +151,10 @@ final class Charge
         private readonly bool $isDelayed = false,
     ) {
         $this->id = Id::make(PaymentTypes::isCard($card->type()) ? 'ch' : 'py');
-        $this->mandate = Id::make('mandate');
+        $this->savedMandate = $payment->mandate;
+        $this->mandate = $payment->mandate ?? Id::make('mandate');
+        $this->acceptance = $payment->acceptance;
+        $this->isAgreedOnce = $payment->acceptance !== null && $payment->setupFutureUsage === null;
         $this->created = Clock::now();
         $this->balanceTransaction = Id::make('txn');
         $this->amount = $payment->amount;
@@ -149,11 +175,14 @@ final class Charge
             $this->group(); // Also when the bank declines it. Checked in Stripe test mode on 2026-12-29.
         }
         $this->shipping = $payment->shipping;
-        $this->mayIncrease = $payment->captureFor($card->type()) === 'manual' && $failure === null && ($card->type() === PaymentTypes::PRESENT
+        $isHeld = $payment->captureFor($card->type()) === 'manual' && $failure === null;
+        $this->mayIncrease = $isHeld && ($card->type() === PaymentTypes::PRESENT
             ? $payment->types->mayIncreaseOnReader()
             : $payment->types->mayIncrease() && TestCards::mayIncrease($card));
-        $this->mayCaptureAgain = $payment->types->mayCaptureAgain() && $failure === null && $card->type() === PaymentTypes::CARD && $card->testCard !== TestCards::ONLY_ONE_CAPTURE;
-        $this->isAvailable = $card->testCard === 'pm_card_bypassPending';
+        $this->showsMulticapture = $payment->types->mayCaptureAgain() && $failure === null && $card->type() === PaymentTypes::CARD && $card->testCard !== TestCards::ONLY_ONE_CAPTURE && ! $payment->isCapturedOnce;
+        $this->mayCaptureAgain = $this->showsMulticapture && $isHeld; // Otherwise "you can't perform multiple captures because the PaymentIntent is automatically captured in full"
+        $this->mayTakeMore = $payment->types->mayOvercapture() && $isHeld && TestCards::mayOvercapture($card);
+        $this->isAvailable = $card->testCard === 'pm_card_bypassPending' || $card->testCard === 'pm_card_bypassPendingInternational';
     }
 
     /**
@@ -170,6 +199,34 @@ final class Charge
     public function joins(string $group): void
     {
         $this->transferGroup ??= $group;
+    }
+
+    /** What a change of the payment also changes here. The rest stays as it was at the attempt. Checked in Stripe test mode on 2026-12-30. */
+    public function follow(Parameters $changed): void
+    {
+        if ($changed->has('customer')) {
+            $this->customer = $this->payment->customer;
+        }
+        if ($changed->has('receipt_email')) {
+            $this->receiptEmail = $this->payment->receiptEmail;
+        }
+        if ($changed->has('shipping')) {
+            $this->shipping = $this->payment->shipping;
+        }
+        if ($changed->has('transfer_group')) {
+            $this->transferGroup = $this->payment->transferGroup;
+        }
+    }
+
+    /** The statement of the customer shows what the payment says when the money is taken. Checked in Stripe test mode on 2026-12-30. */
+    public function wasCaptured(): void
+    {
+        $this->statementDescriptorSuffix = $this->payment->statementDescriptorSuffix;
+    }
+
+    public function method(): PaymentMethod
+    {
+        return $this->card;
     }
 
     public function testCard(): string
@@ -204,6 +261,21 @@ final class Charge
         $this->amount = $amount;
     }
 
+    /** @link https://docs.stripe.com/payments/overcapture */
+    public function mostCapturable(): int
+    {
+        $held = $this->held ?? $this->amount;
+
+        return $this->mayTakeMore ? ChargeLimits::withOvercapture($held) : $held;
+    }
+
+    /** More than what the bank holds was captured. The documentation shows it for the payment, and "amount_authorized" stays. */
+    public function overcapture(int $amount): void
+    {
+        $this->held = $this->amount;
+        $this->amount = $amount;
+    }
+
     /**
      * The money of a bank debit did not come.
      *
@@ -235,7 +307,7 @@ final class Charge
 
     public function amountRefunded(): int
     {
-        return array_sum(array_map(fn (Refund $refund): int => $refund->status === 'failed' ? 0 : $refund->amount, $this->refunds));
+        return array_sum(array_map(fn (Refund $refund): int => $refund->counts() ? $refund->amount : 0, $this->refunds));
     }
 
     public function hasFailed(): bool
@@ -265,12 +337,16 @@ final class Charge
         $this->refunds[] = $refund;
     }
 
-    /** What Stripe shows while money is on its way, and after a refund failed, was never compared with Stripe test mode. */
+    /** What Stripe shows while the money of a card is on its way was never compared with Stripe test mode, which has no such card. */
     public function isKnown(): bool
     {
-        $hasFailedRefund = array_filter($this->refunds, fn (Refund $refund): bool => $refund->status === 'failed') !== [];
+        return ! $this->isDelayed || ! PaymentTypes::isCard($this->type()) || $this->payment->status === 'succeeded';
+    }
 
-        return ! $hasFailedRefund && (! $this->isDelayed || ! PaymentTypes::isCard($this->type()) || $this->payment->status === 'succeeded');
+    /** Whether Radar stopped it, so that the bank was never asked. */
+    private function isBlocked(): bool
+    {
+        return $this->type() === PaymentTypes::CARD && ($this->failure['decline_code'] ?? null) === 'fraudulent' && TestCards::rule($this->card->testCard) !== null;
     }
 
     /** @return array<string, mixed> */
@@ -280,7 +356,9 @@ final class Charge
         $captured = $this->hasMoney() ? $this->payment->amountReceived : 0;
         $isByBank = $this->isDelivered() || ($this->hasFailed() && RedirectMethods::isKnown($this->type()) && $this->payment->captureMethod !== 'manual');
         $isPaid = $this->status() === 'succeeded';
-        $returned = array_sum(array_map(fn (Refund $refund): int => $refund->amount, $this->refunds));
+        // The code of an error of the request itself is only in the payment. Checked in Stripe test mode on 2026-12-30.
+        $hasCode = ($this->refusal()['error']['type'] ?? null) !== 'invalid_request_error';
+        $returned = $this->amountRefunded();
         $released = $this->released($version);
 
         $shown = Specification::only('charge', [
@@ -303,7 +381,7 @@ final class Charge
             'description' => $this->description,
             'disputed' => $this->isDisputed,
             'failure_balance_transaction' => $this->failureBalanceTransaction,
-            'failure_code' => $this->failure['code'] ?? null,
+            'failure_code' => $hasCode ? $this->failure['code'] ?? null : null,
             'failure_message' => $this->failure['message'] ?? null,
             'fraud_details' => (object) $this->fraudDetails,
             'livemode' => false,
@@ -321,7 +399,7 @@ final class Charge
                         captureBefore: $this->isHeld() ? $this->capturesBefore() : null,
                         mayIncrease: $this->mayIncrease,
                     ),
-                    PaymentTypes::isDebit($this->type()) => TestBankAccounts::charge($this->card, $this->mandate, $this->created, $isCaptured || $this->failureBalanceTransaction !== null),
+                    PaymentTypes::isDebit($this->type()) => TestBankAccounts::charge($this->card, $this->mandate, $this->created, isRefused: $this->hasFailed() && $this->refusal() !== null, isOver: $isCaptured || $this->failureBalanceTransaction !== null),
                     $this->type() === PaymentTypes::CASH => new stdClass,
                     RedirectMethods::isKnown($this->type()) => RedirectMethods::charge($this->card, substr(hash('sha256', $this->id), 0, 32), ! $this->hasFailed(), $isCaptured),
                     default => $this->cardDetails(),
@@ -332,7 +410,7 @@ final class Charge
             'receipt_email' => $this->receiptEmail,
             'receipt_number' => null,
             'receipt_url' => $isPaid ? "https://pay.stripe.com/receipts/payment/{$this->id}" : null,
-            'refunded' => ($isCaptured && $returned === $captured) || $released === $this->amount,
+            'refunded' => ($isCaptured && $returned === $captured) || ($this->isDelayed && ! $this->hasFailed() && $returned === $this->amount) || $released === $this->amount,
             'review' => $this->payment->review,
             'shipping' => $this->shipping,
             'source_transfer' => null,
@@ -382,6 +460,12 @@ final class Charge
         return $this->hasMoney() && $this->failureBalanceTransaction === null && $this->waitsForBalance();
     }
 
+    /** @return array{error: array<string, string>, outcome: array<string, int|string>}|null */
+    private function refusal(): ?array
+    {
+        return PaymentTypes::isDebit($this->type()) ? TestBankAccounts::refusal($this->card->testCard) : null;
+    }
+
     /**
      * @link https://docs.stripe.com/api/charges/object#charge_object-outcome
      *
@@ -393,6 +477,24 @@ final class Charge
         if ($reason === 'payment_intent_payment_attempt_expired') { // Of a voucher. Checked in Stripe test mode on 2026-12-30.
             $reason = 'generic_decline';
         }
+        $refusal = $this->failure === null ? null : $this->refusal();
+        if ($refusal !== null) {
+            return ['network_status' => 'not_sent_to_network', ...$refusal['outcome'], 'advice_code' => null, 'network_advice_code' => null, 'network_decline_code' => null];
+        }
+        if ($this->isBlocked()) { // Checked in Stripe test mode on 2026-12-30.
+            return [
+                'network_status' => 'not_sent_to_network',
+                'reason' => 'rule',
+                'risk_level' => TestCards::risk($this->card->testCard),
+                'risk_score' => TestCards::risk($this->card->testCard) === 'highest' ? 80 : 20,
+                'rule' => TestCards::rule($this->card->testCard),
+                'seller_message' => 'One of your rules blocked this payment.',
+                'type' => 'blocked',
+                'advice_code' => null,
+                'network_advice_code' => null,
+                'network_decline_code' => null,
+            ];
+        }
         [$advice, $networkAdvice, $networkDecline] = match (true) {
             $this->card->presented?->networkCode() !== null => ['try_again_later', null, $this->card->presented->networkCode()],
             PaymentTypes::isCard($this->type()) => self::ADVICE[$reason ?? ''] ?? [null, null, null],
@@ -401,11 +503,13 @@ final class Charge
             default => [null, null, $this->failure['network_decline_code'] ?? null],
         };
 
+        $reason = $reason === 'payment_method_not_available' ? 'generic_decline' : $reason; // Checked in Stripe test mode on 2026-12-30.
+
         return [
             'network_status' => $reason === null ? 'approved_by_network' : 'declined_by_network',
             'reason' => $reason,
-            'risk_level' => $this->card->presented === null ? 'normal' : 'not_assessed',
-            ...(in_array($this->type(), [PaymentTypes::CARD, PaymentTypes::BANK_ACCOUNT, PaymentTypes::SEPA], true) ? ['risk_score' => 20] : []),
+            'risk_level' => $this->card->presented === null ? TestCards::risk($this->card->testCard) : 'not_assessed',
+            ...(in_array($this->type(), [PaymentTypes::CARD, PaymentTypes::BANK_ACCOUNT, PaymentTypes::SEPA], true) ? ['risk_score' => TestCards::risk($this->card->testCard) === 'normal' ? 20 : 70] : []),
             // Checked in Stripe test mode on 2026-12-28.
             'seller_message' => match ($reason) {
                 null => 'Payment complete.',
@@ -429,9 +533,9 @@ final class Charge
         [$brand, $last4, $funding, $country] = TestCards::details($this->card->testCard);
 
         return [
-            'amount_authorized' => $this->failure === null ? $this->amount : null,
+            'amount_authorized' => $this->failure === null ? $this->held ?? $this->amount : null,
             'brand' => $brand,
-            'checks' => [...$this->card->billingDetails->checks('pass'), 'cvc_check' => 'pass'],
+            'checks' => $this->isBlocked() ? $this->card->checks('unavailable', 'unavailable') : $this->card->checks('pass', 'pass'),
             'country' => $country,
             'exp_month' => $this->card->expiryMonth,
             'exp_year' => $this->card->expiryYear,
@@ -442,10 +546,10 @@ final class Charge
             'installments' => null,
             'last4' => $this->card->renewedAs ?? $last4,
             'mandate' => null,
-            'multicapture' => ['status' => $this->mayCaptureAgain ? 'available' : 'unavailable'],
+            'multicapture' => ['status' => $this->showsMulticapture ? 'available' : 'unavailable'],
             'network' => $brand,
             'network_token' => ['used' => false],
-            'overcapture' => ['maximum_amount_capturable' => $this->amount, 'status' => 'unavailable'],
+            'overcapture' => ['maximum_amount_capturable' => $this->mostCapturable(), 'status' => $this->mayTakeMore ? 'available' : 'unavailable'],
             'three_d_secure' => null,
             'wallet' => $this->card->inWallet(),
             'authorization_code' => $this->failure === null ? '123456' : null,

@@ -30,7 +30,7 @@ final readonly class Disputes implements Deadlines, Endpoints
 
     private const REASONS = [
         'bank_cannot_process', 'check_returned', 'credit_not_processed', 'customer_initiated', 'debit_not_authorized', 'duplicate', 'fraudulent', 'general',
-        'incorrect_account_details', 'insufficient_funds', 'product_not_received', 'product_unacceptable', 'subscription_canceled', 'unrecognized',
+        'incorrect_account_details', 'insufficient_funds', 'noncompliant', 'product_not_received', 'product_unacceptable', 'subscription_canceled', 'unrecognized',
     ];
 
     /** Days until the evidence has to be there, to the end of that day. */
@@ -66,10 +66,20 @@ final readonly class Disputes implements Deadlines, Endpoints
         }
         $charge->isFollowed = true;
         $this->events->afterwards(function () use ($charge): void {
+            if (PaymentTypes::isDebit($charge->type()) && TestBankAccounts::isDisputed($charge->testCard())) {
+                $this->open($charge, TestBankAccounts::disputedFor($charge->type()), false);
+            }
             match ($charge->testCard()) {
                 'pm_card_createDispute' => $this->open($charge, 'fraudulent', false),
                 'pm_card_createDisputeProductNotReceived' => $this->open($charge, 'product_not_received', false),
                 'pm_card_createDisputeInquiry' => $this->open($charge, 'fraudulent', true),
+                // Without the programmes for them, these cards make ordinary disputes. Checked in Stripe test mode on 2026-12-30, as were those below.
+                'pm_card_createAutoRepresentmentEligibleDispute', 'pm_card_createCe3BlockDispute', 'pm_card_createRapidDisputeResolutionDispute',
+                'pm_card_createEthocaAlert' => $this->open($charge, 'fraudulent', false),
+                'pm_card_createCe3EligibleDispute' => $this->open($charge, 'fraudulent', false, enhanced: 'visa_compelling_evidence_3'),
+                'pm_card_createComplianceDispute' => $this->open($charge, 'noncompliant', false, enhanced: 'visa_compliance'),
+                'pm_card_createMastercardComplianceDispute' => $this->open($charge, 'noncompliant', false, enhanced: 'mastercard_compliance'),
+                'pm_card_createMultipleDisputes' => $this->openTwo($charge),
                 'pm_card_createIssuerFraudRecord' => $this->warn($charge),
                 default => null,
             };
@@ -77,44 +87,50 @@ final readonly class Disputes implements Deadlines, Endpoints
     }
 
     /** The charge that a test means: by its own ID, or by that of its payment. */
-    public function chargeOf(string $id): Charge
+    public function chargeOf(string $id, bool $canBeDebit = false): Charge
     {
         $payment = $this->payments->onAnyAccount($id) ?? $this->payments->withChargeAnywhere($id);
         $charge = $payment?->latestCharge;
         if ($charge === null || ! $charge->isCaptured()) {
             throw new StripeFakeException("{$id} is not a payment or charge in this test that has taken money.");
         }
-        if ($charge->type() !== PaymentTypes::CARD) {
-            throw new StripeFakeException("The payment {$id} is by {$charge->type()}. The fake has disputes, warnings and reviews for cards only.");
+        if ($charge->type() !== PaymentTypes::CARD && ! ($canBeDebit && PaymentTypes::isDebit($charge->type()))) {
+            throw new StripeFakeException("The payment {$id} is by {$charge->type()}. The fake has ".($canBeDebit ? 'disputes for cards and direct debits' : 'warnings and reviews for cards').' only.');
         }
 
         return $charge;
     }
 
     /**
-     * The bank takes the money back, or only asks a question about the payment.
+     * The bank takes the money back, or only asks a question about the payment. Nobody can contest what the bank says about a direct debit, so
+     * that dispute is lost at once. Checked in Stripe test mode on 2026-12-30.
      *
      * @link https://docs.stripe.com/disputes/how-disputes-work#inquiries
      */
-    public function open(Charge $charge, string $reason, bool $isInquiry): Record
+    public function open(Charge $charge, string $reason, bool $isInquiry, ?string $enhanced = null, ?int $amount = null, bool $isAnother = false): Record
     {
         if (! in_array($reason, self::REASONS, true)) {
             throw new StripeFakeException("'{$reason}' is not a reason for a dispute. Use one of: ".implode(', ', self::REASONS).'.');
         }
-        if ($this->ofCharge($charge) !== null) {
+        if (! $isAnother && $this->ofCharge($charge) !== null) {
             throw new StripeFakeException("The charge {$charge->id} is disputed already.");
         }
-        $amount = $charge->payment->amountReceived - $charge->amountRefunded();
+        $isDebit = PaymentTypes::isDebit($charge->type());
+        if ($isDebit && $isInquiry) {
+            throw new StripeFakeException("A bank asks no questions about a payment by {$charge->type()}. It takes the money back at once.");
+        }
+        $amount ??= $charge->payment->amountReceived - $charge->amountRefunded();
         $dispute = new Record('dispute', Id::make('du'), $charge->payment->account);
         $dispute->values = [
             'amount' => $amount,
             'balance_transactions' => [],
             'charge' => $charge->id,
             'currency' => $charge->payment->currency,
-            'evidence' => ['enhanced_evidence' => (object) [], 'product_description' => $isInquiry ? null : $charge->description],
+            ...($isDebit ? [] : ['enhanced_eligibility_types' => $enhanced === null ? [] : [$enhanced]]),
+            'evidence' => ['enhanced_evidence' => $enhanced === null ? (object) [] : [$enhanced => self::enhancedEvidence($enhanced, $charge)], 'product_description' => $isInquiry || $isDebit ? null : $charge->description],
             'evidence_details' => [
-                'due_by' => (intdiv(Clock::now(), 86400) + self::DAYS_TO_ANSWER + 1) * 86400 - 1,
-                'enhanced_eligibility' => (object) [],
+                'due_by' => $isDebit ? 0 : (intdiv(Clock::now(), 86400) + self::DAYS_TO_ANSWER + 1) * 86400 - 1,
+                'enhanced_eligibility' => $enhanced === null ? (object) [] : self::eligibility([$enhanced => self::enhancedEvidence($enhanced, $charge)]),
                 'has_evidence' => false,
                 'past_due' => false,
                 'submission_count' => 0,
@@ -124,12 +140,12 @@ final readonly class Disputes implements Deadlines, Endpoints
             'is_charge_refundable' => $isInquiry,
             'metadata' => [],
             'payment_intent' => $charge->payment->id,
-            'payment_method_details' => [
-                'card' => ['brand' => $charge->brand(), 'case_type' => $isInquiry ? 'inquiry' : 'chargeback', 'network' => $charge->brand(), 'network_reason_code' => $isInquiry ? '10' : self::CODES[$reason] ?? null],
+            ...($isDebit ? [] : ['payment_method_details' => [
+                'card' => ['brand' => $charge->brand(), 'case_type' => $isInquiry ? 'inquiry' : ($reason === 'noncompliant' ? 'compliance' : 'chargeback'), 'network' => $charge->brand(), 'network_reason_code' => self::networkCode($charge->brand(), $reason, $isInquiry)],
                 'type' => 'card',
-            ],
+            ]]),
             'reason' => $reason,
-            'status' => $isInquiry ? 'warning_needs_response' : 'needs_response',
+            'status' => $isInquiry ? 'warning_needs_response' : ($isDebit ? 'lost' : 'needs_response'),
         ];
         $this->library->add($dispute);
         $charge->isDisputed = true;
@@ -138,14 +154,91 @@ final readonly class Disputes implements Deadlines, Endpoints
             $charge->announcedElsewhere = array_map(fn (array $shown): array => ['disputed' => true] + $shown, $charge->announcedElsewhere);
         }
         if (! $isInquiry) {
-            $this->move($dispute, -$amount, "Chargeback withdrawal for {$charge->id}", isAvailable: $charge->isAvailable);
+            $this->move($dispute, -$amount, "Chargeback withdrawal for {$charge->id}", isAvailable: $charge->isAvailable, earlier: $charge->amountRefunded());
         }
         $this->events->record('charge.dispute.created', $dispute);
         if (! $isInquiry) {
             $this->events->record('charge.dispute.funds_withdrawn', $dispute);
         }
+        if ($isDebit) {
+            $this->events->record('charge.dispute.closed', $dispute);
+        }
 
         return $dispute;
+    }
+
+    /** @link https://docs.stripe.com/disputes/how-disputes-work#multiple-disputes Each is about a half. Checked in Stripe test mode on 2026-12-30. */
+    private function openTwo(Charge $charge): void
+    {
+        $half = intdiv($charge->payment->amountReceived, 2);
+        $this->open($charge, 'fraudulent', false, amount: $half);
+        $this->open($charge, 'fraudulent', false, amount: $half, isAnother: true);
+    }
+
+    /** Checked in Stripe test mode on 2026-12-30. */
+    private static function networkCode(string $brand, string $reason, bool $isInquiry): ?string
+    {
+        return match (true) {
+            $isInquiry => '10',
+            $brand === 'mastercard' => $reason === 'fraudulent' ? '6341' : null,
+            $reason === 'noncompliant' => 'C030',
+            default => self::CODES[$reason] ?? null,
+        };
+    }
+
+    /**
+     * What Stripe asks for when the rules of a card network can decide a dispute in your favour, or make you pay for a decision.
+     *
+     * @link https://docs.stripe.com/disputes/api/visa-ce3
+     * @link https://docs.stripe.com/disputes/api/visa-compliance
+     *
+     * @return array<string, mixed>
+     */
+    private static function enhancedEvidence(string $kind, Charge $charge): array
+    {
+        if ($kind !== 'visa_compelling_evidence_3') {
+            return ['fee_acknowledged' => false];
+        }
+
+        return [
+            'disputed_transaction' => [
+                'customer_account_id' => null, 'customer_device_fingerprint' => null, 'customer_device_id' => null, 'customer_email_address' => null, 'customer_purchase_ip' => null,
+                'merchandise_or_services' => 'services', 'product_description' => $charge->description ?? 'Purchase',
+                'shipping_address' => ['city' => null, 'country' => null, 'line1' => null, 'line2' => null, 'postal_code' => null, 'state' => null],
+            ],
+            'prior_undisputed_transactions' => [],
+        ];
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $evidence  The enhanced evidence that is there so far.
+     * @return array<string, array<string, mixed>>
+     */
+    private static function eligibility(array $evidence): array
+    {
+        $all = [];
+        foreach ($evidence as $kind => $given) {
+            $given = is_array($given) ? $given : [];
+            if ($kind !== 'visa_compelling_evidence_3') {
+                $all[(string) $kind] = ['status' => ($given['fee_acknowledged'] ?? null) === true ? 'fee_acknowledged' : 'requires_fee_acknowledgement'];
+
+                continue;
+            }
+            $before = is_array($given['prior_undisputed_transactions'] ?? null) ? $given['prior_undisputed_transactions'] : [];
+            $disputed = is_array($given['disputed_transaction'] ?? null) ? $given['disputed_transaction'] : [];
+            $has = fn (array $transaction, string $name): bool => ! in_array($transaction[$name] ?? null, [null, ''], true);
+            $identifiers = array_filter(['customer_account_id', 'customer_device_fingerprint', 'customer_device_id', 'customer_email_address', 'customer_purchase_ip'], fn (string $name): bool => $has($disputed, $name));
+            $missing = array_keys(array_filter([
+                'missing_prior_undisputed_transactions' => count($before) < 2,
+                'missing_customer_identifiers' => count($identifiers) < 2,
+                'missing_disputed_transaction_description' => ! $has($disputed, 'product_description'),
+                'missing_merchandise_or_services' => ! $has($disputed, 'merchandise_or_services'),
+                'missing_prior_undisputed_transaction_description' => array_filter($before, fn (mixed $one): bool => ! is_array($one) || ! $has($one, 'product_description')) !== [],
+            ]));
+            $all[$kind] = ['required_actions' => $missing, 'status' => $missing === [] ? 'qualified' : 'requires_action'];
+        }
+
+        return $all;
     }
 
     public function ofCharge(Charge $charge): ?Record
@@ -306,6 +399,10 @@ final readonly class Disputes implements Deadlines, Endpoints
         $evidence = $dispute->map('evidence');
         $details = $dispute->map('evidence_details');
         if (isset($given['evidence'])) {
+            $enhanced = $evidence['enhanced_evidence'] ?? null;
+            if (is_array($enhanced) && $enhanced !== []) {
+                $details['enhanced_eligibility'] = self::eligibility($enhanced);
+            }
             $details['has_evidence'] = array_filter($evidence, fn (mixed $value): bool => $value !== null && $value !== '') !== [];
         }
         if ($isSubmitted) {
@@ -344,10 +441,14 @@ final readonly class Disputes implements Deadlines, Endpoints
         $isByYou ? $this->events->changed('charge.dispute.closed', $before, $dispute) : $this->events->record('charge.dispute.closed', $dispute);
     }
 
-    private function move(Record $dispute, int $amount, string $description, bool $isAvailable): void
+    /** @param  int  $earlier  What was refunded before. */
+    private function move(Record $dispute, int $amount, string $description, bool $isAvailable, int $earlier = 0): void
     {
         $id = Id::make('txn');
-        $this->balance->add($id, 'adjustment', $dispute->id, $amount, (string) $dispute->text('currency'), $description, $dispute->account, $isAvailable, reported: $amount < 0 ? 'dispute' : 'dispute_reversal');
+        $first = $dispute->map('balance_transactions')[0] ?? null;
+        $isBack = $amount > 0 && $first instanceof Record;
+        $charge = $this->library->find('charge', (string) $dispute->text('charge'), $dispute->account);
+        $this->balance->move($isBack ? 'return' : 'dispute', $id, 'adjustment', $dispute->id, $amount, (string) $dispute->text('currency'), $description, $dispute->account, $isAvailable, reported: $amount < 0 ? 'dispute' : 'dispute_reversal', earlier: $earlier, undoes: $isBack ? $first->id : null, settles: $charge instanceof Charge ? $charge->payment->settlesIn : null);
         $transaction = $this->library->record('balance_transaction', $id, $dispute->account);
         $dispute->values['balance_transactions'] = [...$dispute->map('balance_transactions'), $transaction];
     }

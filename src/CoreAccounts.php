@@ -47,8 +47,10 @@ final class CoreAccounts implements Endpoints
         'business_type' => 'identity.entity_type',
         'country' => 'identity.country',
         'company.address' => 'identity.business_details.address',
+        'company.documents' => 'identity.business_details.documents',
         'company.id_numbers' => 'identity.business_details.id_numbers',
         'company.name' => 'identity.business_details.registered_name',
+        'company.phone' => 'identity.business_details.phone',
         'email' => 'contact_email',
     ];
 
@@ -431,6 +433,25 @@ final class CoreAccounts implements Endpoints
         $known = $this->library->onAnyAccount('account', $account->id)
             ?? throw new StripeFakeException("The account {$account->id} neither takes payments nor gets money, so Stripe asks its owner for nothing.");
         $this->accounts->give($known, fn () => $this->fill($account, $given), $isEverything);
+    }
+
+    /** Whether an account has a place for something that /v1 calls so. */
+    public static function takes(string $name): bool
+    {
+        return isset(self::GIVEN[$name]) || str_starts_with($name, 'company.address.');
+    }
+
+    /** What /v1 calls so about somebody in the company. False when a person has no such field. */
+    public function tellOfPerson(Record $person, string $what, int|string $value): bool
+    {
+        [$first, $rest] = explode('.', $what, 2) + [1 => null];
+        $name = self::PERSON[$first] ?? $first;
+        if (! in_array($name, ['address', 'date_of_birth', 'email', 'given_name', 'phone', 'surname'], true)) {
+            return false;
+        }
+        $person->values = Library::named(Tree::set($person->values, $rest === null ? $name : "{$name}.{$rest}", $value));
+
+        return true;
     }
 
     /** @param  array<string, mixed>  $given */

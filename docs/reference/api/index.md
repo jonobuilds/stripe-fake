@@ -27,6 +27,11 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | [`acceptsSmallAmounts()`](./setup#accepts-small-amounts) | Turns off Stripe's minimum amounts. |
 | [`requiresShippingAddress()`](./setup#requires-shipping-address) | Makes a Checkout page insist on an address. |
 | [`chargesTax()`](./setup#charges-tax) | Says what Stripe Tax and automatic tax charge. |
+| [`chargesFees()`](./setup#charges-fees) | Says what Stripe keeps of each payment. |
+| [`settlesIn()`](./setup#settles-in) | Names the currency of your account and the exchange rates. |
+| [`allowsOvercapture()`](./setup#allows-overcapture) | Lets your account capture more than a card holds. |
+| [`acceptsCardNumbers()`](./setup#accepts-card-numbers) | Lets your application send the numbers of test cards. |
+| [`switchesOff()`](./setup#switches-off) | Names payment methods that your account does not have. |
 | [`locatesIpAddress()`](./setup#locates-ip-address) | Says where Stripe Tax finds an IP address. |
 | [`accountWithKey()`](./setup#account-with-key) | A second Stripe account, with a secret key of its own. |
 
@@ -75,7 +80,7 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | [`afterLastRetry()`](./subscriptions#after-last-retry) | What your account does when the last retry fails. |
 | [`announcesRenewals()`](./subscriptions#announces-renewals) | How many days before a renewal `invoice.upcoming` comes. |
 | [`lastPayment()`](./later#last-payment) | A payment that is processing settles or fails. |
-| [`lastRefund()`](./later#last-refund) | A refund fails, a pending one succeeds, or one gets its reference number. |
+| [`lastRefund()`](./later#last-refund) | A refund fails, a pending one succeeds, one gets its reference number, or the customer says where the money goes. |
 | [`renewCard()`](./later#renew-card) | The bank gives a customer a new card, and Stripe updates the saved one. |
 | [`disputePayment()`](./later#dispute-payment) and [`dispute()`](./later#dispute) | A cardholder disputes a payment, and the bank decides. |
 | [`warnOfFraud()`](./later#warn-of-fraud) and [`openReview()`](./later#open-review) | The bank warns of fraud, or a payment has to be reviewed. |

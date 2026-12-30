@@ -14,26 +14,23 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 ### Payments
 
-- Overcapture. With multicapture: API versions before 2025-03-31.basil, a part below the smallest charge, fees or transfers with several captures, and a partial refund that also takes back the fee or the transfer.
-- Card and account numbers, and the payment methods `sofort` and `giropay`, which Stripe has discontinued.
-- Saving `blik`, `boleto`, `crypto`, `payto`, `pix` and `upi` for later payments, whose mandates are of another kind. Paying invoices and subscriptions with `acss_debit` or `customer_balance`.
-- Which payment methods are switched on in your account, and what Klarna makes of `on_demand` and `subscriptions`.
-- Disputes about direct debits, refunds of a payment that is still `processing`, and Stripe's test accounts that exceed a limit.
-- Stripe's fees, which are 0, and currency conversion. Where Stripe uses the currency of your account, the fake uses `usd`.
-
-- Resolving a [shared payment token](/guide/shared-payments) of an AI agent for another payment processor, and Link Agent Wallet.
-- The field `shared_payment_granted_token` on payments that were not made with such a token. Stripe shows it as null there.
+- Raising the hold after a part of it was captured, and `request_incremental_authorization` or `request_overcapture` without `capture_method=manual`. Stripe does not say what happens then.
+- Multicapture or a raised hold for a [shared payment token](/guide/shared-payments) of an AI agent, for the same reason.
+- Bank accounts and cards other than [Stripe's test ones](https://docs.stripe.com/testing), so that no real number ends up in a test.
+- Saving `crypto` and `payto` with `usage=on_session`, and a later payment above the limit of a PayTo mandate at a renewal. Stripe does not document either.
+- What Klarna makes of `on_demand` and `subscriptions`. Stripe does not show it.
+- Resolving a shared payment token for another payment processor, which gets the number of a real card, and Link Agent Wallet.
 
 ### Checkout and pages
 
 - Checkout converting a price to a currency that it has no `currency_options` for, as Adaptive Pricing does. The rates are Stripe's own.
 - Pages and files, such as Checkout, the customer portal, hosted invoices and PDFs, in a PHP test. Their addresses open on the [local server](/guide/local-server#pages-in-a-browser) only, and look different from Stripe's.
-- On the Checkout page of the local server: other languages, and verifying a US bank account by microdeposits. A bank account there is always verified at once.
+- The pages for sellers in other languages: Connect onboarding, the dashboard and the embedded components of Connect are in English, like the pages for microdeposits, mandates and bank transfers. So is what stripe-fake says about itself. The pages for customers speak [the languages of Stripe](/guide/local-server#languages).
+- A subscription in Checkout by a bank account that waits for microdeposits. Stripe does not say how the subscription begins. A payment and a saved account work.
 - With the [stand-in for Stripe.js](/guide/card-forms#what-is-missing): some elements and methods, which are listed there. The script stops with an `IntegrationError` that names what is missing.
-- In the customer portal of the local server: pausing a subscription. Stripe does it with the `pause_schedules` of a subscription schedule, which the fake does not have and refuses.
-- On the onboarding page of the local server: an account made with `/v2/core/accounts` does not keep every number that Stripe asks for later. The page takes it, and the account goes on.
-- Some [embedded components of Connect](/guide/card-forms#connect-components), which are listed there, and the full Stripe Dashboard. A dashboard link opens the smaller one that Express accounts have.
-- On the PDFs of the local server: alphabets that go from right to left or join their letters, such as Arabic, Hebrew, Hindi and Thai. The rules for that are too much for a test page, so they become question marks. The reader's own fonts show Chinese, Japanese and Korean.
+- On the onboarding page of the local server: numbers that Stripe has no name for below `/v2`, such as the one of a person in Australia. The page takes them, and an account made with `/v2/core/accounts` does not show them.
+- The full Stripe Dashboard. A dashboard link opens the smaller one that Express accounts have, and its parts are there as [embedded components](/guide/card-forms#connect-components).
+- On the PDFs of the local server: letters of alphabets that are used less often, such as Bengali and Tamil. They become question marks. Arabic, Hebrew, Hindi, Thai, Greek, Cyrillic, Armenian and Georgian work, and the reader's own fonts show Chinese, Japanese and Korean.
 - What is in a file in a PHP test, and in one that Stripe makes. The local server keeps what your application uploads.
 
 ### Subscriptions and invoices

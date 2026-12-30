@@ -12,6 +12,7 @@ use JonoBuilds\StripeFake\Library;
 use JonoBuilds\StripeFake\PageAddresses;
 use JonoBuilds\StripeFake\Pages\Html;
 use JonoBuilds\StripeFake\Pages\StripeJs;
+use JonoBuilds\StripeFake\Pages\Words;
 use JonoBuilds\StripeFake\StripeError;
 use JonoBuilds\StripeFake\StripeFake;
 use JsonException;
@@ -149,8 +150,12 @@ final class Server
             }
 
             if ($request->method === 'GET' && preg_match('#^/v1/files/(\w+)/contents$#', $path, $match) === 1) {
+                Words::hear('');
+
                 return $this->as($key, fn (StripeFake $fake): Answer => $fake->pages()->file($match[1], $request->headers['stripe-account'] ?? null));
             }
+
+            Words::hear('');
 
             return $this->as($key, fn (StripeFake $fake): Answer => $path === '/_fake'
                 ? Answer::json(200, ['result' => $this->callInTime($fake, json_decode($request->body, true, flags: JSON_THROW_ON_ERROR))])
@@ -173,6 +178,7 @@ final class Server
     /** A page needs no key. Whoever knows its address may open it, as with Stripe. */
     private function show(string $path, Request $request): Answer
     {
+        Words::hear($request->headers['accept-language'] ?? '');
         foreach ($this->fakes as $key => $fake) {
             if ($fake->pages()->at($path) !== null) {
                 parse_str((string) parse_url("http://localhost{$request->target}", PHP_URL_QUERY), $query);

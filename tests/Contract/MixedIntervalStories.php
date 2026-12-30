@@ -29,6 +29,7 @@ final class MixedIntervalStories
         $unchanged = Version::isBefore('2026-09-30.endive') ? 'unchanged' : ['type' => 'unchanged'];
 
         return [
+            ...(Version::isBefore('2026-10-28.endive') ? [] : self::pauses()),
             'mix intervals and renew' => self::story([], function (Story $story, Subscription $subscription): void {
                 $story->tell('next', fn () => PlanStories::preview($story->stripe, ['subscription' => $subscription->id]));
                 foreach (['a month', 'two months', 'three months'] as $time) {
@@ -369,6 +370,49 @@ final class MixedIntervalStories
                 PlanStories::look($story, 'after the trial', $id);
             };
         }
+
+        return $stories;
+    }
+
+    /** @return array<string, Closure(Story): void> */
+    private static function pauses(): array
+    {
+        $unchanged = ['billing_cycle_anchor' => ['type' => 'unchanged']];
+        $stories = [];
+        foreach ([
+            'from now' => ['payment_behavior' => 'resume_on_payment_success'],
+            'with their days' => $unchanged,
+            'with their days, paid at once' => $unchanged + ['proration_behavior' => 'always_invoice', 'payment_behavior' => 'resume_on_payment_success'],
+            'without prorations' => ['proration_behavior' => 'none'],
+        ] as $name => $how) {
+            foreach (['' => 5, ' in a later period' => 40] as $when => $days) {
+                $stories["mix intervals, pause and resume {$name}{$when}"] = self::story([], function (Story $story, Subscription $subscription) use ($how, $days): void {
+                    $subscriptions = $story->stripe->subscriptions;
+                    $story->daysPass(10, $subscription->id);
+                    $story->tell('paused', fn () => $subscriptions->pause($subscription->id));
+                    PlanStories::look($story, 'after that', $subscription->id);
+                    $story->daysPass($days, $subscription->id);
+                    $story->tell('goes on', fn () => $subscriptions->resume($subscription->id, $how));
+                    PlanStories::look($story, 'then', $subscription->id);
+                    $story->tell('next', fn () => PlanStories::preview($story->stripe, ['subscription' => $subscription->id]));
+                });
+            }
+        }
+        $stories['mix intervals and pause for the whole periods'] = self::story([], function (Story $story, Subscription $subscription): void {
+            $story->periodEnds($subscription->id, fn (SubscriptionTimes $times) => $times->renews(), hoursLater: 1);
+            $story->daysPass(5, $subscription->id);
+            $story->tell('paused', fn () => $story->stripe->subscriptions->pause($subscription->id, ['bill_for' => ['unused_time_from' => ['type' => 'item_current_period_start']], 'invoicing_behavior' => 'invoice']));
+            PlanStories::look($story, 'after that', $subscription->id);
+        });
+        $stories['pause and resume from a day'] = self::story([], function (Story $story, Subscription $subscription) use ($unchanged): void {
+            $subscriptions = $story->stripe->subscriptions;
+            $story->daysPass(10, $subscription->id);
+            $subscriptions->pause($subscription->id);
+            $story->daysPass(8, $subscription->id);
+            $story->tell('from the start', fn () => $subscriptions->resume($subscription->id, ['proration_date' => $subscription->start_date + 14 * self::DAY]));
+            $story->tell('goes on', fn () => $subscriptions->resume($subscription->id, $unchanged + ['proration_date' => $subscription->start_date + 14 * self::DAY]));
+            PlanStories::look($story, 'then', $subscription->id);
+        });
 
         return $stories;
     }

@@ -25,7 +25,7 @@ final readonly class Previews implements Endpoints
 
     private const FOR_PREVIEW = ['billing_mode', ...self::DETAILS];
 
-    public function __construct(private Vault $vault, private Catalogue $catalogue, private Billing $billing, private PlanReader $reader, private PlanChanges $changes, private Periods $periods, private Discounts $discounts, private TaxRates $taxRates, private SubscriptionTerms $terms, private Library $library, private SubscriptionSchedules $schedules, private Subscriptions $subscriptions, private Delays $delays, Events $events)
+    public function __construct(private Vault $vault, private Catalogue $catalogue, private Billing $billing, private PlanReader $reader, private PlanChanges $changes, private Periods $periods, private Discounts $discounts, private TaxRates $taxRates, private SubscriptionTerms $terms, private Library $library, private SubscriptionSchedules $schedules, private Subscriptions $subscriptions, private Pauses $pauses, private Delays $delays, Events $events)
     {
         $billing->onLookingAhead(fn (Subscription $subscription): Invoice => $this->next($subscription, $events->version()));
     }
@@ -365,8 +365,9 @@ final readonly class Previews implements Endpoints
         if ($details->boolean("{$prefix}cancel_now")) {
             return $this->ofEnd($subscription, $customer, $change, $real, $details, $prefix);
         }
-        if ($real->status === 'paused') { // Checked in Stripe test mode on 2026-12-30.
-            throw StripeError::nothingUpcoming();
+        $paused = $this->ofPause($subscription, $customer, $change, $real, $planned, $version);
+        if ($paused !== null) {
+            return $paused;
         }
         $subscription->automaticTax?->ensureFits($change->items, $subscription->taxRates);
         $oldEnds = $subscription->ends();
@@ -412,6 +413,56 @@ final readonly class Previews implements Endpoints
         $preview->isUpcoming = ! $subscription->isClassic() || (! $subscription->endsWithPeriod() && ! $subscription->isPartial()); // There the last invoice has an ID like any other, and so has one for a part of a period.
 
         return $preview;
+    }
+
+    /**
+     * The next invoice of a subscription that its schedule pauses before it renews. It comes when the subscription pauses, goes on or renews
+     * after that. One that does not go on has none. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/pause/schedules#preview-a-pause-schedule-update
+     */
+    private function ofPause(Subscription $changed, Customer $customer, PlanChange $change, Subscription $real, ?Record $planned, ApiVersion $version): ?Invoice
+    {
+        $schedule = $planned ?? ($real->schedule === null ? null : $this->library->record('subscription_schedule', $real->schedule, $real->account));
+        $entry = $schedule === null ? null : PauseSchedules::of($schedule->values);
+        $step = $schedule === null ? null : PauseSchedules::next($schedule, $real);
+        if ($real->status !== 'paused' && ($entry === null || $step === null || $step[0] !== 'pause' || $step[1] > $real->periodEnd)) {
+            return null;
+        }
+        if ($entry === null || $step === null || $step[0] === 'settle') {
+            throw StripeError::nothingUpcoming();
+        }
+        $subscription = clone $changed;
+        $subscription->items = $change->items;
+        $new = [];
+        if ($step[0] === 'pause') {
+            $subscription->moveTo($step[1]);
+            $new = $this->changes->creditsOfPause($subscription, $terms = PauseSchedules::termsOf($entry['pause']));
+            if ($terms->isInvoiced && $new !== []) {
+                return Invoice::preview($subscription, $customer, 'upcoming', PlanChanges::newestFirst($new), ['start' => $subscription->periodStart, 'end' => $step[1]], isLater: true);
+            }
+            $subscription->stop();
+        }
+        $resumeAt = $entry['resume'] === null ? 0 : PauseSchedules::timeOf($entry['resume'], 'resume_at');
+        if ($entry['resume'] === null || $resumeAt < $subscription->now()) {
+            throw StripeError::nothingUpcoming();
+        }
+        $time = $subscription->now();
+        while (($phase = $this->schedules->nextPhase($subscription, $time, $resumeAt, $planned)) !== null) {
+            $time = $phase['start'];
+            $subscription->items = $this->reader->change($subscription, $this->ofPhase($subscription, array_diff_key($phase['changes'], ['proration_behavior' => 1, 'trial_end' => 1])), $version)->items;
+        }
+        $subscription->moveTo($resumeAt);
+        $how = PauseSchedules::change($subscription, $entry['resume']);
+        [$next, $parts, $whole] = $this->pauses->ahead($subscription, $how, $version);
+        $waiting = PlanChanges::newestFirst([...$this->billing->waitingFor($real), ...$new, ...$parts]);
+        if ($whole !== [] || ($parts !== [] && $how->proration === 'always_invoice')) {
+            return Invoice::preview($next, $customer, 'upcoming', [...$waiting, ...$whole], ['start' => $how->restarts ? $resumeAt : $next->periodStart, 'end' => $resumeAt], isLater: true);
+        }
+        $period = ['start' => $next->periodStart, 'end' => $next->periodEnd];
+        $next->startNextPeriod();
+
+        return Invoice::preview($next, $customer, 'upcoming', [...$waiting, ...$this->periods->lines($next, $version)], $period, isLater: true);
     }
 
     /**
