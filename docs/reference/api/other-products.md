@@ -6,7 +6,7 @@ pageClass: api-reference
 
 # Other products
 
-What customers, banks and Stripe do in the products around payments. Each section links to the page that explains the product. [Treasury](/guide/treasury) has no methods here, because Stripe's own test helpers do everything.
+What customers, banks and Stripe do in the products around payments. Each section links to the page that explains the product. [Treasury](/guide/treasury) has only [`banksWith()`](#banks-with), because Stripe's own test helpers do the rest.
 
 A method that does not fit the state of the object **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception) that says why.
 
@@ -35,10 +35,10 @@ $stripe->reader($reader->id)->presentsCard('5555555555554444', tip: 200);
 ```
 
 ```php [Signature]
-public function presentsCard(string $card = '4242424242424242', int $tip = 0): WebhookEvent
+public function presentsCard(?string $card = null, int $tip = 0): WebhookEvent
 ```
 
-`$card` is the number of one of [Stripe's test cards](https://docs.stripe.com/terminal/references/testing#simulated-test-cards), and some of them decline. `$tip` is what the customer adds to the amount.
+`$card` is the number of one of [Stripe's test cards](https://docs.stripe.com/terminal/references/testing#simulated-test-cards), and some of them decline. Without it the card is a Visa card, or the one of Interac when nothing else can pay or be refunded. `$tip` is what the customer adds to the amount.
 
 Returns `terminal.reader.action_succeeded` or `terminal.reader.action_failed`. After `collectPaymentMethod()` it is `terminal.reader.action_updated`, and the reader waits for your code to confirm the payment.
 
@@ -130,7 +130,86 @@ $stripe->reader($reader->id)->comesOnline();
 public function comesOnline(): void
 ```
 
+### reader()->isBusy() <Badge type="info" text="Since 0.14.0" /> {#reader-is-busy}
+
+The `isBusy` method makes the next request to the reader fail with `terminal_reader_busy`. The one after that works again:
+
+```php
+$stripe->reader($reader->id)->isBusy();
+```
+
+```php [Signature]
+public function isBusy(): void
+```
+
+### reader()->answersTooLate() <Badge type="info" text="Since 0.14.0" /> {#reader-answers-too-late}
+
+The `answersTooLate` method makes the next request to the reader fail with `terminal_reader_timeout`:
+
+```php
+$stripe->reader($reader->id)->answersTooLate();
+```
+
+```php [Signature]
+public function answersTooLate(): void
+```
+
+### appReview() <Badge type="info" text="Since 0.14.0" /> {#app-review}
+
+The `appReview` method finds a version of an app for your readers, which Stripe reviews before you can install it. Pass it the ID of the device asset version:
+
+```php
+$stripe->appReview($version->id)->approves();
+```
+
+```php [Signature]
+public function appReview(string $id): AppReview
+```
+
+### appReview()->approves() <Badge type="info" text="Since 0.14.0" /> {#app-review-approves}
+
+The `approves` method lets the version into deploy plans. Stripe sends no event:
+
+```php
+$stripe->appReview($version->id)->approves();
+```
+
+```php [Signature]
+public function approves(): void
+```
+
+### appReview()->rejects() <Badge type="info" text="Since 0.14.0" /> {#app-review-rejects}
+
+The `rejects` method keeps the version out of deploy plans. Stripe sends no event:
+
+```php
+$stripe->appReview($version->id)->rejects();
+```
+
+```php [Signature]
+public function rejects(): void
+```
+
 ## Identity checks
+
+### verificationFlow() <Badge type="info" text="Since 0.14.0" /> {#verification-flow}
+
+The `verificationFlow` method makes a [verification flow](https://docs.stripe.com/identity/verification-flows), as you do in the Dashboard, and returns its ID:
+
+```php
+$flow = $stripe->verificationFlow([
+    'document' => ['require_matching_selfie' => true],
+    'email' => ['require_verification' => true],
+]);
+
+$client->identity->verificationSessions->create(['verification_flow' => $flow]);
+```
+
+```php [Signature]
+public function verificationFlow(array $checks): string
+```
+
+`$checks` can have `document`, `email`, `id_number` and `phone`, each with its options. An empty array is a check without options.
 
 ### verification() <Badge type="info" text="Since 0.12.0" /> {#verification}
 
@@ -170,7 +249,7 @@ $stripe->verification($session->id)->verifies(['first_name' => 'Ada', 'last_name
 public function verifies(array $outputs = []): WebhookEvent
 ```
 
-`$outputs` can have `first_name`, `last_name`, `dob`, `address`, `id_number`, `id_number_type` and `sex`. Whatever you leave out comes from Jenny Rosen of Stripe's documentation.
+`$outputs` can have `first_name`, `last_name`, `dob`, `address`, `email`, `id_number`, `id_number_type`, `phone` and `sex`. An email address and a phone number need a [verification flow](#verification-flow) that checks them. Whatever you leave out comes from Jenny Rosen of Stripe's documentation.
 
 Returns `identity.verification_session.verified`.
 
@@ -191,7 +270,32 @@ Returns `identity.verification_session.requires_input`. `$code` is one of these:
 - **For a document**: `document_expired`, `document_type_not_supported`, `document_unverified_other`
 - **For a selfie**: `selfie_document_missing_photo`, `selfie_face_mismatch`, `selfie_manipulated`, `selfie_unverified_other`
 - **For an ID number**: `id_number_insufficient_document_data`, `id_number_mismatch`, `id_number_unverified_other`
-- **For the person**: `consent_declined`, `country_not_supported`, `device_not_supported`, `under_supported_age`
+- **For an email address or a phone number**: `email_unverified_other`, `email_verification_declined`, `phone_unverified_other`, `phone_verification_declined`
+- **For the person**: `abandoned`, `consent_declined`, `country_not_supported`, `device_not_supported`, `under_supported_age`
+
+### verification()->isAbandoned() <Badge type="info" text="Since 0.14.0" /> {#verification-is-abandoned}
+
+The `isAbandoned` method lets the person leave before the end. It is the same as `fails('abandoned')`:
+
+```php
+$stripe->verification($session->id)->isAbandoned();
+```
+
+```php [Signature]
+public function isAbandoned(): WebhookEvent
+```
+
+### verification()->isRedacted() <Badge type="info" text="Since 0.14.0" /> {#verification-is-redacted}
+
+The `isRedacted` method finishes what your code asked for with `redact()`, which takes Stripe up to seven days. Stripe sent the event when you asked:
+
+```php
+$stripe->verification($session->id)->isRedacted();
+```
+
+```php [Signature]
+public function isRedacted(): void
+```
 
 ## Issued cards
 
@@ -232,10 +336,10 @@ $stripe->issuedCard($card->id)->answers(approved: true);
 ```
 
 ```php [Signature]
-public function answers(bool $approved, ?int $amount = null): WebhookEvent
+public function answers(bool $approved, ?int $amount = null, bool $sendsFraudChallenge = false): WebhookEvent
 ```
 
-`$amount` is a lower amount that it approved, for a request with `is_amount_controllable`.
+`$amount` is a lower amount that it approved, for a request with `is_amount_controllable`. `$sendsFraudChallenge` is for an answer that declines with `send_fraud_challenges`, so that Stripe asks the cardholder in a text message.
 
 Returns `issuing_authorization.created`.
 
@@ -280,6 +384,96 @@ public function isAddedTo(string $wallet = 'apple_pay'): WebhookEvent
 ```
 
 `$wallet` is `apple_pay`, `google_pay` or `samsung_pay`. Returns `issuing_token.created`.
+
+### asksAboutPurchases() <Badge type="info" text="Since 0.14.0" /> {#asks-about-purchases}
+
+The `asksAboutPurchases` method makes every purchase ask your application by itself, also those of Stripe's test helpers. Send the event to your webhook route in the function, and return the answer:
+
+```php
+$stripe->asksAboutPurchases(fn ($event) => ['approved' => $event->decoded()->data->object->pending_request->amount < 10000]);
+```
+
+```php [Signature]
+public function asksAboutPurchases(?Closure $answer): void
+```
+
+Return `null` when your application does not answer in time. Pass `null` instead of a function to switch it off. The local server cannot take a function, so use [`requests()`](#issued-card-requests) there.
+
+### challengesFraud() <Badge type="info" text="Since 0.14.0" /> {#challenges-fraud}
+
+The `challengesFraud` method switches on [fraud challenges](https://docs.stripe.com/issuing/controls/fraud-challenges). A purchase with a high risk of fraud is declined, and Stripe asks the cardholder in a text message:
+
+```php
+$stripe->challengesFraud();
+```
+
+```php [Signature]
+public function challengesFraud(): void
+```
+
+### issuedCardholder() <Badge type="info" text="Since 0.14.0" /> {#issued-cardholder}
+
+The `issuedCardholder` method finds a person who has a card. While something is wrong with them, all their cards are declined:
+
+```php
+$stripe->issuedCardholder($cardholder->id)->needs('individual.verification.document');
+```
+
+```php [Signature]
+public function issuedCardholder(string $id): IssuedCardholderTimes
+```
+
+### issuedCardholder()->needs() <Badge type="info" text="Since 0.14.0" /> {#issued-cardholder-needs}
+
+The `needs` method makes Stripe ask for more information. An update of the cardholder with all of it ends that:
+
+```php
+$stripe->issuedCardholder($cardholder->id)->needs('individual.dob.day', 'individual.dob.month', 'individual.dob.year');
+```
+
+```php [Signature]
+public function needs(string ...$fields): WebhookEvent
+```
+
+The names are those that Stripe has in `requirements.past_due`. Returns `issuing_cardholder.updated`.
+
+### issuedCardholder()->isUnderReview() <Badge type="info" text="Since 0.14.0" /> {#issued-cardholder-is-under-review}
+
+The `isUnderReview` method lets Stripe look at the cardholder by hand:
+
+```php
+$stripe->issuedCardholder($cardholder->id)->isUnderReview();
+```
+
+```php [Signature]
+public function isUnderReview(): WebhookEvent
+```
+
+### issuedCardholder()->isListed() <Badge type="info" text="Since 0.14.0" /> {#issued-cardholder-is-listed}
+
+The `isListed` method says that the cardholder may be on a list of people that nobody may do business with:
+
+```php
+$stripe->issuedCardholder($cardholder->id)->isListed();
+```
+
+```php [Signature]
+public function isListed(bool $isRejected = false): WebhookEvent
+```
+
+With `isRejected: true`, Stripe is sure, and it cannot be undone.
+
+### issuedCardholder()->isCleared() <Badge type="info" text="Since 0.14.0" /> {#issued-cardholder-is-cleared}
+
+The `isCleared` method ends whatever Stripe wanted:
+
+```php
+$stripe->issuedCardholder($cardholder->id)->isCleared();
+```
+
+```php [Signature]
+public function isCleared(): WebhookEvent
+```
 
 ### issuedDispute() <Badge type="info" text="Since 0.12.0" /> {#issued-dispute}
 
@@ -351,6 +545,22 @@ $stripe->issuedDispute($dispute->id)->expires();
 ```php [Signature]
 public function expires(): void
 ```
+
+## Financial accounts
+
+### banksWith() <Badge type="info" text="Since 0.14.0" /> {#banks-with}
+
+The `banksWith` method makes a financial account of [Treasury](/guide/treasury) the bank account of your own Stripe account. Payouts then arrive there, and top-ups come from there:
+
+```php
+$stripe->banksWith($financialAccount->id);
+```
+
+```php [Signature]
+public function banksWith(string $financialAccount): string
+```
+
+Returns the ID of the bank account. For a connected account, create an external account with the account number of its financial account instead.
 
 ## Bank connections
 
@@ -462,6 +672,54 @@ $bank->isReactivated();
 public function isReactivated(): WebhookEvent
 ```
 
+### connectedBank()->willBeDeactivated() <Badge type="info" text="Since 0.14.0" /> {#connected-bank-will-be-deactivated}
+
+The `willBeDeactivated` method says that the connection ends in some days, unless the customer connects the account again:
+
+```php
+$bank->willBeDeactivated(days: 60);
+```
+
+```php [Signature]
+public function willBeDeactivated(?int $days = 30, string $cause = 'access_expired'): WebhookEvent
+```
+
+`$cause` is `access_expired`, `institution_requirement` or `unspecified`. With null for `$days`, the connection does not end after all.
+
+Returns `financial_connections.account.expected_deactivation_date_updated`. Stripe sends `upcoming_deactivation` 30 days before the end, and the account becomes inactive when [time passes](/guide/time).
+
+### connectedBank()->hasTokenizedNumber() <Badge type="info" text="Since 0.14.0" /> {#connected-bank-has-tokenized-number}
+
+The `hasTokenizedNumber` method says that the bank gave a [tokenized account number](https://docs.stripe.com/financial-connections/tokenized-account-numbers), or changes its status:
+
+```php
+$bank->hasTokenizedNumber('deactivated');
+```
+
+```php [Signature]
+public function hasTokenizedNumber(string $status = 'transactable'): WebhookEvent
+```
+
+`$status` is `pending`, `transactable`, `deactivated` or `expired`. With the last two, payment methods made from the account are blocked, and Stripe sends `payment_method.automatically_updated` about each.
+
+Returns `financial_connections.account.account_numbers_updated`.
+
+### connectedBank()->numberExpires() <Badge type="info" text="Since 0.14.0" /> {#connected-bank-number-expires}
+
+The `numberExpires` method gives the tokenized account number an end:
+
+```php
+$bank->numberExpires(days: 60);
+```
+
+```php [Signature]
+public function numberExpires(?int $days = 30): WebhookEvent
+```
+
+With null, it does not end after all. Stripe sends `upcoming_account_number_expiry` 30 days before, and the number expires when [time passes](/guide/time).
+
+Returns `financial_connections.account.account_numbers_updated`.
+
 ### connectedBank()->isDisconnected() <Badge type="info" text="Since 0.12.0" /> {#connected-bank-is-disconnected}
 
 The `isDisconnected` method disconnects the account, as the customer can do on Stripe's page:
@@ -515,6 +773,34 @@ public function fails(string $message = 'The report could not be made.'): Webhoo
 ```
 
 Returns `reporting.report_run.failed`.
+
+### reportType() <Badge type="info" text="Since 0.14.0" /> {#report-type}
+
+The `reportType` method finds one type of report, by its ID:
+
+```php
+$stripe->reportType('balance.summary.1')->hasData(from: strtotime('2026-12-01'));
+```
+
+```php [Signature]
+public function reportType(string $type): ReportTypeTimes
+```
+
+### reportType()->hasData() <Badge type="info" text="Since 0.14.0" /> {#report-type-has-data}
+
+The `hasData` method says from when until when Stripe has data. A report about more than that is refused:
+
+```php
+$stripe->reportType('balance.summary.1')->hasData(from: strtotime('2026-12-01'));
+```
+
+```php [Signature]
+public function hasData(int $from, ?int $until = null): WebhookEvent
+```
+
+Both are Unix timestamps. Without this method there is data from 2020 until the last whole hour.
+
+Returns `reporting.report_type.updated`.
 
 ### runScheduledQuery() <Badge type="info" text="Since 0.12.0" /> {#run-scheduled-query}
 
@@ -591,3 +877,71 @@ $stripe->climateOrder($order->id)->isCanceled();
 ```php [Signature]
 public function isCanceled(): WebhookEvent
 ```
+
+### climateProduct() <Badge type="info" text="Since 0.14.0" /> {#climate-product}
+
+The `climateProduct` method finds a product of Climate, by its ID:
+
+```php
+$stripe->climateProduct('climsku_vaulted_2026')->isSoldOut();
+```
+
+```php [Signature]
+public function climateProduct(string $id): ClimateProductTimes
+```
+
+### climateProduct()->isSoldOut() <Badge type="info" text="Since 0.14.0" /> {#climate-product-is-sold-out}
+
+The `isSoldOut` method leaves nothing to order. Stripe sends no event:
+
+```php
+$stripe->climateProduct('climsku_vaulted_2026')->isSoldOut();
+```
+
+```php [Signature]
+public function isSoldOut(): void
+```
+
+### climateProduct()->hasLeft() <Badge type="info" text="Since 0.14.0" /> {#climate-product-has-left}
+
+The `hasLeft` method says how many metric tons are left. An order takes its tons away, and a cancelled one gives them back:
+
+```php
+$stripe->climateProduct('climsku_vaulted_2026')->hasLeft('2.5');
+```
+
+```php [Signature]
+public function hasLeft(string $metricTons): void
+```
+
+### climateProduct()->costs() <Badge type="info" text="Since 0.14.0" /> {#climate-product-costs}
+
+The `costs` method changes the price of a metric ton. Orders that exist keep theirs:
+
+```php
+$stripe->climateProduct('climsku_vaulted_2026')->costs(['usd' => 50000]);
+```
+
+```php [Signature]
+public function costs(array $pricePerTon): WebhookEvent
+```
+
+The prices are in the smallest unit of each currency. The fake adds a fee of 3%, as Stripe does for its products.
+
+Returns `climate.product.pricing_updated`.
+
+### addClimateProduct() <Badge type="info" text="Since 0.14.0" /> {#add-climate-product}
+
+The `addClimateProduct` method lets Stripe sell something new, with a `climate.product.created` event:
+
+```php
+$product = $stripe->addClimateProduct('Ocean 2030', 2030, ['usd' => 60000]);
+
+$client->climate->orders->create(['product' => $product->id, 'metric_tons' => '1']);
+```
+
+```php [Signature]
+public function addClimateProduct(string $name, int $year, array $pricePerTon, string $metricTons = '1000'): ClimateProductTimes
+```
+
+Returns the product, with its ID in the property `$id` and the methods above.

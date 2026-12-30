@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
 use DateTimeInterface;
 use JonoBuilds\StripeFake\Exceptions\LiveKeyRefused;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
@@ -64,6 +65,7 @@ final class StripeFake
         private readonly ClaimableSandboxes $claimableSandboxes,
         private readonly Signals $signals,
         private readonly ReaderActions $readerActions,
+        private readonly TerminalUpdates $terminalUpdates,
         private readonly Identity $identity,
         private readonly Issuing $issuing,
         private readonly IssuedPurchases $issuedPurchases,
@@ -144,9 +146,12 @@ final class StripeFake
         $fees = new ApplicationFees($library, $events, $balance);
         $transfers = new Transfers($library, $events, $balance, $accounts, $fees);
         $connect = new Connect($library, $events, $balance, $accounts, $transfers, $fees);
-        $payouts = new Payouts($library, $events, $balance);
+        $treasury = new Treasury($library, $events);
+        $flows = new TreasuryFlows($library, $events, $treasury);
+        $payouts = new Payouts($library, $events, $balance, $treasury, $flows);
         $automaticPayouts = new AutomaticPayouts($library, $balance, $payouts);
-        $topUps = new TopUps($library, $events, $balance);
+        $topUps = new TopUps($library, $events, $balance, $treasury, $flows);
+        $issuedMoney = new IssuedMoney($library, $balance, $treasury, $flows);
         $tokens = new ConfirmationTokens($library, $vault);
         $cash = new CashBalances($library, $vault, $events);
         $sharedTokens = new SharedPaymentTokens($vault, $events);
@@ -206,16 +211,15 @@ final class StripeFake
         $catalogueImports = new CatalogueImports($moneyObjects, $thinEvents);
         $claimableSandboxes = new ClaimableSandboxes($moneyObjects);
         $signals = new Signals($library, $thinEvents);
-        $identity = new Identity($library, $events);
-        $issuing = new Issuing($library, $events);
-        $issuedPurchases = new IssuedPurchases($library, $events);
-        $climate = new Climate($library, $events, $balance);
-        $connections = new FinancialConnections($library, $events);
         $files = new Files($library, $events);
+        $identity = new Identity($library, $events, $files);
+        $issuing = new Issuing($library, $events);
+        $issuedPurchases = new IssuedPurchases($library, $events, $issuedMoney, new IssuingRules);
+        $climate = new Climate($library, $events, $balance);
+        $connections = new FinancialConnections($library, $events, $vault);
         $reports = new Reports($library, $events, $files);
-        $treasury = new Treasury($library, $events);
-        $flows = new TreasuryFlows($library, $events, $treasury);
-        $readerActions = new ReaderActions($library, $events, $paymentIntents, $setupIntents);
+        $terminalUpdates = new TerminalUpdates($library, $events);
+        $readerActions = new ReaderActions($library, $events, $paymentIntents, $setupIntents, $refunds);
         $timePassing = new TimePassing($library, $vault, $billing, $renewals, $schedules, $events);
         $invoices = new Invoices($vault, $billing, $paymentIntents, $planReader, $events, $discounts, $taxRates, $accounts);
         $quotes = new Quotes($library, $vault, $billing, $subscriptions, $schedules, $basketReader, $discounts, $events, $accounts, $taxRates);
@@ -236,10 +240,12 @@ final class StripeFake
             $catalogueImports,
             $claimableSandboxes,
             $signals,
-            new Terminal($library, $events),
+            new Terminal($library, $events, $terminalUpdates),
+            $terminalUpdates,
             $readerActions,
             $identity,
             $issuing,
+            $issuedMoney,
             $issuedPurchases,
             $climate,
             $connections,
@@ -253,7 +259,7 @@ final class StripeFake
             $meters,
             new MeterEvents($meters, $library),
             new TestClocks($library, $events, $vault, $billing, $timePassing),
-            new PaymentMethods($vault, $events, $billing),
+            new PaymentMethods($vault, $events, $billing, $connections),
             $setupIntents,
             new Products($catalogue, $events),
             new Prices($catalogue, $events),
@@ -299,7 +305,7 @@ final class StripeFake
             new Search($library),
         ];
         $inside->use($endpoints);
-        $calendar->watch([$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), $refunds, $sharedTokens, $quotes, $disputes, $balance, $payouts, $automaticPayouts, $topUps, $issuedPurchases, $reports, $flows, $credits, $payoutIntents, $outboundPayments]);
+        $calendar->watch([$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), $refunds, $sharedTokens, $quotes, $disputes, $balance, $payouts, $automaticPayouts, $topUps, $issuedPurchases, $connections, $reports, $flows, $credits, $payoutIntents, $outboundPayments]);
         $client = new FakeHttpClient(
             $endpoints,
             new Expansion($paymentIntents, $billing, $library),
@@ -339,6 +345,7 @@ final class StripeFake
             $claimableSandboxes,
             $signals,
             $readerActions,
+            $terminalUpdates,
             $identity,
             $issuing,
             $issuedPurchases,
@@ -883,6 +890,28 @@ final class StripeFake
     }
 
     /**
+     * What Stripe decides about a version of an app for your readers, which is a device asset version.
+     *
+     * @link https://docs.stripe.com/terminal/features/apps-on-devices/app-review
+     */
+    public function appReview(string $id): AppReview
+    {
+        return new AppReview($this->terminalUpdates->named($id) ?? throw new StripeFakeException("There is no device asset version {$id} in this test."));
+    }
+
+    /**
+     * Makes a verification flow, as people do in the dashboard, and returns its ID for the verification_flow parameter of a session.
+     *
+     * @link https://docs.stripe.com/identity/verification-flows
+     *
+     * @param  array{document?: array<string, mixed>, email?: array<string, mixed>, id_number?: array<string, mixed>, phone?: array<string, mixed>}  $checks  What it checks, with the options of each, such as ['document' => ['require_matching_selfie' => true], 'email' => ['require_verification' => true]].
+     */
+    public function verificationFlow(array $checks): string
+    {
+        return $this->identity->addFlow(VerificationFlow::make($checks));
+    }
+
+    /**
      * What a person does on Stripe's page for a verification session, and what Stripe finds.
      *
      * @link https://docs.stripe.com/identity
@@ -910,6 +939,29 @@ final class StripeFake
     public function climateOrder(string $id): ClimateOrderTimes
     {
         return new ClimateOrderTimes($this->climate, $this->events, $this->climate->named($id) ?? throw new StripeFakeException("There is no Climate order {$id} in this test."));
+    }
+
+    /**
+     * What Stripe does with a product of Climate, such as climsku_vaulted_2026.
+     *
+     * @link https://docs.stripe.com/climate/orders
+     */
+    public function climateProduct(string $id): ClimateProductTimes
+    {
+        return new ClimateProductTimes($this->climate, $this->events, $this->climate->productNamed($id));
+    }
+
+    /**
+     * Stripe sells a new product of Climate, and tells about it with a climate.product.created event.
+     *
+     * @link https://docs.stripe.com/climate/orders
+     *
+     * @param  int  $year  When the carbon is removed.
+     * @param  array<string, int>  $pricePerTon  In the smallest unit of each currency, such as ['usd' => 60000]. The fee of 3% is added to it.
+     */
+    public function addClimateProduct(string $name, int $year, array $pricePerTon, string $metricTons = '1000'): ClimateProductTimes
+    {
+        return new ClimateProductTimes($this->climate, $this->events, $this->climate->addProduct($name, $year, $pricePerTon, $metricTons));
     }
 
     /**
@@ -943,6 +995,16 @@ final class StripeFake
     }
 
     /**
+     * What Stripe has for one type of financial report, such as balance.summary.1.
+     *
+     * @link https://docs.stripe.com/api/reporting/report_type/object
+     */
+    public function reportType(string $type): ReportTypeTimes
+    {
+        return new ReportTypeTimes($this->reports, $this->events, isset(ReportTypes::ALL[$type]) ? $type : throw new StripeFakeException("Stripe has no report type {$type}."));
+    }
+
+    /**
      * Sigma runs a query that you scheduled in the dashboard.
      *
      * @link https://docs.stripe.com/sigma/scheduled-queries
@@ -955,6 +1017,51 @@ final class StripeFake
         $this->reports->runQuery($title, $sql, $csv, $error);
 
         return $this->events->last('sigma.scheduled_query_run.created');
+    }
+
+    /** What Stripe finds out about someone who has a card that your application issued. */
+    public function issuedCardholder(string $id): IssuedCardholderTimes
+    {
+        return new IssuedCardholderTimes($this->issuing, $this->issuing->holderNamed($id) ?? throw new StripeFakeException("There is no cardholder {$id} in this test."));
+    }
+
+    /**
+     * Your account has real-time authorizations: every purchase with an issued card asks your application first, also one of Stripe's test helpers.
+     *
+     * Give the event to your webhook route in the function, and return what it answers, such as ['approved' => true]. Null means that there was
+     * no answer within 2 seconds. Stripe then declines, and also when it cannot read the answer.
+     *
+     * @link https://docs.stripe.com/issuing/controls/real-time-authorizations
+     *
+     * @param  (Closure(WebhookEvent): (array<string, mixed>|bool|null))|null  $answer  Null to switch it off again.
+     */
+    public function asksAboutPurchases(?Closure $answer): void
+    {
+        $this->issuedPurchases->rules->answer = $answer;
+    }
+
+    /**
+     * Your account has fraud challenges switched on: Stripe asks a cardholder in a text message about each purchase that it declined for fraud.
+     *
+     * @link https://docs.stripe.com/issuing/controls/fraud-challenges
+     */
+    public function challengesFraud(): void
+    {
+        $this->issuedPurchases->rules->challengesFraud = true;
+    }
+
+    /**
+     * The payouts of your own account go to a financial account of Treasury, and its top-ups come from there. Stripe only has that in the Dashboard.
+     *
+     * For a connected account, create an external account with the account number of its financial account.
+     *
+     * @link https://docs.stripe.com/treasury/connect/legacy/v1/moving-money/payouts
+     *
+     * @return string The ID of the bank account.
+     */
+    public function banksWith(string $financialAccount): string
+    {
+        return $this->payouts->bankWith($financialAccount);
     }
 
     /** What the card network decides about a purchase with an issued card that your application disputed. */

@@ -20,6 +20,11 @@ final readonly class Balance implements Deadlines, Endpoints
 
     private const DAYS_UNTIL_AVAILABLE = 7;
 
+    public const PAYMENTS = 'payments';
+
+    /** The money of issued cards, which an account has apart from the rest. */
+    public const ISSUING = 'issuing';
+
     public function __construct(private Library $library, private Events $events) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -36,14 +41,16 @@ final readonly class Balance implements Deadlines, Endpoints
      * @param  string|null  $reported  What Stripe calls it in its reports, when that does not follow from the type.
      * @param  int  $fee  What your platform keeps of the money of a connected account, or what Stripe keeps.
      * @param  'application_fee'|'stripe_fee'  $feeType
+     * @param  string  $balance  Which balance it is in: self::PAYMENTS or self::ISSUING.
      */
-    public function add(string $id, string $type, ?string $source, int $amount, string $currency, ?string $description, ?string $account, bool $isAvailable = false, int $fee = 0, ?string $reported = null, string $feeType = 'application_fee'): void
+    public function add(string $id, string $type, ?string $source, int $amount, string $currency, ?string $description, ?string $account, bool $isAvailable = false, int $fee = 0, ?string $reported = null, string $feeType = 'application_fee', string $balance = self::PAYMENTS): Record
     {
         $isOwn = $feeType === 'application_fee';
-        $this->library->add(new Record('balance_transaction', $id, $account, [
+
+        return $this->library->add(new Record('balance_transaction', $id, $account, [
             'amount' => $amount,
             'available_on' => $isAvailable ? Clock::now() : intdiv(Clock::now(), 86400) * 86400 + self::DAYS_UNTIL_AVAILABLE * 86400,
-            'balance_type' => 'payments',
+            'balance_type' => $balance,
             'currency' => $currency,
             'description' => $description,
             'fee' => $fee,
@@ -133,12 +140,31 @@ final readonly class Balance implements Deadlines, Endpoints
     }
 
     /** @param  'available'|'pending'  $status */
-    public function in(string $currency, string $status, ?string $account): int
+    public function in(string $currency, string $status, ?string $account, string $balance = self::PAYMENTS): int
     {
         return array_sum(array_map(
-            fn (Record $transaction): int => $transaction->values['currency'] === $currency && $transaction->values['status'] === $status ? $transaction->number('net') : 0,
+            fn (Record $transaction): int => $transaction->values['balance_type'] === $balance && $transaction->values['currency'] === $currency && $transaction->values['status'] === $status ? $transaction->number('net') : 0,
             $this->library->records('balance_transaction', $account),
         ));
+    }
+
+    /** Whether there ever was any money in a balance. */
+    public function isKept(string $balance, ?string $account): bool
+    {
+        return $this->currencies($balance, $account) !== [];
+    }
+
+    /** @return list<string> */
+    private function currencies(string $balance, ?string $account): array
+    {
+        $currencies = [];
+        foreach ($this->library->records('balance_transaction', $account) as $transaction) {
+            if ($transaction->text('balance_type') === $balance) {
+                $currencies[] = (string) $transaction->text('currency');
+            }
+        }
+
+        return array_values(array_unique($currencies));
     }
 
     /** @link https://docs.stripe.com/api/balance/balance_retrieve */
@@ -152,7 +178,8 @@ final readonly class Balance implements Deadlines, Endpoints
     /** @return array<string, mixed> */
     private function amounts(?string $account): array
     {
-        $currencies = array_values(array_unique(array_map(fn (Record $transaction): string => (string) $transaction->text('currency'), $this->library->records('balance_transaction', $account))));
+        $currencies = $this->currencies(self::PAYMENTS, $account);
+        $issuing = $this->currencies(self::ISSUING, $account);
         $amounts = fn (string $status): array => array_map(function (string $currency) use ($status, $account): array {
             $amount = $status === 'none' ? 0 : $this->in($currency, $status === 'pending' ? 'pending' : 'available', $account);
 
@@ -161,6 +188,7 @@ final readonly class Balance implements Deadlines, Endpoints
 
         return [
             'available' => $amounts('available'),
+            ...($issuing === [] ? [] : ['issuing' => ['available' => array_map(fn (string $currency): array => ['amount' => $this->in($currency, 'available', $account, self::ISSUING), 'currency' => $currency], $issuing)]]),
             'pending' => $amounts('pending'),
             'refund_and_dispute_prefunding' => ['available' => $amounts('none'), 'pending' => $amounts('none')],
         ];

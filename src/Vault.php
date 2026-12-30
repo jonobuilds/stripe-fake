@@ -232,7 +232,7 @@ final class Vault
                 : StripeError::cardOfAnotherCustomer($id, 'payment_method');
         }
         if ($card->customer === null) {
-            if ($card->setUpFor !== null) {
+            if ($card->setUpFor !== null && ! $card->isOwn) {
                 throw StripeError::cardUsedBefore($id); // It can only be attached. Checked in Stripe test mode on 2026-12-28.
             }
             $this->ensureUnused($card);
@@ -262,8 +262,8 @@ final class Vault
         if ($card->isDetached) {
             throw StripeError::detachedCard($card->id);
         }
-        if ($card->type() === PaymentTypes::PRESENT) {
-            throw StripeError::refusedValue('A payment method of type card_present cannot be attached to a customer. Attach the card that was generated from it.');
+        if (PaymentTypes::isPresent($card->type())) {
+            throw StripeError::refusedValue("A payment method of type {$card->type()} cannot be attached to a customer. Attach the card that was generated from it.");
         }
         if ($card->type() === PaymentTypes::CASH) {
             throw $params->unsupported('attaching a payment method for customer_balance');
@@ -303,6 +303,9 @@ final class Vault
      */
     private function ensureUnused(PaymentMethod $card): void
     {
+        if ($card->isOwn) {
+            return; // Checked in Stripe test mode on 2026-12-30.
+        }
         if ($card->isSpent || $card->isUsed) {
             throw StripeError::cardUsedBefore($card->id);
         }
@@ -348,6 +351,15 @@ final class Vault
         }
     }
 
+    /** The bank account belongs to the Stripe account now. Checked in Stripe test mode on 2026-12-30. */
+    public function keepForSelf(PaymentMethod $account): void
+    {
+        if (! $account->isOwn) {
+            $account->isOwn = true;
+            $this->events->record('payment_method.attached', $account);
+        }
+    }
+
     /** Saves the bank account that Stripe learns from a payment by iDEAL or Bancontact, for debits by SEPA. @link https://docs.stripe.com/payments/ideal/set-up-payment */
     public function saveAccountOf(PaymentMethod $method, string $name, string $usage, ?string $customer): PaymentMethod
     {
@@ -372,7 +384,7 @@ final class Vault
         }
         $previous = $card->customer;
         $card->detach();
-        $this->events->record('payment_method.detached', $card, ['customer' => $previous]);
+        $this->events->record('payment_method.detached', $card, $previous === null ? [] : ['customer' => $previous]);
     }
 
     /**

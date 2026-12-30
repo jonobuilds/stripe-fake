@@ -184,7 +184,7 @@ final class Refund
             'payment_method' => match (true) {
                 ! $this->isByCard() => null,
                 // Stripe names a card that is no payment method. Checked in Stripe test mode on 2026-12-29.
-                $this->payment->latestCharge?->type() === PaymentTypes::PRESENT => 'card_'.substr(hash('sha256', $this->payment->id), 0, 24),
+                PaymentTypes::isPresent($this->payment->latestCharge?->type() ?? '') => 'card_'.substr(hash('sha256', $this->payment->id), 0, 24),
                 default => $this->payment->paymentMethod,
             },
         ], $version);

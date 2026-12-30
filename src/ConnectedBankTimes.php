@@ -103,6 +103,62 @@ final readonly class ConnectedBankTimes
         return $this->last('reactivated');
     }
 
+    /**
+     * Stripe learns that the connection will end, unless the customer connects the account again. 30 days before, Stripe sends an upcoming_deactivation event, and at the end the account becomes inactive.
+     *
+     * @link https://docs.stripe.com/financial-connections/webhooks
+     *
+     * @param  int|null  $days  From now. Null when it will not end after all.
+     * @param  string  $cause  Why: access_expired, institution_requirement or unspecified.
+     */
+    public function willBeDeactivated(?int $days = 30, string $cause = 'access_expired'): WebhookEvent
+    {
+        $this->ensureStatus('active');
+        $this->ensureLater($days);
+        if ($days === null && $this->account->map('status_details') === []) {
+            throw new StripeFakeException("The account {$this->id} was not about to be deactivated.");
+        }
+        if (! in_array($cause, ['access_expired', 'institution_requirement', 'unspecified'], true)) {
+            throw new StripeFakeException("'{$cause}' is not a cause that Stripe gives. It gives access_expired, institution_requirement or unspecified.");
+        }
+        $this->connections->expectLoss($this->account, $days === null ? null : Clock::now() + $days * 86400, $cause);
+
+        return $this->last('expected_deactivation_date_updated');
+    }
+
+    /**
+     * The bank gave Stripe a tokenized account number, which can end. A payment method made from the account does not work while its number is deactivated or expired.
+     *
+     * @link https://docs.stripe.com/financial-connections/tokenized-account-numbers
+     *
+     * @param  string  $status  One of deactivated, expired, pending and transactable.
+     */
+    public function hasTokenizedNumber(string $status = 'transactable'): WebhookEvent
+    {
+        if (! in_array($status, ['deactivated', 'expired', 'pending', 'transactable'], true)) {
+            throw new StripeFakeException("'{$status}' is not a status of an account number. It is deactivated, expired, pending or transactable.");
+        }
+        if (FinancialConnections::numberOf($this->account)['status'] === $status) {
+            throw new StripeFakeException("The number of the account {$this->id} is {$status} already.");
+        }
+        $this->connections->changeNumber($this->account, ['status' => $status]);
+
+        return $this->last('account_numbers_updated');
+    }
+
+    /**
+     * The bank says when the tokenized account number ends. 30 days before, Stripe sends an upcoming_account_number_expiry event.
+     *
+     * @param  int|null  $days  From now. Null when it will not end after all.
+     */
+    public function numberExpires(?int $days = 30): WebhookEvent
+    {
+        $this->ensureLater($days);
+        $this->connections->changeNumber($this->account, ['expected_expiry_date' => $days === null ? null : Clock::now() + $days * 86400]);
+
+        return $this->last('account_numbers_updated');
+    }
+
     /** The customer disconnected it on Stripe's page. */
     public function isDisconnected(): WebhookEvent
     {
@@ -127,6 +183,13 @@ final readonly class ConnectedBankTimes
         $this->connections->endRefresh($this->account, $feature, $find());
 
         return $this->last("refreshed_{$feature}");
+    }
+
+    private function ensureLater(?int $days): void
+    {
+        if ($days !== null && $days < 1) {
+            throw new StripeFakeException('This happens at least one day from now.');
+        }
     }
 
     private function last(string $event): WebhookEvent

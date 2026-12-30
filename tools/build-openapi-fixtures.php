@@ -142,7 +142,7 @@ $recordObjects = ['invoice_payment', 'balance', 'balance_transaction', 'setup_at
     'climate.order', 'climate.product', 'climate.supplier', 'reporting.report_run', 'reporting.report_type', 'scheduled_query_run', 'sigma.sigma_api_query',
     ...array_map(fn (string $name): string => "financial_connections.{$name}", ['account', 'account_owner', 'account_ownership', 'session', 'transaction']),
     ...array_map(fn (string $name): string => "treasury.{$name}", ['credit_reversal', 'debit_reversal', 'financial_account', 'financial_account_features', 'inbound_transfer', 'outbound_payment', 'outbound_transfer', 'received_credit', 'received_debit', 'transaction', 'transaction_entry']),
-    ...array_map(fn (string $name): string => "terminal.{$name}", ['configuration', 'connection_token', 'location', 'onboarding_link', 'reader']),
+    ...array_map(fn (string $name): string => "terminal.{$name}", ['configuration', 'connection_token', 'deploy_plan', 'device_asset', 'device_asset_version', 'device_deploy_group', 'location', 'onboarding_link', 'reader']),
     ...array_map(fn (string $name): string => "v2.money_management.{$name}", ['adjustment', 'financial_account', 'financial_address', 'financial_address_credit_simulation', 'inbound_transfer', 'outbound_payment',
         'outbound_setup_intent', 'payout_intent', 'payout_method', 'payout_methods_bank_account_spec', 'received_credit', 'recipient_verification', 'transaction', 'transaction_entry'])];
 $objects = array_values(array_unique([...$objects, ...$recordObjects]));

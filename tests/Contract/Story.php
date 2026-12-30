@@ -450,6 +450,7 @@ final class Story
             $seen[$name] = match (true) {
                 is_array($value) => $this->comparable($value),
                 is_string($value) && str_starts_with($value, 'https://pm-redirects.stripe.com/return/') => 'https://example.com', // Stripe goes there first, and then on to the return_url.
+                $name === 'expires_at' && is_int($value) && $value % 86400 === 3 * 3600 => 'midnight in Brazil',
                 is_int($value) && $value > 1_000_000_000 => 'hour '.(int) round(($value - $this->start) / 3600),
                 $name === 'payment_reference' && is_string($value), $name === 'failure_message' && is_string($value) && isset($values['failure_balance_transaction']) => 'string',
                 $name === 'failure_message' && is_string($value) && (RedirectMethods::isKnown($values['payment_method_details']['type'] ?? '') || str_starts_with($values['outcome']['network_status'] ?? '', 'not_sent')) => 'string',

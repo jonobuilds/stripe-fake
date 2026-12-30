@@ -57,7 +57,7 @@ final readonly class Connect
         }
         $transfer = $charge->transfer = $this->transfers->send(min($terms->amount ?? $amount, $amount), $payment->currency, $terms->destination, $payment->account, $charge, fee: $fee);
         // Checked in Stripe test mode on 2026-12-29, for each capture method.
-        if ($payment->captureMethod === 'automatic_async') {
+        if ($payment->captureFor($charge->type()) === 'automatic_async') {
             $this->events->following(fn () => $this->transfers->announce($transfer));
         } else {
             $this->transfers->announce($transfer);

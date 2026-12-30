@@ -21,7 +21,7 @@ final readonly class TopUps implements Deadlines, Endpoints
 {
     private const PATH = '/v1/topups';
 
-    public function __construct(private Library $library, private Events $events, private Balance $balance) {}
+    public function __construct(private Library $library, private Events $events, private Balance $balance, private Treasury $treasury, private TreasuryFlows $flows) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -41,7 +41,8 @@ final readonly class TopUps implements Deadlines, Endpoints
     /** @link https://docs.stripe.com/api/topups/create */
     private function create(RecordedRequest $request, ApiVersion $version): Response
     {
-        $given = Input::read($request, $version, 'POST '.self::PATH);
+        $balance = self::balance($request, 'destination_balance');
+        $given = Input::read($request->without('destination_balance'), $version, 'POST '.self::PATH);
         foreach (['payment_method', 'payment_method_options', 'source'] as $name) {
             if (isset($given[$name])) {
                 throw UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter");
@@ -55,6 +56,7 @@ final readonly class TopUps implements Deadlines, Endpoints
             'expected_availability_date' => (intdiv(Clock::now(), 86400) + 5) * 86400,
             'metadata' => Metadata::merge([], is_array($given['metadata'] ?? null) ? $given['metadata'] : []),
             'status' => 'pending',
+            '_balance' => $balance,
         ]));
         $this->events->record('topup.created', $topUp);
 
@@ -92,13 +94,51 @@ final readonly class TopUps implements Deadlines, Endpoints
         return new Response(200, $topUp->toArray($version));
     }
 
+    /**
+     * Stripe's OpenAPI specification does not have this parameter, and its test mode only knows it for accounts with Issuing.
+     *
+     * @link https://docs.stripe.com/issuing/funding/balance#top-up-from-the-api
+     */
+    public static function balance(RecordedRequest $request, string $param): string
+    {
+        $balance = $request->params[$param] ?? null;
+
+        return $balance === null ? Balance::PAYMENTS : ($balance === Balance::ISSUING ? $balance : throw StripeError::refusedValue("The {$param} can only be issuing.", $param));
+    }
+
+    /** The financial account that the money comes from, when the account banks with Treasury. */
+    private function source(Record $topUp): ?Record
+    {
+        foreach ($this->library->records('bank_account', $topUp->account) as $bank) {
+            if ($bank->is('default_for_currency') && $bank->text('currency') === $topUp->text('currency')) {
+                return $this->treasury->behind($bank);
+            }
+        }
+
+        return null;
+    }
+
+    private function isCovered(Record $topUp): bool
+    {
+        $source = $this->source($topUp);
+
+        return $source === null || $topUp->number('amount') <= $this->treasury->cash($source);
+    }
+
     /** The money has come, and your platform can use it. */
     public function succeed(string $id): void
     {
         $topUp = $this->pending($id);
+        if (! $this->isCovered($topUp)) {
+            throw new StripeFakeException("The financial account that the top-up {$id} comes from does not have this much money.");
+        }
+        $source = $this->source($topUp);
+        if ($source !== null) {
+            $this->flows->payTopUp($source, $topUp);
+        }
         $topUp->values['status'] = 'succeeded';
         $topUp->values['balance_transaction'] = Id::make('txn');
-        $this->balance->add((string) $topUp->text('balance_transaction'), 'topup', $id, $topUp->number('amount'), (string) $topUp->text('currency'), $topUp->text('description'), $topUp->account, true);
+        $this->balance->add((string) $topUp->text('balance_transaction'), 'topup', $id, $topUp->number('amount'), (string) $topUp->text('currency'), $topUp->text('description'), $topUp->account, true, balance: (string) $topUp->text('_balance'));
         $this->events->record('topup.succeeded', $topUp);
     }
 
@@ -127,7 +167,7 @@ final readonly class TopUps implements Deadlines, Endpoints
     public function deadlines(): array
     {
         return array_values(array_map(
-            fn (Record $topUp): array => [$topUp->number('expected_availability_date'), fn () => $this->succeed($topUp->id)],
+            fn (Record $topUp): array => [$topUp->number('expected_availability_date'), fn () => $this->isCovered($topUp) ? $this->succeed($topUp->id) : $this->fail($topUp->id, 'insufficient_funds', 'The bank account does not have enough money for this top-up.')],
             array_filter($this->library->everywhere('topup'), fn (Record $topUp): bool => $topUp->text('status') === 'pending'),
         ));
     }

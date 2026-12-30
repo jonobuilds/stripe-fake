@@ -129,7 +129,10 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | Endpoint | What works | Notes |
 | --- | --- | --- |
 | `terminal/locations`, `terminal/configurations` | Create, retrieve, update, delete, list |  |
-| `terminal/readers` | Create, retrieve, update, delete, list, `process_payment_intent`, `collect_payment_method`, `confirm_payment_intent`, `process_setup_intent`, `collect_inputs`, `set_reader_display`, `cancel_action` | Simulated readers. `refund_payment` is always an error, because only Interac needs it. |
+| `terminal/readers` | Create, retrieve, update, delete, list, `process_payment_intent`, `collect_payment_method`, `confirm_payment_intent`, `process_setup_intent`, `collect_inputs`, `set_reader_display`, `refund_payment`, `cancel_action` | Simulated readers. `refund_payment` is only for Interac. |
+| `terminal/device_assets`, `terminal/device_asset_versions` | Create, retrieve, update, list, `archive`, `unarchive` | Follows the documentation. |
+| `terminal/device_deploy_groups` | Create, retrieve, update, delete, list | Follows the documentation. |
+| `terminal/deploy_plans` | Create, retrieve, update, list, `activate`, `advance`, `pause` | Follows the documentation. |
 | `terminal/connection_tokens`, `terminal/onboarding_links` | Create |  |
 | `test_helpers/terminal/readers` | `present_payment_method`, `succeed_input_collection`, `timeout_input_collection` | See [Payments in person](/guide/terminal). |
 
@@ -143,8 +146,9 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | `issuing/disputes` | Create, retrieve, update, list, `submit` |  |
 | `issuing/personalization_designs` | Create, retrieve, update, list |  |
 | `issuing/physical_bundles` | Retrieve, list |  |
+| `issuing/funding_instructions`, `test_helpers/issuing/fund_balance` | Create | Euros and pounds only. stripe-php has no methods for these, so use `rawRequest()`. |
 | `issuing/settlements`, `test_helpers/issuing/settlements` | Create in test mode, retrieve, update, list, `complete` | In the versions of stripe-php that have it. |
-| `test_helpers/issuing/authorizations` | Create, `capture`, `expire`, `finalize_amount`, `increment`, `reverse` |  |
+| `test_helpers/issuing/authorizations` | Create, `capture`, `expire`, `finalize_amount`, `fraud_challenges/respond`, `increment`, `reverse` |  |
 | `test_helpers/issuing/cards/{id}/shipping` | `submit`, `ship`, `deliver`, `fail`, `return` |  |
 | `test_helpers/issuing/personalization_designs` | `activate`, `deactivate`, `reject` |  |
 | `test_helpers/issuing/transactions` | `create_force_capture`, `create_unlinked_refund`, `refund` |  |
@@ -157,7 +161,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | `treasury/outbound_payments`, `treasury/outbound_transfers`, `treasury/inbound_transfers` | Create, retrieve, list, `cancel` | See [Financial accounts](/guide/treasury). |
 | `treasury/received_credits`, `treasury/received_debits` | Retrieve, list |  |
 | `treasury/credit_reversals`, `treasury/debit_reversals` | Create, retrieve, list |  |
-| `treasury/transactions`, `treasury/transaction_entries` | Retrieve, list | `order_by` is accepted and not used. |
+| `treasury/transactions`, `treasury/transaction_entries` | Retrieve, list |  |
 | `test_helpers/treasury/outbound_payments`, `outbound_transfers` | Update, `post`, `fail`, `return` |  |
 | `test_helpers/treasury/inbound_transfers` | `succeed`, `fail`, `return` |  |
 | `test_helpers/treasury/received_credits`, `received_debits` | Create |  |
@@ -175,7 +179,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | `reporting/report_types` | Retrieve, list |  |
 | `sigma/scheduled_query_runs` | Retrieve, list | A test runs a query with `runScheduledQuery()`. |
 | `climate/orders` | Create, retrieve, update, list, `cancel` | From stripe-php 13. See [Climate orders](/guide/climate). |
-| `climate/products`, `climate/suppliers` | Retrieve, list | The four products of December 2026. |
+| `climate/products`, `climate/suppliers` | Retrieve, list | The four products of December 2026. A test adds others with `addClimateProduct()`. |
 
 ## Everything else
 

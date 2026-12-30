@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use stdClass;
 
 /**
@@ -22,6 +23,9 @@ final readonly class Reports implements Deadlines, Endpoints
     private const RUN = 'reporting.report_run';
 
     private const TYPE = 'reporting.report_type';
+
+    /** What a test said about the data of a report type. */
+    private const DATA = '_report_data';
 
     private const QUERY = 'scheduled_query_run';
 
@@ -127,35 +131,83 @@ final readonly class Reports implements Deadlines, Endpoints
         $name = is_string($given['report_type'] ?? null) ? $given['report_type'] : '';
         $needed = ReportTypes::ALL[$name][3] ?? throw StripeError::rule("There is no report type {$name}.", 'report_type');
         $asked = is_array($given['parameters'] ?? null) ? $given['parameters'] : [];
-        foreach (['interval_start', 'interval_end'] as $end) {
-            if (isset($asked[$end]) && ! in_array($end, $needed, true)) {
-                throw StripeError::rule("Reports of the type {$name} have no parameters[{$end}].", "parameters[{$end}]");
-            }
+        if (is_string($asked['payout'] ?? null) && $this->library->record('payout', $asked['payout'], $account) === null) {
+            throw StripeError::noSuch(400, 'payout', $asked['payout'], 'parameters[payout]');
+        }
+        if (is_string($asked['connected_account'] ?? null) && $this->library->onAnyAccount('account', $asked['connected_account']) === null) {
+            throw StripeError::noSuch(400, 'account', $asked['connected_account'], 'parameters[connected_account]');
+        }
+        self::ensureTaken($name, $asked);
+        if (str_contains($name, '.by_id.')) {
+            $needed = str_starts_with($name, 'connected_account') ? ['connected_account', 'payout'] : ['payout'];
         }
         foreach ($needed as $end) {
             if (! isset($asked[$end])) {
                 throw StripeError::missingParameter("parameters[{$end}]");
             }
         }
-        if (is_string($asked['payout'] ?? null) && $this->library->record('payout', $asked['payout'], $account) === null) {
-            throw StripeError::noSuch(400, 'payout', $asked['payout'], 'parameters[payout]');
-        }
-        foreach (array_reverse($needed) as $end) {
-            if ($asked[$end] < self::SINCE || $asked[$end] > self::until()) {
-                throw StripeError::rule('The fake has data from '.gmdate('Y-m-d H:i:s', self::SINCE).' UTC until '.gmdate('Y-m-d H:i:s', self::until())." UTC, and {$end} is not in it.", "parameters.{$end}");
+        [$since, $until] = $this->data($name);
+        foreach (array_intersect(array_reverse($needed), ['interval_start', 'interval_end']) as $end) {
+            if ($asked[$end] < $since || $asked[$end] > $until) {
+                throw StripeError::rule('The fake has data from '.gmdate('Y-m-d H:i:s', $since).' UTC until '.gmdate('Y-m-d H:i:s', $until)." UTC, and {$end} is not in it.", "parameters.{$end}");
             }
+        }
+        if (isset($asked['interval_start'], $asked['interval_end']) && $asked['interval_start'] >= $asked['interval_end']) {
+            throw StripeError::rule('parameters.interval_start has to be before parameters.interval_end.');
         }
 
         return ['report_type' => $name, 'parameters' => $asked === [] ? new stdClass : $asked, 'status' => 'pending'];
     }
 
+    /**
+     * What a report takes, and which columns it can have. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/reports/report-types
+     *
+     * @param  array<array-key, mixed>  $asked
+     */
+    private static function ensureTaken(string $name, array $asked): void
+    {
+        /** @var array<string, array{string|null, string}> $known */
+        static $known = require __DIR__.'/report-columns.php';
+        [$takes, $columns] = $known[$name];
+        $unknown = array_diff(array_filter(is_array($asked['columns'] ?? null) ? $asked['columns'] : [], is_string(...)), explode('|', $columns));
+        if ($unknown !== []) {
+            throw StripeError::rule("Reports of the type {$name} have no columns called \"".implode('", "', $unknown).'". They can have: '.str_replace('|', ', ', $columns).'.');
+        }
+        foreach ($takes === null ? [] : array_diff(array_keys($asked), explode(' ', $takes)) as $parameter) {
+            throw StripeError::rule("Reports of the type {$name} do not take parameters[{$parameter}].", "parameters[{$parameter}]");
+        }
+    }
+
+    /** @return array{int, int} The first and the last moment that there is data about. */
+    private function data(string $type): array
+    {
+        $set = $this->library->onAnyAccount(self::DATA, $type)->values ?? [];
+
+        return [is_int($set['from'] ?? null) ? $set['from'] : self::SINCE, is_int($set['until'] ?? null) ? $set['until'] : self::until()];
+    }
+
+    public function setData(string $type, int $from, ?int $until): void
+    {
+        if ($from >= ($until ?? self::until())) {
+            throw new StripeFakeException('The data of a report ends after it begins.');
+        }
+        $this->events->begin();
+        $this->library->add(new Record(self::DATA, $type, null, ['from' => $from, 'until' => $until]));
+        $this->events->afterwards(function () use ($type): void {
+            $this->events->record(self::TYPE.'.updated', $this->type($type, null));
+        });
+    }
+
     private function type(string $id, ?string $account): Record
     {
+        [$since, $until] = $this->data($id);
         [$name, $version, $columns] = ReportTypes::ALL[$id];
 
         return new Record(self::TYPE, $id, $account, [
-            'data_available_end' => self::until(),
-            'data_available_start' => self::SINCE,
+            'data_available_end' => $until,
+            'data_available_start' => $since,
             'default_columns' => $columns,
             'name' => $name,
             'updated' => self::until(),

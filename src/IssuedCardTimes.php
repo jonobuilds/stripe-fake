@@ -45,10 +45,15 @@ final readonly class IssuedCardTimes
      * What your application said about the request, in its answer to the event.
      *
      * @param  int|null  $amount  A lower amount that it approved, for a request with is_amount_controllable.
+     * @param  bool  $sendsFraudChallenge  Whether it declined with send_fraud_challenges, so that Stripe asks the cardholder in a text message.
      */
-    public function answers(bool $approved, ?int $amount = null): WebhookEvent
+    public function answers(bool $approved, ?int $amount = null, bool $sendsFraudChallenge = false): WebhookEvent
     {
-        return $this->conclude($approved, $approved ? 'webhook_approved' : 'webhook_declined', $amount);
+        if ($approved && $sendsFraudChallenge) {
+            throw new StripeFakeException('Stripe only sends a fraud challenge about a purchase that was declined.');
+        }
+
+        return $this->conclude($approved, $approved ? 'webhook_approved' : 'webhook_declined', $amount, $sendsFraudChallenge);
     }
 
     /**
@@ -103,10 +108,13 @@ final readonly class IssuedCardTimes
         return $this->last();
     }
 
-    private function conclude(bool $isApproved, string $reason, ?int $amount): WebhookEvent
+    private function conclude(bool $isApproved, string $reason, ?int $amount, bool $isChallenged = false): WebhookEvent
     {
         $authorization = $this->purchases->waiting($this->card)
             ?? throw new StripeFakeException("The card {$this->card->id} has no request that waits for an answer. Call requests() first.");
+        if ($isChallenged) {
+            $this->purchases->challenge($authorization);
+        }
         $this->events->afterwards(fn () => $this->purchases->conclude($authorization, $isApproved, $reason, $amount));
 
         return $this->last();

@@ -30,7 +30,7 @@ final readonly class PaymentMethods implements Endpoints
 
     private const DETACH = 'POST /v1/payment_methods/{payment_method}/detach';
 
-    public function __construct(private Vault $vault, private Events $events, private Billing $billing) {}
+    public function __construct(private Vault $vault, private Events $events, private Billing $billing, private FinancialConnections $connections) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -52,6 +52,9 @@ final readonly class PaymentMethods implements Endpoints
     {
         $params = Parameters::read($request, $version, self::CREATE, ['allow_redisplay', 'billing_details', 'card', 'customer', 'metadata', 'type', ...PaymentTypes::debits()]);
         $params->required('type');
+        if ($params->string('type') === PaymentTypes::BANK_ACCOUNT && array_key_exists('financial_connections_account', $params->map('us_bank_account'))) {
+            return new Response(200, $this->makeConnected($request, $params)->toArray($version));
+        }
         $type = $params->oneOf('type', [PaymentTypes::CARD, ...PaymentTypes::debits(), ...RedirectMethods::types()]) ?? PaymentTypes::CARD;
         if ($params->has('customer')) {
             throw StripeError::customerOfNewCard();
@@ -81,6 +84,22 @@ final readonly class PaymentMethods implements Endpoints
         $card->metadata = Metadata::merge([], $metadata);
 
         return new Response(200, $card->toArray($version));
+    }
+
+    /** From a bank account that the customer connected with Financial Connections. */
+    private function makeConnected(RecordedRequest $request, Parameters $params): PaymentMethod
+    {
+        if ($params->has('customer')) {
+            throw StripeError::customerOfNewCard();
+        }
+        $id = $params->nested('us_bank_account', ['financial_connections_account'])->required('financial_connections_account');
+        $redisplay = $params->oneOf('allow_redisplay', self::REDISPLAY);
+        $metadata = Metadata::merge([], $params->map('metadata'));
+        $method = $this->connections->paymentMethod($id, (new BillingDetails)->with($params), $request->account());
+        $method->allowRedisplay = $redisplay ?? $method->allowRedisplay;
+        $method->metadata = $metadata;
+
+        return $method;
     }
 
     private function made(PaymentMethod $method, Parameters $params, ApiVersion $version): Response
@@ -172,7 +191,7 @@ final readonly class PaymentMethods implements Endpoints
     {
         $params = Parameters::read($request, $version, self::DETACH, []);
         $card = $this->vault->find($id, $request->account(), $params, isInPath: true);
-        if ($card->customer === null) {
+        if ($card->customer === null && ! $card->isOwn) {
             throw StripeError::notAttached($id);
         }
         $this->vault->detach($card);

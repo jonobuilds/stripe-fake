@@ -97,3 +97,38 @@ it('refuses what cannot happen to an order', function (Closure $do, string $prob
         $fake->climateOrder($id)->isDelayed();
     }, 'status delivered'],
 ]);
+
+it('sells out', function () {
+    $fake = $this->fake;
+    $left = fn () => stripe()->climate->products->retrieve('climsku_vaulted_2026')->metric_tons_available;
+    $order = fn (string $tons) => stripe()->climate->orders->create(['product' => 'climsku_vaulted_2026', 'metric_tons' => $tons]);
+    $fake->climateProduct('climsku_vaulted_2026')->hasLeft('2.5');
+
+    $first = $order('1.5');
+    expect($left())->toBe('1')
+        ->and(thrownBy(fn () => $order('1.5'))->getStripeCode())->toBe('amount_too_large');
+
+    stripe()->climate->orders->cancel($first->id);
+    expect($left())->toBe('2.5');
+    $fake->climateProduct('climsku_vaulted_2026')->isSoldOut();
+    expect(thrownBy(fn () => $order('0.001'))->getStripeCode())->toBe('amount_too_large')
+        ->and(fn () => $fake->climateProduct('climsku_nope'))->toThrow(StripeFakeException::class, 'climsku_nope')
+        ->and(fn () => $fake->climateProduct('climsku_vaulted_2026')->hasLeft('lots'))->toThrow(StripeFakeException::class, 'not a number');
+});
+
+it('changes what Stripe sells', function () {
+    $fake = $this->fake;
+    $product = $fake->addClimateProduct('Ocean 2030', 2030, ['usd' => 60000]);
+    expect($fake->lastEvent('climate.product.created')->decoded()->data->object->id)->toBe($product->id);
+
+    $event = $product->costs(['usd' => 50000, 'eur' => 45000]);
+
+    $order = stripe()->climate->orders->create(['product' => $product->id, 'metric_tons' => '2', 'currency' => 'usd']);
+    expect($event->type)->toBe('climate.product.pricing_updated')
+        ->and($event->decoded()->data->previous_attributes->current_prices_per_metric_ton->usd->amount_subtotal)->toBe(60000)
+        ->and($order->amount_subtotal)->toBe(100000)
+        ->and($order->amount_fees)->toBe(3000)
+        ->and($order->expected_delivery_year)->toBe(2030)
+        ->and(stripe()->climate->products->all()->data)->toHaveCount(5)
+        ->and(stripe()->climate->products->retrieve($product->id)->metric_tons_available)->toBe('998');
+});

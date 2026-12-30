@@ -65,14 +65,14 @@ final class Refunds implements Deadlines, Endpoints
 
         $payment = $this->payment($params, $request);
         $type = $payment->latestCharge?->type() ?? PaymentTypes::CARD;
+        if ($type === PaymentTypes::INTERAC) { // "You can't create refunds in the API or in the Dashboard for these payments."
+            throw StripeError::rule('A payment by Interac is refunded on a reader, with the card that paid. Use refund_payment of the reader.');
+        }
         $amount = $this->refundable($payment, $amount, $params);
 
         $isReversing = $params->boolean('reverse_transfer');
         $isRefundingFee = $params->boolean('refund_application_fee');
-        if ($payment->latestCharge !== null) {
-            $this->disputes->ensureRefundable($payment->latestCharge);
-            Connect::ensureRefundable($payment->latestCharge, $amount, $isReversing, $isRefundingFee);
-        }
+        $this->ensurePossible($payment, $amount, $isReversing, $isRefundingFee);
 
         $email = $payment->latestCharge === null || ! Refund::asksCustomer($type) ? null : $this->payments->emailOf($payment) ?? $params->string('instructions_email')
             ?? throw StripeError::refusedValue("Stripe asks the customer by email where the money of a payment by {$type} should go. Give the customer an email address, or send instructions_email.");
@@ -93,6 +93,51 @@ final class Refunds implements Deadlines, Endpoints
             $refund->isStuck = $planned !== null;
         }
         $refund->waitsForCharge = $payment->status === 'processing';
+        $this->give($refund, $isReversing, $isRefundingFee);
+
+        return new Response(200, $refund->toArray($version), isLost: $planned?->outcome === Outcome::SucceedsButLosesResponse);
+    }
+
+    /**
+     * What a refund on a reader would give back. The card is not there yet.
+     *
+     * @link https://docs.stripe.com/api/terminal/readers/refund_payment
+     */
+    public function onReader(RecordedRequest $request): PendingRefund
+    {
+        $params = Parameters::ofPage($request);
+        $payment = $this->payment($params, $request);
+        if (($payment->latestCharge?->type() ?? PaymentTypes::CARD) !== PaymentTypes::INTERAC) {
+            throw StripeError::rule('Only a payment of type interac_present is refunded on a reader. Create a refund for any other payment.');
+        }
+        $given = $params->string('amount');
+        $amount = $this->refundable($payment, $given === null ? null : $params->amount('amount', $given), $params);
+        $pending = new PendingRefund($payment, $amount, Metadata::merge([], $params->map('metadata')), $params->boolean('reverse_transfer'), $params->boolean('refund_application_fee'));
+        $this->ensurePossible($payment, $amount, $pending->isReversing, $pending->isRefundingFee);
+
+        return $pending;
+    }
+
+    /** The customer held the card that paid against the reader. */
+    public function giveOnReader(PendingRefund $pending): Refund
+    {
+        $refund = new Refund($pending->payment, $pending->amount, null, $pending->metadata);
+        $this->give($refund, $pending->isReversing, $pending->isRefundingFee);
+
+        return $refund;
+    }
+
+    private function ensurePossible(PaymentIntent $payment, int $amount, bool $isReversing, bool $isRefundingFee): void
+    {
+        if ($payment->latestCharge !== null) {
+            $this->disputes->ensureRefundable($payment->latestCharge);
+            Connect::ensureRefundable($payment->latestCharge, $amount, $isReversing, $isRefundingFee);
+        }
+    }
+
+    private function give(Refund $refund, bool $isReversing, bool $isRefundingFee): void
+    {
+        $payment = $refund->payment;
         $this->refunds[$refund->id] = $refund;
         $charge = $payment->latestCharge;
         if ($charge !== null) {
@@ -113,8 +158,6 @@ final class Refunds implements Deadlines, Endpoints
         if ($charge !== null) {
             $this->disputes->wasRefunded($charge);
         }
-
-        return new Response(200, $refund->toArray($version), isLost: $planned?->outcome === Outcome::SucceedsButLosesResponse);
     }
 
     /** @link https://docs.stripe.com/api/refunds/retrieve */

@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
@@ -219,3 +220,95 @@ it('refuses what Stripe does not allow', function (Closure $do, string $problem)
         stripe()->treasury->outboundPayments->cancel($id);
     }, 'status posted'],
 ]);
+
+// https://docs.stripe.com/treasury/connect/legacy/v1/account-management/financial-account-features#restricted-features
+it('restricts what goes in and out', function () {
+    $account = vault(5000);
+    $changed = stripe()->treasury->financialAccounts->update($account, ['platform_restrictions' => ['outbound_flows' => 'restricted']]);
+    expect($changed->platform_restrictions->toArray())->toBe(['inbound_flows' => 'unrestricted', 'outbound_flows' => 'restricted'])
+        ->and($changed->restricted_features)->toBe(['financial_addresses.aba', 'intra_stripe_flows', 'outbound_payments.ach', 'outbound_payments.us_domestic_wire', 'outbound_transfers.ach'])
+        ->and($changed->active_features)->toBe(['inbound_transfers.ach'])
+        ->and(stripe()->treasury->financialAccounts->retrieveFeatures($account)->outbound_payments->ach->status_details[0]->toArray())
+        ->toBe(['code' => 'restricted_by_platform', 'resolution' => 'remove_restriction', 'restriction' => 'outbound_flows'])
+        ->and(fn () => payFrom($account, 100))->toThrow(InvalidRequestException::class, 'outbound_flows')
+        ->and(treasury('received_credits', ['amount' => 100, 'financial_account' => $account, 'network' => 'ach'])->status)->toBe('succeeded');
+
+    stripe()->treasury->financialAccounts->update($account, ['platform_restrictions' => ['outbound_flows' => 'unrestricted']]);
+    expect(payFrom($account, 100)->status)->toBe('processing');
+});
+
+it('stops where Stripe documents no answer', function () {
+    $account = vault(5000);
+    stripe()->treasury->financialAccounts->update($account, ['platform_restrictions' => ['outbound_flows' => 'restricted']]);
+
+    expect(fn () => treasury('received_debits', ['amount' => 100, 'financial_account' => $account, 'network' => 'ach']))->toThrow(UnsupportedRequest::class, 'documents no answer');
+    StripeFake::finish();
+});
+
+it('opens the account number once nothing is restricted', function () {
+    $new = stripe()->treasury->financialAccounts->create(['supported_currencies' => ['usd'], 'platform_restrictions' => ['inbound_flows' => 'restricted'], 'features' => ['financial_addresses' => ['aba' => ['requested' => true]]]])->id;
+    expect(stripe()->treasury->financialAccounts->retrieve($new)->financial_addresses)->toBe([]);
+
+    stripe()->treasury->financialAccounts->update($new, ['platform_restrictions' => ['inbound_flows' => 'unrestricted']]);
+    expect(stripe()->treasury->financialAccounts->retrieve($new)->financial_addresses)->toHaveCount(1);
+});
+
+it('lists by the time at which money moved', function () {
+    $account = vault(5000);
+    $first = payFrom($account, 100)->transaction;
+    $this->fake->timePasses('1 minute');
+    $second = payFrom($account, 200);
+    treasury("outbound_payments/{$second->id}/post");
+    $this->fake->timePasses('1 minute');
+    $this->fake->timePasses('3 days');
+    $ids = fn (array $by) => array_map(fn ($one) => $one->id, stripe()->treasury->transactions->all(['financial_account' => $account, 'limit' => 2] + $by)->data);
+
+    expect($ids([]))->toBe([$second->transaction, $first])
+        ->and($ids(['order_by' => 'posted_at']))->toBe([$first, $second->transaction])
+        ->and(fn () => $ids(['status_transitions' => ['posted_at' => ['gt' => 0]]]))->toThrow(InvalidRequestException::class, 'order_by=posted_at')
+        ->and($ids(['status' => 'posted', 'order_by' => 'posted_at', 'status_transitions' => ['posted_at' => ['gt' => 0]]]))->toHaveCount(2);
+});
+
+// https://docs.stripe.com/treasury/connect/legacy/v1/moving-money/payouts
+it('moves money between the payments balance and a financial account', function () {
+    $account = vault(3000);
+    $this->fake->banksWith($account);
+    $topUp = fn (int $amount) => stripe()->topups->create(['amount' => $amount, 'currency' => 'usd', 'description' => 'More'])->id;
+    $this->fake->topUp($paid = $topUp(2000))->succeeds();
+    $debit = stripe()->treasury->receivedDebits->all(['financial_account' => $account])->data[0];
+    expect(moneyIn($account)[0])->toBe(1000)
+        ->and($debit->linked_flows->topup ?? null)->toBe(Version::isBefore('2026-01-28') ? null : $paid)
+        ->and($debit->initiating_payment_method_details->balance)->toBe('payments');
+
+    $payout = stripe()->payouts->create(['amount' => 500, 'currency' => 'usd'])->id;
+    $this->fake->payout($payout)->arrives();
+    $credit = stripe()->treasury->receivedCredits->all(['financial_account' => $account])->data[0];
+    expect(moneyIn($account)[0])->toBe(1500)
+        ->and($credit->linked_flows->source_flow)->toBe($payout)
+        ->and($credit->linked_flows->source_flow_type)->toBe('payout');
+
+    $tooMuch = $topUp(9000);
+    $this->fake->timePasses('7 days');
+    expect(stripe()->topups->retrieve($tooMuch)->status)->toBe('failed');
+});
+
+it('says where money goes after an account is closed', function () {
+    $close = fn (string $to) => stripe()->treasury->financialAccounts->close(vault(), ['forwarding_settings' => ['type' => 'payment_method', 'payment_method' => $to]]);
+
+    expect($close('pm_usBankAccount')->status)->toBe('closed')
+        ->and(fn () => $close('pm_unknown'))->toThrow(InvalidRequestException::class, 'pm_unknown');
+})->skip(! Version::has('Treasury\FinancialAccount', 'close'), 'This version of stripe-php cannot close a financial account.');
+
+// https://docs.stripe.com/api/setup_intents/create#create_setup_intent-attach_to_self
+it('saves a bank account for the own account', function () {
+    $save = fn (array $extra = [], string $type = 'us_bank_account') => stripe()->setupIntents->create($extra + ['attach_to_self' => true, 'confirm' => true, 'payment_method' => 'pm_usBankAccount_success', 'mandate_data' => ['customer_acceptance' => ['type' => 'offline']], ...methodTypes($type)]);
+    $setup = $save(['flow_directions' => ['inbound', 'outbound']]);
+    expect($setup->status)->toBe('succeeded')
+        ->and($setup->attach_to_self)->toBeTrue()
+        ->and($save(['payment_method' => $setup->payment_method])->status)->toBe('succeeded')
+        ->and(stripe()->treasury->inboundTransfers->create(['financial_account' => vault(), 'amount' => 100, 'currency' => 'usd', 'origin_payment_method' => $setup->payment_method])->status)->toBe('processing')
+        ->and(fn () => $save(['customer' => stripe()->customers->create()->id]))->toThrow(InvalidRequestException::class, 'no customer')
+        ->and(thrownBy(fn () => stripe()->setupIntents->create(['attach_to_self' => true, 'confirm' => true, 'payment_method' => 'pm_card_visa', ...methodTypes('card')]))->getStripeCode())->toBe('payment_method_unsupported_type')
+        ->and(isset(stripe()->setupIntents->create(methodTypes('card'))->attach_to_self))->toBeFalse()
+        ->and(stripe()->paymentMethods->detach($setup->payment_method)->id)->toBe($setup->payment_method);
+});

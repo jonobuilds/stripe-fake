@@ -32,7 +32,7 @@ $event = $stripe->verification($session->id)->verifies([
 $event->type; // identity.verification_session.verified
 ```
 
-You can also give `address`, `id_number`, `id_number_type` and `sex`. To read them, expand `verified_outputs`:
+You can also give `address`, `id_number`, `id_number_type` and `sex`, and `email` and `phone` when a flow checks them. To read them, expand `verified_outputs`:
 
 ```php
 $client->identity->verificationSessions->retrieve($session->id, [
@@ -44,6 +44,34 @@ $client->identity->verificationSessions->retrieve($session->id, [
 Stripe shows a date of birth and an ID number only to a [restricted key](https://docs.stripe.com/identity/access-verification-results), and so does the fake. Expand `verified_outputs.dob` with a key such as `rk_test_example`.
 :::
 
+### Photos <Badge type="info" text="Since 0.14.0" />
+
+The report names files for the document, and for the face with `require_matching_selfie`. You can look a file up and make a link to it. As at Stripe, the link has to expire within 30 seconds:
+
+```php
+$report = $client->identity->verificationReports->retrieve($session->last_verification_report);
+
+$client->fileLinks->create(['file' => $report->document->files[0], 'expires_at' => time() + 20]);
+```
+
+There is no picture behind the link.
+
+## Verification flows <Badge type="info" text="Since 0.14.0" />
+
+A [verification flow](https://docs.stripe.com/identity/verification-flows) is made in the Dashboard and says what a session checks. In a test, the `verificationFlow` method makes one. Only a flow can check an email address and a phone number:
+
+```php
+$flow = $stripe->verificationFlow([
+    'document' => ['require_matching_selfie' => true],
+    'email' => ['require_verification' => true],
+]);
+
+$session = $client->identity->verificationSessions->create([
+    'verification_flow' => $flow,
+    'provided_details' => ['email' => 'ada@example.com'],
+]);
+```
+
 ## Checks that fail
 
 The `fails` method puts the session back at `requires_input`, so the person can try again:
@@ -54,7 +82,7 @@ $stripe->verification($session->id)->fails('document_expired');
 $client->identity->verificationSessions->retrieve($session->id)->last_error->code; // document_expired
 ```
 
-Use a code that fits the checks of your session. A code about the selfie, for example, needs `require_matching_selfie`. The [API reference](/reference/api/other-products#verification-fails) lists them all.
+Use a code that fits the checks of your session. A code about the selfie, for example, needs `require_matching_selfie`. The [API reference](/reference/api/other-products#verification-fails) lists them all. For a person who leaves the page before the end, call `isAbandoned`.
 
 ## Checks that take a while
 
@@ -66,10 +94,13 @@ $stripe->verification($session->id)->submits(); // identity.verification_session
 
 ## Cancelling and deleting
 
-`cancel()` and `redact()` work through stripe-php. A session that was redacted no longer has anything about the person. At Stripe that takes up to four days, and in the fake its status stays `processing`.
+`cancel()` and `redact()` work through stripe-php. A session that was redacted no longer has anything about the person. At Stripe that takes up to seven days, and its status is `processing` until then. The `isRedacted` method finishes it:
+
+```php
+$stripe->verification($session->id)->isRedacted();
+```
 
 ## What is not supported
 
-- Verification flows, which are made in the Dashboard, and `related_person`.
-- The photos of a document or a face. Their fields hold no file that you can fetch.
-- Checks of an email address or a phone number, and sessions that a person abandons.
+- The picture in a file. The file has an ID, a size and a link, and nothing to download.
+- `options` together with `verification_flow`, which Stripe does not document.

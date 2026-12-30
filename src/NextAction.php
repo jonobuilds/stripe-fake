@@ -38,6 +38,14 @@ final class NextAction
         return ['type' => 'shared_payment_token_action', 'shared_payment_token_action' => new stdClass];
     }
 
+    /** When the QR code of a Pix setup expires, which is three hours after midnight UTC. Checked in Stripe test mode on 2026-12-30. */
+    private static function midnightInBrazil(): int
+    {
+        $brazil = Clock::now() - 3 * 60 * 60;
+
+        return $brazil - $brazil % 86400 + 27 * 60 * 60;
+    }
+
     /**
      * Where the customer goes on with a payment method of a type in RedirectMethods. Checked in Stripe test mode on 2026-12-30, except those of
      * boleto, cashapp, konbini, oxxo, paynow, payto, promptpay and swish, which follow the specification and the documentation.
@@ -63,7 +71,7 @@ final class NextAction
             'oxxo' => ['oxxo_display_details', ['expires_after' => $days(3), 'hosted_voucher_url' => $page, 'number' => '12345678901234567890123456789012']],
             'paynow' => ['paynow_display_qr_code', ['data' => 'stripe-fake', 'hosted_instructions_url' => $page, ...$images]],
             'payto' => ['await_authorization', null],
-            'pix' => ['pix_display_qr_code', ['data' => 'stripe-fake', 'expires_at' => $minutes((str_starts_with($id, 'seti_') ? 12 : 4) * 60), 'hosted_instructions_url' => $page, ...$images]],
+            'pix' => ['pix_display_qr_code', ['data' => 'stripe-fake', 'expires_at' => str_starts_with($id, 'seti_') ? self::midnightInBrazil() : $minutes(4 * 60), 'hosted_instructions_url' => $page, ...$images]],
             'promptpay' => ['promptpay_display_qr_code', ['data' => 'stripe-fake', 'hosted_instructions_url' => $page, ...$images]],
             'swish' => ['swish_handle_redirect_or_display_qr_code', ['hosted_instructions_url' => $page, 'qr_code' => ['data' => 'stripe-fake', 'expires_at' => $minutes(3), ...$images]]],
             'upi' => ['upi_handle_redirect_or_display_qr_code', ['hosted_instructions_url' => $page, 'qr_code' => ['expires_at' => $minutes(5), ...$images]]],

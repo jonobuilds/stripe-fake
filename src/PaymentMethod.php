@@ -53,6 +53,15 @@ final class PaymentMethod
     /** @var array<string, string> The charge or the attempt of a setup that this bank account was made from. */
     public array $generatedFrom = [];
 
+    /** The bank account of the Stripe account itself, for its own money. */
+    public bool $isOwn = false;
+
+    /** The bank account that the customer connected, which it was made from. */
+    public ?Record $connected = null;
+
+    /** The bank took back the number of that account. */
+    public bool $isBlocked = false;
+
     /** Its customer was deleted. It still names that customer, but it can only be detached. */
     public bool $isOrphaned = false;
 
@@ -99,7 +108,7 @@ final class PaymentMethod
     public function type(): string
     {
         return match (true) {
-            $this->presented !== null => PaymentTypes::PRESENT,
+            $this->presented !== null => $this->testCard === TestCards::INTERAC ? PaymentTypes::INTERAC : PaymentTypes::PRESENT,
             TestBankAccounts::isKnown($this->testCard) => TestBankAccounts::type($this->testCard),
             $this->testCard === PaymentTypes::CASH, RedirectMethods::isKnown($this->testCard) => $this->testCard,
             default => PaymentTypes::CARD,
@@ -164,7 +173,7 @@ final class PaymentMethod
     /** The same card always has the same one. */
     public function fingerprint(): string
     {
-        return substr(hash('sha256', $this->testCard.$this->renewedAs), 0, 16);
+        return substr(hash('sha256', $this->testCard.$this->connected?->id.$this->renewedAs), 0, 16);
     }
 
     /**
