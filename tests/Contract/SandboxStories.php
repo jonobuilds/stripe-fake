@@ -403,6 +403,75 @@ final class SandboxStories
             }
         }
 
+        $agreed = ['mandate_data' => ['customer_acceptance' => ['type' => 'offline']]];
+        foreach (['cashapp' => 'usd', 'kr_card' => 'krw'] as $type => $currency) {
+            if (Version::isBefore($types[$type][1])) {
+                continue;
+            }
+            $stories["{$type} that was saved"] = function (Story $story) use ($type, $currency, $data, $agreed, $of): void {
+                $stripe = $story->stripe;
+                $customer = $story->customer(null, hasClock: true);
+                $story->tell('without a mandate', fn () => $stripe->setupIntents->create(['customer' => $customer] + $data($type)));
+                $setup = $story->tell('waits', fn () => $stripe->setupIntents->create(['customer' => $customer] + $data($type) + $agreed));
+                $story->answersPage($setup);
+                $method = $story->tell('answered', fn () => $stripe->setupIntents->retrieve($setup->id, ['expand' => ['latest_attempt']]))->payment_method;
+                $story->tell('saved', fn () => $stripe->paymentMethods->retrieve($method));
+                $payment = ['amount' => 60000, 'currency' => $currency, 'customer' => $customer, 'confirm' => true, 'payment_method' => $method, 'expand' => ['latest_charge']] + $of($type);
+                $story->tell('later', fn () => $stripe->paymentIntents->create(['off_session' => true] + $payment));
+                $again = $story->tell('with the customer', fn () => $stripe->paymentIntents->create(['return_url' => 'https://example.com'] + $payment));
+                if ($again?->status === 'requires_action') {
+                    $stripe->paymentIntents->cancel($again->id);
+                }
+                $price = $stripe->prices->create(['currency' => $currency, 'unit_amount' => 60000, 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => 'stripe-fake contract test']])->id;
+                $subscription = $story->tell('subscribed', fn () => $stripe->subscriptions->create(['customer' => $customer, 'default_payment_method' => $method, 'items' => [['price' => $price]]]));
+                if ($subscription->status === 'active') {
+                    $story->periodEnds($subscription->id, fn ($times) => $times->renews());
+                    $story->tell('renewed', fn () => $stripe->subscriptions->retrieve($subscription->id, ['expand' => ['latest_invoice']]));
+                } else { // The customer has to approve the first payment.
+                    $story->tell('canceled', fn () => $stripe->subscriptions->cancel($subscription->id));
+                }
+            };
+            $stories["{$type} that was not saved"] = function (Story $story) use ($type, $currency, $data, $agreed, $of): void {
+                $stripe = $story->stripe;
+                $customer = $story->customer(null);
+                $setup = $story->tell('waits', fn () => $stripe->setupIntents->create(['customer' => $customer] + $data($type) + $agreed));
+                $story->answersPage($setup, false);
+                $story->tell('answered', fn () => $stripe->setupIntents->retrieve($setup->id, ['expand' => ['latest_attempt']]));
+                $method = $story->tell('made', fn () => $stripe->paymentMethods->create(['type' => $type]))->id;
+                $story->tell('attached', fn () => $stripe->paymentMethods->attach($method, ['customer' => $customer]));
+                $story->tell('later', fn () => $stripe->paymentIntents->create(['amount' => 60000, 'currency' => $currency, 'customer' => $customer, 'confirm' => true, 'off_session' => true, 'payment_method' => $method] + $of($type)));
+            };
+        }
+
+        $stories['money that is held by other payment methods'] = function (Story $story) use ($types, $data): void {
+            foreach ($types as $type => [$currency, $since]) {
+                if (Version::isBefore($since)) {
+                    continue;
+                }
+                $payment = $story->tell("{$type} waits", fn () => $story->stripe->paymentIntents->create(['amount' => 60000, 'currency' => $currency, 'capture_method' => 'manual'] + $data($type)));
+                if ($payment !== null) {
+                    $story->answersPage($payment);
+                    $story->tell("{$type} on hold", fn () => $story->stripe->paymentIntents->retrieve($payment->id, ['expand' => ['latest_charge']]));
+                    $story->tell("{$type} captured", fn () => $story->stripe->paymentIntents->capture($payment->id, ['amount_to_capture' => 50000, 'expand' => ['latest_charge']]));
+                }
+            }
+        };
+        $stories['payments whose page was not opened'] = function (Story $story) use ($data, $agreed): void {
+            foreach (['affirm' => ['usd', '2023-08-16'], 'crypto' => ['usd', '2025-08-27.basil'], 'pix' => ['brl', '2023-08-16'], 'afterpay_clearpay' => ['usd', '2023-08-16'], 'oxxo' => ['mxn', '2023-08-16']] as $type => [$currency, $since]) {
+                if (Version::isBefore($since)) {
+                    continue;
+                }
+                $payment = $story->tell("{$type} waits", fn () => $story->stripe->paymentIntents->create(['amount' => 60000, 'currency' => $currency, 'capture_method' => 'automatic', 'shipping' => ['name' => 'Sam Smith', 'address' => self::OAKLAND]] + $data($type)));
+                if ($payment !== null) {
+                    $story->tell("{$type} costs more", fn () => $type === 'oxxo' ? $story->stripe->paymentIntents->update($payment->id, ['amount' => 70000]) : null);
+                    $story->tell("{$type} canceled", fn () => $story->stripe->paymentIntents->cancel($payment->id));
+                }
+                if (! in_array($type, ['crypto', 'pix'], true)) { // The fake says that it does not have their mandates.
+                    $story->tell("{$type} saved", fn () => $story->stripe->setupIntents->create($data($type) + $agreed));
+                }
+            }
+        };
+
         $elsewhere = ['oxxo' => ['mxn', '2023-08-16'], 'blik' => ['pln', '2023-08-16'], 'mb_way' => ['eur', '2025-10-29.clover'], 'bizum' => ['eur', '2026-06-24.dahlia']];
         foreach ($elsewhere as $type => [$currency, $since]) {
             if (Version::isBefore($since)) {

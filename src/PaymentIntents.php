@@ -322,6 +322,9 @@ final class PaymentIntents implements Deadlines, Endpoints
      */
     private function ensureCanChange(PaymentIntent $payment, array $names, Parameters $params, ApiVersion $version): void
     {
+        if (in_array('amount', $names, true)) {
+            $this->ensureNoVoucher($payment, $version);
+        }
         $isByCard = PaymentTypes::isCard($this->methodOf($payment)?->type() ?? PaymentTypes::CARD);
         $names = in_array('amount', $names, true) ? ['amount', ...$names] : $names; // Stripe looks at it first.
         foreach (array_diff($names, self::ALWAYS_CHANGEABLE, $isByCard ? self::CHANGEABLE[$payment->status] ?? [] : []) as $name) {
@@ -337,6 +340,14 @@ final class PaymentIntents implements Deadlines, Endpoints
             }
 
             throw StripeError::unexpectedState($payment, $version, "The {$name} of this PaymentIntent cannot change because its status is {$payment->status}.", in_array([$payment->status, $name], [['requires_capture', 'payment_method'], ['canceled', 'transfer_group']], true) ? null : $name);
+        }
+    }
+
+    /** Somebody can still pay a voucher of OXXO. Checked in Stripe test mode on 2026-12-30. */
+    private function ensureNoVoucher(PaymentIntent $payment, ApiVersion $version): void
+    {
+        if ($payment->status === 'requires_action' && $this->methodOf($payment)?->type() === 'oxxo') {
+            throw StripeError::rule('This PaymentIntent cannot be updated or canceled because the customer can still pay its OXXO voucher.')->about($payment, $version);
         }
     }
 
@@ -360,6 +371,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         if (in_array($payment->status, ['succeeded', 'canceled'], true)) {
             throw StripeError::unexpectedState($payment, $version, "This PaymentIntent cannot be canceled because its status is {$payment->status}.");
         }
+        $this->ensureNoVoucher($payment, $version);
         if ($payment->amountReceived > 0) {
             throw $params->unsupported('cancelling a payment after a part of it was captured');
         }
@@ -577,6 +589,9 @@ final class PaymentIntents implements Deadlines, Endpoints
         $amount = $given === null ? $payment->amountCapturable : (int) $given;
         if ($amount > $payment->amountCapturable) {
             throw StripeError::captureTooLarge($amount, $payment, $version);
+        }
+        if ($amount < $payment->amountCapturable && ! RedirectMethods::takesParts($payment->latestCharge?->type() ?? PaymentTypes::CARD)) {
+            throw StripeError::rule("Only the whole amount of a payment by {$payment->latestCharge?->type()} can be captured.")->about($payment, $version);
         }
         if ($isOneOfSeveral && ! $releasesTheRest && (! $isFinal || $payment->amountReceived > 0) && ChargeLimits::isTooSmall($amount, $payment->currency)) {
             throw $params->unsupported("a part of {$amount} {$payment->currency}, because Stripe does not document whether its smallest charge also limits each of several captures,");
