@@ -239,7 +239,7 @@ final readonly class RadarFacts
 
     private function email(PaymentIntent $payment, PaymentMethod $card): ?string
     {
-        return $card->billingDetails->email() ?? $payment->receiptEmail ?? $this->customer($payment->customer)?->email;
+        return $payment->receiptEmail ?? $this->customer($payment->customer)->email ?? $card->billingDetails->email(); // Checked in Stripe test mode on 2026-12-30.
     }
 
     private static function name(PaymentMethod $card): ?string

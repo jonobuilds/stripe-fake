@@ -30,6 +30,9 @@ final class Radar implements Endpoints
     /** From which score the built-in rule blocks. @link https://docs.stripe.com/radar/transaction-risk-prevention#risk-outcomes */
     private const BLOCKED_FROM = 75;
 
+    /** The rule of the allow lists that every account has. */
+    private const ALLOWLIST = 'allow_if_in_allowlist';
+
     private const LEVELS = ['normal', 'elevated', 'highest', 'not_assessed'];
 
     /** @var array<string, RadarRule> */
@@ -38,7 +41,7 @@ final class Radar implements Endpoints
     /** @var array<string, string|int|float|bool|null> */
     private array $given = [];
 
-    public function __construct(private readonly Library $library, private readonly Vault $vault, private readonly ExchangeRateList $rates) {}
+    public function __construct(private readonly Library $library, private readonly Vault $vault, private readonly ExchangeRateList $rates, private readonly DefaultLists $lists) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -88,6 +91,8 @@ final class Radar implements Endpoints
         foreach (self::BUILT_IN as $id => $predicate) {
             $all[$id] = new MatchedRule($id, 'block', $predicate);
         }
+        $all[self::ALLOWLIST] = new MatchedRule(self::ALLOWLIST, 'allow', DefaultLists::predicate('allowlist'));
+        $all[Assessment::BLOCKLIST] = new MatchedRule(Assessment::BLOCKLIST, 'block', DefaultLists::predicate('blocklist'));
 
         return $all;
     }
@@ -110,24 +115,21 @@ final class Radar implements Endpoints
         $facts = $this->about($payment, $card);
         $isGiven = isset($this->given['risk_score']) || isset($this->given['risk_level']);
         [$score, $level] = $isGiven ? [$facts->score(), $facts->level()] : [null, null];
-        $allowed = $this->match('allow', $payment, $card);
-        if ($allowed !== null) {
-            return new Assessment('allow', $allowed->id, $score, $level);
-        }
         if ($isGiven && $builtIn === null && ($level === 'highest' || $score >= self::BLOCKED_FROM)) {
             $builtIn = 'block_if_high_fraud_dispute_score';
         }
-        if ($builtIn !== null) {
-            return new Assessment('block', $builtIn, $score, $level);
+        $rule = null;
+        $stops = $builtIn ?? ($this->lists->hold('blocklist', $facts, $payment->account) ? Assessment::BLOCKLIST : ($rule = $this->match('block', $payment, $card))?->id);
+        $allows = $this->lists->hold('allowlist', $facts, $payment->account) ? self::ALLOWLIST : $this->match('allow', $payment, $card)?->id;
+        if ($allows !== null) {
+            return new Assessment('allow', $allows, $score, $level, isOverriding: $stops !== null);
         }
-        foreach (['block', 'review'] as $action) {
-            $rule = $this->match($action, $payment, $card);
-            if ($rule !== null) {
-                return new Assessment($action, $rule->id, $score, $level, $action === 'block' && $rule->isAfterBank);
-            }
+        if ($stops !== null) {
+            return new Assessment('block', $stops, $score, $level, $rule?->isAfterBank === true, isByScore: isset(self::BUILT_IN[$stops]));
         }
+        $review = $this->match('review', $payment, $card);
 
-        return new Assessment(score: $score, level: $level);
+        return new Assessment($review === null ? null : 'review', $review?->id, $score, $level);
     }
 
     /** Rules that need no answer of the bank come first. */
@@ -163,9 +165,10 @@ final class Radar implements Endpoints
     /** @return list<string> */
     private function list(string $alias, ?string $account): array
     {
+        $this->lists->open($account);
         foreach ($this->library->records('radar.value_list', $account) as $list) {
             if ($list->text('alias') === $alias) {
-                $items = array_filter($this->library->records('radar.value_list_item', $account), fn (Record $item): bool => $item->text('value_list') === $list->id);
+                $items = $this->lists->items($list->id, $account);
 
                 return array_values(array_map(fn (Record $item): string => (string) $item->text('value'), $items));
             }

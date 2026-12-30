@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 
 /**
@@ -67,6 +68,26 @@ final readonly class ExchangeRateList implements Endpoints
             Settlement::knows($from) && Settlement::knows($to) => (float) Settlement::between($from, $to) * 10 ** (ChargeLimits::places($from) - ChargeLimits::places($to)),
             default => null,
         };
+    }
+
+    /**
+     * How many of the smallest unit of one currency the smallest unit of another makes, as Sigma has it: 1.62 yen for a cent.
+     *
+     * @return array<string, array<string, float>>
+     */
+    public function inSmallestUnits(): array
+    {
+        $all = [];
+        foreach ($this->currencies() as $from) {
+            foreach ($this->currencies() as $to) {
+                $rate = $this->between($from, $to);
+                if ($rate !== null) {
+                    $all[$from][$to] = $rate * 10 ** (ChargeLimits::places($to) - ChargeLimits::places($from));
+                }
+            }
+        }
+
+        return $all === [] ? throw new StripeFakeException('the test gave no exchange rates. Give them with hasExchangeRate() or settlesIn()') : $all;
     }
 
     private function of(string $currency): Record

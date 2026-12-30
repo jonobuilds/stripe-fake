@@ -362,6 +362,11 @@ final class Charge
         return $this->failure !== null && $this->assessment?->isBlocked() === true;
     }
 
+    private function isInBlocklist(): bool
+    {
+        return $this->assessment?->rule === Assessment::BLOCKLIST;
+    }
+
     private function isStoppedAfterBank(): bool
     {
         return $this->assessment !== null && $this->assessment->isAfterBank;
@@ -401,7 +406,7 @@ final class Charge
             'failure_balance_transaction' => $this->failureBalanceTransaction,
             'failure_code' => $hasCode ? $this->failure['code'] ?? null : null,
             'failure_message' => $this->failure['message'] ?? null,
-            'fraud_details' => (object) $this->fraudDetails,
+            'fraud_details' => (object) ($this->fraudDetails + ($this->assessment?->isByScore === true && $this->isBlocked() ? ['stripe_report' => 'fraudulent'] : [])),
             'livemode' => false,
             'metadata' => (object) $this->metadata,
             'on_behalf_of' => $this->payment->terms->onBehalfOf,
@@ -504,11 +509,11 @@ final class Charge
         if ($this->isBlocked()) { // Checked in Stripe test mode on 2026-12-30.
             return [
                 'network_status' => $this->isStoppedAfterBank() ? 'reversed_after_approval' : 'not_sent_to_network',
-                'reason' => 'rule',
+                'reason' => $this->isInBlocklist() ? 'blocklist' : 'rule',
                 'risk_level' => $this->assessment->level ?? $risk,
                 'risk_score' => $this->assessment->score ?? ['highest' => 80, 'elevated' => 70][$risk] ?? 20,
                 'rule' => $this->assessment->rule ?? null,
-                'seller_message' => 'One of your rules blocked this payment.',
+                'seller_message' => $this->isInBlocklist() ? 'The payment matched one or more of the values in your block lists.' : 'One of your rules blocked this payment.',
                 'type' => 'blocked',
                 'advice_code' => null,
                 'network_advice_code' => null,
@@ -531,13 +536,17 @@ final class Charge
 
         return [
             'network_status' => $reason === null ? 'approved_by_network' : 'declined_by_network',
-            'reason' => $rule === null ? $reason : 'rule', // https://docs.stripe.com/api/charges/object#charge_object-outcome-reason
+            'reason' => $assessment?->isOverriding === true || $isInReview ? 'rule' : $reason, // https://docs.stripe.com/api/charges/object#charge_object-outcome-reason
             'risk_level' => $this->card->presented === null ? $this->assessment->level ?? $risk : 'not_assessed',
             ...(in_array($this->type(), [PaymentTypes::CARD, PaymentTypes::BANK_ACCOUNT, PaymentTypes::SEPA], true) ? ['risk_score' => $this->assessment->score ?? ['highest' => 80, 'elevated' => 70][$risk] ?? 20] : []),
             ...($rule === null ? [] : ['rule' => $rule]),
             // Checked in Stripe test mode on 2026-12-28.
             'seller_message' => match ($reason) {
-                null => $isInReview ? 'One of your rules placed this payment in review.' : 'Payment complete.',
+                null => match (true) {
+                    $isInReview => 'One of your rules placed this payment in review.',
+                    $assessment?->isOverriding === true => "One of your rules allowed this payment, overriding Stripe's risk evaluation and any address or CVC checks.",
+                    default => 'Payment complete.',
+                },
                 'generic_decline' => 'The bank did not return any further details with this decline.',
                 default => "The bank returned the decline code `{$reason}`.",
             },

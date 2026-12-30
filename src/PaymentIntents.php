@@ -605,7 +605,7 @@ final class PaymentIntents implements Deadlines, Endpoints
     private function block(PaymentIntent $payment, PaymentMethod $card): void
     {
         $this->vault->wasDeclined($payment->paymentMethod);
-        $payment->decline(CardDecline::error('fraudulent'), $card);
+        $payment->decline(CardDecline::error($payment->assessment?->declineCode() ?? 'fraudulent'), $card);
     }
 
     /** Whether a rule of Radar would stop a payment on a page, before anything of it is there. */
@@ -638,7 +638,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         }
         $payment->assessment = $this->radar->assess($payment, $card, $isStopped);
         if ($payment->assessment->isBlocked() && $planned->outcome === Outcome::Declines && ! $payment->assessment->isAfterBank) {
-            return new PlannedOutcome(Outcome::Declines, 'fraudulent', $planned->plannedBy);
+            return new PlannedOutcome(Outcome::Declines, $payment->assessment->declineCode(), $planned->plannedBy);
         }
         if ($isStopped !== null) {
             return new PlannedOutcome(Outcome::Succeeds);

@@ -81,6 +81,13 @@ final class OpenApi
             unset($object['device_type'], $object['serial_number']);
         }
 
+        if (in_array($schema, ['payment_record', 'payment_attempt_record'], true)) { // Stripe shows both, although the specification has no words for them. Checked in Stripe test mode on 2026-12-30.
+            $object['processor_details'] = ($object['processor_details']['type'] ?? null) === 'stripe' ? ['type' => 'custom'] : $object['processor_details'];
+            if (is_array($object['shipping_details'] ?? null)) {
+                $object['shipping_details']['address'] ??= (object) [];
+            }
+        }
+
         return isset(self::spec()->components->schemas[$schema])
             ? [...$faults, ...self::differences((string) json_encode($object), $schema)]
             : [...$faults, "{$schema} is not in the specification of this repository"];

@@ -216,3 +216,90 @@ it('lists what Stripe supports in each country', function () {
     expect(stripe()->countrySpecs->retrieve('GB')->default_currency)->toBe('gbp')
         ->and(stripe()->countrySpecs->all(['limit' => 3])->data)->toHaveCount(3);
 });
+
+// https://docs.stripe.com/radar/lists#default-lists Checked in Stripe test mode on 2026-12-30.
+it('has the allow and block lists of Stripe', function () {
+    StripeFake::install();
+    $lists = stripe()->radar->valueLists->all(['limit' => 30])->data;
+    $emails = stripe()->radar->valueLists->all(['alias' => 'email_blocklist'])->data[0];
+
+    expect($lists)->toHaveCount(24)
+        ->and($lists[0]->alias)->toBe('us_bank_account_fingerprint_allowlist')
+        ->and($emails->name)->toBe('Email block list')
+        ->and($emails->item_type)->toBe('email')
+        ->and($emails->created_by)->toBe('Stripe')
+        ->and(thrownBy(fn () => stripe()->radar->valueLists->update($emails->id, ['name' => 'Mine']))->getStripeParam())->toBe('list')
+        ->and(thrownBy(fn () => stripe()->radar->valueLists->delete($emails->id))->getStripeParam())->toBe('list')
+        ->and(thrownBy(fn () => stripe()->radar->valueLists->create(['alias' => 'email_blocklist', 'name' => 'x']))->getStripeParam())->toBe('alias');
+});
+
+function putInList(string $alias, string $value): object
+{
+    return stripe()->radar->valueListItems->create(['value_list' => stripe()->radar->valueLists->all(['alias' => $alias])->data[0]->id, 'value' => $value]);
+}
+
+function payAs(array $more, string $card = 'pm_card_visa'): object
+{
+    return stripe()->paymentIntents->create($more + ['amount' => 700, 'currency' => 'usd', 'payment_method' => $card, 'confirm' => true, 'return_url' => 'https://example.com', 'expand' => ['latest_charge.outcome.rule']]);
+}
+
+it('blocks a payment that is in a block list', function (string $list, string $value, array $payment) {
+    StripeFake::install();
+    $item = putInList($list, $value);
+    $error = thrownBy(fn () => payAs($payment));
+    $charge = stripe()->charges->retrieve($error->getError()->charge, ['expand' => ['outcome.rule']]);
+
+    expect($error->getDeclineCode())->toBe('generic_decline')
+        ->and($charge->outcome->type)->toBe('blocked')
+        ->and($charge->outcome->reason)->toBe('blocklist')
+        ->and($charge->outcome->network_status)->toBe('not_sent_to_network')
+        ->and($charge->outcome->rule->id)->toBe('block_if_in_blocklist')
+        ->and($charge->outcome->rule->predicate)->toStartWith(':charge_description: in @charge_description_blocklist or :ip_country:');
+
+    stripe()->radar->valueListItems->delete($item->id);
+
+    expect(payAs($payment)->status)->toBe('succeeded');
+})->with([
+    'email' => ['email_blocklist', 'ada@example.com', ['receipt_email' => 'Ada@example.com']],
+    'domain' => ['email_domain_blocklist', 'example.com', ['receipt_email' => 'ada@example.com']],
+    'country' => ['card_country_blocklist', 'US', []],
+]);
+
+it('allows what is in an allow list, also what would be blocked', function () {
+    StripeFake::install();
+    putInList('email_allowlist', 'ada@example.com');
+    putInList('email_blocklist', 'ada@example.com');
+    $risky = payAs(['receipt_email' => 'ada@example.com'], 'pm_card_radarBlock')->latest_charge->outcome;
+    putInList('email_allowlist', 'bob@example.com');
+    $good = payAs(['receipt_email' => 'bob@example.com'])->latest_charge->outcome;
+
+    expect([$risky->type, $risky->reason, $risky->rule->id])->toBe(['authorized', 'rule', 'allow_if_in_allowlist'])
+        ->and([$good->type, $good->reason, $good->rule->id])->toBe(['authorized', null, 'allow_if_in_allowlist']);
+});
+
+it('blocks a customer after a refund for fraud', function () {
+    StripeFake::install();
+    $customer = stripe()->customers->create(['email' => 'eve@example.com']);
+    $charge = payAs(['customer' => $customer->id])->latest_charge;
+    stripe()->refunds->create(['charge' => $charge->id, 'reason' => 'fraudulent']);
+
+    expect(stripe()->charges->retrieve($charge->id)->fraud_details->user_report)->toBe('fraudulent')
+        ->and(thrownBy(fn () => payAs(['customer' => $customer->id], 'pm_card_mastercard'))->getDeclineCode())->toBe('generic_decline')
+        ->and(thrownBy(fn () => payAs([]))->getDeclineCode())->toBe('generic_decline')
+        ->and(payAs([], 'pm_card_mastercard')->status)->toBe('succeeded');
+});
+
+it('allows a customer whose payment was called safe', function () {
+    StripeFake::install();
+    $charge = payAs(['receipt_email' => 'ada@example.com'])->latest_charge;
+    stripe()->charges->update($charge->id, ['fraud_details' => ['user_report' => 'safe']]);
+
+    expect(payAs(['receipt_email' => 'ada@example.com'], 'pm_card_radarBlock')->latest_charge->outcome->rule->id)->toBe('allow_if_in_allowlist');
+});
+
+it('says that Stripe took a blocked payment for fraud', function () {
+    StripeFake::install();
+    $error = thrownBy(fn () => payAs([], 'pm_card_radarBlock'));
+
+    expect(stripe()->charges->retrieve($error->getError()->charge)->fraud_details->stripe_report)->toBe('fraudulent');
+});

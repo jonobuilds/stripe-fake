@@ -302,6 +302,7 @@ final class PaymentRecords implements Endpoints
         $this->change($record, $attempt, [
             '_refunded' => $attempt->number('_refunded') + $value,
             '_refunds' => [...$refunds, $name => $value],
+            '_occurred' => $at,
             'metadata' => self::metadata($attempt->map('metadata'), $given),
         ]);
 
@@ -339,7 +340,7 @@ final class PaymentRecords implements Endpoints
     /** @param  array<string, mixed>  $values */
     private function change(Record $record, Record $attempt, array $values): void
     {
-        $values += $attempt->values;
+        $values += ['_updated' => Clock::now()] + $attempt->values;
         $attempt->values = $values;
         $requested = $attempt->number('_requested');
         $amounts = match ($attempt->text('_state')) {
@@ -580,6 +581,9 @@ final class PaymentRecords implements Endpoints
                 'processor_details' => ['type' => 'stripe'],
                 'reported_by' => 'stripe',
                 'shipping_details' => $payment->shipping === null ? null : array_intersect_key($payment->shipping, ['address' => 1, 'name' => 1, 'phone' => 1]),
+                '_charge' => $charge?->id,
+                '_payment' => $payment->id,
+                '_token' => $payment->sharedToken?->id,
             ], $charge->created ?? $payment->created);
         }
 

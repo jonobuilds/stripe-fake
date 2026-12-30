@@ -163,7 +163,7 @@ final class StripeFake
         $tokens = new ConfirmationTokens($library, $vault);
         $cash = new CashBalances($library, $vault, $events);
         $sharedTokens = new SharedPaymentTokens($vault, $events);
-        $radar = new Radar($library, $vault, $rateList = new ExchangeRateList($exchangeRates = new ExchangeRates));
+        $radar = new Radar($library, $vault, $rateList = new ExchangeRateList($exchangeRates = new ExchangeRates), $defaultLists = new DefaultLists($library));
         $library->shelve('rule', $radar->named(...)); // As versions before 2026-10-28.endive call it.
         $library->shelve('radar.rule', $radar->named(...));
         $paymentIntents = new PaymentIntents($vault, $events, $billing, $connect, $tokens, $cash, $sharedTokens, $delays, $radar);
@@ -173,7 +173,7 @@ final class StripeFake
             $disputes->follow($payment);
             $billing->attachedPaymentChanged($payment);
         };
-        $refunds = new Refunds($paymentIntents, $events, $balance, $connect, $disputes, $library);
+        $refunds = new Refunds($paymentIntents, $events, $balance, $connect, $disputes, $library, $defaultLists);
         $credits = new Credits($library, $events, $vault);
         $usage = new Usage($events, $delays);
         $meters = new Meters($library, $events, $billing, $usage, $delays);
@@ -241,7 +241,7 @@ final class StripeFake
         $issuedPurchases = new IssuedPurchases($library, $events, $issuedMoney, $issuingRules, $exchangeRates);
         $climate = new Climate($library, $events, $balance);
         $connections = new FinancialConnections($library, $events, $vault);
-        $reports = new Reports($library, $events, $files, new ReportContents($library, $taxEntries = new TaxEntries($library, $exchangeRates)), new Sigma($library, $accounts, $taxEntries));
+        $reports = new Reports($library, $events, $files, new ReportContents($library, $taxEntries = new TaxEntries($library, $exchangeRates)), new Sigma($library, $accounts, $taxEntries, $rateList));
         $terminalUpdates = new TerminalUpdates($library, $events);
         $readerActions = new ReaderActions($library, $events, $paymentIntents, $setupIntents, $refunds);
         $timePassing = new TimePassing($library, $vault, $billing, $renewals, $schedules, $events);
@@ -280,7 +280,7 @@ final class StripeFake
             $files,
             $treasury,
             $flows,
-            new ValueLists($library, $events),
+            new ValueLists($library, $events, $defaultLists),
             $radar,
             $rateList,
             new Plans($catalogue, $events),
@@ -322,7 +322,7 @@ final class StripeFake
             $payouts,
             $topUps,
             $disputes,
-            new Charges($library, $events),
+            new Charges($library, $events, $defaultLists),
             new InvoicePayments($library),
             new Coupons($library, $events),
             new DiscountEndpoints($vault, $billing, $discounts, $events),
