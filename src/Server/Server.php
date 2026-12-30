@@ -96,6 +96,10 @@ final class Server
     /** Null when the connection should break instead. */
     public function answer(Request $request): Answer|Later|null
     {
+        if (! $request->isForThisComputer()) {
+            return Answer::error(403, 'invalid_request_error', "stripe-fake does not answer to this name, because a website could use it that way. Use {$this->address} instead.");
+        }
+
         $path = (string) parse_url("http://localhost{$request->target}", PHP_URL_PATH);
         if ($path === '/_fake/health') {
             return Answer::json(200, ['ok' => true]);

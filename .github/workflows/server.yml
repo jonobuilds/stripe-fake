@@ -63,19 +63,19 @@ jobs:
           - { target: darwin-arm64, runner: macos-15 }
           - { target: win32-x64, runner: windows-2022, script: tools/build-static-php.ps1 }
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
         with:
           php-version: '8.4'
           coverage: none
           tools: composer:v2
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
       # PHP itself changes only with the script that builds it.
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         id: php
         with:
           path: |
@@ -100,7 +100,7 @@ jobs:
           tools/build-static-php.ps1 "$env:RUNNER_TEMP\php"
           Copy-Item "$env:RUNNER_TEMP\php\micro.sfx", "$env:RUNNER_TEMP\php\NOTICES" .
       # At once, so that a test that fails does not cost another build.
-      - uses: actions/cache/save@v6
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: steps.php.outputs.cache-hit != 'true'
         with:
           path: |
@@ -143,7 +143,7 @@ jobs:
           export PATH="$RUNNER_TEMP/project/node_modules/.bin:$PATH"
           cargo +stable test --locked
         working-directory: rust/example-app
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: npm-${{ matrix.target }}
           path: packages/*.tgz
