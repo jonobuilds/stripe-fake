@@ -38,6 +38,20 @@ final class CoreAccounts implements Endpoints
         'identity.business_details.documents', 'identity.individual.documents',
     ];
 
+    /** What the owner gives on the page of an account link, as /v1 names it, and where it belongs here. */
+    private const GIVEN = [
+        'business_profile.mcc' => 'configuration.merchant.mcc',
+        'business_profile.product_description' => 'defaults.profile.product_description',
+        'business_profile.support_phone' => 'configuration.merchant.support.phone',
+        'business_profile.url' => 'defaults.profile.business_url',
+        'business_type' => 'identity.entity_type',
+        'company.address' => 'identity.business_details.address',
+        'company.name' => 'identity.business_details.registered_name',
+        'email' => 'contact_email',
+    ];
+
+    private const PERSON = ['dob' => 'date_of_birth', 'first_name' => 'given_name', 'last_name' => 'surname'];
+
     private readonly CorePersons $persons;
 
     private readonly AccountTokens $tokens;
@@ -382,6 +396,79 @@ final class CoreAccounts implements Endpoints
         return true;
     }
 
+    /** @return list<string> What the owner of an account that you only send payouts to still has to give, as /v1 names it. */
+    public function neededForPayouts(Record $account): array
+    {
+        $needed = array_filter($this->payouts->requirements($account), fn (array $entry): bool => $entry['awaiting_action_from'] === 'user');
+
+        return AccountNeeds::inV1(array_values(array_filter(array_column($needed, 'description'), is_string(...))));
+    }
+
+    /**
+     * What the owner gives on the page of an account link.
+     *
+     * @param  array<string, mixed>  $given  Named as in Onboarding.
+     */
+    public function give(Record $account, array $given, bool $isEverything): void
+    {
+        if (PayoutCapabilities::isWanted($account)) {
+            $this->follow($account, fn () => $this->fill($account, $given), false);
+
+            return;
+        }
+        $known = $this->library->onAnyAccount('account', $account->id)
+            ?? throw new StripeFakeException("The account {$account->id} neither takes payments nor gets money, so Stripe asks its owner for nothing.");
+        $this->accounts->give($known, fn () => $this->fill($account, $given), $isEverything);
+    }
+
+    /** @param  array<string, mixed>  $given */
+    private function fill(Record $account, array $given): void
+    {
+        foreach (self::GIVEN as $name => $path) {
+            $value = Tree::get($given, $name);
+            if ($value !== null) {
+                $account->values = Library::named(Tree::set($account->values, $path, $value));
+            }
+        }
+        $terms = Tree::get($given, 'tos_acceptance.date');
+        if (is_int($terms)) {
+            $account->values = Library::named(Tree::set($account->values, 'identity.attestations.terms_of_service.account', ['date' => JsonInput::moment($terms), 'ip' => Tree::get($given, 'tos_acceptance.ip')]));
+        }
+        $person = Tree::map($given, 'person');
+        if ($person !== []) {
+            $this->persons->represent($account, self::renamed($person, self::PERSON));
+        }
+        $this->sync($account);
+    }
+
+    /** @return array<string, mixed> What is known of an account, named as in Onboarding. */
+    public function given(Record $account): array
+    {
+        $person = $this->persons->representative($account);
+        $given = ['country' => Tree::get($account->values, 'identity.country'), 'person' => $person === null ? [] : ['id' => $person->id] + self::renamed($person->values, array_flip(self::PERSON))];
+        foreach (self::GIVEN as $name => $path) {
+            $given = Tree::set($given, $name, Tree::get($account->values, $path));
+        }
+        $terms = Tree::get($account->values, 'identity.attestations.terms_of_service.account.date');
+
+        return Library::named(Tree::set($given, 'tos_acceptance.date', is_string($terms) ? strtotime($terms) : null));
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $values
+     * @param  array<array-key, string>  $names
+     * @return array<string, mixed>
+     */
+    private static function renamed(array $values, array $names): array
+    {
+        $renamed = [];
+        foreach ($values as $name => $value) {
+            $renamed[$names[$name] ?? (string) $name] = $value;
+        }
+
+        return $renamed;
+    }
+
     /** What /v1 knows of an account that takes payments or that you pay. Checked in Stripe test mode on 2026-12-29. */
     private function sync(Record $account): void
     {
@@ -519,9 +606,11 @@ final class CoreAccounts implements Endpoints
             $use['collection_options'] = Tree::map($use, 'collection_options') + ['fields' => 'currently_due', 'future_requirements' => 'omit'];
         }
 
+        $link = $this->accounts->addLink($account->id, $use, $type);
+
         return new Response(200, Specification::complete('v2.core.account_link', [
-            'object' => 'v2.core.account_link', 'account' => $account->id, 'created' => JsonInput::moment(Clock::now()), 'expires_at' => JsonInput::moment(Clock::now() + 300),
-            'url' => "https://connect.stripe.com/setup/c/{$account->id}/".substr(Id::make(''), 1, 12), 'use_case' => [$type => $use, 'type' => $type],
+            'object' => 'v2.core.account_link', 'account' => $account->id, 'created' => JsonInput::moment($link->created), 'expires_at' => JsonInput::moment($link->number('expires_at')),
+            'url' => $link->text('url'), 'use_case' => [$type => $use, 'type' => $type],
         ], $version));
     }
 

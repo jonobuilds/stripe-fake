@@ -21,6 +21,7 @@ final readonly class PageAddresses
         'https://pay.stripe.com/invoice/' => '/invoice/',
         'https://pay.stripe.com/receipts/' => '/receipts/',
         'https://pay.stripe.com/credit_notes/' => '/credit_notes/',
+        'https://connect.stripe.com/setup/c/' => '/setup/c/',
         'https://stripe-fake.invalid/authenticate/' => '/authenticate/',
     ];
 

@@ -440,7 +440,7 @@ final class Accounts implements Endpoints
         $isReady = $account->is('is_ready');
         // An account below /v2 says itself what it needs.
         $needed = match (true) {
-            $isReady => [],
+            $isReady, $account->is('details_submitted') => [], // Or Stripe looks at what the owner sent.
             default => ($this->needs === null ? null : ($this->needs)($account)) ?? array_values(array_filter(self::NEEDED, fn (string $name): bool => ! $this->has($account, $name))),
         };
         $missing = array_filter($account->map('is_missing'), is_string(...));
@@ -568,13 +568,67 @@ final class Accounts implements Endpoints
     /** What the owner of an account does on the page of an account link. */
     public function onboard(Record $account): void
     {
+        $this->ensureBank($account);
+        $this->complete($account);
+    }
+
+    private function ensureBank(Record $account): void
+    {
         if ($this->library->records('bank_account', $account->id) === []) {
             $bank = $this->addTestBank($account);
             if ($this->events->isListening()) {
                 $this->events->record('account.external_account.created', $bank);
             }
         }
-        $this->complete($account);
+    }
+
+    /**
+     * The owner gives Stripe information. Once that is everything, Stripe looks at it, and complete() or restrict() says what it finds.
+     *
+     * @param  Closure(): void  $fill  Writes down what they gave.
+     */
+    public function give(Record $account, Closure $fill, bool $isEverything): void
+    {
+        if ($isEverything) {
+            $this->ensureBank($account);
+        }
+        $this->follow($account, function () use ($account, $fill, $isEverything): void {
+            $fill();
+            if ($isEverything) {
+                $isStillReady = $account->is('is_ready') && $account->map('is_missing') === [];
+                $account->values = ['is_ready' => $isStillReady, 'is_missing' => [], 'details_submitted' => true] + $account->values;
+            }
+        });
+    }
+
+    /**
+     * @param  array<string, mixed>  $given  Named as in Onboarding.
+     */
+    public function fill(Record $account, array $given): void
+    {
+        $account->values = Input::merge($account->values, array_diff_key($given, ['company' => 1, 'person' => 1]));
+        $person = Tree::map($given, 'person');
+        if ($person !== []) {
+            $representative = $this->persons->represent($account, $person);
+            if ($account->text('business_type') === 'individual') {
+                $account->values['individual'] = $representative;
+            } else {
+                unset($account->values['individual']);
+            }
+        }
+        if (Tree::map($given, 'company') !== []) {
+            $account->values['company'] = $this->company($account->map('company'), Tree::map($given, 'company'));
+        }
+    }
+
+    /** @return array<string, mixed> What is known of an account, named as in Onboarding. */
+    public function given(Record $account): array
+    {
+        $person = $this->persons->representative($account);
+
+        return [
+            'person' => $person === null ? [] : ['id' => $person->id] + $person->values,
+        ] + array_intersect_key($account->values, ['business_profile' => 1, 'business_type' => 1, 'company' => 1, 'country' => 1, 'email' => 1, 'tos_acceptance' => 1]);
     }
 
     /** @link https://docs.stripe.com/api/account/reject */
@@ -690,10 +744,28 @@ final class Accounts implements Endpoints
         foreach (['refresh_url', 'return_url'] as $name) {
             $given[$name] ?? throw StripeError::missingParameter($name);
         }
+        $link = $this->addLink($id, $given, is_string($given['type'] ?? null) ? $given['type'] : '');
 
         return new Response(200, Specification::complete('account_link', [
-            'object' => 'account_link', 'created' => Clock::now(), 'expires_at' => Clock::now() + 300, 'url' => "https://connect.stripe.com/setup/c/{$id}/".substr(Id::make(''), 1, 12),
+            'object' => 'account_link', 'created' => $link->created, 'expires_at' => $link->number('expires_at'), 'url' => $link->text('url'),
         ], $version));
+    }
+
+    /**
+     * The page of an account link opens once, and within a few minutes. The local server shows it.
+     *
+     * @link https://docs.stripe.com/connect/hosted-onboarding#refresh-url
+     *
+     * @param  array<array-key, mixed>  $given  With return_url and refresh_url.
+     */
+    public function addLink(string $id, array $given, string $type): Record
+    {
+        $name = substr(Id::make(''), 1, 12);
+
+        return $this->library->add(new Record('account_link', $name, null, [
+            'account' => $id, 'expires_at' => Clock::now() + 300, 'type' => $type, 'url' => "https://connect.stripe.com/setup/c/{$id}/{$name}",
+            'refresh_url' => $given['refresh_url'] ?? null, 'return_url' => $given['return_url'] ?? null,
+        ]));
     }
 
     /** @link https://docs.stripe.com/api/account_sessions/create */
