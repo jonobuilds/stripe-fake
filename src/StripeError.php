@@ -447,6 +447,17 @@ final class StripeError extends Exception
         ], ErrorStorage::Undocumented);
     }
 
+    /** @link https://docs.stripe.com/testing#invalid-data */
+    public static function invalidCard(string $code, string $param): self
+    {
+        return new self(402, [
+            'type' => 'card_error',
+            'code' => $code,
+            'message' => $code === 'incorrect_number' ? 'Your card number is incorrect.' : "Your card's security code is invalid.",
+            'param' => $param,
+        ], ErrorStorage::Undocumented);
+    }
+
     /** Stripe test mode sends neither a code nor a param, checked on 2026-12-28. */
     public static function customerOfNewCard(): self
     {
@@ -763,6 +774,31 @@ final class StripeError extends Exception
     public static function refusedValue(string $message, ?string $param = null): self
     {
         return self::invalidRequest(400, null, $message, $param);
+    }
+
+    /**
+     * A type of payment method that is switched off in the Dashboard. Checked in Stripe test mode on 2026-12-30, like the three below.
+     *
+     * @link https://docs.stripe.com/error-codes#payment-intent-invalid-parameter
+     */
+    public static function typeSwitchedOff(string $type, string $kind): self
+    {
+        return self::invalidRequest(400, "{$kind}_intent_invalid_parameter", "The payment method type {$type} is not switched on in your Stripe account.", 'payment_method_types');
+    }
+
+    public static function allTypesSwitchedOff(?string $param = null): self
+    {
+        return self::invalidRequest(400, null, 'None of the types in allowed_payment_method_types is switched on in your Stripe account.', $param);
+    }
+
+    public static function typeNotAllowed(string $type, string $kind): self
+    {
+        return self::invalidRequest(400, $kind === 'setup' ? 'setup_intent_invalid_parameter' : null, "The payment method is of type {$type}, which is not switched on in your Stripe account.");
+    }
+
+    public static function typeNotBilled(string $type, string $param): self
+    {
+        return self::invalidRequest(400, null, "The payment method type {$type} is not switched on in your Stripe account.", $param);
     }
 
     /**

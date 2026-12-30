@@ -122,6 +122,80 @@ final class Vault
     }
 
     /**
+     * A payment method that a request describes, as payment_method_data does.
+     *
+     * @param  Parameters  $params  With type, billing_details and the details of the type.
+     */
+    public function makeFromDetails(string $type, ?string $account, Parameters $params, ApiVersion $version): PaymentMethod
+    {
+        if ($type === PaymentTypes::CARD) {
+            return $this->makeFromNumber($account, $params);
+        }
+        if (! PaymentTypes::isDebit($type)) {
+            return $this->makeRedirect($type, $account, $params, $version);
+        }
+        if (! $params->has($type)) {
+            throw StripeError::missingParameter($params->name($type));
+        }
+        $given = $params->nested($type, match ($type) {
+            PaymentTypes::BANK_ACCOUNT => ['account_holder_type', 'account_number', 'account_type', 'routing_number'],
+            PaymentTypes::BACS => ['account_number', 'sort_code'],
+            PaymentTypes::SEPA => ['iban'],
+            PaymentTypes::AU_BECS => ['account_number', 'bsb_number'],
+            PaymentTypes::NZ_BANK_ACCOUNT => ['account_holder_name', 'account_number', 'bank_code', 'branch_code', 'suffix'],
+            default => ['account_number', 'institution_number', 'transit_number'],
+        });
+        $name = TestBankAccounts::fromDetails($type, $given);
+        $details = (new BillingDetails)->with($params);
+        // The documentation of each type names what a debit needs.
+        $needed = match ($type) {
+            PaymentTypes::BANK_ACCOUNT => ['name'],
+            PaymentTypes::BACS => ['name', 'email', 'address'],
+            default => ['name', 'email'],
+        };
+        foreach ($needed as $part) {
+            if (! $details->has($part)) {
+                throw $params->unsupported("a payment method of type {$type} without billing_details[{$part}], which its payments need,");
+            }
+        }
+        $method = $this->makeCard($name, $account);
+        $method->billingDetails = $details;
+        $method->holder = ['account_holder_name' => $given->string('account_holder_name'), 'account_holder_type' => $given->string('account_holder_type'), 'account_type' => $given->string('account_type')];
+
+        return $method;
+    }
+
+    /**
+     * Stripe takes the number of a card only from accounts that may handle them.
+     *
+     * @link https://support.stripe.com/questions/enabling-access-to-raw-card-data-apis
+     */
+    private function makeFromNumber(?string $account, Parameters $params): PaymentMethod
+    {
+        $given = $params->nested('card', ['cvc', 'exp_month', 'exp_year', 'number']);
+        $number = (string) preg_replace('/[\s-]+/', '', $given->required('number'));
+        if (! AccountMethods::$takesCardNumbers) {
+            throw $given->unsupported('a card number, which Stripe refuses unless your account may handle them. Use a test token, such as tok_visa, or call acceptsCardNumbers(),');
+        }
+        if (! TestCards::isNumber($number)) {
+            throw StripeError::invalidCard('incorrect_number', 'number');
+        }
+        $cvc = $given->string('cvc');
+        if ($cvc !== null && preg_match('/^[0-9]{3,4}$/', $cvc) !== 1) {
+            throw StripeError::invalidCard('invalid_cvc', 'cvc');
+        }
+        $given->required('exp_month');
+        $given->required('exp_year');
+        $card = $this->makeCard(TestCards::fromNumber($number) ?? throw $given->unsupported('a card number that is none of the common ones on https://docs.stripe.com/testing#cards'), $account);
+        [$card->expiryMonth, $card->expiryYear] = $card->expiry($given);
+        $last4 = substr($number, -4);
+        $card->renewedAs = $last4 === TestCards::details($card->testCard)[1] ? null : $last4;
+        $card->billingDetails = (new BillingDetails)->with($params);
+
+        return $card;
+    }
+
+    /**
      * The card with this ID. The name of a test card, such as pm_card_visa, makes a new one.
      *
      * @link https://docs.stripe.com/testing

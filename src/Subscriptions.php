@@ -837,6 +837,9 @@ final readonly class Subscriptions implements Endpoints
             $subscription->paymentMethodTypes = null;
         } elseif ($settings->has('payment_method_types')) {
             $types = $settings->strings('payment_method_types');
+            foreach (array_filter($types, PaymentTypes::isSwitchedOff(...)) as $type) { // An invoice takes them. Checked in Stripe test mode on 2026-12-30.
+                throw StripeError::typeNotBilled($type, $settings->name('payment_method_types'));
+            }
             self::ensureTypes($types, $subscription->collectionMethod === 'send_invoice', $settings, $params);
             $subscription->paymentMethodTypes = $types;
         }

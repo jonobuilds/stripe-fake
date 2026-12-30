@@ -280,6 +280,16 @@ final class Checkout implements Deadlines, Endpoints
         if (isset($given['shipping_options']) && $mode !== 'payment') { // Checked in Stripe test mode on 2026-12-29.
             throw StripeError::refusedValue('shipping_options belong to mode=payment.');
         }
+        foreach (['payment_method_types', 'allowed_payment_method_types'] as $name) { // Checked in Stripe test mode on 2026-12-30.
+            $types = is_array($given[$name] ?? null) ? array_filter($given[$name], is_string(...)) : [];
+            $off = array_values(array_filter($types, PaymentTypes::isSwitchedOff(...)));
+            if ($off !== [] && $mode !== 'setup' && count($off) === count($types)) {
+                throw StripeError::refusedValue("None of the types in {$name} is switched on in your Stripe account.");
+            }
+            if ($off !== [] && ($name === 'payment_method_types' || count($off) === count($types))) {
+                throw $name === 'payment_method_types' ? StripeError::typeNotBilled($off[0], $name) : StripeError::allTypesSwitchedOff($name);
+            }
+        }
         $isInside = ! in_array($given['ui_mode'] ?? null, ['hosted', 'hosted_page', null], true);
         if (! $isInside && ! isset($given['success_url'])) {
             throw StripeError::missingParameter('success_url');
@@ -683,6 +693,9 @@ final class Checkout implements Deadlines, Endpoints
             $type = $isAccount ? TestBankAccounts::type($name) : $name;
         } else {
             throw new StripeFakeException("completes() takes the name of a test card, such as pm_card_visa, of a test bank account, such as pm_bacsDebit_success, or a type such as klarna, not '{$name}'.");
+        }
+        if (PaymentTypes::isSwitchedOff($type)) {
+            throw new StripeFakeException("The page of the Checkout Session {$session->id} does not have the payment method type {$type}, because the test switched it off.");
         }
         $named = $cart->given['payment_method_types'] ?? $cart->given['allowed_payment_method_types'] ?? null;
         if (is_array($named) && ! in_array($type, $named, true)) {

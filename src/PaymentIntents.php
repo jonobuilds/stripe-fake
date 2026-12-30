@@ -212,12 +212,13 @@ final class PaymentIntents implements Deadlines, Endpoints
             // Checked in Stripe test mode on 2026-12-28 with the card of another customer and one that was declined.
             throw $error->about($payment, $version);
         }
+        $isSame = $usage === $payment->setupFutureUsage;
         $payment->setupFutureUsage = $usage;
         $payment->types = $types->including($this->cardFor($payment)->type());
         $payment->shipping = $shipping;
         $this->tokens->wasUsed($sent, 'payment_intent', $payment->id);
 
-        return $this->attempt($payment, $params, $version, $isWaiting);
+        return $this->attempt($payment, $params, $version, $isWaiting, isSilent: $isWaiting && $isSame);
     }
 
     /** @link https://docs.stripe.com/api/payment_intents/update */
@@ -680,7 +681,7 @@ final class PaymentIntents implements Deadlines, Endpoints
     }
 
     /** @link https://docs.stripe.com/payments/paymentintents/lifecycle */
-    private function attempt(PaymentIntent $payment, Parameters $params, ApiVersion $version, bool $isWaiting = false): Response
+    private function attempt(PaymentIntent $payment, Parameters $params, ApiVersion $version, bool $isWaiting = false, bool $isSilent = false): Response
     {
         $card = $this->cardFor($payment);
         if ($card->isDetached) {
@@ -702,7 +703,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         // off_session does not stop the waiting, unless Stripe misses the return_url. Checked in Stripe test mode on 2026-12-30.
         $isOffSession = $params->boolean('off_session') && (! $isWaiting || (($payment->automaticPaymentMethods['allow_redirects'] ?? 'never') === 'always' && ! $params->has('return_url')));
         $isLost = $this->charge($payment, $isOffSession, $params->string('return_url'), $params, isWaiting: $isWaiting);
-        if (! $isWaiting || $payment->status !== 'requires_action') { // Stripe sends nothing about it again.
+        if (! $isSilent || $payment->status !== 'requires_action') { // Stripe says so again only when setup_future_usage changed. Checked in Stripe test mode on 2026-12-30.
             $this->announce($payment);
         }
 
@@ -1281,9 +1282,9 @@ final class PaymentIntents implements Deadlines, Endpoints
         $given = $params->string('payment_method');
         $data = null;
         if ($params->has('payment_method_data')) {
-            $data = $params->nested('payment_method_data', ['billing_details', 'fpx', 'type']);
+            $data = $params->nested('payment_method_data', ['billing_details', 'card', 'fpx', 'type', ...PaymentTypes::debits()]);
             $data->required('type');
-            $given = $given === null ? $data->oneOf('type', [PaymentTypes::CASH, ...RedirectMethods::types()]) : throw $params->unsupported('payment_method_data together with payment_method');
+            $given = $given === null ? $data->oneOf('type', [PaymentTypes::CARD, PaymentTypes::CASH, ...PaymentTypes::debits(), ...RedirectMethods::types()]) : throw $params->unsupported('payment_method_data together with payment_method');
         }
         if ($given === null) {
             $this->checkMandate($payment->paymentMethod, $params);
@@ -1295,7 +1296,7 @@ final class PaymentIntents implements Deadlines, Endpoints
             $method = match (true) {
                 $data === null => $this->vault->find($given, $payment->account, $params),
                 $given === PaymentTypes::CASH => $data->has('billing_details') ? throw $data->unsupported('billing_details with customer_balance') : $this->vault->makeCard($given, $payment->account),
-                default => $this->vault->makeRedirect($given, $payment->account, $data, $version),
+                default => $this->vault->makeFromDetails($given, $payment->account, $data, $version),
             };
             if ($payment->invoice !== null) {
                 if (! RedirectMethods::isKnown($method->type()) || $payment->setupFutureUsage !== null) { // An invoice that was sent can be paid in more ways.

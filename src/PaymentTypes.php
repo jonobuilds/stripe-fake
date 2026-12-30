@@ -55,8 +55,14 @@ final readonly class PaymentTypes
      * @param  list<string>  $types
      * @param  string|null  $namedBy  The parameter that named them, or null when that was left to Stripe.
      * @param  array<string, array<string, mixed>>  $wanted  By type.
+     * @param  list<string>|null  $allowed  What allowed_payment_method_types said, with those that are switched off.
      */
-    public function __construct(public array $types = [self::CARD], public ?string $namedBy = null, private array $wanted = []) {}
+    public function __construct(public array $types = [self::CARD], public ?string $namedBy = null, private array $wanted = [], public ?array $allowed = null) {}
+
+    public static function isSwitchedOff(string $type): bool
+    {
+        return in_array($type, AccountMethods::$switchedOff, true);
+    }
 
     /** @return list<string> Those whose money comes from a bank account days later. */
     public static function debits(): array
@@ -103,8 +109,11 @@ final readonly class PaymentTypes
         return $params->has('payment_method_types') ? 'payment_method_types' : ($params->has('allowed_payment_method_types') ? 'allowed_payment_method_types' : null);
     }
 
-    /** @param  list<string>  $supported */
-    public static function read(Parameters $params, array $supported): self
+    /**
+     * @param  list<string>  $supported
+     * @param  'payment'|'setup'  $kind
+     */
+    public static function read(Parameters $params, array $supported, string $kind = 'payment'): self
     {
         $name = self::parameter($params);
         if ($name === null) {
@@ -120,7 +129,18 @@ final readonly class PaymentTypes
             throw $params->unsupported($types === [] ? "an empty {$name}" : "{$name} with customer_balance and another type");
         }
 
-        return (new self($types, $name))->with($params);
+        // Checked in Stripe test mode on 2026-12-30.
+        $off = array_values(array_filter($types, self::isSwitchedOff(...)));
+        if ($off !== [] && $name === 'payment_method_types') {
+            throw StripeError::typeSwitchedOff($off[0], $kind);
+        }
+        $allowed = $name === 'allowed_payment_method_types' ? $types : null;
+        $types = array_values(array_diff($types, $off));
+        if ($types === []) {
+            throw StripeError::allTypesSwitchedOff();
+        }
+
+        return (new self($types, $name, allowed: $allowed))->with($params);
     }
 
     /** With what a later request wants instead. Stripe ignores the options of a type that the payment does not take. */
@@ -169,17 +189,22 @@ final readonly class PaymentTypes
             $wanted[self::CASH] = $this->transfer($given->nested(self::CASH, ['bank_transfer', 'funding_type']));
         }
 
-        return new self($this->types, $this->namedBy, array_map(fn (array $one): array => array_filter($one, fn (mixed $value): bool => $value !== null), $wanted));
+        return new self($this->types, $this->namedBy, array_map(fn (array $one): array => array_filter($one, fn (mixed $value): bool => $value !== null), $wanted), $this->allowed);
     }
 
     /**
      * With the type of a payment method that is used. Without named types, your settings in the Dashboard decide, and the fake takes it that
      * they allow what the application uses. Bank transfers have to be named.
      */
-    public function including(string $type): self
+    /** @param  'payment'|'setup'  $kind */
+    public function including(string $type, string $kind = 'payment'): self
     {
         if (in_array($type, $this->types, true)) {
             return $this;
+        }
+
+        if ($this->namedBy === null && self::isSwitchedOff($type)) {
+            throw StripeError::typeNotAllowed($type, $kind); // Checked in Stripe test mode on 2026-12-30.
         }
 
         return $this->namedBy === null && $type !== self::CASH

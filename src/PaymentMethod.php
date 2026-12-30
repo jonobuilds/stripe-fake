@@ -71,6 +71,9 @@ final class PaymentMethod
     /** The end of the number that the bank gave to the renewed card. */
     public ?string $renewedAs = null;
 
+    /** @var array<string, string|null> What the application said about a bank account that it named by number. Null when it was made from a token. */
+    public ?array $holder = null;
+
     public int $expiryMonth = 12;
 
     public int $expiryYear;
@@ -103,10 +106,40 @@ final class PaymentMethod
         };
     }
 
+    /**
+     * The month and year that the card has from now on. The codes come from Stripe test mode, checked on 2026-12-28.
+     *
+     * @return array{int, int}
+     */
+    public function expiry(Parameters $params): array
+    {
+        $month = $params->string('exp_month') ?? (string) $this->expiryMonth;
+        $year = $params->string('exp_year') ?? (string) $this->expiryYear;
+        foreach (['exp_month' => $month, 'exp_year' => $year] as $name => $value) {
+            if (preg_match('/^[0-9]{1,4}$/', $value) !== 1) {
+                throw $params->unsupported("the {$name} '{$value}'");
+            }
+        }
+        $year = (int) $year < 100 ? 2000 + (int) $year : (int) $year;
+        [$thisYear, $thisMonth] = [(int) date('Y', Clock::now()), (int) date('n', Clock::now())];
+        if ($year > $thisYear + 20) {
+            throw $params->unsupported("the exp_year {$year}, which is so far away that Stripe may refuse it");
+        }
+        if ($year < $thisYear) {
+            throw StripeError::invalidExpiry('year');
+        }
+        if ((int) $month < 1 || (int) $month > 12 || ($year === $thisYear && (int) $month < $thisMonth)) {
+            throw StripeError::invalidExpiry('month');
+        }
+
+        return [(int) $month, $year];
+    }
+
     /** Whether nobody has shown yet that this bank account is theirs. */
     public function isUnverified(): bool
     {
-        return TestBankAccounts::isUnverified($this->testCard) && ! $this->isVerified;
+        // One that is named by its number has to be verified in the United States. @link https://docs.stripe.com/payments/ach-direct-debit/accept-a-payment?payment-ui=direct-api
+        return ! $this->isVerified && (TestBankAccounts::isUnverified($this->testCard) || ($this->holder !== null && $this->type() === PaymentTypes::BANK_ACCOUNT));
     }
 
     /** @link https://docs.stripe.com/api/payment_methods/detach It is permanent. */

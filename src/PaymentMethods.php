@@ -50,20 +50,24 @@ final readonly class PaymentMethods implements Endpoints
     /** @link https://docs.stripe.com/api/payment_methods/create */
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::CREATE, ['allow_redisplay', 'billing_details', 'card', 'customer', 'metadata', 'type']);
+        $params = Parameters::read($request, $version, self::CREATE, ['allow_redisplay', 'billing_details', 'card', 'customer', 'metadata', 'type', ...PaymentTypes::debits()]);
         $params->required('type');
-        $type = $params->oneOf('type', [PaymentTypes::CARD, ...RedirectMethods::types()]) ?? PaymentTypes::CARD;
+        $type = $params->oneOf('type', [PaymentTypes::CARD, ...PaymentTypes::debits(), ...RedirectMethods::types()]) ?? PaymentTypes::CARD;
         if ($params->has('customer')) {
             throw StripeError::customerOfNewCard();
         }
         if ($type !== PaymentTypes::CARD) {
-            return new Response(200, $this->makeRedirect($type, $request, $params, $version)->toArray($version));
+            if ($params->has('card')) {
+                throw $params->unsupported("the card parameter for a payment method of type {$type}");
+            }
+
+            return $this->made($this->vault->makeFromDetails($type, $request->account(), $params, $version), $params, $version);
         }
         if (! $params->has('card')) {
             throw StripeError::missingParameter('card');
         }
         if (array_key_exists('number', $params->map('card'))) {
-            throw $params->unsupported('a card number. Use a test token, such as tok_visa,');
+            return $this->made($this->vault->makeFromDetails($type, $request->account(), $params, $version), $params, $version);
         }
         $token = $params->nested('card', ['token'])->required('token');
         $testCard = TestCards::fromToken($token) ?? throw $params->unsupported("the token '{$token}'");
@@ -79,17 +83,12 @@ final readonly class PaymentMethods implements Endpoints
         return new Response(200, $card->toArray($version));
     }
 
-    /** A payment method that has no details of its own before the customer uses it. */
-    private function makeRedirect(string $type, RecordedRequest $request, Parameters $params, ApiVersion $version): PaymentMethod
+    private function made(PaymentMethod $method, Parameters $params, ApiVersion $version): Response
     {
-        if ($params->has('card')) {
-            throw $params->unsupported("the card parameter for a payment method of type {$type}");
-        }
-        $method = $this->vault->makeRedirect($type, $request->account(), $params, $version);
         $method->allowRedisplay = $params->oneOf('allow_redisplay', self::REDISPLAY) ?? $method->allowRedisplay;
         $method->metadata = Metadata::merge([], $params->map('metadata'));
 
-        return $method;
+        return new Response(200, $method->toArray($version));
     }
 
     /** @link https://docs.stripe.com/api/payment_methods/update */
@@ -104,7 +103,7 @@ final readonly class PaymentMethods implements Endpoints
             throw $params->unsupported("the card parameter for a payment method of type {$card->type()}");
         }
         // Everything is read before anything changes, so that a refused update leaves the card as it was.
-        [$month, $year] = $this->expiry($card, $params->nested('card', ['exp_month', 'exp_year']));
+        [$month, $year] = $card->expiry($params->nested('card', ['exp_month', 'exp_year']));
         $billingDetails = $card->billingDetails->with($params);
         $redisplay = $params->oneOf('allow_redisplay', self::REDISPLAY) ?? $card->allowRedisplay;
         $metadata = $params->metadata();
@@ -203,34 +202,5 @@ final readonly class PaymentMethods implements Endpoints
         if ($customer === null || $customer->isDeleted) {
             throw StripeError::noSuchCustomer($id);
         }
-    }
-
-    /**
-     * The month and year that the card has from now on. The codes come from Stripe test mode, checked on 2026-12-28.
-     *
-     * @return array{int, int}
-     */
-    private function expiry(PaymentMethod $card, Parameters $params): array
-    {
-        $month = $params->string('exp_month') ?? (string) $card->expiryMonth;
-        $year = $params->string('exp_year') ?? (string) $card->expiryYear;
-        foreach (['exp_month' => $month, 'exp_year' => $year] as $name => $value) {
-            if (preg_match('/^[0-9]{1,4}$/', $value) !== 1) {
-                throw $params->unsupported("the {$name} '{$value}'");
-            }
-        }
-        $year = (int) $year < 100 ? 2000 + (int) $year : (int) $year;
-        [$thisYear, $thisMonth] = [(int) date('Y', Clock::now()), (int) date('n', Clock::now())];
-        if ($year > $thisYear + 20) {
-            throw $params->unsupported("the exp_year {$year}, which is so far away that Stripe may refuse it");
-        }
-        if ($year < $thisYear) {
-            throw StripeError::invalidExpiry('year');
-        }
-        if ((int) $month < 1 || (int) $month > 12 || ($year === $thisYear && (int) $month < $thisMonth)) {
-            throw StripeError::invalidExpiry('month');
-        }
-
-        return [(int) $month, $year];
     }
 }

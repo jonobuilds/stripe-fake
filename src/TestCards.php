@@ -192,6 +192,20 @@ final class TestCards
         return ['offline_pin_cvm' => 'offline_pin', 'online_pin_cvm' => 'online_pin'][$name] ?? null;
     }
 
+    /** @link https://docs.stripe.com/testing#invalid-data "a card number that fails the Luhn check" */
+    public static function isNumber(string $number): bool
+    {
+        if (preg_match('/^[0-9]{12,19}$/', $number) !== 1) {
+            return false;
+        }
+        $sum = 0;
+        foreach (str_split(strrev($number)) as $place => $digit) {
+            $sum += $place % 2 === 0 ? (int) $digit : array_sum(str_split((string) ((int) $digit * 2)));
+        }
+
+        return $sum % 10 === 0;
+    }
+
     /** The name of the test card with this number, or null. */
     public static function fromNumber(string $number): ?string
     {

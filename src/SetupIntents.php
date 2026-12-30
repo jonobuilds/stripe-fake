@@ -74,7 +74,7 @@ final class SetupIntents implements Endpoints
                 throw StripeError::rule('A direction is inbound or outbound.', "flow_directions[{$place}]"); // Checked in Stripe test mode on 2026-12-29.
             }
         }
-        $setup->types = $this->types(PaymentTypes::read($params, array_values(array_diff(PaymentTypes::known(), [PaymentTypes::CASH]))), $params);
+        $setup->types = $this->types(PaymentTypes::read($params, array_values(array_diff(PaymentTypes::known(), [PaymentTypes::CASH])), 'setup'), $params);
         foreach ($setup->types->namedBy === null ? [] : $setup->types->types as $type) {
             self::ensureSaves($type, $setup->usage, $params, $setup->types->namedBy);
         }
@@ -595,7 +595,7 @@ final class SetupIntents implements Endpoints
     {
         $method = $this->vault->find($id, $setup->account, $params);
         self::ensureSaves($method->type(), $setup->usage, $params);
-        $setup->types = $setup->types->including($method->type());
+        $setup->types = $setup->types->including($method->type(), 'setup');
 
         return $this->vault->useCard($method->id, $customer, $setup->account, $params)->id;
     }
@@ -604,11 +604,11 @@ final class SetupIntents implements Endpoints
     {
         $given = $params->string('payment_method');
         if ($params->has('payment_method_data')) {
-            $data = $params->nested('payment_method_data', ['billing_details', 'type']);
+            $data = $params->nested('payment_method_data', ['billing_details', 'card', 'type', ...PaymentTypes::debits()]);
             $data->required('type');
-            $type = $given === null ? $data->oneOf('type', RedirectMethods::types()) : throw $params->unsupported('payment_method_data together with payment_method');
+            $type = $given === null ? $data->oneOf('type', [PaymentTypes::CARD, ...PaymentTypes::debits(), ...RedirectMethods::types()]) : throw $params->unsupported('payment_method_data together with payment_method');
             self::ensureSaves((string) $type, $setup->usage, $params);
-            $given = $this->vault->makeRedirect((string) $type, $setup->account, $data, $version)->id;
+            $given = $this->vault->makeFromDetails((string) $type, $setup->account, $data, $version)->id;
         }
         if ($given !== null) {
             if ($given !== $setup->paymentMethod) {

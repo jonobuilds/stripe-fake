@@ -185,6 +185,36 @@ final class TestBankAccounts
         return null;
     }
 
+    /**
+     * The name of the test account that an application describes with its number and its bank, as in payment_method_data.
+     *
+     * @link https://docs.stripe.com/testing#non-card-payments
+     */
+    public static function fromDetails(string $type, Parameters $given): string
+    {
+        // Stripe's own banks for tests.
+        $bank = match ($type) {
+            PaymentTypes::BANK_ACCOUNT => ['routing_number' => '110000000'],
+            PaymentTypes::BACS => ['sort_code' => '108800'],
+            PaymentTypes::SEPA => [],
+            PaymentTypes::AU_BECS => ['bsb_number' => '000000'],
+            PaymentTypes::NZ_BANK_ACCOUNT => ['bank_code' => '11', 'branch_code' => '0000'],
+            default => throw $given->unsupported("the number of a bank account for {$type}, which the customer has to verify,"),
+        };
+        if ($type === PaymentTypes::BANK_ACCOUNT) {
+            $given->required('account_holder_type');
+            $given->oneOf('account_holder_type', ['company', 'individual']);
+            $given->oneOf('account_type', ['checking', 'savings']);
+        }
+        $read = fn (string $name): string => strtoupper((string) preg_replace('/[\s-]+/', '', $given->required($name)));
+        $number = $read($type === PaymentTypes::SEPA ? 'iban' : 'account_number').($type === PaymentTypes::NZ_BANK_ACCOUNT ? $read('suffix') : '');
+        $isTheirs = array_map($read, array_combine(array_keys($bank), array_keys($bank))) === $bank;
+        /** @var array<string, array<array-key, string>> $all */
+        $all = require __DIR__.'/test-account-numbers.php';
+
+        return ($isTheirs ? $all[$type][$number] ?? null : null) ?? throw $given->unsupported('a bank account that is none of those on https://docs.stripe.com/testing#non-card-payments');
+    }
+
     /** @return array<string, string> The accounts that a customer can choose, with what comes of a debit. */
     public static function choices(string $type): array
     {
@@ -355,12 +385,12 @@ final class TestBankAccounts
             case PaymentTypes::AU_BECS:
                 return ['bsb_number' => '000000', 'fingerprint' => $account->fingerprint(), 'last4' => $last4];
             case PaymentTypes::NZ_BANK_ACCOUNT:
-                return ['account_holder_name' => null, 'bank_code' => '11', 'bank_name' => 'STRIPE TEST BANK', 'branch_code' => '0000', 'last4' => $last4, 'suffix' => self::NZ_SUFFIXES[$last4] ?? '000'];
+                return ['account_holder_name' => $account->holder['account_holder_name'] ?? null, 'bank_code' => '11', 'bank_name' => 'STRIPE TEST BANK', 'branch_code' => '0000', 'last4' => $last4, 'suffix' => self::NZ_SUFFIXES[$last4] ?? '000'];
         }
 
         return [
-            'account_holder_type' => 'individual',
-            'account_type' => 'checking',
+            'account_holder_type' => $account->holder['account_holder_type'] ?? 'individual',
+            'account_type' => $account->holder['account_type'] ?? 'checking',
             'bank_name' => 'STRIPE TEST BANK',
             'fingerprint' => $account->fingerprint(),
             'last4' => self::ACCOUNTS[$name][0],

@@ -100,6 +100,7 @@ final class StripeFake
 
         ChargeLimits::acceptSmall(false);
         ChargeLimits::allowOvercapture(null);
+        AccountMethods::reset();
         Settlement::reset();
         $previous = self::currentClient('httpClient', '_httpClient');
         $previousStreaming = self::currentClient('streamingHttpClient', '_streamingHttpClient');
@@ -1012,6 +1013,34 @@ final class StripeFake
     public function allowsOvercapture(float $percentage): void
     {
         ChargeLimits::allowOvercapture($percentage);
+    }
+
+    /**
+     * Your account may send the numbers of cards to Stripe, which most may not. From now on the fake takes those of Stripe's common test cards.
+     *
+     * @link https://support.stripe.com/questions/enabling-access-to-raw-card-data-apis
+     */
+    public function acceptsCardNumbers(): void
+    {
+        AccountMethods::$takesCardNumbers = true;
+    }
+
+    /**
+     * These payment methods are not switched on in your account. From now on payments, setups, subscriptions and Checkout refuse them. The fake
+     * takes every other one that it knows.
+     *
+     * @link https://dashboard.stripe.com/settings/payment_methods
+     *
+     * @param  string  ...$types  Such as klarna and sepa_debit. A second call replaces those of the first one.
+     */
+    public function switchesOff(string ...$types): void
+    {
+        foreach ($types as $type) {
+            if ($type === PaymentTypes::CARD || ! in_array($type, PaymentTypes::known(), true)) {
+                throw new StripeFakeException("switchesOff() takes types of payment methods, such as klarna and sepa_debit, and not '{$type}'.");
+            }
+        }
+        AccountMethods::$switchedOff = array_values($types);
     }
 
     /**

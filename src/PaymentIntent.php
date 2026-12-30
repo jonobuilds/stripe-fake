@@ -301,7 +301,7 @@ final class PaymentIntent
         $shown = Specification::only('payment_intent', [
             'id' => $this->id,
             'object' => 'payment_intent',
-            'allowed_payment_method_types' => $this->types->namedBy === 'allowed_payment_method_types' ? $this->types->types : null, // Checked in Stripe test mode on 2026-12-29.
+            'allowed_payment_method_types' => $this->types->allowed, // Checked in Stripe test mode on 2026-12-29.
             'amount' => $this->amount,
             'amount_capturable' => $this->amountCapturable,
             'amount_details' => [...$this->amountDetails, 'tip' => $this->tip === null ? new stdClass : ['amount' => $this->tip]],
