@@ -244,6 +244,19 @@ final class ScheduleStories
                 self::waitUntilNothingIsCollected($story, (string) $stripe->subscriptionSchedules->retrieve($id)->subscription);
                 self::look($story, 'after that', $id);
             },
+            'change some settings of a schedule' => function (Story $story): void {
+                $of = $story->stripe->subscriptionSchedules;
+                $id = $of->create(['customer' => $story->customer(), 'start_date' => time() + 5 * 86400, 'default_settings' => ['description' => 'Pro'], 'phases' => [self::phase(SubscriptionScenarios::price($story->stripe))]])->id;
+                foreach ([
+                    'by invoice' => ['collection_method' => 'send_invoice', 'invoice_settings' => ['days_until_due' => 9]],
+                    'more days' => ['invoice_settings' => ['days_until_due' => 14]],
+                    ...(Version::isBefore('2023-10-16') ? [] : ['issuer' => ['invoice_settings' => ['issuer' => ['type' => 'self']]]]),
+                    'another description' => ['description' => 'Team'],
+                    ...(Version::isBefore('2026-08-26.dahlia') ? [] : ['footer' => ['invoice_settings' => ['footer' => 'Thanks']], 'days after that' => ['invoice_settings' => ['days_until_due' => 5]]]),
+                ] as $step => $settings) {
+                    $story->tell($step, fn () => $of->update($id, ['default_settings' => $settings]));
+                }
+            },
             'change a schedule' => function (Story $story): void {
                 $stripe = $story->stripe;
                 $customer = $story->customer();

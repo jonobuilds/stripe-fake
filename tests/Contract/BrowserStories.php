@@ -106,6 +106,15 @@ final class BrowserStories
                 $paid = $story->tell('paid', fn () => $without($sessions->retrieve($session->id, ['expand' => ['subscription', 'invoice']])));
                 $story->follow($paid->customer);
             },
+            ...(Version::isBefore('2023-10-16') ? [] : ['payment link that takes one payment' => function (Story $story): void {
+                $of = $story->stripe->paymentLinks;
+                $price = $story->stripe->prices->create(['currency' => 'usd', 'unit_amount' => 1500, 'product_data' => ['name' => 'Mug']])->id;
+                $link = $of->create(['line_items' => [['price' => $price, 'quantity' => 1]], 'restrictions' => ['completed_sessions' => ['limit' => 1]], 'after_completion' => ['type' => 'redirect', 'redirect' => ['url' => 'https://example.com/thanks']]]);
+                $story->paysOnPage($link, [[self::PAYS, null]]);
+                $story->tell('paid', fn () => $of->retrieve($link->id));
+                $story->tell('another limit', fn () => $of->update($link->id, ['restrictions' => ['completed_sessions' => ['limit' => 2]]]));
+                $story->remove(fn () => $of->update($link->id, ['active' => false]));
+            }]),
             'checkout page that makes a customer' => function (Story $story) use ($mugs, $without): void {
                 $sessions = $story->stripe->checkout->sessions;
                 $session = $sessions->create(['mode' => 'payment', 'line_items' => [$mugs], 'customer_creation' => 'always'] + self::THANKS);

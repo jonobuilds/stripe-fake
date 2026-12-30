@@ -92,6 +92,10 @@ final class SubscriptionSchedules implements Endpoints
         $this->ensureTaxFits($schedule->values, $owner, $start);
         $this->library->add($schedule);
         if ($start > $now) {
+            $before = clone $owner;
+            $currency = self::phasesOf($schedule)[0]['currency'] ?? null;
+            $owner->currency = is_string($currency) ? $currency : $owner->currency; // Checked in Stripe test mode on 2026-12-30.
+            $this->events->changed('customer.updated', $before, $owner);
             $this->events->record('subscription_schedule.created', $schedule);
         } else {
             $this->begin($schedule, $now, $version);
@@ -115,7 +119,7 @@ final class SubscriptionSchedules implements Endpoints
         return new Record('subscription_schedule', Id::make('sub_sched'), $account, [
             'billing_mode' => $mode->toArray($now),
             'customer' => $customer,
-            'default_settings' => Input::merge([
+            'default_settings' => Input::mergeInside([
                 'automatic_tax' => self::tax(null),
                 'billing_cycle_anchor' => 'automatic',
                 'collection_method' => 'charge_automatically',
@@ -226,7 +230,8 @@ final class SubscriptionSchedules implements Endpoints
         if ($this->subscription($schedule)?->resumption !== null) { // Checked in Stripe test mode on 2026-12-30.
             throw StripeError::billingRule('The subscription of this schedule waits for its payment to go on. Pay or void that invoice first.');
         }
-        $values = Input::merge($schedule->values, array_intersect_key($given, ['default_settings' => 1, 'metadata' => 1]));
+        $values = Input::merge($schedule->values, array_intersect_key($given, ['metadata' => 1]));
+        $values['default_settings'] = Input::mergeInside($schedule->map('default_settings'), self::named($given['default_settings'] ?? null));
         $values['end_behavior'] = $given['end_behavior'] ?? $values['end_behavior'];
         if (isset($given['phases'])) {
             $values['phases'] = $this->newPhases($schedule, self::entries($given['phases']), $now, $request, $version);
