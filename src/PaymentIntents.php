@@ -1127,7 +1127,7 @@ final class PaymentIntents implements Deadlines, Endpoints
             throw StripeError::missingMandate($account->type()); // The payment stays as it was. Checked in Stripe test mode on 2026-12-30.
         }
         if ($account->isUnverified()) {
-            $payment->waitForBank(NextAction::verify($payment->id));
+            $payment->waitForBank(NextAction::verify($payment->id, $account->type() === PaymentTypes::ACSS));
         } elseif ($refusal !== null) {
             $this->vault->wasDeclined($account->id);
             $payment->decline($refusal['error'], $account);

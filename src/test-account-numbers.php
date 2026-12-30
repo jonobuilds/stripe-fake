@@ -73,6 +73,11 @@ return [
         '000333333335' => 'pm_usBankAccount_debitNotAuthorized', '000555555559' => 'pm_usBankAccount_dispute', '000666666661' => 'pm_usBankAccount_failMicrodeposits',
         '000777777771' => 'pm_usBankAccount_weeklyLimitExceeded',
     ],
+    'acss_debit' => [ // https://docs.stripe.com/payments/acss-debit/accept-a-payment?payment-ui=direct-api#test-account-numbers
+        '000123456789' => 'pm_acssDebit_success', '000222222227' => 'pm_acssDebit_insufficientFunds', '000666666661' => 'pm_acssDebit_failMicrodeposits',
+        '000777777771' => 'pm_acssDebit_exceedsWeeklyLimit', '000888888881' => 'pm_acssDebit_exceedsTransactionLimit', '900123456789' => 'pm_acssDebit_success',
+        '900222222227' => 'pm_acssDebit_insufficientFunds',
+    ],
     'bacs_debit' => [
         '00012345' => 'pm_bacsDebit_success', '00033333' => 'pm_bacsDebit_mandateRefused', '12121212' => 'pm_bacsDebit_exceedsTransactionLimit',
         '22222227' => 'pm_bacsDebit_insufficientFunds', '33333335' => 'pm_bacsDebit_debitNotAuthorized', '34343434' => 'pm_bacsDebit_exceedsWeeklyLimit',

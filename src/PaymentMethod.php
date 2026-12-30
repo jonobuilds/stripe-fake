@@ -153,8 +153,10 @@ final class PaymentMethod
     /** Whether nobody has shown yet that this bank account is theirs. */
     public function isUnverified(): bool
     {
-        // One that is named by its number has to be verified in the United States. @link https://docs.stripe.com/payments/ach-direct-debit/accept-a-payment?payment-ui=direct-api
-        return ! $this->isVerified && (TestBankAccounts::isUnverified($this->testCard) || ($this->holder !== null && $this->type() === PaymentTypes::BANK_ACCOUNT));
+        // One that is named by its number has to be verified in the United States and in Canada.
+        // @link https://docs.stripe.com/payments/ach-direct-debit/accept-a-payment?payment-ui=direct-api
+        // @link https://docs.stripe.com/payments/acss-debit/accept-a-payment?payment-ui=direct-api
+        return ! $this->isVerified && (TestBankAccounts::isUnverified($this->testCard) || ($this->holder !== null && in_array($this->type(), [PaymentTypes::BANK_ACCOUNT, PaymentTypes::ACSS], true)));
     }
 
     /** @link https://docs.stripe.com/api/payment_methods/detach It is permanent. */

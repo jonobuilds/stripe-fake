@@ -586,7 +586,7 @@ final class SetupIntents implements Endpoints
         } elseif ($leaves) {
             $setup->requireAction(null, NextAction::leave($type, $setup->id, $params->string('return_url')));
         } elseif ($account->isUnverified()) {
-            $setup->waitForMicrodeposits();
+            $setup->waitForMicrodeposits($type === PaymentTypes::ACSS);
         } else {
             $this->succeed($setup);
         }

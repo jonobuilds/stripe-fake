@@ -250,7 +250,7 @@ final readonly class Customers implements Endpoints
         // The same name twice in one request means the same card. Checked in Stripe test mode on 2026-12-28.
         $id = is_string($given) ? $given : throw $params->unsupported('a nested value for invoice_settings[default_payment_method]');
         // A test card is a new one, which no customer has yet. Checked in Stripe test mode on 2026-12-30.
-        $card = $this->vault->card($attached[$id] ?? $id) ?? (TestCards::isKnown($id) || TestBankAccounts::isKnown($id) ? $this->vault->makeCard($id, $customer->account) : null);
+        $card = $this->vault->card($attached[$id] ?? $id) ?? (TestCards::isKnown($id) || TestBankAccounts::isNamed($id) ? $this->vault->makeCard($id, $customer->account) : null);
         if ($card === null) {
             throw StripeError::noSuchPaymentMethod($id, param: 'invoice_settings[default_payment_method]');
         }

@@ -160,7 +160,7 @@ final readonly class Browser
         if ($method === null && $payment->paymentMethod === null && RedirectMethods::isKnown($type)) {
             $method = $type; // The only way to pay, or the first one.
         }
-        if ($method !== null && ! TestCards::isKnown($method) && ! TestBankAccounts::isKnown($method) && ! RedirectMethods::isKnown($method)) {
+        if ($method !== null && ! TestCards::isKnown($method) && ! TestBankAccounts::isNamed($method) && ! RedirectMethods::isKnown($method)) {
             throw new StripeFakeException("'{$method}' is no way to pay that browser() knows. Use the name of a test card or a test account, or one of: ".implode(', ', RedirectMethods::types()).'.');
         }
         if ($type === PaymentTypes::CASH) {

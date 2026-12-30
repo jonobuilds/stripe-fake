@@ -45,7 +45,7 @@ final readonly class BrowserSetup
      */
     public function savesBankAccount(string $account): void
     {
-        if (! TestBankAccounts::isKnown($account) || TestBankAccounts::isUnverified($account)) {
+        if (! TestBankAccounts::isNamed($account) || TestBankAccounts::isUnverified($account)) {
             throw new StripeFakeException("'{$account}' is no bank account that browserSetup() can save. Use one such as ".implode(', ', TestBankAccounts::SUCCESS).'.');
         }
         $setup = $this->start($account);

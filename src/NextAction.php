@@ -17,14 +17,15 @@ final class NextAction
      *
      * @link https://docs.stripe.com/payments/ach-direct-debit/accept-a-payment#verify-with-microdeposits
      *
+     * @param  bool  $isInCanada  Where the customer looks for two amounts, and not for a code.
      * @return array<string, mixed>
      */
-    public static function verify(string $id): array
+    public static function verify(string $id, bool $isInCanada): array
     {
         return ['type' => 'verify_with_microdeposits', 'verify_with_microdeposits' => [
             'arrival_date' => (new DateTimeImmutable('@'.Clock::now()))->setTimezone(new DateTimeZone('America/Los_Angeles'))->modify('next weekday')->setTime(0, 0)->getTimestamp(),
             'hosted_verification_url' => "https://stripe-fake.invalid/microdeposits/{$id}",
-            'microdeposit_type' => 'descriptor_code',
+            'microdeposit_type' => $isInCanada ? 'amounts' : 'descriptor_code',
         ]];
     }
 

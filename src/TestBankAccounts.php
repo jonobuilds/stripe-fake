@@ -42,6 +42,9 @@ final class TestBankAccounts
     /** It waits for microdeposits. By itself it fails a few seconds later, but until then they can be confirmed. */
     private const UNVERIFIED = 'pm_usBankAccount_failMicrodeposits';
 
+    /** The same for Canada, where only its number names it. */
+    private const UNVERIFIED_IN_CANADA = 'pm_acssDebit_failMicrodeposits';
+
     /** Radar blocks it. */
     private const RISKY = 'pm_usBankAccount_riskLevelHighest';
 
@@ -108,6 +111,13 @@ final class TestBankAccounts
         'pm_nzBankAccount_referToCustomer' => ['8888', 'refer_to_customer'],
     ];
 
+    /** Accounts that Stripe knows by their number only. @link https://docs.stripe.com/payments/acss-debit/accept-a-payment?payment-ui=direct-api#test-account-numbers */
+    private const BY_NUMBER = [
+        self::UNVERIFIED_IN_CANADA => ['6661', null],
+        'pm_acssDebit_exceedsWeeklyLimit' => ['7771', null],
+        'pm_acssDebit_exceedsTransactionLimit' => ['8881', null],
+    ];
+
     /** The names of SEPA accounts end in one of these: the bank, the branch, and the last four digits for each of the first five results below. */
     private const SEPA_COUNTRIES = [
         'at' => ['19043', '', '3201', '3202', '3204', '3205', '3203'], 'be' => ['510', '', '7061', '7034', '7064', '7065', '7063'],
@@ -152,7 +162,14 @@ final class TestBankAccounts
         'refer_to_customer' => 'The bank refused the debit. Ask the customer to talk to their bank.',
     ];
 
+    /** Whether it is one of these accounts, also one that an application cannot name. */
     public static function isKnown(string $name): bool
+    {
+        return isset(self::BY_NUMBER[$name]) || self::isNamed($name);
+    }
+
+    /** Whether an application can send this name in place of a payment method. */
+    public static function isNamed(string $name): bool
     {
         return isset(self::ACCOUNTS[$name]) || self::sepa($name) !== null;
     }
@@ -200,7 +217,7 @@ final class TestBankAccounts
             PaymentTypes::SEPA => [],
             PaymentTypes::AU_BECS => ['bsb_number' => '000000'],
             PaymentTypes::NZ_BANK_ACCOUNT => ['bank_code' => '11', 'branch_code' => '0000'],
-            default => throw $given->unsupported("the number of a bank account for {$type}, which the customer has to verify,"),
+            default => ['institution_number' => '000', 'transit_number' => '11000'],
         };
         if ($type === PaymentTypes::BANK_ACCOUNT) {
             $given->required('account_holder_type');
@@ -240,7 +257,7 @@ final class TestBankAccounts
 
     public static function isUnverified(string $name): bool
     {
-        return $name === self::UNVERIFIED;
+        return $name === self::UNVERIFIED || $name === self::UNVERIFIED_IN_CANADA;
     }
 
     /** Whether nobody ever says how a debit of this account ends. */
@@ -278,7 +295,7 @@ final class TestBankAccounts
         $type = ['payment_method_type' => self::type($name)];
         $score = self::type($name) === PaymentTypes::BACS ? [] : ['risk_score' => 20];
 
-        return match (isset(self::ACCOUNTS[$name]) || self::sepa($name) !== null ? $result : '') {
+        return match (self::isKnown($name) ? $result : '') {
             'exceedsTransactionLimit', 'exceedsWeeklyTransactionLimit' => [
                 'error' => ['type' => 'invalid_request_error', 'code' => 'charge_exceeds_transaction_limit', 'message' => 'The amount is more than this bank account can pay at once.', 'param' => 'amount'] + $type,
                 'outcome' => ['reason' => 'source_payment_too_large', 'risk_level' => 'not_assessed', 'seller_message' => 'The amount is more than this bank account can pay at once.', 'type' => 'invalid'],
@@ -383,7 +400,7 @@ final class TestBankAccounts
             return ['fingerprint' => $account->fingerprint(), 'last4' => self::ACCOUNTS[$name][0], 'sort_code' => '108800']; // Stripe's own sort code for tests.
         }
 
-        $last4 = self::ACCOUNTS[$name][0] ?? '';
+        $last4 = (self::ACCOUNTS[$name] ?? self::BY_NUMBER[$name] ?? [''])[0];
         switch (self::type($name)) { // Stripe's own banks for tests.
             case PaymentTypes::ACSS:
                 return ['bank_name' => 'STRIPE TEST BANK', 'fingerprint' => $account->fingerprint(), 'institution_number' => '000', 'last4' => $last4, 'transit_number' => '11000'];

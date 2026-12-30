@@ -683,7 +683,7 @@ final class Checkout implements Deadlines, Endpoints
         if ($this->savedCard($name, $session) !== null) {
             return;
         }
-        $isAccount = TestBankAccounts::isKnown($name);
+        $isAccount = TestBankAccounts::isNamed($name);
         if (TestCards::isKnown($name) && ! $isAccount) {
             $type = PaymentTypes::CARD;
             if (TestCards::decline($name) !== null) {

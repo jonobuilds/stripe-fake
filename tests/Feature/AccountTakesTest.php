@@ -7,6 +7,7 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
+use Stripe\PaymentIntent;
 
 // What the account of a test may do: capture more than a hold, send numbers, and which payment methods it has.
 
@@ -103,8 +104,40 @@ it('stops at the number of a real bank account, without repeating it', function 
 })->with([
     'another IBAN' => ['sepa_debit', ['iban' => 'DE89370400440532013999'], 'docs.stripe.com/testing'],
     'another sort code' => ['bacs_debit', ['account_number' => '00012345', 'sort_code' => '200000'], 'docs.stripe.com/testing'],
-    'Canada' => ['acss_debit', ['account_number' => '000123456789', 'institution_number' => '000', 'transit_number' => '11000'], 'acss_debit'],
+    'another bank in Canada' => ['acss_debit', ['account_number' => '000123456789', 'institution_number' => '001', 'transit_number' => '11000'], 'docs.stripe.com/testing'],
 ]);
+
+/** A payment by the number of a test account in Canada. */
+function canadianDebit(string $number): PaymentIntent
+{
+    return stripe()->paymentIntents->create(['amount' => 1000, 'currency' => 'cad', 'confirm' => true, 'payment_method_data' => byNumber('acss_debit', ['account_number' => $number, 'institution_number' => '000', 'transit_number' => '11000']), 'payment_method_options' => ['acss_debit' => ['mandate_options' => ['payment_schedule' => 'sporadic', 'transaction_type' => 'personal']]], 'mandate_data' => ['customer_acceptance' => ['type' => 'online', 'online' => ['ip_address' => '127.0.0.1', 'user_agent' => 'Safari']]]] + methodTypes('acss_debit'));
+}
+
+// https://docs.stripe.com/payments/acss-debit/accept-a-payment?payment-ui=direct-api#test-account-numbers
+it('takes the number of a test account in Canada once it is verified', function (string $number, bool $pays) {
+    $payment = canadianDebit($number);
+    expect([$payment->status, $payment->next_action->verify_with_microdeposits->microdeposit_type])->toBe(['requires_action', 'amounts'])
+        ->and(stripe()->paymentIntents->verifyMicrodeposits($payment->id, ['amounts' => [32, 45]])->status)->toBe('processing');
+    $this->fake->timePasses('7 days');
+
+    expect(stripe()->paymentIntents->retrieve($payment->id)->status)->toBe($pays ? 'succeeded' : 'requires_payment_method');
+})->with([['000123456789', true], ['900123456789', true], ['000222222227', false], ['900222222227', false]]);
+
+it('keeps to the limits of a test account in Canada', function (string $number, string $code) {
+    $payment = canadianDebit($number);
+    stripe()->paymentIntents->verifyMicrodeposits($payment->id, ['amounts' => [32, 45]]);
+    $after = stripe()->paymentIntents->retrieve($payment->id);
+
+    expect([$after->status, $after->last_payment_error->code])->toBe(['requires_payment_method', $code]);
+})->with([['000777777771', 'charge_exceeds_source_limit'], ['000888888881', 'charge_exceeds_transaction_limit']]);
+
+it('lets a customer in Canada try three times', function () {
+    $payment = canadianDebit('000123456789');
+    $try = fn () => thrownBy(fn () => stripe()->paymentIntents->verifyMicrodeposits($payment->id, ['amounts' => [1, 2]]))->getStripeCode();
+
+    expect([$try(), $try(), $try()])->toBe(['payment_method_microdeposit_verification_amounts_mismatch', 'payment_method_microdeposit_verification_amounts_mismatch', 'payment_method_microdeposit_verification_attempts_exceeded'])
+        ->and(refusal(fn () => stripe()->paymentIntents->create(['amount' => 1000, 'currency' => 'cad', 'payment_method' => 'pm_acssDebit_exceedsWeeklyLimit'] + methodTypes('acss_debit'))))->toBe([400, 'resource_missing', 'payment_method']);
+});
 
 // https://docs.stripe.com/testing#cards
 it('takes the numbers of test cards once the account may send them', function () {

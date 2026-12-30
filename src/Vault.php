@@ -256,7 +256,7 @@ final class Vault
      */
     public function find(string $id, ?string $account, Parameters $params, bool $isInPath = false): PaymentMethod
     {
-        if (TestCards::isKnown($id) || TestBankAccounts::isKnown($id)) {
+        if (TestCards::isKnown($id) || TestBankAccounts::isNamed($id)) {
             return $this->makeCard($id, $account);
         }
         $card = $this->card($id);
