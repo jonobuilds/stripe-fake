@@ -90,6 +90,14 @@ final class StripeError extends Exception
         return new self($status, ($code === null ? [] : ['code' => $code]) + ['message' => $message] + $more);
     }
 
+    /** An account whose losses Stripe bears, or that does no business with you. Checked in Stripe test mode on 2026-12-30. */
+    public static function rejectionNotPermitted(): self
+    {
+        return self::belowV2(400, 'account_rejection_not_permitted', 'This account is not eligible for rejection. Review the account eligibility requirements before retrying.', [
+            'doc_url' => 'https://docs.stripe.com/error-codes/account-rejection-not-permitted',
+        ]);
+    }
+
     /** Below /v2. Checked in Stripe test mode on 2026-12-29. */
     public static function notFound(string $kind, string $id): self
     {

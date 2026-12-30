@@ -642,8 +642,7 @@ describe('changes around payouts below v2', function () {
             ->and(belowV2('post', MONEY_BELOW_V2."/transactions/{$transaction['id']}", ['description' => 'Rent'])['description'])->toBe('Rent')
             ->and(belowV2('get', MONEY_BELOW_V2.'/transactions?flow=outbound_payment')['data'])->toBe([])
             ->and(belowV2('get', MONEY_BELOW_V2.'/adjustments')['data'])->toBe([])
-            ->and(fn () => belowV2('get', MONEY_BELOW_V2.'/financial_accounts?limit=21'))->toThrow(UnsupportedRequest::class, 'above 20');
-        StripeFake::finish();
+            ->and(errorBelowV2(fn () => belowV2('get', MONEY_BELOW_V2.'/financial_accounts?limit=21'))[2])->toContain("'limit: limit must be between 1 and 20'");
     });
 });
 

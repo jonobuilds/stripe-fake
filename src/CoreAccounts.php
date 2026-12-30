@@ -146,7 +146,7 @@ final class CoreAccounts implements Endpoints
     private function update(RecordedRequest $request, ApiVersion $version, string $id): Response
     {
         $account = $this->find($id, $request, true);
-        $given = Tree::merge($this->read($request, $version, 'POST '.self::PATH.'/{id}'), Tree::nulls(array_diff_key($request->params, ['include' => 1])));
+        $given = self::withoutNulls(Tree::merge($this->read($request, $version, 'POST '.self::PATH.'/{id}'), Tree::nulls(array_diff_key($request->params, ['include' => 1]))));
         $this->ensureChangeable($account, $given, $request);
         $this->follow($account, function () use ($account, $given, $request): void {
             $this->change($account, $given, $request);
@@ -178,17 +178,27 @@ final class CoreAccounts implements Endpoints
                 $problems[$path] = "You cannot change {$path} via API once it has been set.";
             }
         }
+        if (Tree::has($given, 'identity.country') && Tree::get($given, 'identity.country') === null) {
+            $problems['identity.country'] = 'Cannot be reset by setting null.';
+        }
         if ($problems !== []) {
             throw StripeError::invalidFields($problems);
         }
-        foreach (['configuration', 'configuration.customer.capabilities', 'configuration.merchant.capabilities', 'configuration.recipient.capabilities', 'dashboard', 'defaults', 'defaults.responsibilities', 'identity', 'identity.country', 'identity.individual'] as $path) {
-            $names = explode('.', $path);
-            $last = array_pop($names);
-            $inside = $names === [] ? $given : Tree::map($given, implode('.', $names));
-            if (array_key_exists($last, $inside) && $inside[$last] === null) {
-                throw UnsupportedRequest::detail($request->method, $request->path, "null for {$path}");
-            }
+    }
+
+    /**
+     * Stripe leaves these as they are when a request has null for them. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @param  array<array-key, mixed>  $given
+     * @return array<array-key, mixed>
+     */
+    private static function withoutNulls(array $given): array
+    {
+        foreach (['configuration', 'configuration.customer.capabilities', 'configuration.merchant.capabilities', 'configuration.recipient.capabilities', 'dashboard', 'defaults', 'defaults.responsibilities', 'identity', 'identity.individual'] as $path) {
+            $given = Tree::has($given, $path) && Tree::get($given, $path) === null ? Tree::without($given, $path) : $given;
         }
+
+        return $given;
     }
 
     /** @return array<array-key, mixed> */
@@ -629,10 +639,10 @@ final class CoreAccounts implements Endpoints
     {
         $given = JsonInput::read($request, $version, 'POST '.self::PATH.'/{id}/reject');
         $account = $this->find($id, $request, true);
-        $known = $this->accounts->find($id, $request);
-        if ($account->map('rejection') !== []) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'an account that was rejected before');
+        if (Tree::get($account->values, 'defaults.responsibilities.losses_collector') === 'stripe' || $this->library->onAnyAccount('account', $id) === null) {
+            throw StripeError::rejectionNotPermitted();
         }
+        $known = $this->accounts->find($id, $request);
         $reason = is_string($given['reason']) ? $given['reason'] : 'other';
         $this->follow($account, function () use ($account, $known, $reason, $given): void {
             $account->values['rejection'] = ['platform_rejection' => ['reason' => $reason]];
@@ -647,10 +657,11 @@ final class CoreAccounts implements Endpoints
     {
         $given = JsonInput::read($request, $version, 'POST '.self::PATH.'/{id}/unreject');
         $account = $this->find($id, $request, true);
+        if (Tree::get($account->values, 'defaults.responsibilities.losses_collector') === 'stripe') {
+            throw StripeError::rejectionNotPermitted();
+        }
         if ($account->map('rejection') === []) {
-            throw StripeError::belowV2(400, 'account_rejection_not_permitted', 'This account is not eligible for rejection. Review the account eligibility requirements before retrying.', [
-                'doc_url' => 'https://docs.stripe.com/error-codes/account-rejection-not-permitted',
-            ]);
+            throw StripeError::belowV2(400, 'account_not_rejected_by_platform', 'This Account cannot be unrejected because it is not currently rejected by your platform. This endpoint does not remove restrictions applied by Stripe.');
         }
         $known = $this->accounts->find($id, $request);
         $this->follow($account, function () use ($account, $known): void {
@@ -889,7 +900,7 @@ final class CoreAccounts implements Endpoints
         return match (true) {
             $known === null || $known->is($isEnabled) => ['status' => 'active', 'status_details' => []],
             $rejection !== null => ['status' => 'rejected', 'status_details' => [[
-                'code' => 'rejected_'.substr($rejection, strlen('rejected.')), 'resolution' => 'contact_stripe',
+                'code' => 'rejected_'.substr($rejection, strlen('rejected.')), 'resolution' => 'no_resolution',
             ]]],
             $needs !== [] => ['status' => 'restricted', 'status_details' => [['code' => 'requirements_past_due', 'resolution' => 'provide_info']]],
             default => ['status' => 'pending', 'status_details' => [['code' => 'requirements_pending_verification', 'resolution' => 'no_resolution']]],

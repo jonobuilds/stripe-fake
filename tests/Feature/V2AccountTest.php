@@ -197,24 +197,29 @@ describe('accounts below v2', function () {
             ->and(errorBelowV2(fn () => $make(['display_name' => 'Other'])))->toMatchArray([0 => 409, 1 => 'idempotency_error']);
     });
 
-    // It follows the documentation: https://docs.stripe.com/api/v2/core/accounts/reject Only the refusals were compared.
+    // https://docs.stripe.com/api/v2/core/accounts/reject Checked in Stripe test mode on 2026-12-30.
     it('is rejected, and taken back', function () {
-        $id = accountBelowV2()['id'];
+        $id = accountBelowV2(['dashboard' => 'none', 'defaults' => ['responsibilities' => ['fees_collector' => 'application', 'losses_collector' => 'application']]])['id'];
         $this->fake->connectedAccount($id)->finishesOnboarding();
         $reject = fn (string $reason): array => belowV2('post', "/v2/core/accounts/{$id}/reject", ['reason' => $reason, 'include' => ['configuration.merchant']]);
 
         expect(errorBelowV2(fn () => $reject('fraud'))[2])->toContain("'reason: Unrecognized enum value 'fraud', valid values are: credit, fraud_no_intent_to_fulfill,")
-            ->and(errorBelowV2(fn () => belowV2('post', "/v2/core/accounts/{$id}/unreject", [])))->toMatchArray([0 => 400, 1 => 'account_rejection_not_permitted']);
+            ->and(errorBelowV2(fn () => belowV2('post', "/v2/core/accounts/{$id}/unreject", [])))->toMatchArray([0 => 400, 1 => 'account_not_rejected_by_platform']);
 
         $rejected = $reject('fraud_other');
         expect($rejected['rejection'])->toBe(['platform_rejection' => ['reason' => 'fraud_other']])
-            ->and($rejected['configuration']['merchant']['capabilities']['card_payments'])->toBe(['status' => 'rejected', 'status_details' => [['code' => 'rejected_platform_fraud', 'resolution' => 'contact_stripe']]])
+            ->and($rejected['configuration']['merchant']['capabilities']['card_payments'])->toBe(['status' => 'rejected', 'status_details' => [['code' => 'rejected_platform_fraud', 'resolution' => 'no_resolution']]])
             ->and(stripe()->accounts->retrieve($id)->charges_enabled)->toBeFalse();
 
+        expect($reject('credit')['rejection'])->toBe(['platform_rejection' => ['reason' => 'credit']]);
         $back = belowV2('post', "/v2/core/accounts/{$id}/unreject", ['include' => ['configuration.merchant']]);
         expect($back['rejection'])->toBeNull()
             ->and($back['configuration']['merchant']['capabilities']['card_payments']['status'])->toBe('active')
             ->and($reject('terms_of_service')['configuration']['merchant']['capabilities']['card_payments']['status_details'][0]['code'])->toBe('rejected_platform_terms_of_service');
+
+        foreach ([accountBelowV2()['id'], belowV2('post', '/v2/core/accounts', ['contact_email' => 'jenny.rosen@example.com'])['id']] as $other) {
+            expect(errorBelowV2(fn () => belowV2('post', "/v2/core/accounts/{$other}/reject", ['reason' => 'other'])))->toMatchArray([0 => 400, 1 => 'account_rejection_not_permitted']);
+        }
     })->skip(fn (): bool => Version::isBefore('2026-12-16.endive'), 'Stripe has this from that version on.');
 
     it('names what it cannot do', function (array $given, string $name) {
@@ -391,6 +396,15 @@ describe('a change of an account below v2', function () {
         'the dashboard' => [['dashboard' => 'full'], "'dashboard: You cannot change dashboard via API once it has been set.'"],
         'who pays the fees' => [['defaults' => ['responsibilities' => ['fees_collector' => 'stripe', 'losses_collector' => 'stripe']]], "'defaults.responsibilities.fees_collector: You cannot change defaults.responsibilities.fees_collector via API once it has been set.'"],
     ]);
+
+    // Checked in Stripe test mode on 2026-12-30.
+    it('stays as it is for null instead of a section', function () {
+        $made = accountBelowV2();
+        $error = errorBelowV2(fn () => belowV2('post', "/v2/core/accounts/{$made['id']}", ['identity' => ['country' => null]]));
+
+        expect(belowV2('post', "/v2/core/accounts/{$made['id']}", ['configuration' => null, 'dashboard' => null, 'defaults' => null, 'identity' => null, 'include' => ALL_OF_ACCOUNT]))->toEqual($made)
+            ->and($error[2])->toContain("'identity.country: Cannot be reset by setting null.'");
+    });
 
     it('is refused for null instead of a configuration', function () {
         $id = accountBelowV2()['id'];

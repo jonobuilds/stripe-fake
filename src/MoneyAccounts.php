@@ -57,11 +57,6 @@ final readonly class MoneyAccounts implements Endpoints
 
         return [
             'GET '.self::PATH.'/financial_accounts' => function (RecordedRequest $request, ApiVersion $version): Response {
-                // "Valid range: 1-20."
-                if (is_numeric($request->params['limit'] ?? null) && (int) $request->params['limit'] > 20) {
-                    throw UnsupportedRequest::detail($request->method, $request->path, 'a limit above 20');
-                }
-
                 return $this->objects->list(
                     self::ACCOUNT, 'GET '.self::PATH.'/financial_accounts', $request, $version,
                     // "If omitted, closed FinancialAccounts are not returned."
