@@ -25,6 +25,7 @@ use Stripe\Exception\InvalidRequestException;
 use Stripe\Exception\RateLimitException;
 use Stripe\PaymentIntent;
 use Stripe\PaymentLink;
+use Stripe\Refund;
 use Stripe\SearchResult;
 use Stripe\SetupIntent;
 use Stripe\StripeClient;
@@ -38,14 +39,14 @@ use Stripe\StripeObject;
 final class Story
 {
     /** What the fake says in its own words, or what only Stripe knows. */
-    private const OWN_WORDS = ['bank_name', 'client_secret', 'fingerprint', 'hosted_instructions_url', 'hosted_verification_url', 'hosted_invoice_url', 'invoice_pdf', 'invoice_prefix', 'message', 'number', 'pdf', 'receipt_url', 'url'];
+    private const OWN_WORDS = ['bank_name', 'client_secret', 'expires_after', 'fingerprint', 'hosted_voucher_url', 'hosted_instructions_url', 'hosted_verification_url', 'mobile_auth_url', 'hosted_invoice_url', 'invoice_pdf', 'invoice_prefix', 'message', 'number', 'pdf', 'receipt_url', 'url'];
 
     /** What a page or an app shows. */
     private const SHOWN = ['data', 'image_data_url', 'image_url_png', 'image_url_svg', 'native_data', 'native_url', 'order_id', 'payer_id', 'transaction_id'];
 
     /** What depends on the settings of the account, on the clock of the test or on when Stripe gets round to it. */
     private const LEFT_OUT = [
-        'account_country', 'account_name', 'advice_code', 'authorization_code', 'available_on', 'balance_type', 'calculated_statement_descriptor', 'allowed_payment_method_types', 'amount_paid_off_stripe', 'doc_url', 'client_ip', 'size', 'exchange_rate', 'expected_debit_date', 'financial_addresses', 'fee', 'fee_details', 'managed_payments', 'adaptive_pricing', 'branding_settings', 'net', 'network_transaction_id', 'outcome', 'network_decline_code', 'next_payment_attempt', 'payment_details',
+        'account_country', 'account_name', 'advice_code', 'authorization_code', 'available_on', 'balance_type', 'calculated_statement_descriptor', 'allowed_payment_method_types', 'amount_paid_off_stripe', 'doc_url', 'client_ip', 'size', 'exchange_rate', 'expected_availability_date', 'expected_debit_date', 'financial_addresses', 'fee', 'fee_details', 'managed_payments', 'adaptive_pricing', 'branding_settings', 'net', 'network_transaction_id', 'outcome', 'network_decline_code', 'next_payment_attempt', 'payment_details',
         'payment_method_configuration_details', 'payment_method_options', 'payment_method_type', 'reference', 'reference_status', 'payment_method_types', 'rendering', 'test_clock', 'use_stripe_sdk',
         'last_seen_at', 'serial_number', // Of a reader.
     ];
@@ -85,7 +86,7 @@ final class Story
     /** @return array<string, Closure(self): void> */
     public static function all(): array
     {
-        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...AuthenticationStories::all(), ...LateStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...PausingStories::all(), ...CreditStories::all(), ...BillingCreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...BrowserStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...PhasePreviewStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...DebitStories::all(), ...AutomaticTaxStories::all(), ...SharedPaymentStories::all(), ...TerminalStories::all(), ...IdentityStories::all(), ...ClimateStories::all(), ...BankConnectionStories::all(), ...AfterPaymentStories::all(), ...PaymentRuleStories::all(), ...MixedIntervalStories::all(), ...SubscriptionDayStories::all()];
+        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...AuthenticationStories::all(), ...LateStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...PausingStories::all(), ...CreditStories::all(), ...BillingCreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...BrowserStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...PhasePreviewStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...DebitStories::all(), ...AutomaticTaxStories::all(), ...SharedPaymentStories::all(), ...TerminalStories::all(), ...IdentityStories::all(), ...ClimateStories::all(), ...BankConnectionStories::all(), ...AfterPaymentStories::all(), ...PaymentRuleStories::all(), ...MixedIntervalStories::all(), ...SubscriptionDayStories::all(), ...SandboxStories::all()];
     }
 
     /** @return array<string, mixed> The whole story. */
@@ -156,6 +157,19 @@ final class Story
         }
 
         return $answer;
+    }
+
+    /** The bank or the provider has given the money back. */
+    public function refundArrives(Refund $refund): Refund
+    {
+        $this->fake?->timePasses('10 seconds');
+        $ask = fn (): Refund => $this->stripe->refunds->retrieve($refund->id);
+        for ($tries = 0; $this->fake === null && $tries < 30 && $ask()->status === 'pending'; $tries++) {
+            sleep(3);
+        }
+        $this->fake ?? sleep(3); // Until its reference is there.
+
+        return $ask();
     }
 
     /** What the events at the end are about, when a step made the customer. */
@@ -232,16 +246,32 @@ final class Story
         }
         $action = $intent->next_action?->toArray() ?? [];
         $details = $action[$action['type']];
-        $address = (string) ($details['url'] ?? $details['data']);
+        $address = (string) ($details['url'] ?? $details['mobile_auth_url'] ?? $details['hosted_instructions_url'] ?? $details['data']);
         if (array_intersect(['klarna', 'pay_by_bank'], $intent->payment_method_types) !== []) { // They have pages of their own.
             self::inBrowser('approve.mjs', $address, $approves ? 'approve' : 'refuse');
         } else {
-            preg_match('/ data-message="([^"]+)"/', self::open($address), $page);
-            $links = (array) json_decode((string) base64_decode($page[1] ?? '', true), true);
+            $links = self::linksOf($address);
+            if (isset($links['testmode_simulate_scan_url'])) { // The page shows a code to scan first.
+                $links = self::linksOf((string) $links['testmode_simulate_scan_url']);
+            }
             self::open((string) ($links[$approves ? 'redirect_url_success' : 'redirect_url_failure'] ?? $links[$approves ? 'notify_url_success' : 'notify_url_failure']));
         }
         $service = $intent instanceof PaymentIntent ? $this->stripe->paymentIntents : $this->stripe->setupIntents;
         $this->soon(fn () => $service->retrieve($intent->id), fn ($now): bool => ! in_array($now->status, ['processing', 'requires_action'], true));
+        sleep(2); // Until the rest has followed.
+    }
+
+    /** The customer approves a payment in an app or pays a voucher. In test mode that happens by itself for some details of the customer. */
+    public function paysElsewhere(PaymentIntent $payment, bool $pays = true): void
+    {
+        if ($this->fake !== null) {
+            $pays ? $this->fake->browser($payment->id)->completesAuthentication() : $this->fake->browser($payment->id)->failsAuthentication();
+
+            return;
+        }
+        for ($tries = 0; $tries < 60 && in_array($this->stripe->paymentIntents->retrieve($payment->id)->status, ['processing', 'requires_action'], true); $tries++) {
+            sleep(3);
+        }
         sleep(2); // Until the rest has followed.
     }
 
@@ -300,6 +330,14 @@ final class Story
         }
         $page = $this->fake->pages()->at((string) parse_url($session->url, PHP_URL_PATH)) ?? throw new RuntimeException('The fake has no page for this session.');
         $page('POST', [], ['do' => str_contains((string) $session->flow?->type, 'cancel') ? 'cancel' : 'confirm', 'subscription' => $session->flow?->subscription_cancel->subscription ?? $session->flow?->subscription_update_confirm?->subscription, 'feedback' => $does['feedback'] ?? '']);
+    }
+
+    /** @return array<array-key, mixed> What a test page of Stripe can do. */
+    private static function linksOf(string $address): array
+    {
+        preg_match('/ data-message="([^"]+)"/', self::open($address), $page);
+
+        return (array) json_decode((string) base64_decode($page[1] ?? '', true), true);
     }
 
     private static function inBrowser(string $script, string $address, string $answer): void
@@ -482,8 +520,8 @@ final class Story
     /** @return array<array-key, mixed> */
     private function picture(StripeObject $object): array
     {
-        if (is_string($object->id ?? null)) {
-            $this->met[$object->id] = (string) ($object->object ?? '');
+        if (is_string($object->id ?? $object->object ?? null)) {
+            $this->met[$object->id ?? $object->object] = (string) ($object->object ?? '');
         }
         if ($object instanceof SearchResult) {
             return ['has_more' => $object->has_more, 'data' => array_map($this->picture(...), $object->data)];
@@ -592,15 +630,22 @@ final class Story
      */
     private function about(iterable $events): array
     {
-        $found = [];
+        $found = $held = [];
         foreach ($events as $event) {
             $object = $event->data->object;
             // Stripe writes events for its newest API version, in which a refund names its customer.
             $isNamed = $object->object !== 'refund' || ! Version::isBefore('2026-07-29.dahlia');
-            $isMet = ($this->customer !== '' && ($object->customer ?? null) === $this->customer && $isNamed) || $object->id === $this->customer || isset($this->met[$object->id]);
+            $id = (string) ($object->id ?? $object->object); // Settings have no ID.
+            $isMet = ($this->customer !== '' && ($object->customer ?? null) === $this->customer && $isNamed) || $id === $this->customer || isset($this->met[$id]);
             $isLeftOut = str_starts_with($event->type, 'charge.') && (! $this->followsCharges || ($event->request?->id === null && ! str_starts_with($event->type, 'charge.dispute.')));
             // The older version of the API has no events about refunds, and the newer one adds the reference later.
+            // The first settings of an account, which it only gets once at Stripe.
+            $isLeftOut = $isLeftOut || ($event->type === 'tax.settings.updated' && isset($event->data->previous_attributes['status']));
             $isLeftOut = $isLeftOut || $event->type === 'refund.updated' || (in_array($event->type, ['refund.created', 'refund.failed'], true) && Version::isBefore('2024-10-28.acacia'));
+            if ($event->type === 'payment_intent.amount_capturable_updated' && in_array('cashapp', $object->payment_method_types ?? $object->allowed_payment_method_types ?? [], true)) { // Stripe sends it once or twice.
+                $isLeftOut = $isLeftOut || isset($held[$id]);
+                $held[$id] = true;
+            }
             if (! $isMet || $isLeftOut || in_array($event->type, self::EARLY, true)) {
                 continue;
             }

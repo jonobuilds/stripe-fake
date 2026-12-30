@@ -5,6 +5,7 @@ declare(strict_types=1);
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Contract\AutomaticTaxStories;
 use JonoBuilds\StripeFake\Tests\Contract\RenewalScenarios;
+use JonoBuilds\StripeFake\Tests\Contract\SandboxStories;
 use JonoBuilds\StripeFake\Tests\Contract\Scenarios;
 use JonoBuilds\StripeFake\Tests\Contract\Story;
 use JonoBuilds\StripeFake\WebhookEvent;
@@ -89,7 +90,7 @@ it('tells the same story as Stripe', function (string $name) {
     $fake = Story::of($name, new StripeClient('sk_test_fake'), $stripe);
 
     expect(inKeyOrder($fake))->toBe(inKeyOrder($real), "The fake (actual) differs from Stripe (expected) for '{$name}'.");
-})->with(fn () => array_keys(Story::all()));
+})->with(fn () => array_keys(array_diff_key(Story::all(), SandboxStories::all())));
 
 it('sends the events that Stripe sends', function (string $name) {
     $scenario = Scenarios::events()[$name];

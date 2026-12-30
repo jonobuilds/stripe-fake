@@ -344,4 +344,25 @@ function refusal(Closure $call): array
     return $error instanceof ApiErrorException ? [$error->getHttpStatus(), $error->getStripeCode(), $error->getStripeParam()] : throw $error;
 }
 
+const DETAILS = ['name' => 'Sam', 'email' => 'sam@example.com', 'phone' => '+351911111111', 'address' => ['line1' => '1 High St', 'city' => 'Leeds', 'country' => 'GB', 'postal_code' => 'LS1 1AA']];
+
+/** @return array<string, mixed> The parameters of a payment of 200.00, or of 20000 in a currency without decimals. */
+function payingBy(string $type, string $currency, array $extra = []): array
+{
+    return $extra + [
+        'amount' => 20000, 'currency' => $currency, 'confirm' => true, 'return_url' => 'https://example.com/back',
+        'payment_method_data' => ['type' => $type, 'billing_details' => DETAILS + (in_array($type, ['boleto', 'pix'], true) ? ['tax_id' => '000.000.000-00'] : [])] + ($type === 'fpx' ? ['fpx' => ['bank' => 'maybank2u']] : []),
+        ...match ($type) {
+            'blik' => ['payment_method_options' => ['blik' => ['code' => '123456']]],
+            'wechat_pay' => ['payment_method_options' => ['wechat_pay' => ['client' => 'web']]],
+            default => [],
+        },
+    ] + methodTypes($type);
+}
+
+function madeBy(string $type, string $currency, array $extra = []): PaymentIntent
+{
+    return stripe()->paymentIntents->create(array_filter(payingBy($type, $currency, $extra), fn (mixed $value): bool => $value !== null));
+}
+
 require_once __DIR__.'/pages.php';

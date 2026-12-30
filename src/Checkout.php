@@ -803,7 +803,7 @@ final class Checkout implements Deadlines, Endpoints
     {
         $this->attempt($id, $method, $details, function (PaymentIntent $payment) use ($method): void {
             $payment->types = $payment->types->including(RedirectMethods::isKnown($method) ? $method : PaymentTypes::CARD);
-            $payment->requireAction(null, RedirectMethods::isKnown($method) ? NextAction::leave($method, $payment->id, null) : null);
+            $payment->requireAction(null, RedirectMethods::isKnown($method) ? NextAction::leave($method, $payment->id, null, $payment->types->wantedFor($method)) : null);
             $this->payments->announce($payment);
             RedirectMethods::isKnown($method) ? $this->payments->refuse($payment) : $payment->fail([
                 'type' => 'invalid_request_error',

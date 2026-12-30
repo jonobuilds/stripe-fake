@@ -206,11 +206,17 @@ $stripe->switchesOff('klarna', 'affirm');
 
 ### Vouchers that are never paid
 
-A voucher expires after some days, such as three for Boleto. [Let the time pass](/guide/time), or call `failsAuthentication`. The payment then goes back to `requires_payment_method`, with the code `payment_intent_payment_attempt_expired`:
+A voucher expires at the end of a day in its own country, five days later for OXXO and three for Boleto and Konbini. `payment_method_options[oxxo][expires_after_days]` changes that. [Let the time pass](/guide/time), or call `failsAuthentication`. The payment then goes back to `requires_payment_method`, with the code `payment_intent_payment_attempt_expired`:
 
 ```php
-$stripe->timePasses('4 days');
+$stripe->timePasses('8 days');
 ```
+
+Some methods have rules of their own, which the fake follows:
+
+- Payments by `boleto` and `oxxo` cannot be refunded.
+- A payment that waits for an OXXO voucher cannot be cancelled, and its amount cannot change.
+- Of a payment by `affirm`, `kr_card` or `sunbit` on hold, only the whole amount can be captured.
 
 ## Saving PayPal, Klarna and others <Badge type="info" text="Since 0.13.0" /> {#saving-paypal-klarna-and-others}
 

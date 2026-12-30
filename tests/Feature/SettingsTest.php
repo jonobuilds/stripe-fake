@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
+use Stripe\Exception\InvalidRequestException;
 
 beforeEach(function () {
     $this->fake = StripeFake::install();
@@ -82,3 +83,43 @@ it('has no templates for invoices', function () {
     expect(stripe()->invoiceRenderingTemplates->all()->data)->toBe([])
         ->and(thrownBy(fn () => stripe()->invoiceRenderingTemplates->retrieve('inrtem_nope'))->getStripeParam())->toBe('template');
 })->skip(! Version::has('InvoiceRenderingTemplate'), 'Templates are newer than this version.');
+
+// Checked in Stripe test mode on 2026-12-30.
+it('refuses settings that Stripe refuses', function (Closure $call, ?string $param) {
+    expect(thrownBy($call)->getStripeParam())->toBe($param);
+})->with([
+    'a domain with a port' => [fn () => stripe()->paymentMethodDomains->create(['domain_name' => 'example.com:8000']), 'domain_name'],
+    'a domain with a path' => [fn () => stripe()->paymentMethodDomains->create(['domain_name' => 'https://example.com/shop']), 'domain_name'],
+    'a configuration without a name' => [fn () => stripe()->paymentMethodConfigurations->create(['card' => ['display_preference' => ['preference' => 'on']]]), null],
+    'every event and one more' => [fn () => stripe()->webhookEndpoints->create(['url' => 'https://example.com', 'enabled_events' => ['*', 'invoice.paid']]), null],
+]);
+
+it('registers a domain only once', function () {
+    $first = stripe()->paymentMethodDomains->create(['domain_name' => 'shop.example.com']);
+    $again = stripe()->paymentMethodDomains->create(['domain_name' => 'https://shop.example.com', 'enabled' => false]);
+
+    expect([$again->id, $again->enabled])->toBe([$first->id, false]);
+});
+
+it('asks only one endpoint about purchases', function () {
+    $ask = fn () => stripe()->webhookEndpoints->create(['url' => 'https://example.com', 'enabled_events' => ['issuing_authorization.request']]);
+    $first = $ask();
+    expect($ask)->toThrow(InvalidRequestException::class);
+    stripe()->webhookEndpoints->update($first->id, ['disabled' => true]);
+
+    expect($ask()->status)->toBe('enabled');
+});
+
+it('checks the balance settings', function (array $payments, string $param) {
+    if (! Version::has('BalanceSettings', 'update')) {
+        $this->markTestSkipped('This release has no balance settings.');
+    }
+
+    expect(thrownBy(fn () => stripe()->balanceSettings->update(['payments' => $payments]))->getStripeParam())->toBe($param);
+})->with([
+    'a long wait' => [['settlement_timing' => ['delay_days_override' => 32]], 'payments[settlement_timing][delay_days_override]'],
+    'a weekly payout without a day' => [['payouts' => ['schedule' => ['interval' => 'weekly']]], 'payments[payouts][schedule][interval]'],
+    'a day that no month has' => [['payouts' => ['schedule' => ['interval' => 'monthly', 'monthly_payout_days' => [32]]]], 'payments[payouts][schedule][monthly_payout_days][0]'],
+    'less than nothing' => [['payouts' => ['minimum_balance_by_currency' => ['usd' => -1]]], 'payments[payouts][minimum_balance_by_currency][usd]'],
+    'a long descriptor' => [['payouts' => ['statement_descriptor' => str_repeat('A', 23)]], 'payments[payouts][statement_descriptor]'],
+]);
