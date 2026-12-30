@@ -106,6 +106,9 @@ final class PaymentIntents implements Deadlines, Endpoints
         if ($shared !== null && ! $params->boolean('confirm')) {
             throw StripeError::rule('A shared payment token can only be given when a payment is created with confirm=true, or when it is confirmed.');
         }
+        if ($params->has('automatic_payment_methods') && $params->has('confirmation_method')) { // Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::rule('You may only specify one of these parameters: automatic_payment_methods, confirmation_method.', 'automatic_payment_methods');
+        }
         $amount = $params->required('amount');
         $amount = $amount === '0' ? throw StripeError::nothingToPay() : $params->amount('amount', $amount);
         $currency = $this->currency($params, $params->required('currency'));
@@ -182,6 +185,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         $isWaiting = false;
         $startsAgain = false;
         $keepsPage = false;
+        $returnsElsewhere = false;
         // https://docs.stripe.com/payments/paymentintents/lifecycle
         if ($payment->status === 'requires_action') {
             $isCard = $this->cardFor($payment)->type() === PaymentTypes::CARD;
@@ -194,6 +198,7 @@ final class PaymentIntents implements Deadlines, Endpoints
             $startsAgain = $isWaiting && ! $isCard;
             $address = array_column(array_filter($payment->nextAction ?? [], is_array(...)), 'return_url')[0] ?? null;
             // Until 2025-02-24.acacia the customer comes back to the page of the first request. Checked in Stripe test mode on 2026-12-30.
+            $returnsElsewhere = $params->has('return_url') && $params->string('return_url') !== $address; // Stripe announces it. Checked in Stripe test mode on 2026-12-30.
             $keepsPage = $startsAgain && $version->isBefore(ApiVersion::March2025) && $address !== null && ! $params->has('return_url');
             $params = $keepsPage ? $readParams($request->with(['return_url' => $address])) : $params;
         } elseif (! in_array($payment->status, ['requires_payment_method', 'requires_confirmation'], true)) {
@@ -247,7 +252,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         $payment->shipping = $shipping;
         $this->tokens->wasUsed($sent, 'payment_intent', $payment->id);
 
-        return $this->attempt($payment, $params, $version, $isWaiting, isSilent: $isWaiting && (! $startsAgain || $keepsPage) && $isSame);
+        return $this->attempt($payment, $params, $version, $isWaiting, isSilent: $isWaiting && (! $startsAgain || $keepsPage) && $isSame, returnsElsewhere: $returnsElsewhere);
     }
 
     /** @link https://docs.stripe.com/api/payment_intents/update */
@@ -370,7 +375,7 @@ final class PaymentIntents implements Deadlines, Endpoints
     /** What can still change depends on the status. Checked in Stripe test mode on 2026-12-30. */
     private function ensureChangeable(PaymentIntent $payment, Parameters $params, ApiVersion $version): void
     {
-        if ($payment->status === 'succeeded' && $params->has('application_fee_amount') && $payment->terms->fee !== null) {
+        if ($payment->status === 'succeeded' && $params->has('application_fee_amount')) { // Whether it had one or not. Checked in Stripe test mode on 2026-12-30.
             throw StripeError::refusedValue('The application_fee_amount cannot change after the payment was captured.')->about($payment, $version);
         }
         foreach (self::CHANGEABLE as $name => $statuses) {
@@ -526,7 +531,7 @@ final class PaymentIntents implements Deadlines, Endpoints
             $this->events->payment($payment);
         }
         $this->vault->wasDeclined($method->id);
-        RedirectMethods::leavesCharge($method->type()) ? $payment->decline($error, $method) : $payment->fail($error);
+        RedirectMethods::leavesCharge($method->type()) ? $payment->decline($error, $method) : $payment->fail($error, $method);
     }
 
     /** The bank turned down the card that the customer used in the browser. */
@@ -757,17 +762,17 @@ final class PaymentIntents implements Deadlines, Endpoints
     }
 
     /** @link https://docs.stripe.com/payments/paymentintents/lifecycle */
-    private function attempt(PaymentIntent $payment, Parameters $params, ApiVersion $version, bool $isWaiting = false, bool $isSilent = false): Response
+    private function attempt(PaymentIntent $payment, Parameters $params, ApiVersion $version, bool $isWaiting = false, bool $isSilent = false, bool $returnsElsewhere = false): Response
     {
         $card = $this->cardFor($payment);
         if ($card->isDetached) {
-            $payment->fail(StripeError::detachedCardError($card->id));
+            $payment->fail(StripeError::detachedCardError($card->id), $card);
             $this->announce($payment);
 
             throw StripeError::detachedBeforePayment($payment, $version);
         }
         if ($this->connect->accounts->takesNoPayments($payment->account ?? $payment->terms->onBehalfOf)) {
-            $payment->fail(StripeError::chargesDisabledError());
+            $payment->fail(StripeError::chargesDisabledError(), $card);
             $this->announce($payment);
 
             throw StripeError::chargesDisabled($payment, $version);
@@ -784,6 +789,8 @@ final class PaymentIntents implements Deadlines, Endpoints
         $isLost = $this->charge($payment, $isOffSession, $params->string('return_url'), $params, isWaiting: $isWaiting);
         if (! $isSilent || $payment->status !== 'requires_action') { // Stripe says so again only when setup_future_usage changed. Checked in Stripe test mode on 2026-12-30.
             $this->announce($payment);
+        } elseif ($returnsElsewhere) { // The invoice has said already that it waits for the customer. Checked in Stripe test mode on 2026-12-30.
+            $this->events->payment($payment);
         }
 
         return $payment->status === 'requires_payment_method'
@@ -1014,7 +1021,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         $this->lastAttempted = $payment;
         // A subscription is incomplete then, and its invoice open. Checked in Stripe test mode on 2026-12-29.
         if ($this->connect->accounts->takesNoPayments($payment->account ?? $payment->terms->onBehalfOf)) {
-            $payment->fail(StripeError::chargesDisabledError());
+            $payment->fail(StripeError::chargesDisabledError(), $card);
 
             return;
         }
@@ -1052,8 +1059,23 @@ final class PaymentIntents implements Deadlines, Endpoints
         } elseif ($planned->outcome === Outcome::StaysProcessing) {
             $this->process($payment);
         } else {
+            if ($payment->invoice?->isPaidInCheckout === true) {
+                $this->askOnPage($payment, $card);
+            }
             $this->succeed($payment);
         }
+    }
+
+    /** On the page of Checkout the customer has just authenticated the card, or approved the payment on another page. Compared with Stripe's page on 2026-12-30. */
+    public function askOnPage(PaymentIntent $payment, PaymentMethod $method): void
+    {
+        $isElsewhere = RedirectMethods::isKnown($method->type());
+        if ($payment->isAuthenticated || (! $isElsewhere && ($method->type() !== PaymentTypes::CARD || TestCards::onPage($method->testCard, true)->outcome !== Outcome::RequiresAction))) {
+            return;
+        }
+        $payment->requireAction(null, $isElsewhere ? NextAction::leave($method->type(), $payment->id, 'https://checkout.stripe.com') : null);
+        $payment->invoice?->isPaidInCheckout === true ? $this->events->payment($payment) : $this->announce($payment); // Nobody hears of that invoice yet.
+        $payment->isAuthenticated = true;
     }
 
     /** Stripe charges a payment method such as PayPal for a renewal. */
@@ -1090,7 +1112,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         }
         if ($this->connect->accounts->takesNoPayments($payment->account ?? $payment->terms->onBehalfOf)) {
             $this->lastAttempted = $payment;
-            $payment->fail(StripeError::chargesDisabledError());
+            $payment->fail(StripeError::chargesDisabledError(), $account);
             $this->events->payment($payment);
 
             return;
@@ -1115,13 +1137,14 @@ final class PaymentIntents implements Deadlines, Endpoints
     public function failToSettle(PaymentIntent $payment): void
     {
         if ($payment->latestCharge !== null && PaymentTypes::isDebit($payment->latestCharge->type())) {
+            $method = $this->methodOf($payment);
             $error = TestBankAccounts::failure($payment->latestCharge->testCard());
             $payment->latestCharge->fail(['code' => $error['failure_code']] + $error);
             $this->connect->takeBack($payment, $payment->latestCharge);
             if ($this->afterDebit !== null) {
                 ($this->afterDebit)($payment, false);
             }
-            $payment->fail($error);
+            $payment->fail($error, $method);
         } elseif ($payment->processingSince !== null) { // Checked in Stripe test mode on 2026-12-30 with blik.
             $method = $this->cardFor($payment);
             $payment->decline(RedirectMethods::declineLater($method->type()), $method);
@@ -1130,7 +1153,7 @@ final class PaymentIntents implements Deadlines, Endpoints
                 'type' => 'invalid_request_error',
                 'code' => 'payment_intent_payment_attempt_failed',
                 'message' => 'The payment attempt failed.',
-            ]);
+            ], $this->methodOf($payment));
         }
     }
 
@@ -1271,7 +1294,7 @@ final class PaymentIntents implements Deadlines, Endpoints
                     'code' => '',
                     'decline_code' => 'payment_intent_customer_balance_insufficient_funds',
                     'message' => 'The customer does not have enough cash with Stripe. Use another amount, or set the funding_type of customer_balance.',
-                ]);
+                ], $this->methodOf($payment));
 
                 return;
             }

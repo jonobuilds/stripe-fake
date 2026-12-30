@@ -86,7 +86,10 @@ final readonly class PaymentLinks implements Endpoints
             'currency' => $link->text('currency'),
             'metadata' => $link->map('metadata'),
             ...(($link->map('automatic_tax')['enabled'] ?? false) === true ? ['automatic_tax' => ['enabled' => true]] : []),
-            'success_url' => 'https://stripe.com',
+            // Compared with Stripe's page on 2026-12-30.
+            'success_url' => self::nextOf($link),
+            'cancel_url' => 'https://stripe.com',
+            'locale' => 'auto',
             ...array_filter(array_intersect_key($link->values, array_flip(self::SHARED)), fn (mixed $value): bool => $value !== null && $value !== [] && $value !== false),
             ...(($link->map('tax_id_collection')['enabled'] ?? false) === true ? ['tax_id_collection' => ['enabled' => true]] : []),
             ...$this->withTerms($link, 'subscription_data', array_intersect_key($link->map('subscription_data'), ['description' => 1, 'metadata' => 1, 'trial_period_days' => 1, 'trial_settings' => 1])),
@@ -97,7 +100,14 @@ final readonly class PaymentLinks implements Endpoints
         ];
         $request = RecordedRequest::fromStripePhp('POST', '/v1/checkout/sessions', $link->account === null ? [] : ["Stripe-Account: {$link->account}"], self::sent($given), 0);
 
-        return $this->checkout->create($request, $version, ['payment_link' => $id])->id;
+        return $this->checkout->create($request, $version, ['payment_link' => $id, 'allow_promotion_codes' => $link->is('allow_promotion_codes'), ...($link->is('_isPlan') ? ['customer_creation' => 'if_required'] : [])])->id;
+    }
+
+    private static function nextOf(Record $link): string
+    {
+        $next = $link->map('after_completion')['redirect'] ?? null;
+
+        return is_array($next) && is_string($next['url'] ?? null) ? $next['url'] : 'https://stripe.com';
     }
 
     /**

@@ -40,11 +40,8 @@ final class CardForm
         if ($name === null) {
             throw new Refused(Words::language() !== 'en' ? Words::in($number === '' ? 'Your card number is incomplete.' : 'Your card number is invalid.') : ($number === '' ? 'Type a card number, such as 4242 4242 4242 4242.' : 'This is not a test card that stripe-fake knows. Use a number from docs.stripe.com/testing, such as 4242 4242 4242 4242.'));
         }
-        if (preg_match('#^(\d{1,2})\s*/?\s*(\d{2}|\d{4})$#', Html::text($form, 'expiry'), $date) !== 1 || (int) $date[1] < 1 || (int) $date[1] > 12) {
-            throw new Refused(Words::language() !== 'en' ? Words::in('The expiry date is incomplete.') : 'Type the month and year in which the card expires, such as 12/34.');
-        }
-        $year = (int) $date[2] < 100 ? 2000 + (int) $date[2] : (int) $date[2];
-        if ($year * 12 + (int) $date[1] < (int) date('Y', Clock::now()) * 12 + (int) date('n', Clock::now())) {
+        [$month, $year] = self::expiry($form) ?? throw new Refused(Words::language() !== 'en' ? Words::in('The expiry date is incomplete.') : 'Type the month and year in which the card expires, such as 12/34.');
+        if ($year * 12 + $month < (int) date('Y', Clock::now()) * 12 + (int) date('n', Clock::now())) {
             throw new Refused(Words::language() !== 'en' ? Words::in('The expiry date is in the past.') : 'This card has expired. Type a date in the future, such as 12/34.');
         }
         if (preg_match('/^\d{3,4}$/', Html::text($form, 'cvc')) !== 1) {
@@ -52,6 +49,19 @@ final class CardForm
         }
 
         return $name;
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $form
+     * @return array{int, int}|null The month and the year that the customer typed.
+     */
+    public static function expiry(array $form): ?array
+    {
+        if (preg_match('#^(\d{1,2})\s*/?\s*(\d{2}|\d{4})$#', Html::text($form, 'expiry'), $date) !== 1 || (int) $date[1] < 1 || (int) $date[1] > 12) {
+            return null;
+        }
+
+        return [(int) $date[1], (int) $date[2] < 100 ? 2000 + (int) $date[2] : (int) $date[2]];
     }
 
     /** Whether the customer has to do something on another page first. */

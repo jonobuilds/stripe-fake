@@ -12,7 +12,6 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | --- | --- | --- |
 | Raising an authorisation | it follows the documentation. Only Visa, Mastercard and American Express | the account used for the comparison may not do it. What Stripe refuses before it asks the bank was checked |
 | Capturing after the authorisation expired | 400 `charge_expired_for_capture`. The payment has the `cancellation_reason` `expired`, or `automatic` before 2025-03-31.basil | test mode cannot let an authorisation expire. `capture_charge_authorization_expired` is also documented. The error message says it is unconfirmed |
-| Failed authentication, or a payment that fails to settle | `last_payment_error` has the documented code and the type `invalid_request_error` | the type is not documented |
 | Changing `transfer_data` after a payment attempt | allowed until the money is taken | not documented. The other fields were compared |
 | Confirming with a card that Stripe refuses | the error describes the payment | seen in test mode only for the card of another customer, one that has paid and one that was declined |
 | Expanding the charge of a card payment that is `processing` | the test fails | never seen in test mode |
@@ -34,11 +33,11 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 
 | Situation | What the fake answers | Why it is uncertain |
 | --- | --- | --- |
-| Payments that the customer approved or turned down, except by Afterpay, Alipay, Amazon Pay, Bancontact, EPS, iDEAL, Kakao Pay, Naver Pay, PAYCO, PayPal, Przelewy24, Revolut Pay, Samsung Pay, Satispay and TWINT | they follow the documentation and those fifteen | the test pages of the others, such as Klarna, Pay by Bank and WeChat Pay, could not be completed for the comparison. What happens until the customer goes there was compared |
+| Payments that the customer approved or turned down, except by Afterpay, Alipay, Amazon Pay, Bancontact, EPS, iDEAL, Kakao Pay, Klarna, Naver Pay, Pay by Bank, PAYCO, PayPal, Przelewy24, Revolut Pay, Samsung Pay, Satispay, TWINT and WeChat Pay | they follow the documentation and those eighteen | the account used for the comparison does not have the others, or their test pages could not be completed. What happens until the customer goes there was compared |
 | `affirm`, `alma`, `boleto`, `cashapp`, `crypto`, `fpx`, `grabpay`, `konbini`, `mobilepay`, `oxxo`, `paynow`, `paypay`, `payto`, `promptpay`, `sequra`, `sunbit`, `swish` and `zip` | they follow the documentation and Stripe's specification | the account used for the comparison does not have them |
 | Saving `boleto`, `crypto` and `payto`, and paying with them later | they follow the documentation. Boleto is saved at once and sends a new voucher for each period, while the subscription is `past_due`. A later payment by crypto succeeds at once. PayTo refuses a payment above the limit of the mandate | the account used for the comparison does not have them |
-| Saving Cash App, Klarna, Korean cards and Link, and paying with them later | they follow the documentation, and PayPal and the others that were compared | their test pages could not be completed, or the account does not have them |
 | A later payment by a saved BLIK, Pix or UPI that fails | it fails with a generic decline | Stripe gives no test values that were compared. Later payments that succeed were |
+| Saving Cash App, Korean cards and Link, and paying with them later | they follow the documentation, and Klarna, PayPal and the others that were compared | their test pages could not be completed, or the account does not have them |
 | A later payment with a saved PayPal or similar method that the provider turns down | it fails with `payment_method_provider_decline` | Stripe has no test payment method for it. Later payments that succeed were compared |
 | PayPal saved with `setup_future_usage=on_session` | it can only be charged while the customer is there | Stripe test mode answered with an error of its own |
 
@@ -49,15 +48,8 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | Subscriptions by `acss_debit` after the first payment | they renew by themselves, once the first payment was confirmed for a subscription | documented like this. In Stripe test mode the first renewal failed and cancelled the subscription, because the account used for the comparison may not debit invoices this way |
 | Account numbers instead of the name of a test account | the same as the test account with that number. In the United States and Canada it waits for microdeposits | the comparison may not send account numbers |
 | Direct debits in Australia and New Zealand | they follow the documentation, and the debits in other countries | the account used for the comparison does not have them |
-| Bank transfers in other currencies than GBP, and bank holidays | they follow the documentation | not compared. That includes which payment gets the money when several wait |
+| Bank transfers in Japanese yen and Mexican pesos, and bank holidays | they follow the documentation | the account used for the comparison takes them in euros, pounds and dollars only. Which payment gets the money when several wait was compared in pounds only |
 | Several open invoices and payments that one bank transfer can pay together | the fake looks for up to five that need the exact amount together. When several groups fit, it takes the smallest one, then the one with the most invoices, then the oldest | compared in 18 situations. Stripe documents the five, and not every choice between groups |
-
-## Cards and setups
-
-| Situation | What the fake answers | Why it is uncertain |
-| --- | --- | --- |
-| A SetupIntent with a confirmation token | the same as a payment | only payments were compared |
-| A card that is declined while a trial starts | the test fails | never seen in test mode |
 
 ## Subscriptions and usage
 
@@ -81,12 +73,11 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | --- | --- | --- |
 | `transfer_data[amount]` of a Checkout Session that ends up costing less | the customer's total is passed on | Stripe refuses it when the session is made, and does not say what happens later |
 | `subscription_data[invoice_settings][issuer]` with another account in Checkout | its invoices name that account | only compared with `type=self` and with an unknown account |
-| Opening a payment link | the documented result | only a browser can do it |
-| Quantities, optional items, currencies, tax IDs and saved cards that a customer chooses on a Checkout page | they follow the documentation | only a browser can do it |
+| Quantities, optional items, currencies, tax IDs and saved cards that a customer chooses on a Checkout page | they follow the documentation | only a browser can do it, and the comparison in a browser covered new cards, refused cards and authentication |
+| Promotion codes and addresses that a customer types into a Checkout page | what Stripe answered to the page's own endpoint | Stripe does not document that endpoint |
+| Adding a card in the customer portal | a setup, like that of a Checkout Session, and the card becomes the default one | Stripe's page asks for a captcha there. Cancelling and changing a plan were compared in a browser |
 | A pause in the customer portal | a subscription schedule with `pause_schedules`, which is released when the customer takes the pause back | only a browser can do it |
-| A change in the customer portal that waits until the end of the period | a subscription schedule with a second phase, which takes effect without proration | only a browser can do it |
 | `checkout.session.async_payment_failed` when a customer does not verify their bank account | it is sent when the payment fails | Stripe documents the event, and not this reason for it |
-| What a customer types into a Checkout page | what Stripe answered to the page's own endpoint | Stripe does not document that endpoint |
 | The amount that Stripe suggests for a `custom_unit_amount` without a `preset` | 0, until your test calls `choosesAmount()` | Stripe shows an amount of its own |
 
 ## Tax

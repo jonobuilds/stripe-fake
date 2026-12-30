@@ -30,6 +30,9 @@ final class PaymentIntent
     /** @var array<string, mixed>|null */
     public ?array $lastPaymentError = null;
 
+    /** The payment method of the last error. */
+    private ?PaymentMethod $refused = null;
+
     /** The payment method that Stripe does not try again by itself, because the bank refused it for good. */
     public ?string $refusedForGood = null;
 
@@ -256,20 +259,14 @@ final class PaymentIntent
                 $error['charge'] = $this->latestCharge->id; // Not for a bank account. Checked in Stripe test mode on 2026-12-28.
             }
         }
-        $this->fail($error);
-    }
-
-    /** Stripe test mode does this when the amount changes during authentication. Checked on 2026-12-28. */
-    public function stopWaiting(): void
-    {
-        $this->status = 'requires_confirmation';
-        $this->nextAction = null;
+        $this->fail($error, $card);
     }
 
     /** @param  array<string, string|null>  $error */
-    public function fail(array $error): void
+    public function fail(array $error, ?PaymentMethod $method = null): void
     {
         $this->status = 'requires_payment_method';
+        $this->refused = $method;
         $this->refusedMethod = $this->paymentMethod;
         $this->paymentMethod = null;
         $this->nextAction = null;
@@ -322,6 +319,23 @@ final class PaymentIntent
         $this->requireAction(null);
     }
 
+    /**
+     * Stripe shows the payment method as it is now, so that the customer can use it again. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function lastError(ApiVersion $version): ?array
+    {
+        return $this->lastPaymentError === null || $this->refused === null ? $this->lastPaymentError
+            : $this->lastPaymentError + $this->refused($version) + ['payment_method_type' => $this->refused->type()];
+    }
+
+    /** @return array{payment_method?: array<string, mixed>} */
+    public function refused(ApiVersion $version): array
+    {
+        return $this->refused === null ? [] : ['payment_method' => $this->refused->toArray($version)];
+    }
+
     public function clientSecret(): string
     {
         return $this->id.'_secret_'.substr(hash('sha256', $this->id), 0, 25);
@@ -354,7 +368,7 @@ final class PaymentIntent
             'currency' => $this->currency,
             'customer' => $this->customer,
             'description' => $this->description,
-            'last_payment_error' => $this->lastPaymentError,
+            'last_payment_error' => $this->lastError($version),
             'latest_charge' => $this->latestCharge?->id,
             'livemode' => false,
             'metadata' => (object) $this->metadata,
@@ -385,5 +399,12 @@ final class PaymentIntent
         }
 
         return $shown;
+    }
+
+    /** Stripe test mode does this when the amount changes during authentication. Checked on 2026-12-28. */
+    public function stopWaiting(): void
+    {
+        $this->status = 'requires_confirmation';
+        $this->nextAction = null;
     }
 }

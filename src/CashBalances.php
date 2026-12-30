@@ -43,7 +43,7 @@ final readonly class CashBalances implements Endpoints
     /** Accounts that do not exist. */
     private const ACCOUNTS = [
         'aba' => ['account_number' => '11119987600453127', 'account_type' => 'checking', 'bank_name' => 'Test Bank', 'routing_number' => '999999999'],
-        'iban' => ['bic' => 'TESTDEFFXXX', 'country' => 'DE', 'iban' => 'DE00000000000000000000'],
+        'iban' => ['iban' => '00000000000000000000'],
         'sort_code' => ['account_number' => '00012345', 'sort_code' => '108800'],
         'spei' => ['bank_code' => '000', 'bank_name' => 'Test Bank', 'clabe' => '000000000000000000'],
         'swift' => ['account_number' => '11119987600453127', 'account_type' => 'checking', 'bank_name' => 'Test Bank', 'swift_code' => 'TESTUS99XXX'],
@@ -186,10 +186,11 @@ final readonly class CashBalances implements Endpoints
         $amount = is_int($given['amount'] ?? null) && $given['amount'] > 0 ? $given['amount'] : throw StripeError::rule('The amount has to be at least 1.', 'amount', 'parameter_invalid_integer');
         [$type] = self::TRANSFERS[$currency] ?? throw StripeError::rule("There are no bank transfers in {$currency}.");
         $from = match ($type) {
-            'eu_bank_transfer' => ['bic' => 'TESTDEFFXXX', 'iban_last4' => '0000', 'sender_name' => 'Test Sender'],
+            // Checked in Stripe test mode on 2026-12-30, like the dollars.
+            'eu_bank_transfer' => ['bic' => 'COBADEFFXXX', 'iban_last4' => '3000', 'sender_name' => 'Test Sender'],
             'gb_bank_transfer' => ['account_number_last4' => '2345', 'sender_name' => 'Test Sender', 'sort_code' => '108800'],
             'jp_bank_transfer' => ['sender_bank' => 'Test Bank', 'sender_branch' => 'Test', 'sender_name' => 'Test Sender'],
-            'us_bank_transfer' => ['network' => 'ach', 'sender_name' => 'Test Sender'],
+            'us_bank_transfer' => ['network' => 'ach', 'sender_name' => ''],
             default => null, // The specification has no details for Mexico.
         };
         $movement = $this->move($customer, $request->account(), $currency, $amount, 'funded', ['bank_transfer' => [...($from === null ? [] : [$type => $from]), 'reference' => $given['reference'] ?? null, 'type' => $type]]);

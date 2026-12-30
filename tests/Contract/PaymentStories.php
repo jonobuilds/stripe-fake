@@ -28,6 +28,20 @@ final class PaymentStories
         return $extra + ['amount' => 2000, 'currency' => 'gbp', 'customer' => $customer, 'confirm' => true, 'description' => 'Mugs', 'payment_method_data' => ['type' => 'customer_balance']] + self::TRANSFER + self::of('customer_balance');
     }
 
+    /** @param  array<string, mixed>  $kind */
+    private static function transferFrom(Story $story, string $currency, array $kind): void
+    {
+        $stripe = $story->stripe;
+        $customer = $story->customer(null);
+        $options = ['customer_balance' => ['funding_type' => 'bank_transfer', 'bank_transfer' => $kind]];
+        $payment = $story->tell('waits', fn () => $stripe->paymentIntents->create(['currency' => $currency, 'payment_method_options' => $options, 'capture_method' => 'automatic'] + self::transfer($customer)))->id;
+        $story->tell('part', fn () => $stripe->testHelpers->customers->fundCashBalance($customer, ['amount' => 500, 'currency' => $currency]));
+        $story->tell('rest', fn () => $stripe->testHelpers->customers->fundCashBalance($customer, ['amount' => 1500, 'currency' => $currency]));
+        $story->soon(fn () => $stripe->paymentIntents->retrieve($payment), fn ($now): bool => $now->status === 'succeeded');
+        $story->tell('paid', fn () => $stripe->paymentIntents->retrieve($payment));
+        $story->tell('cash', fn () => $stripe->customers->allCashBalanceTransactions($customer));
+    }
+
     /** Stripe only deletes a customer without cash. */
     public static function spend(Story $story, string $customer, int $amount): PaymentIntent
     {
@@ -136,6 +150,18 @@ final class PaymentStories
                 $story->tell('no customer', fn () => $stripe->paymentIntents->create(['amount' => 100, 'currency' => 'gbp'] + self::of('customer_balance')));
                 $story->tell('captured later', fn () => $stripe->paymentIntents->create(['capture_method' => 'manual'] + self::transfer($customer)));
                 $story->tell('another kind of transfer', fn () => $stripe->paymentIntents->create(self::transfer($customer, ['currency' => 'usd'])));
+            },
+            'bank transfer in euros' => fn (Story $story) => self::transferFrom($story, 'eur', ['type' => 'eu_bank_transfer', 'eu_bank_transfer' => ['country' => 'FR']]),
+            'bank transfer in dollars' => fn (Story $story) => self::transferFrom($story, 'usd', ['type' => 'us_bank_transfer']),
+            'where euros can be sent' => function (Story $story): void {
+                $customer = $story->customer(null);
+                foreach (['DE', 'IE', 'NL', 'BE'] as $country) {
+                    $wanted = ['type' => 'eu_bank_transfer', 'eu_bank_transfer' => ['country' => $country]];
+                    $payment = $story->tell("payment to {$country}", fn () => $story->stripe->paymentIntents->create(['currency' => 'eur', 'payment_method_options' => ['customer_balance' => ['funding_type' => 'bank_transfer', 'bank_transfer' => $wanted]]] + self::transfer($customer)));
+                    $story->tell("country of {$country}", fn () => $payment?->next_action->display_bank_transfer_instructions->financial_addresses[0]->iban->country);
+                    $story->tell("instructions for {$country}", fn () => $story->stripe->customers->createFundingInstructions($customer, ['funding_type' => 'bank_transfer', 'currency' => 'eur', 'bank_transfer' => $wanted])->bank_transfer->country);
+                    $payment !== null && $story->stripe->paymentIntents->cancel($payment->id);
+                }
             },
             'cash of a canceled bank transfer' => function (Story $story): void {
                 $stripe = $story->stripe;

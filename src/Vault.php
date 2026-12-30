@@ -415,6 +415,7 @@ final class Vault
         $card = $this->card($id);
         if ($card !== null) {
             $card->isSpent = true;
+            $card->isChecked = true;
         }
     }
 

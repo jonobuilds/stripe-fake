@@ -241,7 +241,7 @@ describe('Connect', function () {
 it('shows the products of the portal only when they are expanded', function () {
     $portal = stripe()->billingPortal->configurations;
     $price = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 1000, 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => 'Tea']]);
-    $id = $portal->create(['business_profile' => ['headline' => 'Tea'], 'features' => ['invoice_history' => ['enabled' => true], 'subscription_update' => ['enabled' => true, 'default_allowed_updates' => ['price'], 'products' => [['product' => $price->product, 'prices' => [$price->id]]]]]])->id;
+    $id = $portal->create(['business_profile' => ['headline' => 'Tea'], 'features' => ['invoice_history' => ['enabled' => true], 'payment_method_update' => ['enabled' => true], 'subscription_update' => ['enabled' => true, 'default_allowed_updates' => ['price'], 'products' => [['product' => $price->product, 'prices' => [$price->id]]]]]])->id;
 
     expect(isset($portal->retrieve($id)->features->subscription_update->products))->toBeFalse()
         ->and($portal->retrieve($id, ['expand' => ['features.subscription_update.products']])->features->subscription_update->products[0]->prices)->toBe([$price->id]);

@@ -723,7 +723,14 @@ final class SubscriptionSchedules implements Endpoints
             return;
         }
         if ($next !== null) {
+            $isOver = self::endOf($next) === self::startOf($next); // As the customer portal makes it, compared with Stripe on 2026-12-30.
+            if ($isOver) {
+                $this->events->record('subscription_schedule.expiring', $schedule);
+            }
             $this->enter($schedule, $subscription, $next, $place + 1);
+            if ($isOver) {
+                $this->leaves($schedule, $subscription, $end);
+            }
 
             return;
         }
@@ -745,12 +752,22 @@ final class SubscriptionSchedules implements Endpoints
             $this->renewals->renew($subscription, atItsStart: fn () => $this->letGo($subscription));
         } else {
             $this->renewals->pass($subscription, $end);
-            $before = clone $subscription;
-            $this->letGo($subscription);
-            $this->events->changed('customer.subscription.updated', $before, $subscription);
+            $this->leaves($schedule, $subscription, $end);
+
+            return;
         }
         $schedule->values['current_phase'] = null; // Without an event of its own.
         $this->endAsReleased($schedule, clone $schedule, $end);
+    }
+
+    /** The subscription goes on by itself. */
+    private function leaves(Record $schedule, Subscription $subscription, int $at): void
+    {
+        $before = clone $subscription;
+        $this->letGo($subscription);
+        $this->events->changed('customer.subscription.updated', $before, $subscription);
+        $schedule->values['current_phase'] = null; // Without an event of its own.
+        $this->endAsReleased($schedule, clone $schedule, $at);
     }
 
     /** @param  Phase  $phase */

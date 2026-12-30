@@ -9,7 +9,7 @@ use Closure;
 /**
  * What Stripe's form in the browser collected, so that a server can confirm a payment with it. In a test, the server makes one itself.
  *
- * Checked in Stripe test mode on 2026-12-28, except for its use with a setup.
+ * Checked in Stripe test mode on 2026-12-28 and 2026-12-30.
  *
  * @internal
  *
@@ -73,8 +73,9 @@ final readonly class ConfirmationTokens implements Endpoints
      * The request to confirm a payment or a setup, as if it had named the card itself.
      *
      * @param  'payment_intent'|'setup_intent'  $kind
+     * @param  string|null  $usage  Of a setup.
      */
-    public function replace(RecordedRequest $request, string $kind): RecordedRequest
+    public function replace(RecordedRequest $request, string $kind, ?string $usage = null): RecordedRequest
     {
         $id = $request->params['confirmation_token'] ?? null;
         if (! is_string($id)) {
@@ -83,6 +84,11 @@ final readonly class ConfirmationTokens implements Endpoints
         $token = $this->library->record('confirmation_token', $id, $request->account()) ?? throw StripeError::noSuch(400, 'confirmation_token', $id, 'confirmation_token');
         if ($token->text('payment_intent') !== null || $token->text('setup_intent') !== null) {
             throw StripeError::rule("The confirmation token {$id} was used already.", code: "{$kind}_confirmation_token_invalid");
+        }
+
+        if ($kind === 'setup_intent' && ($token->text('setup_future_usage') ?? '') !== $usage) {
+            // The customer has to agree to it in the browser. Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::rule("The confirmation token {$id} was made without the setup_future_usage of the SetupIntent.", 'setup_future_usage');
         }
 
         return $request->without('confirmation_token')->with(array_filter([

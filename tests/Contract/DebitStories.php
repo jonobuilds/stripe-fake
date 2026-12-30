@@ -109,6 +109,18 @@ final class DebitStories
                 }
             }
         };
+        $address = ['line1' => 'New Burlington St', 'city' => 'London', 'postal_code' => 'W13 3BG', 'country' => 'GB'];
+        $pay = fn (string $type, bool $approves): Closure => function (Story $story) use ($type, $approves, $address): void {
+            $stripe = $story->stripe;
+            $payment = $story->tell('waits', fn () => $stripe->paymentIntents->create([
+                'amount' => 5000, 'currency' => 'gbp', 'confirm' => true, 'return_url' => 'https://example.com', 'payment_method_data' => ['type' => $type, 'billing_details' => ['name' => 'Sam Smith', 'email' => 'customer@email.uk', 'phone' => '+447755564318', 'address' => $address]], 'capture_method' => 'automatic',
+            ] + ($type === 'wechat_pay' ? ['payment_method_options' => ['wechat_pay' => ['client' => 'web']]] : []) + self::of($type)));
+            $story->answersPage($payment, $approves);
+            $story->tell('answered', fn () => $stripe->paymentIntents->retrieve($payment->id, ['expand' => ['latest_charge']]));
+            if ($approves) {
+                $story->tell('refunded', fn () => $stripe->refunds->create(['payment_intent' => $payment->id, 'amount' => 500]));
+            }
+        };
         $save = fn (array $types, bool $approves): Closure => function (Story $story) use ($types, $approves, $has, $details): void {
             $stripe = $story->stripe;
             $customer = $story->customer(null);
@@ -208,6 +220,35 @@ final class DebitStories
             },
             'payments that were approved on another page' => $answer(true),
             'payments that were refused on another page' => $answer(false),
+            'payment by Klarna that was approved' => $pay('klarna', true),
+            'payment by Klarna that was refused' => $pay('klarna', false),
+            'Klarna that was saved' => function (Story $story) use ($address): void {
+                $stripe = $story->stripe;
+                $customer = $story->customer(null);
+                $setup = $story->tell('waits', fn () => $stripe->setupIntents->create([
+                    'customer' => $customer, 'confirm' => true, 'return_url' => 'https://example.com', 'payment_method_options' => ['klarna' => ['currency' => 'gbp']],
+                    'payment_method_data' => ['type' => 'klarna', 'billing_details' => ['name' => 'Sam Smith', 'email' => 'customer@email.uk', 'phone' => '+447755564318', 'address' => $address]],
+                ] + self::of('klarna')));
+                $story->answersPage($setup);
+                $story->tell('answered', fn () => $stripe->setupIntents->retrieve($setup->id, ['expand' => ['latest_attempt']]));
+                $story->tell('saved', fn () => $stripe->paymentMethods->retrieve($setup->payment_method));
+                $story->tell('later', fn () => $stripe->paymentIntents->create(['amount' => 2000, 'currency' => 'gbp', 'customer' => $customer, 'confirm' => true, 'off_session' => true, 'payment_method' => $setup->payment_method, 'expand' => ['latest_charge']] + self::of('klarna')));
+            },
+            'Klarna that was not saved' => function (Story $story) use ($address): void {
+                $stripe = $story->stripe;
+                $setup = $story->tell('waits', fn () => $stripe->setupIntents->create([
+                    'customer' => $story->customer(null), 'confirm' => true, 'return_url' => 'https://example.com', 'payment_method_options' => ['klarna' => ['currency' => 'gbp']],
+                    'payment_method_data' => ['type' => 'klarna', 'billing_details' => ['name' => 'Sam Smith', 'email' => 'customer@email.uk', 'phone' => '+447755564318', 'address' => $address]],
+                ] + self::of('klarna')));
+                $story->answersPage($setup, false);
+                $story->tell('answered', fn () => $stripe->setupIntents->retrieve($setup->id, ['expand' => ['latest_attempt']]));
+            },
+            'payment by WeChat Pay that was approved' => $pay('wechat_pay', true),
+            'payment by WeChat Pay that was refused' => $pay('wechat_pay', false),
+            ...(Version::isBefore('2025-02-24.acacia') ? [] : [
+                'payment by Pay by Bank that was approved' => $pay('pay_by_bank', true),
+                'payment by Pay by Bank that was refused' => $pay('pay_by_bank', false),
+            ]),
             'payment methods that were saved on another page' => $save(['paypal' => 'gbp', 'revolut_pay' => 'gbp', 'amazon_pay' => 'gbp', 'kakao_pay' => 'krw', 'naver_pay' => 'krw', 'satispay' => 'eur', 'twint' => 'chf'], true),
             'payment methods that were not saved on another page' => $save(['paypal' => 'gbp', 'revolut_pay' => 'gbp', 'amazon_pay' => 'gbp', 'kakao_pay' => 'krw', 'naver_pay' => 'krw', 'satispay' => 'eur', 'twint' => 'chf', 'ideal' => 'eur', 'bancontact' => 'eur'], false),
             'accounts behind iDEAL and Bancontact' => $save(['ideal' => 'eur', 'bancontact' => 'eur'], true),

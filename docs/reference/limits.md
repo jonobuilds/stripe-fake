@@ -92,10 +92,10 @@ Most of the fake was compared with Stripe test mode, on every [API version that 
 
 - the stand-in for Connect's embedded components, and the parts of the one for Stripe.js that are [not compared yet](/guide/card-forms#what-is-missing), such as wallets and Link
 - payments that stay `processing`, except direct debits
-- what the pages of the local server do, beyond the methods of the fake that they use: the customer portal, Connect onboarding, the dashboard of a connected account, and what Checkout says after a refused authentication
-- [payment methods that open a page](/guide/payment-methods#klarna-ideal-and-others-that-open-a-page) after the customer has gone there, for Klarna, Pay by Bank, WeChat Pay and [some others](/reference/unconfirmed#payment-methods-that-open-a-page)
+- what the pages of the local server do, beyond the methods of the fake that they use: Connect onboarding, the dashboard of a connected account, and in the customer portal everything but cancelling and changing a plan
+- [payment methods that open a page](/guide/payment-methods#klarna-ideal-and-others-that-open-a-page) after the customer has gone there, for [some of them](/reference/unconfirmed#payment-methods-that-open-a-page)
 - `affirm`, `alma`, `boleto`, `cashapp`, `crypto`, `fpx`, `grabpay`, `konbini`, `mobilepay`, `oxxo`, `paynow`, `paypay`, `payto`, `promptpay`, `sequra`, `sunbit`, `swish` and `zip`, and direct debits in Australia and New Zealand
-- refunds that fail later
+- refunds that fail later, for other payments than by card
 - connected accounts made with `/v1/accounts`, and the fees and transfers of subscriptions, invoices, Checkout and quotes. Those of payments, and accounts below `/v2`, were compared
 - the Stripe Tax API, reviews, webhook endpoints, payment method domains and configurations, and balance settings
 - payouts that fail or are reversed, and top-ups

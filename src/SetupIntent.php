@@ -23,6 +23,12 @@ final class SetupIntent
     /** @var array<string, mixed>|null */
     public ?array $lastSetupError = null;
 
+    /** @var array<string, string|null>|null What the bank of the customer said about them, when it asked. */
+    public ?array $authentication = null;
+
+    /** The payment method of the last error. */
+    private ?PaymentMethod $refused = null;
+
     /** What the last attempt was made with, for the page of the customer. */
     public ?string $refusedMethod = null;
 
@@ -78,6 +84,7 @@ final class SetupIntent
 
     public function start(): void
     {
+        $this->authentication = null;
         $this->latestAttempt = Id::make('setatt');
         $this->lastSetupError = null;
         $this->nextAction = null;
@@ -110,13 +117,21 @@ final class SetupIntent
      *
      * @param  array<string, mixed>  $error
      */
-    public function fail(array $error): void
+    public function fail(array $error, ?PaymentMethod $method = null): void
     {
         $this->status = 'requires_payment_method';
+        $this->refused = $method;
         $this->refusedMethod = $this->paymentMethod;
         $this->paymentMethod = null;
         $this->nextAction = null;
         $this->lastSetupError = $error;
+    }
+
+    /** @return array<string, mixed>|null */
+    public function lastError(ApiVersion $version): ?array
+    {
+        return $this->lastSetupError === null || $this->refused === null ? $this->lastSetupError
+            : $this->lastSetupError + ['payment_method' => $this->refused->toArray($version)];
     }
 
     public function clientSecret(): string
@@ -144,7 +159,7 @@ final class SetupIntent
             'customer' => $this->customer,
             'description' => $this->description,
             'flow_directions' => $this->directions,
-            'last_setup_error' => $this->lastSetupError,
+            'last_setup_error' => $this->lastError($version),
             'latest_attempt' => $this->latestAttempt,
             'livemode' => false,
             'mandate' => $this->mandate,

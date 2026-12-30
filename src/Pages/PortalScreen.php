@@ -146,7 +146,7 @@ final readonly class PortalScreen
                 return $this->takeOffer($session, $this->subscription($session, $form));
             case 'renew':
                 $this->ensureEnabled($session, 'subscription_cancel');
-                $this->ask($session, 'POST /v1/subscriptions/{id}', ['cancel_at_period_end' => 'false'], Html::text($this->subscription($session, $form), 'id'));
+                $this->ask($session, 'POST /v1/subscriptions/{id}', Tree::get($subscription = $this->subscription($session, $form), 'cancel_at_period_end') === true ? ['cancel_at_period_end' => 'false'] : ['cancel_at' => ''], Html::text($subscription, 'id'));
 
                 return $this->home($session, notice: 'Your subscription goes on.');
             case 'keep':
@@ -583,6 +583,12 @@ final readonly class PortalScreen
         return $this->finish($session, 'subscription_cancel', 'Your subscription goes on, for less.');
     }
 
+    /** @param  array<array-key, mixed>  $subscription */
+    private function end(array $subscription): int
+    {
+        return Html::number($subscription, 'items.data.0.current_period_end') ?: Html::number($subscription, 'current_period_end');
+    }
+
     /**
      * @param  array<array-key, mixed>  $subscription
      * @param  array<array-key, mixed>  $form
@@ -597,9 +603,14 @@ final readonly class PortalScreen
             $this->ask($session, 'DELETE /v1/subscriptions/{id}', $details, Html::text($subscription, 'id'));
         } elseif (Html::text($features, 'mode') === 'immediately') {
             $proration = Html::text($features, 'proration_behavior');
-            $this->ask($session, 'DELETE /v1/subscriptions/{id}', $details + ($proration === 'none' ? [] : ['prorate' => 'true', 'invoice_now' => $proration === 'always_invoice' ? 'true' : 'false']), Html::text($subscription, 'id'));
+            $this->ask($session, 'DELETE /v1/subscriptions/{id}', $details + ($proration === 'none' ? [] : ['prorate' => 'true', 'invoice_now' => 'true']), Html::text($subscription, 'id'));
         } else {
-            $this->ask($session, 'POST /v1/subscriptions/{id}', $details + ['cancel_at_period_end' => 'true'], Html::text($subscription, 'id'));
+            // Two steps, compared with Stripe's portal on 2026-12-30.
+            $isFlexible = Html::text($subscription, 'billing_mode.type') === 'flexible';
+            $this->ask($session, 'POST /v1/subscriptions/{id}', $isFlexible ? ['cancel_at' => $this->end($subscription)] : ['cancel_at_period_end' => 'true'], Html::text($subscription, 'id'));
+            if ($details !== []) {
+                $this->ask($session, 'POST /v1/subscriptions/{id}', $details, Html::text($subscription, 'id'));
+            }
         }
 
         return $this->finish($session, 'subscription_cancel', 'Your subscription was cancelled.');
@@ -805,8 +816,14 @@ final readonly class PortalScreen
         $items = fn (mixed $given): array => array_map(fn (mixed $item): array => array_filter(['price' => Html::text($item, 'price'), 'quantity' => Html::text($item, 'quantity')], fn (string $text): bool => $text !== ''), is_array($given) ? $given : []);
         $this->ask($session, 'POST /v1/subscription_schedules/{id}', ['end_behavior' => 'release', 'phases' => [
             ['items' => $items($first['items'] ?? null), 'start_date' => Html::number($first, 'start_date'), 'end_date' => Html::number($first, 'end_date')],
-            ['items' => $items($change['items'] ?? null), 'proration_behavior' => 'none', ...(isset($change['discounts']) ? ['discounts' => $change['discounts']] : [])],
+            ['items' => $items($change['items'] ?? null), ...(isset($change['discounts']) ? ['discounts' => $change['discounts']] : [])],
         ]], Html::text($schedule, 'id'));
+        // The second phase ends as it begins, so the schedule lets go of the subscription at once. Compared with Stripe's portal on 2026-12-30.
+        $made = $this->library->onAnyAccount('subscription_schedule', Html::text($schedule, 'id'));
+        if ($made !== null && is_array($phases = $made->values['phases'] ?? null) && is_array($phases[1] ?? null)) {
+            $phases[1]['end_date'] = $phases[1]['start_date'] ?? null;
+            $made->values['phases'] = $phases;
+        }
     }
 
     /** What changes at the end of the period, or null when no schedule of the portal says so. */
