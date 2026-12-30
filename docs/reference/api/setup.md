@@ -137,6 +137,90 @@ Call it once for each place in which you collect tax. Customers anywhere else th
 
 **Throws** [`StripeFakeException`](./exceptions#stripe-fake-exception) for any other percentage.
 
+### chargesFees() <Badge type="info" text="Since 0.14.0" /> {#charges-fees}
+
+The `chargesFees` method says what Stripe keeps of each payment. Your prices are in your contract with Stripe, so the fake takes nothing without it:
+
+```php
+$stripe->chargesFees(1.5, 20);                // 1.5% and 20 pence of each payment
+$stripe->chargesFees(1.5, 20, dispute: 2000); // and £20.00 for a dispute
+```
+
+```php [Signature]
+public function chargesFees(float $percentage, int $fixed = 0, int $dispute = 0, int $failedDebit = 0): void
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| `$percentage` | Of each payment, from 0 to 100. |
+| `$fixed` | For each payment, in the smallest unit of the currency in which your account is paid out. |
+| `$dispute` | For each dispute, in the same unit. |
+| `$failedDebit` | For each direct debit that fails days later, in the same unit. |
+
+The fee is in `fee` and `fee_details` of the balance transaction. A refund gives none of it back.
+
+### settlesIn() <Badge type="info" text="Since 0.14.0" /> {#settles-in}
+
+The `settlesIn` method names the currency in which your account is paid out, which is `usd` without it. Payments in another currency are [converted](https://docs.stripe.com/currencies/conversions) to it, at the rates of your test:
+
+```php
+$stripe->settlesIn('gbp', ['usd' => 0.79, 'eur' => 0.83], conversionFee: 2);
+```
+
+```php [Signature]
+public function settlesIn(string $currency, array $rates = [], float $conversionFee = 0.0): void
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| `$currency` | In lowercase, such as `'gbp'`. |
+| `$rates` | The `exchange_rate` of every other currency that the test uses, for amounts in the smallest unit of both. So 100 yen that are 48 pence have the rate `0.48`. Null for a currency that your account keeps. |
+| `$conversionFee` | The percentage that Stripe takes for a conversion. |
+
+A payment in a currency without a rate fails the test. So does a transfer to a connected account whose currency has none. Stripe converts such a payment to your currency, and the transfer to the account's.
+
+### allowsOvercapture() <Badge type="info" text="Since 0.14.0" /> {#allows-overcapture}
+
+The `allowsOvercapture` method lets your account [capture more than a card holds](https://docs.stripe.com/payments/overcapture), for payments that ask for it with `request_overcapture`. How much more depends on the brand of the card, your country and what your business sells, so the test names it:
+
+```php
+$stripe->allowsOvercapture(15); // 15% more
+```
+
+```php [Signature]
+public function allowsOvercapture(float $percentage): void
+```
+
+Without it, `request_overcapture=if_available` fails the test.
+
+### acceptsCardNumbers() <Badge type="info" text="Since 0.14.0" /> {#accepts-card-numbers}
+
+The `acceptsCardNumbers` method lets your application send card numbers, which Stripe [refuses from most accounts](https://support.stripe.com/questions/enabling-access-to-raw-card-data-apis). The fake then takes the numbers of Stripe's common [test cards](https://docs.stripe.com/testing#cards), also those by country. Any other number fails the test:
+
+```php
+$stripe->acceptsCardNumbers();
+```
+
+```php [Signature]
+public function acceptsCardNumbers(): void
+```
+
+### switchesOff() <Badge type="info" text="Since 0.14.0" /> {#switches-off}
+
+The `switchesOff` method names payment methods that are not switched on [in your Dashboard](https://dashboard.stripe.com/settings/payment_methods). Payments, setups, subscriptions and Checkout then refuse them as Stripe does. Without it, the fake takes every payment method that it knows:
+
+```php
+$stripe->switchesOff('klarna', 'sepa_debit');
+```
+
+```php [Signature]
+public function switchesOff(string ...$types): void
+```
+
+A second call replaces the types of the first one.
+
+**Throws** [`StripeFakeException`](./exceptions#stripe-fake-exception) for `card` and for a type that the fake does not know.
+
 ### locatesIpAddress() <Badge type="info" text="Since 0.14.0" /> {#locates-ip-address}
 
 The `locatesIpAddress` method says where Stripe finds an IP address. Stripe Tax uses it for a customer who has `tax[ip_address]` and no address:

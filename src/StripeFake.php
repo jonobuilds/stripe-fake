@@ -104,6 +104,9 @@ final class StripeFake
         }
 
         ChargeLimits::acceptSmall(false);
+        ChargeLimits::allowOvercapture(null);
+        AccountMethods::reset();
+        Settlement::reset();
         $previous = self::currentClient('httpClient', '_httpClient');
         $previousStreaming = self::currentClient('streamingHttpClient', '_streamingHttpClient');
 
@@ -176,6 +179,8 @@ final class StripeFake
         $periods = new Periods($catalogue);
         $planChanges = new PlanChanges($vault, $catalogue, $periods, $billing, $paymentIntents, $discounts, $events);
         $library->shelve('charge', fn (?string $account): array => $paymentIntents->charges($account) + $transfers->received($account));
+        $mandates = new Mandates($vault, $paymentIntents, $setupIntents);
+        $library->shelve('mandate', $mandates->all(...));
         $library->shelve('customer', $vault->customers(...));
         $library->shelve('discount', $discounts->all(...));
         $library->shelve('invoice', $billing->invoices(...));
@@ -275,6 +280,7 @@ final class StripeFake
             $entitlements,
             $cash,
             new BankTransfers($cash, $paymentIntents, $events),
+            $mandates,
             new Microdeposits($paymentIntents, $setupIntents, $vault),
             new IncrementalAuthorization($paymentIntents, $events),
             new DirectCharges($library, $vault),
@@ -854,16 +860,21 @@ final class StripeFake
     }
 
     /**
-     * A cardholder disputes a payment. Stripe takes the money back at once, and sends charge.dispute.created.
+     * A customer disputes a payment by card or by direct debit. Stripe takes the money back at once, and sends charge.dispute.created. One about a
+     * direct debit is lost at once.
      *
      * @link https://docs.stripe.com/disputes/how-disputes-work
      *
      * @param  string  $payment  The ID of the payment or of its charge.
+     * @param  string|null  $reason  When null, fraudulent for a card, and what the bank says for a direct debit.
      * @param  bool  $isInquiry  The bank only asks a question first, and takes no money.
      */
-    public function disputePayment(string $payment, string $reason = 'fraudulent', bool $isInquiry = false): DisputeTimes
+    public function disputePayment(string $payment, ?string $reason = null, bool $isInquiry = false): DisputeTimes
     {
-        return new DisputeTimes($this->disputes, $this->disputes->open($this->disputes->chargeOf($payment), $reason, $isInquiry)->id);
+        $charge = $this->disputes->chargeOf($payment, canBeDebit: true);
+        $reason ??= PaymentTypes::isDebit($charge->type()) ? TestBankAccounts::disputedFor($charge->type()) : 'fraudulent';
+
+        return new DisputeTimes($this->disputes, $this->disputes->open($charge, $reason, $isInquiry)->id);
     }
 
     /** What the bank decides about a dispute. */
@@ -1167,6 +1178,79 @@ final class StripeFake
     public function locatesIpAddress(string $address, ?string $country, ?string $state = null): void
     {
         $this->tax->findIpAddress($address, $country, $state);
+    }
+
+    /**
+     * Your account may capture more than a card holds, which it asks for with request_overcapture. How much more depends on the brand of the
+     * card, your country and what your business sells, so the test names it.
+     *
+     * @link https://docs.stripe.com/payments/overcapture#availability
+     *
+     * @param  float  $percentage  How much more, such as 15 for most businesses with Visa.
+     */
+    public function allowsOvercapture(float $percentage): void
+    {
+        ChargeLimits::allowOvercapture($percentage);
+    }
+
+    /**
+     * Your account may send the numbers of cards to Stripe, which most may not. From now on the fake takes those of Stripe's common test cards.
+     *
+     * @link https://support.stripe.com/questions/enabling-access-to-raw-card-data-apis
+     */
+    public function acceptsCardNumbers(): void
+    {
+        AccountMethods::$takesCardNumbers = true;
+    }
+
+    /**
+     * These payment methods are not switched on in your account. From now on payments, setups, subscriptions and Checkout refuse them. The fake
+     * takes every other one that it knows.
+     *
+     * @link https://dashboard.stripe.com/settings/payment_methods
+     *
+     * @param  string  ...$types  Such as klarna and sepa_debit. A second call replaces those of the first one.
+     */
+    public function switchesOff(string ...$types): void
+    {
+        foreach ($types as $type) {
+            if ($type === PaymentTypes::CARD || ! in_array($type, PaymentTypes::known(), true)) {
+                throw new StripeFakeException("switchesOff() takes types of payment methods, such as klarna and sepa_debit, and not '{$type}'.");
+            }
+        }
+        AccountMethods::$switchedOff = array_values($types);
+    }
+
+    /**
+     * What Stripe keeps of each payment from now on. Your prices are in your contract with Stripe, so the fake takes nothing by itself.
+     *
+     * The amounts are in the smallest unit of the currency of your account. A refund gives no fee back.
+     *
+     * @link https://stripe.com/pricing
+     *
+     * @param  float  $percentage  Of each payment, such as 1.5.
+     * @param  int  $fixed  For each payment, such as 20.
+     * @param  int  $dispute  For each dispute.
+     * @param  int  $failedDebit  For each direct debit that fails days later.
+     */
+    public function chargesFees(float $percentage, int $fixed = 0, int $dispute = 0, int $failedDebit = 0): void
+    {
+        Settlement::charge($percentage, $fixed, $dispute, $failedDebit);
+    }
+
+    /**
+     * The currency in which your account is paid out. Payments in another one are converted from now on.
+     *
+     * @link https://docs.stripe.com/currencies/conversions
+     *
+     * @param  string  $currency  Such as gbp.
+     * @param  array<string, float|int|null>  $rates  The exchange_rate of every other currency, such as ['usd' => 0.79, 'jpy' => 0.48], for amounts in
+     *                                                the smallest unit of both. Null for a currency that your account keeps.
+     * @param  float  $conversionFee  The percentage that Stripe keeps for a conversion, such as 2.
+     */
+    public function settlesIn(string $currency, array $rates = [], float $conversionFee = 0): void
+    {
+        Settlement::settle($currency, $rates, $conversionFee);
     }
 
     /**

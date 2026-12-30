@@ -48,6 +48,20 @@ $stripe->lastPayment()->failsToSettle();
 
 When several payments are on their way, name the one you mean with `lastPayment($payment->id)`.
 
+### Account numbers <Badge type="info" text="Since 0.14.0" /> {#account-numbers}
+
+Your code can also send an account number or an IBAN, as in `payment_method_data`. The fake takes those of [Stripe's test accounts](https://docs.stripe.com/testing#non-card-payments), and does with them what Stripe does:
+
+```php
+$account = $client->paymentMethods->create([
+    'type' => 'sepa_debit',
+    'sepa_debit' => ['iban' => 'DE89370400440532013000'],
+    'billing_details' => ['name' => 'Sam Example', 'email' => 'sam@example.com'],
+]);
+```
+
+Any other number fails the test, so that no real account ends up in one. An account in the United States or Canada has to be [verified](#microdeposits) first.
+
 ### Canada, Australia and New Zealand <Badge type="info" text="Since 0.13.0" /> {#canada-australia-and-new-zealand}
 
 The test accounts of `acss_debit`, `au_becs_debit` and `nz_bank_account` work in the same way, such as `pm_acssDebit_success` and `pm_auBecsDebit_success`.
@@ -72,7 +86,30 @@ $payment = $client->paymentIntents->create([
 ]);
 ```
 
-Accounts for `acss_debit` do not pay invoices or subscriptions in the fake.
+An invoice needs the ID of the mandate. Send it as `mandate` when your code pays the invoice.
+
+A subscription needs a first payment that the customer confirms, and is `incomplete` until then. Save the account for it with `default_for`:
+
+```php
+$setup = $client->setupIntents->create([
+    'customer' => $customer->id,
+    'payment_method' => 'pm_acssDebit_success',
+    'allowed_payment_method_types' => ['acss_debit'],
+    'payment_method_options' => ['acss_debit' => ['currency' => 'cad', 'mandate_options' => [
+        'default_for' => ['invoice', 'subscription'],
+        'transaction_type' => 'personal',
+    ]]],
+    'mandate_data' => $mandate,
+    'confirm' => true,
+]);
+
+$client->paymentIntents->confirm($firstPayment, [
+    'payment_method' => $setup->payment_method,
+    'mandate' => $setup->mandate,
+]);
+```
+
+The subscription then renews by itself. Since 0.14.0.
 
 ### Direct debits in the browser
 
@@ -106,14 +143,14 @@ $stripe->lastPayment()->failsToSettle(); // past_due, and Stripe sends invoice.p
 
 ### Microdeposits
 
-Stripe can ask a customer to confirm two small amounts before it debits a US bank account. The test account `pm_usBankAccount_failMicrodeposits` does this. Confirm them through stripe-php, by the amounts or by the code on the bank statement:
+Stripe can ask a customer to confirm two small amounts before it debits a bank account in the United States or Canada. The test account `pm_usBankAccount_failMicrodeposits` does this. Confirm them through stripe-php, by the amounts or by the code on the bank statement:
 
 ```php
 $client->paymentIntents->verifyMicrodeposits($payment->id, ['amounts' => [32, 45]]);
 $client->paymentIntents->verifyMicrodeposits($payment->id, ['descriptor_code' => 'SM11AA']); // or this
 ```
 
-The payment is then `processing`, and you finish it with `lastPayment()->settles()`. An account that waits for microdeposits has to be verified before it can be attached to a customer or pay an invoice.
+In Canada there are only amounts, and the customer has three attempts. The payment is then `processing`, and you finish it with `lastPayment()->settles()`. An account that waits for microdeposits has to be verified before it can be attached to a customer or pay an invoice.
 
 ## Klarna, iDEAL and others that open a page
 
@@ -161,7 +198,11 @@ Link is only for such a page or [Checkout](/guide/checkout), because Stripe does
 
 Before 0.13.0 only `amazon_pay`, `bancontact`, `eps`, `ideal`, `klarna`, `p24`, `pay_by_bank`, `paypal`, `revolut_pay` and `twint` work.
 
-The fake checks what Stripe checks: the currency, the details of the customer that a type needs, such as the `email` for Multibanco, and whether it takes `capture_method=manual`. It does not know which types are switched on in your account.
+The fake checks what Stripe checks: the currency, the details of the customer that a type needs, such as the `email` for Multibanco, and whether it takes `capture_method=manual`. It takes every type until the test [switches some off](/reference/api/setup#switches-off), as in your Dashboard:
+
+```php
+$stripe->switchesOff('klarna', 'affirm');
+```
 
 ### Vouchers that are never paid
 
@@ -173,7 +214,7 @@ $stripe->timePasses('4 days');
 
 ## Saving PayPal, Klarna and others <Badge type="info" text="Since 0.13.0" /> {#saving-paypal-klarna-and-others}
 
-Some of these methods can be saved and charged later without the customer: `amazon_pay`, `cashapp`, `kakao_pay`, `klarna`, `kr_card`, `link`, `naver_pay`, `paypal`, `revolut_pay`, `satispay` and `twint`.
+Some of these methods can be saved and charged later without the customer: `amazon_pay`, `cashapp`, `kakao_pay`, `klarna`, `kr_card`, `link`, `naver_pay`, `paypal`, `revolut_pay`, `satispay` and `twint`. From 0.14.0 also [`blik`, `pix` and `upi`](#blik-pix-and-upi), and `boleto`, `crypto` and `payto`.
 
 Save one with a SetupIntent. The customer approves it on the page of the provider:
 
@@ -244,6 +285,16 @@ $stripe->subscription($subscription->id)->failsToRenew(); // or PayPal turns it 
 
 If the customer never agreed to later payments, the subscription is `incomplete` instead, and its first payment waits for them. The first payment by `amazon_pay`, `revolut_pay` or `satispay` also waits for them, unless you create the subscription with `off_session`. Renewals do not wait.
 
+### BLIK, Pix and UPI <Badge type="info" text="Since 0.14.0" /> {#blik-pix-and-upi}
+
+These three have a mandate with a limit or an end, which your code sends as `mandate_options`, for example in `payment_method_options[pix]`. A later payment is not there at once. It is `processing` for a minute (BLIK), three days (Pix) or a day (UPI), so finish it like a direct debit:
+
+```php
+$stripe->lastPayment()->settles();
+```
+
+A subscription is `active` while that payment is on its way.
+
 ### iDEAL and Bancontact
 
 Stripe does not save these two themselves. It saves the bank account behind them, for direct debits by SEPA:
@@ -269,8 +320,34 @@ $client->testHelpers->customers->fundCashBalance($customer->id, [
 
 Stripe uses the money for the payment that waits. When the customer's `reconciliation_mode` is `manual`, it is kept until your code calls `paymentIntents->applyCustomerBalance()`.
 
-There are three limits:
+### Invoices and subscriptions by bank transfer <Badge type="info" text="Since 0.14.0" /> {#invoices-and-subscriptions-by-bank-transfer}
 
-- Bank transfers do not pay invoices or subscriptions in the fake.
-- They cannot be refunded.
-- When a cancelled payment gives money back and several payments wait for it, the fake does not choose one. The test stops.
+An invoice that you send can be paid by bank transfer, and so can the invoices of a subscription with `collection_method=send_invoice`:
+
+```php
+$subscription = $client->subscriptions->create([
+    'customer' => $customer->id,
+    'items' => [['price' => $price->id]],
+    'collection_method' => 'send_invoice',
+    'days_until_due' => 14,
+    'payment_settings' => [
+        'payment_method_types' => ['customer_balance'],
+        'payment_method_options' => ['customer_balance' => [
+            'funding_type' => 'bank_transfer',
+            'bank_transfer' => ['type' => 'gb_bank_transfer'],
+        ]],
+    ],
+]);
+```
+
+Stripe pays the invoice as soon as the customer has sent enough. A [refund](/guide/refunds#refunds-that-need-the-customer) asks the customer for a bank account.
+
+### Several payments that wait <Badge type="info" text="Since 0.14.0" /> {#several-payments-that-wait}
+
+One bank transfer can pay several invoices and payments of a customer. The fake chooses them [as Stripe does](https://docs.stripe.com/payments/customer-balance/reconciliation#automatic-cash-reconciliation):
+
+1. The one that the `reference` of the transfer names.
+2. The one that needs exactly this amount, or several that need it together. Invoices come first.
+3. The invoices in the order in which they are due, if the money covers all of one, and then the payments from the oldest on. A payment can also take a part.
+
+What is left stays in the balance of the customer.

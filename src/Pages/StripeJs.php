@@ -72,7 +72,7 @@ final readonly class StripeJs
     /** @return list<string> The types that the script knows. */
     public static function types(): array
     {
-        return [PaymentTypes::CARD, ...PaymentTypes::debits(), ...RedirectMethods::types()];
+        return [PaymentTypes::CARD, ...PaymentTypes::debits(), ...array_values(array_filter(RedirectMethods::types(), fn (string $type): bool => ! RedirectMethods::isGone($type) && ! RedirectMethods::isRefused($type)))];
     }
 
     /**

@@ -3,7 +3,6 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Time;
 use JonoBuilds\StripeFake\Tests\Version;
@@ -265,12 +264,3 @@ it('keeps the subscriptions of connected accounts apart', function () {
         ->and(thrownBy(fn () => stripe()->subscriptions->retrieve($subscription->id)))->toBeInstanceOf(InvalidRequestException::class)
         ->and(thrownBy(fn () => stripe()->invoices->retrieve($subscription->latest_invoice)))->toBeInstanceOf(InvalidRequestException::class);
 });
-
-it('names what it does not support instead of guessing', function (Closure $call, string $named) {
-    $error = thrownBy($call);
-
-    expect($error)->toBeInstanceOf(UnsupportedRequest::class)->and($error->getMessage())->toContain($named);
-    StripeFake::finish();
-})->with([
-    'other ways to pay' => [fn () => subscribe(extra: ['payment_settings' => ['payment_method_types' => ['card', 'acss_debit']]]), 'payment_method_types'],
-]);

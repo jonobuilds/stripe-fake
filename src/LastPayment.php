@@ -28,7 +28,7 @@ final readonly class LastPayment
         if (TestBankAccounts::isKnown($account) && ! TestBankAccounts::pays($account)) {
             throw new StripeFakeException("Stripe never gets money from {$account}. Use failsToSettle(), or another test account.");
         }
-        $this->payments->take($payment);
+        $payment->processingSince === null ? $this->payments->take($payment) : $this->payments->succeed($payment);
         $this->payments->announce($payment);
         $this->checkout->paymentEnded($payment);
 
@@ -58,6 +58,10 @@ final readonly class LastPayment
         $payment = $this->id === null
             ? $this->payments->lastAttempted ?? throw new StripeFakeException('No payment has been attempted in this test.')
             : $this->payments->onAnyAccount($this->id) ?? throw new StripeFakeException("There is no payment '{$this->id}' in this test.");
+
+        if (TestBankAccounts::isEndless($this->payments->cardOf($payment))) {
+            throw new StripeFakeException("A payment from {$this->payments->cardOf($payment)} stays processing until it is canceled. Use another test account.");
+        }
 
         return $payment->status === 'processing'
             ? $payment

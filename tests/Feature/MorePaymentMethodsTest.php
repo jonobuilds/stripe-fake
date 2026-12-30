@@ -217,7 +217,8 @@ it('debits a saved Canadian bank account with its mandate', function () {
 it('names the types that the browser knows', function () {
     $id = stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'gbp'])->id;
 
-    expect(fn () => $this->fake->browser($id)->pays('sofort'))->toThrow(StripeFakeException::class, 'cashapp')
+    expect(fn () => $this->fake->browser($id)->pays('sofrot'))->toThrow(StripeFakeException::class, 'cashapp')
+        ->and(fn () => $this->fake->browser($id)->pays('sofort'))->toThrow(StripeFakeException::class, 'discontinued')
         ->and(fn () => $this->fake->browser($id)->pays('cashapp'))->toThrow(StripeFakeException::class, 'usd');
 });
 

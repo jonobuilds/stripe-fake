@@ -14,15 +14,12 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 ### Payments
 
-- Overcapture. With multicapture: API versions before 2025-03-31.basil, a part below the smallest charge, fees or transfers with several captures, and a partial refund that also takes back the fee or the transfer.
-- Card and account numbers, and the payment methods `sofort` and `giropay`, which Stripe has discontinued.
-- Saving `blik`, `boleto`, `crypto`, `payto`, `pix` and `upi` for later payments, whose mandates are of another kind. Paying invoices and subscriptions with `acss_debit` or `customer_balance`.
-- Which payment methods are switched on in your account, and what Klarna makes of `on_demand` and `subscriptions`.
-- Disputes about direct debits, refunds of a payment that is still `processing`, and Stripe's test accounts that exceed a limit.
-- Stripe's fees, which are 0, and currency conversion. Where Stripe uses the currency of your account, the fake uses `usd`.
-
-- Resolving a [shared payment token](/guide/shared-payments) of an AI agent for another payment processor, and Link Agent Wallet.
-- The field `shared_payment_granted_token` on payments that were not made with such a token. Stripe shows it as null there.
+- Raising the hold after a part of it was captured, and `request_incremental_authorization` or `request_overcapture` without `capture_method=manual`. Stripe does not say what happens then.
+- Multicapture or a raised hold for a [shared payment token](/guide/shared-payments) of an AI agent, for the same reason.
+- Bank accounts and cards other than [Stripe's test ones](https://docs.stripe.com/testing), so that no real number ends up in a test.
+- Saving `crypto` and `payto` with `usage=on_session`, and a later payment above the limit of a PayTo mandate at a renewal. Stripe does not document either.
+- What Klarna makes of `on_demand` and `subscriptions`. Stripe does not show it.
+- Resolving a shared payment token for another payment processor, which gets the number of a real card, and Link Agent Wallet.
 
 ### Checkout and pages
 

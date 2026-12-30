@@ -143,7 +143,6 @@ it('stops the test rather than guess', function (Closure $call, string $names) {
     expect(thrownBy($call))->toBeInstanceOf(UnsupportedRequest::class)
         ->and(StripeFake::finish())->toHaveCount(1)->{0}->toContain($names);
 })->with([
-    'waiting' => [fn () => stripe()->setupIntents->confirm(newSetup(['payment_method' => 'pm_card_authenticationRequired'])->id, ['return_url' => 'https://shop.test/other']), 'authentication'],
     'single_use' => [fn () => newSetup(['single_use' => ['amount' => 1, 'currency' => 'gbp']]), 'single_use'],
 ]);
 

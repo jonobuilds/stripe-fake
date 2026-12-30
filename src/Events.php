@@ -187,10 +187,7 @@ final class Events
     public function payment(PaymentIntent $payment): void
     {
         $this->announcePayment($payment);
-        [$following, $this->following] = [$this->following, []];
-        foreach ($following as $announce) {
-            $announce();
-        }
+        $this->follow();
         if ($this->afterPayment !== null) {
             ($this->afterPayment)($payment);
         }
@@ -205,6 +202,15 @@ final class Events
     public function following(Closure $announce): void
     {
         $this->following[] = $announce;
+    }
+
+    /** Records what following() has kept. */
+    public function follow(): void
+    {
+        [$following, $this->following] = [$this->following, []];
+        foreach ($following as $announce) {
+            $announce();
+        }
     }
 
     private function announcePayment(PaymentIntent $payment): void
@@ -298,15 +304,18 @@ final class Events
         }
     }
 
-    /** @return WebhookEvent|null Null when nothing changed. */
-    public function refundChanged(Refund|Record $before, Refund|Record $refund): ?WebhookEvent
+    /**
+     * @param  bool  $isNamed  Whether the events say what changed.
+     * @return WebhookEvent|null Null when nothing changed.
+     */
+    public function refundChanged(Refund|Record $before, Refund|Record $refund, bool $isNamed = true): ?WebhookEvent
     {
         $previous = $this->previous($before, $refund);
         if ($previous === []) {
             return null;
         }
         $shown = fn (): array => $this->previous($before, $refund);
-        if ($refund instanceof Refund && $before instanceof Refund && ! $refund->isByCard() && $before->status !== $refund->status) {
+        if (! $isNamed || ($refund instanceof Refund && $before instanceof Refund && ! $refund->isByCard() && $before->status !== $refund->status)) {
             $shown = new stdClass; // Stripe does not say what changed. Checked in Stripe test mode on 2026-12-30.
         }
         $isForAll = $this->sendsRefundEvents();

@@ -3,7 +3,6 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
 
@@ -67,16 +66,15 @@ it('counts a pending refund against what is left', function () {
     expect(thrownBy(fn () => stripe()->refunds->create(['payment_intent' => $id]))->getStripeCode())->toBe('charge_already_refunded');
 });
 
-// The documentation does not say whether a failed refund can be made again.
-it('refunds what was never refunded after a failure, and stops the test beyond that', function () {
+// Checked in Stripe test mode on 2026-12-30.
+it('takes no other refund of a payment after one failed', function () {
     $id = paid();
     stripe()->refunds->create(['payment_intent' => $id, 'amount' => 6000]);
     $this->fake->lastRefund()->fails();
 
-    expect(stripe()->refunds->create(['payment_intent' => $id, 'amount' => 3000])->status)->toBe('succeeded')
-        ->and(thrownBy(fn () => stripe()->refunds->create(['payment_intent' => $id, 'amount' => 1001])))->toBeInstanceOf(UnsupportedRequest::class)
-        ->and(thrownBy(fn () => stripe()->refunds->create(['payment_intent' => $id])))->toBeInstanceOf(UnsupportedRequest::class)
-        ->and(StripeFake::finish())->toHaveCount(2)->{0}->toContain('failed');
+    expect(refusal(fn () => stripe()->refunds->create(['payment_intent' => $id, 'amount' => 3000]))[0])->toBe(400)
+        ->and(refusal(fn () => stripe()->refunds->create(['payment_intent' => $id]))[0])->toBe(400)
+        ->and(stripe()->paymentIntents->retrieve($id, ['expand' => ['latest_charge']])->latest_charge->amount_refunded)->toBe(0);
 });
 
 it('refuses what cannot happen', function (Closure $act, string $message) {

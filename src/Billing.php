@@ -431,6 +431,8 @@ final class Billing
     {
         $subscription = $invoice->subscription;
         if ($subscription === null) {
+            $this->markDelinquent($invoice, false);
+
             return;
         }
         if ($subscription->resumption !== null && $subscription->latestInvoice === $invoice) {
@@ -760,10 +762,10 @@ final class Billing
         }
     }
 
-    /** Only the invoices of a subscription say this about a customer. Checked in Stripe test mode on 2026-12-28. */
+    /** Only the invoices of a subscription say this about a customer, and one by acss_debit without its mandate. Checked in Stripe test mode on 2026-12-28 and 2026-12-30. */
     public function markDelinquent(Invoice $invoice, bool $isDelinquent): void
     {
-        if ($invoice->subscription !== null && $invoice->reason !== 'manual') {
+        if (($invoice->subscription !== null && $invoice->reason !== 'manual') || $invoice->missedMandate) {
             $before = clone $invoice->customer;
             $invoice->customer->isDelinquent = $isDelinquent;
             $this->events->changed('customer.updated', $before, $invoice->customer);

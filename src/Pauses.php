@@ -269,7 +269,7 @@ final readonly class Pauses
 
     private function card(Subscription $subscription, Customer $customer): ?PaymentMethod
     {
-        return $this->vault->card($subscription->defaultPaymentMethod ?? $customer->defaultPaymentMethod);
+        return $this->vault->payer($subscription->defaultPaymentMethod ?? $customer->defaultPaymentMethod);
     }
 
     private function customer(Subscription $subscription): Customer
