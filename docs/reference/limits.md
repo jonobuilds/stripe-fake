@@ -75,7 +75,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 ### Time and delays
 
-- When [time passes](/guide/time), the test still decides what a person, a bank or a supplier does: card payments that stay `processing`, purchases of an issued card, checks of Identity, orders of Climate, catalogue imports and account signals. Each has a method of its own.
+- When [time passes](/guide/time), the test still decides what a person, a bank or a supplier does: card payments that stay `processing`, purchases of an issued card, checks of Identity, orders of Climate and account signals. Each has a method of its own.
 
 ### Requests
 

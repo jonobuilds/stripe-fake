@@ -860,6 +860,28 @@ final class StripeFake
         return new InboundTransferTimes($this->inboundTransfers, $this->inboundTransfers->named($id)->id);
     }
 
+    /**
+     * The products that files of product catalogue imports have given the account, by their ID in the file. Each has the columns that had a value or not.
+     *
+     * @return array<string, array<string, string>>
+     */
+    public function catalogueProducts(?string $account = null): array
+    {
+        return $this->catalogueImports->products($account);
+    }
+
+    /**
+     * What the local server does at the address of a file for a product catalogue import.
+     *
+     * @internal
+     *
+     * @return array{int, string}|null
+     */
+    public function catalogueFileAt(string $path, string $method, string $body): ?array
+    {
+        return $this->catalogueImports->at($path, $method, $body);
+    }
+
     /** What Stripe finds in the file of a product catalogue import. */
     public function catalogueImport(string $id): CatalogueImportTimes
     {

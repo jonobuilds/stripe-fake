@@ -328,3 +328,23 @@ it('repeats a failed webhook while time passes, three times', function () {
         expect($attempts)->toBe($expected);
     }
 });
+
+it('takes the file of a product catalogue import, and gives the rows with errors', function () {
+    $server = new Server(address: 'http://127.0.0.1:12111');
+    $ask = fn (string $method, string $path, string $body = ''): array => json_decode((string) $server->answer(new Request($method, $path, ['authorization' => 'Bearer sk_test_one', 'content-type' => 'application/json', 'stripe-version' => '2026-12-16.endive'], $body))?->body, true);
+    $move = fn (string $method, string $url, string $body = ''): array => array_slice(get_object_vars($server->answer(new Request($method, substr($url, strlen('http://127.0.0.1:12111')), [], $body))), 0, 2);
+    $import = $ask('POST', '/v2/commerce/product_catalog/imports', '{"feed_type":"pricing","mode":"upsert","metadata":{}}');
+    $url = $import['status_details']['awaiting_upload']['upload_url']['url'];
+
+    expect($url)->toStartWith('http://127.0.0.1:12111/files/us-west-2/upload/')
+        ->and($move('GET', $url))->toBe(['status' => 403, 'body' => ''])
+        ->and($move('PUT', "{$url}x", 'id,price'))->toBe(['status' => 403, 'body' => ''])
+        ->and($move('PUT', $url, "id,price\nmug,12.00 USD\n"))->toBe(['status' => 200, 'body' => '']);
+
+    $done = $ask('GET', "/v2/commerce/product_catalog/imports/{$import['id']}");
+
+    expect($done['status'])->toBe('succeeded_with_errors')
+        ->and($move('GET', $done['status_details']['succeeded_with_errors']['error_file']['download_url']['url']))->toBe([
+            'status' => 200, 'body' => "row,stripe_error_message,id,price\r\n2,id: Product not found with the given SKU,mug,12.00 USD\r\n",
+        ]);
+});

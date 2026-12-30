@@ -231,7 +231,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 
 | Endpoint | What works | Notes |
 | --- | --- | --- |
-| `/v2/commerce/product_catalog/imports` | Create, retrieve, list | From stripe-php 20.2. The fake does not read a file. |
+| `/v2/commerce/product_catalog/imports` | Create, retrieve, list | From stripe-php 20.2. The fake reads the file that your test [uploads](/guide/global-payouts#product-catalogue-files). |
 | `/v2/core/claimable_sandboxes` | Create, retrieve, `renew_onboarding_link` | From stripe-php 23.1. |
 | `/v2/signals/account_activities` | Create, retrieve, delete | From stripe-php 24.0, like all of `/v2/signals`. |
 | `/v2/signals/account_evaluations`, `account_signals` | Create for evaluations, retrieve, list for signals |  |
