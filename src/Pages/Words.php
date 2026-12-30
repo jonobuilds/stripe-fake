@@ -36,7 +36,7 @@ final class Words
         'Your expiration date is incomplete.' => 'The expiry date is incomplete.', 'Your card’s expiration year is in the past.' => 'The expiry date is in the past.', 'Your card’s expiration date is in the past.' => 'The expiry date is in the past.',
         'Your security code is incomplete.' => 'The security code is incomplete.', "Your card's security code is incorrect." => 'Your card was declined.', 'Your email is incomplete.' => 'This field is incomplete.',
         'Your phone number is incomplete.' => 'This field is incomplete.', 'Please provide your full name.' => 'This field is incomplete.', 'Your ZIP code is incomplete.' => 'This field is incomplete.',
-        'Your postal code is incomplete.' => 'This field is incomplete.', 'Your ZIP code is invalid.' => 'This field is incomplete.', 'Your tax ID is incomplete.' => 'This field is incomplete.',
+        'Your postal code is incomplete.' => 'This field is incomplete.', 'Your ZIP code is invalid.' => 'This field is incomplete.', 'Your tax ID is incomplete.' => 'This field is incomplete.', 'Your PayID is incomplete.' => 'This field is incomplete.',
         'Your business name is incomplete.' => 'This field is incomplete.', 'The IBAN you entered is incomplete.' => 'This field is incomplete.', 'Your IBAN is invalid.' => 'This field is incomplete.',
         // The pages for sellers.
         'Name of the business' => 'Business name', 'What it does' => 'What the business does', 'What they are' => 'Role in the company', 'How much they own, in percent' => 'Share of the company, in percent',

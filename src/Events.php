@@ -70,6 +70,9 @@ final class Events
     /** @var (Closure(string, array<array-key, mixed>, string|null): void)|null Hears of what only has a thin event. */
     public ?Closure $afterThin = null;
 
+    /** @var (Closure(string): (Record|null))|null Finds a mandate on any account. */
+    public ?Closure $findMandate = null;
+
     /** @var (Closure(Subscription): void)|null What else happens when a subscription begins, changes or ends. */
     public ?Closure $afterSubscription = null;
 
@@ -187,6 +190,15 @@ final class Events
         $types = array_unique(array_map(fn (WebhookEvent $event): string => $event->type, $this->sent));
 
         throw new StripeFakeException("Stripe has sent no {$type} event in this test. It has sent ".($types === [] ? 'none at all' : implode(', ', $types)).'.');
+    }
+
+    /** The bank of the customer answered about a mandate of PayTo. Checked in Stripe test mode on 2026-12-30. */
+    public function mandateChanged(string $id, string $before): void
+    {
+        $mandate = $this->findMandate === null ? null : ($this->findMandate)($id);
+        if ($mandate !== null) {
+            $this->record('mandate.updated', $mandate, ['status' => $before]);
+        }
     }
 
     /** What the status of a payment says has just happened to it. */

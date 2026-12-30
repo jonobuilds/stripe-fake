@@ -13,7 +13,8 @@ use stdClass;
  * They were checked in Stripe test mode on 2026-12-29 and 2026-12-30, as far as the account could use them. The page on which Stripe lets you
  * approve or refuse a test payment was used for Afterpay, Alipay, Amazon Pay, Bancontact, EPS, iDEAL, Kakao Pay, Naver Pay, PAYCO, PayPal,
  * Przelewy24, Revolut Pay, Samsung Pay, Satispay and TWINT, and in another account for Cash App, FPX, Korean cards, Scalapay, Sunbit, UPI,
- * Wero and Zip. The others were checked until the customer goes there. Those that no account could use, such as Swish and PayPay, follow the
+ * Wero and Zip, and in accounts in Japan, Singapore, Australia and France for PayPay, GrabPay, PayNow, PayTo, Alma, Billie and MobilePay. The
+ * others were checked until the customer goes there. Those that no account could use, such as Swish and Boleto, follow the
  * documentation only: docs/reference/unconfirmed.md.
  *
  * Stripe has discontinued SOFORT and giropay. It still takes sofort for a payment and refuses it once the customer is to pay, and giropay for
@@ -98,7 +99,7 @@ final class RedirectMethods
     /**
      * Those that can be saved, and for what: also for payments while the customer is there, or only for those without them.
      *
-     * Checked in Stripe test mode on 2026-12-30, except boleto, crypto and payto, which the accounts that were used do not have.
+     * Checked in Stripe test mode on 2026-12-30, except boleto and crypto, which the accounts that were used do not have.
      *
      * @link https://docs.stripe.com/payments/payment-methods/payment-method-support#product-support
      */
@@ -111,7 +112,7 @@ final class RedirectMethods
     ];
 
     /** Those of which Stripe does not say whether they can also be saved for payments while the customer is there. */
-    private const UNKNOWN_ON_SESSION = ['crypto', 'payto'];
+    private const UNKNOWN_ON_SESSION = ['crypto'];
 
     /**
      * Once saved, the money of these comes some time after the payment: the seconds until then. The bank tells the customer first about a payment
@@ -126,11 +127,14 @@ final class RedirectMethods
     /** The most that UPI takes without the customer, in paise: "15,000 INR per automatic charge". */
     private const UPI_LIMIT = 1_500_000;
 
+    /** The most that PayTo takes without the customer when the mandate names no amount, in cents. Checked in Stripe test mode on 2026-12-30. */
+    public const PAYTO_LIMIT = 2_500_000;
+
     /** A bank account is saved instead: the test account that a payment with one of these leaves. */
     private const ACCOUNTS = ['bancontact' => 'pm_sepaDebit_success_be', 'ideal' => 'pm_sepaDebit_success_nl', 'sofort' => 'pm_sepaDebit_success_de'];
 
     /** Those that a customer can have before they agreed to anything. Paying without them then still needs a mandate. */
-    private const ATTACHED_DIRECTLY = ['alipay', 'amazon_pay', 'blik', 'boleto', 'cashapp', 'kr_card', 'naver_pay', 'paypal', 'revolut_pay', 'satispay', 'twint'];
+    private const ATTACHED_DIRECTLY = ['alipay', 'amazon_pay', 'billie', 'blik', 'boleto', 'cashapp', 'kr_card', 'naver_pay', 'paypal', 'paypay', 'payto', 'revolut_pay', 'satispay', 'twint'];
 
     /** What a subscription can name although it cannot be paid by it automatically, and only by invoices that are sent. */
     private const ONLY_SENT = [
@@ -141,11 +145,11 @@ final class RedirectMethods
     /** The details of the customer without which Stripe refuses them, in the order in which it asks. */
     private const NEEDED = [
         'afterpay_clearpay' => ['name', 'email'], 'bizum' => ['phone'], 'boleto' => ['name', 'email', 'address', 'tax_id'], 'giropay' => ['name'], 'kakao_pay' => ['email'], 'konbini' => ['name', 'email'],
-        'mb_way' => ['phone'], 'multibanco' => ['email'], 'oxxo' => ['name', 'email'], 'p24' => ['email'], 'pix' => ['name', 'email', 'tax_id'], 'upi' => ['name', 'address'],
+        'mb_way' => ['phone'], 'multibanco' => ['email'], 'oxxo' => ['name', 'email'], 'p24' => ['email'], 'payto' => ['name'], 'pix' => ['name', 'email', 'tax_id'], 'upi' => ['name', 'address'],
     ];
 
     /** Of these, the error names the detail with the parameter that it came in. */
-    private const NAMED_WHOLE = ['afterpay_clearpay', 'mb_way', 'multibanco', 'p24'];
+    private const NAMED_WHOLE = ['afterpay_clearpay', 'konbini', 'mb_way', 'multibanco', 'p24', 'payto'];
 
     /** What payment_method_options takes for each. */
     private const OPTIONS = [
@@ -178,8 +182,11 @@ final class RedirectMethods
         'cashapp' => 'payment_method_provider_decline',
         'eps' => 'payment_method_provider_decline',
         'fpx' => 'payment_method_not_available',
+        'grabpay' => 'payment_intent_payment_attempt_failed',
+        'mobilepay' => 'payment_intent_authentication_failure',
         'p24' => 'payment_intent_authentication_failure',
         'pay_by_bank' => 'payment_intent_payment_attempt_failed',
+        'paynow' => 'payment_intent_payment_attempt_expired',
         'paypal' => 'payment_intent_authentication_failure',
         'twint' => 'payment_method_provider_decline',
         'wechat_pay' => 'payment_method_provider_decline',
@@ -194,16 +201,39 @@ final class RedirectMethods
         'ideal' => 'payment_method_customer_decline',
         'klarna' => 'payment_method_customer_decline',
         'paypal' => 'setup_intent_authentication_failure',
+        'payto' => 'payment_method_customer_decline',
         'twint' => 'setup_intent_authentication_failure',
     ];
 
+    /**
+     * What happens with each of the PayIDs and accounts that Stripe has for tests, when the customer does not pay. Checked in Stripe test mode
+     * on 2026-12-30 with the PayIDs. The accounts follow the documentation.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/payto?api-integration=subscription#test-your-integration
+     */
+    private const PAYTO_REFUSALS = [
+        'succeed' => 'payment_method_customer_decline',
+        'decline' => 'payment_method_customer_decline',
+        'expire' => 'payment_method_provider_timeout',
+        'insufficient_funds' => 'insufficient_funds',
+        'revoke' => 'payment_method_customer_decline',
+        'agreement_type_not_supported' => 'payment_method_provider_decline',
+    ];
+
+    /** The accounts for tests that do the same as those PayIDs. */
+    public const PAYTO_ACCOUNTS = [
+        '000123456' => 'succeed', '333333335' => 'decline', '333333337' => 'expire', '222222227' => 'insufficient_funds', '444444447' => 'revoke', '666666667' => 'agreement_type_not_supported',
+    ];
+
     private const MESSAGES = [
+        'insufficient_funds' => 'The bank account has insufficient funds to complete the purchase.',
         'payment_intent_authentication_failure' => 'The payment method failed authentication.',
         'payment_intent_payment_attempt_expired' => 'The customer did not pay in time.',
         'payment_intent_payment_attempt_failed' => 'The payment attempt failed.',
         'payment_method_customer_decline' => 'The customer did not approve the payment.',
         'payment_method_not_available' => 'The payment method is not available at the moment.',
         'payment_method_provider_decline' => 'The provider of the payment method declined the payment.',
+        'payment_method_provider_timeout' => 'The customer did not answer in time.',
         'setup_attempt_failed' => 'The setup attempt failed.',
         'setup_intent_authentication_failure' => 'The payment method failed authentication.',
     ];
@@ -212,7 +242,7 @@ final class RedirectMethods
     public const SOFORT = ['AT', 'BE', 'DE', 'ES', 'IT', 'NL'];
 
     /** Those that then leave no charge. */
-    private const WITHOUT_CHARGE = ['ideal', 'klarna', 'p24'];
+    private const WITHOUT_CHARGE = ['ideal', 'klarna', 'mobilepay', 'p24'];
 
     /** @return list<string> */
     public static function types(): array
@@ -258,7 +288,7 @@ final class RedirectMethods
         $amount = is_array($wanted['mandate_options'] ?? null) ? $wanted['mandate_options']['amount'] ?? null : null;
 
         return match ($type) {
-            'payto' => is_int($amount) ? $amount : null,
+            'payto' => is_int($amount) ? $amount : self::PAYTO_LIMIT,
             'upi' => min(is_int($amount) ? $amount : self::UPI_LIMIT, self::UPI_LIMIT),
             default => null,
         };
@@ -403,17 +433,73 @@ final class RedirectMethods
         if ($type === 'blik' && ! $isSaved && ! isset($wanted['code'])) {
             throw StripeError::refusedValue('A payment by blik needs payment_method_options[blik][code].');
         }
+        if ($type === 'konbini' && ($wanted['confirmation_number'] ?? null) === '01234567890') { // The number of the example in the documentation.
+            throw StripeError::rule("The value provided for `payment_method_options[konbini][confirmation_number]` was rejected. Use a different number, such as the customer's phone number.", code: 'payment_intent_konbini_rejected_confirmation_number');
+        }
+    }
+
+    /**
+     * What Stripe refuses as soon as a payment names it. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/payments/konbini/accept-a-payment
+     *
+     * @param  array<string, mixed>  $wanted
+     */
+    public static function ensureKonbini(array $wanted): void
+    {
+        $name = fn (string $option): string => "payment_method_options[konbini][{$option}]";
+        $number = $wanted['confirmation_number'] ?? null;
+        $description = $wanted['product_description'] ?? null;
+        $end = $wanted['expires_at'] ?? null;
+        if (isset($wanted['expires_after_days']) && ($wanted['expires_after_days'] < 1 || $wanted['expires_after_days'] > 60)) {
+            throw StripeError::outOfRange($name('expires_after_days'), 1, 60);
+        }
+        if (is_string($number) && preg_match('/\\A\\d{10,11}\\z/', $number) !== 1) {
+            throw StripeError::refusedValue('A confirmation number has 10 or 11 digits.', $name('confirmation_number'));
+        }
+        if (is_string($number) && trim($number, '0') === '') {
+            throw StripeError::rule('A confirmation number must not consist of only zeroes.', $name('confirmation_number'), 'payment_intent_invalid_parameter');
+        }
+        if (is_string($description) && preg_match_all('/./su', $description) > 22) {
+            throw StripeError::refusedValue('A product description has at most 22 characters.', $name('product_description'));
+        }
+        if (is_string($description) && @iconv('UTF-8', 'SHIFT_JIS', $description) === false) {
+            throw StripeError::refusedValue('The provided value is not encodable in Shift JIS.', $name('product_description'));
+        }
+        if (isset($wanted['expires_after_days'], $end)) {
+            throw StripeError::refusedValue("Only one of `{$name('expires_after_days')}` or `{$name('expires_at')}` may be set.");
+        }
+        if (is_int($end) && ($end <= Clock::now() + 30 * 60 || $end >= Clock::now() + 61 * 86400)) { // It says 60 days, and takes some minutes more.
+            throw StripeError::refusedValue('A voucher ends more than 30 minutes and less than 60 days from now.', $name('expires_at'));
+        }
+    }
+
+    /** What one payment may take: "between 120 JPY and 300,000 JPY". Checked in Stripe test mode on 2026-12-30. */
+    public static function ensureAmount(string $type, int $amount): void
+    {
+        if ($type === 'konbini' && ($amount < 120 || $amount > 300_000)) {
+            throw $amount < 120
+                ? StripeError::outsideLimits('amount_too_small', 'Amount must be no less than 120 JPY', 'amount')
+                : StripeError::outsideLimits('amount_too_large', 'Amount must be no more than 300,000 JPY', 'amount');
+        }
+    }
+
+    /** Whether the customer agreed to a payment that then does not come. */
+    public static function failsAfterwards(PaymentMethod $method): bool
+    {
+        return $method->testsPayTo === 'insufficient_funds';
     }
 
     /** @return array<string, string> */
-    public static function refusal(string $type): array
+    public static function refusal(PaymentMethod $method): array
     {
-        if (self::isVoucher($type)) { // Checked in Stripe test mode on 2026-12-30 with multibanco.
+        $type = $method->type();
+        if (self::isVoucher($type) || $type === 'paynow') { // Checked in Stripe test mode on 2026-12-30 with multibanco, konbini and paynow.
             $code = 'payment_intent_payment_attempt_expired';
 
             return ['type' => 'card_error', 'code' => $code, 'message' => self::MESSAGES[$code], 'payment_method_type' => $type];
         }
-        $code = self::REFUSALS[$type] ?? 'payment_method_customer_decline';
+        $code = self::PAYTO_REFUSALS[$method->testsPayTo ?? ''] ?? self::REFUSALS[$type] ?? 'payment_method_customer_decline';
 
         return [
             'type' => self::leavesCharge($type) ? 'card_error' : 'invalid_request_error',
@@ -432,9 +518,10 @@ final class RedirectMethods
     }
 
     /** @return array<string, string> */
-    public static function setupRefusal(string $type): array
+    public static function setupRefusal(PaymentMethod $method): array
     {
-        $code = self::SETUP_REFUSALS[$type] ?? 'setup_attempt_failed';
+        $type = $method->type();
+        $code = self::PAYTO_REFUSALS[$method->testsPayTo ?? ''] ?? self::SETUP_REFUSALS[$type] ?? 'setup_attempt_failed';
 
         return $type === 'ideal'
             ? ['type' => 'invalid_request_error', 'code' => $code, 'message' => self::MESSAGES[$code], 'payment_method_type' => $type]
@@ -445,6 +532,18 @@ final class RedirectMethods
     public static function paysAtOnce(string $type): bool
     {
         return in_array($type, self::PAID_AT_ONCE, true);
+    }
+
+    /**
+     * Why the money of PayTo did not come although the customer had agreed. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @return array<string, string>
+     */
+    public static function failure(): array
+    {
+        $code = 'insufficient_funds';
+
+        return ['type' => 'card_error', 'code' => $code, 'decline_code' => 'generic_decline', 'message' => self::MESSAGES[$code], 'payment_method_type' => 'payto'];
     }
 
     /**
@@ -547,22 +646,24 @@ final class RedirectMethods
      *
      * @param  bool  $isPaid  Whether the customer approved it.
      * @param  bool  $isTaken  Whether the money was taken, and is not only on hold.
+     * @param  string  $mandate  What the customer agreed to for this payment only.
      * @return array<string, mixed>|stdClass
      */
-    public static function charge(PaymentMethod $method, string $transaction, bool $isPaid, bool $isTaken): array|stdClass
+    public static function charge(PaymentMethod $method, string $transaction, bool $isPaid, bool $isTaken, string $mandate): array|stdClass
     {
         $later = $isTaken ? $transaction : null;
         $country = $isPaid ? $method->billingDetails->address()['country'] ?? null : null;
 
         return match ($method->type()) {
-            // Checked in Stripe test mode: affirm, afterpay_clearpay, alipay, bizum, blik, kakao_pay, multibanco, naver_pay, payco, pix, samsung_pay, satispay
-            // and twint on 2026-12-30, and the older ones on 2026-12-29. The rest follow the specification.
+            // Checked in Stripe test mode: affirm, afterpay_clearpay, alipay, bizum, blik, kakao_pay, multibanco, naver_pay, payco, pix, samsung_pay, satispay,
+            // twint, alma, billie, grabpay, konbini, mobilepay, paynow, paypay and payto on 2026-12-30, and the older ones on 2026-12-29. The rest follow the specification.
             'affirm' => ['transaction_id' => $isPaid ? $transaction : null],
             'afterpay_clearpay' => ['order_id' => $isPaid ? substr($transaction, 0, 12) : null, 'reference' => null],
             'alipay' => ['fingerprint' => null, 'transaction_id' => null],
-            'alma' => ['installments' => ['count' => 3], 'transaction_id' => $later],
-            'satispay', 'scalapay', 'sunbit' => ['transaction_id' => $transaction],
-            'billie', 'grabpay', 'sequra' => ['transaction_id' => $later],
+            'alma' => ($isPaid ? ['installments' => ['count' => 2]] : []) + ['transaction_id' => $transaction],
+            'billie', 'satispay', 'scalapay', 'sunbit' => ['transaction_id' => $transaction],
+            'grabpay' => ['transaction_id' => null],
+            'sequra' => ['transaction_id' => $later],
             'bizum' => ['buyer_id' => 'testmode_fake_buyer_id', 'transaction_id' => 'test_partner_transaction_id'],
             'blik' => ['buyer_id' => null],
             'boleto' => ['tax_id' => $method->billingDetails->taxId() ?? ''],
@@ -571,21 +672,21 @@ final class RedirectMethods
             'fpx' => ['bank' => $method->bank, 'transaction_id' => null],
             'kakao_pay', 'naver_pay', 'payco', 'samsung_pay' => ['buyer_id' => $isPaid ? 'testmode_fake_buyer_id' : 'test_buyer_id', 'transaction_id' => 'test_partner_transaction_id'],
             'twint' => $method->mandate === null ? new stdClass : ['mandate' => $method->mandate],
-            'konbini' => ['store' => ['chain' => 'lawson']],
+            'konbini' => ['store' => ['chain' => $isPaid ? 'familymart' : null]],
             'kr_card' => ['brand' => null, 'buyer_id' => match (true) {
                 ! $isPaid => '',
                 $method->mandate !== null => 'mock_buyer_id',
                 default => 'testmode_fake_buyer_id',
             }, 'last4' => null, 'transaction_id' => $transaction],
             'link' => ['country' => null],
-            'mobilepay' => ['card' => null],
+            'mobilepay' => ['card' => ['brand' => 'visa', 'country' => 'US', 'exp_month' => 12, 'exp_year' => 2034, 'last4' => '4242']],
             'multibanco' => ['entity' => '12345', 'reference' => '123456789'],
             'oxxo' => ['number' => $isPaid ? NextAction::OXXO_NUMBER : null],
-            'paynow' => ['location' => null, 'reader' => null, 'reference' => null],
-            'paypay' => ['fingerprint' => $method->fingerprint()],
+            'paynow' => ['reference' => substr($transaction, 0, 20)],
+            'paypay' => ['fingerprint' => null],
             'pix' => ['bank_transaction_id' => null, 'fingerprint' => $method->fingerprint(), ...($method->mandate === null ? [] : ['mandate' => $method->mandate])],
             'promptpay' => ['reference' => null],
-            'payto' => ($method->holder ?? []) + ['bsb_number' => null, 'last4' => null, ...($method->mandate === null ? [] : ['mandate' => $method->mandate]), 'pay_id' => null],
+            'payto' => ($method->holder ?? []) + ['bsb_number' => null, 'last4' => null, 'mandate' => $method->mandate ?? $mandate, 'pay_id' => null],
             'sofort' => [
                 'bank_code' => null, 'bank_name' => null, 'bic' => null, 'country' => $method->bank, 'generated_sepa_debit' => null, 'generated_sepa_debit_mandate' => null, 'iban_last4' => null,
                 'preferred_language' => null, 'verified_name' => null,
