@@ -19,7 +19,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - Bank accounts and cards other than [Stripe's test ones](https://docs.stripe.com/testing), so that no real number ends up in a test.
 - Saving `crypto` with `usage=on_session`. Stripe does not document it.
 - What Klarna makes of `on_demand` and `subscriptions`. Stripe does not show it.
-- A charge to a [card that a customer has as a source](/guide/saved-cards#older-cards-and-bank-accounts), with `$client->charges->create()`. The fake makes charges only through payments. A PaymentIntent, a subscription and an invoice take such a card.
+- A charge to a [card that a customer has as a source](/guide/saved-cards#older-cards-and-bank-accounts), with `$client->charges->create()`. Stripe says that card tokens for charges have reached the end of their life, and refused them in every account used for the comparison. No account could show what it does with an older card. A PaymentIntent, a subscription and an invoice take such a card.
 - Resolving a shared payment token for another payment processor, which gets the number of a real card, and Link Agent Wallet.
 
 ### Checkout and pages
