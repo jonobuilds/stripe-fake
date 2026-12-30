@@ -70,7 +70,7 @@ final readonly class Invoices implements Deadlines, Endpoints
         $params = Parameters::read($request, $version, self::CREATE, [
             'application_fee_amount', 'auto_advance', 'automatic_tax', 'collection_method', 'currency', 'customer', 'days_until_due', 'default_payment_method', 'default_tax_rates', 'description', 'discounts', 'due_date',
             'footer', 'metadata',
-            'on_behalf_of', 'pending_invoice_items_behavior', 'statement_descriptor', 'subscription', 'transfer_data',
+            'on_behalf_of', 'payment_settings', 'pending_invoice_items_behavior', 'statement_descriptor', 'subscription', 'transfer_data',
         ]);
         $id = $params->notEmpty('customer') ?? throw StripeError::missingInvoiceCustomer();
         $customer = $this->vault->customer($id, $request->account());
@@ -80,7 +80,7 @@ final readonly class Invoices implements Deadlines, Endpoints
         $subscription = $this->subscription($params, $request, $customer);
         $isIncluding = $params->oneOf('pending_invoice_items_behavior', ['exclude', 'include']) === 'include';
         $known = $params->string('currency') ?? $subscription->currency ?? $customer->currency;
-        $currency = $known ?? 'usd';
+        $currency = $known ?? Settlement::currency();
         $waiting = $isIncluding || $subscription !== null ? $this->billing->waitingOf($customer, $subscription, $currency) : [];
         $invoice = Invoice::manual($customer, $currency, [], $subscription);
         $this->change($invoice, $params, $request);
@@ -123,7 +123,7 @@ final readonly class Invoices implements Deadlines, Endpoints
     {
         $params = Parameters::read($request, $version, self::UPDATE, [
             'application_fee_amount', 'auto_advance', 'automatic_tax', 'collection_method', 'days_until_due', 'default_payment_method', 'default_tax_rates', 'description', 'discounts', 'due_date', 'footer', 'metadata',
-            'on_behalf_of', 'statement_descriptor', 'transfer_data',
+            'on_behalf_of', 'payment_settings', 'statement_descriptor', 'transfer_data',
         ]);
         $invoice = $this->real($id, $request);
         // Checked in Stripe test mode on 2026-12-28.
@@ -176,8 +176,10 @@ final readonly class Invoices implements Deadlines, Endpoints
             throw StripeError::billingRule('This invoice is not a draft, so it is final already.');
         }
         $this->makeFinal($invoice, $params);
+        $response = new Response(200, $invoice->toArray($version));
+        $this->payments->payFromCash($invoice); // A moment later. Checked in Stripe test mode on 2026-12-30.
 
-        return new Response(200, $invoice->toArray($version));
+        return $response;
     }
 
     /** @link https://docs.stripe.com/api/invoices/send */
@@ -195,8 +197,10 @@ final readonly class Invoices implements Deadlines, Endpoints
             $this->makeFinal($invoice);
         }
         $this->events->record('invoice.sent', $invoice);
+        $response = new Response(200, $invoice->toArray($version));
+        $this->payments->payFromCash($invoice);
 
-        return new Response(200, $invoice->toArray($version));
+        return $response;
     }
 
     /** @link https://docs.stripe.com/api/invoices/void */
@@ -235,7 +239,7 @@ final readonly class Invoices implements Deadlines, Endpoints
     /** @link https://docs.stripe.com/api/invoices/pay */
     public function pay(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::PAY, ['off_session', 'paid_out_of_band', 'payment_method']);
+        $params = Parameters::read($request, $version, self::PAY, ['mandate', 'off_session', 'paid_out_of_band', 'payment_method']);
         $invoice = $this->real($id, $request);
         if ($invoice->status === 'paid' || $invoice->status === 'void') {
             throw StripeError::billingRule("This invoice is {$invoice->status}, so it cannot be paid.");
@@ -243,6 +247,7 @@ final readonly class Invoices implements Deadlines, Endpoints
         Billing::ensureNotAwaited($invoice);
         $before = clone $invoice;
         $card = $this->card($invoice, $params);
+        PaymentIntents::ensureCurrency($params->boolean('paid_out_of_band') ? null : $card, $invoice->currency);
         if ($params->boolean('paid_out_of_band')) {
             return $this->payElsewhere($invoice, $before, $version);
         }
@@ -329,7 +334,9 @@ final readonly class Invoices implements Deadlines, Endpoints
 
             return;
         }
-        $this->payments->forInvoice($invoice, $this->defaultCard($invoice), isOffSession: true);
+        $card = $this->defaultCard($invoice);
+        $isTaken = $card === null || PaymentTypes::isTaken($card->type(), $invoice->currency); // Checked in Stripe test mode on 2026-12-30.
+        $this->payments->forInvoice($invoice, $isTaken ? $card : null, isOffSession: true);
         $this->billing->applyBalance($invoice);
         $this->events->changed('invoice.updated', $before, $invoice);
         $this->events->record('invoice.finalized', $invoice);
@@ -378,12 +385,24 @@ final readonly class Invoices implements Deadlines, Endpoints
 
             throw StripeError::noCardForInvoice();
         }
+        $mandate = $params->string('mandate');
+        if ($mandate !== null && $mandate !== $card->mandate) {
+            throw StripeError::refusedValue("The mandate {$mandate} does not belong to this payment method.", 'mandate');
+        }
+        if ($card->type() === PaymentTypes::ACSS && $mandate === null && ! $card->paysBills) { // Checked in Stripe test mode on 2026-12-30.
+            $invoice->isAttempted = $invoice->missedMandate = true;
+            $this->announceFailure($invoice, $before);
+            $this->billing->markDelinquent($invoice, true);
+
+            throw StripeError::billingRule('An invoice is paid by acss_debit with the ID of the mandate that the customer agreed to.');
+        }
         $isOffSession = ! $params->has('off_session') || $params->boolean('off_session');
         $isWaiting = $payment->status === 'requires_action' && $payment->paymentMethod === $card->id && ! $isOffSession;
         $isLost = false;
         if (! $isWaiting) {
             $payment->setupFutureUsage = $isOffSession ? null : $payment->setupFutureUsage;
             $card->isUsed = true;
+            $payment->types = $payment->types->adding($card->type());
             $this->payments->useForInvoice($payment, $card);
             $isLost = $this->payments->charge($payment, $isOffSession, null, $params, isByStripe: true);
             $this->events->payment($payment);
@@ -502,6 +521,14 @@ final readonly class Invoices implements Deadlines, Endpoints
             }
             $invoice->defaultPaymentMethod = $id;
         }
+        $settings = $params->nested('payment_settings', ['payment_method_options', 'payment_method_types']);
+        if ($settings->isEmpty('payment_method_types')) {
+            $invoice->paymentMethodTypes = null;
+        } elseif ($settings->has('payment_method_types')) {
+            $invoice->paymentMethodTypes = $settings->strings('payment_method_types');
+            Subscriptions::ensureTypes($invoice->paymentMethodTypes, $invoice->isSent(), $settings, $params);
+        }
+        $invoice->bankTransfer = PaymentTypes::transferOfInvoice($settings, $invoice->bankTransfer);
         $invoice->taxRates = $this->taxRates->read($params, 'default_tax_rates', $request->account(), $invoice->taxRates);
         $invoice->automaticTax = $this->taxRates->automatic($params, $invoice->automaticTax);
         $invoice->taxStoppedFor = $params->has('automatic_tax') ? null : $invoice->taxStoppedFor;

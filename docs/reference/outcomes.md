@@ -25,6 +25,10 @@ Plan these first. They are used in order, and one that is never used fails the t
 | [Something that goes wrong at Stripe](/guide/connection-problems#errors-of-stripe) | `$stripe->nextRequest()->hasServerError()` |
 | [Automatic tax](/guide/invoices#automatic-tax) | `$stripe->chargesTax(20)` |
 | [An amount below Stripe's minimum](/guide/payments#minimum-amounts) | `$stripe->acceptsSmallAmounts()` |
+| [Stripe's fees](/guide/balance#fees-and-other-currencies) | `$stripe->chargesFees(1.5, 20)` |
+| [Payments in another currency than your account's](/guide/balance#fees-and-other-currencies) | `$stripe->settlesIn('gbp', ['usd' => 0.79])` |
+| [Capturing more than a card holds](/guide/payments#capturing-more-or-several-times) | `$stripe->allowsOvercapture(15)` |
+| [A payment method that your account does not have](/guide/payment-methods#all-the-types) | `$stripe->switchesOff('klarna')` |
 | [An endpoint the fake does not support](/guide/connection-problems#unsupported-endpoints) | `$stripe->respondTo('POST', '/v1/forwarding/requests', [...])` |
 
 ## What the customer does
@@ -52,6 +56,7 @@ Your code makes no request for these, so it learns the result from a webhook or 
 | [Money that arrives](/guide/payments#payments-that-take-days) | `$stripe->lastPayment()->settles()` |
 | [Money that doesn't](/guide/payments#payments-that-take-days) | `$stripe->lastPayment()->failsToSettle()` |
 | [A refund that fails](/guide/refunds#refunds-that-fail-later) | `$stripe->lastRefund()->fails('lost_or_stolen_card')` |
+| [A customer who says where a refund goes](/guide/refunds#refunds-that-need-the-customer) | `$stripe->lastRefund()->getsBankDetails()` |
 | [The number by which a refund can be traced](/guide/refunds#reference-numbers) | `$stripe->lastRefund()->getsReference()` |
 | [A new card from the bank](/guide/saved-cards#cards-that-the-bank-replaces) | `$stripe->renewCard($id, 4, 2031)` |
 | [An AI agent's token that expires](/guide/shared-payments#tokens-that-end-early) | `$stripe->sharedPaymentToken($id)->expires()` |

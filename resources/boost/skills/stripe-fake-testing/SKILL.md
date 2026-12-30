@@ -196,7 +196,7 @@ Call `chargesTax()` before a request with `automatic_tax`, give the customer an 
 
 Coupons, tax rates, one-off invoices, credit notes, quotes, usage and searching work in the same way. Search finds new objects at once.
 
-Create cards from test tokens such as `tok_visa`, or attach test cards such as `pm_card_visa`. Never use card numbers. Amounts have to reach Stripe's minimum, such as 30 for GBP and 50 for USD or EUR. When the amount does not matter to the test, call `$stripe->acceptsSmallAmounts()`.
+Create cards from test tokens such as `tok_visa`, or attach test cards such as `pm_card_visa`. Never use card numbers, unless the application sends them to Stripe itself: then call `$stripe->acceptsCardNumbers()`. When a test reads a fee or a net amount, call `$stripe->chargesFees(1.5, 20)` and `$stripe->settlesIn('gbp', ['usd' => 0.79])`. Name payment methods that the account does not have with `$stripe->switchesOff('klarna')`. Amounts have to reach Stripe's minimum, such as 30 for GBP and 50 for USD or EUR. When the amount does not matter to the test, call `$stripe->acceptsSmallAmounts()`.
 
 ## Payments from AI agents
 

@@ -24,6 +24,9 @@ final class Subscription
     /** @var list<string>|null */
     public ?array $paymentMethodTypes = null;
 
+    /** @var array<string, mixed>|null The bank transfer that pays its invoices. */
+    public ?array $bankTransfer = null;
+
     /** What happens when the trial ends and there is no card. */
     public string $whenTrialEndsWithoutCard = 'create_invoice';
 
@@ -647,7 +650,7 @@ final class Subscription
             'on_behalf_of' => $this->shared->onBehalfOf,
             'pause_collection' => $this->pausedCollection,
             'payment_settings' => [
-                'payment_method_options' => null,
+                'payment_method_options' => PaymentTypes::optionsOfInvoice($this->bankTransfer),
                 'payment_method_types' => $this->paymentMethodTypes,
                 'save_default_payment_method' => $this->saveDefaultPaymentMethod,
             ],

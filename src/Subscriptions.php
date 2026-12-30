@@ -625,6 +625,8 @@ final readonly class Subscriptions implements Endpoints
         if ($card === null && $behaviour !== 'default_incomplete') {
             throw StripeError::noCardToCharge();
         }
+        $isTaken = $card === null || PaymentTypes::isTaken($card->type(), $invoice->currency); // Checked in Stripe test mode on 2026-12-30.
+        $card = $isTaken || $behaviour !== 'default_incomplete' ? $card : null;
         ChargeLimits::ensureInvoice($invoice->amountDue(), $invoice->currency, ! $subscription->isClassic());
         $invoice->finalize($customer->nextInvoiceNumber());
         if ($invoice->amountDue() === 0) {
@@ -632,6 +634,30 @@ final readonly class Subscriptions implements Endpoints
         }
         if ($invoice->payment !== null) { // A promotion code can have changed it since the attempt in Checkout.
             $invoice->payment->amount = $invoice->amountDue();
+        }
+        if ($card !== null && ! $isTaken) {
+            $payment = $this->payments->forInvoice($invoice, null, $isOffSession);
+            $payment->invoice = null;
+            $payment->cancel('failed_invoice');
+            $this->events->payment($payment);
+            PaymentIntents::ensureCurrency($card, $invoice->currency);
+        }
+        // Stripe takes debits in Canada by itself after your application has confirmed one for a subscription. Checked in Stripe test mode on 2026-12-30.
+        if ($card?->type() === PaymentTypes::ACSS && ! $card->paysBills) {
+            $isTried = $behaviour !== 'default_incomplete';
+            $payment = $this->payments->forInvoice($invoice, null, $isOffSession || $isTried);
+            $payment->types = $payment->types->including(PaymentTypes::ACSS);
+            if ($behaviour === 'error_if_incomplete') {
+                $payment->invoice = null;
+                $payment->cancel('failed_invoice');
+                $this->events->payment($payment);
+
+                throw StripeError::notConfirmedForBilling();
+            }
+            $invoice->isAttempted = $invoice->isCollecting = $isTried;
+            $this->announceStart($subscription, $invoice, $customer);
+
+            return new Response(200, $subscription->toArray($version));
         }
         $payment = $this->payments->forInvoice($invoice, $card, $isOffSession);
         if ($behaviour === 'default_incomplete' || $card === null) {
@@ -857,7 +883,7 @@ final readonly class Subscriptions implements Endpoints
 
     private function readSettings(Subscription $subscription, Parameters $params): void
     {
-        $settings = $params->nested('payment_settings', ['payment_method_types', 'save_default_payment_method']);
+        $settings = $params->nested('payment_settings', ['payment_method_options', 'payment_method_types', 'save_default_payment_method']);
         $save = $settings->string('save_default_payment_method');
         if ($save !== null && ! in_array($save, ['off', 'on_subscription'], true)) {
             throw StripeError::refusedValue('save_default_payment_method takes off or on_subscription.', $settings->name('save_default_payment_method'));
@@ -867,9 +893,13 @@ final readonly class Subscriptions implements Endpoints
             $subscription->paymentMethodTypes = null;
         } elseif ($settings->has('payment_method_types')) {
             $types = $settings->strings('payment_method_types');
+            foreach (array_filter($types, PaymentTypes::isSwitchedOff(...)) as $type) { // An invoice takes them. Checked in Stripe test mode on 2026-12-30.
+                throw StripeError::typeNotBilled($type, $settings->name('payment_method_types'));
+            }
             self::ensureTypes($types, $subscription->collectionMethod === 'send_invoice', $settings, $params);
             $subscription->paymentMethodTypes = $types;
         }
+        $subscription->bankTransfer = PaymentTypes::transferOfInvoice($settings, $subscription->bankTransfer);
         $type = $this->vault->card($subscription->defaultPaymentMethod)?->type();
         if ($type !== null && $subscription->paymentMethodTypes !== null && ! in_array($type, $subscription->paymentMethodTypes, true)) {
             throw StripeError::refusedValue("The default payment method is of type {$type}, which payment_settings[payment_method_types] does not have.", 'default_payment_method'); // Checked in Stripe test mode on 2026-12-29.
@@ -888,17 +918,17 @@ final readonly class Subscriptions implements Endpoints
      *
      * @param  list<string>  $types
      */
-    private static function ensureTypes(array $types, bool $isSent, Parameters $settings, Parameters $params): void
+    public static function ensureTypes(array $types, bool $isSent, Parameters $settings, Parameters $params): void
     {
         foreach ($types as $place => $type) {
-            if ($type === PaymentTypes::CARD || RedirectMethods::paysSubscriptions($type) || (PaymentTypes::isDebit($type) && $type !== PaymentTypes::ACSS) || ($isSent && RedirectMethods::paysOnlySent($type))) {
+            if ($type === PaymentTypes::CARD || RedirectMethods::paysSubscriptions($type) || PaymentTypes::isDebit($type) || ($isSent && ($type === PaymentTypes::CASH || RedirectMethods::paysOnlySent($type)))) {
                 continue;
             }
             $name = $settings->name('payment_method_types');
 
             throw match (true) {
-                RedirectMethods::paysOnlySent($type) => StripeError::refusedValue("A subscription that is charged automatically cannot be paid by {$type}. Use collection_method=send_invoice.", $name),
-                ! RedirectMethods::isKnown($type) || RedirectMethods::isSavedOtherwise($type) => $params->unsupported("payment_settings[payment_method_types][]={$type}"),
+                $type === PaymentTypes::CASH, RedirectMethods::paysOnlySent($type) => StripeError::refusedValue("What is charged automatically cannot be paid by {$type}. Use collection_method=send_invoice.", $name),
+                ! RedirectMethods::isKnown($type) => $params->unsupported("payment_settings[payment_method_types][]={$type}"),
                 default => StripeError::refusedValue("The payment method type {$type} does not pay invoices.", "{$name}[{$place}]"),
             };
         }

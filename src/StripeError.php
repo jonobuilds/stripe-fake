@@ -414,6 +414,12 @@ final class StripeError extends Exception
         return new self(402, CardDecline::error($declineCode) + ['param' => ''], ErrorStorage::Undocumented);
     }
 
+    /** Checked in Stripe test mode on 2026-12-30. */
+    public static function missingPaymentMethod(): self
+    {
+        return self::invalidRequest(400, 'payment_intent_unexpected_state', 'A payment with confirm=true needs a payment method. Send payment_method, or a confirmation token.');
+    }
+
     /** Stripe test mode names no param here, checked on 2026-12-28. */
     public static function missingCustomerToAttach(): self
     {
@@ -459,6 +465,17 @@ final class StripeError extends Exception
             'code' => "invalid_expiry_{$part}",
             'message' => "Your card's expiration {$part} is invalid.",
             'param' => "exp_{$part}",
+        ], ErrorStorage::Undocumented);
+    }
+
+    /** @link https://docs.stripe.com/testing#invalid-data */
+    public static function invalidCard(string $code, string $param): self
+    {
+        return new self(402, [
+            'type' => 'card_error',
+            'code' => $code,
+            'message' => $code === 'incorrect_number' ? 'Your card number is incorrect.' : "Your card's security code is invalid.",
+            'param' => $param,
         ], ErrorStorage::Undocumented);
     }
 
@@ -530,9 +547,9 @@ final class StripeError extends Exception
      *
      * @link https://docs.stripe.com/api/payment_intents/capture#capture_payment_intent-amount_to_capture
      */
-    public static function captureTooLarge(int $amount, PaymentIntent $payment, ApiVersion $version): self
+    public static function captureTooLarge(int $amount, int $most, PaymentIntent $payment, ApiVersion $version): self
     {
-        return self::invalidRequest(400, 'amount_too_large', "The amount to capture ({$amount}) is greater than the amount that can be captured ({$payment->amountCapturable}).")
+        return self::invalidRequest(400, 'amount_too_large', "The amount to capture ({$amount}) is greater than the amount that can be captured ({$most}).")
             ->about($payment, $version)->stored(ErrorStorage::Saved);
     }
 
@@ -658,6 +675,18 @@ final class StripeError extends Exception
         })->stored(ErrorStorage::Undocumented);
     }
 
+    /** The bank sent the money of an earlier refund back. Checked in Stripe test mode on 2026-12-30. */
+    public static function refundFailedBefore(string $charge): self
+    {
+        return self::rule("An earlier refund of the charge {$charge} failed, so it cannot be refunded any more. Pay the customer in another way.");
+    }
+
+    /** Refunds of a bank debit whose money is not there yet. Checked in Stripe test mode on 2026-12-30. */
+    public static function refundsPending(): self
+    {
+        return self::rule('Everything that is left of this payment is covered by a refund that is pending.', code: 'payment_method_provider_decline');
+    }
+
     /**
      * An error is documented, but not which. Stripe test mode sends no code, checked on 2026-12-28.
      *
@@ -769,6 +798,36 @@ final class StripeError extends Exception
     }
 
     /**
+     * A type of payment method that is switched off in the Dashboard. Checked in Stripe test mode on 2026-12-30, like the three below.
+     *
+     * @link https://docs.stripe.com/error-codes#payment-intent-invalid-parameter
+     */
+    public static function typeSwitchedOff(string $type, string $kind): self
+    {
+        return self::invalidRequest(400, "{$kind}_intent_invalid_parameter", "The payment method type {$type} is not switched on in your Stripe account.", 'payment_method_types');
+    }
+
+    public static function unknownType(string $type, string $kind, string $param): self
+    {
+        return self::invalidRequest(400, "{$kind}_intent_invalid_parameter", "The payment method type {$type} is not one that a {$kind} takes.", $param);
+    }
+
+    public static function allTypesSwitchedOff(?string $param = null): self
+    {
+        return self::invalidRequest(400, null, 'None of the types in allowed_payment_method_types is switched on in your Stripe account.', $param);
+    }
+
+    public static function typeNotAllowed(string $type, string $kind): self
+    {
+        return self::invalidRequest(400, $kind === 'setup' ? 'setup_intent_invalid_parameter' : null, "The payment method is of type {$type}, which is not switched on in your Stripe account.");
+    }
+
+    public static function typeNotBilled(string $type, string $param): self
+    {
+        return self::invalidRequest(400, null, "The payment method type {$type} is not switched on in your Stripe account.", $param);
+    }
+
+    /**
      * Stripe test mode names the param "id" for a product and "price" for a price, checked on 2026-12-28.
      *
      * @link https://docs.stripe.com/error-codes#resource-missing
@@ -845,6 +904,13 @@ final class StripeError extends Exception
     public static function noCardToCharge(): self
     {
         return self::invalidRequest(400, 'resource_missing', 'This customer has no default payment method. Attach a card and send it as default_payment_method, or use payment_behavior=default_incomplete.')
+            ->stored(ErrorStorage::Undocumented);
+    }
+
+    /** Checked in Stripe test mode on 2026-12-30. */
+    public static function notConfirmedForBilling(): self
+    {
+        return self::invalidRequest(400, 'billing_invalid_mandate', 'Stripe charges this acss_debit account for subscriptions only after a payment of a subscription was confirmed with its mandate. Use payment_behavior=default_incomplete, and confirm the first payment.')
             ->stored(ErrorStorage::Undocumented);
     }
 

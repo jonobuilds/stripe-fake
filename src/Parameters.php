@@ -210,7 +210,8 @@ final readonly class Parameters
         return match ($this->string($name)) {
             'true' => true,
             null, 'false' => false,
-            default => throw $this->unsupported("a value other than true or false for {$this->name($name)}"),
+            '', '0', '1' => throw $this->unsupported("a value other than true or false for {$this->name($name)}"),
+            default => throw StripeError::refusedValue("{$this->name($name)} is true or false.", $this->name($name)), // Checked in Stripe test mode on 2026-12-30.
         };
     }
 
