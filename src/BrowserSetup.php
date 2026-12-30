@@ -82,7 +82,7 @@ final readonly class BrowserSetup
     {
         $setup = $this->waitingForAuthentication();
         if ($this->setups->typeOf($setup) === PaymentTypes::CARD) {
-            $setup->authentication = ThreeDSecure::details(isPassed: true);
+            $setup->authentication = ThreeDSecure::of($this->setups->methodOf($setup)->testCard ?? '');
         }
         $this->setups->authenticated($setup);
     }

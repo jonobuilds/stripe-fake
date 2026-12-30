@@ -145,6 +145,16 @@ final class Specification
     }
 
     /**
+     * What payment_method_options takes for each type of payment method.
+     *
+     * @return array<string, mixed>
+     */
+    public static function options(string $endpoint, ApiVersion $version): array
+    {
+        return self::of('payment-method-options.php', $endpoint, $version) ?? [];
+    }
+
+    /**
      * The names of what an endpoint for payments, customers, products and billing takes.
      *
      * @return list<string>

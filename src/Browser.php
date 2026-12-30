@@ -80,7 +80,7 @@ final readonly class Browser
         if (RedirectMethods::isKnown($type)) {
             throw new StripeFakeException("stripe-fake does not support staysProcessing() with {$type}. Use pays() or leaves().");
         }
-        if ($payment->captureMethod === 'manual') {
+        if ($payment->captureFor($type) === 'manual') {
             throw new StripeFakeException('stripe-fake does not support staysProcessing() with manual capture.');
         }
         if ($payment->invoice !== null && ! PaymentTypes::isDebit($type)) {
@@ -167,8 +167,8 @@ final readonly class Browser
             throw new StripeFakeException("The payment {$this->id} is by {$type}. Confirm it through stripe-php, and use testHelpers->customers->fundCashBalance().");
         }
         $chosen = $method ?? $type;
-        if ($payment->setupFutureUsage !== null && RedirectMethods::isKnown($chosen) && ! in_array($payment->setupFutureUsage, RedirectMethods::usages($chosen), true)) {
-            throw new StripeFakeException("The payment {$this->id} saves the payment method for {$payment->setupFutureUsage}, and ".(RedirectMethods::isUnknown($chosen, $payment->setupFutureUsage) ? "stripe-fake does not support that for {$chosen}." : "Stripe cannot do that for {$chosen}."));
+        if ($payment->usageFor($chosen) !== null && RedirectMethods::isKnown($chosen) && ! in_array($payment->usageFor($chosen), RedirectMethods::usages($chosen), true)) {
+            throw new StripeFakeException("The payment {$this->id} saves the payment method for {$payment->usageFor($chosen)}, and ".(RedirectMethods::isUnknown($chosen, $payment->usageFor($chosen)) ? "stripe-fake does not support that for {$chosen}." : "Stripe cannot do that for {$chosen}."));
         }
         if (RedirectMethods::isRefused($chosen)) {
             throw new StripeFakeException("Stripe has discontinued {$chosen}, so the customer cannot pay with it any more.");

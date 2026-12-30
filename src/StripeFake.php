@@ -161,8 +161,8 @@ final class StripeFake
         $tokens = new ConfirmationTokens($library, $vault);
         $cash = new CashBalances($library, $vault, $events);
         $sharedTokens = new SharedPaymentTokens($vault, $events);
-        $paymentIntents = new PaymentIntents($vault, $events, $billing, $connect, $tokens, $cash, $sharedTokens, $delays);
-        $setupIntents = new SetupIntents($vault, $events, $billing, $library, $tokens, $accounts);
+        $paymentIntents = new PaymentIntents($vault, $events, $billing, $connect, $tokens, $cash, $sharedTokens, $delays, $offers = new MethodConfigurations($library), $library);
+        $setupIntents = new SetupIntents($vault, $events, $billing, $library, $tokens, $accounts, $offers);
         $disputes = new Disputes($library, $events, $balance, $paymentIntents);
         $events->afterPayment = $disputes->follow(...);
         $refunds = new Refunds($paymentIntents, $events, $balance, $connect, $disputes, $library);
@@ -297,7 +297,7 @@ final class StripeFake
             $sharedTokens,
             $tax,
             new TaxCodes,
-            new Settings($library, $events),
+            new Settings($library, $events, $offers),
             new Previews($vault, $catalogue, $billing, $planReader, $planChanges, $periods, $discounts, $taxRates, $terms, $library, $schedules, $subscriptions, $pauses, $delays, $events),
             new CustomerBalanceTransactions($vault, $events),
             $balance,

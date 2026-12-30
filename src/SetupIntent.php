@@ -167,12 +167,13 @@ final class SetupIntent
             'next_action' => $this->nextAction,
             'on_behalf_of' => null,
             'payment_method' => $this->paymentMethod,
-            'payment_method_configuration_details' => null,
+            'payment_method_configuration_details' => $this->subscription === null ? $this->types->configurationDetails() : null,
             'payment_method_options' => $this->types->options(isSetup: true),
             'payment_method_types' => $this->types->types,
             'single_use_mandate' => null,
             'status' => $this->status,
             'usage' => $this->usage,
+            ...($this->types->excluded === null ? [] : ['excluded_payment_method_types' => $this->types->excluded]),
         ], $version);
     }
 }

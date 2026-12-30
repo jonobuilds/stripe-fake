@@ -147,14 +147,6 @@ final class RedirectMethods
     /** Of these, the error names the detail with the parameter that it came in. */
     private const NAMED_WHOLE = ['afterpay_clearpay', 'mb_way', 'multibanco', 'p24'];
 
-    /** What payment_method_options takes for each. */
-    private const OPTIONS = [
-        'afterpay_clearpay' => ['reference'], 'billie' => ['reference'], 'blik' => ['code'], 'boleto' => ['expires_after_days'],
-        'konbini' => ['confirmation_number', 'expires_after_days', 'expires_at', 'product_description'], 'klarna' => ['currency', 'on_demand', 'preferred_locale', 'subscriptions'], 'oxxo' => ['expires_after_days'],
-        'paypal' => ['preferred_locale', 'reference', 'risk_correlation_id'], 'pix' => ['expires_after_seconds', 'expires_at', 'mandate_options'], 'sofort' => ['preferred_language'], 'swish' => ['reference'], 'upi' => ['mandate_options'],
-        'payto' => ['mandate_options'], 'wechat_pay' => ['app_id', 'client'],
-    ];
-
     /** Those for which the customer does not leave the page, or leaves it with a code. The others need a return_url. */
     private const WITHOUT_RETURN = [
         'bizum', 'blik', 'boleto', 'konbini', 'mb_way', 'multibanco', 'oxxo', 'paynow', 'payto', 'pix', 'promptpay', 'swish', 'upi', 'wechat_pay',
@@ -206,6 +198,13 @@ final class RedirectMethods
         'payment_method_provider_decline' => 'The provider of the payment method declined the payment.',
         'setup_attempt_failed' => 'The setup attempt failed.',
         'setup_intent_authentication_failure' => 'The payment method failed authentication.',
+    ];
+
+    /** The banks of iDEAL and what identifies them. That of ING was checked in Stripe test mode on 2026-12-30, and the others follow the specification. */
+    private const IDEAL_BANKS = [
+        'abn_amro' => 'ABNANL2A', 'adyen' => 'ADYBNL2A', 'asn_bank' => 'ASNBNL21', 'bunq' => 'BUNQNL2A', 'buut' => 'BUUTNL2A', 'finom' => 'FNOMNL22', 'handelsbanken' => 'HANDNL2A', 'ing' => 'INGBNL2A',
+        'knab' => 'KNABNL2H', 'mollie' => 'MLLENL2A', 'n26' => 'NTSBDEB1', 'nn' => 'NNBANL2G', 'rabobank' => 'RABONL2U', 'regiobank' => 'RBRBNL21', 'revolut' => 'REVOLT21', 'sns_bank' => 'SNSBNL2A', 'triodos_bank' => 'TRIONL2U',
+        'van_lanschot' => 'FVLBNL22', 'yoursafe' => 'BITSNL2A',
     ];
 
     /** The countries of SOFORT. Checked in Stripe test mode on 2026-12-30. */
@@ -384,12 +383,6 @@ final class RedirectMethods
         return $type === 'pix' ? $given->withDigits() : $given;
     }
 
-    /** @return list<string> */
-    public static function optionNames(string $type): array
-    {
-        return self::OPTIONS[$type] ?? [];
-    }
-
     /**
      * What Stripe needs when the payment is confirmed. Checked in Stripe test mode on 2026-12-30.
      *
@@ -470,8 +463,6 @@ final class RedirectMethods
      */
     public static function options(string $type, array $wanted = []): array
     {
-        unset($wanted['code'], $wanted['risk_correlation_id']); // They are used up.
-
         return $wanted + match ($type) {
             'afterpay_clearpay', 'billie', 'swish' => ['reference' => null],
             'amazon_pay' => ['express_checkout_element_session_id' => null],
@@ -500,16 +491,16 @@ final class RedirectMethods
             'bizum', 'blik' => ['buyer_id' => null],
             'boleto' => ['tax_id' => $method->billingDetails->taxId() ?? ''],
             'cashapp' => $method->isApproved ? ['buyer_id' => 'test_buyer_id', 'cashtag' => '$test_cashtag'] : ['buyer_id' => null, 'cashtag' => null],
-            'eps', 'p24' => ['bank' => null],
+            'eps', 'p24' => ['bank' => $method->bank],
             'fpx' => ['bank' => $method->bank],
             'sofort' => ['country' => $method->bank],
             'payto' => ($method->holder ?? []) + ['bsb_number' => null, 'last4' => null, 'pay_id' => null],
             'kr_card' => ['brand' => null, 'last4' => null],
             'link' => ['email' => $method->billingDetails->email()],
-            'naver_pay' => ['buyer_id' => $method->isApproved ? 'testmode_fake_buyer_id' : null, 'funding' => 'card'],
+            'naver_pay' => ['buyer_id' => $method->isApproved ? 'testmode_fake_buyer_id' : null, 'funding' => $method->bank ?? 'card'],
             'pix' => ['fingerprint' => $method->fingerprint()],
             'upi' => ['vpa' => $method->mandate === null ? null : 'testbuyer@bank'],
-            'ideal' => ['bank' => null, 'bic' => null],
+            'ideal' => ['bank' => $method->bank, 'bic' => self::IDEAL_BANKS[$method->bank ?? ''] ?? null],
             'paypal' => match (true) {
                 ! $method->isApproved => ['country' => null, 'payer_email' => null, 'payer_id' => null],
                 $method->mandate !== null => ['country' => 'GB', 'payer_email' => self::PAYER, 'payer_id' => 'STRIPEFAKE123'], // As the page for saving it says.

@@ -351,7 +351,7 @@ function payingBy(string $type, string $currency, array $extra = []): array
 {
     return $extra + [
         'amount' => 20000, 'currency' => $currency, 'confirm' => true, 'return_url' => 'https://example.com/back',
-        'payment_method_data' => ['type' => $type, 'billing_details' => DETAILS + (in_array($type, ['boleto', 'pix'], true) ? ['tax_id' => '000.000.000-00'] : [])] + ($type === 'fpx' ? ['fpx' => ['bank' => 'maybank2u']] : []),
+        'payment_method_data' => ['type' => $type, 'billing_details' => DETAILS + ($type === 'pix' ? ['tax_id' => '000.000.000-00'] : [])] + ($type === 'boleto' ? ['boleto' => ['tax_id' => '000.000.000-00']] : []) + ($type === 'fpx' ? ['fpx' => ['bank' => 'maybank2u']] : []),
         ...match ($type) {
             'blik' => ['payment_method_options' => ['blik' => ['code' => '123456']]],
             'wechat_pay' => ['payment_method_options' => ['wechat_pay' => ['client' => 'web']]],

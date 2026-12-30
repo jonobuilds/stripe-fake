@@ -41,7 +41,7 @@ final readonly class Settings implements Endpoints
 
     private const NOT_A_DOMAIN = 'The domain_name has to be a bare domain, such as example.com, without a port, a path or a query.';
 
-    public function __construct(private Library $library, private Events $events) {}
+    public function __construct(private Library $library, private Events $events, private MethodConfigurations $offers) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -142,11 +142,7 @@ final readonly class Settings implements Endpoints
 
         // Every account has one from the beginning.
         return array_map(fn (Closure $route): Closure => function (RecordedRequest $request, ApiVersion $version, string $id = '', string $second = '') use ($route): Response {
-            if ($this->library->records('payment_method_configuration', $request->account()) === []) {
-                $this->library->add(new Record('payment_method_configuration', Id::make('pmc'), $request->account(), [
-                    'active' => true, 'application' => null, 'is_default' => true, 'name' => 'Default', 'parent' => null, ...self::methods([], [], $version),
-                ]));
-            }
+            $this->offers->default($request->account());
 
             return $route($request, $version, $id, $second);
         }, $routes);
@@ -160,7 +156,7 @@ final readonly class Settings implements Endpoints
      * @param  list<string>  $on  What is on without a preference.
      * @return array<string, mixed>
      */
-    private static function methods(array $given, array $values, ApiVersion $version, array $on = self::METHODS_ON): array
+    public static function methods(array $given, array $values, ApiVersion $version, array $on = self::METHODS_ON): array
     {
         foreach (array_keys(Specification::parameters('POST '.self::CONFIGURATIONS, $version) ?? []) as $name) {
             if (! Specification::has('payment_method_configuration', $name, $version) || in_array($name, ['active', 'expand', 'name', 'parent'], true)) {
