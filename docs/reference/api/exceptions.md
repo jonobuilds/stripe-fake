@@ -29,5 +29,4 @@ Thrown when your code makes a request that the fake cannot answer, because it ne
 - an endpoint that is not [supported](/reference/endpoints). [`respondTo()`](./setup#respond-to) registers an answer of your own
 - a parameter or a case that is not supported on that endpoint
 - a [Stripe API version](/reference/versions) that is not supported
-- streaming
 - an idempotency key that is used again after its first request failed, where Stripe does not document what it would answer

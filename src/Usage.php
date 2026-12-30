@@ -18,16 +18,16 @@ final class Usage
     /** Usage records leave five minutes at the end of a period to the next one. Checked in Stripe test mode on 2026-12-28. */
     private const MARGIN_OF_RECORDS = 300;
 
-    /** @var array<string, list<array{at: int, value: float, id: string|null, number: int}>> By the ID of the subscription item. */
+    /** @var array<string, list<array{at: int, value: float, id: string|null, number: int, received: int}>> By the ID of the subscription item. */
     private array $used = [];
 
     private int $reports = 0;
 
-    public function __construct(private readonly Events $events) {}
+    public function __construct(private readonly Events $events, private readonly Delays $delays) {}
 
     public function add(SubscriptionItem $item, float $value, int $at, ?string $id = null): void
     {
-        $this->used[$item->id][] = ['at' => $at, 'value' => $value, 'id' => $id, 'number' => ++$this->reports];
+        $this->used[$item->id][] = ['at' => $at, 'value' => $value, 'id' => $id, 'number' => ++$this->reports, 'received' => Clock::now()];
     }
 
     /**
@@ -129,6 +129,10 @@ final class Usage
     {
         $since = $item->price->meter === null ? null : $item->countsFrom;
         $all = array_filter($this->used[$item->id] ?? [], fn (array $one): bool => $since === null || ($one['number'] > $since['number'] && $one['at'] >= $since['time']));
+        if ($this->delays->isLookingAhead()) {
+            // "Stripe processes meter events asynchronously, so aggregated usage [...] on upcoming invoices might not immediately reflect recently received" ones.
+            $all = array_filter($all, fn (array $one): bool => $one['id'] === null || $one['received'] <= $this->delays->until());
+        }
         usort($all, fn (array $one, array $other): int => $one['at'] <=> $other['at']);
         $before = array_column(array_filter($all, fn (array $one): bool => $one['at'] < $to), 'value');
         $values = array_column(array_filter($all, fn (array $one): bool => $one['at'] >= $from && $one['at'] < $to), 'value');

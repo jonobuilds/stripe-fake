@@ -24,6 +24,7 @@ final readonly class Connect
         public Accounts $accounts,
         private Transfers $transfers,
         private ApplicationFees $fees,
+        private Delays $delays,
     ) {}
 
     /**
@@ -39,6 +40,7 @@ final readonly class Connect
     public function pass(PaymentIntent $payment, Charge $charge, int $amount, ?Refund $release = null, bool $isAnother = false): void
     {
         $terms = $payment->terms;
+        $charge->settlesLater = $this->delays->isOn();
         // "we cap the application fee at the captured amount"
         $fee = $terms->fee === null ? 0 : min($terms->fee, $amount);
         $isDirect = $terms->destination === null && $payment->account !== null;
@@ -80,6 +82,14 @@ final readonly class Connect
         $this->balance->add($charge->balanceTransaction, 'payment', $charge->id, $payment->amount, $payment->currency, $charge->description, $payment->account);
         $charge->failureBalanceTransaction = Id::make('txn');
         $this->balance->add($charge->failureBalanceTransaction, 'payment_failure_refund', $charge->id, -$payment->amount, $payment->currency, "Funds reversed due to payment {$charge->id} failed", $payment->account, reported: 'charge_failure');
+    }
+
+    /** Whether the transfer of a charge can give back its part of a refund. */
+    public function ensureReturnable(Charge $charge, int $amount, int $total, bool $isLast): void
+    {
+        if ($charge->transfer !== null) {
+            $this->transfers->ensureReversible($charge->transfer, ApplicationFees::share($charge->transfer->number('amount'), $charge->transfer->number('amount_reversed'), $amount, $total, $isLast));
+        }
     }
 
     /**

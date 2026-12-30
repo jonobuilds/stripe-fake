@@ -87,6 +87,9 @@ Webhooks that you sign with `signedWith` still carry the real time, so your appl
 | A purchase with an [issued card](/guide/issuing) that nobody captured expires | after seven days |
 | A [financial report](/guide/reports) is ready | after a minute |
 | Transfers of [Treasury](/guide/treasury) arrive or fail, as their test account says | after two days by ACH, an hour by wire |
+| A payment with `automatic_async` gets its balance transaction, with a `charge.updated` event | after a minute |
+| A transfer into a [financial account](/guide/global-payouts) arrives or fails, as its test account says | after five days |
+| A claimable sandbox that nobody claims expires | after 60 days, with a reminder seven days before |
 | Money becomes available, and payouts and top-ups arrive | on the date that they show |
 
 Whatever a customer or a bank decides is still up to your test, such as authenticating a payment. Customers with a [test clock](/guide/subscriptions#test-clocks) follow that clock only.
@@ -116,6 +119,24 @@ $stripe->afterLastRetry('unpaid'); // or 'past_due'
 ```
 
 This also applies to test clocks, which otherwise stop the test at that point.
+
+## What Stripe does in the background <Badge type="info" text="Since 0.14.0" /> {#what-stripe-does-in-the-background}
+
+The fake is up to date at once. Stripe is not always: [new data can be searched](https://docs.stripe.com/search#data-freshness) up to a minute later. To find out whether your application can handle that, call `hasDelays`:
+
+```php
+$stripe->hasDelays();
+
+$client->customers->search(['query' => "email:'sam@example.com'"]); // does not find a new customer yet
+
+$stripe->timePasses('1 minute');
+```
+
+Until that time has passed:
+
+- a search does not find what is new, and finds what has changed by its old values
+- the summaries of a [meter](/guide/usage-billing) and the preview of an invoice lack the newest usage
+- a payment with [`automatic_async`](https://docs.stripe.com/payments/payment-intents/asynchronous-capture) has no `transfer` and no `application_fee` on its charge. The `charge.updated` event brings them
 
 ## Time that runs
 

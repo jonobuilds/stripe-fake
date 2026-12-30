@@ -126,6 +126,17 @@ $stripe->hasExchangeRate('usd', 'eur', '0.9200');
 
 The payout intent then shows it in `fx_quote` for five minutes, and what the recipient gets in `to.credited`. A payout from Great Britain to another country waits until your application confirms it.
 
+## Fees and arrival <Badge type="info" text="Since 0.14.0" /> {#fees-and-arrival}
+
+An outbound payment has an `expected_arrival_date`, until it fails. Stripe's fees depend on your contract, so give those that your test needs:
+
+```php
+$stripe->hasPayoutFee(150);
+$stripe->hasPayoutFee(300, 'usd', 'cross_border_fee');
+```
+
+A payout intent shows those that fit in `estimated_fees`.
+
 ## Outbound payments and inbound transfers
 
 If your code creates outbound payments itself, use `outboundPayment`. For money that comes into the financial account, use `inboundTransfer`:
@@ -134,6 +145,8 @@ If your code creates outbound payments itself, use `outboundPayment`. For money 
 $stripe->outboundPayment($outboundPayment->id)->posts(); // or isReviewed(), fails() or isReturned()
 $stripe->inboundTransfer($transfer->id)->succeeds();     // or fails() or isReturned()
 ```
+
+An inbound transfer also arrives by itself, five days later, when [time passes](/guide/time).
 
 ## Other v2 endpoints
 

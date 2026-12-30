@@ -43,6 +43,9 @@ final class OutboundPayments implements Deadlines, Endpoints
 
     private const DAY = 86400;
 
+    /** Those that take "seconds to minutes". */
+    private const QUICK = ['cards', 'rtp', 'fps', 'sepa_instant'];
+
     /** What the numbers of the documentation stand for: https://docs.stripe.com/global-payouts/testing#test-bank-account-numbers */
     private const TEST_FAILURES = [
         'failed' => 'unknown_failure', 'no_account' => 'payout_method_does_not_exist', 'invalid_currency' => 'payout_method_unsupported',
@@ -57,7 +60,7 @@ final class OutboundPayments implements Deadlines, Endpoints
     /** @var Closure(Record, string, string|null): void|null What a payout intent does when its payout ends. */
     public ?Closure $afterChange = null;
 
-    public function __construct(private readonly MoneyObjects $objects, private readonly MoneyAccounts $money, private readonly PayoutMethods $methods, private readonly PayoutCapabilities $capabilities, private readonly ExchangeRates $rates) {}
+    public function __construct(private readonly MoneyObjects $objects, private readonly MoneyAccounts $money, private readonly PayoutMethods $methods, private readonly PayoutCapabilities $capabilities, private readonly ExchangeRates $rates, private readonly PayoutFees $fees) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -383,6 +386,7 @@ final class OutboundPayments implements Deadlines, Endpoints
     {
         ['debited' => $debited, 'source' => $source, 'method' => $method] = $plan;
         $isReviewed = in_array(PayoutCountries::outcome($method), ['approved', 'refused', 'approved_later', 'refused_later'], true);
+        $isQuick = in_array($this->network($plan), self::QUICK, true);
         $payment = $this->objects->add(self::KIND, 'obp', $source->account, [
             'amount' => MoneyObjects::amount($plan['value'], $plan['currency']), 'cancelable' => true, 'description' => $given['description'] ?? null,
             'from' => ['debited' => $debited, 'financial_account' => $source->id], 'metadata' => MoneyObjects::metadata($given), 'payout_intent' => $intent?->id,
@@ -392,7 +396,7 @@ final class OutboundPayments implements Deadlines, Endpoints
             'status_transitions' => ['canceled_at' => null, 'failed_at' => null, 'posted_at' => null, 'returned_at' => null],
             'to' => ['credited' => $plan['credited'], 'payout_method' => $method->id, 'payout_method_options' => $plan['options'], 'recipient' => $plan['recipient']],
             'tracking_details' => ['status' => 'pending', 'type' => $method->text('type')],
-            'since' => Clock::now(), 'isQuick' => array_intersect(array_keys($this->networksTo($plan)), ['cards', 'rtp', 'fps', 'sepa_instant']) !== [],
+            'since' => Clock::now(), 'isQuick' => $isQuick, 'expected_arrival_date' => self::arrives($isQuick),
         ]);
         $this->money->move($payment, $source->id, 'outbound_payment', 'outbound_payment', -$debited['value'], $debited['currency'], ['available' => -$debited['value'], 'outbound_pending' => $debited['value']], $intent === null);
         $this->objects->tell($payment, 'created', self::PATH, isAsked: $intent === null);
@@ -412,6 +416,33 @@ final class OutboundPayments implements Deadlines, Endpoints
         $account = $this->objects->library->onAnyAccount(CoreAccounts::KIND, $plan['recipient']);
 
         return $account === null ? [] : $this->networks($account, $plan['method'], Tree::words($plan['options'] ?? [], 'bank_account.preferred_networks'));
+    }
+
+    /**
+     * The network that a payout goes by: the quickest that is open to it.
+     *
+     * @param  PayoutPlan  $plan
+     */
+    private function network(array $plan): ?string
+    {
+        $open = array_keys($this->networksTo($plan));
+
+        return array_values(array_intersect(self::QUICK, $open))[0] ?? $open[0] ?? null;
+    }
+
+    /**
+     * @param  PayoutPlan  $plan
+     * @return list<array<string, mixed>>
+     */
+    public function fees(array $plan): array
+    {
+        return $this->fees->of($plan, $this->network($plan));
+    }
+
+    /** When it is posted if nothing goes wrong. */
+    private static function arrives(bool $isQuick): string
+    {
+        return JsonInput::moment(Clock::now() + ($isQuick ? 60 : self::DAY));
     }
 
     /**
@@ -450,7 +481,7 @@ final class OutboundPayments implements Deadlines, Endpoints
             $payment->text('status') !== 'processing' || $outcome === 'stays_processing' => null,
             $isHeld && str_starts_with($outcome, 'refused') => [$wait, fn () => $this->fail($payment, 'review_rejected')],
             $isHeld && str_starts_with($outcome, 'approved') => [$wait, function () use ($payment): void {
-                $payment->values = ['status_details' => null, 'since' => Clock::now()] + $payment->values;
+                $payment->values = ['status_details' => null, 'since' => Clock::now(), 'expected_arrival_date' => self::arrives($payment->is('isQuick'))] + $payment->values;
             }],
             // A review that your test started ends when your test says so.
             $isHeld => null,
@@ -527,7 +558,7 @@ final class OutboundPayments implements Deadlines, Endpoints
         $payment->values = [
             'cancelable' => false, 'since' => Clock::now(), 'status' => $status, 'status_details' => $reason === null ? null : [$status => ['reason' => $reason]],
             'status_transitions' => ["{$status}_at" => JsonInput::moment(Clock::now())] + $payment->map('status_transitions'),
-        ] + $payment->values;
+        ] + ($status === 'posted' ? [] : ['expected_arrival_date' => null]) + $payment->values;
         match ($status) {
             'posted' => $this->money->settle($payment, ['outbound_pending' => -$value]),
             'returned' => $this->money->move($payment, is_string($source) ? $source : '', 'outbound_payment', 'outbound_payment_reversal', $value, is_string($currency) ? $currency : '', ['available' => $value], false),
