@@ -72,6 +72,8 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | `transfer_data[amount]` of a Checkout Session that ends up costing less | the customer's total is passed on | Stripe refuses it when the session is made, and does not say what happens later |
 | `subscription_data[invoice_settings][issuer]` with another account in Checkout | its invoices name that account | only compared with `type=self` and with an unknown account |
 | Opening a payment link | the documented result | only a browser can do it |
+| Quantities, optional items, currencies, tax IDs and saved cards that a customer chooses on a Checkout page | they follow the documentation | only a browser can do it |
+| A change in the customer portal that waits until the end of the period | a subscription schedule with a second phase, which takes effect without proration | only a browser can do it |
 | What a customer types into a Checkout page | what Stripe answered to the page's own endpoint | Stripe does not document that endpoint |
 | The amount that Stripe suggests for a `custom_unit_amount` without a `preset` | 0, until your test calls `choosesAmount()` | Stripe shows an amount of its own |
 

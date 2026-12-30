@@ -298,6 +298,50 @@ public function choosesAmount(int $amount): void
 
 `$amount` is in the smallest unit of the currency.
 
+### checkout()->choosesQuantity() <Badge type="info" text="Since 0.14.0" /> {#checkout-chooses-quantity}
+
+The `choosesQuantity` method makes the customer change how many they buy:
+
+```php
+$line = $client->checkout->sessions->allLineItems($session->id)->data[0];
+
+$stripe->checkout($session->id)->choosesQuantity($line->id, 3);
+```
+
+```php [Signature]
+public function choosesQuantity(string $lineItem, int $quantity): void
+```
+
+`$lineItem` is the ID of a line item with `adjustable_quantity`. A quantity outside its `minimum` and `maximum` **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception).
+
+### checkout()->addsOptionalItem() <Badge type="info" text="Since 0.14.0" /> {#checkout-adds-optional-item}
+
+The `addsOptionalItem` method makes the customer add one of the `optional_items`:
+
+```php
+$stripe->checkout($session->id)->addsOptionalItem('price_mug');
+```
+
+```php [Signature]
+public function addsOptionalItem(string $price, ?int $quantity = null): void
+```
+
+`$price` is the ID of its price. Without `$quantity` it is the one that the session offers.
+
+### checkout()->choosesCurrency() <Badge type="info" text="Since 0.14.0" /> {#checkout-chooses-currency}
+
+The `choosesCurrency` method makes the customer pay in another currency. Every price of the session needs it in its `currency_options`:
+
+```php
+$stripe->checkout($session->id)->choosesCurrency('eur');
+```
+
+```php [Signature]
+public function choosesCurrency(string $currency): void
+```
+
+On the pages of the local server, an email address such as `ada+location_FR@example.com` chooses the currency of that country, as in Stripe's test mode.
+
 ### checkout()->completes() <Badge type="info" text="Since 0.5.0" /> {#checkout-completes}
 
 The `completes` method makes the customer fill in the page and pay, start the subscription or save the card. Any authentication succeeds:
@@ -315,7 +359,7 @@ public function completes(?string $card = 'pm_card_visa', array $details = []): 
 
 | Parameter | Meaning |
 | --- | --- |
-| `$card` | The name of a [test card](https://docs.stripe.com/testing#cards), or from 0.9.0 on a test account such as `pm_bacsDebit_success`, or a type that opens another page, such as `klarna`. The page has to offer it. Null when the page asks for none, such as for a free trial with `payment_method_collection=if_required`. |
+| `$card` | The name of a [test card](https://docs.stripe.com/testing#cards), or from 0.9.0 on a test account such as `pm_bacsDebit_success`, or a type that opens another page, such as `klarna`. The page has to offer it. Null when the page asks for none, such as for a free trial with `payment_method_collection=if_required`. From 0.14.0 also the ID of a card that the customer saved. |
 | `$details` | What the customer fills in, all optional. See below. |
 
 | Key of `$details` | Meaning |
@@ -325,6 +369,8 @@ public function completes(?string $card = 'pm_card_visa', array $details = []): 
 | `address` | The billing address, with `line1`, `line2`, `city`, `state`, `postal_code` and `country`. |
 | `shipping` | A `name` and an `address`, which needs a `country`. The session needs `shipping_address_collection`. |
 | `custom_fields` | The answers, by the `key` of each field. |
+| `individual_name`, `business_name` | From 0.14.0. The names that `name_collection` or `tax_id_collection` asks for. |
+| `tax_id` | From 0.14.0. A `type` and a `value`. The session needs `tax_id_collection`. |
 
 A test card that banks always decline **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception). Use `declines()` instead.
 

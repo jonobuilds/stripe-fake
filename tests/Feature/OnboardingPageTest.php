@@ -145,7 +145,7 @@ it('can ask for a document, or still be checking', function () {
     $asked = [$state(), $needs()];
     $browser = openOnboarding($server, onboardingLink($server, $id));
     $without = $browser(['do' => 'submit']);
-    $browser(['do' => 'submit', 'result' => 'checking', 'more' => ['individual.verification.document' => 'yes']]);
+    $browser(['do' => 'submit', 'result' => 'checking', 'test' => ['individual.verification.document' => 'yes']]);
     $checking = [$state(), $needs()];
     $nothing = openOnboarding($server, onboardingLink($server, $id));
     $left = $nothing(['do' => 'leave']);
@@ -229,4 +229,131 @@ it('keeps the address of Stripe for an account link in a PHP test', function () 
 
     expect($client->accountLinks->create(['account' => $id, 'type' => 'account_onboarding', 'refresh_url' => 'https://shop.example/again', 'return_url' => 'https://shop.example/back'])->url)
         ->toStartWith("https://connect.stripe.com/setup/c/{$id}/");
+});
+
+it('lets the owner choose the country when the platform named none', function () {
+    $server = new Server;
+    $id = askOnboarding($server, 'POST', '/v1/accounts', ['type' => 'express'])['id'];
+    $browser = openOnboarding($server, onboardingLink($server, $id));
+
+    $page = $browser(['do' => 'country', 'country' => 'FR', 'first_name' => 'Jenny']);
+    $browser(['do' => 'submit', 'country' => 'FR'] + SELLER);
+    $account = askOnboarding($server, 'GET', "/v1/accounts/{$id}");
+    $fixed = openOnboarding($server, onboardingLink($server, seller($server)))();
+
+    expect($browser()->body)->toContain('name="country"')
+        ->and($page->body)->toContain('<option value="FR" selected>')->toContain('value="Jenny"')->toContain('IBAN')
+        ->and([$account['country'], $account['default_currency'], $account['charges_enabled']])->toBe(['FR', 'eur', true])
+        ->and($fixed->body)->not->toContain('name="country"');
+});
+
+it('takes a bank account of the owner', function () {
+    $server = new Server;
+    $id = seller($server);
+    $banks = fn (): array => askOnboarding($server, 'GET', "/v1/accounts/{$id}/external_accounts")['data'];
+
+    openOnboarding($server, onboardingLink($server, $id))(['do' => 'submit', 'bank' => ['account_number' => '00012345', 'routing_number' => '10-88-00']] + SELLER);
+    $first = $banks();
+    $update = openOnboarding($server, onboardingLink($server, $id, 'account_update'));
+    $update(['do' => 'submit', 'bank' => ['account_number' => '00099999', 'routing_number' => '10-88-00']] + SELLER);
+    $default = array_values(array_filter($banks(), fn (array $bank): bool => $bank['default_for_currency']));
+
+    expect($first)->toHaveCount(1)
+        ->and($first[0])->toMatchArray(['last4' => '2345', 'routing_number' => '10-88-00', 'currency' => 'gbp', 'account_holder_name' => 'Jenny Rosen'])
+        ->and($update()->body)->toContain('ending in 2345')
+        ->and(array_column($default, 'last4'))->toBe(['9999']);
+});
+
+it('takes the owners and directors of a company', function (string $made, string $persons, string $first) {
+    $server = new Server;
+    $id = $made($server);
+    $browser = openOnboarding($server, onboardingLink($server, $id));
+    $someone = fn (string $name, array $roles): array => ['someone' => ['first_name' => $name, 'last_name' => 'Hopper', 'email' => 'hopper@example.com', 'roles' => $roles, 'share' => '40']];
+    $names = fn (): array => array_column(askOnboarding($server, 'GET', sprintf($persons, $id))['data'], $first);
+
+    $without = $browser(['do' => 'person'] + $someone('Grace', []));
+    $page = $browser(['do' => 'person', 'type' => 'company', 'company_name' => 'Rosen Ltd'] + $someone('Grace', ['owner', 'director']));
+    preg_match('/value="without:(\w+)"/', $page->body, $match);
+    $added = $names();
+    $browser(['do' => "without:{$match[1]}"]);
+    $removed = $names();
+    $browser(['do' => 'submit', 'type' => 'company', 'company_name' => 'Rosen Ltd', 'more' => ['company.tax_id' => '12345678']] + $someone('Ada', ['owner']) + SELLER);
+
+    expect($without->body)->toContain('what they are in the company')
+        ->and($page->body)->toContain('Grace Hopper')->toContain('Owner, director')->toContain('value="Rosen Ltd"')
+        ->and($added)->toContain('Grace')->and($removed)->not->toContain('Grace')
+        ->and($names())->toContain('Ada')->toContain('Jenny');
+})->with([['seller', '/v1/accounts/%s/persons', 'first_name'], ['sellerBelowV2', '/v2/core/accounts/%s/persons', 'given_name']]);
+
+it('opens the dashboard of a connected account', function () {
+    $server = new Server;
+    $id = askOnboarding($server, 'POST', '/_fake', [['connectAccount']], true)['result']['id'];
+    $own = fn (string $path, array $params): array => json_decode($server->answer(new Request('POST', $path, ['authorization' => 'Bearer sk_test_seller', 'stripe-account' => $id, 'content-type' => 'application/x-www-form-urlencoded'], http_build_query($params)))->body, true);
+    $own('/v1/payment_intents', ['amount' => 5000, 'currency' => 'usd', 'payment_method' => 'pm_card_bypassPending', 'allowed_payment_method_types' => ['card'], 'confirm' => 'true', 'description' => 'A <b>pot']);
+    $url = askOnboarding($server, 'POST', "/v1/accounts/{$id}/login_links")['url'];
+    $path = str_replace('http://127.0.0.1:12111', '', $url);
+    $open = fn (string $query = '', ?array $form = null): Answer => $server->answer(new Request($form === null ? 'GET' : 'POST', $path.$query, $form === null ? [] : ['content-type' => 'application/x-www-form-urlencoded'], http_build_query($form ?? [])));
+
+    $first = $open();
+    $visit = $first->headers['Location'];
+    $home = $open($visit);
+    $paid = $open($visit, ['do' => 'payout', 'currency' => 'usd', 'all' => 1, 'places' => 2, 'amount' => '12.50']);
+    $refused = $open($visit, ['do' => 'refund', 'id' => 'ch_1']);
+    $edit = $open("{$visit}&section=account-management", ['do' => 'edit']);
+
+    expect($url)->toStartWith("http://127.0.0.1:12111/express/{$id}/")
+        ->and($open()->body)->toContain('does not work any more')
+        ->and($open('?visit=guess')->body)->toContain('does not work any more')
+        ->and($home->body)->toContain('Your balance')
+        ->and($open("{$visit}&section=payments")->body)->toContain('A &lt;b&gt;pot')->toContain('$50.00')
+        ->and($paid->body)->toContain('on its way')
+        ->and($open("{$visit}&section=payouts-list")->body)->toContain('$12.50')
+        ->and($refused->body)->toContain('does not allow this here')
+        ->and($open("{$visit}&section=account-management")->body)->toContain('ending in 6789')
+        ->and($edit->headers['Location'])->toStartWith("/setup/c/{$id}/");
+});
+
+it('shows a part of the dashboard in a frame', function () {
+    $server = new Server;
+    $id = askOnboarding($server, 'POST', '/_fake', [['connectAccount']], true)['result']['id'];
+    $charge = json_decode($server->answer(new Request('POST', '/v1/payment_intents', ['authorization' => 'Bearer sk_test_seller', 'stripe-account' => $id, 'content-type' => 'application/x-www-form-urlencoded'], 'amount=5000&currency=usd&payment_method=pm_card_visa&allowed_payment_method_types[]=card&confirm=true'))->body, true)['latest_charge'];
+    $secret = askOnboarding($server, 'POST', '/v1/account_sessions', ['account' => $id, 'components' => ['payments' => ['enabled' => 'true', 'features' => ['refund_management' => 'true']], 'payouts' => ['enabled' => 'false']]])['client_secret'];
+    $frame = fn (string $component, ?array $form = null): Answer => $server->answer(new Request($form === null ? 'GET' : 'POST', "/connect/{$secret}/{$component}", $form === null ? [] : ['content-type' => 'application/x-www-form-urlencoded'], http_build_query($form ?? [])));
+
+    $payments = $frame('payments');
+    $frame('payments', ['do' => 'refund', 'id' => $charge]);
+    $script = $server->answer(new Request('GET', '/v1.0/connect.js'));
+
+    expect($payments->headers['Content-Security-Policy'])->toContain('frame-ancestors *')
+        ->and($payments->body)->toContain('Refund')
+        ->and($frame('payments')->body)->toContain('refunded')
+        ->and($frame('payouts')->body)->toContain('components[payouts][enabled]')
+        ->and($frame('tax-settings')->status)->toBe(404)
+        ->and($script->body)->toContain('window.StripeConnect')->not->toContain('__COMPONENTS__');
+});
+
+it('keeps what Stripe asks for later', function () {
+    $server = new Server;
+    $id = seller($server);
+    openOnboarding($server, onboardingLink($server, $id))(['do' => 'submit'] + SELLER);
+    $ask = fn (string $name) => askOnboarding($server, 'POST', '/_fake', [['connectedAccount', $id], ['needsInformation', $name]], true);
+    $get = fn (): array => askOnboarding($server, 'GET', "/v1/accounts/{$id}");
+
+    $ask('individual.id_number');
+    openOnboarding($server, onboardingLink($server, $id))(['do' => 'submit', 'more' => ['individual.id_number' => 'AB123456C']]);
+    $numbered = $get();
+    $ask('individual.verification.document');
+    $url = onboardingLink($server, $id);
+    preg_match('/name="visit" value="(\w+)"/', openOnboarding($server, $url)()->body, $visit);
+    $parts = ['do' => 'submit', 'visit' => $visit[1], 'more[individual.verification.document]"; filename="passport.png' => 'PICTURE'];
+    $body = implode('', array_map(fn (string $name, string $value): string => "--x\r\nContent-Disposition: form-data; name=\"{$name}\"\r\n\r\n{$value}\r\n", array_keys($parts), $parts))."--x--\r\n";
+    $sent = $server->answer(new Request('POST', str_replace('http://127.0.0.1:12111', '', $url), ['content-type' => 'multipart/form-data; boundary=x'], $body));
+    $account = $get();
+    $file = $account['individual']['verification']['document']['front'];
+    $contents = $server->answer(new Request('GET', "/v1/files/{$file}/contents", ['authorization' => 'Bearer sk_test_seller', 'stripe-account' => $id]));
+
+    expect($numbered['individual']['id_number_provided'])->toBeTrue()
+        ->and($sent->headers['Location'])->toBe('https://shop.example/back')
+        ->and($account['charges_enabled'])->toBeTrue()
+        ->and($contents->body)->toBe('PICTURE');
 });

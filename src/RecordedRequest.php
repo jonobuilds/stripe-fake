@@ -18,6 +18,7 @@ final readonly class RecordedRequest
      * @param  array<array-key, mixed>  $params  Decoded from the form encoding, so scalars are strings as they are on the wire. Below /v2, a POST is JSON and keeps its types.
      * @param  array<string, string>  $headers
      * @param  array<string, array{name: string, size: int}>  $uploads  The files that were uploaded, by parameter.
+     * @param  array<string, string>  $contents  What is in those that the local server got.
      */
     private function __construct(
         public string $method,
@@ -30,6 +31,7 @@ final readonly class RecordedRequest
         /** True when your application gave no idempotency key, and stripe-php adds one of its own. */
         public bool $wouldHaveAutomaticIdempotencyKey,
         public array $uploads = [],
+        private array $contents = [],
     ) {}
 
     /**
@@ -58,6 +60,7 @@ final readonly class RecordedRequest
         // Before 22.1.0, stripe-php only looked at the setting for every client: https://github.com/stripe/stripe-php/blob/master/CHANGELOG.md
         $looksAtClient = version_compare(Stripe::VERSION, '22.1.0', '>=');
 
+        $contents = array_map(fn (Upload $upload): string => $upload->content, array_filter($params, fn (mixed $value): bool => $value instanceof Upload));
         [$params, $uploads] = self::uploads($params);
 
         // stripe-php's own encoder decides what reaches the wire, so 10.5 arrives here as "10.5" and is judged as Stripe would judge it.
@@ -81,6 +84,7 @@ final readonly class RecordedRequest
             configuredRetries: $retries,
             wouldHaveAutomaticIdempotencyKey: $key === null && (str_starts_with($path, '/v2/') ? $method !== 'GET' : $method === 'POST' && ($looksAtClient ? /** @phpstan-ignore ternary.alwaysTrue */ $retries : Stripe::getMaxNetworkRetries()) > 0),
             uploads: $uploads,
+            contents: array_combine(array_map(strval(...), array_keys($contents)), $contents),
         );
     }
 
@@ -126,7 +130,7 @@ final readonly class RecordedRequest
     /** @internal */
     public function without(string $param): self
     {
-        return new self($this->method, $this->path, array_diff_key($this->params, [$param => true]), $this->headers, $this->idempotencyKey, $this->configuredRetries, $this->wouldHaveAutomaticIdempotencyKey, $this->uploads);
+        return new self($this->method, $this->path, array_diff_key($this->params, [$param => true]), $this->headers, $this->idempotencyKey, $this->configuredRetries, $this->wouldHaveAutomaticIdempotencyKey, $this->uploads, $this->contents);
     }
 
     /**
@@ -148,7 +152,17 @@ final readonly class RecordedRequest
      */
     public function with(array $params): self
     {
-        return new self($this->method, $this->path, $this->params + $params, $this->headers, $this->idempotencyKey, $this->configuredRetries, $this->wouldHaveAutomaticIdempotencyKey, $this->uploads);
+        return new self($this->method, $this->path, $this->params + $params, $this->headers, $this->idempotencyKey, $this->configuredRetries, $this->wouldHaveAutomaticIdempotencyKey, $this->uploads, $this->contents);
+    }
+
+    /**
+     * What is in a file that the local server got, or null in a PHP test.
+     *
+     * @internal
+     */
+    public function content(string $param): ?string
+    {
+        return $this->contents[$param] ?? null;
     }
 
     public function header(string $name): ?string

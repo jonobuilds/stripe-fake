@@ -12,6 +12,7 @@ use JonoBuilds\StripeFake\Library;
 use JonoBuilds\StripeFake\PageAddresses;
 use JonoBuilds\StripeFake\Pages\Html;
 use JonoBuilds\StripeFake\Pages\StripeJs;
+use JonoBuilds\StripeFake\StripeError;
 use JonoBuilds\StripeFake\StripeFake;
 use JsonException;
 use ReflectionMethod;
@@ -119,6 +120,9 @@ final class Server
         if (preg_match('#^/(?:(v3)/?|([a-z0-9]+)/stripe\.js)$#', $path, $match) === 1) {
             return new Answer(200, StripeJs::script($match[2] ?? $match[1], $this->address), ['Content-Type' => 'text/javascript; charset=utf-8', 'Cache-Control' => 'no-store']);
         }
+        if (preg_match('#^/v\d(\.\d+)?/connect\.js$#', $path) === 1) {
+            return new Answer(200, StripeJs::connect($this->address), ['Content-Type' => 'text/javascript; charset=utf-8', 'Cache-Control' => 'no-store']);
+        }
         if ($path === '/_fake/elements') {
             return $this->answerPage($request);
         }
@@ -144,6 +148,10 @@ final class Server
                 return $this->answerAboutWebhooks("{$request->method} {$path}", $request, $key);
             }
 
+            if ($request->method === 'GET' && preg_match('#^/v1/files/(\w+)/contents$#', $path, $match) === 1) {
+                return $this->as($key, fn (StripeFake $fake): Answer => $fake->pages()->file($match[1], $request->headers['stripe-account'] ?? null));
+            }
+
             return $this->as($key, fn (StripeFake $fake): Answer => $path === '/_fake'
                 ? Answer::json(200, ['result' => $this->callInTime($fake, json_decode($request->body, true, flags: JSON_THROW_ON_ERROR))])
                 : $this->askStripe($fake, $request, $key));
@@ -151,6 +159,10 @@ final class Server
             return null;
         } catch (JsonException $wrong) {
             return Answer::error(400, 'invalid_request_error', 'The body is not JSON: '.$wrong->getMessage());
+        } catch (StripeError $refusal) {
+            $told = $refusal->toResponse();
+
+            return Answer::json($told->status, $told->body);
         } catch (StripeFakeException $problem) {
             return Answer::error(501, 'stripe_fake_error', $problem->getMessage());
         } catch (Throwable $bug) {

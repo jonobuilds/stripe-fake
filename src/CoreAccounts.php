@@ -45,7 +45,9 @@ final class CoreAccounts implements Endpoints
         'business_profile.support_phone' => 'configuration.merchant.support.phone',
         'business_profile.url' => 'defaults.profile.business_url',
         'business_type' => 'identity.entity_type',
+        'country' => 'identity.country',
         'company.address' => 'identity.business_details.address',
+        'company.id_numbers' => 'identity.business_details.id_numbers',
         'company.name' => 'identity.business_details.registered_name',
         'email' => 'contact_email',
     ];

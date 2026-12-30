@@ -32,6 +32,12 @@ final class PaymentMethod
     /** The customer approved a payment with it on the page of the provider. */
     public bool $isApproved = false;
 
+    /** The customer approved the next payment with it already, in a window over your page. */
+    public bool $isApprovedAhead = false;
+
+    /** The wallet that held the card: apple_pay, google_pay or null. */
+    public ?string $wallet = null;
+
     /** The bank that the customer named, for fpx. */
     public ?string $bank = null;
 
@@ -144,7 +150,20 @@ final class PaymentMethod
             'funding' => $funding,
             'last4' => $this->renewedAs ?? $last4,
             'network' => $brand,
+            'wallet' => $this->inWallet(),
         ];
+    }
+
+    /**
+     * The number that the wallet has in its place is not known here.
+     *
+     * @link https://docs.stripe.com/api/payment_methods/object#payment_method_object-card-wallet
+     *
+     * @return array<string, mixed>|null
+     */
+    public function inWallet(): ?array
+    {
+        return $this->wallet === null ? null : [$this->wallet => new stdClass, 'dynamic_last4' => null, 'type' => $this->wallet];
     }
 
     /**
@@ -219,7 +238,7 @@ final class PaymentMethod
             'last4' => $this->renewedAs ?? $last4,
             'networks' => ['available' => [$brand], 'preferred' => null],
             'three_d_secure_usage' => ['supported' => true],
-            'wallet' => null,
+            'wallet' => $this->inWallet(),
             // The specification names three brands differently here.
             'display_brand' => ['amex' => 'american_express', 'diners' => 'diners_club', 'unionpay' => 'union_pay'][$brand] ?? $brand,
             'regulated_status' => 'unregulated',

@@ -29,13 +29,13 @@ final class Inside
      * @param  array<string, mixed>  $params
      * @return array<string, mixed>
      */
-    public function call(string $endpoint, array $params, ?string $account, ApiVersion $version, string $id = ''): array
+    public function call(string $endpoint, array $params, ?string $account, ApiVersion $version, string $id = '', string $second = ''): array
     {
-        [$method, $path] = explode(' ', str_replace('{id}', $id, $endpoint), 2);
+        [$method, $path] = explode(' ', vsprintf(str_replace('{id}', '%s', $endpoint), [$id, $second]), 2);
         $request = RecordedRequest::fromStripePhp($method, $path, $account === null ? [] : ["Stripe-Account: {$account}"], $params, 0);
         $answer = $this->routes[$endpoint] ?? throw UnsupportedRequest::endpoint($method, $path);
 
-        return Library::named($answer($request, $version, $id, '')->body);
+        return Library::named($answer($request, $version, $id, $second)->body);
     }
 
     /**
