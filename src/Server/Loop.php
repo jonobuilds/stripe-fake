@@ -20,6 +20,9 @@ final class Loop
     /** @var array<int, true> The connections that were told to send the rest of their request. */
     private array $told = [];
 
+    /** @var array<int, array{rest: string, closes: bool}> What each connection has not taken yet of its answer. It gets no other answer before that. */
+    private array $leaving = [];
+
     /** @var array<int, array{Later, Request}> */
     private array $waiting = [];
 
@@ -41,8 +44,8 @@ final class Loop
                 continue;
             }
 
-            $readable = [$this->listener, ...($this->parent === null ? [] : [$this->parent]), ...array_values($this->connections), ...$this->courier->reading()];
-            $writable = $this->courier->writing();
+            $readable = [$this->listener, ...($this->parent === null ? [] : [$this->parent]), ...array_values(array_diff_key($this->connections, $this->leaving)), ...$this->courier->reading()];
+            $writable = [...$this->courier->writing(), ...array_values(array_intersect_key($this->connections, $this->leaving))];
             $failed = $writable; // Windows says so here when a connection was refused.
             $answering = $this->courier->patience();
             $sleeping = $this->server->patience();
@@ -52,7 +55,12 @@ final class Loop
                 continue;
             }
             foreach (array_unique([...$writable, ...$failed], SORT_REGULAR) as $socket) {
-                $this->courier->write($socket);
+                if ($this->courier->carries($socket)) {
+                    $this->courier->write($socket);
+                } else {
+                    $this->send((int) $socket);
+                    $this->answer((int) $socket); // What the connection has asked in the meantime.
+                }
             }
             foreach ($readable as $socket) {
                 if ($socket === $this->parent) {
@@ -94,7 +102,7 @@ final class Loop
         $this->buffers[$id] .= $read;
         $this->answer($id);
         // https://datatracker.ietf.org/doc/html/rfc9110#name-expect
-        if (isset($this->connections[$id]) && ! isset($this->waiting[$id]) && ! isset($this->told[$id]) && Request::waits($this->buffers[$id])) {
+        if (isset($this->connections[$id]) && ! isset($this->waiting[$id]) && ! isset($this->leaving[$id]) && ! isset($this->told[$id]) && Request::waits($this->buffers[$id])) {
             $this->told[$id] = true;
             @fwrite($socket, "HTTP/1.1 100 Continue\r\n\r\n");
         }
@@ -102,7 +110,7 @@ final class Loop
 
     private function answer(int $id): void
     {
-        while (isset($this->connections[$id]) && ! isset($this->waiting[$id]) && ($request = Request::take($this->buffers[$id])) !== null) {
+        while (isset($this->connections[$id]) && ! isset($this->waiting[$id]) && ! isset($this->leaving[$id]) && ($request = Request::take($this->buffers[$id])) !== null) {
             unset($this->told[$id]);
             $answer = $this->server->answer($request);
             if ($answer instanceof Later) {
@@ -131,11 +139,27 @@ final class Loop
 
     private function write(int $id, Request $request, ?Answer $answer): void
     {
-        $socket = $this->connections[$id];
-        stream_set_blocking($socket, true);
-        $isOpen = $answer !== null && @fwrite($socket, $answer->toHttp()) !== false && ! $request->closes();
-        stream_set_blocking($socket, false);
-        if (! $isOpen) {
+        if ($answer === null) {
+            $this->close($id);
+
+            return;
+        }
+        $this->leaving[$id] = ['rest' => $answer->toHttp(), 'closes' => $request->closes()];
+        $this->send($id);
+    }
+
+    /** Sends as much as the program takes now. The server never waits for one, because others would wait with it. */
+    private function send(int $id): void
+    {
+        ['rest' => $rest, 'closes' => $closes] = $this->leaving[$id];
+        $sent = @fwrite($this->connections[$id], $rest);
+        if ($sent !== false && $sent < strlen($rest)) {
+            $this->leaving[$id]['rest'] = substr($rest, $sent);
+
+            return;
+        }
+        unset($this->leaving[$id]);
+        if ($sent === false || $closes) {
             $this->close($id);
         }
     }
@@ -143,6 +167,6 @@ final class Loop
     private function close(int $id): void
     {
         fclose($this->connections[$id]);
-        unset($this->connections[$id], $this->buffers[$id], $this->told[$id], $this->waiting[$id]);
+        unset($this->connections[$id], $this->buffers[$id], $this->told[$id], $this->waiting[$id], $this->leaving[$id]);
     }
 }

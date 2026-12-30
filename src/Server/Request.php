@@ -26,8 +26,9 @@ final readonly class Request
         }
         [$first, $headers] = self::head(substr($buffer, 0, $end));
         [$method, $target] = explode(' ', $first) + ['', '/'];
+        $length = max(0, (int) ($headers['content-length'] ?? 0));
         // Before anything is copied, because a large file arrives in many pieces.
-        if (strlen($buffer) - $end - 4 < (int) ($headers['content-length'] ?? 0)) {
+        if (strlen($buffer) - $end - 4 < $length) {
             return null;
         }
 
@@ -38,7 +39,6 @@ final readonly class Request
                 return null;
             }
         } else {
-            $length = (int) ($headers['content-length'] ?? 0);
             $body = substr($rest, 0, $length);
             $rest = substr($rest, $length);
         }
@@ -73,7 +73,8 @@ final readonly class Request
     {
         $body = '';
         $left = $rest;
-        while (preg_match('/^([0-9a-f]+)[^\r\n]*\r\n/i', $left, $line) === 1) {
+        // A size with more digits than this would not fit in a number.
+        while (preg_match('/^0*([0-9a-f]{1,15})(?![0-9a-f])[^\r\n]*\r\n/i', $left, $line) === 1) {
             $size = (int) hexdec($line[1]);
             $start = strlen($line[0]);
             if (strlen($left) < $start + $size + 2) {
@@ -89,6 +90,24 @@ final readonly class Request
         }
 
         return null;
+    }
+
+    /**
+     * Whether the program asked for this computer by a name that nobody can register on the internet. A website can let its own name lead
+     * to this computer, and its pages could then use the server as if it were theirs. Browsers always say which name they asked for.
+     *
+     * @link https://en.wikipedia.org/wiki/DNS_rebinding
+     */
+    public function isForThisComputer(): bool
+    {
+        $host = strtolower($this->headers['host'] ?? '');
+        if ($host === '' || preg_match('/^\[[0-9a-f:.]+\](:\d+)?$/', $host) === 1) {
+            return true;
+        }
+        $name = (string) preg_replace('/\.?(:\d+)?$/', '', $host, 1);
+
+        // A name without a dot is that of a container, for example. The endings are reserved for use like this.
+        return filter_var($name, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false || preg_match('/^([a-z0-9_-]+|.+\.(localhost|test|internal))$/', $name) === 1;
     }
 
     public function key(): string
