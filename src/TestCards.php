@@ -190,8 +190,29 @@ final class TestCards
         'pm_card_chargeDeclinedProcessingError' => 'processing_error',
     ];
 
+    /** Stripe takes these with and without the brand. Checked in Stripe test mode on 2026-12-30. */
+    private const OTHER_NAMES = [
+        'pm_card_chargeDeclined' => 'pm_card_visa_chargeDeclined',
+        'pm_card_chargeDeclinedInsufficientFunds' => 'pm_card_visa_chargeDeclinedInsufficientFunds',
+        'pm_card_chargeDeclinedLostCard' => 'pm_card_visa_chargeDeclinedLostCard',
+        'pm_card_chargeDeclinedStolenCard' => 'pm_card_visa_chargeDeclinedStolenCard',
+        'pm_card_chargeDeclinedVelocityLimitExceeded' => 'pm_card_visa_chargeDeclinedVelocityLimitExceeded',
+        'pm_card_visa_chargeDeclinedExpiredCard' => 'pm_card_chargeDeclinedExpiredCard',
+        'pm_card_visa_chargeDeclinedFraudulent' => 'pm_card_chargeDeclinedFraudulent',
+        'pm_card_visa_chargeDeclinedIncorrectCvc' => 'pm_card_chargeDeclinedIncorrectCvc',
+        'pm_card_visa_chargeDeclinedProcessingError' => 'pm_card_chargeDeclinedProcessingError',
+    ];
+
+    /** The name under which the fake knows a test card. */
+    public static function named(string $name): string
+    {
+        return self::OTHER_NAMES[$name] ?? $name;
+    }
+
     public static function isKnown(string $name): bool
     {
+        $name = self::named($name);
+
         return isset(self::CARDS[$name]) || $name === 'pm_card_us' || isset(self::more()[$name]);
     }
 

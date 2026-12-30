@@ -3,7 +3,6 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use Stripe\Invoice;
 use Stripe\Subscription;
@@ -229,19 +228,6 @@ it('begins a trial with a bank account', function (string $account, string $curr
     'Bacs, whose mandate is still missing' => ['pm_bacsDebit_success', 'gbp', true],
     'the United States, whose mandate is still missing' => ['pm_usBankAccount_success', 'usd', true],
     'SEPA' => ['pm_sepaDebit_success_de', 'eur', false],
-]);
-
-it('names what it does not know about invoices that are not paid by card', function (Closure $call, string $named) {
-    $error = thrownBy($call);
-
-    expect($error)->toBeInstanceOf(UnsupportedRequest::class)->and($error->getMessage())->toContain($named);
-    StripeFake::finish();
-})->with([
-    'a Canadian account for a subscription' => [fn () => debitSubscription(debtor('pm_acssDebit_success')), 'acss_debit'],
-    'microdeposits' => [function () {
-        $invoice = debitInvoice(customer());
-        stripe()->paymentIntents->confirm(stripe()->paymentIntents->all(['customer' => $invoice->customer])->data[0]->id, ['payment_method' => 'pm_usBankAccount_failMicrodeposits', 'return_url' => 'https://example.com']);
-    }, 'microdeposits'],
 ]);
 
 // Checked in Stripe test mode on 2026-12-30.

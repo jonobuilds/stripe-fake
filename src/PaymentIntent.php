@@ -370,7 +370,7 @@ final class PaymentIntent
         if ($this->sharedToken !== null) {
             // Every API version shows both. A payment that was declined no longer names it.
             $shown['next_action'] = $this->nextAction;
-            $shown['shared_payment_granted_token'] = $this->status === 'requires_payment_method' && $this->lastPaymentError !== null ? null : $this->sharedToken->id;
+            $shown['shared_payment_granted_token'] = in_array($this->status, ['requires_payment_method', 'requires_confirmation'], true) ? null : $this->sharedToken->id;
         }
 
         return $shown;

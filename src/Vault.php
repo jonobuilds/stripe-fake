@@ -86,6 +86,7 @@ final class Vault
 
     public function makeCard(string $testCard, ?string $account, ?PresentedCard $presented = null): PaymentMethod
     {
+        $testCard = TestCards::named($testCard);
         $card = new PaymentMethod($testCard, $account, presented: $presented);
         if ($presented === null && TestCards::isKnown($testCard)) {
             $card->billingDetails = BillingDetails::ofTestCard($testCard);

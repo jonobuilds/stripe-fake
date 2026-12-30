@@ -40,6 +40,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         'application_fee_amount' => [...self::OPEN, 'requires_capture', 'succeeded'],
         'receipt_email' => [...self::OPEN, 'requires_capture', 'succeeded'],
         'customer' => [...self::OPEN, 'requires_capture', 'succeeded'],
+        'transfer_data' => [...self::OPEN, 'requires_capture'], // Stripe does not document it. A capture can still change it.
         'transfer_group' => [...self::OPEN, 'processing', 'requires_capture', 'succeeded'],
     ];
 
@@ -212,7 +213,7 @@ final class PaymentIntents implements Deadlines, Endpoints
             throw StripeError::customerWasDeleted($payment, $version);
         }
         try {
-            SharedPaymentTokens::ensureSame($shared, $payment, $params);
+            SharedPaymentTokens::ensureSame($shared, $payment, $params, $this->vault->card($payment->paymentMethod));
             if ($shared !== null) {
                 $this->sharedTokens->ensureUsable($shared, $payment, $params);
                 $payment->sharedToken = $shared;
@@ -251,10 +252,6 @@ final class PaymentIntents implements Deadlines, Endpoints
             if ($params->has($name)) {
                 throw StripeError::paymentOfInvoice("The {$name} of this PaymentIntent cannot change because it pays an invoice.")->about($payment, $version);
             }
-        }
-
-        if ($payment->sharedToken !== null && $params->has('payment_method')) {
-            throw $params->unsupported('payment_method for a payment that was tried with a shared payment token');
         }
 
         $this->ensureChangeable($payment, $params, $version);
@@ -369,9 +366,6 @@ final class PaymentIntents implements Deadlines, Endpoints
 
                 throw StripeError::unexpectedState($payment, $version, "The {$name} of this PaymentIntent cannot change because its status is {$payment->status}.", $isUnnamed ? null : $name);
             }
-        }
-        if ($params->has('transfer_data') && ! in_array($payment->status, self::OPEN, true)) {
-            throw $params->unsupported("changing transfer_data while the status is {$payment->status}, which Stripe does not document,");
         }
     }
 
