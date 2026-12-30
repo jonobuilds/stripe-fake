@@ -42,7 +42,7 @@ New-Item -ItemType Directory -Force "$Directory\sqlite" | Out-Null
 Download 41bba7dd1793db5a7c2c24de168226d30c4cc969b3d786c353afe55e49d7e5bf https://codeload.github.com/sqlite/sqlite/tar.gz/refs/tags/version-3.54.1 sqlite
 Build "$Directory\sqlite" @(
     'nmake /nologo /f Makefile.msc NO_TCL=1 sqlite3.c'
-    'cl /nologo /c /O1 /MT /DSQLITE_THREADSAFE=0 /DSQLITE_OMIT_LOAD_EXTENSION sqlite3.c'
+    'cl /nologo /c /O1 /MT /DSQLITE_THREADSAFE=0 sqlite3.c'
     "lib /nologo /out:$Directory\libraries\lib\libsqlite3_a.lib sqlite3.obj"
     "copy sqlite3.h $Directory\libraries\include"
     "copy sqlite3ext.h $Directory\libraries\include"
