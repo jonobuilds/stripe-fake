@@ -28,6 +28,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - Pages and files, such as Checkout, the customer portal, hosted invoices and PDFs, in a PHP test. Their addresses open on the [local server](/guide/local-server#pages-in-a-browser) only, and look different from Stripe's.
 - On the Checkout page of the local server: sessions with a `ui_mode` for a page of your own, which need Stripe.js, and changing quantities, optional items and tax IDs. Automatic tax is added when the customer pays, and not shown before. A direct debit uses a test account that pays.
 - In the customer portal of the local server: pausing a subscription, promotion codes, tax IDs, and changes that wait until the end of the period.
+- On the onboarding page of the local server: choosing a country, adding a bank account of your own, uploading a document, and the other owners and directors of a company. A document or number that Stripe asks for later is accepted and not kept. Embedded onboarding, which needs Stripe.js, and the dashboards of connected accounts, such as the `url` of a login link, have no page.
 - On the PDFs of the local server: letters outside Western European alphabets.
 - What is in an uploaded file. The fake keeps its name and size, so its address does not open.
 
@@ -107,7 +108,7 @@ Most of the fake was compared with Stripe test mode, on every [API version that 
 
 - card payments and setups that the customer completes in the browser
 - payments that stay `processing`, except direct debits
-- what the pages of the local server do, beyond the methods of the fake that they use: the customer portal, and what Checkout says after a refused authentication
+- what the pages of the local server do, beyond the methods of the fake that they use: the customer portal, Connect onboarding, and what Checkout says after a refused authentication
 - payments by Klarna, Pay by Bank and TWINT after the customer has gone to their page
 - refunds that fail later
 - connected accounts made with `/v1/accounts`, and the fees and transfers of subscriptions, invoices, Checkout and quotes. Those of payments, and accounts below `/v2`, were compared
