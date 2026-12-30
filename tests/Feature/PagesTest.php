@@ -6,6 +6,7 @@ use JonoBuilds\StripeFake\Server\Answer;
 use JonoBuilds\StripeFake\Server\Request;
 use JonoBuilds\StripeFake\Server\Server;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\StripeClient;
 use Stripe\Webhook;
 
@@ -454,7 +455,7 @@ it('changes to the cheaper plan once the period has ended', function () {
     expect([$waits->items->data[0]->price->id, $waits->schedule])->toBe([$old->id, $waits->schedule])->and($waits->schedule)->not->toBeNull()
         ->and([again($subscription)->items->data[0]->price->id, again($subscription)->schedule])->toBe([$cheap->id, null])
         ->and(invoiceOf(again($subscription))->total)->toBe(500);
-});
+})->skip(fn () => Version::isBefore('2024-10-28.acacia'), 'The portal could not wait for the end of the period yet.');
 
 it('takes a promotion code in the customer portal', function () {
     $server = new Server;
