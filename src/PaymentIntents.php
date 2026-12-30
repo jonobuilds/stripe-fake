@@ -1202,7 +1202,7 @@ final class PaymentIntents implements Deadlines, Endpoints
                 }
             }
             if ($usage !== null) {
-                self::ensureSaves($type, $usage, $params);
+                self::ensureSaves($type, $usage, $types->namedBy, $params);
                 if ($usage === 'off_session' && $method?->setUpFor !== 'off_session' && ! $params->has('mandate_data') && RedirectMethods::needsMandate($type)) {
                     throw StripeError::missingMandate($type, 'parameter_missing');
                 }
@@ -1244,7 +1244,7 @@ final class PaymentIntents implements Deadlines, Endpoints
     }
 
     /** What Stripe refuses when a payment asks to save a type that cannot be saved in this way. Checked in Stripe test mode on 2026-12-30. */
-    private static function ensureSaves(string $type, string $usage, Parameters $params): void
+    private static function ensureSaves(string $type, string $usage, ?string $namedBy, Parameters $params): void
     {
         if (RedirectMethods::isSavedOtherwise($type)) {
             throw $params->unsupported("setup_future_usage with {$type}, which has a mandate of its own,");
@@ -1256,7 +1256,7 @@ final class PaymentIntents implements Deadlines, Endpoints
 
         throw match (true) {
             $usages !== [], $usage === 'on_session' && in_array($type, ['afterpay_clearpay', 'pay_by_bank'], true) => StripeError::cannotSave($type, $usage, 'payment_intent_invalid_parameter'),
-            in_array($type, ['alipay', 'wero'], true) => StripeError::cannotSave($type, $usage, null),
+            $namedBy === 'payment_method_types', in_array($type, ['alipay', 'wero'], true) => StripeError::cannotSave($type, $usage, null),
             default => StripeError::cannotSave($type, $usage, null, 'setup_future_usage'),
         };
     }

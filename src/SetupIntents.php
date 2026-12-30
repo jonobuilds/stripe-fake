@@ -76,7 +76,7 @@ final class SetupIntents implements Endpoints
         }
         $setup->types = $this->types(PaymentTypes::read($params, array_values(array_diff(PaymentTypes::known(), [PaymentTypes::CASH]))), $params);
         foreach ($setup->types->namedBy === null ? [] : $setup->types->types as $type) {
-            self::ensureSaves($type, $setup->usage, $params->boolean('confirm') ? 'setup_intent_invalid_parameter' : null, $params);
+            self::ensureSaves($type, $setup->usage, $params, $setup->types->namedBy);
         }
 
         $confirm = $params->boolean('confirm');
@@ -556,20 +556,34 @@ final class SetupIntents implements Endpoints
         return $types->mayIncrease() ? throw $params->unsupported('request_incremental_authorization in a setup') : $types;
     }
 
-    /** Checked in Stripe test mode on 2026-12-30. */
-    private static function ensureSaves(string $type, string $usage, ?string $code, Parameters $params): void
+    /**
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @param  string|null  $namedBy  The parameter that named the types when the setup is made, or null for the payment method of a later request.
+     */
+    private static function ensureSaves(string $type, string $usage, Parameters $params, ?string $namedBy = null): void
     {
-        if (! RedirectMethods::isKnown($type) || in_array($usage, RedirectMethods::usages($type), true)) {
+        $usages = RedirectMethods::usages($type);
+        if (! RedirectMethods::isKnown($type) || in_array($usage, $usages, true)) {
             return;
         }
+        if (RedirectMethods::isSavedOtherwise($type)) {
+            throw $params->unsupported("saving a payment method of type {$type}, which has a mandate of its own,");
+        }
+        $isNamed = $usages === [] && ! in_array($type, ['alipay', 'wero'], true) && $namedBy !== 'allowed_payment_method_types';
+        $hasCode = match ($namedBy) {
+            null => true,
+            'allowed_payment_method_types' => $params->boolean('confirm'),
+            default => $isNamed,
+        };
 
-        throw RedirectMethods::isSavedOtherwise($type) ? $params->unsupported("saving a payment method of type {$type}, which has a mandate of its own,") : StripeError::cannotSave($type, $usage, $code);
+        throw StripeError::cannotSave($type, $usage, $hasCode ? 'setup_intent_invalid_parameter' : null, $isNamed ? 'payment_method_types' : null);
     }
 
     private function use(string $id, SetupIntent $setup, ?string $customer, Parameters $params): string
     {
         $method = $this->vault->find($id, $setup->account, $params);
-        self::ensureSaves($method->type(), $setup->usage, 'setup_intent_invalid_parameter', $params);
+        self::ensureSaves($method->type(), $setup->usage, $params);
         $setup->types = $setup->types->including($method->type());
 
         return $this->vault->useCard($method->id, $customer, $setup->account, $params)->id;
@@ -582,7 +596,7 @@ final class SetupIntents implements Endpoints
             $data = $params->nested('payment_method_data', ['billing_details', 'type']);
             $data->required('type');
             $type = $given === null ? $data->oneOf('type', RedirectMethods::types()) : throw $params->unsupported('payment_method_data together with payment_method');
-            self::ensureSaves((string) $type, $setup->usage, 'setup_intent_invalid_parameter', $params);
+            self::ensureSaves((string) $type, $setup->usage, $params);
             $given = $this->vault->makeRedirect((string) $type, $setup->account, $data, $version)->id;
         }
         if ($given !== null) {

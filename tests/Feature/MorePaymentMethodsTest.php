@@ -187,7 +187,7 @@ it('tells why a Canadian debit fails', function (string $account, string $code, 
     $this->fake->lastPayment()->failsToSettle();
     $after = stripe()->paymentIntents->retrieve($payment->id, ['expand' => ['latest_charge']]);
 
-    expect([$after->last_payment_error->code, $after->latest_charge->failure_code, $after->last_payment_error->network_decline_code])->toBe([$code, $problem, $network]);
+    expect([$after->last_payment_error->code, $after->latest_charge->failure_code, $after->last_payment_error->network_decline_code ?? null])->toBe([$code, $problem, Version::isBefore('2024-12-18.acacia') ? null : $network]);
 })->with([
     ['pm_acssDebit_insufficientFunds', 'insufficient_funds', 'insufficient_funds', 'Non-sufficient funds'],
     ['pm_acssDebit_noAccount', 'payment_intent_payment_attempt_failed', 'bank_cannot_process', '5'],

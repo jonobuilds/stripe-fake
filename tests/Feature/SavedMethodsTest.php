@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\SetupIntent;
 
 beforeEach(function () {
@@ -102,8 +103,9 @@ it('refuses to save what Stripe cannot save', function (Closure $call, array $re
     'nothing agreed in a setup' => [fn () => savingBy('paypal', []), [400, 'parameter_missing', 'mandate_data']],
     'iDEAL without a name' => [fn () => stripe()->paymentIntents->create(AGREED_LATER + ['amount' => 2000, 'currency' => 'eur', 'confirm' => true, 'return_url' => 'https://example.com', 'setup_future_usage' => 'off_session', 'payment_method_data' => ['type' => 'ideal']] + methodTypes('ideal')), [400, 'parameter_missing', null]],
     'Klarna without a currency' => [fn () => savingBy('klarna', ['payment_method_options' => ['klarna' => ['preferred_locale' => 'en-GB']]]), [400, null, 'payment_method_options[klarna][currency]']],
-    'EPS' => [fn () => savingBy('eps'), [400, 'setup_intent_invalid_parameter', null]],
-    'EPS in a payment' => [fn () => stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'eur', 'confirm' => true, 'return_url' => 'https://example.com', 'setup_future_usage' => 'off_session', 'payment_method_data' => ['type' => 'eps']] + methodTypes('eps')), [400, null, 'setup_future_usage']],
+    'EPS' => [fn () => savingBy('eps'), [400, 'setup_intent_invalid_parameter', Version::isBefore('2026-09-30.endive') ? 'payment_method_types' : null]],
+    'EPS in a setup that takes any type' => [fn () => stripe()->setupIntents->confirm(stripe()->setupIntents->create(['customer' => customer(), 'automatic_payment_methods' => ['enabled' => true]])->id, AGREED_LATER + ['return_url' => 'https://example.com', 'payment_method_data' => ['type' => 'eps']]), [400, 'setup_intent_invalid_parameter', 'payment_method_types']],
+    'EPS in a payment' => [fn () => stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'eur', 'confirm' => true, 'return_url' => 'https://example.com', 'setup_future_usage' => 'off_session', 'payment_method_data' => ['type' => 'eps']] + methodTypes('eps')), [400, null, Version::isBefore('2026-09-30.endive') ? null : 'setup_future_usage']],
     'iDEAL for payments with the customer' => [fn () => stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'eur', 'confirm' => true, 'return_url' => 'https://example.com', 'setup_future_usage' => 'on_session', 'payment_method_data' => ['type' => 'ideal']] + methodTypes('ideal')), [400, 'payment_intent_invalid_parameter', null]],
     'Klarna before its page' => [fn () => stripe()->paymentMethods->attach(stripe()->paymentMethods->create(['type' => 'klarna'])->id, ['customer' => customer()]), [400, null, null]],
     'iDEAL itself' => [fn () => stripe()->paymentMethods->attach(stripe()->paymentMethods->create(['type' => 'ideal'])->id, ['customer' => customer()]), [400, null, null]],
