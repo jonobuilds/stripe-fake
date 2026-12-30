@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake\Server;
 
+use JonoBuilds\StripeFake\Clock;
+use JonoBuilds\StripeFake\Deadlines;
 use JonoBuilds\StripeFake\Outbox;
 use SensitiveParameter;
 
@@ -12,8 +14,14 @@ use SensitiveParameter;
  *
  * @internal
  */
-final class Webhooks
+final class Webhooks implements Deadlines
 {
+    /** "Stripe retries event deliveries created in a sandbox three times over the course of a few hours." When exactly is not documented. */
+    private const RETRIES_AFTER = [1 => 30 * 60, 60 * 60, 2 * 60 * 60];
+
+    /** @var list<Delivery> Those that failed since noteFailures(). */
+    private array $failed = [];
+
     /** @var list<Delivery> */
     private array $all = [];
 
@@ -40,11 +48,46 @@ final class Webhooks
     public function retry(): void
     {
         foreach ($this->all as $delivery) {
-            if ($delivery->isOver && ! $delivery->isDelivered() && ($delivery->endpoint === null || $this->outbox->stillTakes($delivery->endpoint))) {
-                $delivery->again();
-                $this->queue($delivery);
+            $this->tryAgain($delivery);
+        }
+    }
+
+    private function tryAgain(Delivery $delivery): void
+    {
+        $delivery->retryAt = null;
+        if ($delivery->isOver && ! $delivery->isDelivered() && ($delivery->endpoint === null || $this->outbox->stillTakes($delivery->endpoint))) {
+            $delivery->again();
+            $this->queue($delivery);
+        }
+    }
+
+    /** Whether noteFailures() has something to do. */
+    public function haveFailed(): bool
+    {
+        return $this->failed !== [];
+    }
+
+    /** From now on Stripe waits before it tries those again. */
+    public function noteFailures(): void
+    {
+        foreach ($this->failed as $delivery) {
+            $wait = self::RETRIES_AFTER[$delivery->attempts] ?? null;
+            $delivery->retryAt = $wait === null || ! $delivery->isOver ? null : Clock::now() + $wait;
+        }
+        $this->failed = [];
+    }
+
+    /** @link https://docs.stripe.com/webhooks#automatic-retries */
+    public function deadlines(): array
+    {
+        $all = [];
+        foreach ($this->all as $delivery) {
+            if ($delivery->retryAt !== null) {
+                $all[] = [$delivery->retryAt, fn () => $this->tryAgain($delivery)];
             }
         }
+
+        return $all;
     }
 
     /** @return list<Delivery> The ones to send now. */
@@ -53,7 +96,10 @@ final class Webhooks
         $due = [];
         foreach ($this->lines as $name => $line) {
             while ($line !== [] && $line[0]->isOver) {
-                array_shift($line);
+                $over = array_shift($line);
+                if (! $over->isDelivered()) {
+                    $this->failed[] = $over;
+                }
             }
             $this->lines[$name] = $line;
             if ($line === []) {
@@ -79,7 +125,7 @@ final class Webhooks
         foreach (array_merge(...array_values($this->lines)) as $delivery) {
             $delivery->end(null, 'the test is over');
         }
-        $this->all = $this->lines = [];
+        $this->all = $this->lines = $this->failed = [];
     }
 
     /** @return list<array<string, mixed>> */

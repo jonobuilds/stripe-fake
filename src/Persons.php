@@ -82,11 +82,17 @@ final readonly class Persons implements Endpoints
         if ($person === null) {
             return $this->add($account, $given + ['relationship' => ['representative' => true]]);
         }
+        $this->change($person, $given);
+
+        return $person;
+    }
+
+    /** @param  array<array-key, mixed>  $given */
+    public function change(Record $person, array $given): void
+    {
         $before = clone $person;
         $person->values = $this->changed($person->values, $given);
         $this->events->changed('person.updated', $before, $person);
-
-        return $person;
     }
 
     public function representative(Record $account): ?Record

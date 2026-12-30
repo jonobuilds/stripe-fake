@@ -1,5 +1,5 @@
 ---
-description: Test lost responses, failed connections and rate limits, and answer an endpoint that the fake does not support.
+description: Test lost responses, failed connections, errors of Stripe and rate limits, and answer an endpoint that the fake does not support.
 ---
 
 # Connection problems
@@ -65,9 +65,32 @@ $stripe->nextRequest()->isRateLimited();
 
 Stripe answers with a 429, and stripe-php throws a `RateLimitException`.
 
-::: info Automatic retries
-stripe-php can retry requests by itself. Its own HTTP client does that, and the fake replaces it, so the fake makes one attempt only.
-:::
+## Errors of Stripe <Badge type="info" text="Since 0.14.0" /> {#errors-of-stripe}
+
+Something can go wrong at Stripe itself. Use the `hasServerError` method to have it answer with a 500:
+
+```php
+$stripe->nextRequest()->hasServerError();
+$stripe->nextRequest()->hasServerError(503);
+```
+
+Stripe may have done the work before it failed, and your code cannot tell. Test that too:
+
+```php
+$stripe->nextRequest()->hasServerError(afterTheWork: true);
+```
+
+## Automatic retries <Badge type="info" text="Since 0.14.0" /> {#automatic-retries}
+
+stripe-php tries a request again by itself when your application sets `max_network_retries`. The fake does the same, without the wait in between. So one lost connection is not enough to make your code see an exception. Say how many attempts fail:
+
+```php
+Stripe::setMaxNetworkRetries(2);
+
+$stripe->nextRequest()->losesConnectionBeforeSending(times: 3);
+```
+
+stripe-php sends the same idempotency key with each attempt, so a payment whose response was lost is not made twice.
 
 ## Unsupported endpoints
 

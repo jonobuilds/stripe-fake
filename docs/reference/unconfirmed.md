@@ -72,6 +72,8 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | `transfer_data[amount]` of a Checkout Session that ends up costing less | the customer's total is passed on | Stripe refuses it when the session is made, and does not say what happens later |
 | `subscription_data[invoice_settings][issuer]` with another account in Checkout | its invoices name that account | only compared with `type=self` and with an unknown account |
 | Opening a payment link | the documented result | only a browser can do it |
+| Quantities, optional items, currencies, tax IDs and saved cards that a customer chooses on a Checkout page | they follow the documentation | only a browser can do it |
+| A change in the customer portal that waits until the end of the period | a subscription schedule with a second phase, which takes effect without proration | only a browser can do it |
 | What a customer types into a Checkout page | what Stripe answered to the page's own endpoint | Stripe does not document that endpoint |
 | The amount that Stripe suggests for a `custom_unit_amount` without a `preset` | 0, until your test calls `choosesAmount()` | Stripe shows an amount of its own |
 
@@ -102,6 +104,11 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | Situation | What the fake answers | Why it is uncertain |
 | --- | --- | --- |
 | Payouts below `/v2`: balances, transactions, payout intents, checks of names, transfers in and the wording of their errors | they follow the documentation | a payout needs a bank account number, which the comparison may not send. A payout from outside the US needs a financial address, as documented for outbound payments. A payout intent whose payout method was archived, or whose recipient was closed, fails with the reason that fits best. Errors for unknown IDs, setup intents without a payout method, and what a recipient has to give Stripe were compared |
+| What happens to a payout below `/v2` when [time passes](/guide/time) | the outcome of the test account. An instant one is posted after a minute and any other after a day, and one that comes back does so a day later | Stripe gives no exact times. It names codes such as `no_account` for its test accounts, which are not among the reasons of a payout. `no_account` becomes `payout_method_does_not_exist`, `invalid_currency` becomes `payout_method_unsupported`, and the others `unknown_failure` |
+| Payouts below `/v2` that change the currency | the rate of your test, locked for five minutes, and rounded to the nearest unit | Stripe does not say how it rounds, or which currencies it locks no rate for |
+| Payouts to the test account `000414141416` | refused when the bank account is added | the documentation can also mean the payout |
+| Reversing a transfer from an account [without reserves](/reference/api/connect#has-no-reserves) | `balance_insufficient` | Stripe documents that it fails, and not the code. The account used for the comparison has reserves |
+| The time of an automatic payout from a connected account, and of a weekly or monthly one | 00:30 UTC, as for a daily payout of the account used for the comparison | only a daily payout was seen |
 | Payouts by card, RTP and Fedwire to the US | allowed | Stripe allows them for a sender in the US, and the account used for the comparison is in Great Britain |
 | Cancelling, reversing or failing a payout, and top-ups | they follow the documentation | not possible in the account used for the comparison |
 | A question of a bank that becomes a chargeback | a new status of the same dispute | not possible in test mode |
@@ -125,6 +132,8 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | --- | --- | --- |
 | Events of browser payments and setups | their `request` is empty | Stripe.js makes a request of its own, which the fake does not have |
 | Event destinations, and the thin events of objects that were not compared, such as payouts and connected accounts | they follow the documentation | an event destination changes the settings of the account |
+| `payment_method.automatically_updated` | the card with its new date and last four digits, and what was there before in `previous_attributes` | only a bank can cause it |
+| When a failed webhook is sent again | after 30 minutes, one hour and two hours | Stripe says three times over a few hours in a sandbox, without the exact times. In live mode it tries for up to three days |
 | Webhooks from the local server | which endpoint gets an event follows the documentation. `*` stands for every type | an endpoint changes the settings of the account. Stripe leaves out types that have to be named, and does not say which |
 | Thin events that only `/v2` has, such as `v1.price.deactivated` and `v1.customer.subscription.active` | they are not made. Every event of `/v1` has its thin event | when Stripe sends them is not documented |
 

@@ -10,7 +10,7 @@ A card form made with Stripe Elements, or Checkout embedded in your page, needs 
 
 The [local server](/guide/local-server) has a script to use in its place. Your application calls the same functions and gets the same kind of answers, and a browser test can type a card, press your button and see what your customer sees. Nothing leaves your computer.
 
-This needs version 0.4.0 or later of the npm package.
+This needs version 0.4.0 or later of the npm package. What says 0.14.0 on this page needs a version after 0.4.0.
 
 ::: warning Only for tests
 The script is written for stripe-fake and is not made by Stripe. It accepts [test cards](https://docs.stripe.com/testing#cards) only. Never load it in production.
@@ -121,7 +121,10 @@ These elements work, in every way that Stripe has for loading them:
 | `card`, or `cardNumber`, `cardExpiry` and `cardCvc` | A card. |
 | `iban` | A bank account for SEPA Direct Debit. |
 | `address`, `linkAuthentication` | An address, or an email address. |
-| `expressCheckout`, `paymentRequestButton` | Nothing. They say that the customer has no wallet. |
+| `expressCheckout`, `paymentRequestButton` | [Wallets](#wallets), Link, PayPal, Klarna and Amazon Pay. |
+| `idealBank`, `epsBank`, `p24Bank`, `fpxBank`, `auBankAccount` <Badge type="info" text="Since 0.14.0" /> | A bank, or an Australian bank account. |
+| `taxId`, `shippingAddress`, `terms`, `linkSignup`, `currencySelector`, `checkoutForm` <Badge type="info" text="Since 0.14.0" /> | The parts of Checkout with elements. |
+| `issuingCardNumberDisplay`, `issuingCardExpiryDisplay`, `issuingCardCvcDisplay`, `issuingCardCopyButton` <Badge type="info" text="Since 0.14.0" /> | Nothing. They show a virtual card that you issued. |
 
 You can pass a `clientSecret`, or a `mode`, `amount` and `currency` when you create the payment later. `confirmPayment`, `confirmSetup`, `confirmCardPayment`, `createPaymentMethod`, `createConfirmationToken`, `createToken` and `handleNextAction` answer as Stripe's do, and your server gets the same webhooks.
 
@@ -138,6 +141,26 @@ curl http://127.0.0.1:12111/v1/payment_intents -u sk_test_shop: \
 ```
 
 The parameter is `payment_method_types` in versions of the API that have no `allowed_payment_method_types`.
+
+It has [every type that the fake knows](/guide/payment-methods), with the fields that each one needs. A voucher or a QR code opens in a window, where a button pays it at once.
+
+### Wallets <Badge type="info" text="Since 0.14.0" /> {#wallets}
+
+A browser in a test has no Apple Pay or Google Pay. Say that it has them before your page loads, for example in Playwright:
+
+```js
+await page.addInitScript(() => {
+  window.stripeFake = { wallets: ['applePay', 'googlePay'] }
+})
+```
+
+If you load the script yourself, you can add `?wallets=apple_pay,google_pay` to its address instead.
+
+The wallet opens in a window like the one for [bank authentication](#bank-authentication). Choose a test card there and press "Pay", or "Cancel". When you ask for a shipping address, the window has one, and your page gets the events `shippingaddresschange` and `shippingratechange`. Without this setting the elements say that the customer has no wallet. Link needs no setting.
+
+### Bank accounts and identity <Badge type="info" text="Since 0.14.0" /> {#bank-accounts-and-identity}
+
+`collectBankAccountForPayment`, `collectBankAccountForSetup` and `collectFinancialConnectionsAccounts` open a window with a bank to connect. `verifyMicrodepositsForPayment` and `verifyMicrodepositsForSetup` take the amounts `32` and `45`, as in Stripe's test mode. `verifyIdentity` opens a window that asks what the check should find.
 
 ### Saved cards
 
@@ -160,18 +183,40 @@ Afterwards it goes to your `return_url`, or calls `onComplete` when `redirect_on
 
 A session with the `ui_mode` `elements`, or `custom` in older versions, works with `initCheckoutElementsSdk` and `initCheckout`, and with `CheckoutElementsProvider` in React. Your page can show the order, use promotion codes, choose a shipping option, and confirm.
 
-Every payment method asks the customer in a window here, also those that have a page of their own at Stripe. Automatic tax is added when the customer pays, and not shown before.
+From 0.14.0 on, the customer can also change quantities, add optional items, choose a currency, give a tax ID and pay with a saved card. Automatic tax appears as soon as your page has an address.
+
+Every payment method asks the customer in a window here, also those that have a page of their own at Stripe.
+
+## Embedded components of Connect <Badge type="info" text="Since 0.14.0" /> {#connect-components}
+
+Stripe's embedded components have a script of their own. The server has one in its place at `/v1.0/connect.js`:
+
+```html
+<script src="http://127.0.0.1:12111/v1.0/connect.js"></script>
+```
+
+Put this tag before your own code. `loadConnectAndInitialize` from `@stripe/connect-js` uses a script that is already there. In Playwright, answer the requests to `https://connect-js.stripe.com` as [above](#in-a-browser-test).
+
+Make an account session on your server, as at Stripe. Each component is then a frame with the data of that account:
+
+| Component | What it does |
+| --- | --- |
+| `account-onboarding`, `account-management`, `notification-banner` | Shows [the onboarding page](/guide/local-server#connect-onboarding), the details of the account, and what Stripe still needs. |
+| `balances`, `payouts`, `payouts-list`, `payout-details` | Shows the balance and the payouts, and pays out. |
+| `payments`, `payment-details` | Lists the payments, refunds and captures them. |
+| `disputes-list`, `payment-disputes` | Lists the disputes, sends evidence and accepts them. |
+
+The `features` of the account session decide which buttons there are. `setOnExit`, `setOnLoadError` and `setOnNotificationsChange` call your page back.
 
 ## What is missing
 
-- Apple Pay, Google Pay and Link.
-- [Payment methods](/guide/payment-methods) other than cards, Bacs, SEPA and US direct debits, `amazon_pay`, `bancontact`, `eps`, `ideal`, `klarna`, `p24`, `pay_by_bank`, `paypal`, `revolut_pay` and `twint`. The Payment Element leaves the others out. They work on the server and in Checkout.
-- Saving a payment method that has a page of its own, such as PayPal. Save it on your server or in Checkout.
-- The elements `currencySelector`, `taxId`, `terms`, `auBankAccount`, those of single banks, and those for issued cards.
-- Connecting a bank account through Financial Connections. Type the numbers of a [test account](https://docs.stripe.com/testing#non-card-payments) instead.
-- In Checkout with elements: changing quantities, optional items, tax IDs, and paying with a saved card.
-- Other languages. The texts are in English, whatever the `locale`.
-- Embedded components for Connect, which have another script.
+- The PIN of an issued card (`issuingCardPinDisplay`), which is encrypted for Stripe alone, and adding a card to the wallet of a phone (`issuingAddToWalletButton`).
+- What Stripe has withdrawn or replaced: giropay and Sofort, sources, and orders. Also `initializePricing`, because the fake has no pricing policies.
+- Tokens of an account or a person with `createToken`. Send what is in them from your server.
+- Saving BLIK, Boleto, crypto, Pix, PayTo and UPI, which need an agreement of their own.
+- The other [components of Connect](#connect-components): those for issued cards, financial accounts, tax, reports, documents, payment method settings, instant payouts promotions and Terminal hardware.
+- Other languages, and the look of Stripe. The texts are in English, whatever the `locale`.
+- `dynamic_last4` of a wallet, which is null, and the number of a physical card that you issued.
 
 The script never guesses. When your page uses something that it does not have, it throws an `IntegrationError` that names it, and you see it in the console of the browser.
 

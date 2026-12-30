@@ -45,7 +45,9 @@ final class CoreAccounts implements Endpoints
         'business_profile.support_phone' => 'configuration.merchant.support.phone',
         'business_profile.url' => 'defaults.profile.business_url',
         'business_type' => 'identity.entity_type',
+        'country' => 'identity.country',
         'company.address' => 'identity.business_details.address',
+        'company.id_numbers' => 'identity.business_details.id_numbers',
         'company.name' => 'identity.business_details.registered_name',
         'email' => 'contact_email',
     ];
@@ -297,7 +299,8 @@ final class CoreAccounts implements Endpoints
             $name = $isMerchant ? 'merchant' : 'recipient';
             throw StripeError::belowV2(400, 'identity_country_required', "The field identity.country is required before setting configuration.{$name}.", ['param' => "configuration.{$name}"]);
         }
-        if (is_string($country) && ! Accounts::knowsCountry($country)) {
+        $isOnlyPaidOut = $applied === ['recipient'] && ! $isPaid && PayoutCountries::find((string) (is_string($country) ? $country : '')) !== null;
+        if (is_string($country) && ! Accounts::knowsCountry($country) && ! $isOnlyPaidOut) {
             throw UnsupportedRequest::detail($request->method, $request->path, "an account in {$country}");
         }
         if ($isPaid && ! $isMerchant && Tree::get($account, 'defaults.responsibilities.losses_collector') === 'stripe') {

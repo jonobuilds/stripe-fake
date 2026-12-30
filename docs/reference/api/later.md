@@ -42,7 +42,7 @@ public function timeRuns(float $speed = 1.0): void
 
 ### timeStops() <Badge type="info" text="Since 0.12.0" /> {#time-stops}
 
-The `timeStops` method ends `timeRuns`. The fake stays at the time that it has got to, and nothing happens by itself any more:
+The `timeStops` method ends [`timeRuns`](#time-runs) and [`timeFollows`](#time-follows). The fake stays at the time that it has got to, and nothing happens by itself any more:
 
 ```php
 $stripe->timeStops();
@@ -51,6 +51,36 @@ $stripe->timeStops();
 ```php [Signature]
 public function timeStops(): void
 ```
+
+### timeStartsAt() <Badge type="info" text="Since 0.14.0" /> {#time-starts-at}
+
+The `timeStartsAt` method chooses the day on which the test takes place. Call it before your application asks anything of Stripe:
+
+```php
+$stripe->timeStartsAt('2027-01-31 09:00');
+```
+
+```php [Signature]
+public function timeStartsAt(DateTimeInterface|string $time): void
+```
+
+`$time` is a date, or a text that PHP understands as one. After the first request it **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception).
+
+### timeFollows() <Badge type="info" text="Since 0.14.0" /> {#time-follows}
+
+The `timeFollows` method gives the fake the clock of your application. When your test moves that one, Stripe does everything that was due by then:
+
+```php
+$stripe->timeFollows(now(...)); // Laravel
+
+$this->travel(1)->month();
+```
+
+```php [Signature]
+public function timeFollows(callable $now): void
+```
+
+`$now` returns a `DateTimeInterface`. The fake looks at it at the next request, and when you ask for events or money. It never goes back in time. Until [`timeStops`](#time-stops), `timePasses` **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception).
 
 ## Payments that take days
 
@@ -139,7 +169,7 @@ A token that was used up or revoked, or that has expired already, **throws** a [
 
 ### lastRefund() {#last-refund}
 
-The `lastRefund` method finds the refund that your application made last. Call one of the two methods below on what it returns:
+The `lastRefund` method finds the refund that your application made last. Call one of the three methods below on what it returns:
 
 ```php
 $stripe->lastRefund()->succeeds();
@@ -178,6 +208,44 @@ public function succeeds(): WebhookEvent
 ```
 
 **Returns** the event `refund.updated`, or `charge.refund.updated` before API version 2024-10-28.acacia.
+
+### lastRefund()->getsReference() <Badge type="info" text="Since 0.14.0" /> {#last-refund-gets-reference}
+
+The `getsReference` method makes the bank give the refund of a card its [reference number](https://docs.stripe.com/refunds#tracing-refunds), by which the customer can ask for the money. It is in `destination_details`:
+
+```php
+$event = $stripe->lastRefund()->getsReference();
+```
+
+```php [Signature]
+public function getsReference(): WebhookEvent
+```
+
+A refund that is not to a card, or has its number already, **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception).
+
+**Returns** the event `refund.updated`, or `charge.refund.updated` before API version 2024-10-28.acacia.
+
+## Saved cards
+
+### renewCard() <Badge type="info" text="Since 0.14.0" /> {#renew-card}
+
+The `renewCard` method gives a customer a new card, of which the bank told Stripe. Stripe [updates the saved card](https://docs.stripe.com/payments/cards/overview#automatic-card-updates) without a request of your application:
+
+```php
+$event = $stripe->renewCard($card->id, expMonth: 4, expYear: 2031, last4: '1881');
+```
+
+```php [Signature]
+public function renewCard(string $paymentMethod, int $expMonth, int $expYear, ?string $last4 = null): WebhookEvent
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| `$paymentMethod` | The ID of a card that is attached to a customer. |
+| `$expMonth`, `$expYear` | When the new card expires. |
+| `$last4` | The end of its number. The number stays the same when null. |
+
+**Returns** the event `payment_method.automatically_updated`.
 
 ## Disputes, warnings and reviews
 
@@ -297,6 +365,22 @@ public function fundsBecomeAvailable(?string $account = null): void
 Until then a transfer or payout fails with `balance_insufficient`.
 
 `$account` is a connected account. Null is your own.
+
+### paysOutAutomatically() <Badge type="info" text="Since 0.14.0" /> {#pays-out-automatically}
+
+The `paysOutAutomatically` method makes Stripe pay out what is available while time passes, on the days of the [payout schedule](https://docs.stripe.com/payouts#payout-schedule). Without it, the money stays until your application makes a payout:
+
+```php
+$stripe->paysOutAutomatically();
+
+$stripe->timePasses('1 week');
+```
+
+```php [Signature]
+public function paysOutAutomatically(?string $account = null): void
+```
+
+`$account` is a connected account, or your own when null. The schedule is every weekday, unless your application changes it.
 
 ### payout() <Badge type="info" text="Since 0.5.0" /> {#payout}
 

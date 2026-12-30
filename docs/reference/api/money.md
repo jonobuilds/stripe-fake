@@ -149,8 +149,8 @@ One request, as Stripe would have received it. The API key is hidden. Read-only.
 | `$params` | `array` | The parameters of the body and of the query string. Values are strings, as they are sent. A POST below `/v2` is JSON, so it keeps its types. |
 | `$headers` | `array<string, string>` | By name. See also [`header()`](#recorded-request-header). |
 | `$idempotencyKey` | `?string` | The key that your code gave. |
-| `$configuredRetries` | `int` | How many retries stripe-php was set to make. The fake makes none. |
-| `$wouldHaveAutomaticIdempotencyKey` | `bool` | True when stripe-php would have added a key of its own. The fake does not add one. |
+| `$configuredRetries` | `int` | How many retries stripe-php was set to make. The fake makes them too, from 0.14.0 on, and each attempt is a request of its own. |
+| `$wouldHaveAutomaticIdempotencyKey` | `bool` | True when stripe-php adds a key of its own, because it may have to try again. |
 | `$uploads` | `array` | The name and size of each uploaded file, by parameter. |
 
 ### header() {#recorded-request-header}

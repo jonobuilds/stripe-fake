@@ -117,7 +117,7 @@ The server answers once your application has answered every webhook, including t
 
 ### Sending failed webhooks again
 
-Stripe sends a webhook again when your application does not answer with a 2xx status. Here that happens when your test says so. The answer is the same list as before:
+Stripe sends a webhook again when your application does not answer with a 2xx status. Here that happens while [time passes](/guide/time), up to three times, or when your test says so. The answer is the same list as before:
 
 ```bash
 curl -X POST http://127.0.0.1:12111/_fake/webhooks/retry -u sk_test_anything:
@@ -132,7 +132,7 @@ curl http://127.0.0.1:12111/v1/webhook_endpoints -u sk_test_anything: \
     -d url=http://localhost:3000/stripe/webhook -d "enabled_events[]=invoice.paid"
 ```
 
-With `connect=true` it gets the events of connected accounts instead of your own. An event destination can ask for thin events.
+With an `api_version`, the events have that version. With `connect=true` it gets the events of connected accounts instead of your own. An event destination can ask for thin events.
 
 ::: info Only near you
 The server sends webhooks to addresses on your computer and in its private network, such as another Docker container. An endpoint anywhere else can be registered, but nothing is sent to it, and `error` says why.
@@ -167,7 +167,7 @@ Stripe has a separate address for uploads, `https://files.stripe.com`, so most l
 | Java | `setFilesBase` |
 | .NET | `FilesBase` |
 
-The fake keeps the name and the size of a file, and not what is in it. So the `url` of a file or of a file link does not open.
+From 0.14.0 on, the `url` of a file opens with your secret key, and the `url` of a file link without one. The server keeps files in memory until the test ends.
 
 ## Pages in a browser <Badge type="info" text="Since 0.12.0" /> {#pages-in-a-browser}
 
@@ -180,6 +180,7 @@ The server has the pages that Stripe shows to customers. The addresses in its an
 | `hosted_invoice_url` and `invoice_pdf` of an invoice | Shows and pays the invoice, or downloads it. |
 | `receipt_url` of a charge, and `pdf` of a credit note | Shows the receipt or the credit note. |
 | `url` of an account link <Badge type="info" text="Since 0.13.0" /> | Takes a seller through [Connect onboarding](#connect-onboarding), then goes to your `return_url`. |
+| `url` of a login link, or of a dashboard link below `/v2` <Badge type="info" text="Since 0.14.0" /> | Shows a connected account its balance, payments and payouts. |
 | `next_action.redirect_to_url.url` of a payment or setup, and the other addresses in `next_action`, such as those of Alipay, Cash App and vouchers | Approves or refuses it, then goes to your `return_url` if there is one. |
 
 Create a session, and open the `url` in the answer:
@@ -194,6 +195,8 @@ curl http://127.0.0.1:12111/v1/checkout/sessions -u sk_test_anything: \
 ```
 
 The pages take Stripe's [test cards](https://docs.stripe.com/testing#cards) with any future date and security code, and refuse every other number. `4242 4242 4242 4242` pays, `4000 0000 0000 9995` has insufficient funds, and `4000 0025 0000 3155` asks the customer to approve the payment. Under "Fill in a test card" you can choose one.
+
+On the Checkout page <Badge type="info" text="Since 0.14.0" /> the customer can change quantities, add optional items, choose a currency, give a tax ID, see the tax for their address, and pay with a saved card or save a new one. For a direct debit they choose whether the test account pays. In the portal they can change their tax IDs and use a promotion code, and a change waits until the end of the period when `schedule_at_period_end` says so.
 
 They work in a browser test too, for example with Playwright, and cause the same events as at Stripe. They are plain pages of stripe-fake, with other fields and texts than Stripe's, so a test that clicks through them does not work on Stripe's own pages.
 
@@ -216,6 +219,13 @@ curl http://127.0.0.1:12111/v1/account_links -u sk_test_anything: \
 ```
 
 The page asks for what is in the `requirements` of the account, and shows what you filled in before. "Fill in test data" completes it with one click. It works for accounts made with `/v1/accounts` and with `/v2/core/accounts`.
+
+From 0.14.0 on, the page also asks for:
+
+- the country, when you made the account without one
+- a bank account, in place of the test account that it adds by itself
+- the other owners, directors and executives of a company
+- a document, which it uploads, or a test document that it makes
 
 At the end you choose what Stripe finds:
 
@@ -307,5 +317,4 @@ For another language, start the server in the background before your tests:
 ## What is missing
 
 - Webhooks for events from `customEvent`. Sign those with `signedWith` and post them yourself.
-- What is in an uploaded file.
 - A program for Windows on ARM.

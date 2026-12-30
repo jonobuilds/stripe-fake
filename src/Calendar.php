@@ -21,14 +21,25 @@ final class Calendar
 
     private bool $isBusy = false;
 
-    /** @param  list<Deadlines>  $all */
-    public function __construct(public readonly Clock $clock, private readonly array $all) {}
+    /** @var list<Deadlines> */
+    private array $all = [];
+
+    public function __construct(public readonly Clock $clock) {}
+
+    /** @param  list<Deadlines>  $more  Several accounts share the time of a test. */
+    public function watch(array $more): void
+    {
+        array_push($this->all, ...$more);
+    }
 
     /** @param  string  $time  Such as '31 days'. */
     public function pass(string $time): void
     {
         if (preg_match('/^[1-9]\d{0,5} (second|minute|hour|day|week|month|year)s?$/', $time) !== 1) {
             throw new StripeFakeException("'{$time}' is not a length of time. Write a number and a unit, such as '31 days', '2 hours' or '1 month'.");
+        }
+        if ($this->clock->isFollowing()) {
+            throw new StripeFakeException('The time follows the clock of your application. Move that one instead of calling timePasses().');
         }
         $this->catchUp();
         $this->goTo((new DateTimeImmutable('@'.$this->clock->read()))->modify("+{$time}")->getTimestamp());

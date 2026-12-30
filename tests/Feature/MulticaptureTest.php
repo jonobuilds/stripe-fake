@@ -109,11 +109,6 @@ it('names what it does not support about several captures', function (Closure $a
         capturePart($id, 29, true);
     }, 'a part of 29'],
     'a first part that is too small' => [fn () => capturePart(heldForParts(), 29), 'a part of 29'],
-    'a hold that expires later' => [function () {
-        capturePart($id = heldForParts(), 7000);
-        test()->fake->nextCapture()->isRejected();
-        capturePart($id, 1000);
-    }, 'expires after a part of it was captured'],
     'a higher hold' => [function () {
         $id = heldForParts(extra: ['payment_method_options' => ['card' => ['request_multicapture' => 'if_available', 'request_incremental_authorization' => 'if_available']]]);
         capturePart($id, 7000);
@@ -197,3 +192,19 @@ it('does not take the rest of a fee or a transfer back after a part went back by
     'the fee' => [fn ($charge) => stripe()->applicationFees->createRefund($charge->application_fee, ['amount' => 100]), ['reverse_transfer' => true, 'refund_application_fee' => true], 'refund_application_fee'],
     'the transfer' => [fn ($charge) => stripe()->transfers->createReversal($charge->transfer, ['amount' => 100]), ['reverse_transfer' => true], 'reverse_transfer'],
 ])->skip(fn () => Version::isBefore('2025-03-31.basil'));
+
+// https://docs.stripe.com/payments/multicapture "The authorization window expires. At this point, Stripe releases any remaining funds and transitions the PaymentIntent to a succeeded state."
+it('keeps what was captured when the hold expires', function (bool $isAsked) {
+    capturePart($id = heldForParts(), 7000);
+    if ($isAsked) {
+        $this->fake->nextCapture()->isRejected();
+        expect(thrownBy(fn () => capturePart($id, 1000))->getStripeCode())->toBe('payment_intent_unexpected_state');
+    } else {
+        $this->fake->timePasses('8 days');
+    }
+    $payment = stripe()->paymentIntents->retrieve($id);
+
+    expect([$payment->status, $payment->amount_received, $payment->amount_capturable])->toBe(['succeeded', 7000, 0])
+        ->and($this->fake->captured('gbp'))->toBe(7000)
+        ->and(eventTypes())->toContain('charge.captured');
+})->with([true, false])->skip(fn () => Version::isBefore('2025-03-31.basil'));

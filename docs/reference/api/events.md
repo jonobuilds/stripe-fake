@@ -6,7 +6,7 @@ pageClass: api-reference
 
 # Webhook events
 
-The fake keeps the events that Stripe would have sent, and delivers none by itself. [Webhooks](/guide/webhooks) shows how to send one to your application, and [Webhook event types](/reference/webhooks) lists every type that is built.
+The fake keeps the events that Stripe would have sent, and delivers them when you ask for it. [Webhooks](/guide/webhooks) shows how to send them to your application, and [Webhook event types](/reference/webhooks) lists every type that is built.
 
 ## Finding events
 
@@ -65,6 +65,47 @@ The event is not kept, so `events` and `lastEvent` do not return it.
 | `$type` | Such as `'mandate.updated'`. |
 | `$object` | What goes into `data.object`. It needs an `object` entry that names its type. |
 | `$account` | A connected account. Your own when null. |
+
+## Delivering events
+
+### deliverWebhooks() <Badge type="info" text="Since 0.14.0" /> {#deliver-webhooks}
+
+The `deliverWebhooks` method hands every event since the last call to your webhook route, in order. That includes the ones that your application causes meanwhile:
+
+```php
+$stripe->deliverWebhooks(fn ($webhook) => $this->call('POST', '/stripe/webhook', server: [
+    'HTTP_STRIPE_SIGNATURE' => $webhook->signature,
+    'CONTENT_TYPE' => 'application/json',
+], content: $webhook->payload)->assertOk());
+```
+
+```php [Signature]
+public function deliverWebhooks(callable $deliver, string $secret = 'whsec_test', array $types = ['*']): array
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| `$deliver` | Gets the [`SignedWebhook`](#signed-webhook) and the [`WebhookEvent`](#webhook-event) of each. |
+| `$secret` | The signing secret that your application checks with. |
+| `$types` | The types that your endpoint listens to, such as `['invoice.paid']`. All of them by default. |
+
+When your route or an assertion throws, the next call begins with the same event again. Thin events are not among them.
+
+**Returns** a `list<WebhookEvent>` with the events that were delivered.
+
+### webhooksHaveVersion() <Badge type="info" text="Since 0.14.0" /> {#webhooks-have-version}
+
+The `webhooksHaveVersion` method sets the [API version of your webhook endpoint](https://docs.stripe.com/webhooks/versioning), when it is not the one that your application makes its requests with:
+
+```php
+$stripe->webhooksHaveVersion('2025-03-31.basil');
+```
+
+```php [Signature]
+public function webhooksHaveVersion(string $version): void
+```
+
+Events have that version from now on. One that the fake does not support **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception).
 
 ## WebhookEvent {#webhook-event}
 

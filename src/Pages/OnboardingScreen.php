@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake\Pages;
 
+use JonoBuilds\StripeFake\Accounts;
 use JonoBuilds\StripeFake\Clock;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Onboarding;
 use JonoBuilds\StripeFake\Record;
 use JonoBuilds\StripeFake\Server\Answer;
+use JonoBuilds\StripeFake\Server\Upload;
 use JonoBuilds\StripeFake\StripeError;
 use JonoBuilds\StripeFake\Tree;
 
@@ -58,9 +60,6 @@ final readonly class OnboardingScreen
         $isOpen = $method === 'POST'
             ? $visit !== null && hash_equals($visit, Html::text($form, 'visit'))
             : $visit === null && ! $link->is('was_left') && Clock::now() < $link->number('expires_at');
-        if ($link->text('type') === 'account_dashboard') {
-            return Html::say('There is no dashboard here', 'stripe-fake has no page for the Stripe Dashboard of a connected account.');
-        }
         if ($account === null || ! $isOpen) {
             $refresh = $link->text('refresh_url');
 
@@ -85,16 +84,112 @@ final readonly class OnboardingScreen
     /** @param  array<array-key, mixed>  $form */
     private function act(Record $link, Record $account, array $form): Answer
     {
-        $do = Html::text($form, 'do');
+        [$do, $which] = explode(':', Html::text($form, 'do').':');
+        if (in_array($do, ['country', 'person', 'without'], true)) {
+            $this->onboarding->save($account, $this->given($account, $form, false));
+            match ($do) {
+                'country' => $this->move($account, $form),
+                'person' => $this->addPerson($account, $form),
+                'without' => $this->onboarding->removePerson($account, $which),
+            };
+
+            return $this->show($link, $account, null);
+        }
         if ($do === 'later') {
+            $this->move($account, $form);
             $this->onboarding->save($account, $this->given($account, $form, false));
         } elseif ($do !== 'leave') {
             $result = Html::text($form, 'result');
+            $this->move($account, $form);
             $this->ensureFilledIn($link, $account, $form);
+            $this->addPerson($account, $form, isRequired: false);
+            $this->addBank($account, $form);
+            foreach ($this->others($account) as $name) {
+                $this->onboarding->keep($account, $name, $this->answerFor($name, $form) ?? '');
+            }
             $this->onboarding->submit($account, $this->given($account, $form, true), in_array($result, [Onboarding::ASKED, Onboarding::CHECKING], true) ? $result : Onboarding::APPROVED);
         }
 
         return $this->leave($link);
+    }
+
+    /** @param  array<array-key, mixed>  $form */
+    private function move(Record $account, array $form): void
+    {
+        $country = Html::text($form, 'country');
+        if ($country !== '' && $this->onboarding->choosesCountry($account) && $country !== Html::text($this->onboarding->known($account), 'country')) {
+            $this->onboarding->move($account, in_array($country, Accounts::countries(), true) ? $country : throw new Refused('Choose a country.'));
+        }
+    }
+
+    /**
+     * Somebody next to the representative.
+     *
+     * @param  array<array-key, mixed>  $form
+     */
+    private function addPerson(Record $account, array $form, bool $isRequired = true): void
+    {
+        $text = fn (string $name): string => Html::text($form, "someone.{$name}");
+        if (! $isRequired && $text('first_name') === '' && $text('last_name') === '') {
+            return;
+        }
+        $roles = array_values(array_intersect(Onboarding::ROLES, Tree::words($form, 'someone.roles')));
+        if ($text('first_name') === '' || $text('last_name') === '' || $roles === []) {
+            throw new Refused('Give the name of the other person, and what they are in the company.');
+        }
+        if ($text('email') !== '' && filter_var($text('email'), FILTER_VALIDATE_EMAIL) === false) {
+            throw new Refused('This is no email address.');
+        }
+        $share = $text('share');
+        if ($share !== '' && (! is_numeric($share) || $share < 0 || $share > 100)) {
+            throw new Refused('Type how much of the company they own, from 0 to 100.');
+        }
+        $this->onboarding->addPerson($account, $text('first_name'), $text('last_name'), $text('email'), $roles, $share === '' ? null : (float) $share);
+    }
+
+    /**
+     * An account of their own, instead of the one that the page adds.
+     *
+     * @param  array<array-key, mixed>  $form
+     */
+    private function addBank(Record $account, array $form): void
+    {
+        $number = str_replace(' ', '', Html::text($form, 'bank.account_number'));
+        if ($number === '' || ! $this->onboarding->hasBanks($account)) {
+            return;
+        }
+        $country = Html::text($this->onboarding->known($account), 'country');
+        $holder = trim(Html::text($form, 'company_name') ?: Html::text($form, 'first_name').' '.Html::text($form, 'last_name'));
+        $this->onboarding->addBank($account, array_filter([
+            'country' => $country === '' ? 'US' : $country, 'account_number' => $number, 'routing_number' => Html::text($form, 'bank.routing_number'),
+            'account_holder_name' => $holder, 'account_holder_type' => $this->typeOf($account, $form) === 'individual' ? 'individual' : 'company',
+        ], fn (string $text): bool => $text !== ''));
+    }
+
+    /**
+     * What they typed for something without a field of its own, or the file that they chose.
+     *
+     * @param  array<array-key, mixed>  $form
+     */
+    private function answerFor(string $name, array $form): string|Upload|null
+    {
+        $file = $form["more[{$name}]"] ?? null;
+        if (self::isDocument($name)) {
+            return match (true) {
+                $file instanceof Upload && $file->size > 0 => $file,
+                (Tree::map($form, 'test')[$name] ?? '') !== '' => new Upload('test-document.png', strlen(self::testDocument()), self::testDocument()),
+                default => null,
+            };
+        }
+        $typed = Tree::map($form, 'more')[$name] ?? null;
+
+        return is_string($typed) && trim($typed) !== '' ? trim($typed) : null;
+    }
+
+    /** The smallest picture there is. */
+    private static function testDocument(): string
+    {
+        return (string) base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', true);
     }
 
     /** Stripe sends the owner back without a word on whether they finished. */
@@ -133,9 +228,8 @@ final readonly class OnboardingScreen
                 }
             }
         }
-        $more = Tree::map($form, 'more');
         foreach ($this->others($account) as $name) {
-            if (! is_string($more[$name] ?? null) || trim($more[$name]) === '') {
+            if ($this->answerFor($name, $form) === null) {
                 throw new Refused(self::isDocument($name) ? 'Add the document that Stripe asks for.' : 'Fill in "'.self::nameOf($name).'".');
             }
         }
@@ -181,6 +275,9 @@ final readonly class OnboardingScreen
         if ($isEverything && Html::text($known, 'tos_acceptance.date') === '') {
             $given['tos_acceptance'] = ['date' => Clock::now(), 'ip' => '127.0.0.1'];
         }
+        if ($isEverything && $account->kind === 'account' && $this->typeOf($account, $form) === 'company') {
+            $given = array_replace_recursive($given, ['company' => ['directors_provided' => true, 'executives_provided' => true, 'owners_provided' => true]]);
+        }
         $named = [];
         foreach ($given as $name => $value) {
             $named[(string) $name] = $value;
@@ -223,7 +320,8 @@ final readonly class OnboardingScreen
     private function asked(Record $link, Record $account): array
     {
         $known = $this->onboarding->known($account);
-        $asked = array_map(self::fieldOf(...), $this->onboarding->due($account));
+        $representative = Html::text($known, 'person.id');
+        $asked = array_map(fn (string $needed): ?string => self::fieldOf($needed, $representative), $this->onboarding->due($account));
         $isFirst = ! $this->onboarding->isSubmitted($account);
         foreach ($isFirst || $link->text('type') === 'account_update' ? self::FIELDS : [] as $field => $path) {
             $value = Tree::get($known, $path);
@@ -246,10 +344,11 @@ final readonly class OnboardingScreen
     }
 
     /** The field for something that Stripe needs. Empty when the page does without one, and null when it is nothing usual. */
-    private static function fieldOf(string $needed): ?string
+    private static function fieldOf(string $needed, string $representative): ?string
     {
         return match (true) {
             $needed === 'business_type' => 'type',
+            preg_match('/^person_\w+\./', $needed) === 1 && ! str_starts_with($needed, "{$representative}.") => null,
             $needed === 'business_profile.mcc' => 'category',
             in_array($needed, ['business_profile.url', 'business_profile.product_description'], true) => 'website',
             $needed === 'business_profile.support_phone' => 'support_phone',
@@ -264,7 +363,9 @@ final readonly class OnboardingScreen
     /** @return list<string> What Stripe needs that has no field of its own, such as a document. */
     private function others(Record $account): array
     {
-        return array_values(array_filter($this->onboarding->due($account), fn (string $name): bool => self::fieldOf($name) === null));
+        $representative = Html::text($this->onboarding->known($account), 'person.id');
+
+        return array_values(array_filter($this->onboarding->due($account), fn (string $name): bool => self::fieldOf($name, $representative) === null));
     }
 
     private static function isDocument(string $name): bool
@@ -289,7 +390,8 @@ final readonly class OnboardingScreen
         $asked = $this->asked($link, $account);
         $others = $this->others($account);
         $needsBank = in_array('external_account', $this->onboarding->due($account), true);
-        if ($asked === [] && $others === [] && ! $needsBank) {
+        $showsBank = $needsBank || ($link->text('type') === 'account_update' && $this->onboarding->hasBanks($account));
+        if ($asked === [] && $others === [] && ! $showsBank) {
             return Html::page('Nothing more to do', '<div class="box"><h1>Nothing more to do</h1><p>Stripe needs no more information from you now.</p>'.$this->leaveButton($link, 'Continue').'</div>', isNarrow: true);
         }
         $known = $this->onboarding->known($account);
@@ -323,20 +425,75 @@ final readonly class OnboardingScreen
             $typed = Tree::map($form ?? [], 'more')[$name] ?? null;
             $typed = is_string($typed) ? $typed : '';
             $documents .= self::isDocument($name)
-                ? '<label class="choice"><input type="checkbox" name="more['.Html::e($name).']" value="yes"'.($typed === '' ? '' : ' checked').' required><span>'.Html::e(self::nameOf($name)).' <span class="soft">(adds a test document)</span></span></label>'
+                ? '<label>'.Html::e(self::nameOf($name)).'<input type="file" name="more['.Html::e($name).']" accept="image/jpeg,image/png,application/pdf"></label><label class="choice"><input type="checkbox" name="test['.Html::e($name).']" value="yes"'.(isset(Tree::map($form ?? [], 'test')[$name]) ? ' checked' : '').'><span>Use a test document instead</span></label>'
                 : Html::field(self::nameOf($name), "more[{$name}]", $typed, ['data-test' => '000000000']);
         }
 
         $written = '';
-        foreach (['Your business' => $business, 'About you' => $person, 'Stripe also asks for' => $documents, 'Payouts' => $needsBank ? '<p>A test bank account is added for you when you submit.</p>' : ''] as $title => $part) {
-            $written .= $part === '' ? '' : "<h2>{$title}</h2>{$part}";
+        foreach (['Your business' => $this->countries($account).$business, 'About you' => $person, 'Owners and directors' => $has('company_name') ? $this->people($account, $form ?? []) : '', 'Stripe also asks for' => $documents, 'Payouts' => $showsBank ? $this->bank($account, $form ?? []) : ''] as $title => $part) {
+            $isLate = $title === 'Owners and directors' && $has('type');
+            $written .= $part === '' ? '' : ($isLate ? '<div class="only for-business">' : '')."<h2>{$title}</h2>{$part}".($isLate ? '</div>' : '');
         }
 
         return Html::page('Set up your account', '<h1>Set up your account</h1><p>Stripe needs this before it can pay you.</p>'.Html::problem($problem)
-            .'<form method="post" class="box">'.Html::hidden(['visit' => $link->text('visit')]).'<button class="first" name="do" value="submit" tabindex="-1" aria-hidden="true">Submit</button>'
+            .'<form method="post" class="box"'.($documents === '' ? '' : ' enctype="multipart/form-data"').'>'.Html::hidden(['visit' => $link->text('visit')]).'<button class="first" name="do" value="submit" tabindex="-1" aria-hidden="true">Submit</button>'
             .'<button type="button" data-fill>Fill in test data</button>'.$written.$this->results($account, Html::text($form ?? [], 'result'))
             .'<p class="soft">By submitting, you agree to the terms that Stripe has for connected accounts.</p>'
             .'<div class="actions"><button class="main" name="do" value="submit">Agree and submit</button><button name="do" value="later" formnovalidate>Save for later</button></div></form>', isNarrow: true);
+    }
+
+    private function countries(Record $account): string
+    {
+        if (! $this->onboarding->choosesCountry($account)) {
+            return '';
+        }
+        $known = Html::text($this->onboarding->known($account), 'country');
+
+        return '<label>Country<select name="country" data-countries data-send="country">'.implode('', array_map(fn (string $country): string => "<option value=\"{$country}\"".($country === ($known === '' ? 'US' : $known) ? ' selected' : '').">{$country}</option>", Accounts::countries()))
+            .'</select></label><p><button name="do" value="country" formnovalidate>Use this country</button></p>';
+    }
+
+    /**
+     * Stripe wants to know who owns and directs a company.
+     *
+     * @link https://docs.stripe.com/connect/handling-api-verification#business-relationships
+     *
+     * @param  array<array-key, mixed>  $form
+     */
+    private function people(Record $account, array $form): string
+    {
+        $written = '';
+        foreach ($this->onboarding->people($account) as $id => $person) {
+            $name = Html::e($person['name']);
+            $written .= "<li class=\"row\"><span>{$name}<br><span class=\"soft\">".Html::e(ucfirst(implode(', ', $person['roles'])))."</span></span><button name=\"do\" value=\"without:{$id}\" formnovalidate>Remove {$name}</button></li>";
+        }
+        $chosen = Tree::words($form, 'someone.roles');
+        $roles = '';
+        foreach (Onboarding::ROLES as $role) {
+            $roles .= "<label class=\"choice\"><input type=\"checkbox\" name=\"someone[roles][]\" value=\"{$role}\"".(in_array($role, $chosen, true) ? ' checked' : '').'><span>'.ucfirst($role).'</span></label>';
+        }
+
+        return ($written === '' ? '' : "<ul class=\"rows\">{$written}</ul>").'<details'.($chosen === [] ? '' : ' open').'><summary>Add somebody besides you</summary><div class="pair">'
+            .Html::field('Their first name', 'someone[first_name]', Html::text($form, 'someone.first_name'), [], false).Html::field('Their last name', 'someone[last_name]', Html::text($form, 'someone.last_name'), [], false).'</div>'
+            .Html::field('Their email', 'someone[email]', Html::text($form, 'someone.email'), ['type' => 'email'], false)."<fieldset><legend>What they are</legend>{$roles}</fieldset>"
+            .Html::field('How much they own, in percent', 'someone[share]', Html::text($form, 'someone.share'), ['inputmode' => 'decimal'], false).'<button name="do" value="person" formnovalidate>Add this person</button></details>';
+    }
+
+    /** @param  array<array-key, mixed>  $form */
+    private function bank(Record $account, array $form): string
+    {
+        $banks = $this->onboarding->hasBanks($account) ? $this->onboarding->banks($account) : [];
+        $written = $banks === [] ? '<p>A test bank account is added for you when you submit.</p>' : '<ul class="rows"><li>'.implode('</li><li>', array_map(Html::e(...), $banks)).'</li></ul>';
+        if (! $this->onboarding->hasBanks($account)) {
+            return $written;
+        }
+        $country = Html::text($this->onboarding->known($account), 'country');
+        $code = ['US' => 'Routing number', 'GB' => 'Sort code', 'AU' => 'BSB', 'CA' => 'Transit and institution number'][$country === '' ? 'US' : $country] ?? null;
+
+        return $written.'<details'.(Html::text($form, 'bank.account_number') === '' ? '' : ' open').'><summary>'.($banks === [] ? 'Use another test account' : 'Get payouts to another account').'</summary>'
+            .($code === null ? '' : Html::field($code, 'bank[routing_number]', Html::text($form, 'bank.routing_number'), [], false))
+            .Html::field($code === null ? 'IBAN or account number' : 'Account number', 'bank[account_number]', Html::text($form, 'bank.account_number'), [], false)
+            .'<p class="soft">Never type a real one. <a href="https://docs.stripe.com/connect/testing#account-numbers">Test numbers of Stripe</a></p></details>';
     }
 
     /** @param  array<string, mixed>  $known */
@@ -371,8 +528,6 @@ final readonly class OnboardingScreen
     }
 
     /**
-     * Stripe does not let the owner change the country of an account that has one.
-     *
      * @param  array<array-key, mixed>  $values
      */
     private function address(array $values, bool $isAmerican): string

@@ -80,6 +80,14 @@ You can change the details of a card too:
 $client->paymentMethods->update($card->id, ['card' => ['exp_month' => 5, 'exp_year' => 2031]]);
 ```
 
+## Cards that the bank replaces <Badge type="info" text="Since 0.14.0" /> {#cards-that-the-bank-replaces}
+
+When a bank gives your customer a new card, Stripe can update the saved one without a request of yours. The `renewCard` method does that, and returns the event `payment_method.automatically_updated`:
+
+```php
+$event = $stripe->renewCard($card->id, expMonth: 4, expYear: 2031, last4: '1881');
+```
+
 ## Test cards
 
 To create a card, use a test token such as `tok_visa`, or attach a test card such as `pm_card_visa`. Card numbers are refused, because Stripe refuses them too unless your account may handle them.

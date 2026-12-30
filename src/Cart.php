@@ -22,11 +22,23 @@ final class Cart
     /** @var array<string, string|null>|null The address of the customer that automatic tax used, which Stripe then shows instead of the entered one. */
     public ?array $taxedAt = null;
 
+    /** @var array<string, string> The lines of the optional items that the customer added, by price. */
+    public array $optional = [];
+
+    /** Whether the page was open, and showed the currency for where the customer is. */
+    public bool $isSeen = false;
+
+    /** The automatic tax before the customer said where they are. */
+    public readonly ?AutomaticTax $tax;
+
     /**
      * @param  array<string, mixed>  $given  The parameters that made the session.
      * @param  ApiVersion  $version  Of the request that made it.
      */
-    public function __construct(public readonly array $given, public Basket $basket, public readonly ApiVersion $version) {}
+    public function __construct(public readonly array $given, public Basket $basket, public readonly ApiVersion $version)
+    {
+        $this->tax = $basket->automaticTax;
+    }
 
     /** The billing mode of the subscription that it starts. */
     public function mode(): BillingMode

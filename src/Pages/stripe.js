@@ -18,10 +18,8 @@
     };
     const WITH_REGION = 'AE AU BR CN ES HK ID IE IN IT JP KR MX MY TH'.split(' ');
     const WITHOUT_POSTCODE = 'AE AG AO AW BF BI BJ BO BS BW BZ CD CF CG CI CM DJ DM ER FJ GA GD GH GM GQ GY HK IE JM KE KI KM KN KP LC ML MO MR MS MU MW NR NU PA QA RW SB SC SL SO SR ST SY TF TG TK TO TT TV TZ UG VU YE ZW'.split(' ');
-    const NAMES = {
-        card: 'Card', us_bank_account: 'US bank account', bacs_debit: 'Bacs Direct Debit', sepa_debit: 'SEPA Direct Debit', amazon_pay: 'Amazon Pay', bancontact: 'Bancontact', eps: 'EPS',
-        ideal: 'iDEAL', klarna: 'Klarna', p24: 'Przelewy24', pay_by_bank: 'Pay by Bank', paypal: 'PayPal', revolut_pay: 'Revolut Pay', twint: 'TWINT',
-    };
+    const NAMES = {apple_pay: 'Apple Pay', google_pay: 'Google Pay', ...'__NAMES__'};
+    const TAX_IDS = '__TAX_IDS__';
 
     class IntegrationError extends Error {
         constructor(message) {
@@ -105,11 +103,14 @@
         .line input[name=cvc]{flex:0 0 2.5em}
         .line input[name=postal]{flex:0 0 3.5em}
         .dialog{position:fixed;inset:0;display:grid;place-items:center;background:rgb(11 19 18/.6)}
-        .dialog iframe{width:min(26rem,calc(100vw - 2rem));height:16rem;border:0;border-radius:.75rem;background:#fff}
-        .question{font:16px/1.5 var(--font);color:var(--ink);padding:1.5rem}
+        .dialog iframe{width:min(26rem,calc(100vw - 2rem));height:16rem;max-height:calc(100vh - 2rem);border:0;border-radius:.75rem;background:#fff}
+        .question{font:16px/1.5 var(--font);color:var(--ink);padding:1.5rem;max-height:100vh;overflow:auto}
         .question h1{font-size:1.25rem;line-height:1.25;margin:0 0 .75rem}
         .question .actions{display:flex;gap:.5rem;margin:1rem 0 0}
-        .question .main{background:var(--brand);border-color:var(--brand);color:#fff}`;
+        .express{display:grid;gap:calc(var(--space)*2)}
+        .express button{background:#000;border-color:#000;color:#fff;font-weight:550;width:100%}
+        .express .white{background:#fff;color:#000}
+        .main{background:var(--brand);border-color:var(--brand);color:#fff}`;
 
     const VARIABLES = {
         colorPrimary: '--brand', colorText: '--ink', colorTextSecondary: '--soft', colorBackground: '--card', colorDanger: '--bad', borderRadius: '--radius', spacingUnit: '--space', fontFamily: '--font', fontSizeBase: '--size',
@@ -231,6 +232,7 @@
             return year === now.getFullYear() && month < now.getMonth() + 1 ? {...validation('invalid_expiry_month_past', 'Your card’s expiration date is in the past.'), now: true} : null;
         },
         email: (text) => (text === '' ? validation('incomplete_email', 'Your email is incomplete.') : EMAIL.test(text) ? null : validation('invalid_email', 'Your email is invalid.')),
+        phone: (text) => (digits(text).length < 6 ? validation('incomplete_phone_number', 'Your phone number is incomplete.') : null),
         name: (text) => (text.trim() === '' ? validation('incomplete_name', 'Please provide your full name.') : null),
         address: (text) => (text.trim() === '' ? validation('incomplete_address', 'This field is incomplete.') : null),
         iban: (text) => {
@@ -702,9 +704,33 @@
     /** Which details of the customer each way to pay needs. */
     const NEEDED = {
         card: ['country', 'postal_code'], us_bank_account: ['name', 'email'], sepa_debit: ['name', 'email'], bacs_debit: ['name', 'email', 'line1', 'city', 'postal_code'], klarna: ['email', 'country'], p24: ['name', 'email'], eps: ['name'], bancontact: ['name'],
+        acss_debit: ['name', 'email'], au_becs_debit: ['name', 'email'], nz_bank_account: ['name', 'email'], afterpay_clearpay: ['name', 'email'], bizum: ['phone'], boleto: ['name', 'email', 'line1', 'city', 'state', 'postal_code', 'country'], kakao_pay: ['email'],
+        konbini: ['name', 'email'], mb_way: ['phone'], multibanco: ['email'], oxxo: ['name', 'email'], pix: ['name', 'email'], upi: ['name', 'line1', 'city', 'state', 'postal_code', 'country'],
     };
+    /** Where the customers of some of them live. */
+    const HOMES = {bacs_debit: 'GB', boleto: 'BR', upi: 'IN'};
+    const BANKS = {
+        eps: 'arzte_und_apotheker_bank austrian_anadi_bank_ag bank_austria bankhaus_carl_spangler bankhaus_schelhammer_und_schattera_ag bawag_psk_ag bks_bank_ag brull_kallmus_bank_ag btv_vier_lander_bank capital_bank_grawe_gruppe_ag deutsche_bank_ag dolomitenbank easybank_ag erste_bank_und_sparkassen hypo_alpeadriabank_international_ag hypo_bank_burgenland_aktiengesellschaft hypo_noe_lb_fur_niederosterreich_u_wien hypo_oberosterreich_salzburg_steiermark hypo_tirol_bank_ag hypo_vorarlberg_bank_ag marchfelder_bank oberbank_ag raiffeisen_bankengruppe_osterreich schoellerbank_ag sparda_bank_wien volksbank_gruppe volkskreditbank_ag vr_bank_braunau',
+        fpx: 'affin_bank agrobank alliance_bank ambank bank_islam bank_muamalat bank_of_china bank_rakyat bsn cimb hong_leong_bank hsbc kfh maybank2e maybank2u ocbc pb_enterprise public_bank rhb standard_chartered uob',
+        ideal: 'abn_amro asn_bank bunq handelsbanken ing knab moneyou n26 rabobank regiobank revolut sns_bank triodos_bank van_lanschot yoursafe',
+        p24: 'alior_bank bank_millennium bank_nowy_bfg_sa bank_pekao_sa banki_spbdzielcze blik bnp_paribas boz citi_handlowy credit_agricole envelobank etransfer_pocztowy24 getin_bank ideabank ing inteligo mbank_mtransfer nest_przelew noble_pay pbac_z_ipko plus_bank santander_przelew24 tmobile_usbugi_bankowe toyota_bank volkswagen_bank',
+    };
+    const banksOf = (type) => [['', 'Select bank'], ...BANKS[type].split(' ').map((bank) => [bank, bank.replaceAll('_', ' ').replace(/^./, (letter) => letter.toUpperCase())])];
+    const chosenBank = (text) => (text === '' ? validation('incomplete_bank', 'Please select a bank.') : null);
+    /** The numbers that stand for a bank account in each country: the name, the label, and how long it is. */
+    const ACCOUNT_FIELDS = {
+        us_bank_account: [['routing', 'routingNumber', 'Routing number', 9], ['account', 'accountNumber', 'Account number', 4]],
+        bacs_debit: [['routing', 'sortCode', 'Sort code', 6], ['account', 'accountNumber', 'Account number', 8]],
+        acss_debit: [['transit', 'transitNumber', 'Transit number', 5], ['institution', 'institutionNumber', 'Institution number', 3], ['account', 'accountNumber', 'Account number', 5]],
+        au_becs_debit: [['bsb', 'auBsb', 'BSB', 6], ['account', 'auBankAccountNumber', 'Account number', 5]],
+        nz_bank_account: [['bank', 'bankCode', 'Bank', 2], ['branch', 'branchCode', 'Branch', 4], ['account', 'accountNumber', 'Account number', 7], ['suffix', 'suffix', 'Suffix', 2]],
+    };
+    const accountCheck = (length, what) => (text) => (digits(text).length < length ? validation('incomplete_account_number', `Your ${what} is incomplete.`) : null);
     const TEST_CARDS = [['4242 4242 4242 4242', 'Pays'], ['4000 0025 0000 3155', 'Asks to authenticate'], ['4000 0000 0000 0002', 'Is declined'], ['4000 0000 0000 9995', 'Has too little money']];
-    const TEST_ACCOUNTS = {us_bank_account: ['000123456789', '110000000'], bacs_debit: ['00012345', '108800'], sepa_debit: ['DE89 3704 0044 0532 0130 00']};
+    const TEST_ACCOUNTS = {
+        us_bank_account: {account: '000123456789', routing: '110000000'}, bacs_debit: {account: '00012345', routing: '108800'}, sepa_debit: {iban: 'DE89 3704 0044 0532 0130 00'}, acss_debit: {account: '000123456789', transit: '11000', institution: '000'},
+        au_becs_debit: {account: '000123456', bsb: '000000'}, nz_bank_account: {bank: '11', branch: '0000', account: '0000000', suffix: '010'},
+    };
 
     class PaymentElement extends Element {
         _title() {
@@ -729,7 +755,7 @@
             this._about = about;
             const order = this._options.paymentMethodOrder ?? [];
             const place = (type) => (order.includes(type) ? order.indexOf(type) : order.length);
-            this._ways = [...about.ways].sort((one, other) => place(one) - place(other));
+            this._ways = [...this._wallets(about), ...about.ways].sort((one, other) => place(one) - place(other));
             this._saved = about.saved ?? [];
             const layout = typeof this._options.layout === 'string' ? {type: this._options.layout} : this._options.layout ?? {};
             this._isTabs = layout.type === 'tabs' || layout.type === 'auto';
@@ -742,13 +768,18 @@
                 return;
             }
             this._chosen = this._saved[0]?.id ?? null;
-            this._active = this._ways.includes(this._active) ? this._active : this._ways[0];
+            this._active = this._ways.includes(this._active) ? this._active : this._ways.find((type) => !WALLETS[type]) ?? this._ways[0];
             this._isCollapsed = layout.defaultCollapsed === true && this._ways.length > 1 && this._saved.length === 0;
             for (const type of this._ways) {
                 this._panels[type] ??= this._panel(type);
             }
             this._root.append(...this._savedList(), this._new = h('div', {}, this._ways.length === 1 ? this._panels[this._ways[0]].node : this._isTabs ? this._tabs() : this._accordion()), ...[this._saveBox(about)].filter(Boolean), h('p', {class: 'soft'}, 'stripe-fake: use test cards only. No real money moves.'));
             this._choose(this._active, true);
+        }
+
+        /** Those that this browser has. They pay with a card. */
+        _wallets(about) {
+            return about.ways.includes('card') ? Object.keys(WALLETS).filter((type) => hasWallet(type) && this._options.wallets?.[WALLETS[type]] !== 'never') : [];
         }
 
         _tabs() {
@@ -856,24 +887,38 @@
                 fields.iban = new Field({name: 'iban', id: 'payment-ibanInput', label: 'IBAN', placeholder: 'DE00 0000 0000 0000 0000 00', check: checks.iban, format: (text) => text.toUpperCase()});
                 nodes.push(fields.iban.node);
             }
-            if (type === 'us_bank_account' || type === 'bacs_debit') {
-                const isBacs = type === 'bacs_debit';
-                const complete = (length, what) => (text) => (digits(text).length < length ? validation('incomplete_account_number', `Your ${what} is incomplete.`) : null);
-                fields.routing = new Field({name: isBacs ? 'sortCode' : 'routingNumber', id: `payment-${isBacs ? 'sortCode' : 'routingNumber'}Input`, label: isBacs ? 'Sort code' : 'Routing number', inputmode: 'numeric', check: complete(isBacs ? 6 : 9, isBacs ? 'sort code' : 'routing number')});
-                fields.account = new Field({name: 'accountNumber', id: 'payment-accountNumberInput', label: 'Account number', inputmode: 'numeric', check: complete(isBacs ? 8 : 4, 'account number')});
-                nodes.push(h('div', {class: 'pair'}, fields.routing.node, fields.account.node));
+            if (ACCOUNT_FIELDS[type]) {
+                for (const [key, name, label, length] of ACCOUNT_FIELDS[type]) {
+                    fields[key] = new Field({name, id: `payment-${name}Input`, label, inputmode: 'numeric', check: accountCheck(length, label.toLowerCase())});
+                }
+                nodes.push(h('div', {class: 'pair'}, Object.values(fields).map((field) => field.node)));
             }
-            if (!['card', 'us_bank_account', 'bacs_debit', 'sepa_debit'].includes(type)) {
-                nodes.push(h('p', {class: 'soft'}, `After submission, you will be redirected to approve the payment with ${NAMES[type]}.`));
+            if (type === 'fpx') {
+                fields.bank = new Field({name: 'bank', id: 'payment-bankInput', label: 'Bank', options: banksOf('fpx'), check: chosenBank});
+                nodes.push(fields.bank.node);
             }
-            const wanted = (NEEDED[type] ?? []).filter((name) => !this._isElsewhere(name));
+            if (type === 'blik') {
+                fields.code = new Field({name: 'blikCode', id: 'payment-blikCodeInput', label: 'BLIK code', placeholder: '123456', inputmode: 'numeric', format: (text) => digits(text).slice(0, 6), check: (text) => (text.length < 6 ? validation('incomplete_blik_code', 'Your BLIK code is incomplete.') : null)});
+                nodes.push(fields.code.node);
+            }
+            if (type === 'boleto' || type === 'pix') {
+                fields.tax_id = new Field({name: 'taxId', id: 'payment-taxIdInput', label: 'CPF or CNPJ', placeholder: '000.000.000-00', check: (text) => (digits(text).length < 11 ? validation('incomplete_tax_id', 'Your tax ID is incomplete.') : null)});
+                nodes.push(fields.tax_id.node);
+            }
+            if (type !== 'card' && type !== 'sepa_debit' && !ACCOUNT_FIELDS[type]) {
+                nodes.push(h('p', {class: 'soft'}, WALLETS[type] || type === 'link' ? `Another step will appear to pay with ${NAMES[type]}.` : `After submission, you will be asked to approve the payment with ${NAMES[type]}.`));
+            }
+            // The bank account behind these two is saved, and Stripe wants to know whose it is.
+            const wanted = [...(NEEDED[type] ?? []), ...(this._about.saves && ['ideal', 'bancontact'].includes(type) ? ['name', 'email'] : [])].filter((name, place, all) => all.indexOf(name) === place && !this._isElsewhere(name));
             const pair = [];
             const settings = {
                 name: {label: 'Full name', check: checks.name, autocomplete: 'billing name', value: defaults.name ?? ''},
                 email: {label: 'Email', type: 'email', check: checks.email, autocomplete: 'billing email', value: defaults.email ?? ''},
+                phone: {label: 'Phone number', type: 'tel', check: checks.phone, autocomplete: 'billing tel', value: defaults.phone ?? ''},
+                state: {name: 'administrativeArea', label: 'State', check: checks.address, autocomplete: 'billing address-level1', value: defaults.address?.state ?? ''},
                 line1: {name: 'addressLine1', label: 'Address', check: checks.address, autocomplete: 'billing address-line1', value: defaults.address?.line1 ?? ''},
                 city: {name: 'locality', label: 'City', check: checks.address, autocomplete: 'billing address-level2', value: defaults.address?.city ?? ''},
-                country: {label: 'Country', options: countries(COUNTRIES), autocomplete: 'billing country', value: defaults.address?.country ?? 'US'},
+                country: {label: 'Country', options: countries(COUNTRIES), autocomplete: 'billing country', value: defaults.address?.country ?? HOMES[type] ?? 'US'},
                 postal_code: {name: 'postalCode', label: 'ZIP code', placeholder: '12345', autocomplete: 'billing postal-code', value: defaults.address?.postal_code ?? ''},
             };
             for (const name of wanted) {
@@ -883,7 +928,7 @@
             }
             if (fields.postal_code) {
                 const fit = () => {
-                    const country = fields.country?.value ?? defaults.address?.country ?? (type === 'bacs_debit' ? 'GB' : 'US');
+                    const country = fields.country?.value ?? defaults.address?.country ?? HOMES[type] ?? 'US';
                     fields.postal_code.check = checkPostcode(country);
                     fields.postal_code.label.textContent = postcodeOf(country);
                     fields.postal_code.input.placeholder = country === 'US' ? '12345' : '';
@@ -920,9 +965,9 @@
             if (!TEST_ACCOUNTS[type]) {
                 return null;
             }
-            const [account, routing] = TEST_ACCOUNTS[type];
+            const {account, iban} = TEST_ACCOUNTS[type];
 
-            return h('details', {}, h('summary', {}, 'Fill in a test account'), h('div', {class: 'cards'}, h('button', {type: 'button', onclick: fill(type === 'sepa_debit' ? {iban: account} : {account, routing})}, h('span', {}, 'Its money comes later'), h('span', {}, account))));
+            return h('details', {}, h('summary', {}, 'Fill in a test account'), h('div', {class: 'cards'}, h('button', {type: 'button', onclick: fill(TEST_ACCOUNTS[type])}, h('span', {}, 'Its money comes later'), h('span', {}, iban ?? account))));
         }
 
         _state() {
@@ -963,20 +1008,34 @@
             }
             const map = this._panels[this._active].map;
             const defaults = this._options.defaultValues?.billingDetails ?? {};
+            if (this._sheet) {
+                const sheet = this._sheet;
+                this._sheet = null; // Another attempt asks again.
+
+                return {data: merged(dataOf(sheet), {billing_details: merged(sheet.billing, filled({name: defaults.name, email: defaults.email, phone: defaults.phone, address: defaults.address}))})};
+            }
             const detail = (name) => (map[name]?.isShown ? map[name].value : undefined);
             const details = {
                 card: () => cardOf(map),
                 sepa_debit: () => ({iban: map.iban.value}),
                 us_bank_account: () => ({routing_number: map.routing.value, account_number: map.account.value}),
                 bacs_debit: () => ({sort_code: map.routing.value, account_number: map.account.value}),
+                acss_debit: () => ({transit_number: map.transit.value, institution_number: map.institution.value, account_number: map.account.value}),
+                au_becs_debit: () => ({bsb_number: map.bsb.value, account_number: map.account.value}),
+                nz_bank_account: () => ({bank_code: map.bank.value, branch_code: map.branch.value, account_number: map.account.value, suffix: map.suffix.value}),
+                fpx: () => ({bank: map.bank.value}),
+                boleto: () => ({tax_id: map.tax_id.value}),
+                pix: () => ({tax_id: map.tax_id.value}),
             }[this._active]?.() ?? {};
 
-            return {data: {
+            const options = {blik: () => ({code: map.code.value}), wechat_pay: () => ({client: 'web'})}[this._active]?.();
+
+            return {...(options ? {options: {[this._active]: options}} : {}), data: {
                 type: this._active,
                 [this._active]: details,
                 billing_details: filled(merged(
                     {name: defaults.name, email: defaults.email, phone: defaults.phone, address: defaults.address},
-                    filled({name: detail('name'), email: detail('email'), address: {country: detail('country'), postal_code: detail('postal_code'), line1: detail('line1'), city: detail('city')}}),
+                    filled({name: detail('name'), email: detail('email'), phone: detail('phone'), address: {country: detail('country'), postal_code: detail('postal_code'), line1: detail('line1'), city: detail('city'), state: detail('state')}}),
                 )),
                 ...(this._save?.input.checked && this._active === 'card' ? {allow_redisplay: 'always'} : {}),
             }, ...(this._save?.input.checked && this._about.saveUsage ? {setup_future_usage: this._about.saveUsage} : {})};
@@ -985,11 +1044,23 @@
         /** What the application promised to send itself, because it told the element never to ask for it. */
         _missing(given, method) {
             for (const name of NEEDED[this._active] ?? []) {
-                const path = ['name', 'email'].includes(name) ? [name] : ['address', name];
+                const path = ['name', 'email', 'phone'].includes(name) ? [name] : ['address', name];
                 if (!this._chosen && this._isElsewhere(name) === 'never' && path.reduce((value, one) => value?.[one], given) === undefined) {
                     refuse(`You specified "never" for fields.billing_details.${path.join('.')} when creating the payment Element, but did not pass confirmParams.payment_method_data.billing_details.${path.join('.')} when calling ${method}. If you opt out of collecting data via the payment Element using the fields option, the data must be passed in when calling ${method}.`);
                 }
             }
+        }
+
+        /** Opens the window in which the customer pays with a wallet or with Link, unless they were there already. */
+        async _prepare() {
+            if (this._chosen || this._sheet || (!WALLETS[this._active] && this._active !== 'link')) {
+                return null;
+            }
+            const {amount, currency} = this._group._price();
+            const email = this._group._find('linkAuthentication')?._fields[0]?.value ?? this._options.defaultValues?.billingDetails?.email;
+            this._sheet = await openWallet({type: this._active, amount, currency, wants: {email: this._active === 'link', defaultEmail: email}});
+
+            return this._sheet ? null : validation('payment_canceled', `The customer closed ${NAMES[this._active]}.`);
         }
 
         _applied(options) {
@@ -1028,7 +1099,7 @@
 
     class AddressElement extends Element {
         constructor(group, type, options) {
-            super(group, type, options);
+            super(group, type, type === 'shippingAddress' ? {...options, mode: 'shipping'} : options);
             if (!['billing', 'shipping'].includes(this._options.mode)) {
                 refuse('You must specify a mode of billing or shipping when creating the address Element.');
             }
@@ -1041,7 +1112,7 @@
         _build() {
             const defaults = this._options.defaultValues ?? {};
             const address = defaults.address ?? {};
-            const allowed = this._options.allowedCountries ?? COUNTRIES;
+            const allowed = this._options.allowedCountries ?? this._group._checkout?._countries(this._options.mode) ?? COUNTRIES;
             const start = address.country && allowed.includes(address.country) ? address.country : allowed.includes('US') ? 'US' : allowed[0];
             const field = (name, settings) => this._add(new Field({name, id: `${this._options.mode}Address-${name}Input`, autocomplete: `${this._options.mode} ${settings.fill ?? 'off'}`, ...settings, fill: null}));
             const isSplit = this._options.display?.name === 'split';
@@ -1076,7 +1147,7 @@
             fit(address.state ?? '');
             map.country.input.addEventListener('input', () => fit(), true);
             if (this._options.fields?.phone === 'always') {
-                map.phone = field('phone', {label: 'Phone number', type: 'tel', fill: 'tel', isOptional: this._options.validation?.phone?.required === 'never', check: (text) => (digits(text).length < 6 ? validation('incomplete_phone_number', 'Your phone number is incomplete.') : null), value: defaults.phone ?? ''});
+                map.phone = field('phone', {label: 'Phone number', type: 'tel', fill: 'tel', isOptional: this._options.validation?.phone?.required === 'never', check: checks.phone, value: defaults.phone ?? ''});
             }
             this._root.append(...(isSplit ? [h('div', {class: 'pair'}, map.first.node, map.last.node)] : [map.name.node]), map.country.node, map.line1.node, map.line2.node, h('div', {class: 'pair'}, map.city.node, region, map.postcode.node), ...(map.phone ? [map.phone.node] : []));
         }
@@ -1123,10 +1194,240 @@
         }
     }
 
-    /** Buttons for wallets that this browser does not have, as Stripe shows none then. */
-    class WalletElement extends Element {
+    /** An email address for Link, which would remember the customer. Paying works without it. */
+    class LinkSignupElement extends Element {
+        _title() {
+            return 'Secure Link signup frame';
+        }
+
+        _build() {
+            const field = this._add(new Field({name: 'email', id: 'linkSignup-emailInput', label: 'Email for Link (optional)', type: 'email', check: (text) => (text === '' ? null : checks.email(text)), isOptional: true, value: this._options.defaultValues?.email ?? ''}));
+            this._root.append(field.node, h('p', {class: 'soft'}, 'stripe-fake: no account is made for Link.'));
+        }
+    }
+
+    /* The next ones belong to Checkout, and show what its session asks for. */
+
+    const needsCheckout = (element) => element._group._checkout ?? refuse(`The ${element._type} Element works with a Checkout Session only. Use stripe.initCheckoutElementsSdk().`);
+
+    class TaxIdElement extends Element {
+        _title() {
+            return 'Secure tax ID input frame';
+        }
+
+        _build() {
+            const defaults = this._options.defaultValues ?? {};
+            const both = (name, label, check, more) => this._add(new Field({name, id: `taxId-${name}Input`, label, check: (text) => (Object.values(this._map).every((field) => field.value === '') ? null : check(text)), ...more}));
+            const need = (code, message) => (text) => (text.trim() === '' ? validation(code, message) : null);
+            this._map = {};
+            this._map.type = both('taxIdType', 'Kind of tax ID', need('incomplete_tax_id', 'Choose the kind of tax ID.'), {options: [['', 'Select'], ...TAX_IDS.map((type) => [type, type.toUpperCase().replaceAll('_', ' ')])], value: defaults.taxIdType ?? ''});
+            this._map.id = both('taxId', 'Tax ID (optional)', need('incomplete_tax_id', 'Your tax ID is incomplete.'), {value: defaults.taxId ?? ''});
+            this._map.name = both('businessName', 'Business name', need('incomplete_name', 'Your business name is incomplete.'), {value: defaults.businessName ?? ''});
+            this._root.append(h('div', {class: 'pair'}, this._map.type.node, this._map.id.node), this._map.name.node);
+        }
+
+        _state() {
+            const {empty, complete} = super._state();
+            const {type, id, name} = this._map;
+
+            return {empty, complete: complete && !empty, visible: true, value: {businessName: name.value, externalTaxId: id.value, taxIdType: type.value}};
+        }
+
+        async getValue() {
+            await this._built;
+
+            return {elementType: 'taxId', ...this._state()};
+        }
+
+        _info() {
+            return this._map && this._map.id.value !== '' ? {taxId: {type: this._map.type.value, value: this._map.id.value}, businessName: this._map.name.value} : null;
+        }
+    }
+
+    class TermsElement extends Element {
+        _title() {
+            return 'Secure terms frame';
+        }
+
+        async _build() {
+            const checkout = needsCheckout(this);
+            await checkout._load();
+            const box = h('input', {type: 'checkbox', id: 'terms-checkbox', onchange: () => {
+                this._isAgreed = box.checked;
+                this._problem.textContent = '';
+                this._changed();
+            }});
+            this._isAsked = checkout._known?._asksForTerms === true;
+            this._problem = h('p', {class: 'Error', role: 'alert'});
+            if (this._isAsked) {
+                this._root.append(h('label', {class: 'choice'}, box, h('span', {}, 'I agree to the terms of service')), this._problem);
+            }
+        }
+
+        _state() {
+            return {empty: !this._isAgreed, complete: !this._isAsked || this._isAgreed === true};
+        }
+
+        _validate() {
+            if (this._state().complete) {
+                return null;
+            }
+            const problem = validation('terms_of_service', 'Agree to the terms of service first.');
+            this._problem.textContent = problem.message;
+
+            return problem;
+        }
+    }
+
+    class CurrencySelectorElement extends Element {
+        _title() {
+            return 'Secure currency selector frame';
+        }
+
+        async _build() {
+            const checkout = needsCheckout(this);
+            await checkout._load();
+            const draw = () => {
+                const {currencyOptions, currency} = checkout._known ?? {};
+                const buttons = (currencyOptions ?? []).map((one) => h('button', {type: 'button', class: one.currency === currency ? 'main' : null, 'aria-pressed': String(one.currency === currency), onclick: () => checkout._ask({do: 'session_currency', currency: one.currency})}, `${one.currency.toUpperCase()} ${one.amount}`));
+                this._root.replaceChildren(...(buttons.length === 0 ? [] : [h('div', {class: 'actions', role: 'group', 'aria-label': 'Currency'}, buttons)]));
+            };
+            checkout._watch(draw);
+            draw();
+        }
+
+        _state() {
+            return {empty: false, complete: true};
+        }
+
+        _changed() {}
+    }
+
+    /** All of Checkout in one element, made of the others. @see https://docs.stripe.com/js/custom_checkout */
+    class CheckoutFormElement extends Element {
+        _title() {
+            return 'Secure checkout form frame';
+        }
+
+        async _build() {
+            const checkout = needsCheckout(this);
+            const answer = await checkout._load();
+            if (answer.error) {
+                this._isFailed = true;
+                this._emit('loaderror', {error: answer.error});
+                console.error(`stripe-fake: the Checkout form could not load. ${answer.error.message}`);
+
+                return;
+            }
+            const known = checkout._known;
+            const {expressCheckout = {}, features = {}, contacts} = this._options;
+            const parts = [
+                ['expressCheckout', expressCheckout], ...(known.email ? [] : [['contactDetails', {}]]), ...(known._countries.length > 0 ? [['shippingAddress', {contacts, fields: {phone: known._asksForPhone ? 'always' : 'auto'}}]] : []),
+                ...(known._asksForAddress ? [['address', {mode: 'billing', contacts}]] : []), ...(known._asksForTaxId ? [['taxId', {}]] : []), ...(known.currencyOptions ? [['currencySelector', {}]] : []), ...(known._asksForCard ? [['payment', {wallets: {applePay: 'never', googlePay: 'never'}}]] : []), ...(known._asksForTerms ? [['terms', {}]] : []),
+            ];
+            const nodes = [];
+            this._parts = [];
+            for (const [type, options] of parts) {
+                const part = this._group.create(type, options);
+                part._built = Promise.resolve(part._build());
+                await part._built;
+                part._isReady = true;
+                part.on('change', () => {
+                    checkout._moved(part);
+                    this._changed();
+                });
+                if (type === 'expressCheckout') {
+                    part.on('confirm', (event) => this._emit('confirm', {...event, elementType: this._type}));
+                    part.on('cancel', () => this._emit('cancel'));
+                }
+                this._parts.push(part);
+                nodes.push(part._root);
+            }
+            const order = h('div', {});
+            const problem = h('p', {class: 'Error', role: 'alert'});
+            const code = new Field({name: 'promotionCode', id: 'checkoutForm-promotionCodeInput', label: 'Promotion code', isOptional: true});
+            const pay = h('button', {type: 'button', class: 'main', 'data-testid': 'checkout-form-submit', onclick: () => {
+                const wrong = this._group._validate();
+                if (!wrong) {
+                    this._emit('confirm', {});
+                }
+            }});
+            const tell = async (what) => {
+                const {error} = await checkout._ask(what);
+                problem.textContent = error?.message ?? '';
+            };
+            const draw = () => {
+                const session = checkout._known;
+                const row = (name, {amount}) => h('p', {class: 'soft'}, `${name}: ${amount}`);
+                order.replaceChildren(
+                    ...session.lineItems.map((line) => row(`${line.name}${line.quantity > 1 ? ` × ${line.quantity}` : ''}`, line.subtotal)),
+                    ...[['Discount', 'discount'], ['Delivery', 'shippingRate'], ['Tax', 'taxExclusive']].filter(([, name]) => session.total[name].minorUnitsAmount > 0).map(([label, name]) => row(label, session.total[name])),
+                    ...(session.optionalItems ?? []).map((item) => h('label', {class: 'choice'}, h('input', {type: 'checkbox', checked: item.isSelected, onchange: () => tell({do: 'session_optional', price: item.priceId, isAdded: !item.isSelected})}), h('span', {}, `Add ${item.name}, ${item.unitAmount.amount}`))),
+                    ...(session.shippingOptions.length < 2 ? [] : [h('div', {role: 'radiogroup', 'aria-label': 'Delivery option'}, session.shippingOptions.map((option) => h('label', {class: 'choice'}, h('input', {type: 'radio', name: 'shippingOption', value: option.id, checked: option.id === session.shipping?.shippingOption.id, onchange: () => tell({do: 'session_shipping', rate: option.id})}), h('span', {}, `${option.displayName}, ${option.amount}`))))]),
+                );
+                pay.textContent = session._mode === 'setup' ? 'Save' : `${session._mode === 'subscription' ? 'Subscribe and pay' : 'Pay'} ${session.total.total.amount}`;
+            };
+            checkout._watch(draw);
+            draw();
+            this._root.append(order, ...(known._takesCodes && features.promotionCodeCollection !== 'never' ? [h('div', {class: 'pair'}, code.node, h('button', {type: 'button', onclick: () => tell({do: 'session_code', code: code.value})}, 'Apply'))] : []), ...nodes, problem, pay);
+        }
+
+        _state() {
+            return {empty: this._parts?.every((part) => part._state().empty) ?? true, complete: this._parts?.every((part) => part._type === 'expressCheckout' || part._state().complete) ?? false};
+        }
+
+        _validate() {
+            return this._parts.map((part) => part._validate()).find(Boolean) ?? null;
+        }
+
+        async getValue() {
+            await this._built;
+
+            return {...this._state()};
+        }
+
+        async setView() {}
+
+        destroy() {
+            this._parts?.forEach((part) => part.destroy());
+
+            return super.destroy();
+        }
+    }
+
+    /** The wallets, and what the options call them. */
+    const WALLETS = {apple_pay: 'applePay', google_pay: 'googlePay'};
+    /** What stripe.createPaymentMethod() makes from a window. The customer has approved the payment there. */
+    const dataOf = ({type, card, billing}) => (card ? {type: 'card', card, wallet: type, billing_details: billing} : {type, [type]: {}, approved: true, billing_details: billing});
+
+    /** Buttons that pay at once, for the wallets of this browser and for the types of the payment that have one. */
+    class ExpressCheckoutElement extends Element {
         _title() {
             return 'Secure express checkout frame';
+        }
+
+        async _build() {
+            this._types = [];
+            const about = await this._group._open();
+            if (about.error) {
+                this._isFailed = true;
+                this._emit('loaderror', {error: about.error});
+                console.error(`stripe-fake: the Express Checkout Element could not load. ${about.error.message}`);
+
+                return;
+            }
+            this._about = about;
+            this._arrange();
+        }
+
+        _arrange() {
+            const {ways} = this._about;
+            const rules = {...this._options.wallets, ...this._options.paymentMethods};
+            const order = (this._options.paymentMethodOrder ?? []).map((name) => name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`));
+            const place = (type) => (order.includes(type) ? order.indexOf(type) : order.length);
+            this._types = Object.keys(EXPRESS).filter((type) => rules[EXPRESS[type]] !== 'never' && (WALLETS[type] ? ways.includes('card') && hasWallet(type) : ways.includes(type))).sort((one, other) => place(one) - place(other));
+            const isWhite = (type) => String(this._options.buttonTheme?.[EXPRESS[type]] ?? '').startsWith('white');
+            this._root.replaceChildren(h('div', {class: 'express'}, this._types.map((type) => h('button', {type: 'button', class: isWhite(type) ? 'white' : null, 'data-testid': type, onclick: () => this._press(type)}, NAMES[type]))));
         }
 
         _state() {
@@ -1134,10 +1435,307 @@
         }
 
         _aboutReady() {
-            return this._type === 'expressCheckout' ? {availablePaymentMethods: undefined} : {};
+            return {availablePaymentMethods: this._types.length === 0 ? undefined : Object.fromEntries(Object.entries(EXPRESS).map(([type, name]) => [name, this._types.includes(type)]))};
         }
 
         _changed() {}
+
+        /** What a handler answers with resolve() or reject(). Without a handler, the customer goes on. */
+        _asks(name, detail) {
+            return new Promise((resolve) => {
+                if (!this._handlers.some((one) => one.name === name)) {
+                    resolve({});
+                }
+                this._emit(name, {...detail, resolve: (answer = {}) => resolve(answer), reject: () => resolve(null)});
+            });
+        }
+
+        async _press(type) {
+            const answer = await this._asks('click', {expressPaymentType: type});
+            if (answer === null) {
+                return;
+            }
+            const wanted = {...this._options, ...answer};
+            if (wanted.shippingAddressRequired && !this._group._checkout && !(wanted.shippingRates?.length > 0)) {
+                refuse('When `shippingAddressRequired` is true, you must specify `shippingRates`.');
+            }
+            const {amount, currency} = this._group._price();
+            const ask = async (name, detail) => {
+                const changed = await this._asks(name, detail);
+
+                return changed === null ? {problem: 'This address or way to send it cannot be used.'} : {rates: changed.shippingRates, lines: changed.lineItems, amount: this._group._price().amount};
+            };
+            const result = await openWallet({
+                type, amount, currency, rates: wanted.shippingRates, lines: wanted.lineItems,
+                wants: {email: wanted.emailRequired || Boolean(this._group._checkout), phone: wanted.phoneNumberRequired, name: wanted.billingAddressRequired, shipping: wanted.shippingAddressRequired, countries: wanted.allowedShippingCountries},
+                on: {address: (about) => ask('shippingaddresschange', about), rate: (shippingRate) => ask('shippingratechange', {shippingRate})},
+            });
+            if (result === null) {
+                this._emit('cancel');
+
+                return;
+            }
+            this._group._express = result;
+            this._emit('confirm', {
+                expressPaymentType: type, billingDetails: result.billing, ...(result.shipping ? {shippingAddress: result.shipping} : {}), ...(result.rate ? {shippingRate: result.rate} : {}),
+                paymentFailed: () => {
+                    this._group._express = null;
+                },
+            });
+        }
+
+        _applied() {
+            if (this._about) {
+                this._arrange();
+            }
+        }
+    }
+
+    const EXPRESS = {...WALLETS, link: 'link', paypal: 'paypal', amazon_pay: 'amazonPay', klarna: 'klarna'};
+
+    /** The older button, for a payment request that stripe.paymentRequest() made. */
+    class PaymentRequestButtonElement extends Element {
+        constructor(...given) {
+            super(...given);
+            if (!(this._options.paymentRequest instanceof PaymentRequest)) {
+                refuse('elements.create("paymentRequestButton") needs a paymentRequest from stripe.paymentRequest().');
+            }
+        }
+
+        _title() {
+            return 'Secure payment button frame';
+        }
+
+        _build() {
+            const [type] = this._options.paymentRequest._wallets();
+            if (type) {
+                this._root.append(h('div', {class: 'express'}, h('button', {type: 'button', onclick: () => {
+                    let isStopped = false;
+                    this._emit('click', {preventDefault: () => {
+                        isStopped = true;
+                    }});
+                    if (!isStopped) {
+                        this._options.paymentRequest.show();
+                    }
+                }}, NAMES[type])));
+            }
+        }
+
+        _state() {
+            return {empty: true, complete: false};
+        }
+
+        _changed() {}
+    }
+
+    /** What an application asks of the wallet of the browser. @see https://docs.stripe.com/js/payment_request */
+    class PaymentRequest {
+        constructor(stripe, options) {
+            if (typeof options.country !== 'string' || typeof options.currency !== 'string' || !Number.isInteger(options.total?.amount)) {
+                refuse('stripe.paymentRequest() needs a country, a currency and a total with an amount.');
+            }
+            this._stripe = stripe;
+            this._options = {...options};
+            this._handlers = [];
+            this._isShown = false;
+        }
+
+        _wallets() {
+            const {wallets, disableWallets = []} = this._options;
+
+            return Object.keys(WALLETS).filter((type) => hasWallet(type) && !disableWallets.includes(WALLETS[type]) && (!wallets || wallets.includes(WALLETS[type])));
+        }
+
+        async canMakePayment() {
+            const found = this._wallets();
+
+            return found.length === 0 ? null : {applePay: found.includes('apple_pay'), googlePay: found.includes('google_pay'), link: false};
+        }
+
+        isShowing() {
+            return this._isShown;
+        }
+
+        on(name, handler) {
+            if (name === 'source') {
+                refuse('stripe-fake has no sources, which Stripe has replaced. Use the paymentmethod event.');
+            }
+            this._handlers.push({name, handler});
+
+            return this;
+        }
+
+        once(name, handler) {
+            const once = (event) => {
+                this.off(name, once);
+                handler(event);
+            };
+
+            return this.on(name, once);
+        }
+
+        off(name, handler) {
+            this._handlers = this._handlers.filter((one) => one.name !== name || (handler && one.handler !== handler));
+
+            return this;
+        }
+
+        update(options) {
+            if (this._isShown) {
+                refuse('You cannot update Payment Request options while the payment sheet is showing.');
+            }
+            Object.assign(this._options, options);
+        }
+
+        abort() {
+            this._isShown = false;
+        }
+
+        _tell(name, event) {
+            const handlers = this._handlers.filter((one) => one.name === name);
+            handlers.forEach(({handler}) => handler(event));
+
+            return handlers.length > 0;
+        }
+
+        show() {
+            const [type] = this._wallets();
+            if (!type) {
+                refuse('show() can only be called when canMakePayment() finds a wallet.');
+            }
+            const options = this._options;
+            const rates = options.shippingOptions ?? [];
+            const ask = (name, detail) => new Promise((resolve) => {
+                const isHeard = this._tell(name, {...detail, updateWith: ({status = 'success', shippingOptions, total, displayItems}) => resolve({
+                    problem: status === 'success' ? undefined : 'This address or way to send it cannot be used.', rates: shippingOptions, lines: displayItems, amount: total?.amount,
+                })});
+                if (!isHeard) {
+                    resolve({});
+                }
+            });
+            const older = ({name, address}) => ({country: address.country, addressLine: [address.line1].filter(Boolean), region: address.state ?? '', city: address.city ?? '', postalCode: address.postal_code ?? '', recipient: name, phone: '', sortingCode: '', dependentLocality: ''});
+            this._isShown = true;
+            openWallet({
+                type, amount: options.total.amount, currency: options.currency, rates, lines: options.displayItems,
+                wants: {email: options.requestPayerEmail, phone: options.requestPayerPhone, name: options.requestPayerName, shipping: options.requestShipping},
+                on: {
+                    address: (about) => ask('shippingaddresschange', {shippingAddress: older(about)}),
+                    rate: (shippingOption) => ask('shippingoptionchange', {shippingOption}),
+                    pay: async (result) => {
+                        const wantsToken = this._handlers.some((one) => one.name === 'token');
+                        const answer = await this._stripe._ask(wantsToken ? {do: 'token', card: result.card} : {do: 'payment_method', data: dataOf(result)});
+                        if (answer.error) {
+                            return answer.error.message;
+                        }
+
+                        return new Promise((resolve) => this._tell(wantsToken ? 'token' : 'paymentmethod', {
+                            ...answer, walletName: WALLETS[type], methodName: type === 'apple_pay' ? 'https://apple.com/apple-pay' : 'https://google.com/pay', payerName: result.billing?.name, payerEmail: result.billing?.email, payerPhone: result.billing?.phone,
+                            shippingAddress: result.shipping ? older(result.shipping) : undefined, shippingOption: result.rate ?? undefined, complete: (status) => resolve(status === 'success' ? null : 'The payment did not go through.'),
+                        }));
+                    },
+                },
+            }).then((result) => {
+                this._isShown = false;
+                if (result === null) {
+                    this._tell('cancel');
+                }
+            });
+        }
+    }
+
+    /** A bank account in Australia. */
+    class AuBankAccountElement extends BareElement {
+        _title() {
+            return 'Secure BECS Debit account input frame';
+        }
+
+        _build() {
+            const field = (name, placeholder, spoken, length, most) => this._add(new Field({name, placeholder, spoken, isBare: true, inputmode: 'numeric', check: accountCheck(length, spoken), disabled: Boolean(this._options.disabled), format: (text) => digits(text).slice(0, most)}));
+            this._bsb = field('auBsb', '000-000', 'BSB', 6, 6);
+            this._account = field('auBankAccountNumber', '000123456', 'bank account number', 5, 9);
+            this._root.append(h('div', {class: 'line'}, this._bsb.node, this._account.node));
+        }
+
+        _state() {
+            const {empty, complete, error} = super._state();
+
+            return {...(error ? {error} : {}), empty, complete, ...(this._bsb.problem === null ? {bankName: 'STRIPE TEST BANK'} : {})};
+        }
+    }
+
+    /** One of the older lists of banks, which newer releases of Stripe's script no longer have. */
+    class BankElement extends BareElement {
+        _title() {
+            return 'Secure bank select input frame';
+        }
+
+        _build() {
+            const field = this._add(new Field({name: 'bank', spoken: 'Bank', isBare: true, options: banksOf(this._bankType()), check: chosenBank, disabled: Boolean(this._options.disabled), value: this._options.value ?? ''}));
+            this._root.append(field.node);
+        }
+
+        _bankType() {
+            return this._type.replace('Bank', '');
+        }
+
+        _state() {
+            const {empty, complete, error} = super._state();
+
+            return {...(error ? {error} : {}), empty, complete, value: this._fields[0].value};
+        }
+    }
+
+    /** What an issued card has printed on it, for its owner. @see https://docs.stripe.com/issuing/elements */
+    class IssuedCardElement extends BareElement {
+        _title() {
+            return 'Secure issued card frame';
+        }
+
+        async _build() {
+            const {issuingCard, ephemeralKeySecret, nonce} = this._options;
+            if (!issuingCard || !ephemeralKeySecret || !nonce) {
+                refuse(`The ${this._type} Element needs issuingCard, ephemeralKeySecret and nonce.`);
+            }
+            const {issuedCard, error} = await this._group._stripe._ask({do: 'issued_card', secret: ephemeralKeySecret, card: issuingCard, nonce});
+            if (error) {
+                this._isFailed = true;
+                this._emit('loaderror', {error});
+                console.error(`stripe-fake: the ${this._type} Element could not load. ${error.message}`);
+
+                return;
+            }
+            const {number, cvc, exp_month: month, exp_year: year} = issuedCard;
+            this._shown = {number: spaced(number), cvc, expiry: `${String(month).padStart(2, '0')}/${String(year).slice(-2)}`}[this._what()];
+            const text = h('span', {}, this._shown);
+            Object.assign(text.style, Object.fromEntries(CARD_STYLES.map((name) => [name, this._options.style?.base?.[name]]).filter(([, value]) => typeof value === 'string')));
+            this._root.append(text);
+        }
+
+        _what() {
+            return {issuingCardNumberDisplay: 'number', issuingCardCvcDisplay: 'cvc', issuingCardExpiryDisplay: 'expiry'}[this._type];
+        }
+
+        _state() {
+            return {empty: false, complete: true};
+        }
+    }
+
+    class IssuedCardCopyElement extends BareElement {
+        _title() {
+            return 'Secure copy button frame';
+        }
+
+        _build() {
+            this._root.append(h('button', {type: 'button', 'aria-label': `Copy ${this._options.toCopy}`, onclick: async () => {
+                const source = this._group._all.find((element) => element instanceof IssuedCardElement && element._what() === this._options.toCopy);
+                await navigator.clipboard?.writeText(source?._shown?.replaceAll(' ', '') ?? '').catch(() => {});
+                this._emit('click');
+            }}, 'Copy'));
+        }
+
+        _state() {
+            return {empty: false, complete: true};
+        }
     }
 
     class MessagingElement extends Element {
@@ -1157,11 +1755,15 @@
     }
 
     const ELEMENTS = {
-        address: AddressElement, card: CardElement, cardCvc: CardPart, cardExpiry: CardPart, cardNumber: CardPart, contactDetails: ContactDetailsElement, expressCheckout: WalletElement, iban: IbanElement, linkAuthentication: LinkAuthenticationElement,
-        payment: PaymentElement, paymentMethodMessaging: MessagingElement, paymentRequestButton: WalletElement,
+        address: AddressElement, card: CardElement, cardCvc: CardPart, cardExpiry: CardPart, cardNumber: CardPart, contactDetails: ContactDetailsElement, expressCheckout: ExpressCheckoutElement, iban: IbanElement, linkAuthentication: LinkAuthenticationElement,
+        payment: PaymentElement, paymentMethodMessaging: MessagingElement, paymentRequestButton: PaymentRequestButtonElement, auBankAccount: AuBankAccountElement, epsBank: BankElement, fpxBank: BankElement, idealBank: BankElement, p24Bank: BankElement,
+        issuingCardCopyButton: IssuedCardCopyElement, issuingCardCvcDisplay: IssuedCardElement, issuingCardExpiryDisplay: IssuedCardElement, issuingCardNumberDisplay: IssuedCardElement,
+        shippingAddress: AddressElement, taxId: TaxIdElement, currencySelector: CurrencySelectorElement, terms: TermsElement, linkSignup: LinkSignupElement, checkoutForm: CheckoutFormElement,
     };
     /** Those that Stripe has and this script has not. */
-    const MISSING = ['auBankAccount', 'checkoutForm', 'currencySelector', 'epsBank', 'fpxBank', 'idealBank', 'issuingCardCopyButton', 'issuingCardCvcDisplay', 'issuingCardExpiryDisplay', 'issuingCardNumberDisplay', 'issuingCardPinDisplay', 'p24Bank', 'shippingAddress', 'taxId', 'terms'];
+    const MISSING = {
+        issuingAddToWalletButton: 'because no wallet of a real phone is here', issuingCardPinDisplay: 'because your application sends the PIN encrypted for Stripe, and nobody else can read it',
+    };
     const SECRET = /^(pi|seti)_.+_secret_.+/;
 
     class Elements {
@@ -1190,12 +1792,19 @@
             });
         }
 
+        /** What the customer pays now. */
+        _price() {
+            const about = this._find('payment')?._about ?? this._find('expressCheckout')?._about ?? {};
+
+            return this._options.clientSecret || this._checkout ? this._checkout?._price() ?? {amount: about.amount, currency: about.currency} : {amount: this._options.mode === 'setup' ? undefined : this._options.amount, currency: this._options.currency ?? 'usd'};
+        }
+
         _find(type) {
             return this._all.find((element) => element._type === type) ?? null;
         }
 
         _address(mode) {
-            return this._all.find((element) => element._type === 'address' && element._options.mode === mode) ?? null;
+            return this._all.find((element) => element instanceof AddressElement && element._options.mode === mode) ?? null;
         }
 
         _billingAddress() {
@@ -1207,8 +1816,8 @@
         }
 
         create(type, options = {}) {
-            if (MISSING.includes(type)) {
-                refuse(`stripe-fake has no ${type} Element yet. It has: ${Object.keys(ELEMENTS).join(', ')}.`);
+            if (MISSING[type]) {
+                refuse(`stripe-fake has no ${type} Element, ${MISSING[type]}. It has: ${Object.keys(ELEMENTS).join(', ')}.`);
             }
             if (!ELEMENTS[type]) {
                 refuse(`A valid Element name must be provided. Valid Elements are: ${Object.keys(ELEMENTS).join(', ')}; you passed: ${type}.`);
@@ -1270,7 +1879,12 @@
 
         async submit() {
             const payment = this._find('payment');
-            const problem = this._validate();
+            if (this._express) {
+                this._isSubmitted = true;
+
+                return {selectedPaymentMethod: this._express.type};
+            }
+            const problem = this._validate() ?? await payment?._prepare();
             if (problem) {
                 return {error: problem};
             }
@@ -1279,9 +1893,18 @@
             return payment ? {selectedPaymentMethod: payment._chosen ? 'card' : payment._active} : {};
         }
 
+        /** What is wrong, once the customer has been to the window of a wallet too. */
+        async _ready() {
+            return this._validate() ?? (this._express ? null : await this._find('payment')?._prepare()) ?? null;
+        }
+
         /** The first thing that is wrong. Every element shows its own. */
         _validate() {
-            return this._all.filter((element) => ['payment', 'address', 'contactDetails', 'linkAuthentication'].includes(element._type) && element._built).map((element) => element._validate()).find(Boolean) ?? null;
+            if (this._express) {
+                return null; // The customer gave everything in the window.
+            }
+
+            return this._all.filter((element) => ['payment', 'address', 'shippingAddress', 'contactDetails', 'linkAuthentication', 'taxId', 'terms'].includes(element._type) && element._built).map((element) => element._validate()).find(Boolean) ?? null;
         }
 
         on() {
@@ -1298,6 +1921,14 @@
 
         /** What the elements of the group know together: the way to pay, whose it is, and where the order goes. */
         _collect(given = {}, method = 'stripe.confirmPayment()') {
+            const about = {...(given.return_url ? {return_url: given.return_url} : {}), ...(given.receipt_email ? {receipt_email: given.receipt_email} : {})};
+            if (this._express) {
+                const express = this._express;
+                this._express = null;
+                const shipping = given.shipping ?? express.shipping;
+
+                return {data: merged(dataOf(express), {billing_details: given.payment_method_data?.billing_details ?? {}}), ...(shipping ? {shipping} : {}), ...about};
+            }
             const payment = this._find('payment') ?? refuse(`Invalid value for ${method}: elements should have a mounted Payment Element or Express Checkout Element.`);
             payment._missing(given.payment_method_data?.billing_details ?? {}, method);
             const collected = payment._data();
@@ -1308,22 +1939,15 @@
             }
             const shipping = given.shipping ?? this._address('shipping')?._details();
 
-            return {...collected, ...(shipping ? {shipping} : {}), ...(given.return_url ? {return_url: given.return_url} : {}), ...(given.receipt_email ? {receipt_email: given.receipt_email} : {})};
+            return {...collected, ...(given.payment_method_options ? {options: merged(collected.options, given.payment_method_options)} : {}), ...(shipping ? {shipping} : {}), ...about};
         }
     }
 
     /* ---------------------------------------------------------------- stripe */
 
-    /** The question that a bank asks on the page. Its frames and buttons have the names of those that Stripe shows for a test card. */
-    const askBank = (what, by = 'card') => new Promise((resolve) => {
-        const answer = (how) => () => {
-            holder.remove();
-            resolve(how);
-        };
-        const title = by === 'card' ? 'Authenticate your card' : `Pay with ${by}`;
-        const question = h('div', {class: 'question'},
-            h('h1', {}, title), h('p', {}, what), h('p', {class: 'soft'}, `stripe-fake: here the page of ${by === 'card' ? 'the bank' : by} would open. Choose what the customer does there.`),
-            h('div', {class: 'actions'}, h('button', {type: 'button', class: 'main', id: 'test-source-authorize-3ds', onclick: answer('approve')}, 'Complete'), h('button', {type: 'button', id: 'test-source-fail-3ds', onclick: answer('refuse')}, 'Fail')));
+    /** A window over the page. Its frames have the names of those that Stripe shows when a bank asks about a test card. */
+    const openWindow = (title, ...content) => {
+        const question = h('div', {class: 'question'}, h('h1', {}, title), content.flat(2));
         const inner = new Frame('Authentication by the bank', question);
         inner.node.id = 'challengeFrame';
         inner.node.name = 'stripe-challenge-frame';
@@ -1333,7 +1957,142 @@
         Object.assign(outer.node.style, {position: 'fixed', inset: '0', width: '100%', height: '100%', zIndex: '2147483647'});
         const holder = h('div', {}, outer.node);
         document.body.append(holder);
-        inner.loaded.then(() => question.querySelector('button').focus());
+        inner.loaded.then(() => {
+            const fit = () => {
+                inner.node.style.height = `${Math.max(192, question.scrollHeight)}px`;
+            };
+            new inner.node.contentWindow.ResizeObserver(fit).observe(question);
+            fit();
+            question.querySelector('button, input')?.focus();
+        });
+
+        return {close: () => holder.remove()};
+    };
+
+    /** A window in which the customer makes a choice: a text for each answer. */
+    const askInWindow = (title, texts, answers) => new Promise((resolve) => {
+        const opened = openWindow(title, texts.map((text, place) => h('p', {class: place === 0 ? null : 'soft'}, text)), h('div', {class: 'actions'}, answers.map(([how, text, id], place) => h('button', {type: 'button', class: place === 0 ? 'main' : null, id, onclick: () => {
+            opened.close();
+            resolve(how);
+        }}, text))));
+    });
+
+    /** The question that a bank asks on the page. */
+    const askBank = (what, by = 'card') => askInWindow(
+        by === 'card' ? 'Authenticate your card' : `Pay with ${by}`,
+        [what, `stripe-fake: here the page of ${by === 'card' ? 'the bank' : by} would open. Choose what the customer does there.`],
+        [['approve', 'Complete', 'test-source-authorize-3ds'], ['refuse', 'Fail', 'test-source-fail-3ds']],
+    );
+
+    /** What the customer takes along to pay with later: the number is in one of these. */
+    const VOUCHERS = {boleto_display_details: 'number', konbini_display_details: null, multibanco_display_details: 'reference', oxxo_display_details: 'number'};
+    const askVoucher = (action, what, by) => {
+        const number = action[action.type]?.[VOUCHERS[action.type]];
+
+        return askInWindow(`Pay with ${by}`, [what, ...(number ? [`Number: ${number}`] : []), 'stripe-fake: the customer takes this voucher along and pays later, or never.'], [['later', 'Close'], ['approve', 'Pay the voucher now']]);
+    };
+
+    /* ---------------------------------------------------------------- Wallets */
+
+    /** What a test says that this browser has: window.stripeFake = {wallets: ['applePay']}, or ?wallets=apple_pay in the address of the script. */
+    const hasWallet = (type) => (window.stripeFake?.wallets ?? loadedFrom?.searchParams.get('wallets')?.split(',') ?? []).some((name) => name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`).trim() === type);
+    const PERSON = {name: 'Jenny Rosen', email: 'jenny.rosen@example.com', phone: '+16505550123', address: {line1: '510 Townsend St', line2: null, city: 'San Francisco', state: 'CA', postal_code: '94103', country: 'US'}};
+    const PARTIAL = ['city', 'state', 'postal_code', 'country'];
+    const partOf = (address) => Object.fromEntries(PARTIAL.map((name) => [name, address[name] ?? '']));
+
+    /**
+     * The window of a wallet, or of another way to pay with one button. The customer has an address and a card there already.
+     *
+     * @param {object} given type; what it costs; "wants" says which details; "rates" are the ways to send it; "on" holds what the application answers to.
+     * @returns {Promise<object|null>} What the customer chose, or null when they closed it.
+     */
+    const openWallet = ({type, amount, currency, wants = {}, rates = [], lines = [], on = {}}) => new Promise((resolve) => {
+        const by = NAMES[type];
+        const isCard = type === 'apple_pay' || type === 'google_pay';
+        const fields = {};
+        const add = (name, label, value, settings = {}) => (fields[name] = new Field({name, id: `wallet-${name}`, label, value: value ?? '', ...settings})).node;
+        const shown = {rates, chosen: rates[0]?.id ?? null, lines, amount};
+        const total = h('p', {});
+        const list = h('div', {});
+        const problem = h('p', {class: 'Error', role: 'alert'});
+        const pay = h('button', {type: 'button', class: 'main'}, isCard || amount !== undefined ? 'Pay' : 'Continue');
+        const rateOf = () => shown.rates.find((rate) => rate.id === shown.chosen);
+        const draw = () => {
+            total.textContent = shown.amount === undefined || shown.amount === null ? 'To save it for later payments.' : `To pay: ${money(shown.amount, currency)}`;
+            list.replaceChildren(
+                ...shown.lines.map((line) => h('p', {class: 'soft'}, `${line.name ?? line.label}: ${money(line.amount, currency)}`)),
+                ...(shown.rates.length === 0 ? [] : [h('div', {role: 'radiogroup', 'aria-label': 'Shipping'}, shown.rates.map((rate) => h('label', {class: 'choice'}, h('input', {type: 'radio', name: 'rate', value: rate.id, checked: rate.id === shown.chosen, onchange: () => {
+                    shown.chosen = rate.id;
+                    tell('rate', rate);
+                }}), h('span', {}, `${rate.displayName ?? rate.label}, ${money(rate.amount, currency)}`))))]),
+            );
+        };
+        /** Asks the application, which can answer with other ways to send it or another price. */
+        const tell = async (what, about) => {
+            if (on[what]) {
+                pay.disabled = true;
+                const answer = await on[what](about);
+                problem.textContent = answer?.problem ?? '';
+                shown.rates = answer?.rates ?? shown.rates;
+                shown.lines = answer?.lines ?? shown.lines;
+                shown.amount = answer?.amount ?? shown.amount;
+                shown.chosen = rateOf()?.id ?? shown.rates[0]?.id ?? null;
+                pay.disabled = Boolean(answer?.problem);
+            }
+            draw();
+        };
+        const address = () => ({line1: fields.line1.value, line2: null, city: fields.city.value, state: fields.state.value, postal_code: fields.postal_code.value, country: fields.country.value});
+        const finish = async () => {
+            const wrong = Object.values(fields).map((field) => {
+                field.isLeft = true;
+                field.draw();
+
+                return field.problem;
+            }).find(Boolean);
+            if (wrong) {
+                return;
+            }
+            const full = PERSON.address;
+            const result = {
+                type, rate: rateOf() ?? null,
+                billing: filled({name: fields.name?.value ?? PERSON.name, email: fields.email?.value, phone: fields.phone?.value, address: wants.shipping ? address() : full}),
+                shipping: wants.shipping ? {name: fields.name.value, address: address()} : null,
+                card: isCard ? {number: digits(fields.card.value), exp_month: 12, exp_year: new Date().getFullYear() + 3, cvc: '123'} : null,
+            };
+            pay.disabled = true;
+            const refused = await on.pay?.(result);
+            if (refused) {
+                problem.textContent = refused;
+                pay.disabled = false;
+
+                return;
+            }
+            opened.close();
+            resolve(result);
+        };
+        const changed = () => tell('address', {name: fields.name.value, address: partOf(address())});
+        const need = (text) => (text.trim() === '' ? validation('incomplete', 'This field is incomplete.') : null);
+        const nodes = [
+            isCard ? add('card', 'Card', '4242 4242 4242 4242', {options: TEST_CARDS.map(([number, what]) => [number, `${number}: ${what.toLowerCase()}`])}) : null,
+            wants.name || wants.shipping ? add('name', 'Full name', PERSON.name, {check: need}) : null,
+            wants.email || type === 'link' ? add('email', 'Email', wants.defaultEmail || PERSON.email, {check: checks.email}) : null,
+            wants.phone ? add('phone', 'Phone number', PERSON.phone, {check: need}) : null,
+            ...(wants.shipping ? [
+                add('line1', 'Address', PERSON.address.line1, {check: need}),
+                h('div', {class: 'pair'}, add('city', 'City', PERSON.address.city), add('state', 'State', PERSON.address.state), add('postal_code', 'Postal code', PERSON.address.postal_code)),
+                add('country', 'Country', wants.countries && !wants.countries.includes('US') ? wants.countries[0] : 'US', {options: countries(wants.countries ?? COUNTRIES)}),
+            ] : []),
+        ];
+        ['city', 'state', 'postal_code', 'country'].forEach((name) => fields[name]?.input.addEventListener('change', changed));
+        pay.addEventListener('click', finish);
+        const opened = openWindow(by, total, nodes, list, problem, h('p', {class: 'soft'}, `stripe-fake: here the window of ${by} would open.`), h('div', {class: 'actions'}, pay, h('button', {type: 'button', onclick: () => {
+            opened.close();
+            resolve(null);
+        }}, 'Cancel')));
+        draw();
+        if (wants.shipping) {
+            changed();
+        }
     });
 
     const money = (amount, currency) => {
@@ -1412,6 +2171,7 @@
             this._stripe = stripe;
             this._typed = {};
             this._handlers = [];
+            this._watchers = [];
             const defaults = options.defaultValues ?? {};
             Object.assign(this._typed, filled({email: defaults.email, phone: defaults.phoneNumber, billing: defaults.billingAddress, shipping: defaults.shippingAddress}) ?? {});
             this._group = new Elements(stripe, options.elementsOptions ?? {appearance: options.appearance});
@@ -1419,8 +2179,10 @@
             this._group._open = async () => {
                 const known = await this._load();
 
-                return known.error ? known : {ways: this._known._ways, mode: this._known._mode};
+                return known.error ? known : {ways: this._known._ways, mode: this._known._mode, amount: this._known.total.total.minorUnitsAmount, currency: this._known.currency};
             };
+            const saving = options.elementsOptions?.savedPaymentMethod ?? options.savedPaymentMethod ?? {};
+            this._hidesSaved = saving.enableRedisplay === 'never';
             this._start = Promise.resolve(options.clientSecret ?? options.fetchClientSecret?.()).then((secret) => {
                 this._secret = secret;
 
@@ -1442,10 +2204,44 @@
             return this._start;
         }
 
+        /** For the elements that show a part of the session. */
+        _watch(draw) {
+            this._watchers.push(draw);
+        }
+
+        _price() {
+            return this._known?._mode === 'setup' ? {currency: this._known.currency} : {amount: this._known?.total.total.minorUnitsAmount, currency: this._known?.currency};
+        }
+
+        _countries(mode) {
+            return mode === 'shipping' && this._known?._countries.length > 0 ? this._known._countries : null;
+        }
+
+        /** The tax and the ways to send it can depend on where the customer is. */
+        async _moved(element) {
+            this._tell();
+            if (element instanceof AddressElement && this._known && (this._known.tax.status !== 'ready' || this._hasMoved) && element._state().complete) {
+                this._hasMoved = true;
+                await this._place();
+            }
+        }
+
+        _place() {
+            return this._ask({do: 'session_place', details: {address: this._address('billing')?.address, shipping: this._address('shipping')}});
+        }
+
+        _taxIdInfo() {
+            return this._group._find('taxId')?._info() ?? this._typed.taxIdInfo ?? null;
+        }
+
         _tell() {
+            if (!this._known) {
+                return;
+            }
             const session = JSON.stringify(this._session());
             if (session !== this._last) {
                 this._last = session;
+                this._watchers.forEach((draw) => draw());
                 this._handlers.forEach((handler) => handler(this._session()));
             }
         }
@@ -1465,13 +2261,15 @@
         }
 
         _session() {
-            const {_ways, _asksForCard, _mode, ...session} = this._known;
+            const {_asksForCard} = this._known;
+            const session = Object.fromEntries(Object.entries(this._known).filter(([name]) => !name.startsWith('_')));
+            const names = {individualName: this._typed.individualName ?? null, businessName: this._typed.businessName ?? null};
             const payment = this._group._find('payment');
             const isPaid = !_asksForCard || Boolean(payment?._isReady && payment._state().complete);
             const shipping = this._address('shipping');
 
             return {
-                ...session, email: this._email() || null, phoneNumber: this._typed.phone ?? null, billingAddress: this._address('billing'), shippingAddress: shipping,
+                ...session, nameCollection: session.nameCollection && names, taxIdInfo: this._taxIdInfo(), savedPaymentMethods: this._hidesSaved ? null : session.savedPaymentMethods, email: this._email() || null, phoneNumber: this._typed.phone ?? null, billingAddress: this._address('billing'), shippingAddress: shipping,
                 canConfirm: session.status.type === 'open' && isPaid && Boolean(this._email()),
             };
         }
@@ -1491,8 +2289,6 @@
         }
 
         _actions() {
-            const unsupported = (name) => async () => refuse(`stripe-fake does not support ${name}() of a Checkout Session yet.`);
-
             return {
                 getSession: () => this._session(),
                 applyPromotionCode: (code) => this._did({do: 'session_code', code}, 'invalidCode'),
@@ -1502,8 +2298,18 @@
                     ? {type: 'error', error: {message: email === '' ? 'Your email is incomplete.' : 'Your email is invalid.', code: email === '' ? 'incompleteEmail' : 'invalidEmail'}}
                     : this._type('email', email)),
                 updatePhoneNumber: (phone) => this._type('phone', phone),
-                updateBillingAddress: (address) => this._type('billing', address),
-                updateShippingAddress: (address) => this._type('shipping', address),
+                updateBillingAddress: (address) => this._movedTo('billing', address),
+                updateShippingAddress: (address) => this._movedTo('shipping', address),
+                updateIndividualName: (name) => this._type('individualName', name),
+                updateBusinessName: (name) => this._type('businessName', name),
+                updateLineItemQuantity: ({lineItem, quantity}) => this._did({do: 'session_quantity', line: lineItem, quantity}),
+                addOptionalLineItem: (price) => this._did({do: 'session_optional', price, isAdded: true}),
+                removeOptionalLineItem: (price) => this._did({do: 'session_optional', price, isAdded: false}),
+                updateTaxIdInfo: async (info) => {
+                    const answer = info === null ? {} : await this._ask({do: 'session_tax_id', ...info.taxId});
+
+                    return answer.error ? {type: 'error', error: {message: answer.error.message, code: 'invalidTaxId'}} : this._type('taxIdInfo', info);
+                },
                 runServerUpdate: async (update) => {
                     try {
                         await update();
@@ -1519,34 +2325,51 @@
                     return wrong.length === 0 ? {type: 'success', session: this._session()} : {type: 'error', error: {code: 'validation_error', message: wrong[0].message, validation_errors: wrong}};
                 },
                 confirm: (options) => this._confirm(options),
-                ...Object.fromEntries(['updateIndividualName', 'updateBusinessName', 'updateLineItemQuantity', 'updateTaxIdInfo', 'addOptionalLineItem', 'removeOptionalLineItem'].map((name) => [name, unsupported(name)])),
             };
         }
 
-        async _confirm({returnUrl, redirect = 'always', paymentMethod, email, phoneNumber, billingAddress, shippingAddress} = {}) {
+        async _movedTo(mode, address) {
+            this._typed[mode] = address ?? undefined;
+            const {error} = this._known.tax.status !== 'ready' || this._hasMoved ? await this._place() : {};
+            this._hasMoved ||= this._known.tax.status === 'ready';
+            this._tell();
+
+            return error ? {type: 'error', error: {message: error.message, code: null}} : {type: 'success', session: this._session()};
+        }
+
+        async _confirm({returnUrl, redirect = 'always', paymentMethod, savePaymentMethod, email, phoneNumber, billingAddress, shippingAddress, expressCheckoutConfirmEvent, onRequiresApproval} = {}) {
             const failed = (error) => ({type: 'error', error: {code: error.code ?? null, message: error.message, ...(error.decline_code ? {paymentFailed: {declineCode: error.decline_code}} : {})}});
-            if (paymentMethod) {
-                refuse('stripe-fake cannot confirm a Checkout Session with a saved payment method yet. Use a Payment Element.');
-            }
             const payment = this._group._find('payment');
-            if (this._known._asksForCard && !payment) {
+            if (expressCheckoutConfirmEvent && !this._group._express) {
+                refuse('confirm() got an expressCheckoutConfirmEvent, but the customer pressed no button of the Express Checkout Element.');
+            }
+            if (this._known._asksForCard && !payment && !paymentMethod && !this._group._express) {
                 refuse('confirm() needs a Payment Element on the page.');
             }
-            const problem = this._group._validate();
+            const isPicked = Boolean(paymentMethod || this._group._express);
+            const problem = isPicked ? this._group._find('terms')?._validate() : await this._group._ready();
             if (problem) {
                 return failed(problem);
             }
-            const paying = this._known._asksForCard ? payment._data().data : null;
+            const express = this._group._express;
+            this._group._express = null;
+            const paying = !this._known._asksForCard || paymentMethod ? null : express ? dataOf(express) : payment._data().data;
+            const taxIdInfo = this._taxIdInfo();
             const billing = merged(paying?.billing_details, filled(this._address('billing') ?? {}), filled(billingAddress ?? {}));
-            const shipping = filled(shippingAddress ?? this._address('shipping') ?? {});
+            const shipping = filled(shippingAddress ?? this._address('shipping') ?? express?.shipping ?? {});
             const details = filled({
-                email: email ?? this._email() ?? billing.email, phone: phoneNumber ?? this._typed.phone ?? this._group._address('billing')?._map?.phone?.value ?? this._group._address('shipping')?._map?.phone?.value,
-                name: billing.name, address: billing.address, shipping,
+                email: email ?? (express?.billing?.email || this._email() || billing.email), phone: phoneNumber ?? this._typed.phone ?? express?.billing?.phone ?? this._group._address('billing')?._map?.phone?.value ?? this._group._address('shipping')?._map?.phone?.value,
+                name: billing.name, address: billing.address, shipping, tax_id: taxIdInfo?.taxId, business_name: this._typed.businessName ?? taxIdInfo?.businessName, individual_name: this._typed.individualName,
+                terms: this._group._find('terms')?._isAgreed ? 'yes' : undefined, wallet: paying?.wallet,
             });
-            const send = (answer) => this._ask({do: 'session_confirm', details, ...(paying ? {data: paying} : {}), answer});
+            if (savePaymentMethod === true) {
+                details.save = true;
+            }
+            const send = (answer) => this._ask({do: 'session_confirm', details, saved: paymentMethod, ...(paying ? {data: paying, approved: paying.approved} : {}), answer});
             let result = await send();
             const isElsewhere = result.approve && result.approve !== 'card';
             if (result.approve) {
+                await onRequiresApproval?.();
                 result = await send(await askBank(result.what, result.approve));
             }
             if (result.error) {
@@ -1582,38 +2405,45 @@
 
         loadFonts() {}
 
-        createForm() {
-            return this._group.create('checkoutForm');
+        createForm(options = {}) {
+            return this._group.create('checkoutForm', options);
         }
 
         getForm() {
-            return null;
+            return this._group._find('checkoutForm');
         }
     }
 
     for (const [name, title] of Object.entries(NEEDS)) {
         const mode = {billingAddress: 'billing', shippingAddress: 'shipping'}[name];
         CheckoutSdk.prototype[`create${title}Element`] = function (options = {}) {
-            const element = mode ? this._group.create('address', {...options, mode}) : this._group.create(name === 'linkSignup' ? 'linkAuthentication' : name, options);
+            const element = mode ? this._group.create('address', {...options, mode}) : this._group.create(name, options);
 
-            return element.on('change', () => this._known && this._tell());
+            return element.on('change', () => this._known && this._moved(element));
         };
         CheckoutSdk.prototype[`get${title}Element`] = function () {
-            return mode ? this._group._address(mode) : this._group._find(name === 'linkSignup' ? 'linkAuthentication' : name);
+            return mode ? this._group._address(mode) : this._group._find(name);
         };
     }
+
+    /** Whose code, voucher or app each next_action is for. */
+    const ACTIONS = {
+        blik: 'blik', boleto: 'boleto', cashapp: 'cashapp', konbini: 'konbini', mb_way: 'mb_way', multibanco: 'multibanco', oxxo: 'oxxo', paynow: 'paynow', pix: 'pix', promptpay: 'promptpay', swish: 'swish', upi: 'upi', wechat_pay: 'wechat_pay',
+    };
 
     /** The functions for one way to pay, such as confirmIdealPayment, and what Stripe calls it. */
     const BY_TYPE = {
         AmazonPay: 'amazon_pay', BacsDebit: 'bacs_debit', Bancontact: 'bancontact', Card: 'card', Eps: 'eps', Ideal: 'ideal', Klarna: 'klarna', P24: 'p24', PayByBank: 'pay_by_bank', PayPal: 'paypal', RevolutPay: 'revolut_pay', SepaDebit: 'sepa_debit',
-        Twint: 'twint', UsBankAccount: 'us_bank_account',
+        Twint: 'twint', UsBankAccount: 'us_bank_account', AcssDebit: 'acss_debit', Affirm: 'affirm', AfterpayClearpay: 'afterpay_clearpay', Alipay: 'alipay', AuBecsDebit: 'au_becs_debit', Billie: 'billie', Blik: 'blik', Boleto: 'boleto', Cashapp: 'cashapp',
+        CustomerBalance: 'customer_balance', Fpx: 'fpx', GrabPay: 'grabpay', Konbini: 'konbini', Mobilepay: 'mobilepay', Multibanco: 'multibanco', Oxxo: 'oxxo', PayNow: 'paynow', Pix: 'pix', PromptPay: 'promptpay', WechatPay: 'wechat_pay',
     };
     /** What Stripe's script can do and this one cannot. */
-    const UNSUPPORTED = [
-        'collectBankAccountForPayment', 'collectBankAccountForSetup', 'collectBankAccountToken', 'collectFinancialConnectionsAccounts', 'confirmAcssDebitPayment', 'confirmAcssDebitSetup', 'confirmAffirmPayment', 'confirmAfterpayClearpayPayment',
-        'confirmAlipayPayment', 'confirmAuBecsDebitPayment', 'confirmAuBecsDebitSetup', 'confirmBlikPayment', 'confirmBoletoPayment', 'confirmCashappPayment', 'confirmFpxPayment', 'confirmGiropayPayment', 'confirmGrabPayPayment', 'confirmOxxoPayment',
-        'confirmPixPayment', 'confirmPromptPayPayment', 'confirmSofortPayment', 'confirmWechatPayPayment', 'createEphemeralKeyNonce', 'createSource', 'retrieveSource', 'verifyIdentity', 'verifyMicrodepositsForPayment', 'verifyMicrodepositsForSetup',
-    ];
+    const UNSUPPORTED = {
+        'confirmGiropayPayment confirmSofortPayment confirmSofortSetup': 'because Stripe has discontinued that way to pay',
+        'createSource retrieveSource': 'because Stripe has replaced sources. Use createPaymentMethod()',
+        'processOrder retrieveOrder': 'because Stripe has withdrawn orders',
+        'initializePricing': 'because the fake has no pricing policies',
+    };
 
     class StripeFake {
         constructor(key, options = {}) {
@@ -1676,14 +2506,17 @@
             if (!isHandled || !action) {
                 return result;
             }
-            if (action.type === 'redirect_to_url') {
-                return goTo(action.redirect_to_url.url);
+            if (action.type === 'redirect_to_url' || action.type === 'alipay_handle_redirect') {
+                return goTo(action[action.type].url);
             }
-            if (action.type !== 'use_stripe_sdk') {
+            if (['verify_with_microdeposits', 'display_bank_transfer_instructions'].includes(action.type)) {
                 return result;
             }
+            const what = intent.amount === undefined ? 'To save it for later payments.' : `To pay: ${money(intent.amount, intent.currency)}`;
+            const by = Object.entries(ACTIONS).find(([start]) => action.type.startsWith(start))?.[1];
+            const how = action.type in VOUCHERS ? await askVoucher(action, what, NAMES[by]) : await askBank(what, action.type === 'use_stripe_sdk' ? 'card' : NAMES[by] ?? 'the app');
 
-            return this._ask({do: await askBank(intent.amount === undefined ? 'To save it for later payments.' : `To pay: ${money(intent.amount, intent.currency)}`), secret});
+            return how === 'later' ? result : this._ask({do: how, secret});
         }
 
         async _confirm(options, kind) {
@@ -1703,14 +2536,14 @@
                 if (!elements._options.clientSecret && !elements._isSubmitted) {
                     refuse(`elements.submit() must be called before ${method}. Call elements.submit() as soon as your customer presses pay, prior to any asynchronous work.`);
                 }
-                const problem = elements._validate();
+                const problem = await elements._ready();
                 if (problem) {
                     return {error: problem};
                 }
                 paying = elements._collect(confirmParams, method);
             } else {
-                const {payment_method: named, payment_method_data: data, confirmation_token: token, return_url, shipping, receipt_email} = confirmParams;
-                paying = {payment_method: named, data, confirmation_token: token ?? options.confirmationToken, return_url, shipping, receipt_email};
+                const {payment_method: named, payment_method_data: data, confirmation_token: token, return_url, shipping, receipt_email, payment_method_options} = confirmParams;
+                paying = {payment_method: named, data, confirmation_token: token ?? options.confirmationToken, return_url, shipping, receipt_email, options: payment_method_options};
             }
             const result = await this._act(await this._ask({do: 'confirm', secret, ...paying}), secret);
             const intent = result.paymentIntent ?? result.setupIntent;
@@ -1755,10 +2588,14 @@
 
                 return {details: source ?? {}};
             }
-            if (source._type === 'iban') {
+            const own = {
+                iban: () => ({iban: source._fields[0].value}), auBankAccount: () => ({bsb_number: source._bsb.value, account_number: source._account.value}),
+                ...Object.fromEntries(['epsBank', 'fpxBank', 'idealBank', 'p24Bank'].map((name) => [name, () => ({bank: source._fields[0].value})])),
+            }[source._type];
+            if (own) {
                 const problem = source._validate();
 
-                return problem ? {error: problem} : {details: {iban: source._fields[0].value}};
+                return problem ? {error: problem} : {details: own()};
             }
             const card = this._typedCard(source, method);
 
@@ -1800,12 +2637,87 @@
                     return known.error ? known : this._act(known, secret, handleActions);
                 }
             }
-            const {return_url, shipping, receipt_email, setup_future_usage} = data;
+            const {return_url, shipping, receipt_email, setup_future_usage, payment_method_options: options} = data;
 
-            return this._act(await this._ask({do: 'confirm', secret, ...paying, return_url, shipping, receipt_email, setup_future_usage}), secret, handleActions);
+            return this._act(await this._ask({do: 'confirm', secret, ...paying, return_url, shipping, receipt_email, setup_future_usage, options}), secret, handleActions);
         }
 
-        async handleNextAction({clientSecret: secret} = {}) {
+        /* Bank accounts, and who somebody is. */
+
+        async _verifyMicrodeposits(secret, name, kind, {amounts, descriptor_code} = {}) {
+            this._checkSecret(secret, `stripe.${name}`, kind);
+
+            return this._ask({do: 'verify', secret, amounts, descriptor_code});
+        }
+
+        verifyMicrodepositsForPayment(secret, data) {
+            return this._verifyMicrodeposits(secret, 'verifyMicrodepositsForPayment', 'pi_', data);
+        }
+
+        verifyMicrodepositsForSetup(secret, data) {
+            return this._verifyMicrodeposits(secret, 'verifyMicrodepositsForSetup', 'seti_', data);
+        }
+
+        async _collectBankAccount(kind, {clientSecret: secret, params = {}} = {}) {
+            const method = `stripe.collectBankAccountFor${kind === 'pi_' ? 'Payment' : 'Setup'}`;
+            this._checkSecret(secret, method, kind);
+            if (params.payment_method_type !== 'us_bank_account') {
+                refuse(`${method} takes params.payment_method_type us_bank_account only.`);
+            }
+            const known = await this._ask({do: 'retrieve', secret});
+            const name = known.error ? null : await askInWindow('Connect your bank account', ['Choose what comes of a debit from it.', 'stripe-fake: here the customer would sign in to their bank.'], [
+                ['pm_usBankAccount_success', 'Account that pays'], ['pm_usBankAccount_insufficientFunds', 'Account without enough money'], ['pm_usBankAccount_accountClosed', 'Closed account'],
+                ['pm_usBankAccount_failMicrodeposits', 'Account to verify with microdeposits'], [null, 'Cancel'],
+            ]);
+
+            return name === null ? known : this._ask({do: 'collect_bank', secret, account_name: name, billing_details: params.payment_method_data?.billing_details});
+        }
+
+        collectBankAccountForPayment(options) {
+            return this._collectBankAccount('pi_', options);
+        }
+
+        collectBankAccountForSetup(options) {
+            return this._collectBankAccount('seti_', options);
+        }
+
+        async _connectAccounts({clientSecret: secret} = {}, token = false) {
+            const known = await this._ask({do: 'connect_bank', secret});
+            const connects = !known.error && await askInWindow('Connect your bank account', ['The bank is StripeBank, and the account ends in 6789.', 'stripe-fake: here the customer would sign in to their bank.'], [[true, 'Connect account'], [false, 'Cancel']]);
+
+            return connects ? this._ask({do: 'connect_bank', secret, connects, token}) : known;
+        }
+
+        collectFinancialConnectionsAccounts(options) {
+            return this._connectAccounts(options);
+        }
+
+        async collectBankAccountToken(options) {
+            const result = await this._connectAccounts(options, true);
+
+            return result.error ? result : {token: null, ...result};
+        }
+
+        async verifyIdentity(secret) {
+            const known = await this._ask({do: 'identity', secret});
+            if (known.error) {
+                return known;
+            }
+            const answer = await askInWindow('Verify your identity', ['Choose what Stripe finds.', 'stripe-fake: here the person would photograph their document.'], [
+                ['verify', 'Everything is fine'], ['fail', 'The document cannot be verified'], ['wait', 'Still checking'], [null, 'Cancel'],
+            ]);
+
+            return answer === null ? {error: {type: 'validation_error', code: 'session_cancelled', message: 'The person closed the window.'}} : this._ask({do: 'identity', secret, answer});
+        }
+
+        async createEphemeralKeyNonce({issuingCard} = {}) {
+            return typeof issuingCard === 'string' ? {nonce: `ephkn_${crypto.getRandomValues(new Uint32Array(4)).join('')}`} : refuse('stripe.createEphemeralKeyNonce() needs an issuingCard.');
+        }
+
+        async handleNextAction({clientSecret: secret, hashedValue} = {}) {
+            if (hashedValue !== undefined) {
+                refuse('stripe-fake does not support handleNextAction() with a hashedValue. Pass the clientSecret.');
+            }
             if (typeof secret !== 'string' || !SECRET.test(secret)) {
                 refuse('stripe.handleNextAction() needs the clientSecret of a payment or a setup.');
             }
@@ -1826,11 +2738,11 @@
 
         /* What the server of the application goes on with. */
 
-        _submitted(elements, method) {
+        async _submitted(elements, method) {
             if (!elements._isSubmitted) {
                 refuse(`elements.submit() must be called before ${method}. Call elements.submit() as soon as your customer presses pay, prior to any asynchronous work.`);
             }
-            const problem = elements._validate();
+            const problem = await elements._ready();
 
             return problem ? {error: problem} : null;
         }
@@ -1841,7 +2753,7 @@
                 if (given.elements._options.paymentMethodCreation !== 'manual') {
                     refuse(`In order to call ${method}, you must pass \`paymentMethodCreation: 'manual'\` when creating the Elements group.`);
                 }
-                const problem = this._submitted(given.elements, method);
+                const problem = await this._submitted(given.elements, method);
 
                 return problem ?? this._ask({do: 'payment_method', data: this._ownData(given.elements._collect({payment_method_data: given.params}, method))});
             }
@@ -1864,25 +2776,30 @@
             if (!elements) {
                 refuse(`${method} needs elements.`);
             }
-            const problem = this._submitted(elements, method);
+            const problem = await this._submitted(elements, method);
 
-            return problem ?? this._ask({do: 'confirmation_token', ...elements._collect(params, method), setup_future_usage: elements._options.setupFutureUsage ?? (['setup', 'subscription'].includes(elements._options.mode) ? 'off_session' : undefined)});
+            return problem ?? this._ask({do: 'confirmation_token', ...elements._collect(params, method), setup_future_usage: elements._options.setupFutureUsage ?? (['setup', 'subscription'].includes(elements._options.mode) ? 'off_session' : undefined), mode: elements._options.mode});
         }
 
         async createToken(source, details = {}) {
-            if (!(source instanceof Element) || source._type === 'iban') {
-                refuse(`stripe-fake can make a token from a card element only. It got: ${source instanceof Element ? source._type : source}.`);
+            if (source === 'pii' || source === 'bank_account') {
+                return this._ask({do: 'token', kind: source, data: source === 'pii' ? {id_number: details.personal_id_number ?? details.id_number} : details});
+            }
+            if (source === 'cvc_update') {
+                const problem = details instanceof CardPart && details._type === 'cardCvc' ? details._validate() : refuse('stripe.createToken("cvc_update") needs a cardCvc Element.');
+
+                return problem ? {error: problem} : this._ask({do: 'token', kind: source, data: {cvc: details._part.value}});
+            }
+            if (!(source instanceof Element) || !(source instanceof CardElement || source instanceof CardPart)) {
+                refuse(`stripe-fake can make a token from a card element, bank_account, pii or cvc_update only. It got: ${source instanceof Element ? source._type : source}.`);
             }
             const card = this._typedCard(source, 'stripe.createToken()');
 
             return card.error ? card : this._ask({do: 'token', card: {address_zip: card.billing?.address?.postal_code, ...details, ...card.card}});
         }
 
-        /** No wallet is here, as in most test browsers. */
-        paymentRequest() {
-            const request = {canMakePayment: async () => null, isShowing: () => false, show: () => refuse('show() can only be called when canMakePayment() finds a wallet, and stripe-fake has none.'), abort() {}, update() {}};
-
-            return Object.assign(request, {on: () => request, once: () => request, off: () => request});
+        paymentRequest(options = {}) {
+            return new PaymentRequest(this, options);
         }
 
         /* Checkout on the page. */
@@ -1930,8 +2847,9 @@
             return sdk.loadActions().then(({error, actions}) => (error ? refuse(error.message) : Object.assign(sdk, actions, {session: actions.getSession})));
         }
 
-        initCheckoutFormSdk() {
-            return refuse('stripe-fake does not support stripe.initCheckoutFormSdk() yet. Use initCheckoutElementsSdk().');
+        /** The same session, shown by one element that has all the others in it. */
+        initCheckoutFormSdk(options = {}) {
+            return this.initCheckoutElementsSdk({...options, elementsOptions: {appearance: options.appearance, savedPaymentMethod: options.savedPaymentMethod}});
         }
 
         /** The page that applications opened before a session had an address. */
@@ -1952,8 +2870,10 @@
             };
         }
     }
-    for (const name of UNSUPPORTED) {
-        StripeFake.prototype[name] = () => refuse(`stripe-fake does not support stripe.${name}() yet.`);
+    for (const [names, reason] of Object.entries(UNSUPPORTED)) {
+        for (const name of names.split(' ')) {
+            StripeFake.prototype[name] = () => refuse(`stripe-fake does not support stripe.${name}(), ${reason}.`);
+        }
     }
 
     const Stripe = function (key, options) {

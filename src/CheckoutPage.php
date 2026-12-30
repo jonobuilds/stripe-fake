@@ -53,13 +53,49 @@ final readonly class CheckoutPage
     }
 
     /**
+     * The customer changes how many they buy of a line with adjustable_quantity. Zero takes the line away.
+     *
+     * @link https://docs.stripe.com/payments/checkout/adjustable-quantity
+     *
+     * @param  string  $lineItem  The ID of the line, li_..., which the session has when you expand line_items.
+     */
+    public function choosesQuantity(string $lineItem, int $quantity): void
+    {
+        $this->checkout->changeQuantity($this->id, $lineItem, $quantity);
+    }
+
+    /**
+     * The customer adds one of the optional_items of the session.
+     *
+     * @link https://docs.stripe.com/payments/checkout/optional-items
+     *
+     * @param  string  $price  The ID of its price.
+     * @param  int|null  $quantity  How many of it, or null for what the session proposes.
+     */
+    public function addsOptionalItem(string $price, ?int $quantity = null): void
+    {
+        $this->checkout->takeOptional($this->id, $price, $quantity);
+    }
+
+    /**
+     * The customer pays in another currency, which every price needs in its currency_options. A customer whose email address has a
+     * part such as +location_FR sees the currency of that country without this, as in Stripe's test mode.
+     *
+     * @link https://docs.stripe.com/payments/currencies/localize-prices/manual-currency-prices
+     */
+    public function choosesCurrency(string $currency): void
+    {
+        $this->checkout->chooseCurrency($this->id, strtolower($currency));
+    }
+
+    /**
      * The customer fills in the page and pays, starts the subscription or saves the card. Authentication succeeds.
      *
      * @param  string|null  $card  The name of a test card or of a test bank account, such as pm_bacsDebit_success, a type that opens another page,
-     *                             such as klarna, or null when the page asks for none, such as for a free trial with
+     *                             such as klarna, the ID of a card that the page shows because its customer saved it, or null when the page asks for none, such as for a free trial with
      *                             payment_method_collection=if_required.
-     * @param  array{email?: string, name?: string, phone?: string, address?: array<string, string>, shipping?: array{name?: string, address: array<string, string>}, custom_fields?: array<string, string>}  $details  What they fill in.
-     *                                                                                                                                                                                                                  Only a session with shipping_address_collection takes the shipping address.
+     * @param  array{email?: string, name?: string, phone?: string, address?: array<string, string>, shipping?: array{name?: string, address: array<string, string>}, custom_fields?: array<string, string>, tax_id?: array{type: string, value: string}, individual_name?: string, business_name?: string}  $details  What they fill in.
+     *                                                                                                                                                                                                                                                                                                                 Only a session with shipping_address_collection takes the shipping address.
      *
      * @link https://docs.stripe.com/testing#cards
      */

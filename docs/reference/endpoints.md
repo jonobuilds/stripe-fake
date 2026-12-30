@@ -73,7 +73,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | `invoice_payments` | Retrieve, list |  |
 | `invoice_rendering_templates` | Retrieve, list, `archive`, `unarchive` | There are none, because only the Dashboard makes them. |
 | `credit_notes` | Create, retrieve, update, list, `preview`, `lines`, `void` | No PDF. |
-| `quotes` | Create, retrieve, update, list, `computed_upfront_line_items`, `line_items`, `accept`, `cancel`, `finalize` | No PDF. |
+| `quotes` | Create, retrieve, update, list, `computed_upfront_line_items`, `line_items`, `accept`, `cancel`, `finalize`, `pdf` | The PDF is a short one of the fake, not the design of Stripe. |
 | `billing_portal/configurations` | Create, retrieve, update, list |  |
 | `billing_portal/sessions` | Create |  |
 

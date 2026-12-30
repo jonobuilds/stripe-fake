@@ -32,6 +32,12 @@ final class PaymentMethod
     /** The customer approved a payment with it on the page of the provider. */
     public bool $isApproved = false;
 
+    /** The customer approved the next payment with it already, in a window over your page. */
+    public bool $isApprovedAhead = false;
+
+    /** The wallet that held the card: apple_pay, google_pay or null. */
+    public ?string $wallet = null;
+
     /** The bank that the customer named, for fpx. */
     public ?string $bank = null;
 
@@ -58,6 +64,9 @@ final class PaymentMethod
 
     /** The usage it was set up for: off_session, on_session, or null when it was not set up. */
     public ?string $setUpFor = null;
+
+    /** The end of the number that the bank gave to the renewed card. */
+    public ?string $renewedAs = null;
 
     public int $expiryMonth = 12;
 
@@ -119,7 +128,7 @@ final class PaymentMethod
     /** The same card always has the same one. */
     public function fingerprint(): string
     {
-        return substr(hash('sha256', $this->testCard), 0, 16);
+        return substr(hash('sha256', $this->testCard.$this->renewedAs), 0, 16);
     }
 
     /**
@@ -139,9 +148,22 @@ final class PaymentMethod
             'exp_year' => $this->expiryYear,
             'fingerprint' => $this->fingerprint(),
             'funding' => $funding,
-            'last4' => $last4,
+            'last4' => $this->renewedAs ?? $last4,
             'network' => $brand,
+            'wallet' => $this->inWallet(),
         ];
+    }
+
+    /**
+     * The number that the wallet has in its place is not known here.
+     *
+     * @link https://docs.stripe.com/api/payment_methods/object#payment_method_object-card-wallet
+     *
+     * @return array<string, mixed>|null
+     */
+    public function inWallet(): ?array
+    {
+        return $this->wallet === null ? null : [$this->wallet => new stdClass, 'dynamic_last4' => null, 'type' => $this->wallet];
     }
 
     /**
@@ -213,10 +235,10 @@ final class PaymentMethod
                 'payment_method_details' => ['card_present' => $this->generatedBy->charge($this, null, isSetup: true), 'type' => PaymentTypes::PRESENT],
                 'setup_attempt' => $this->generatedBy->setupAttempt,
             ],
-            'last4' => $last4,
+            'last4' => $this->renewedAs ?? $last4,
             'networks' => ['available' => [$brand], 'preferred' => null],
             'three_d_secure_usage' => ['supported' => true],
-            'wallet' => null,
+            'wallet' => $this->inWallet(),
             // The specification names three brands differently here.
             'display_brand' => ['amex' => 'american_express', 'diners' => 'diners_club', 'unionpay' => 'union_pay'][$brand] ?? $brand,
             'regulated_status' => 'unregulated',

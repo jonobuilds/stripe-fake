@@ -66,8 +66,31 @@ final readonly class Payouts implements Deadlines, Endpoints
         return new Response(200, $payout->toArray($version));
     }
 
-    /** @param  array<string, mixed>  $values */
-    private function make(int $amount, string $currency, string $bank, ?string $account, array $values): Record
+    /** One that Stripe made by itself. It is on its way at once, and names the money that is in it. Checked in Stripe test mode on 2026-12-30. */
+    public function payAutomatically(int $amount, string $currency, ?string $account): void
+    {
+        try {
+            $bank = $this->bank(null, $currency, $account);
+        } catch (StripeError) {
+            return; // The money stays until the account has a bank account for it.
+        }
+        $included = array_filter($this->library->records('balance_transaction', $account), fn (Record $one): bool => $one->text('currency') === $currency && $one->text('status') === 'available' && $one->text('payout') === null);
+        $payout = $this->make($amount, $currency, $bank->id, $account, ['description' => 'STRIPE PAYOUT', 'metadata' => [], 'method' => 'standard', 'source_type' => 'card'], [
+            'arrival_date' => intdiv(Clock::now(), 86400) * 86400, 'automatic' => true, 'reconciliation_status' => 'completed', 'status' => 'in_transit',
+        ]);
+        foreach ([...$included, $this->library->record('balance_transaction', (string) $payout->text('balance_transaction'), $account)] as $transaction) {
+            if ($transaction !== null) {
+                $transaction->values['payout'] = $payout->id;
+            }
+        }
+        $this->events->record('payout.reconciliation_completed', $payout);
+    }
+
+    /**
+     * @param  array<string, mixed>  $values
+     * @param  array<string, mixed>  $own  What is different about an automatic one.
+     */
+    private function make(int $amount, string $currency, string $bank, ?string $account, array $values, array $own = []): Record
     {
         $payout = $this->library->add(new Record('payout', Id::make('po'), $account, [
             ...$values,
@@ -82,6 +105,7 @@ final readonly class Payouts implements Deadlines, Endpoints
             'trace_id' => ['status' => 'pending', 'value' => null],
             'type' => 'bank_account',
         ]));
+        $payout->values = $own + $payout->values;
         $this->balance->add((string) $payout->text('balance_transaction'), 'payout', $payout->id, -$amount, $currency, $payout->text('description'), $account, true);
         $this->events->record('payout.created', $payout);
 
@@ -190,6 +214,9 @@ final readonly class Payouts implements Deadlines, Endpoints
     public function arrive(string $id): void
     {
         $payout = $this->waiting($id, 'pending', 'in_transit');
+        if ($payout->is('automatic')) {
+            $payout->values['status'] = 'paid'; // Its payout.updated does not say that this changed. Checked in Stripe test mode on 2026-12-30.
+        }
         $this->change($payout, 'payout.updated', [
             'status' => 'paid',
             'trace_id' => ['status' => 'supported', 'value' => strtoupper(substr(hash('sha256', $payout->id), 0, 24))],
@@ -242,12 +269,12 @@ final readonly class Payouts implements Deadlines, Endpoints
         return $this->library->record('payout', $id, $request->account()) ?? throw StripeError::noSuch(404, 'payout', $id, 'payout');
     }
 
-    /** The money arrives on the day that Stripe expects. */
+    /** The money arrives on the day that Stripe expects. That of an automatic payout takes six minutes in test mode, and some days in live mode. */
     public function deadlines(): array
     {
         return array_values(array_map(
-            fn (Record $payout): array => [$payout->number('arrival_date'), fn () => $this->arrive($payout->id)],
-            array_filter($this->library->everywhere('payout'), fn (Record $payout): bool => $payout->text('status') === 'pending'),
+            fn (Record $payout): array => [$payout->is('automatic') ? $payout->created + 360 : $payout->number('arrival_date'), fn () => $this->arrive($payout->id)],
+            array_filter($this->library->everywhere('payout'), fn (Record $payout): bool => in_array($payout->text('status'), ['pending', 'in_transit'], true)),
         ));
     }
 }

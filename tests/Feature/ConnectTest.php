@@ -241,6 +241,20 @@ describe('a transfer', function () {
             ->and(balanceOf($seller))->toBe([0, 0]);
     });
 
+    // https://docs.stripe.com/connect/separate-charges-and-transfers#reverse-transfers The error follows the documentation. Not checked in Stripe test mode.
+    it('cannot be reversed without reserves when the money is not there', function () {
+        $seller = $this->fake->connectAccount()->id;
+        shared([]);
+        $id = stripe()->transfers->create(['amount' => 1000, 'currency' => 'gbp', 'destination' => $seller])->id;
+        stripe()->accounts->createExternalAccount($seller, ['external_account' => ['object' => 'bank_account', 'country' => 'GB', 'currency' => 'gbp', 'account_number' => '00012345', 'routing_number' => '108800']]);
+        stripe()->payouts->create(['amount' => 700, 'currency' => 'gbp'], ['stripe_account' => $seller]);
+        $this->fake->connectedAccount($seller)->hasNoReserves();
+
+        expect(thrownBy(fn () => stripe()->transfers->createReversal($id, ['amount' => 301]))->getStripeCode())->toBe('balance_insufficient')
+            ->and(stripe()->transfers->retrieve($id)->amount_reversed)->toBe(0)
+            ->and(stripe()->transfers->createReversal($id, ['amount' => 300])->amount)->toBe(300);
+    });
+
     // https://docs.stripe.com/api/transfer_reversals/create#create_transfer_reversal-refund_application_fee "an amount proportional to the amount of the transfer reversed"
     it('gives back the fee of the payment that it came from', function () {
         $seller = $this->fake->connectAccount()->id;

@@ -27,6 +27,14 @@ $stripe->payout($payout->id)->fails('account_closed'); // the bank can send it b
 
 The [API reference](/reference/api/later#bank-failure-codes) lists every reason.
 
+Stripe can also pay out by itself. With `paysOutAutomatically`, it does so on every weekday while [time passes](/guide/time), or on the days of the payout schedule that your application sets:
+
+```php
+$stripe->paysOutAutomatically();
+
+$stripe->timePasses('1 week');
+```
+
 To pay other people from a financial account, see [Global Payouts](/guide/global-payouts).
 
 ## Top-ups
