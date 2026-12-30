@@ -94,7 +94,7 @@ final readonly class DashboardScreen
             $links .= '<a class="button'.($one === $section ? ' main" aria-current="page' : '')."\" href=\"?visit={$visit}&amp;section={$one}\">".Html::in($title).'</a>';
         }
 
-        return $this->section($account, $section, self::EXPRESS, $method, $form, $query, '<h1>'.Html::e($name).'</h1><nav class="actions" aria-label="Dashboard">'.$links.'</nav>'.($section === 'balances' ? $this->news($account) : ''), ($link->kind === 'login_link' ? '/express/' : '/setup/c/')."{$account->id}/{$link->id}?visit={$visit}&section={$section}");
+        return $this->section($account, $section, self::EXPRESS, $method, $form, $query, '<h1>'.Html::e($name).'</h1><nav class="actions" aria-label="'.Html::in('Dashboard').'">'.$links.'</nav>'.($section === 'balances' ? $this->news($account) : ''), ($link->kind === 'login_link' ? '/express/' : '/setup/c/')."{$account->id}/{$link->id}?visit={$visit}&section={$section}");
     }
 
     /**

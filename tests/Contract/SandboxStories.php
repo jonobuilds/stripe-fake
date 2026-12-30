@@ -339,6 +339,7 @@ final class SandboxStories
                 $story->tell('exempt', fn () => $of->create($ofCustomer()));
                 $story->tell('both', fn () => $of->create(['customer' => $customer] + $calculation()));
             }),
+            ...self::shares(),
             'places where tax is collected' => function (Story $story): void {
                 if (Version::isBefore('2024-06-20')) {
                     return; // They are newer.
@@ -384,6 +385,92 @@ final class SandboxStories
                 $story->tell('unknown code', fn () => $of->update(['defaults' => ['tax_code' => 'txcd_1']]));
                 $story->tell('unknown behaviour', fn () => $of->update(['defaults' => ['tax_behavior' => 'nonsense']]));
             },
+        ];
+    }
+
+    /**
+     * Taxes of a state, a county, a city and districts. The head office of the sandbox is in South San Francisco.
+     * Stripe allows 1,000 calculations a day in test mode, and these need about 30 for each API version.
+     *
+     * @return array<string, Closure(Story): void>
+     */
+    private static function shares(): array
+    {
+        [$goods, $clothes, $gift, $book] = ['txcd_99999999', 'txcd_30011000', 'txcd_00000000', 'txcd_10103000'];
+        $places = [
+            'San Francisco Bay' => ['line1' => '354 Oyster Point Blvd', 'city' => 'South San Francisco', 'state' => 'CA', 'postal_code' => '94080', 'country' => 'US'],
+            'New York City' => ['line1' => '350 5th Ave', 'city' => 'New York', 'state' => 'NY', 'postal_code' => '10118', 'country' => 'US'],
+            'Garden City' => ['line1' => '630 Old Country Rd', 'city' => 'Garden City', 'state' => 'NY', 'postal_code' => '11530', 'country' => 'US'],
+        ];
+        $told = fn (Closure $tell): Closure => function (Story $story) use ($tell, $places, $clothes, $book): void {
+            $story->inTheFake(function (StripeFake $fake) use ($story, $places, $clothes, $book): void {
+                $story->stripe->tax->settings->update(['head_office' => ['address' => $places['San Francisco Bay']]]);
+                $fake->chargesSalesTax('CA', 6, county: ['San Mateo' => 1.25], districts: [
+                    'San Mateo County Additional Transit District' => 0.5, 'San Mateo County Retail Transactions and Use Tax' => 0.5, 'San Mateo County Transit District' => 0.5,
+                    'San Mateo County Transportation Authority' => 0.5, 'South San Francisco Transactions and Use Tax' => 0.5,
+                    '2020 Peninsula Corridor Joint Powers Board Retail Transactions and Use Tax' => 0.125,
+                ]);
+                $fake->chargesTax(0, 'sales_tax', 'US', 'CA', taxCode: $book);
+                $fake->chargesTax(0, 'sales_tax', 'US', 'CA', taxCode: 'txcd_92010001'); // Shipping.
+                $fake->chargesSalesTax('NY', 4, county: ['New York' => 0], city: ['New York (New York)' => 4.5], districts: ['Metropolitan Commuter Transportation District (New York City)' => 0.375], in: 'New York');
+                $fake->chargesSalesTax('NY', 4, county: ['Nassau' => 4.25], districts: ['Metropolitan Commuter Transportation District (excluding New York City)' => 0.375], in: 'Garden City');
+                $fake->chargesSalesTax('NY', 0, taxCode: $clothes);
+                $fake->chargesSalesTax('NY', 0, city: ['New York (New York)' => 0], districts: ['Metropolitan Commuter Transportation District (New York City)' => 0], in: 'New York', taxCode: $clothes);
+            });
+            $tell($story);
+        };
+        $calculate = fn (Story $story, string $place, array $lines, array $more = [], array $customer = []) => $story->stripe->tax->calculations->create($more + [
+            'currency' => 'usd',
+            'line_items' => array_map(fn (array $line, int $number): array => ['amount' => $line[0], 'tax_code' => $line[1], 'tax_behavior' => $line[2] ?? 'exclusive', 'reference' => "line {$number}"], $lines, array_keys($lines)),
+            'customer_details' => $customer + ['address' => $places[$place], 'address_source' => 'shipping'],
+            'expand' => ['line_items.data.tax_breakdown'],
+        ]);
+
+        return [
+            'taxes of a state, a county, a city and districts' => $told(function (Story $story) use ($calculate, $places, $goods, $clothes, $gift, $book): void {
+                foreach (array_keys($places) as $place) {
+                    foreach ([55, 999, 1234, 98765] as $amount) {
+                        $story->tell("{$amount} in {$place}", fn () => $calculate($story, $place, [[$amount, $goods]]));
+                    }
+                    $story->tell("tax in the price in {$place}", fn () => $calculate($story, $place, [[3333, $goods, 'inclusive']]));
+                    $story->tell("a gift in {$place}", fn () => $calculate($story, $place, [[3333, $gift]]));
+                    $story->tell("an exempt customer in {$place}", fn () => $calculate($story, $place, [[3333, $goods]], customer: ['taxability_override' => 'customer_exempt']));
+                    $story->tell("reverse charge in {$place}", fn () => $calculate($story, $place, [[3333, $goods]], customer: ['taxability_override' => 'reverse_charge']));
+                }
+                $story->tell('a book', fn () => $calculate($story, 'San Francisco Bay', [[3333, $book]]));
+                $story->tell('clothes', fn () => $calculate($story, 'New York City', [[5000, $clothes]]));
+                Version::isBefore('2024-04-10') || $story->tell('from another state', fn () => $calculate($story, 'San Francisco Bay', [[3333, $goods]], ['ship_from_details' => ['address' => $places['New York City']]]));
+            }),
+            'taxes of several lines, of which a state exempts some' => $told(function (Story $story) use ($calculate, $goods, $clothes, $gift): void {
+                $sending = fn (int $amount): array => ['shipping_cost' => ['amount' => $amount, 'tax_code' => 'txcd_92010001'], 'expand' => ['line_items.data.tax_breakdown', 'shipping_cost.tax_breakdown']];
+                $made = $story->tell('mixed', fn () => $calculate($story, 'Garden City', [[5000, $goods], [5000, $clothes], [5000, $gift], [5000, $clothes, 'inclusive']]));
+                $story->tell('rounded together', fn () => $calculate($story, 'New York City', [[55, $goods], [155, $goods], [255, $goods], [355, $goods]]));
+                $story->tell('with shipping', fn () => $calculate($story, 'New York City', [[3333, $goods]], $sending(700)));
+                $story->tell('with shipping that is exempt', fn () => $calculate($story, 'San Francisco Bay', [[3333, $goods], [3333, $goods, 'inclusive']], $sending(700)));
+                $story->tell('its lines', fn () => $story->stripe->tax->calculations->allLineItems($made->id, ['expand' => ['data.tax_breakdown']]));
+                $sale = $story->tell('recorded', fn () => $story->stripe->tax->transactions->createFromCalculation(['calculation' => $made->id, 'reference' => 'order '.$made->id, 'expand' => ['line_items']]));
+                $story->tell('taken back', fn () => $story->stripe->tax->transactions->createReversal(['mode' => 'full', 'original_transaction' => $sale->id, 'reference' => 'back '.$made->id, 'expand' => ['line_items']]));
+            }),
+            'an invoice for which a state exempts some lines' => $told(function (Story $story) use ($places, $goods, $clothes): void {
+                $stripe = $story->stripe;
+                $customer = $story->customer();
+                $stripe->customers->update($customer, ['address' => $places['Garden City']]);
+                $draft = $stripe->invoices->create(['customer' => $customer, 'automatic_tax' => ['enabled' => true], 'currency' => 'usd', 'pending_invoice_items_behavior' => 'exclude']);
+                foreach ([[5000, $goods, 'exclusive'], [7000, $clothes, 'exclusive'], [3333, $clothes, 'inclusive']] as [$amount, $code, $behaviour]) {
+                    $stripe->invoiceItems->create(['customer' => $customer, 'invoice' => $draft->id, 'currency' => 'usd', 'amount' => $amount, 'tax_code' => $code, 'tax_behavior' => $behaviour]);
+                }
+                $bill = $story->tell('finalized', fn () => $stripe->invoices->finalizeInvoice($draft->id));
+                $rates = [];
+                foreach ($bill->total_taxes ?? $bill->total_tax_amounts as $tax) {
+                    $rates[] = $tax->tax_rate_details->tax_rate ?? $tax->tax_rate;
+                }
+                foreach (array_unique($rates) as $number => $rate) {
+                    $story->tell("tax rate {$number}", fn () => $stripe->taxRates->retrieve($rate));
+                }
+                $line = array_values(array_filter($bill->lines->data, fn ($line): bool => $line->amount === 7000))[0];
+                $paid = $stripe->invoices->pay($bill->id);
+                $story->tell('part credited', fn () => $stripe->creditNotes->create(['invoice' => $paid->id, 'lines' => [['type' => 'invoice_line_item', 'invoice_line_item' => $line->id, 'amount' => 1000]], 'credit_amount' => 1046]));
+            }),
         ];
     }
 
@@ -435,7 +522,7 @@ final class SandboxStories
     private static function methods(): array
     {
         $types = [
-            'cashapp' => ['usd', '2023-08-16'], 'zip' => ['usd', '2023-08-16'], 'kr_card' => ['krw', '2025-02-24.acacia'], 'fpx' => ['myr', '2023-08-16'],
+            'affirm' => ['usd', '2023-08-16'], 'cashapp' => ['usd', '2023-08-16'], 'zip' => ['usd', '2023-08-16'], 'kr_card' => ['krw', '2025-02-24.acacia'], 'fpx' => ['myr', '2023-08-16'],
             'upi' => ['inr', '2026-06-24.dahlia'], 'sunbit' => ['usd', '2026-06-24.dahlia'], 'scalapay' => ['eur', '2026-06-24.dahlia'], 'wero' => ['eur', '2026-12-16.endive'],
         ];
         $of = fn (string ...$types): array => [Version::isBefore('2026-09-30.endive') ? 'payment_method_types' : 'allowed_payment_method_types' => $types];

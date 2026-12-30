@@ -91,9 +91,7 @@ final class RedirectMethods
     ];
 
     /**
-     * Those of which only the whole amount can be captured. Korean cards and Sunbit were checked in Stripe test mode on 2026-12-30.
-     *
-     * @link https://docs.stripe.com/payments/affirm
+     * Those of which only the whole amount can be captured. Checked in Stripe test mode on 2026-12-30.
      */
     private const TAKEN_WHOLE = ['affirm', 'kr_card', 'sunbit'];
 
@@ -173,6 +171,7 @@ final class RedirectMethods
 
     /** What the error says when the customer does not approve the payment. Checked in Stripe test mode on 2026-12-29 and 2026-12-30. */
     private const REFUSALS = [
+        'affirm' => 'payment_intent_payment_attempt_failed',
         'afterpay_clearpay' => 'payment_intent_payment_attempt_failed',
         'alipay' => 'payment_intent_payment_attempt_failed',
         'bancontact' => 'payment_method_provider_decline',
@@ -421,6 +420,7 @@ final class RedirectMethods
             'code' => $code,
             ...match (true) {
                 $type === 'klarna' => ['decline_code' => 'klarna_payment_declined'],
+                $type === 'affirm' => ['decline_code' => 'affirm_checkout_canceled'],
                 $type === 'fpx' => ['decline_code' => $code],
                 $type === 'cashapp' => ['decline_code' => 'cashapp_customer_request_declined'],
                 in_array($type, ['wechat_pay', 'wero'], true) => ['decline_code' => 'partner_generic_decline'],
@@ -555,9 +555,9 @@ final class RedirectMethods
         $country = $isPaid ? $method->billingDetails->address()['country'] ?? null : null;
 
         return match ($method->type()) {
-            // Checked in Stripe test mode: afterpay_clearpay, alipay, bizum, blik, kakao_pay, multibanco, naver_pay, payco, pix, samsung_pay, satispay
+            // Checked in Stripe test mode: affirm, afterpay_clearpay, alipay, bizum, blik, kakao_pay, multibanco, naver_pay, payco, pix, samsung_pay, satispay
             // and twint on 2026-12-30, and the older ones on 2026-12-29. The rest follow the specification.
-            'affirm' => ['location' => null, 'reader' => null, 'transaction_id' => $later],
+            'affirm' => ['transaction_id' => $isPaid ? $transaction : null],
             'afterpay_clearpay' => ['order_id' => $isPaid ? substr($transaction, 0, 12) : null, 'reference' => null],
             'alipay' => ['fingerprint' => null, 'transaction_id' => null],
             'alma' => ['installments' => ['count' => 3], 'transaction_id' => $later],

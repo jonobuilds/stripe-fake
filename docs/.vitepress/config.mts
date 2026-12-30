@@ -3,7 +3,7 @@ import { defineConfig } from 'vitepress'
 const repository = 'https://github.com/jonobuilds/stripe-fake'
 
 // The release that these pages describe. Change it with every release, before the site is published.
-const version = '0.14.0'
+const version = '0.15.0'
 
 // Set DOCS_BASE to '/stripe-fake/' when the site is served from a folder, as GitHub Pages does.
 const base = process.env.DOCS_BASE ?? '/'
@@ -62,7 +62,7 @@ export default defineConfig({
       { text: 'Examples', link: '/examples/', activeMatch: '/examples/' },
       { text: 'Cheat sheet', link: '/reference/outcomes' },
       { text: 'API', link: '/reference/api/', activeMatch: '^/reference/api/' },
-      { text: `v${version}`, link: `${repository}/releases/tag/v${version}` },
+      { text: `v${version}`, link: `/reference/changelog#v${version.replaceAll('.', '-')}` },
     ],
     sidebar: [
       {
@@ -155,6 +155,7 @@ export default defineConfig({
           { text: 'Where Stripe surprises you', link: '/reference/differences' },
           { text: 'What it does not cover', link: '/reference/limits' },
           { text: 'Not confirmed against Stripe', link: '/reference/unconfirmed' },
+          { text: 'Changelog', link: '/reference/changelog' },
         ],
       },
     ],

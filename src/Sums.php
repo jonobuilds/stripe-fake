@@ -285,12 +285,15 @@ final readonly class Sums
      * The taxes on one amount.
      *
      * @param  list<Record>  $rates
-     * @param  string|null  $reason  Why automatic tax took one of these. Null when somebody else chose them.
+     * @param  list<string>|null  $reasons  Why automatic tax took each of these. Null when somebody else chose them.
      * @return list<array{rate: Record, amount: int, taxable: int, reason: string|null}>
      */
-    public static function taxesOn(int $amount, array $rates, ?string $reason = null): array
+    public static function taxesOn(int $amount, array $rates, ?array $reasons = null): array
     {
-        return $reason === null || $rates === [] ? self::taxes(['one' => $rates], ['one' => $amount])['one'] : self::rounded(['one' => ['rate' => $rates[0], 'reason' => $reason, 'amount' => $amount]])['one'];
+        return $reasons === null || $rates === [] ? self::taxes(['one' => $rates], ['one' => $amount])['one'] : self::rounded(['one' => [
+            'taxes' => array_map(fn (Record $rate, ?string $reason): array => ['rate' => $rate, 'reason' => $reason ?? $reasons[0] ?? 'standard_rated'], $rates, array_slice($reasons, 0, count($rates))),
+            'amount' => $amount,
+        ]])['one'];
     }
 
     /**
@@ -309,9 +312,9 @@ final readonly class Sums
             $found[self::SHIPPING] = [$automatic->onShipping($shipping['rate'], $lines === [] ? '' : $lines[0]->item->price->currency), $shipping['amount']];
         }
         $taxed = [];
-        foreach ($found as $id => [$tax, $amount]) {
-            if ($tax !== null) {
-                $taxed[$id] = $tax + ['amount' => $amount];
+        foreach ($found as $id => [$taxes, $amount]) {
+            if ($taxes !== null) {
+                $taxed[$id] = ['taxes' => $taxes, 'amount' => $amount];
             }
         }
 
@@ -327,22 +330,25 @@ final readonly class Sums
      *
      * @link https://docs.stripe.com/tax/calculating#rounding
      *
-     * @param  array<string, array{rate: Record, reason: string, amount: int}>  $lines
-     * @return array<string, list<array{rate: Record, amount: int, taxable: int, reason: string|null}>>
+     * @param  array<string, array{taxes: non-empty-list<array{rate: Record, reason: string}>, amount: int}>  $lines
+     * @return array<string, non-empty-list<array{rate: Record, amount: int, taxable: int, reason: string|null}>>
      */
-    private static function rounded(array $lines): array
+    public static function rounded(array $lines): array
     {
         $groups = $taxes = [];
-        foreach ($lines as $id => $line) {
-            $taxes[$id] = [['rate' => $line['rate'], 'amount' => 0, 'taxable' => 0, 'reason' => $line['reason']]];
-            if (in_array($line['reason'], Tax::TAXED, true)) {
-                $groups[$line['rate']->id.($line['amount'] < 0 ? '-' : '+')][$id] = $line['amount'];
+        foreach ($lines as $id => ['taxes' => $own, 'amount' => $amount]) {
+            $taxes[$id] = array_map(fn (array $tax): array => ['rate' => $tax['rate'], 'amount' => 0, 'taxable' => 0, 'reason' => $tax['reason']], $own);
+            $due = array_filter($own, fn (array $tax): bool => in_array($tax['reason'], Tax::TAXED, true));
+            $whole = self::PARTS + array_sum(array_map(fn (array $tax): int => $tax['rate']->is('inclusive') ? self::parts($tax['rate']) : 0, $due));
+            foreach ($due as $number => $tax) {
+                $key = $tax['rate']->id.($amount < 0 ? '-' : '+').$whole;
+                $groups[$key] ??= ['rate' => $tax['rate'], 'whole' => $whole, 'amounts' => [], 'numbers' => []];
+                $groups[$key]['amounts'][$id] = $amount;
+                $groups[$key]['numbers'][$id] = $number;
             }
         }
-        foreach ($groups as $amounts) {
-            $rate = $lines[array_key_first($amounts)]['rate'];
+        foreach ($groups as ['rate' => $rate, 'whole' => $whole, 'amounts' => $amounts, 'numbers' => $numbers]) {
             $parts = self::parts($rate);
-            $whole = self::PARTS + ($rate->is('inclusive') ? $parts : 0);
             $rest = self::shareOf(abs(array_sum($amounts)), $parts, $whole)[1];
             $isDown = $rest !== 0 && 2 * $rest < $whole;
             $group = array_map(fn (int $amount): int => self::divided($amount, $parts, $whole, $isDown), $amounts);
@@ -350,12 +356,12 @@ final readonly class Sums
             uasort($group, fn (int $one, int $other): int => abs($other) <=> abs($one));
             $place = 0;
             foreach ($group as $id => $tax) {
-                $taxes[$id] = [[
+                $taxes[$id][$numbers[$id]] = [
                     'rate' => $rate,
                     'amount' => $tax + ($place++ < abs($difference) ? $difference <=> 0 : 0),
                     'taxable' => $rate->is('inclusive') ? self::divided($amounts[$id], self::PARTS, $whole) : $amounts[$id],
-                    'reason' => $lines[$id]['reason'],
-                ]];
+                    'reason' => $taxes[$id][$numbers[$id]]['reason'],
+                ];
             }
         }
 

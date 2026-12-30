@@ -63,6 +63,15 @@ $stripe->chargesTax(10.35, 'sales_tax', 'US', state: 'WA', city: 'Seattle');
 $stripe->chargesTax(0, country: 'GB', taxCode: 'txcd_35010000'); // books
 ```
 
+In the United States, a state, a county, a city and districts can share a sales tax. Name them when your code reads `tax_breakdown` of a tax calculation, or when only some of them tax a product:
+
+```php
+$stripe->chargesSalesTax('NY', 4, county: ['Nassau' => 4.25], districts: ['Commuter District' => 0.375], in: 'Garden City');
+$stripe->chargesSalesTax('NY', 0, taxCode: 'txcd_30011000'); // clothes, which only the state exempts
+```
+
+An invoice shows their sum as one tax of 8.625%, as with Stripe. See [`chargesSalesTax()`](/reference/api/setup#charges-sales-tax).
+
 ### Where the customer is
 
 As at Stripe, the tax depends on where the customer is. Stripe looks at their shipping address, then their billing address, then their card. An address in the United States needs a postal code.

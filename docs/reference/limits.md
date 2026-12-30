@@ -25,12 +25,12 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 - Checkout converting a price to a currency that it has no `currency_options` for, as Adaptive Pricing does. The rates are Stripe's own.
 - Pages and files, such as Checkout, the customer portal, hosted invoices and PDFs, in a PHP test. Their addresses open on the [local server](/guide/local-server#pages-in-a-browser) only, and look different from Stripe's.
-- The pages in other languages keep what stripe-fake says about itself in English, such as the line at the top and the choice of what Stripe finds. The rest speaks [the languages of Stripe](/guide/local-server#languages).
+- What only you can change, such as a setting of the portal that is missing, stays in English on the pages in [other languages](/guide/local-server#languages). So do errors of the API, as at Stripe.
 - A subscription in Checkout by a bank account that waits for microdeposits. Stripe does not say how the subscription begins. A payment and a saved account work.
 - With the [stand-in for Stripe.js](/guide/card-forms#what-is-missing): some elements and methods, which are listed there. The script stops with an `IntegrationError` that names what is missing.
 - On the onboarding page of the local server: numbers that Stripe has no name for below `/v2`, such as the one of a person in Australia. The page takes them, and an account made with `/v2/core/accounts` does not show them.
 - The full Stripe Dashboard. A dashboard link opens the smaller one that Express accounts have, and its parts are there as [embedded components](/guide/card-forms#connect-components).
-- On the PDFs of the local server: letters of alphabets that are used less often, such as Bengali and Tamil. They become question marks. Arabic, Hebrew, Hindi, Thai, Greek, Cyrillic, Armenian and Georgian work, and the reader's own fonts show Chinese, Japanese and Korean.
+- On the PDFs of the local server: letters of a few alphabets, such as Cherokee, Syriac and traditional Mongolian. They become question marks. The others are in [the list of alphabets](/guide/local-server#alphabets).
 - What is in a file in a PHP test, and in one that Stripe makes. The local server keeps what your application uploads.
 
 ### Subscriptions and invoices
@@ -41,7 +41,8 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 ### Tax
 
-- The rates of any country, state or city, and which products are exempt. Your test says so with [`chargesTax()`](/reference/api/setup#charges-tax).
+- The rates of any country, state or city, and which products are exempt. Your test says so with [`chargesTax()`](/reference/api/setup#charges-tax), or with [`chargesSalesTax()`](/reference/api/setup#charges-sales-tax) for each state, county, city and district.
+- `tax_breakdown` of a line where your test did not name the places, or where you collect no tax. The test stops.
 - The state or city of an address in the United States, from its postal code alone. The test stops when a rate depends on it.
 - The place of a public IP address, until your test gives it with [`locatesIpAddress()`](/reference/api/setup#locates-ip-address).
 

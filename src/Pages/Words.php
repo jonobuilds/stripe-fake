@@ -7,7 +7,7 @@ namespace JonoBuilds\StripeFake\Pages;
 /**
  * The texts of the pages for customers in the languages of Stripe's Checkout and Elements, and of those for sellers in the languages of
  * Connect's embedded components. The files in words/ and in words/sellers/ have the same texts in the same places as their en.txt, a line
- * for each subject. What the fake says about itself stays in English, and so do errors of the API.
+ * for each subject. Only what a developer has to change stays in English, such as errors of the API.
  *
  * @internal
  *
@@ -22,7 +22,7 @@ final class Words
     /** Texts that are written another way in English, but mean the same. */
     private const SAME = [
         'Flat, building or floor' => 'Address line 2', 'City' => 'Town or city', 'State' => 'State or region', 'Tax ID (optional)' => 'Tax ID', 'Province' => 'State or region', 'Postal code' => 'Postcode', 'ZIP code' => 'Postcode',
-        'Country or region' => 'Country', 'Expiration date' => 'Expiry date', 'Select' => 'Choose', 'Select bank' => 'Choose', 'Payment method' => 'How to pay', 'Organization name' => 'Business name',
+        'Country or region' => 'Country', 'Expiration date' => 'Expiry date', 'Select' => 'Choose', 'Select bank' => 'Choose', 'Payment method' => 'How to pay', 'New payment method' => 'Add a payment method', 'Organization name' => 'Business name',
         'Your business name' => 'Business name', 'Your full name' => 'Full name', 'Street address' => 'Address', 'Refund' => 'Refunded',
         'Go back' => 'Back', 'Done' => 'Thank you', 'Your change was saved.' => 'Your details were saved.', 'This Checkout page was completed.' => 'Your order is complete.', 'Nobody paid in time.' => 'No money is taken now.',
         'Manage your billing' => 'Your billing', 'There is nothing to pay any more.' => 'You have paid already', 'Choose how long it is to be paused.' => 'For how long?', 'Type an amount, such as 25.00.' => 'This field is incomplete.',
