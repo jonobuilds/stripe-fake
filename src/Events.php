@@ -222,9 +222,6 @@ final class Events
         if ($name !== null) {
             $this->record("payment_intent.{$name}", $payment);
         }
-        if ($payment->status === 'requires_capture' && $payment->latestCharge?->type() === 'cashapp') { // Stripe sends this one twice. Checked in Stripe test mode on 2026-12-30.
-            $this->record("payment_intent.{$name}", $payment);
-        }
         if (! $isByCard && $payment->status !== 'canceled') { // Stripe then only sends the event of the payment. Checked in Stripe test mode on 2026-12-28.
             $this->charge($payment);
         }

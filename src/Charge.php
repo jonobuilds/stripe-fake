@@ -354,13 +354,14 @@ final class Charge
     }
 
     /**
-     * Money that was held but never taken counts as refunded before 2025-03-31.basil. Checked in Stripe test mode on 2026-12-28 with 2023-08-16.
+     * Money that was held but never taken counts as refunded before 2025-03-31.basil. Checked in Stripe test mode on 2026-12-28 with 2023-08-16,
+     * and for Cash App on 2026-12-30.
      *
      * @link https://docs.stripe.com/changelog/basil/2025-03-31/remove-refund-from-partial-capture-and-payment-cancellation-flow
      */
     public function released(ApiVersion $version): int
     {
-        if ($this->hasFailed() || ! PaymentTypes::isCard($this->type())) {
+        if ($this->hasFailed() || (! PaymentTypes::isCard($this->type()) && $this->type() !== 'cashapp')) {
             return 0;
         }
         $isOver = in_array($this->payment->status, ['succeeded', 'canceled'], true);

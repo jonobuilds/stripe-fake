@@ -69,3 +69,54 @@ it('knows tax codes', function () {
         ->and(stripe()->taxCodes->all(['limit' => 3])->has_more)->toBeTrue()
         ->and(thrownBy(fn () => stripe()->products->create(['name' => 'Mug', 'tax_code' => 'txcd_1']))->getStripeParam())->toBe('tax_code');
 });
+
+/** @return array<string, mixed> */
+function takeBack(string $sale, array $how): array
+{
+    return $how + ['original_transaction' => $sale, 'reference' => 'back_'.bin2hex(random_bytes(4)), 'expand' => ['line_items']];
+}
+
+// Checked in Stripe test mode on 2026-12-30.
+it('takes a tax transaction back bit by bit', function () {
+    $this->fake->chargesTax(20);
+    $transactions = stripe()->tax->transactions;
+    $sale = $transactions->createFromCalculation(['calculation' => calculate()->id, 'reference' => 'order_2'])->id;
+    $lines = $transactions->createReversal(takeBack($sale, ['mode' => 'partial', 'flat_amount' => -850]))->line_items->data;
+
+    expect(array_sum(array_map(fn ($line): int => $line->amount + ($line->tax_behavior === 'exclusive' ? $line->amount_tax : 0), $lines)))->toBe(-850)
+        ->and(thrownBy(fn () => $transactions->createReversal(takeBack($sale, ['mode' => 'partial', 'flat_amount' => -851])))->getStripeParam())->toBe('flat_amount')
+        ->and(thrownBy(fn () => $transactions->createReversal(takeBack($sale, ['mode' => 'full'])))->getStripeParam())->toBe('original_transaction');
+    $transactions->createReversal(takeBack($sale, ['mode' => 'partial', 'flat_amount' => -850]));
+    expect(thrownBy(fn () => $transactions->createReversal(takeBack($sale, ['mode' => 'partial', 'flat_amount' => -1])))->getStripeParam())->toBe('flat_amount');
+});
+
+it('checks what a calculation is about', function (array $more, string $param) {
+    $this->fake->chargesTax(20);
+
+    expect(thrownBy(fn () => calculate($more))->getStripeParam())->toBe($param);
+})->with([
+    'the same reference twice' => [['line_items' => [['amount' => 1, 'reference' => 'mug'], ['amount' => 2, 'reference' => 'mug']]], 'line_items[1][reference]'],
+    'less than nothing' => [['line_items' => [['amount' => -1, 'reference' => 'mug']]], 'line_items[0][amount]'],
+    'no source of the address' => [['customer_details' => ['address' => ['country' => 'GB']]], 'customer_details[address_source]'],
+    'no postal code in the US' => [['customer_details' => ['address' => ['country' => 'US', 'state' => 'CA'], 'address_source' => 'billing']], 'customer_details[address][postal_code]'],
+    'no such country' => [['customer_details' => ['address' => ['country' => 'QQ'], 'address_source' => 'billing']], 'customer_details[address][country]'],
+]);
+
+it('records a calculation once', function () {
+    $this->fake->chargesTax(20);
+    $id = calculate()->id;
+    $record = fn (string $reference) => stripe()->tax->transactions->createFromCalculation(['calculation' => $id, 'reference' => $reference]);
+    $record('order_3');
+
+    expect(thrownBy(fn () => $record('order_4'))->getStripeParam())->toBe('calculation');
+});
+
+it('refuses registrations that cannot be', function (array $registration, string $param) {
+    onlySince('2024-06-20');
+
+    expect(thrownBy(fn () => stripe()->tax->registrations->create($registration + ['active_from' => 'now']))->getStripeParam())->toBe($param);
+})->with([
+    'a state without a sales tax' => [['country' => 'US', 'country_options' => ['us' => ['state' => 'OR', 'type' => 'state_sales_tax']]], 'country_options[us][state]'],
+    'no state' => [['country' => 'US', 'country_options' => ['us' => ['state' => 'QQ', 'type' => 'state_sales_tax']]], 'country_options[us][state]'],
+    'another country' => [['country' => 'US', 'country_options' => ['gb' => ['type' => 'standard']]], 'country_options[gb]'],
+]);

@@ -618,7 +618,7 @@ final class SetupIntents implements Endpoints
         $hasCode = match ($namedBy) {
             null => true,
             'allowed_payment_method_types' => $params->boolean('confirm'),
-            default => $isNamed,
+            default => $isNamed && $type !== 'oxxo',
         };
 
         throw StripeError::cannotSave($type, $usage, $hasCode ? 'setup_intent_invalid_parameter' : null, $isNamed ? 'payment_method_types' : null);

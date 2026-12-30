@@ -609,7 +609,7 @@ final class Story
      */
     private function about(iterable $events): array
     {
-        $found = [];
+        $found = $held = [];
         foreach ($events as $event) {
             $object = $event->data->object;
             // Stripe writes events for its newest API version, in which a refund names its customer.
@@ -621,6 +621,10 @@ final class Story
             // The first settings of an account, which it only gets once at Stripe.
             $isLeftOut = $isLeftOut || ($event->type === 'tax.settings.updated' && isset($event->data->previous_attributes['status']));
             $isLeftOut = $isLeftOut || $event->type === 'refund.updated' || (in_array($event->type, ['refund.created', 'refund.failed'], true) && Version::isBefore('2024-10-28.acacia'));
+            if ($event->type === 'payment_intent.amount_capturable_updated' && in_array('cashapp', $object->payment_method_types ?? $object->allowed_payment_method_types ?? [], true)) { // Stripe sends it once or twice.
+                $isLeftOut = $isLeftOut || isset($held[$id]);
+                $held[$id] = true;
+            }
             if (! $isMet || $isLeftOut || in_array($event->type, self::EARLY, true)) {
                 continue;
             }

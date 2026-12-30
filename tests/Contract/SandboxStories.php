@@ -31,7 +31,7 @@ final class SandboxStories
         return [
             'webhook endpoint' => function (Story $story): void {
                 $of = $story->stripe->webhookEndpoints;
-                $made = $story->tell('created', fn () => $of->create(['url' => 'https://example.com/webhooks', 'enabled_events' => ['charge.succeeded', 'invoice.paid'], 'description' => self::NAME, 'metadata' => ['a' => 'b'], 'api_version' => '2023-10-16']));
+                $made = $story->tell('created', fn () => $of->create(['url' => 'https://example.com/webhooks', 'enabled_events' => ['charge.succeeded', 'invoice.paid'], 'description' => self::NAME, 'metadata' => ['a' => 'b'], 'api_version' => '2023-08-16']));
                 $story->tell('found', fn () => $of->retrieve($made->id));
                 $story->tell('listed', fn () => $of->all(['limit' => 1])->data[0]);
                 $story->tell('changed', fn () => $of->update($made->id, ['url' => 'https://example.com/other', 'enabled_events' => ['*'], 'description' => '', 'metadata' => ['a' => '', 'c' => 'd']]));
@@ -84,7 +84,7 @@ final class SandboxStories
             'domain for wallets' => function (Story $story): void {
                 $of = $story->stripe->paymentMethodDomains;
                 $name = 'stripe-fake-'.bin2hex(random_bytes(6)).'.example.com';
-                $told = fn ($domain): array => ['domain_name' => 'name'] + array_diff_key($domain->toArray(), ['id' => 1, 'created' => 1]);
+                $told = fn ($domain): array => ['domain_name' => 'name'] + array_diff_key($domain->toArray(), ['id' => 1, 'created' => 1] + (Version::isBefore('2024-06-20') ? ['amazon_pay' => 1, 'klarna' => 1] : [])); // Stripe has these before its specification does.
                 $made = $of->create(['domain_name' => $name]);
                 $story->tell('created', fn () => $told($made));
                 $story->tell('found', fn () => $told($of->retrieve($made->id)));
@@ -117,8 +117,8 @@ final class SandboxStories
                 $story->tell('as the parent has it', fn () => $told($of->update($made->id, ['klarna' => $prefers('none')])));
                 $story->tell('off', fn () => $told($of->update($made->id, ['active' => false])));
                 $story->tell('changed when off', fn () => $told($of->update($made->id, ['name' => 'Off'])));
-                $story->tell('the first one', fn () => array_values(array_map(fn ($one): array => array_diff_key($told($one), ['klarna' => 1]), array_filter($of->all(['limit' => 100])->data, fn ($one): bool => $one->is_default))));
-                $story->tell('the first one, off', fn () => $of->update(array_values(array_filter($of->all(['limit' => 100])->data, fn ($one): bool => $one->is_default))[0]->id, ['active' => false]));
+                $story->tell('the first one', fn () => array_values(array_map(fn ($one): array => array_diff_key($told($one), ['klarna' => 1]), array_filter($of->all()->data, fn ($one): bool => $one->is_default))));
+                $story->tell('the first one, off', fn () => $of->update(array_values(array_filter($of->all()->data, fn ($one): bool => $one->is_default))[0]->id, ['active' => false]));
                 $story->tell('no name', function () use ($of, $told, $story): array {
                     $made = $of->create();
                     $story->remove(fn () => $of->update($made->id, ['active' => false]));
@@ -129,7 +129,7 @@ final class SandboxStories
                 $story->tell('unknown parent', fn () => $of->create(['parent' => 'pmc_doesNotExist']));
                 $story->tell('unknown', fn () => $of->retrieve('pmc_doesNotExist'));
             },
-            'balance settings' => function (Story $story): void {
+            ...(Version::has('BalanceSettings', 'update') ? ['balance settings' => function (Story $story): void {
                 $of = $story->stripe->balanceSettings;
                 $back = fn () => $of->update(['payments' => ['payouts' => ['schedule' => ['interval' => 'daily'], 'minimum_balance_by_currency' => ''], 'settlement_timing' => ['delay_days_override' => '']]]);
                 $story->remove($back);
@@ -167,7 +167,7 @@ final class SandboxStories
                     $story->tell($name, fn () => $told($of->update(['payments' => $change])));
                 }
                 $story->tell('found afterwards', fn () => $told($of->retrieve()));
-            },
+            }, ] : []),
         ];
     }
 
