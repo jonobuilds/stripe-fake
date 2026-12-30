@@ -30,7 +30,6 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - Pages and files, such as Checkout, the customer portal, hosted invoices and PDFs, in a PHP test. Their addresses open on the [local server](/guide/local-server#pages-in-a-browser) only, and look different from Stripe's.
 - On the Checkout page of the local server: other languages, and verifying a US bank account by microdeposits. A bank account there is always verified at once.
 - With the [stand-in for Stripe.js](/guide/card-forms#what-is-missing): some elements and methods, which are listed there. The script stops with an `IntegrationError` that names what is missing.
-- In the customer portal of the local server: pausing a subscription. Stripe does it with the `pause_schedules` of a subscription schedule, which the fake does not have and refuses.
 - On the onboarding page of the local server: an account made with `/v2/core/accounts` does not keep every number that Stripe asks for later. The page takes it, and the account goes on.
 - Some [embedded components of Connect](/guide/card-forms#connect-components), which are listed there, and the full Stripe Dashboard. A dashboard link opens the smaller one that Express accounts have.
 - On the PDFs of the local server: alphabets that go from right to left or join their letters, such as Arabic, Hebrew, Hindi and Thai. The rules for that are too much for a test page, so they become question marks. The reader's own fonts show Chinese, Japanese and Korean.
