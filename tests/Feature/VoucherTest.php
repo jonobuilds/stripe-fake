@@ -10,6 +10,10 @@ beforeEach(function () {
     $this->fake = StripeFake::install();
 });
 
+afterEach(function () {
+    Time::$frozenAt = null;
+});
+
 // Checked in Stripe test mode on 2026-12-30 for OXXO. https://docs.stripe.com/api/payment_intents/create#create_payment_intent-payment_method_options-boleto-expires_after_days
 it('has vouchers that are good until the end of a day', function (string $type, string $currency, array $options, string $detail, string $end) {
     Time::$frozenAt = gmmktime(17, 42, 22, 12, 30, 2026);
