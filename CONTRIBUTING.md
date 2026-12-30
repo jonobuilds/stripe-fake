@@ -22,6 +22,8 @@ The [API reference](https://jonobuilds.github.io/stripe-fake/reference/api/) is 
 
 With every release, set `version` in `docs/.vitepress/config.mts`, which the site shows in its menu, and add the release notes to the top of `docs/reference/changelog.md`. The version in the menu links to them there.
 
+The Docs workflow publishes the site, and runs by hand from `main`. When `main` already describes work that is not released, give it the commit or branch whose pages to build.
+
 A page about a topic goes in `docs/guide`. Write it for somebody who reads that page only: begin with an introduction, then show a short example before the details.
 
 ## Local server
@@ -94,5 +96,7 @@ Events are read from Stripe's Events API, so no public webhook address is needed
 The stories about automatic tax are skipped unless the account has Stripe Tax with a registration in the United Kingdom only.
 
 Some stories change settings, or need an account in the United States. They read the key of a [sandbox](https://docs.stripe.com/sandboxes) of its own from `STRIPE_SANDBOX_TEST_KEY`, and are skipped without it. Don't use an account whose settings matter: they change its webhook endpoints, payment method settings, balance settings, tax settings and tax registrations. The sandbox needs Stripe Tax with a head office in the United States, and registrations in California and New York. The head office has to be in South San Francisco, because it decides the names of some taxes. Run these stories one at a time.
+
+Payment methods of other countries are compared in sandboxes in Japan, Singapore, Australia and France, with the keys `STRIPE_SANDBOX_JP_TEST_KEY`, `STRIPE_SANDBOX_SG_TEST_KEY`, `STRIPE_SANDBOX_AU_TEST_KEY` and `STRIPE_SANDBOX_FR_TEST_KEY`. The stories of a country are skipped without its key. Switch on every payment method in the settings of these sandboxes first. The stories change no settings, so several can run at once.
 
 They do not check connected accounts, which were compared by hand below `/v2`, nor application fees and transfers, which were compared by hand too, card payments that stay `processing`, an expired authorisation, which takes days, a failed connection or a rate limit.

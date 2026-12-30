@@ -177,7 +177,9 @@ final class Vault
         }
         $method = $this->makeCard($type, $account);
         $method->bank = $bank;
-        $method->holder = $type === 'payto' ? self::payTo($params) : null;
+        if ($type === 'payto') {
+            [$method->holder, $method->testsPayTo] = self::payTo($params);
+        }
         $method->billingDetails = $details;
 
         return $method;
@@ -186,19 +188,32 @@ final class Vault
     /**
      * How a customer in Australia is found: by a PayID, or by one of Stripe's test accounts.
      *
-     * @link https://docs.stripe.com/billing/subscriptions/payto#test-your-integration
+     * @link https://docs.stripe.com/billing/subscriptions/payto?api-integration=subscription#test-your-integration
      *
-     * @return array<string, string|null>
+     * @return array{array<string, string|null>, string} With what they do in Stripe test mode.
      */
     private static function payTo(Parameters $params): array
     {
         $given = $params->nested('payto', ['account_number', 'bsb_number', 'pay_id']);
         $number = $given->string('account_number');
-        if ($number !== null && ! in_array($number, ['000123456', '222222227', '333333335', '333333337', '444444447', '666666667'], true)) {
-            throw $given->unsupported('an account number that is none of https://docs.stripe.com/billing/subscriptions/payto#test-your-integration');
+        if ($number !== null && ! isset(RedirectMethods::PAYTO_ACCOUNTS[$number])) {
+            throw $given->unsupported('an account number that is none of https://docs.stripe.com/billing/subscriptions/payto?api-integration=subscription#test-your-integration');
+        }
+        $payId = $given->string('pay_id');
+        if ($number === null && $payId === null) { // Checked in Stripe test mode on 2026-12-30, like the rest about a PayID.
+            throw StripeError::rule('PayTo needs a pay_id, or a bsb_number with an account_number.', code: 'parameter_missing');
+        }
+        if ($number === null && filter_var($payId, FILTER_VALIDATE_EMAIL) === false && preg_match('/^\\+?[0-9() -]{6,}$/', (string) $payId) !== 1) {
+            throw StripeError::rule('The PayTo pay_id must be a phone number or email.', code: 'payment_method_invalid_parameter');
+        }
+        if ($number === null && preg_match('/\\+('.implode('|', RedirectMethods::PAYTO_ACCOUNTS).')@/', (string) $payId, $found) !== 1) {
+            throw StripeError::rule('Stripe test mode only knows a pay_id such as ada+succeed@example.com. The others are in https://docs.stripe.com/payments/payto/accept-a-payment?payment-ui=direct-api#web-test-integration.', code: 'payment_method_invalid_parameter_testmode');
         }
 
-        return ['bsb_number' => $given->string('bsb_number'), 'last4' => $number === null ? null : substr($number, -4), 'pay_id' => $given->string('pay_id')];
+        return [
+            ['bsb_number' => $given->string('bsb_number'), 'last4' => $number === null ? null : substr($number, -4), 'pay_id' => $payId],
+            $number === null ? $found[1] : RedirectMethods::PAYTO_ACCOUNTS[$number],
+        ];
     }
 
     /** The cash that a customer has with Stripe. */

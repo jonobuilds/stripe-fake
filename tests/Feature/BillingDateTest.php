@@ -103,11 +103,12 @@ it('refuses a billing date that does not fit', function (array $extra, ?string $
 it('bills a part of a period between a trial and a billing date', function () {
     $day = time() + 5 * DAY;
     $subscription = stripe()->subscriptions->create(atSeven(['billing_cycle_anchor' => $day, 'trial_period_days' => 3]));
-    expect([$subscription->status, $subscription->billing_cycle_anchor, periodOf($subscription)[1]])->toBe(['trialing', $day, time() + 3 * DAY]);
+    $trialEnd = $subscription->start_date + 3 * DAY; // Not from time(), because a second can pass in between.
+    expect([$subscription->status, $subscription->billing_cycle_anchor, periodOf($subscription)[1]])->toBe(['trialing', $day, $trialEnd]);
 
     $this->fake->subscription($subscription->id)->trialEnds();
 
-    expect(periodOf(again($subscription)))->toBe([time() + 3 * DAY, $day])
+    expect(periodOf(again($subscription)))->toBe([$trialEnd, $day])
         ->and(thrownBy(fn () => stripe()->subscriptions->create(atSeven(['billing_cycle_anchor' => $day, 'trial_period_days' => 6])))->getStripeParam())->toBe('trial_end');
 });
 

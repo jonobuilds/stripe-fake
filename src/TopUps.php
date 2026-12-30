@@ -7,6 +7,7 @@ namespace JonoBuilds\StripeFake;
 use Closure;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
+use stdClass;
 
 /**
  * Money that you add to your Stripe balance from a bank account.
@@ -43,7 +44,10 @@ final readonly class TopUps implements Deadlines, Endpoints
     {
         $balance = self::balance($request, 'destination_balance');
         $given = Input::read($request->without('destination_balance'), $version, 'POST '.self::PATH);
-        foreach (['payment_method', 'payment_method_options', 'source'] as $name) {
+        if (isset($given['source'], $given['payment_method'])) {
+            throw StripeError::refusedValue('A top-up takes a source or a payment_method, not both.');
+        }
+        foreach (['payment_method', 'payment_method_options'] as $name) {
             if (isset($given[$name])) {
                 throw UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter");
             }
@@ -54,19 +58,60 @@ final readonly class TopUps implements Deadlines, Endpoints
         if (is_string($given['statement_descriptor'] ?? null) && strlen($given['statement_descriptor']) > 15) {
             throw StripeError::rule('The statement descriptor of a top-up can have 15 characters.', 'statement_descriptor');
         }
+        $source = is_string($given['source'] ?? null) ? self::bankAccount($given['source']) : null;
         $topUp = $this->library->add(new Record('topup', Id::make('tu'), $request->account(), [
             ...$given,
             'expected_availability_date' => (intdiv(Clock::now(), 86400) + 5) * 86400,
             'initiated_by' => 'user',
             'metadata' => Metadata::merge([], is_array($given['metadata'] ?? null) ? $given['metadata'] : []),
-            'payment_method' => Id::make('pm'),
-            'payment_method_options' => ['us_bank_account' => ['network' => 'ach']],
+            'payment_method' => $source === null ? Id::make('pm') : null,
+            'payment_method_options' => $source === null ? ['us_bank_account' => ['network' => 'ach']] : null,
+            'source' => $source,
             'status' => 'pending',
             '_balance' => $balance,
         ]));
         $this->events->record('topup.created', $topUp);
 
         return new Response(200, $topUp->toArray($version));
+    }
+
+    /**
+     * The bank account that an application names with a token. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @return array<string, mixed>
+     */
+    private static function bankAccount(string $token): array
+    {
+        if ($token === 'btok_us') {
+            throw StripeError::rule('The bank account of a top-up has to be verified, and that of btok_us is not.', null, 'bank_account_declined');
+        }
+        if ($token !== 'btok_us_verified') {
+            throw StripeError::noSuch(400, 'source', $token, 'source');
+        }
+        $bank = ExternalAccounts::testBank();
+
+        return [
+            'id' => Id::make('src'),
+            'object' => 'source',
+            'ach_debit' => array_intersect_key($bank, ['bank_name' => 1, 'country' => 1, 'fingerprint' => 1, 'last4' => 1, 'routing_number' => 1]) + ['type' => $bank['account_holder_type']],
+            'allow_redisplay' => 'unspecified',
+            'amount' => null,
+            'client_secret' => Id::make('src_client_secret'),
+            'code_verification' => ['attempts_remaining' => 3, 'status' => 'succeeded'],
+            'created' => Clock::now(),
+            'currency' => $bank['currency'],
+            'flow' => 'code_verification',
+            'livemode' => false,
+            'metadata' => new stdClass,
+            'owner' => [
+                'address' => ['city' => null, 'country' => $bank['country'], 'line1' => null, 'line2' => null, 'postal_code' => null, 'state' => null],
+                'email' => null, 'name' => $bank['account_holder_name'], 'phone' => null, 'verified_address' => null, 'verified_email' => null, 'verified_name' => null, 'verified_phone' => null,
+            ],
+            'statement_descriptor' => null,
+            'status' => 'chargeable',
+            'type' => 'ach_debit',
+            'usage' => 'reusable',
+        ];
     }
 
     private function retrieve(RecordedRequest $request, ApiVersion $version, string $id): Response

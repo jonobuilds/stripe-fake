@@ -161,7 +161,7 @@ final class Charge
         private ?array $failure = null,
         private readonly bool $isDelayed = false,
     ) {
-        $this->id = Id::make(PaymentTypes::isCard($card->type()) ? 'ch' : 'py');
+        $this->id = Id::make(PaymentTypes::isCard($card->type()) || $card->type() === 'mobilepay' ? 'ch' : 'py');
         $this->savedMandate = $payment->mandate;
         $this->mandate = $payment->mandate ?? Id::make('mandate');
         $this->acceptance = $payment->acceptance;
@@ -265,7 +265,7 @@ final class Charge
     /** Whether the money comes from a bank by itself, and is not taken at once. */
     private function isDelivered(): bool
     {
-        return PaymentTypes::isDebit($this->type()) || $this->type() === PaymentTypes::CASH;
+        return PaymentTypes::isDebit($this->type()) || in_array($this->type(), [PaymentTypes::CASH, 'payto'], true);
     }
 
     /** The money of a bank payment is on its way until it is there, or until the payment is canceled. */
@@ -438,12 +438,12 @@ final class Charge
                     ),
                     PaymentTypes::isDebit($this->type()) => TestBankAccounts::charge($this->card, $this->mandate, $this->created, isRefused: $this->hasFailed() && $this->refusal() !== null, isOver: $isCaptured || $this->failureBalanceTransaction !== null),
                     $this->type() === PaymentTypes::CASH => new stdClass,
-                    RedirectMethods::isKnown($this->type()) => RedirectMethods::charge($this->card, substr(hash('sha256', $this->id), 0, 32), ! $this->hasFailed(), $isCaptured),
+                    RedirectMethods::isKnown($this->type()) => RedirectMethods::charge($this->card, substr(hash('sha256', $this->id), 0, 32), ! $this->hasFailed(), $isCaptured, $this->mandate),
                     default => $this->cardDetails(),
                 },
                 'type' => $this->type(),
             ],
-            'radar_options' => new stdClass,
+            ...($this->type() === 'mobilepay' ? [] : ['radar_options' => new stdClass]), // Checked in Stripe test mode on 2026-12-30.
             'receipt_email' => $this->receiptEmail,
             'receipt_number' => null,
             'receipt_url' => $isPaid ? "https://pay.stripe.com/receipts/payment/{$this->id}" : null,
@@ -468,13 +468,13 @@ final class Charge
 
     /**
      * Money that was held but never taken counts as refunded before 2025-03-31.basil. Checked in Stripe test mode on 2026-12-28 with 2023-08-16,
-     * and for Cash App on 2026-12-30.
+     * and for Alma and Cash App on 2026-12-30. The money that MobilePay held does not count.
      *
      * @link https://docs.stripe.com/changelog/basil/2025-03-31/remove-refund-from-partial-capture-and-payment-cancellation-flow
      */
     public function released(ApiVersion $version): int
     {
-        if ($this->hasFailed() || (! PaymentTypes::isCard($this->type()) && $this->type() !== 'cashapp')) {
+        if ($this->hasFailed() || (! PaymentTypes::isCard($this->type()) && ! in_array($this->type(), ['alma', 'cashapp'], true))) {
             return 0;
         }
         $isOver = in_array($this->payment->status, ['succeeded', 'canceled'], true);
@@ -507,10 +507,13 @@ final class Charge
     /**
      * @link https://docs.stripe.com/api/charges/object#charge_object-outcome
      *
-     * @return array<string, mixed>
+     * @return array<string, mixed>|null
      */
-    private function outcome(): array
+    private function outcome(): ?array
     {
+        if ($this->type() === 'payto' && $this->status() === 'pending') { // Checked in Stripe test mode on 2026-12-30.
+            return null;
+        }
         $reason = $this->failure === null ? null : $this->failure['decline_code'] ?? $this->failure['code'];
         if ($reason === 'payment_intent_payment_attempt_expired') { // Of a voucher. Checked in Stripe test mode on 2026-12-30.
             $reason = 'generic_decline';
