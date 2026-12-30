@@ -189,12 +189,12 @@ final class StripeFake
         $catalogueImports = new CatalogueImports($moneyObjects, $thinEvents);
         $claimableSandboxes = new ClaimableSandboxes($moneyObjects);
         $signals = new Signals($library, $thinEvents);
-        $identity = new Identity($library, $events);
+        $files = new Files($library, $events);
+        $identity = new Identity($library, $events, $files);
         $issuing = new Issuing($library, $events);
         $issuedPurchases = new IssuedPurchases($library, $events, $issuedMoney, new IssuingRules);
         $climate = new Climate($library, $events, $balance);
-        $connections = new FinancialConnections($library, $events);
-        $files = new Files($library, $events);
+        $connections = new FinancialConnections($library, $events, $vault);
         $reports = new Reports($library, $events, $files);
         $terminalUpdates = new TerminalUpdates($library, $events);
         $readerActions = new ReaderActions($library, $events, $paymentIntents, $setupIntents, $refunds);
@@ -237,7 +237,7 @@ final class StripeFake
             $meters,
             new MeterEvents($meters, $library),
             new TestClocks($library, $events, $vault, $billing, $timePassing),
-            new PaymentMethods($vault, $events, $billing),
+            new PaymentMethods($vault, $events, $billing, $connections),
             $setupIntents,
             new Products($catalogue, $events),
             new Prices($catalogue, $events),
@@ -329,7 +329,7 @@ final class StripeFake
             new Outbox($library, $events, $thinEvents),
             new Pages($library, $billing, $checkout, $paymentLinks, $paymentIntents, $setupIntents, $events, $inside, new Onboarding($library, $accounts, $coreAccounts)),
             new StripeJs($library, $vault, $paymentIntents, $setupIntents, $inside, new CheckoutElements($library, $checkout)),
-            new Calendar(new Clock, [$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), $sharedTokens, $quotes, $disputes, $balance, $payouts, $topUps, $issuedPurchases, $reports, $flows, $credits]),
+            new Calendar(new Clock, [$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), $sharedTokens, $quotes, $disputes, $balance, $payouts, $topUps, $issuedPurchases, $connections, $reports, $flows, $credits]),
             $timePassing,
             $requestFailures,
             $previous,
@@ -773,6 +773,18 @@ final class StripeFake
     }
 
     /**
+     * Makes a verification flow, as people do in the dashboard, and returns its ID for the verification_flow parameter of a session.
+     *
+     * @link https://docs.stripe.com/identity/verification-flows
+     *
+     * @param  array{document?: array<string, mixed>, email?: array<string, mixed>, id_number?: array<string, mixed>, phone?: array<string, mixed>}  $checks  What it checks, with the options of each, such as ['document' => ['require_matching_selfie' => true], 'email' => ['require_verification' => true]].
+     */
+    public function verificationFlow(array $checks): string
+    {
+        return $this->identity->addFlow(VerificationFlow::make($checks));
+    }
+
+    /**
      * What a person does on Stripe's page for a verification session, and what Stripe finds.
      *
      * @link https://docs.stripe.com/identity
@@ -803,6 +815,29 @@ final class StripeFake
     }
 
     /**
+     * What Stripe does with a product of Climate, such as climsku_vaulted_2026.
+     *
+     * @link https://docs.stripe.com/climate/orders
+     */
+    public function climateProduct(string $id): ClimateProductTimes
+    {
+        return new ClimateProductTimes($this->climate, $this->events, $this->climate->productNamed($id));
+    }
+
+    /**
+     * Stripe sells a new product of Climate, and tells about it with a climate.product.created event.
+     *
+     * @link https://docs.stripe.com/climate/orders
+     *
+     * @param  int  $year  When the carbon is removed.
+     * @param  array<string, int>  $pricePerTon  In the smallest unit of each currency, such as ['usd' => 60000]. The fee of 3% is added to it.
+     */
+    public function addClimateProduct(string $name, int $year, array $pricePerTon, string $metricTons = '1000'): ClimateProductTimes
+    {
+        return new ClimateProductTimes($this->climate, $this->events, $this->climate->addProduct($name, $year, $pricePerTon, $metricTons));
+    }
+
+    /**
      * A customer connects a bank account on Stripe's page, for a Financial Connections session of your application.
      *
      * @link https://docs.stripe.com/financial-connections
@@ -830,6 +865,16 @@ final class StripeFake
     public function reportRun(string $id): ReportRunTimes
     {
         return new ReportRunTimes($this->reports, $this->events, $this->reports->named($id) ?? throw new StripeFakeException("There is no report run {$id} in this test."));
+    }
+
+    /**
+     * What Stripe has for one type of financial report, such as balance.summary.1.
+     *
+     * @link https://docs.stripe.com/api/reporting/report_type/object
+     */
+    public function reportType(string $type): ReportTypeTimes
+    {
+        return new ReportTypeTimes($this->reports, $this->events, isset(ReportTypes::ALL[$type]) ? $type : throw new StripeFakeException("Stripe has no report type {$type}."));
     }
 
     /**

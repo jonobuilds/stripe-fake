@@ -470,6 +470,9 @@ final class SetupIntents implements Endpoints
         if ($card->isDetached || $card->isOrphaned) {
             throw StripeError::detachedCardInSetup($setup, $version);
         }
+        if ($card->isBlocked) {
+            throw StripeError::unusableBankAccount()->about($setup, $version);
+        }
         if ($setup->isForSelf === true && $card->type() !== 'us_bank_account') {
             throw in_array($card->type(), [PaymentTypes::CARD, 'bacs_debit'], true)
                 ? StripeError::rule("A payment method of the type {$card->type()} cannot be attached to your own account.", code: 'payment_method_unsupported_type')

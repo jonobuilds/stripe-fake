@@ -157,7 +157,7 @@ final class Vault
                 : StripeError::cardOfAnotherCustomer($id, 'payment_method');
         }
         if ($card->customer === null) {
-            if ($card->setUpFor !== null) {
+            if ($card->setUpFor !== null && ! $card->isOwn) {
                 throw StripeError::cardUsedBefore($id); // It can only be attached. Checked in Stripe test mode on 2026-12-28.
             }
             $this->ensureUnused($card, $params);

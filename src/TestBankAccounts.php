@@ -211,7 +211,11 @@ final class TestBankAccounts
         return self::details($account) + match (self::type($account->testCard)) {
             PaymentTypes::ACSS, PaymentTypes::AU_BECS, PaymentTypes::BACS, PaymentTypes::NZ_BANK_ACCOUNT => [],
             PaymentTypes::SEPA => ['generated_from' => $account->generatedFrom + ['charge' => null, 'setup_attempt' => null]],
-            default => ['financial_connections_account' => null, 'networks' => ['preferred' => 'ach', 'supported' => ['ach']], 'status_details' => new stdClass],
+            default => [
+                'financial_connections_account' => $account->connected?->id,
+                'networks' => ['preferred' => 'ach', 'supported' => ['ach']],
+                'status_details' => $account->isBlocked ? ['blocked' => ['network_code' => null, 'reason' => 'tokenized_account_number_deactivated']] : new stdClass,
+            ],
         };
     }
 
@@ -260,10 +264,10 @@ final class TestBankAccounts
 
         return [
             'account_holder_type' => 'individual',
-            'account_type' => 'checking',
-            'bank_name' => 'STRIPE TEST BANK',
+            'account_type' => $account->connected?->text('subcategory') === 'savings' ? 'savings' : 'checking',
+            'bank_name' => $account->connected === null ? 'STRIPE TEST BANK' : $account->connected->text('institution_name'),
             'fingerprint' => $account->fingerprint(),
-            'last4' => self::ACCOUNTS[$name][0],
+            'last4' => $account->connected === null ? self::ACCOUNTS[$name][0] : $account->connected->text('last4'),
             'routing_number' => '110000000', // Stripe's own routing number for tests.
         ];
     }

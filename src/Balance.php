@@ -46,6 +46,7 @@ final readonly class Balance implements Deadlines, Endpoints
     public function add(string $id, string $type, ?string $source, int $amount, string $currency, ?string $description, ?string $account, bool $isAvailable = false, int $fee = 0, ?string $reported = null, string $feeType = 'application_fee', string $balance = self::PAYMENTS): Record
     {
         $isOwn = $feeType === 'application_fee';
+
         return $this->library->add(new Record('balance_transaction', $id, $account, [
             'amount' => $amount,
             'available_on' => $isAvailable ? Clock::now() : intdiv(Clock::now(), 86400) * 86400 + self::DAYS_UNTIL_AVAILABLE * 86400,

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 
 /**
  * Cards that an application gives to people: the people, the cards, their designs, their delivery and their use in a digital wallet.

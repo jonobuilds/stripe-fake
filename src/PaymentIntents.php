@@ -635,6 +635,9 @@ final class PaymentIntents implements Deadlines, Endpoints
 
             throw StripeError::chargesDisabled($payment, $version);
         }
+        if ($card->isBlocked) {
+            throw StripeError::unusableBankAccount()->about($payment, $version);
+        }
         // PayPal wants to know the device of a customer who is there. The payment stays. Checked in Stripe test mode on 2026-12-30.
         if ($card->type() === 'paypal' && $card->setUpFor !== null && ! $params->boolean('off_session') && ! isset($payment->types->wantedFor('paypal')['risk_correlation_id'])) {
             throw StripeError::missingParameter('payment_method_options[paypal][risk_correlation_id]')->about($payment, $version);
@@ -831,6 +834,11 @@ final class PaymentIntents implements Deadlines, Endpoints
 
             return;
         }
+        if ($card->isBlocked) {
+            $payment->fail(StripeError::unusableBankAccountError());
+
+            return;
+        }
         $payment->isUnattended = $isOffSession && $isByStripe && $payment->invoice !== null;
 
         // A card that has just been authenticated does not ask again, unless the test says so.
@@ -879,6 +887,13 @@ final class PaymentIntents implements Deadlines, Endpoints
         if ($this->connect->accounts->takesNoPayments($payment->account ?? $payment->terms->onBehalfOf)) {
             $this->lastAttempted = $payment;
             $payment->fail(StripeError::chargesDisabledError());
+            $this->events->payment($payment);
+
+            return;
+        }
+        if ($account->isBlocked) {
+            $this->lastAttempted = $payment;
+            $payment->fail(StripeError::unusableBankAccountError());
             $this->events->payment($payment);
 
             return;

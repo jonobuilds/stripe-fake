@@ -115,3 +115,61 @@ it('refuses what cannot happen at a bank', function (Closure $do, string $proble
     'an unknown session' => [fn (ConnectedBankTimes $bank, StripeFake $fake) => $fake->connectBank('fcsess_nope'), 'no Financial Connections session'],
     'an unknown account' => [fn (ConnectedBankTimes $bank, StripeFake $fake) => $fake->connectedBank('fca_nope'), 'no connected bank account'],
 ]);
+
+it('pays with the connected account', function () {
+    $bank = bank($this->fake);
+    $new = fn (array $params = []) => stripe()->paymentMethods->create($params + ['type' => 'us_bank_account', 'us_bank_account' => ['financial_connections_account' => $bank->id], 'billing_details' => ['name' => 'Jenny Rosen']]);
+    $method = $new();
+    $pay = fn (string $method) => stripe()->paymentIntents->create(['amount' => 1000, 'currency' => 'usd', 'confirm' => true, 'payment_method' => $method, 'mandate_data' => ['customer_acceptance' => ['type' => 'offline']], ...methodTypes('us_bank_account')]);
+    expect($method->us_bank_account->financial_connections_account)->toBe($bank->id)
+        ->and($method->us_bank_account->bank_name)->toBe('StripeBank')
+        ->and($method->us_bank_account->last4)->toBe('6789')
+        ->and(fn () => $new(['billing_details' => ['email' => 'a@example.com']]))->toThrow(InvalidRequestException::class, 'billing_details[name]')
+        ->and(fn () => $new(['us_bank_account' => ['financial_connections_account' => 'fca_nope']]))->toThrow(InvalidRequestException::class, 'fca_nope')
+        ->and($pay($method->id)->status)->toBe('processing');
+
+    $method = $new();
+    $bank->hasTokenizedNumber('deactivated');
+    $changed = $this->fake->lastEvent('payment_method.automatically_updated')->decoded()->data->object;
+    expect($changed->us_bank_account->status_details->blocked->reason)->toBe('tokenized_account_number_deactivated')
+        ->and(thrownBy(fn () => $pay($method->id))->getStripeCode())->toBe('bank_account_unusable');
+
+    $bank->hasTokenizedNumber();
+    expect($pay($new()->id)->status)->toBe('processing');
+});
+
+it('says that an account number will expire', function () {
+    $bank = bank($this->fake);
+    $event = $bank->numberExpires(40);
+    $types = fn () => array_map(fn ($sent) => $sent->type, $this->fake->events());
+    expect($event->type)->toBe('financial_connections.account.account_numbers_updated')
+        ->and($types())->not->toContain('financial_connections.account.upcoming_account_number_expiry');
+
+    $this->fake->timePasses('11 days');
+    expect($types())->toContain('financial_connections.account.upcoming_account_number_expiry');
+    $this->fake->timePasses('30 days');
+    $number = stripe()->financialConnections->accounts->retrieve($bank->id)->account_numbers[0];
+    expect($number->status)->toBe(Version::isBefore('2026-09-30') ? 'deactivated' : 'expired')
+        ->and($number->identifier_type)->toBe('tokenized_account_number');
+})->skip(Version::isBefore('2025-11-17'), 'This API version has no account numbers.');
+
+it('says that an account will be lost', function () {
+    $bank = bank($this->fake);
+    $bank->willBeDeactivated(10);
+    $account = fn () => stripe()->financialConnections->accounts->retrieve($bank->id);
+    expect(array_map(fn ($sent) => $sent->type, $this->fake->events()))->toContain('financial_connections.account.upcoming_deactivation')
+        ->and($account()->status_details->active->action)->toBe('relink_required');
+
+    $bank->willBeDeactivated(null);
+    $this->fake->timePasses('20 days');
+    expect($account()->status)->toBe('active');
+
+    $bank->willBeDeactivated(40, 'institution_requirement');
+    $this->fake->timePasses('41 days');
+    expect($account()->status)->toBe('inactive')
+        ->and(fn () => $bank->willBeDeactivated())->toThrow(StripeFakeException::class, 'inactive');
+})->skip(Version::isBefore('2026-06-24'), 'This API version does not say when an account will be lost.');
+
+it('refuses an address without https', function (string $url) {
+    stripe()->financialConnections->sessions->create(['account_holder' => ['type' => 'customer', 'customer' => stripe()->customers->create()->id], 'permissions' => ['balances'], 'return_url' => $url]);
+})->with(['foo', 'http://localhost', 'https://'])->throws(InvalidRequestException::class, 'return_url');

@@ -400,6 +400,19 @@ final class StripeError extends Exception
         return self::invalidRequest(400, 'email_invalid', "Invalid email address: {$email}.", $param);
     }
 
+    /** Identity takes http too, and Financial Connections only https. Checked in Stripe test mode on 2026-12-30. */
+    public static function ensureReturnUrl(mixed $url, bool $needsHttps): void
+    {
+        if (! is_string($url)) {
+            return;
+        }
+        $scheme = parse_url($url, PHP_URL_SCHEME);
+        $isValid = in_array($scheme, $needsHttps ? ['https'] : ['http', 'https'], true) && filter_var($url, FILTER_VALIDATE_URL) !== false;
+        if (! $isValid) {
+            throw self::rule('The return_url has to be a full address that begins with '.($needsHttps ? 'https' : 'http or https').'.', 'return_url', 'url_invalid');
+        }
+    }
+
     /**
      * Stripe reports these as card errors. Checked in Stripe test mode on 2026-12-28.
      *
@@ -874,6 +887,21 @@ final class StripeError extends Exception
     public static function rule(string $message, ?string $param = null, ?string $code = null): self
     {
         return self::invalidRequest(400, $code, $message, $param)->stored(ErrorStorage::Undocumented);
+    }
+
+    /**
+     * @link https://docs.stripe.com/financial-connections/tokenized-account-numbers#ach-direct-debit-payments
+     *
+     * @return array{type: string, code: string, message: string, param: string}
+     */
+    public static function unusableBankAccountError(): array
+    {
+        return ['type' => 'invalid_request_error', 'code' => 'bank_account_unusable', 'message' => 'The bank took back the number of this bank account, so it cannot pay. Ask the customer to connect the account again.', 'param' => 'payment_method'];
+    }
+
+    public static function unusableBankAccount(): self
+    {
+        return new self(400, self::unusableBankAccountError());
     }
 
     /** The code comes from Stripe test mode, checked on 2026-12-28. */

@@ -308,6 +308,7 @@ it('saves a bank account for the own account', function () {
         ->and($save(['payment_method' => $setup->payment_method])->status)->toBe('succeeded')
         ->and(stripe()->treasury->inboundTransfers->create(['financial_account' => vault(), 'amount' => 100, 'currency' => 'usd', 'origin_payment_method' => $setup->payment_method])->status)->toBe('processing')
         ->and(fn () => $save(['customer' => stripe()->customers->create()->id]))->toThrow(InvalidRequestException::class, 'no customer')
-        ->and(thrownBy(fn () => $save(['payment_method' => 'pm_card_visa'], 'card'))->getStripeCode())->toBe('payment_method_unsupported_type')
-        ->and(isset(stripe()->setupIntents->create(methodTypes('card'))->attach_to_self))->toBeFalse();
+        ->and(thrownBy(fn () => stripe()->setupIntents->create(['attach_to_self' => true, 'confirm' => true, 'payment_method' => 'pm_card_visa', ...methodTypes('card')]))->getStripeCode())->toBe('payment_method_unsupported_type')
+        ->and(isset(stripe()->setupIntents->create(methodTypes('card'))->attach_to_self))->toBeFalse()
+        ->and(stripe()->paymentMethods->detach($setup->payment_method)->id)->toBe($setup->payment_method);
 });
