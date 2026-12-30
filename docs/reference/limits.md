@@ -35,19 +35,15 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 ### Subscriptions and invoices
 
-- A quantity beyond 1,000,000,000,000, a price that comes to more than 10,000,000,000,000, or a renewal that comes to more than 999,999,999,999. The test stops.
-- Itemised proration discounts.
-- `add_invoice_items` together with `billing_cycle_anchor` and `proration_behavior=none`. Stripe bills them with the next invoice, and the fake at once.
-- The exact share of a first period with the billing mode `classic` when a subscription starts on the 29th or 30th with `billing_cycle_anchor_config[day_of_month]=31`. Stripe counts a longer month there.
-- Changing the items of a `paused` subscription, and charging at once for a change of an `unpaid` one.
-- In schedules: a trial right after another trial, a trial together with `add_invoice_items` in any phase but the first, and another trial for the phase that runs. Discounts on single lines of a quote.
-- `schedule_details` and `preview_mode=recurring` in a preview.
-- `invoice.upcoming` before a new phase of a schedule. Nothing says so when a test clock passes that day.
-- A trial that ends without a card and with `missing_payment_method=cancel`, while invoice items wait. The test stops.
+- Usage or an invoice that costs more than Stripe counts, 99,999,999,999,999 in the smallest unit of the currency. The test stops where Stripe does not document what happens then.
+- `payment_behavior=error_if_incomplete` or `pending_if_incomplete` for a change that an `unpaid` subscription is billed for at once. Stripe collects nothing from such a subscription, and does not say how these end. The test stops.
+- Prices with different intervals in one subscription, a trial that begins while a subscription is `past_due` or has metered prices, and `proration_date` when you resume one. The test stops.
 
 ### Tax
 
-- Automatic tax for a connected account that owes it (`liability[type]=account`), with `customer_details[tax_ids]` in a preview, and by IP address. The tax is one percentage for each country, without states, cities or reduced rates for a tax code.
+- The rates of any country, state or city, and which products are exempt. Your test says so with [`chargesTax()`](/reference/api/setup#charges-tax).
+- The state or city of an address in the United States, from its postal code alone. The test stops when a rate depends on it.
+- The place of a public IP address, until your test gives it with [`locatesIpAddress()`](/reference/api/setup#locates-ip-address).
 
 ### Payments in person
 

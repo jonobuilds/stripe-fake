@@ -69,6 +69,14 @@ final class ChangeStories
                 PlanStories::look($story, 'after', $subscription->id);
                 $story->tell('now', fn () => self::previewed($story, $subscription, ['cancel_now' => true]));
             }],
+            'change to weeks within a month' => [[], function (Story $story, Subscription $subscription): void {
+                $story->daysPass(10, $subscription->id);
+                $weekly = SubscriptionScenarios::price($story->stripe, ['unit_amount' => 300, 'recurring' => ['interval' => 'week']]);
+                $change = ['items' => [['id' => $subscription->items->data[0]->id, 'price' => $weekly]]];
+                $story->tell('preview', fn () => self::previewed($story, $subscription, $change));
+                $story->tell('changed', fn () => $story->stripe->subscriptions->update($subscription->id, $change));
+                PlanStories::look($story, 'after', $subscription->id);
+            }],
             'start a new period with something that waits' => [[], self::withFee(fn (): array => ['billing_cycle_anchor' => Version::isBefore('2026-09-30.endive') ? 'now' : ['type' => 'now']])],
             'start a new period with something that waits since yesterday' => [[], self::withFee(fn (): array => ['billing_cycle_anchor' => Version::isBefore('2026-09-30.endive') ? 'now' : ['type' => 'now']], daysLater: 1)],
             'change to years with something that waits' => [[], self::withFee(fn (Story $story, Subscription $subscription): array => $dearer($story, $subscription, ['unit_amount' => 9000, 'recurring' => ['interval' => 'year']]))],

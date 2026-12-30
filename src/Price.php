@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
-use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use LogicException;
 
 /** @internal */
@@ -13,11 +12,11 @@ final class Price
     /** Stripe takes "at most 12 decimal places". Two halves of them keep every product below what an integer holds. */
     private const HALF_OF_DECIMALS = 6;
 
-    /** The largest quantity that can be counted without a float. */
-    private const MOST = 1_000_000_000_000;
-
-    /** Of one price. Stripe charges less, but a trial, a coupon or the wait for the next invoice can come first. */
-    private const LARGEST_SUM = 10 * self::MOST;
+    /**
+     * The largest sum that Stripe counts, for one price and for all items of a subscription together. It charges less, but a trial, a coupon
+     * or the wait for the next invoice can come first. Checked in Stripe test mode on 2026-12-30.
+     */
+    private const LARGEST_SUM = 99_999_999_999_999;
 
     public readonly string $id;
 
@@ -191,7 +190,10 @@ final class Price
     /** What a number of these cost. What is billed by usage costs nothing before it is used, and an invoice asks for its parts then. */
     public function total(int $quantity): int
     {
-        return $this->isMetered() ? 0 : array_sum(array_column($this->parts($quantity), 'amount'));
+        $sum = $this->isMetered() ? 0 : array_sum(array_column($this->parts($quantity), 'amount'));
+        self::ensureCounted($sum, $this->currency);
+
+        return $sum;
     }
 
     /**
@@ -209,13 +211,13 @@ final class Price
         foreach ($this->used($quantity) as $number => $units) {
             $tier = $this->tiers[$number];
             $name = 'tier '.($number + 1);
-            $parts[] = new PricePart($units, $tier->unit ?? '0', self::times($tier->unit ?? '0', $units), $name);
+            $parts[] = new PricePart($units, $tier->unit ?? '0', $this->times($tier->unit ?? '0', $units), $name);
             if ($tier->flat !== null) {
                 $parts[] = new PricePart(0, null, $tier->flat, "{$name}, flat amount");
             }
         }
 
-        return $parts === [] ? [new PricePart($quantity, $this->unit(), self::times($this->unit(), $this->packages($quantity)))] : $parts;
+        return $parts === [] ? [new PricePart($quantity, $this->unit(), $this->times($this->unit(), $this->packages($quantity)))] : $parts;
     }
 
     /** What one unit costs, which is that of the first tier before anything is used. */
@@ -224,12 +226,9 @@ final class Price
         return $this->amount ?? $this->tiers[0]->unit ?? '0';
     }
 
-    /** Whether it costs more than the fake can count. */
+    /** Whether it costs more than Stripe counts. */
     public function isTooMuch(int $quantity): bool
     {
-        if ($quantity > self::MOST) {
-            return true;
-        }
         $sum = (float) $this->amount * $this->packages($quantity);
         foreach ($this->used($quantity) as $number => $units) {
             $sum += (float) $this->tiers[$number]->unit * $units + (float) $this->tiers[$number]->flat;
@@ -268,7 +267,7 @@ final class Price
     {
         return $this->transform === null
             ? $quantity
-            : intdiv($quantity + ($this->transform['round'] === 'up' ? $this->transform['divide_by'] - 1 : 0), $this->transform['divide_by']);
+            : intdiv($quantity, $this->transform['divide_by']) + ($this->transform['round'] === 'up' && $quantity % $this->transform['divide_by'] > 0 ? 1 : 0);
     }
 
     /**
@@ -276,18 +275,30 @@ final class Price
      *
      * @link https://docs.stripe.com/api/prices/create#create_price-unit_amount_decimal
      */
-    private static function times(string $amount, int $quantity): int
+    private function times(string $amount, int $quantity): int
     {
-        if ($quantity > self::MOST || (float) $amount * $quantity > self::LARGEST_SUM) {
-            throw new StripeFakeException("stripe-fake does not support {$quantity} units of a price at {$amount} each, because the sum is too large to count exactly.");
-        }
+        self::ensureCounted((float) $amount * $quantity, $this->currency);
         [$whole, $fraction] = explode('.', $amount) + [1 => ''];
-        [$high, $low] = str_split(str_pad($fraction, 2 * self::HALF_OF_DECIMALS, '0'), self::HALF_OF_DECIMALS);
+        [$high, $low] = array_map(intval(...), str_split(str_pad($fraction, 2 * self::HALF_OF_DECIMALS, '0'), self::HALF_OF_DECIMALS));
         $one = 10 ** self::HALF_OF_DECIMALS;
-        $lowest = (int) $low * $quantity;
-        $highest = (int) $high * $quantity + intdiv($lowest, $one);
+        // The quantity in parts too, as if both were written in digits of a million, and multiplied by hand.
+        [$many, $some, $few] = [intdiv($quantity, $one * $one), intdiv($quantity, $one) % $one, $quantity % $one];
+        $next = $low * $some + $high * $few + intdiv($low * $few, $one);
+        $sum = $low * $many + $high * $some + intdiv($next, $one);
 
-        return (int) $whole * $quantity + intdiv($highest, $one) + ($highest % $one >= intdiv($one, 2) ? 1 : 0);
+        return (int) $whole * $quantity + $sum + $high * $many * $one + ($next % $one >= intdiv($one, 2) ? 1 : 0);
+    }
+
+    /**
+     * Refuses a sum that Stripe does not count. It says so without a param. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/error-codes#amount-too-large
+     */
+    public static function ensureCounted(float|int $sum, string $currency): void
+    {
+        if ($sum > self::LARGEST_SUM) {
+            throw StripeError::outsideLimits('amount_too_large', 'Amount must be no more than '.ChargeLimits::written(self::LARGEST_SUM, $currency));
+        }
     }
 
     /** An amount as a whole number. Null when it has a fraction of the smallest unit. */

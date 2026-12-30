@@ -223,7 +223,7 @@ final class Quotes implements Deadlines, Endpoints
             if ($item->price->recurring === null) {
                 $fees[] = $item;
             } else {
-                $plans[] = new SubscriptionItem($item->price, $item->quantity, [], taxRates: $item->taxRates);
+                $plans[] = new SubscriptionItem($item->price, $item->quantity, [], discounts: $item->lastingDiscounts(), taxRates: $item->taxRates); // One for a single invoice is lost. Checked in Stripe test mode on 2026-12-30.
             }
         }
         assert($plans !== []);
@@ -264,6 +264,7 @@ final class Quotes implements Deadlines, Endpoints
             $new = new InvoiceItem($customer->id, $item->price, $item->quantity, $item->price->total($item->quantity), $item->account);
             $new->description = $item->description;
             $new->taxRates = $item->taxRates;
+            $new->discounts = $item->discounts;
 
             return $new;
         }, $basket->items());
@@ -285,7 +286,8 @@ final class Quotes implements Deadlines, Endpoints
         if ($isRevision && $quote->text('status') !== 'open') {
             throw StripeError::billingRule("The quote {$other} is {$quote->text('status')}. Only an open quote can have a revision.");
         }
-        $this->baskets[$id] = $this->baskets[$other];
+        $this->baskets[$id] = $this->baskets[$other]->copy($quote->text('customer') ?? '');
+        $this->discounts->replace([], $this->baskets[$id]->allDiscounts(), $this->now($quote));
         $kept = ['collection_method', 'customer', 'default_tax_rates', 'description', 'footer', 'header', 'invoice_settings', 'metadata', 'subscription_data'];
 
         return ['from_quote' => ['is_revision' => $isRevision, 'quote' => $other]] + array_intersect_key($quote->values, array_flip($kept));
@@ -298,11 +300,6 @@ final class Quotes implements Deadlines, Endpoints
         foreach (array_keys($given) as $name) {
             if (! in_array($name, self::HANDLED, true)) {
                 throw UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter");
-            }
-        }
-        foreach (is_array($given['line_items'] ?? null) ? $given['line_items'] : [] as $line) {
-            if (is_array($line) && isset($line['discounts'])) {
-                throw UnsupportedRequest::detail($request->method, $request->path, 'line_items[discounts]');
             }
         }
 
@@ -323,7 +320,7 @@ final class Quotes implements Deadlines, Endpoints
         if (is_array($given['subscription_data'] ?? null) && isset($given['subscription_data']['billing_mode'])) {
             $given['subscription_data']['billing_mode'] = BillingMode::named(Parameters::inside($request, 'subscription_data'))->inQuote();
         }
-        $basket = $this->basket($quote, $given, $request);
+        $basket = $this->basket($quote, $given, $request, $customer ?? '');
         $rates = isset($given['default_tax_rates']) ? $this->reader->rates($given['default_tax_rates'], $quote->account, 'default_tax_rates') : $basket->rates;
         $discounts = $this->discounts->read(Parameters::ofPage($request), new Purchase($customer ?? '', $quote->account, $basket->currency() === '' ? null : $basket->currency(), $basket->subtotal(), Clock::now()), $basket->discounts);
         $tax = isset($given['automatic_tax']) ? $this->taxRates->automaticIn($given, $request) : $this->baskets[$quote->id]->automaticTax;
@@ -351,7 +348,7 @@ final class Quotes implements Deadlines, Endpoints
         }
         $quote->values = ['automatic_tax' => AutomaticTax::show($basket->automaticTax)] + $values + ['application_fee_amount' => null];
         $this->shared($quote);
-        array_map($this->discounts->redeem(...), $discounts);
+        $this->discounts->replace($this->baskets[$quote->id]->allDiscounts(), $basket->allDiscounts(), $this->now($quote)); // Checked in Stripe test mode on 2026-12-30.
         $this->baskets[$quote->id] = $basket;
         $this->showBasket($quote, $basket);
         if ($owner !== null && $basket->lines !== []) {
@@ -364,7 +361,7 @@ final class Quotes implements Deadlines, Endpoints
      *
      * @param  array<string, mixed>  $given
      */
-    private function basket(Record $quote, array $given, RecordedRequest $request): Basket
+    private function basket(Record $quote, array $given, RecordedRequest $request, string $customer): Basket
     {
         $old = $this->baskets[$quote->id];
         if (! is_array($given['line_items'] ?? null)) {
@@ -391,20 +388,43 @@ final class Quotes implements Deadlines, Endpoints
             // Stripe does not name a whole line here. Checked in test mode on 2026-12-28.
             throw $error->isAbout('/^line_items\[\d+]$/') ? $error->withoutParam() : $error;
         }
+        $prices = array_map(fn (InvoiceItem $item): string => $item->price->id, $basket->items());
+        if (count(array_unique($prices)) < count($prices)) { // Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::billingRule('Two lines of a quote cannot have the same price. Give one of them a larger quantity.');
+        }
         $mode = is_array($given['subscription_data'] ?? null) ? BillingMode::shown($given['subscription_data']) : null;
         $intervals = array_unique(array_filter(array_map(fn (InvoiceItem $item): string => implode(' ', $item->price->recurring ?? []), $basket->items())));
         if (($mode ?? self::modeOf($quote)) === BillingMode::Classic && count($intervals) > 1) {
             throw StripeError::billingRule('With the classic billing mode, a quote takes plans with the same interval only.');
         }
 
-        return $basket->with($old->discounts, $old->rates, 0);
+        return $this->reduced($basket, $old, $customer, $request)->with($old->discounts, $old->rates, 0);
+    }
+
+    /**
+     * The lines with the discounts of their own, which one that stays keeps. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/quotes/create#create_quote-line_items-discounts
+     */
+    private function reduced(Basket $basket, Basket $old, string $customer, RecordedRequest $request): Basket
+    {
+        $kept = array_column($old->lines, 'item', 'id');
+        $given = Parameters::ofPage($request)->each('line_items');
+        foreach ($basket->lines as $place => $line) {
+            if ($line->item instanceof InvoiceItem) {
+                $current = ($kept[$line->id] ?? null)->discounts ?? [];
+                $line->item->discounts = $this->discounts->read($given[$place], new Purchase($customer, $line->item->account, $basket->currency(), $line->item->amount, Clock::now()), $current);
+            }
+        }
+
+        return $basket;
     }
 
     private function showBasket(Record $quote, Basket $basket): void
     {
         $trial = $quote->map('subscription_data')['trial_period_days'] ?? null;
-        $upfront = is_int($trial) && $trial > 0 ? $basket->without(fn (InvoiceItem $item): bool => $item->price->recurring !== null, keepsFree: true) : $basket;
-        $recurring = $basket->without(fn (InvoiceItem $item): bool => $item->price->recurring === null);
+        $upfront = is_int($trial) && $trial > 0 ? $basket->without(fn (InvoiceItem $item): bool => $item->price->recurring !== null, keepsFree: true)->plansFirst() : $basket->plansFirst();
+        $recurring = $basket->recurring();
         $plan = $recurring->lines === [] ? null : $recurring->lines[0]->item->price->recurring;
         $sums = fn (Basket $of): array => ['amount_subtotal' => $of->subtotal(), 'amount_total' => $of->total(), 'total_details' => $of->details()];
         $url = self::PATH."/{$quote->id}";

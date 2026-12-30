@@ -116,3 +116,15 @@ it('resumes only what is paused', function () {
     expect($error)->toBeInstanceOf(InvalidRequestException::class)
         ->and($error->getHttpStatus())->toBe(400);
 });
+
+it('changes the items of a paused subscription, which costs nothing yet', function () {
+    $subscription = pausedAfterTrial();
+    $change = fn (array $extra) => stripe()->subscriptions->update($subscription->id, $extra + ['items' => [['id' => $subscription->items->data[0]->id, 'quantity' => 3]]]);
+
+    $changed = $change([]);
+    expect([$changed->status, $changed->items->data[0]->quantity, $changed->latest_invoice])->toBe(['paused', 3, $subscription->latest_invoice])
+        ->and(thrownBy(fn () => $change(['proration_behavior' => 'none'])))->toBeInstanceOf(InvalidRequestException::class);
+
+    changeCard($subscription, 'pm_card_visa');
+    expect(invoiceOf(stripe()->subscriptions->resume($subscription->id))->total)->toBe(3000);
+});

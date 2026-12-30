@@ -37,8 +37,8 @@ final readonly class PlanChanges
     /**
      * Refuses a change that a subscription without a payment cannot have, before anything happens.
      *
-     * An incomplete one takes what makes no invoice and no invoice item. For an unpaid one "invoices continue to generate", so what a change
-     * costs waits for the next one, but Stripe does not say what becomes of an invoice for the change itself.
+     * An incomplete one takes what makes no invoice and no invoice item. An unpaid one "continues to generate invoices each billing period,
+     * which remain in draft status", so an invoice for a change stays a draft too.
      *
      * @link https://docs.stripe.com/billing/subscriptions/overview#subscription-statuses
      *
@@ -48,9 +48,8 @@ final readonly class PlanChanges
     public function ensurePossible(Subscription $changed, int $oldEnd, PlanChange $change, Parameters $params, ApiVersion $version): void
     {
         $this->ensureSameUsageType($changed, $change);
-        $isChanged = $this->changesPrice($changed->items, $change->items) || $change->restarts;
-        if ($changed->status === 'paused' && $isChanged) {
-            throw $params->unsupported('changing the items of a subscription that is paused');
+        if ($changed->status === 'paused') {
+            $this->ensureFitsPause($change, $params);
         }
         if (! in_array($changed->status, ['incomplete', 'unpaid'], true)) {
             return;
@@ -61,8 +60,26 @@ final readonly class PlanChanges
         if ($changed->status === 'incomplete' && ($items !== [] || $lines !== [])) {
             throw StripeError::firstPaymentIsOpen();
         }
-        if ($lines !== [] || ($change->proration === 'always_invoice' && $items !== [])) {
-            throw $params->unsupported('an invoice for a change of a subscription that is unpaid');
+        $isBilled = $lines !== [] || ($change->proration === 'always_invoice' && $items !== []);
+        if ($isBilled && in_array($change->payment, ['error_if_incomplete', 'pending_if_incomplete'], true)) {
+            throw $params->unsupported("payment_behavior={$change->payment} for a subscription that is unpaid, whose invoices nobody pays at once,");
+        }
+    }
+
+    /**
+     * Its items can change, which costs nothing until it goes on. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/trials/free-trials#resume-a-paused-subscription
+     */
+    private function ensureFitsPause(PlanChange $change, Parameters $params): void
+    {
+        foreach (['cancel_at_period_end', 'proration_behavior', 'trial_end'] as $name) {
+            if ($params->has($name)) {
+                throw StripeError::billingRule("A paused subscription does not take {$name}. Resume it first.");
+            }
+        }
+        if ($change->restarts) {
+            throw StripeError::billingRule('The billing_cycle_anchor of a paused subscription cannot be now. Resume it first.');
         }
     }
 
@@ -89,6 +106,12 @@ final readonly class PlanChanges
             $this->billing->dropPendingUpdate($subscription, isInTime: true);
             $before->pendingUpdate = $before->goal = null;
         }
+        if ($subscription->status === 'paused') {
+            $subscription->items = $change->items;
+            $this->events->changed('customer.subscription.updated', $before, $subscription);
+
+            return false;
+        }
         if ($isInTrial) {
             return $this->applyInTrial($subscription, $before, $change, $isChanged, $params, $version);
         }
@@ -96,17 +119,53 @@ final readonly class PlanChanges
         $moved = $this->moveEnd($subscription, $before->periodEnd, $change->proration !== 'none', $version);
         [$prorations, $lines] = $this->prorate($subscription, $change, $version);
         $prorations = [...$moved, ...$prorations];
-        if ($lines !== [] || ($change->proration === 'always_invoice' && $prorations !== [])) {
-            $lines = [...$this->withWaiting($subscription, $prorations, $change, startsPeriod: $lines !== []), ...$lines];
+        $fees = self::feesNow($subscription, $change);
+        if ($this->isBilledNow($subscription, $change, $prorations, $lines)) {
+            $lines = [...$this->withWaiting($subscription, [...$fees, ...$prorations], $change, startsPeriod: $lines !== []), ...$lines];
 
-            return $this->bill($subscription, $before, $change, $lines, $prorations, $params, $version);
+            return $this->bill($subscription, $before, $change, $lines, [...$fees, ...$prorations], $params, $version);
         }
-        foreach ($prorations as $item) {
+        foreach ($subscription->isClassic() ? [...$prorations, ...$fees] : [...$fees, ...$prorations] as $item) { // The invoice shows the newest first.
+            $this->discounts->replace([], $item->discounts, $subscription->now());
             $this->billing->addItem($item);
         }
         $this->events->changed('customer.subscription.updated', $before, $subscription);
 
         return false;
+    }
+
+    /**
+     * Whether a change makes an invoice at once. The flexible billing mode does not make one for the fees of a phase alone. Checked in Stripe
+     * test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/prorations
+     *
+     * @param  list<InvoiceItem>  $prorations
+     * @param  list<InvoiceLine>  $lines  For a full period or a trial.
+     */
+    public function isBilledNow(Subscription $subscription, PlanChange $change, array $prorations, array $lines): bool
+    {
+        return $lines !== [] || ($change->proration === 'always_invoice' && ($prorations !== [] || ($change->fees !== [] && $subscription->isClassic())));
+    }
+
+    /**
+     * The fees of a phase that has just begun, for the period that the subscription is in. The classic billing mode gives them a whole
+     * period during a trial. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/subscription_schedules/create#create_subscription_schedule-phases-add_invoice_items
+     *
+     * @return list<InvoiceItem>
+     */
+    public static function feesNow(Subscription $subscription, PlanChange $change): array
+    {
+        foreach ($change->fees as $fee) {
+            $fee->subscription = $subscription;
+            $fee->period = $subscription->isClassic() && $subscription->status === 'trialing'
+                ? ['start' => $subscription->now(), 'end' => $change->items[0]->price->periodEnd($subscription->now())]
+                : ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd];
+        }
+
+        return $change->fees;
     }
 
     /**
@@ -247,7 +306,7 @@ final readonly class PlanChanges
         foreach ($prorations as $proration) {
             if ($proration->credits === null && $proration->subscriptionItem !== null && ! $proration->price->isMetered()) {
                 $product = $this->catalogue->nameOf($proration->price);
-                $subscription->remember($proration->subscriptionItem->id, new Debit($proration->price, $proration->quantity, $product, $proration->period, $subscription->length(), $proration, off: $sums[$proration->subscriptionItem->id]), isMore: $change->restarts);
+                $subscription->remember($proration->subscriptionItem->id, new Debit($proration->price, $proration->quantity, $product, $proration->period, $subscription->length(), $proration, discounts: $sums[$proration->subscriptionItem->id]), isMore: $change->restarts);
             }
         }
 
@@ -304,16 +363,18 @@ final readonly class PlanChanges
         $credits = [];
         foreach ($isOlder ? array_slice($item->debits, -1) : array_reverse($item->debits) as $debit) {
             [$price, $quantity] = $isOlder ? [$item->price, $item->quantity] : [$debit->price, $debit->quantity];
-            [$from, $to, $whole] = $isOlder ? [$now, $end, $length] : [max($now, $debit->period['start']), $debit->period['end'], $debit->length];
+            // The flexible billing mode gives back a share of the rounded amounts that it billed. Checked in Stripe test mode on 2026-12-30.
+            [$from, $to, $whole] = $isOlder ? [$now, $end, $length] : [max($now, $debit->period['start']), $debit->period['end'], $debit->span()];
             if ($price->total($quantity) === 0 || $to <= $from) {
                 continue;
             }
             $product = $isOlder ? $this->catalogue->nameOf($price) : $debit->product;
             $credits[] = InvoiceItem::proration(
                 $subscription, $item, $price, $quantity, $isOlder
-                    ? -Periods::share(max(0, $price->total($quantity) - $debit->off), $to - $from, $whole)
-                    : Periods::share(min($debit->off, $price->total($quantity)), $to - $from, $whole) - Periods::share($price->total($quantity), $to - $from, $whole),
+                    ? -Periods::share(max(0, $price->total($quantity) - $debit->off()), $to - $from, $whole)
+                    : -Periods::share(Periods::share($price->total($quantity), $debit->span(), $debit->length), $to - $from, $whole),
                 'Unused time on '.Periods::described($quantity, $product, $from), $from, $to, $debit,
+                $isOlder ? [] : Periods::shares(Periods::shares($debit->discounts, $debit->span(), $debit->length), $to - $from, $whole, -1),
             );
         }
 
@@ -325,18 +386,21 @@ final readonly class PlanChanges
      * what is billed by usage. The flexible one also has nothing to bill when a new period starts at the moment at which the last one did.
      * Checked in Stripe test mode on 2026-12-29.
      *
-     * @param  int  $off  What discounts take off it in a whole period.
+     * @param  list<array{discount: Discount, amount: int}>  $off  What discounts take off it in a whole period.
      */
-    private function debit(Subscription $subscription, SubscriptionItem $item, int $from, bool $isOlder, int $off): ?InvoiceItem
+    private function debit(Subscription $subscription, SubscriptionItem $item, int $from, bool $isOlder, array $off): ?InvoiceItem
     {
         [$left, $length] = [$subscription->periodEnd - $from, $subscription->length()];
         $amount = Periods::share($item->costs(), $left, $length);
-        // The flexible billing mode rounds the share of the discount, and the classic one takes the discount off the rounded amount. Checked in Stripe test mode on 2026-12-30.
-        $amount -= $isOlder && $item->costs() !== 0 ? Periods::share($off, $amount, $item->costs()) : Periods::share($off, $left, $length);
+        // The flexible billing mode rounds the share of each discount, and the classic one takes them off the rounded amount. Checked in Stripe test mode on 2026-12-30.
+        $whole = $amount;
+        foreach ($isOlder && $item->costs() !== 0 ? $off : [] as $one) {
+            $amount -= $one['amount'] === 0 ? 0 : $one['discount']->ofPart($amount, $one['amount'], $whole, $item->costs());
+        }
 
         return $item->isMetered() || ($isOlder ? $item->costs() === 0 : $from === $subscription->periodEnd) ? null : InvoiceItem::proration(
             $subscription, $item, $item->price, $item->quantity, $amount,
-            'Remaining time on '.Periods::described($item->quantity, $this->catalogue->nameOf($item->price), $from), $from, $subscription->periodEnd, null,
+            'Remaining time on '.Periods::described($item->quantity, $this->catalogue->nameOf($item->price), $from), $from, $subscription->periodEnd, null, $isOlder ? [] : Periods::shares($off, $left, $length),
         );
     }
 
@@ -356,12 +420,19 @@ final readonly class PlanChanges
             return $this->bill($subscription, $before, $change, $lines, [], $params, $version, endsTrial: true);
         }
         $oldEnd = $before->periodEnd;
+        if ($change->trialEnd !== null && $oldEnd <= $subscription->now()) { // The next phase of a schedule goes on with the trial. Checked in Stripe test mode on 2026-12-30.
+            $subscription->prolongTrial($change->trialEnd);
+            $fees = self::feesNow($subscription, $change);
+
+            return $this->bill($subscription, $before, $change, [...$this->withWaiting($subscription, $fees, $change, startsPeriod: true), ...$this->catalogue->invoiceLines($subscription)], $fees, $params, $version);
+        }
         if ($change->trialEnd !== null) {
             $subscription->moveTrialEnd($change->trialEnd);
         }
         // The flexible billing mode makes an invoice for the changed trial, also when it goes on because the subscription ends later.
-        // Checked in Stripe test mode on 2026-12-29.
-        if (! $subscription->isClassic() && ($isChanged || $change->trialEnd !== null || $subscription->periodEnd > $oldEnd)) {
+        // Checked in Stripe test mode on 2026-12-29. A schedule that makes it shorter makes none. Checked in Stripe test mode on 2026-12-30.
+        $isShorter = $change->isLater && $subscription->periodEnd < $oldEnd;
+        if (! $subscription->isClassic() && ($isChanged || ($change->trialEnd !== null && ! $isShorter) || $subscription->periodEnd > $oldEnd)) {
             $start = $isChanged ? $subscription->now() : min($oldEnd, $subscription->periodEnd);
 
             return $this->bill($subscription, $before, $change, $this->catalogue->invoiceLines($subscription, ['start' => $start, 'end' => $subscription->periodEnd]), [], $params, $version);
@@ -389,8 +460,10 @@ final readonly class PlanChanges
 
             throw StripeError::unknownTaxLocation();
         }
-        if ($invoice->isSent() || $change->isLater) {
-            $invoice->collectLater();
+        if ($invoice->isSent() || $change->isLater || $subscription->status === 'unpaid') {
+            if ($subscription->status !== 'unpaid') {
+                $invoice->collectLater();
+            }
             $this->settle($subscription, $before, $invoice, $change, $new, $endsTrial);
 
             return false;
@@ -536,6 +609,7 @@ final readonly class PlanChanges
 
         $this->billing->applyBalance($invoice);
         foreach ($new as $item) {
+            $this->discounts->replace([], $item->discounts, $subscription->now());
             $this->billing->addItem($item);
         }
         if ($endsTrial) {

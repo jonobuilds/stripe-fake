@@ -113,21 +113,27 @@ The `chargesTax` method says what [Stripe Tax](https://docs.stripe.com/tax/custo
 ```php
 $stripe->chargesTax(20);                // everywhere
 $stripe->chargesTax(20, country: 'GB'); // in one country
+$stripe->chargesTax(6.5, 'sales_tax', 'US', state: 'WA');                    // in one state
+$stripe->chargesTax(10.35, 'sales_tax', 'US', state: 'WA', city: 'Seattle'); // in one city, with the tax of the state
+$stripe->chargesTax(0, country: 'GB', taxCode: 'txcd_35010000');             // for books
 ```
 
 ```php [Signature]
-public function chargesTax(float $percentage, string $type = 'vat', ?string $country = null): void
+public function chargesTax(float $percentage, string $type = 'vat', ?string $country = null, ?string $state = null, ?string $city = null, ?string $taxCode = null): void
 ```
 
 It applies to tax calculations, and to `automatic_tax` on invoices, subscriptions, subscription schedules, Checkout, payment links and quotes. Tax rates that your code creates itself do not need it.
 
-Call it once for each country in which you collect tax. Customers in other countries then pay no tax (`not_collecting`).
+Call it once for each place in which you collect tax. Customers anywhere else then pay no tax (`not_collecting`). When several calls fit, one that names the tax code of the product comes first, and then the one with the closest place.
 
 | Parameter | Meaning |
 | --- | --- |
 | `$percentage` | From 0 to 100, such as `20`. |
 | `$type` | What Stripe calls the tax, such as `'vat'`, `'gst'` or `'sales_tax'`. |
 | `$country` | Where it is charged, such as `'GB'`. Everywhere without it. Since 0.9.0. |
+| `$state` | The code of a state or province, such as `'WA'`. Since 0.14.0. |
+| `$city` | Such as `'Seattle'`. The percentage is the whole one there. Since 0.14.0. |
+| `$taxCode` | Only for products with this [tax code](https://docs.stripe.com/tax/tax-codes), such as `'txcd_35010000'`. Since 0.14.0. |
 
 **Throws** [`StripeFakeException`](./exceptions#stripe-fake-exception) for any other percentage.
 
@@ -214,6 +220,21 @@ public function switchesOff(string ...$types): void
 A second call replaces the types of the first one.
 
 **Throws** [`StripeFakeException`](./exceptions#stripe-fake-exception) for `card` and for a type that the fake does not know.
+
+### locatesIpAddress() <Badge type="info" text="Since 0.14.0" /> {#locates-ip-address}
+
+The `locatesIpAddress` method says where Stripe finds an IP address. Stripe Tax uses it for a customer who has `tax[ip_address]` and no address:
+
+```php
+$stripe->locatesIpAddress('8.8.8.8', 'US', 'CA');
+$stripe->locatesIpAddress('9.9.9.9', null); // Stripe cannot tell
+```
+
+```php [Signature]
+public function locatesIpAddress(string $address, ?string $country, ?string $state = null): void
+```
+
+Without it, automatic tax by a public IP address stops the test. A private address, such as `10.0.0.1`, has no place, as at Stripe.
 
 ## Several Stripe accounts
 

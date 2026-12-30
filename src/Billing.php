@@ -35,6 +35,9 @@ final class Billing
     /** @var (Closure(Subscription): void)|null */
     private ?Closure $follower = null;
 
+    /** @var (Closure(Subscription): Invoice)|null */
+    private ?Closure $ahead = null;
+
     public function __construct(private readonly Vault $vault, private readonly Events $events, public readonly Retries $retries = new Retries) {}
 
     /** @param  Closure(Subscription): void  $follower  What a schedule does when its subscription has changed or ended. */
@@ -48,6 +51,17 @@ final class Billing
         if ($subscription->schedule !== null && $this->follower !== null) {
             ($this->follower)($subscription);
         }
+    }
+
+    /** @param  Closure(Subscription): Invoice  $ahead  What the next invoice of a subscription would be. */
+    public function onLookingAhead(Closure $ahead): void
+    {
+        $this->ahead = $ahead;
+    }
+
+    public function lookAhead(Subscription $subscription): ?Invoice
+    {
+        return $this->ahead === null ? null : ($this->ahead)($subscription);
     }
 
     public function add(Subscription $subscription, ?Invoice $invoice): void
@@ -358,7 +372,7 @@ final class Billing
     public function settled(Invoice $invoice, Invoice $before): void
     {
         $this->events->changed('invoice.updated', $before, $invoice);
-        if ($before->isDraft() && $invoice->reason === 'manual') {
+        if ($before->isDraft() && $invoice->reason === 'manual' && ! $invoice->isApart) { // Renewals tells of the other one.
             $this->events->record('invoice.finalized', $invoice);
         }
         $this->events->record('invoice.paid', $invoice);

@@ -346,9 +346,13 @@ final readonly class Invoices implements Deadlines, Endpoints
     {
         $invoice->locate();
         if ($invoice->automaticTax?->isLocated() === false) {
-            $this->refuseWithoutLocation($invoice);
+            throw $this->failed($invoice, StripeError::unknownTaxLocation());
         }
-        ChargeLimits::ensureInvoice($invoice->amountDue(), $invoice->currency);
+        try {
+            ChargeLimits::ensureInvoice($invoice->amountDue(), $invoice->currency, $invoice->reason !== 'manual' && $invoice->subscription?->isClassic() === false);
+        } catch (StripeError $error) {
+            throw isset($error->error['param']) ? $error : $this->failed($invoice, $error);
+        }
         if ($invoice->reason !== 'manual') {
             $invoice->nextAttemptAt = null; // It does not wait for its hour.
         }
@@ -357,19 +361,19 @@ final readonly class Invoices implements Deadlines, Endpoints
     }
 
     /**
-     * The invoice stays a draft, and says why. Checked in Stripe test mode on 2026-12-29.
+     * The invoice stays a draft, and says why. That is so when nobody knows where the customer is, and for more than Stripe's own round
+     * figure, but not for an error that names a param. Checked in Stripe test mode on 2026-12-29 and 2026-12-30.
      *
      * @link https://docs.stripe.com/tax/customer-locations#finalizing-invoices-with-finalization-failures
      */
-    private function refuseWithoutLocation(Invoice $invoice): never
+    private function failed(Invoice $invoice, StripeError $error): StripeError
     {
-        $error = StripeError::unknownTaxLocation();
         $before = clone $invoice;
         $invoice->finalizationError = array_intersect_key($error->error, ['code' => 1, 'message' => 1, 'type' => 1]);
         $this->events->changed('invoice.updated', $before, $invoice);
         $this->events->record('invoice.finalization_failed', $invoice);
 
-        throw $error;
+        return $error;
     }
 
     private function charge(Invoice $invoice, Invoice $before, ?PaymentMethod $card, Parameters $params, ApiVersion $version): Response

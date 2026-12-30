@@ -56,6 +56,12 @@ function taxesOf(object $on): array
     return array_map(fn (object $tax): array => [$tax->amount, $tax->taxable_amount, $tax->taxability_reason], $taxes);
 }
 
+/** @param  array<string, mixed>  $params */
+function previewWithTax(array $params): Invoice
+{
+    return stripe()->invoices->createPreview($params + AUTOMATIC + ['subscription_details' => ['items' => [['price' => taxedPrice()]]]]);
+}
+
 /** @param  array<string, mixed>  $extra */
 function subscribeWithTax(string $customer, array $extra = []): Subscription
 {
@@ -262,9 +268,108 @@ it('credits the tax of a line', function () {
     expect($note->total)->toBe(600)->and($note->subtotal)->toBe(500);
 });
 
-it('refuses another account to be liable, by name', function () {
-    saysUnsupported('automatic_tax[liability]', fn () => stripe()->invoices->create(['customer' => customer(), 'automatic_tax' => ['enabled' => true, 'liability' => ['type' => 'account', 'account' => 'acct_1']]]));
+// https://docs.stripe.com/tax/tax-for-platforms The refusals were checked in Stripe test mode on 2026-12-30. No connected account was ready there to owe a tax.
+it('lets a connected account owe the tax', function () {
+    $account = 'acct_shop';
+    $this->fake->connectAccount($account, 'GB');
+    $owed = fn (array $liability): array => ['automatic_tax' => ['enabled' => true, 'liability' => $liability]];
+    $invoice = taxedInvoice(livingAt(), [1000], more: $owed(['type' => 'account', 'account' => $account]));
+
+    expect($invoice->automatic_tax->liability->toArray())->toBe(['account' => $account, 'type' => 'account'])->and($invoice->total)->toBe(1200);
+
+    $subscription = subscribeWithTax(livingAt(), $owed(['type' => 'account', 'account' => $account]));
+    expect($subscription->automatic_tax->liability->account)->toBe($account)
+        ->and(invoiceOf($subscription)->automatic_tax->liability->account)->toBe($account);
+
+    $schedule = stripe()->subscriptionSchedules->create(['from_subscription' => $subscription->id]);
+    expect($schedule->phases[0]->automatic_tax?->liability->account ?? $schedule->default_settings->automatic_tax->liability->account)->toBe($account);
+
+    foreach ([['type' => 'account', 'account' => 'acct_none'], ['type' => 'account'], ['type' => 'self', 'account' => $account]] as $wrong) {
+        expect(thrownBy(fn () => stripe()->invoices->create($owed($wrong) + ['customer' => customer()]))->getError()->param)->toBe('automatic_tax[liability][account]');
+    }
+})->skip(Version::isBefore('2024-04-10'), 'Not in this API version.');
+
+// https://docs.stripe.com/tax/customer-locations Checked in Stripe test mode on 2026-12-30.
+it('taxes a customer by their IP address', function () {
+    $this->fake->locatesIpAddress('81.2.69.142', 'GB');
+    $customer = livingAt(null, ['tax' => ['ip_address' => '81.2.69.142']]);
+    $tax = stripe()->customers->retrieve($customer, ['expand' => ['tax']])->tax;
+
+    expect(taxedInvoice($customer, [1000])->total)->toBe(1200)
+        ->and($tax->automatic_tax)->toBe('supported')
+        ->and($tax->location->toArray())->toEqual(['country' => 'GB', 'source' => 'ip_address', 'state' => null]);
 });
+
+it('finds nobody by an IP address that says nothing', function (string $address) {
+    $this->fake->locatesIpAddress('203.0.113.9', null);
+    $customer = livingAt(null, ['tax' => ['ip_address' => $address]]);
+    $invoice = taxedInvoice($customer, [1000]);
+
+    expect($invoice->automatic_tax->status)->toBe('requires_location_inputs')
+        ->and($invoice->total)->toBe(1000)
+        ->and(thrownBy(fn () => stripe()->customers->update($customer, ['tax' => ['ip_address' => $address, 'validate_location' => 'immediately']]))->getStripeCode())->toBe('customer_tax_location_invalid');
+})->with(['127.0.0.1', '203.0.113.9']);
+
+// https://docs.stripe.com/tax/tax-codes A tax code without tax was checked in Stripe test mode on 2026-12-30, and a lower one follows the documentation.
+it('taxes a product by its tax code', function () {
+    $this->fake->chargesTax(0, country: 'GB', taxCode: 'txcd_35010000');
+    $this->fake->chargesTax(5, country: 'GB', taxCode: 'txcd_37060001');
+    $of = fn (string $code): array => taxesOf(invoiceOf(subscribeWithTax(livingAt(), ['items' => [['price' => taxedPrice(product: ['tax_code' => $code])]]])));
+
+    expect($of('txcd_99999999'))->toBe([[200, 1000, 'standard_rated']])
+        ->and($of('txcd_35010000'))->toBe([[0, 1000, 'zero_rated']])
+        ->and($of('txcd_37060001'))->toBe([[50, 1000, 'reduced_rated']]);
+});
+
+// https://docs.stripe.com/tax/calculating#tax-breakdowns Not compared with Stripe.
+it('taxes a state and its city as one', function () {
+    $this->fake->chargesTax(6.5, 'sales_tax', 'US', 'WA');
+    $this->fake->chargesTax(10.35, 'sales_tax', 'US', 'WA', 'Seattle');
+    $total = fn (array $address): int => taxedInvoice(livingAt($address + ['country' => 'US']), [10_000])->total;
+    $seattle = ['city' => 'seattle', 'state' => 'WA', 'postal_code' => '98101'];
+    $calculation = stripe()->tax->calculations->create(['currency' => 'usd', 'line_items' => [['amount' => 10_000, 'reference' => 'mug']], 'customer_details' => ['address' => $seattle + ['country' => 'US'], 'address_source' => 'billing']]);
+
+    expect($total($seattle))->toBe(11_035)
+        ->and($total(['city' => 'Spokane', 'state' => 'WA', 'postal_code' => '99201']))->toBe(10_650)
+        ->and($total(['city' => 'Portland', 'state' => 'OR', 'postal_code' => '97201']))->toBe(10_000)
+        ->and($calculation->tax_amount_exclusive)->toBe(1035);
+});
+
+it('stops when it cannot know a tax', function (Closure $says, array $address, string $message) {
+    $says($this->fake);
+
+    expect(fn () => taxedInvoice(livingAt($address), [1000]))->toThrow(StripeFakeException::class, $message);
+    StripeFake::finish();
+})->with([
+    'no state' => [fn (StripeFake $fake) => $fake->chargesTax(6.5, 'sales_tax', 'US', 'WA'), ['country' => 'US', 'postal_code' => '98101'], 'Add the state, such as WA'],
+    'another city' => [fn (StripeFake $fake) => $fake->chargesTax(10, 'sales_tax', 'US', 'WA', 'Seattle'), ['country' => 'US', 'state' => 'WA', 'city' => 'Spokane', 'postal_code' => '99201'], 'does not know the tax on something without a tax code in US, WA, Spokane'],
+    'another tax code' => [fn (StripeFake $fake) => $fake->chargesTax(7, country: 'DE', taxCode: 'txcd_35010000'), IN_BERLIN, 'does not know the tax'],
+]);
+
+it('refuses a place that cannot be', function (Closure $says, string $message) {
+    expect(fn () => $says($this->fake))->toThrow(StripeFakeException::class, $message);
+})->with([
+    [fn (StripeFake $fake) => $fake->chargesTax(5, state: 'WA'), 'needs its country'],
+    [fn (StripeFake $fake) => $fake->chargesTax(5, country: 'US', city: 'Seattle'), 'needs its state'],
+    [fn (StripeFake $fake) => $fake->chargesTax(5, country: 'US', state: 'Washington'), 'Use its code'],
+    [fn (StripeFake $fake) => $fake->chargesTax(5, taxCode: 'books'), 'not a tax code'],
+    [fn (StripeFake $fake) => $fake->locatesIpAddress('home', 'GB'), 'not an IP address'],
+    [fn (StripeFake $fake) => $fake->locatesIpAddress('81.2.69.142', 'Britain'), 'two-letter country'],
+]);
+
+// https://docs.stripe.com/api/invoices/create_preview Checked in Stripe test mode on 2026-12-30.
+it('previews with other tax IDs', function () {
+    $customer = livingAt();
+    stripe()->customers->createTaxId($customer, ['type' => 'gb_vat', 'value' => 'GB123456789']);
+    $preview = fn (array $ids): Invoice => previewWithTax(['customer' => $customer, 'customer_details' => ['tax_ids' => $ids]]);
+    $shown = $preview([['type' => 'eu_vat', 'value' => 'DE123456789']]);
+
+    expect(array_map(fn ($id) => $id->value, $shown->customer_tax_ids))->toBe(['DE123456789'])
+        ->and($shown->total)->toBe(1200)
+        ->and(thrownBy(fn () => $preview([['type' => 'eu_vat', 'value' => 'nonsense']]))->getError()->param)->toBe('customer_details[tax_ids][0][value]')
+        ->and(thrownBy(fn () => previewWithTax(['customer' => $customer, 'customer_details' => ['tax_ids' => '']]))->getStripeCode())->toBe('parameter_invalid_empty')
+        ->and(array_map(fn ($id) => $id->value, previewWithTax(['customer' => $customer])->customer_tax_ids))->toBe(['GB123456789']);
+})->skip(Version::isBefore('2024-04-10'), 'This API version has no such preview.');
 
 it('stops the test when nobody said what automatic tax charges', function () {
     StripeFake::finish();
