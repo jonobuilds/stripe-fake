@@ -8,6 +8,7 @@ use Closure;
 use JonoBuilds\StripeFake\Exceptions\LiveKeyRefused;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
+use JonoBuilds\StripeFake\Pages\StripeJs;
 use SensitiveParameter;
 use stdClass;
 use Stripe\HttpClient\ClientInterface;
@@ -98,6 +99,25 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
                     ...($response->isReplay ? ['Idempotent-Replayed' => 'true'] : []), // https://docs.stripe.com/error-low-level#idempotency
                 ]),
             ];
+        });
+    }
+
+    /**
+     * What a page asks with a publishable key. Your application made no such request, so none is recorded.
+     *
+     * @param  callable(ApiVersion): array<string, mixed>  $code
+     */
+    public function fromBrowser(callable $code): string
+    {
+        return $this->reportingProblems(function () use ($code): string {
+            $version = $this->events->latestVersion() ?? ApiVersion::newest();
+            try {
+                $body = $this->events->during(Id::make('req'), null, $version, fn (): array => $code($version));
+            } catch (StripeError $error) {
+                $body = ['error' => StripeJs::publicError($error->error)];
+            }
+
+            return $this->pages->in(json_encode($body, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
         });
     }
 

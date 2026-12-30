@@ -65,14 +65,15 @@ final readonly class BrowserKeys implements Endpoints
             $components[$name] = $component;
         }
 
-        return new Response(200, Specification::complete('customer_session', [
-            'object' => 'customer_session',
+        $session = [
             'client_secret' => 'cuss_secret_'.bin2hex(random_bytes(16)),
             'components' => $components,
-            'created' => Clock::now(),
             'customer' => $customer,
             'expires_at' => Clock::now() + self::HOUR,
-        ], $version));
+        ];
+        $this->library->add(new Record('customer_session', Id::make('cuss'), $request->account(), $session)); // For the Payment Element.
+
+        return new Response(200, Specification::complete('customer_session', ['object' => 'customer_session', 'created' => Clock::now()] + $session, $version));
     }
 
     private function createKey(RecordedRequest $request, ApiVersion $version): Response

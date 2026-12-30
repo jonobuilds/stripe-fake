@@ -75,7 +75,7 @@ final class PaymentIntents implements Deadlines, Endpoints
             'metadata', 'payment_method_types', 'receipt_email', 'statement_descriptor_suffix', 'transfer_group',
             'confirm', 'off_session', 'payment_method', 'return_url', 'customer', 'setup_future_usage',
             'application_fee_amount', 'on_behalf_of', 'transfer_data',
-            'allowed_payment_method_types', 'mandate_data', 'payment_method_data', 'payment_method_options', 'shipping',
+            'allowed_payment_method_types', 'mandate_data', 'payment_method_data', 'payment_method_options', 'shipping', 'use_stripe_sdk',
         ]);
 
         $shared = $this->sharedTokens->named($params, $request->account());
@@ -144,7 +144,7 @@ final class PaymentIntents implements Deadlines, Endpoints
     {
         $sent = $request;
         $request = $this->tokens->replace($request, 'payment_intent');
-        $params = Parameters::read($request, $version, self::CONFIRM, ['mandate_data', 'off_session', 'payment_method', 'payment_method_data', 'payment_method_options', 'return_url', 'setup_future_usage', 'shipping']);
+        $params = Parameters::read($request, $version, self::CONFIRM, ['mandate_data', 'off_session', 'payment_method', 'payment_method_data', 'payment_method_options', 'return_url', 'setup_future_usage', 'shipping', 'use_stripe_sdk'], undocumented: ['use_stripe_sdk']);
         $payment = $this->find($id, $request);
 
         // https://docs.stripe.com/payments/paymentintents/lifecycle
@@ -153,8 +153,9 @@ final class PaymentIntents implements Deadlines, Endpoints
             if ($request->params === [] && $payment->confirmationMethod === 'automatic') {
                 return new Response(200, $payment->toArray($version));
             }
-            // Another card starts the payment again. Checked in Stripe test mode on 2026-12-28.
-            if (! $params->has('payment_method') || $payment->confirmationMethod !== 'automatic' || $this->cardFor($payment)->type() !== PaymentTypes::CARD) {
+            // Another card starts the payment again, also when the customer came back from Klarna. Checked in Stripe test mode on 2026-12-28 and 2026-12-30.
+            $type = $this->cardFor($payment)->type();
+            if (! $params->has('payment_method') || $payment->confirmationMethod !== 'automatic' || ($type !== PaymentTypes::CARD && ! RedirectMethods::isKnown($type))) {
                 throw $params->unsupported('confirming again with changes while the payment waits for authentication');
             }
         } elseif (! in_array($payment->status, ['requires_payment_method', 'requires_confirmation'], true)) {
@@ -756,7 +757,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         if ($planned->outcome === Outcome::StaysProcessing && $payment->invoice !== null) {
             throw $params->unsupported('staysProcessing() with the payment of an invoice');
         }
-        $this->carryOut($payment, $planned, $chosen !== null, $isOffSession, isByStripe: $isByStripe, returnUrl: $returnUrl);
+        $this->carryOut($payment, $planned, $chosen !== null, $isOffSession, isByStripe: $isByStripe, returnUrl: NextAction::returnUrl($params, $returnUrl));
 
         return $payment->status !== 'requires_payment_method' && $planned->outcome === Outcome::SucceedsButLosesResponse;
     }

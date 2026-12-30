@@ -25,6 +25,13 @@ final class TestBankAccounts
         PaymentTypes::SEPA => 'pm_sepaDebit_success_de',
     ];
 
+    /** A number of each kind that a customer can type. @link https://docs.stripe.com/testing#payment-methods-bank-debits */
+    public const EXAMPLES = [
+        PaymentTypes::BANK_ACCOUNT => '000123456789',
+        PaymentTypes::BACS => '00012345',
+        PaymentTypes::SEPA => 'DE89370400440532013000',
+    ];
+
     /** It waits for microdeposits. By itself it fails a few seconds later, but until then they can be confirmed. */
     private const UNVERIFIED = 'pm_usBankAccount_failMicrodeposits';
 
@@ -73,6 +80,35 @@ final class TestBankAccounts
     public static function isKnown(string $name): bool
     {
         return isset(self::ACCOUNTS[$name]) || self::sepa($name) !== null;
+    }
+
+    /**
+     * The name of the test account with this number, or null. Stripe's test accounts of a country all end in other digits.
+     *
+     * @param  string  $type  One of the types in PaymentTypes.
+     * @param  string  $number  The account number, or for SEPA the IBAN.
+     */
+    public static function fromNumber(string $type, string $number): ?string
+    {
+        $number = strtoupper((string) preg_replace('/[\s-]+/', '', $number));
+        $last4 = substr($number, -4);
+        if ($type === PaymentTypes::SEPA) {
+            $country = strtolower(substr($number, 0, 2));
+            [, , $works, $fails] = self::SEPA_COUNTRIES[$country] ?? ['', '', null, null];
+
+            return match ($last4) {
+                $works => "pm_sepaDebit_success_{$country}",
+                $fails => "pm_sepaDebit_failed_{$country}",
+                default => null,
+            };
+        }
+        foreach (self::ACCOUNTS as $name => [$end]) {
+            if (self::type($name) === $type && $end === $last4) {
+                return $name;
+            }
+        }
+
+        return null;
     }
 
     /** One of the types in PaymentTypes. */

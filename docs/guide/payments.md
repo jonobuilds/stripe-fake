@@ -86,7 +86,7 @@ With `off_session` set, nobody can approve the payment. Stripe then answers with
 
 With Stripe.js, the customer pays in their browser and your application makes no request. It learns the result by looking the payment up, or from a [webhook](/guide/webhooks).
 
-The `browser` method acts for that customer. Pass it the ID of the payment:
+To click through the form itself in a browser test, use [the local server](/guide/card-forms). In a PHP test, the `browser` method acts for that customer. Pass it the ID of the payment:
 
 ```php
 $payment = $client->paymentIntents->create(['amount' => 2000, 'currency' => 'gbp']);

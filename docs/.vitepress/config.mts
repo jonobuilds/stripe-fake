@@ -115,6 +115,7 @@ export default defineConfig({
           { text: 'Laravel', link: '/guide/laravel' },
           { text: 'Other languages', link: '/guide/other-languages' },
           { text: 'Local server', link: '/guide/local-server' },
+          { text: 'Card forms in a browser', link: '/guide/card-forms' },
         ],
       },
       {
