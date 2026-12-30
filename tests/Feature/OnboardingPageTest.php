@@ -6,8 +6,6 @@ use JonoBuilds\StripeFake\Server\Answer;
 use JonoBuilds\StripeFake\Server\Request;
 use JonoBuilds\StripeFake\Server\Server;
 use JonoBuilds\StripeFake\StripeFake;
-use JonoBuilds\StripeFake\Tests\Version;
-use Stripe\Service\V2\Core\AccountService;
 use Stripe\StripeClient;
 
 const SELLER = [
@@ -15,6 +13,7 @@ const SELLER = [
     'support_phone' => '0000000000', 'phone' => '0000000000', 'birthday' => '1901-01-01', 'address' => ['line1' => 'address_full_match', 'city' => 'London', 'postal_code' => 'SW1A 1AA'],
 ];
 
+/** Names no version, so the server answers as the newest one, whichever stripe-php is installed. */
 function askOnboarding(Server $server, string $method, string $path, array $params = [], bool $isJson = false): array
 {
     $answer = $server->answer(new Request($method, $path, ['authorization' => 'Bearer sk_test_seller', 'content-type' => $isJson ? 'application/json' : 'application/x-www-form-urlencoded'], $isJson ? json_encode($params) : http_build_query($params)));
@@ -30,10 +29,6 @@ function seller(Server $server, array $more = []): string
 
 function sellerBelowV2(Server $server, array $more = []): string
 {
-    if (! class_exists(AccountService::class)) {
-        test()->markTestSkipped('This stripe-php has no accounts below /v2.');
-    }
-
     return askOnboarding($server, 'POST', '/v2/core/accounts', businessBelowV2($more), true)['id'];
 }
 
@@ -192,7 +187,7 @@ it('goes to the refresh address when the platform lost the account', function ()
 it('takes a seller below v2 through the page', function (string $type) {
     $server = new Server;
     $id = sellerBelowV2($server);
-    $urls = ['refresh_url' => 'https://shop.example/again', 'return_url' => 'https://shop.example/back'] + (Version::isBefore('2026-09-30.endive') ? ['configurations' => ['merchant', 'recipient']] : []);
+    $urls = ['refresh_url' => 'https://shop.example/again', 'return_url' => 'https://shop.example/back'];
     $url = askOnboarding($server, 'POST', '/v2/core/account_links', ['account' => $id, 'use_case' => ['type' => 'account_onboarding', 'account_onboarding' => $urls]], true)['url'];
 
     $browser = openOnboarding($server, $url);
@@ -210,7 +205,6 @@ it('takes a seller below v2 through the page', function (string $type) {
 })->with(['individual', 'company']);
 
 it('takes somebody whom you only pay through the page', function () {
-    onlySince('2026-09-30.endive');
     $server = new Server;
     $id = askOnboarding($server, 'POST', '/v2/core/accounts', [
         'contact_email' => 'jenny@example.com', 'identity' => ['country' => 'us'],
