@@ -187,7 +187,7 @@ final class PaymentMethod
 
         return [
             'brand' => $brand,
-            'checks' => [...$this->billingDetails->checks('pass'), 'cvc_check' => $check],
+            'checks' => $this->checks('pass', $check),
             'country' => $country,
             'exp_month' => $this->expiryMonth,
             'exp_year' => $this->expiryYear,
@@ -259,6 +259,21 @@ final class PaymentMethod
         return array_intersect_key($this->card(), array_flip(['brand', 'country', 'display_brand', 'exp_month', 'exp_year', 'fingerprint', 'funding', 'last4', 'networks', 'wallet']));
     }
 
+    /**
+     * What the bank says about the address and the security code. Some test cards fail a check.
+     *
+     * @return array<string, string|null>
+     */
+    public function checks(string $address, string $code): array
+    {
+        $checks = [...$this->billingDetails->checks($address), 'cvc_check' => $code];
+        foreach (TestCards::failedChecks($this->testCard) as $name => $result) {
+            $checks[$name] = ($checks[$name] ?? null) === 'pass' ? $result : $checks[$name] ?? null;
+        }
+
+        return $checks;
+    }
+
     /** @return array<string, mixed> */
     private function card(): array
     {
@@ -268,7 +283,7 @@ final class PaymentMethod
         return [
             'brand' => $brand,
             'checks' => $this->generatedBy === null
-                ? [...$this->billingDetails->checks($check), 'cvc_check' => $check]
+                ? $this->checks($check, $check)
                 : ['address_line1_check' => null, 'address_postal_code_check' => null, 'cvc_check' => null], // A reader asks for neither.
             'country' => $country,
             'exp_month' => $this->expiryMonth,
@@ -281,8 +296,8 @@ final class PaymentMethod
                 'setup_attempt' => $this->generatedBy->setupAttempt,
             ],
             'last4' => $this->renewedAs ?? $last4,
-            'networks' => ['available' => [$brand], 'preferred' => null],
-            'three_d_secure_usage' => ['supported' => true],
+            'networks' => ['available' => TestCards::networks($this->testCard), 'preferred' => null],
+            'three_d_secure_usage' => ['supported' => TestCards::is3ds($this->testCard)],
             'wallet' => $this->inWallet(),
             // The specification names three brands differently here.
             'display_brand' => ['amex' => 'american_express', 'diners' => 'diners_club', 'unionpay' => 'union_pay'][$brand] ?? $brand,

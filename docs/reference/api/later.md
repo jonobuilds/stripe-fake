@@ -287,7 +287,7 @@ public function disputePayment(string $payment, ?string $reason = null, bool $is
 | `$reason` | One of the reasons below. When null, it is `fraudulent` for a card, and what Stripe's test account says for a direct debit. |
 | `$isInquiry` | True when the bank only [asks a question](https://docs.stripe.com/disputes/how-disputes-work#inquiries) first, and takes no money. |
 
-The reasons are `bank_cannot_process`, `check_returned`, `credit_not_processed`, `customer_initiated`, `debit_not_authorized`, `duplicate`, `fraudulent`, `general`, `incorrect_account_details`, `insufficient_funds`, `product_not_received`, `product_unacceptable`, `subscription_canceled` and `unrecognized`.
+The reasons are `bank_cannot_process`, `check_returned`, `credit_not_processed`, `customer_initiated`, `debit_not_authorized`, `duplicate`, `fraudulent`, `general`, `incorrect_account_details`, `insufficient_funds`, `noncompliant`, `product_not_received`, `product_unacceptable`, `subscription_canceled` and `unrecognized`.
 
 A dispute about a direct debit is `lost` at once, because the banks decide without you.
 

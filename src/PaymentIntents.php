@@ -485,6 +485,20 @@ final class PaymentIntents implements Deadlines, Endpoints
         $payment->decline(CardDecline::error($declineCode), $this->cardFor($payment));
     }
 
+    /** The customer authenticated. The bank turns some of Stripe's test cards down even then. */
+    public function authenticated(PaymentIntent $payment): void
+    {
+        $method = $this->cardFor($payment);
+        $code = $method->type() === PaymentTypes::CARD ? TestCards::declineAfterwards($method->testCard) : null;
+        if ($code === null) {
+            $this->succeed($payment);
+
+            return;
+        }
+        $this->vault->wasDeclined($payment->paymentMethod);
+        $payment->decline(CardDecline::error($code), $method);
+    }
+
     /** The payment went through. The money is held when capture is manual, and taken otherwise. */
     public function succeed(PaymentIntent $payment): void
     {
@@ -945,7 +959,11 @@ final class PaymentIntents implements Deadlines, Endpoints
 
         // Nobody is there to authenticate: https://docs.stripe.com/payments/save-and-reuse#charge-saved-payment-method
         $isRefused = $needsAuthentication && $isOffSession;
-        $declineCode = $isRefused ? 'authentication_required' : $planned->code;
+        $declineCode = match (true) {
+            $isRefused => 'authentication_required',
+            $planned->outcome === Outcome::RequiresAction && ! $needsAuthentication => TestCards::declineAfterwards($card->testCard),
+            default => $planned->code,
+        };
 
         if ($declineCode !== null) {
             $this->vault->wasDeclined($payment->paymentMethod);

@@ -23,6 +23,12 @@ final readonly class BillingDetails
      */
     public function __construct(private array $contact = [], private array $address = []) {}
 
+    /** Some of Stripe's test cards come with an address, because the check of it does not pass. */
+    public static function ofTestCard(string $name): self
+    {
+        return new self([], TestCards::address($name));
+    }
+
     /** @param  bool  $hasTaxId  Whether the type of the payment method takes a tax_id, which Stripe otherwise refuses. */
     public function with(Parameters $params, bool $hasTaxId = false): self
     {

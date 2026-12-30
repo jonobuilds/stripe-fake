@@ -441,6 +441,20 @@ final class SetupIntents implements Endpoints
         $this->announce($setup);
     }
 
+    /** The customer authenticated. The bank turns two of Stripe's test cards down even then. */
+    public function authenticated(SetupIntent $setup): void
+    {
+        $card = $this->vault->card($setup->paymentMethod);
+        if ($card !== null && $card->type() === PaymentTypes::CARD && TestCards::declineAfterwards($card->testCard) === 'generic_decline') {
+            $this->vault->wasDeclined($card->id);
+            $setup->fail(CardDecline::error('generic_decline'));
+            $this->note($setup, 'failed', $card);
+        } else {
+            $this->succeed($setup);
+        }
+        $this->announce($setup);
+    }
+
     /** "The SetupIntent's payment method will be attached to the Customer on successful setup." */
     public function succeed(SetupIntent $setup): void
     {

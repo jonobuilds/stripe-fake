@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
+use JonoBuilds\StripeFake\Tests\OpenApi;
 use JonoBuilds\StripeFake\Tests\Version;
 
 /** Stories about what an application can still do with a payment that waits, is on its way, went wrong or is disputed. */
@@ -294,7 +295,7 @@ final class AfterPaymentStories
                 $dispute = $stripe->disputes->all(['payment_intent' => $id])->data[0] ?? null;
             }
             // Its money is in the currency of the account, and there at a moment that differs.
-            $story->tell('dispute', fn () => array_diff_key($stripe->disputes->retrieve((string) $dispute?->id)->toArray(), ['id' => 1, 'balance_transaction' => 1, 'balance_transactions' => 1, 'charge' => 1, 'created' => 1, 'payment_intent' => 1]));
+            $story->tell('dispute', fn () => array_diff_key((array) OpenApi::documented($stripe->disputes->retrieve((string) $dispute?->id)->toArray(), 'dispute'), ['id' => 1, 'balance_transaction' => 1, 'balance_transactions' => 1, 'charge' => 1, 'created' => 1, 'payment_intent' => 1]));
             $story->tell('charge', fn () => $stripe->paymentIntents->retrieve($id, ['expand' => ['latest_charge']])->latest_charge);
             $story->tell('refund', fn () => $stripe->refunds->create(['payment_intent' => $id]));
             $story->tell('evidence', fn () => $stripe->disputes->update((string) $dispute?->id, ['evidence' => ['uncategorized_text' => 'winning_evidence']]));

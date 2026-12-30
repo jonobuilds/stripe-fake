@@ -75,6 +75,9 @@ final class Vault
     public function makeCard(string $testCard, ?string $account, ?PresentedCard $presented = null): PaymentMethod
     {
         $card = new PaymentMethod($testCard, $account, presented: $presented);
+        if ($presented === null && TestCards::isKnown($testCard)) {
+            $card->billingDetails = BillingDetails::ofTestCard($testCard);
+        }
 
         return $this->cards[$card->id] = $card;
     }
@@ -286,7 +289,7 @@ final class Vault
             $this->ensureUnused($card);
         }
         // https://docs.stripe.com/testing "You can't attach cards that simulate issuer declines to a Customer object."
-        $code = TestCards::decline($card->testCard);
+        $code = TestCards::declineAttached($card->testCard);
         if ($code !== null) {
             throw StripeError::cannotAttach($code);
         }

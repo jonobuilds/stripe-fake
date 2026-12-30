@@ -314,6 +314,12 @@ final class Charge
         return ! $this->isDelayed || ! PaymentTypes::isCard($this->type()) || $this->payment->status === 'succeeded';
     }
 
+    /** Whether Radar stopped it, so that the bank was never asked. */
+    private function isBlocked(): bool
+    {
+        return $this->type() === PaymentTypes::CARD && ($this->failure['decline_code'] ?? null) === 'fraudulent' && TestCards::rule($this->card->testCard) !== null;
+    }
+
     /** @return array<string, mixed> */
     public function toArray(ApiVersion $version): array
     {
@@ -441,6 +447,20 @@ final class Charge
         if ($refusal !== null) {
             return ['network_status' => 'not_sent_to_network', ...$refusal['outcome'], 'advice_code' => null, 'network_advice_code' => null, 'network_decline_code' => null];
         }
+        if ($this->isBlocked()) { // Checked in Stripe test mode on 2026-12-30.
+            return [
+                'network_status' => 'not_sent_to_network',
+                'reason' => 'rule',
+                'risk_level' => TestCards::risk($this->card->testCard),
+                'risk_score' => TestCards::risk($this->card->testCard) === 'highest' ? 80 : 20,
+                'rule' => TestCards::rule($this->card->testCard),
+                'seller_message' => 'One of your rules blocked this payment.',
+                'type' => 'blocked',
+                'advice_code' => null,
+                'network_advice_code' => null,
+                'network_decline_code' => null,
+            ];
+        }
         [$advice, $networkAdvice, $networkDecline] = match (true) {
             $this->card->presented?->networkCode() !== null => ['try_again_later', null, $this->card->presented->networkCode()],
             PaymentTypes::isCard($this->type()) => self::ADVICE[$reason ?? ''] ?? [null, null, null],
@@ -452,8 +472,8 @@ final class Charge
         return [
             'network_status' => $reason === null ? 'approved_by_network' : 'declined_by_network',
             'reason' => $reason,
-            'risk_level' => $this->card->presented === null ? 'normal' : 'not_assessed',
-            ...(in_array($this->type(), [PaymentTypes::CARD, PaymentTypes::BANK_ACCOUNT, PaymentTypes::SEPA], true) ? ['risk_score' => 20] : []),
+            'risk_level' => $this->card->presented === null ? TestCards::risk($this->card->testCard) : 'not_assessed',
+            ...(in_array($this->type(), [PaymentTypes::CARD, PaymentTypes::BANK_ACCOUNT, PaymentTypes::SEPA], true) ? ['risk_score' => TestCards::risk($this->card->testCard) === 'normal' ? 20 : 70] : []),
             // Checked in Stripe test mode on 2026-12-28.
             'seller_message' => match ($reason) {
                 null => 'Payment complete.',
@@ -479,7 +499,7 @@ final class Charge
         return [
             'amount_authorized' => $this->failure === null ? $this->held ?? $this->amount : null,
             'brand' => $brand,
-            'checks' => [...$this->card->billingDetails->checks('pass'), 'cvc_check' => 'pass'],
+            'checks' => $this->isBlocked() ? $this->card->checks('unavailable', 'unavailable') : $this->card->checks('pass', 'pass'),
             'country' => $country,
             'exp_month' => $this->card->expiryMonth,
             'exp_year' => $this->card->expiryYear,

@@ -74,7 +74,7 @@ final readonly class PaymentMethods implements Endpoints
         }
         $token = $params->nested('card', ['token'])->required('token');
         $testCard = TestCards::fromToken($token) ?? throw $params->unsupported("the token '{$token}'");
-        $billingDetails = (new BillingDetails)->with($params);
+        $billingDetails = BillingDetails::ofTestCard($testCard)->with($params);
         $redisplay = $params->oneOf('allow_redisplay', self::REDISPLAY);
         $metadata = $params->map('metadata');
 

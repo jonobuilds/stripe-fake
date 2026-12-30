@@ -81,8 +81,7 @@ final readonly class BrowserSetup
     public function completesAuthentication(): void
     {
         $setup = $this->waitingForAuthentication();
-        $this->setups->succeed($setup);
-        $this->setups->announce($setup);
+        $this->setups->authenticated($setup);
     }
 
     /** @link https://docs.stripe.com/error-codes#setup-intent-authentication-failure PayPal, iDEAL and the like can have another code. */

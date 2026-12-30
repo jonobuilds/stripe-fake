@@ -102,7 +102,7 @@ final readonly class Browser
             $payment->nextAction = null;
             $payment->status = 'requires_confirmation';
         } else {
-            $this->payments->succeed($payment);
+            $this->payments->authenticated($payment);
         }
         $this->payments->announce($payment);
     }
