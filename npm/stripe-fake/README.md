@@ -16,6 +16,6 @@ To send every webhook to your application, signed with `whsec_test`, give its ad
 npx stripe-fake --forward-to=http://localhost:3000/stripe/webhook
 ```
 
-Checkout, the customer portal and invoices are pages that open in your browser: follow the `url` in the answer, and pay with a Stripe test card.
+Checkout, the customer portal and invoices are pages that open in your browser: follow the `url` in the answer, and pay with a Stripe test card. For card forms in your own application, the server has [a stand-in for Stripe.js](https://jonobuilds.github.io/stripe-fake/guide/card-forms).
 
 It runs on Linux, macOS and Windows, and has everything it needs inside. The [documentation](https://jonobuilds.github.io/stripe-fake/guide/local-server) explains how to plan a declined card, renew a subscription and receive webhooks.

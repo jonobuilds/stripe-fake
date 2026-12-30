@@ -59,7 +59,7 @@ Webhooks that you sign with `signedWith` still carry the real time, so your appl
 | A subscription renews, or ends if it was set to | at the end of its period. The card is charged an hour later |
 | `invoice.upcoming` | seven days before a renewal |
 | A trial ends | on its day. `customer.subscription.trial_will_end` comes three days before |
-| A failed renewal is tried again | every two days, four times |
+| A failed renewal is tried again | every 42 hours, eight times. You can [change that](#how-often-a-payment-is-retried) |
 | A subscription that was never paid expires | after 23 hours |
 | A schedule starts, and its phases end | on their dates |
 | An invoice with `auto_advance` is collected | an hour after it was made |
@@ -75,6 +75,22 @@ Webhooks that you sign with `signedWith` still carry the real time, so your appl
 | Money becomes available, and payouts and top-ups arrive | on the date that they show |
 
 Whatever a customer or a bank decides is still up to your test, such as authenticating a payment. Customers with a [test clock](/guide/subscriptions#test-clocks) follow that clock only.
+
+### How often a payment is retried
+
+Stripe retries a failed payment of a subscription up to eight times within two weeks, and chooses the times itself. The fake spreads the retries evenly. If your account has another policy, say how many retries it makes and within how many days:
+
+```php
+$stripe->retriesPayments(4, withinDays: 7);
+```
+
+If your account has a custom retry schedule, give the days between one attempt and the next:
+
+```php
+$stripe->retriesPaymentsAfter(3, 5, 7); // 3, 8 and 15 days after the renewal
+```
+
+When invoices of several periods are unpaid, each one is retried on its own days.
 
 ### After the last retry
 

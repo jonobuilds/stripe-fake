@@ -232,6 +232,24 @@ it('closes the Checkout page once it has expired', function (string $step) {
     'time that runs' => ['[["timeRuns",86400000]]'],
 ]);
 
+it('shows embedded Checkout inside a page of the application', function () {
+    $server = new Server;
+    $session = stripeApi($server, 'POST', '/v1/checkout/sessions', [
+        'mode' => 'payment', 'ui_mode' => 'embedded_page', 'return_url' => 'https://shop.example/thanks?session={CHECKOUT_SESSION_ID}',
+        'line_items' => [['quantity' => 2, 'price_data' => ['currency' => 'gbp', 'unit_amount' => 1200, 'product_data' => ['name' => 'Tea']]]],
+    ]);
+    $address = "/c/pay/{$session->id}";
+
+    $page = browse($server, $address);
+    $paid = browse($server, $address, ['do' => 'pay', 'email' => 'ada@example.com'] + cardNumber('4242424242424242'));
+
+    expect($page->headers['Content-Security-Policy'])->not->toContain("frame-ancestors 'none'")
+        ->and($page->body)->toContain('Tea')
+        ->and($paid->status)->toBe(200)
+        ->and($paid->body)->toContain("https://shop.example/thanks?session={$session->id}")
+        ->and(browse($server, sessionPage($server)->url)->headers['Content-Security-Policy'])->toContain("frame-ancestors 'none'");
+});
+
 it('says so when a page is gone', function () {
     $server = new Server;
     $session = sessionPage($server);

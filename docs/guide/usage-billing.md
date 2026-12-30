@@ -44,6 +44,27 @@ From stripe-php 16, `$client->v2->billing->meterEvents` and `meterEventStream` r
 
 Stripe accepts a stream before it looks up the meters and customers, and silently drops the events that are wrong. The fake fails the test for them, so that you find out.
 
+## Billing credits
+
+Give a customer credits, and their next invoices use them up. Credits need stripe-php 16 or later:
+
+```php
+$client->billing->creditGrants->create([
+    'customer' => $customer->id,
+    'category' => 'paid',
+    'amount' => ['type' => 'monetary', 'monetary' => ['currency' => 'gbp', 'value' => 1000]],
+    'applicability_config' => ['scope' => ['price_type' => 'metered']],
+]);
+
+$stripe->subscription($subscription->id)->renews(); // the first £10 of usage is free
+```
+
+As at Stripe, credits only pay for usage that a meter counts, on invoices of a subscription. They come off after discounts and before taxes. The `subtotal` of the invoice stays the same, and its `total` falls.
+
+- The credits are used when the invoice becomes final. A preview or a draft shows them in `total_pretax_credit_amounts` and leaves the balance alone.
+- Voiding the invoice gives the credits back. A credit note does not.
+- A grant that was used cannot be voided any more, but it can expire.
+
 ## Usage records
 
 stripe-php releases before 17 can also report usage records.

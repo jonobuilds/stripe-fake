@@ -143,6 +143,34 @@ public function stopsRetrying(string $status): void
 
 `$status` is what the settings of your Stripe account do then: `canceled`, `unpaid` or `past_due`.
 
+### retriesPayments() <Badge type="info" text="Since 0.13.0" /> {#retries-payments}
+
+The `retriesPayments` method says how often your Stripe account retries a failed payment of a subscription, for [`timePasses`](./later#time-passes), [`timeRuns`](./later#time-runs) and test clocks:
+
+```php
+$stripe->retriesPayments(4, withinDays: 7);
+```
+
+```php [Signature]
+public function retriesPayments(int $times, int $withinDays): void
+```
+
+`$times` is a number from 1 to 8, without the first attempt. The retries are spread evenly over `$withinDays`. Without this call there are eight within 14 days.
+
+### retriesPaymentsAfter() <Badge type="info" text="Since 0.13.0" /> {#retries-payments-after}
+
+The `retriesPaymentsAfter` method is for a Stripe account with a custom retry schedule:
+
+```php
+$stripe->retriesPaymentsAfter(3, 5, 7);
+```
+
+```php [Signature]
+public function retriesPaymentsAfter(int ...$days): void
+```
+
+`$days` are one to three numbers: how many days after the attempt before it each retry comes.
+
 ### afterLastRetry() <Badge type="info" text="Since 0.12.0" /> {#after-last-retry}
 
 The `afterLastRetry` method says what your Stripe account does with a subscription when the last retry fails too, for [`timePasses`](./later#time-passes), [`timeRuns`](./later#time-runs) and test clocks:

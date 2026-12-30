@@ -960,6 +960,21 @@ final class StripeError extends Exception
         return self::invalidRequest(400, $code, $message.' [stripe-fake: the exact error is unconfirmed]');
     }
 
+    /**
+     * A customer typed the number of a card that is not for tests.
+     *
+     * @link https://docs.stripe.com/declines/codes "test_mode_live_card"
+     */
+    public static function notATestCard(): self
+    {
+        return new self(402, [
+            'type' => 'card_error',
+            'code' => 'card_declined',
+            'decline_code' => 'test_mode_live_card',
+            'message' => 'This is not a test card that stripe-fake knows. Use a number from docs.stripe.com/testing, such as 4242 4242 4242 4242.',
+        ]);
+    }
+
     /** @link https://docs.stripe.com/api/errors#errors-payment_intent Errors about an intent carry the object. */
     public function about(PaymentIntent|SetupIntent $intent, ApiVersion $version): self
     {
@@ -969,6 +984,12 @@ final class StripeError extends Exception
     private function stored(ErrorStorage $storage): self
     {
         return new self($this->status, $this->error, $storage);
+    }
+
+    /** Stripe calls this an api_error, although the request is wrong. Checked in Stripe test mode on 2026-12-30. */
+    public static function usedCredits(string $grant): self
+    {
+        return (new self(400, ['type' => 'api_error', 'code' => 'credit_grant_applied_void', 'message' => "The credit grant {$grant} was used for an invoice, so it cannot be voided. Expire what is left of it."]))->stored(ErrorStorage::Undocumented);
     }
 
     /** Whether the parameter that it names fits a pattern. */

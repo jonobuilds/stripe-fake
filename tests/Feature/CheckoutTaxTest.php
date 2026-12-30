@@ -190,7 +190,3 @@ it('previews the tax', function () {
         ->and($preview($tax + ['customer_details' => ['address' => ['country' => 'GB'], 'tax_exempt' => 'exempt']])->total)->toBe(1000);
     saysUnsupported('customer_details[tax_ids]', fn () => $preview($tax + ['customer_details' => ['address' => ['country' => 'GB'], 'tax_ids' => [['type' => 'gb_vat', 'value' => 'GB123456789']]]]));
 });
-
-it('refuses automatic tax in a schedule, by name', function () {
-    saysUnsupported('automatic_tax', fn () => stripe()->subscriptionSchedules->create(['customer' => shopper(), 'start_date' => 'now', 'phases' => [['automatic_tax' => ['enabled' => true], 'items' => [['price' => behavingPrice(plan: true)]], 'end_date' => time() + 30 * DAY]]]));
-});
