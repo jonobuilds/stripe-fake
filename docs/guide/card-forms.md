@@ -10,7 +10,7 @@ A card form made with Stripe Elements, or Checkout embedded in your page, needs 
 
 The [local server](/guide/local-server) has a script to use in its place. Your application calls the same functions and gets the same kind of answers, and a browser test can type a card, press your button and see what your customer sees. Nothing leaves your computer.
 
-This needs version 0.4.0 or later of the npm package. What says 0.14.0 on this page needs a version after 0.4.0.
+This needs version 0.4.0 or later of the npm package. What says 0.14.0 on this page needs version 0.5.0 or later.
 
 ::: warning Only for tests
 The script is written for stripe-fake and is not made by Stripe. It accepts [test cards](https://docs.stripe.com/testing#cards) only. Never load it in production.

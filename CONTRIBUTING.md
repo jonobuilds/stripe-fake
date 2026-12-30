@@ -37,7 +37,7 @@ The workflow `server.yml` does this, and makes the npm packages. A pull request 
 
 - Any change in `src`: Linux on x64.
 - The server, its pages or the Rust crate: Windows as well.
-- The build itself: all of them, also for macOS and Linux on ARM.
+- The build itself, or the version of the npm package: all of them, also for macOS and Linux on ARM.
 
 A release always makes and tests all of them. The tests in `rust` look for `stripe-fake` in your `PATH`, or use the server at `STRIPE_FAKE_URL`.
 

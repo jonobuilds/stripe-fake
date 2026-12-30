@@ -59,7 +59,7 @@ jobs:
           files=$(git diff --name-only HEAD^1 HEAD)
           changed() { grep -E "$1" <<< "$files"; }
           reasons='["any change"]'
-          if [ "$RELEASE" = true ] || changed '^(\.github/workflows/server\.yml|tools/(build-npm|build-static-php|pack-server)\.|npm/stripe-fake/stripe-fake\.js)'; then
+          if [ "$RELEASE" = true ] || changed '^(\.github/workflows/server\.yml|tools/(build-npm|build-static-php|pack-server)\.|npm/stripe-fake/(stripe-fake\.js|package\.json)$)'; then
             reasons='["any change", "the server", "the build"]'
           elif changed '^(bin/|rust/|src/(Server|Pages)/|src/Browser|tests/EndToEnd/)'; then
             reasons='["any change", "the server"]'
