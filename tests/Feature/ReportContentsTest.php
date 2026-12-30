@@ -146,7 +146,7 @@ it('has only the names of the columns when Stripe does not say what is in a repo
 
 // https://docs.stripe.com/tax/reports#itemized-exports
 it('has a row for the state, the county and the district that share a tax', function () {
-    $this->fake->chargesSalesTax('NY', 4, county: ['Nassau' => 4.25], districts: ['MCTD' => 0.375]);
+    $this->fake->chargesSalesTax('NY', 4, county: ['Nassau' => 4.25], city: ['Garden City' => 0], districts: ['MCTD' => 0.375]);
     $this->fake->chargesSalesTax('NY', 0, taxCode: 'txcd_30011000');
     $address = ['city' => 'Garden City', 'state' => 'NY', 'postal_code' => '11530', 'country' => 'US'];
     $customer = stripe()->customers->create(['address' => $address])->id;
@@ -158,23 +158,26 @@ it('has a row for the state, the county and the district that share a tax', func
     stripe()->tax->transactions->createReversal(['mode' => 'full', 'original_transaction' => $sale->id, 'reference' => 'back_1']);
     $this->fake->timePasses('2 hours');
     $when = ['interval_start' => $this->start, 'interval_end' => $this->start + 3600];
-    $rows = rowsOf($this->fake, 'tax.transactions.itemized.1', $when + ['columns' => ['id', 'line_item_id', 'jurisdiction_name', 'jurisdiction_level', 'state_code', 'taxable_amount', 'non_taxable_amount', 'tax_amount', 'total', 'tax_rate', 'taxability_reason']]);
+    $rows = rowsOf($this->fake, 'tax.transactions.itemized.1', $when + ['columns' => ['id', 'line_item_id', 'jurisdiction_name', 'jurisdiction_level', 'state_code', 'taxable_amount', 'non_taxable_amount', 'tax_amount', 'total', 'tax_rate', 'taxability_reason', 'tax_name']]);
     $of = fn (string $id, ?string $line = null): array => array_values(array_map(
         fn (array $row): array => array_slice(array_values($row), 2),
         array_filter($rows, fn (array $row): bool => $row['id'] === $id && ($line === null || $row['line_item_id'] === $line)),
     ));
 
     expect($of($bill->id))->toBe([
-        ['NEW YORK', 'state', 'NY', '0.00', '47.79', '0.00', '50.00', '0.0', 'product_exempt'],
-        ['NASSAU', 'county', 'NY', '47.79', '0.00', '2.03', '50.00', '0.0425', 'standard_rated'],
-        ['MCTD', 'district', 'NY', '47.79', '0.00', '0.18', '50.00', '0.00375', 'standard_rated'],
+        ['NEW YORK', 'state', 'NY', '0.00', '47.79', '0.00', '50.00', '0.04', 'product_exempt', 'Sales Tax'],
+        ['GARDEN CITY', 'city', 'NY', '0.00', '47.79', '0.00', '50.00', '0.0', 'not_subject_to_tax', ''],
+        ['NASSAU', 'county', 'NY', '47.79', '0.00', '2.03', '50.00', '0.0425', 'standard_rated', 'Sales Tax'],
+        ['MCTD', 'district', 'NY', '47.79', '0.00', '0.18', '50.00', '0.00375', 'standard_rated', 'Sales Tax'],
     ])
         ->and($of('order_1', 'mug'))->toBe([
-            ['NEW YORK', 'state', 'NY', '50.00', '0.00', '2.00', '54.32', '0.04', 'standard_rated'],
-            ['NASSAU', 'county', 'NY', '50.00', '0.00', '2.13', '54.32', '0.0425', 'standard_rated'],
-            ['MCTD', 'district', 'NY', '50.00', '0.00', '0.19', '54.32', '0.00375', 'standard_rated'],
+            ['NEW YORK', 'state', 'NY', '50.00', '0.00', '2.00', '54.32', '0.04', 'standard_rated', 'Sales Tax'],
+            ['NASSAU', 'county', 'NY', '50.00', '0.00', '2.13', '54.32', '0.0425', 'standard_rated', 'Sales Tax'],
+            ['MCTD', 'district', 'NY', '50.00', '0.00', '0.19', '54.32', '0.00375', 'standard_rated', 'Sales Tax'],
+            ['GARDEN CITY', 'city', 'NY', '0.00', '50.00', '0.00', '54.32', '0.0', 'not_subject_to_tax', ''],
         ])
-        ->and($of('order_1'))->toHaveCount(6)
+        ->and($of('order_1', 'shipping'))->toHaveCount(4)
+        ->and($of('order_1'))->toHaveCount(8)
         ->and(round(array_sum(array_column($of('back_1'), 5)), 2))->toBe(-5.18);
 
     $filed = array_column(rowsOf($this->fake, 'tax.summarized_export.1', $when), null, 'jurisdiction_name');

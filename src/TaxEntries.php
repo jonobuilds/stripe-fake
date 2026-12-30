@@ -211,7 +211,7 @@ final readonly class TaxEntries
             }
             $shipping = $transaction->map('shipping_cost');
             if ($shipping !== []) {
-                foreach ($this->external($shipping, $common, (string) $transaction->text('currency'), $address) as $row) {
+                foreach ($this->external($shipping + ['reference' => $shipping['_reference'] ?? 'shipping'], $common, (string) $transaction->text('currency'), $address) as $row) {
                     $rows[] = [...$row, 'quantity' => null, 'quantity_decimal' => null, '_isShipping' => true];
                 }
             }
@@ -292,7 +292,8 @@ final readonly class TaxEntries
     }
 
     /**
-     * A row for each state, county, city and district, when the test named them.
+     * A row for each state, county, city and district, when the test named them. It has the usual rate also when nothing is due.
+     * Checked in a report of Stripe test mode on 2026-12-30, with sales tax in California.
      *
      * @link https://docs.stripe.com/tax/reports#itemized-exports
      *
@@ -309,9 +310,11 @@ final readonly class TaxEntries
             return [$this->amounts($row, $currency, $amount, $tax, $isInclusive, $reason, $rate, $all ?? $tax)];
         }
 
-        return array_map(fn (array $part, int $share): array => $this->amounts($row, $currency, $amount, $share, $isInclusive, $part['reason'], [
-            'jurisdiction' => $part['name'], 'jurisdiction_level' => $part['level'], 'percentage' => $part['percentage'],
-        ] + $rate, $all ?? $tax), $parts, Jurisdictions::share($tax, $parts));
+        return array_map(fn (array $part, int $share): array => [
+            ...$this->amounts($row, $currency, $amount, $share, $isInclusive, $part['reason'], ['jurisdiction' => $part['name'], 'jurisdiction_level' => $part['level'], 'percentage' => $part['percentage']] + $rate, $all ?? $tax),
+            'tax_rate' => self::decimal(round((in_array($part['reason'], Tax::TAXED, true) ? $part['percentage'] : $part['usual']) / 100, 8)),
+            ...($part['reason'] === 'not_subject_to_tax' ? ['tax_name' => null, 'tax_type' => null] : []),
+        ], $parts, Jurisdictions::share($tax, $parts));
     }
 
     /**

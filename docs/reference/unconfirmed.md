@@ -94,7 +94,6 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | `taxability_reason` of a calculation of the Stripe Tax API for a customer abroad | `not_collecting` | Stripe test mode said `not_subject_to_tax` for a seller in the United States and a customer in Great Britain, and named the place of the seller. The tax is 0 in both |
 | `taxability_reason` of a state, county, city or district that charges less for a product | `reduced_rated`, as a tax of its own on an invoice | only places that charge everything or nothing were compared, in California and New York |
 | `sourcing` of a tax in the United States | `origin` in Illinois, Mississippi, Missouri and Texas for a seller in the same state, and for the state and county in California. `destination` elsewhere | outside California and New York it was compared for places without a registration only |
-| Rows of the tax reports for a state, a county, a city and districts | one row for each, with the `subtotal` and the `total` of the whole line | the documentation says that there are several rows, but not what is in these columns |
 | A tax registration that ends in the second in which it began | allowed, because a test takes no time | Stripe refuses it |
 | Automatic tax that a connected account owes | the tax that `chargesTax()` says, like for your own account | the account used for the comparison has no connected account that is ready for it |
 | Automatic tax without a tax code on the product | it is taxed | Stripe refuses it when the tax settings have no default tax code either |
@@ -140,7 +139,7 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | Interac, eftpos, card numbers typed into a reader, and apps on readers | they follow the documentation | the account used for the comparison is in Great Britain, and may not install apps |
 | What a closed financial account shows of money that it [forwards](/guide/treasury#accounts-that-were-closed) | another financial account gets the received credit itself. For a bank account, the closed one shows the money coming in and going out | not documented |
 | The `reason` of a declined purchase with a wrong or blocked [PIN](/guide/issuing#pins) | `verification_failed` and `pin_blocked`. The result of the check is not on the object | Stripe's reference has no field for it |
-| How a [report](/guide/reports) about tax names a tax other than VAT | by its name in Stripe's tax reference | the comparison had VAT of Great Britain only |
+| How a [report](/guide/reports) about tax names a tax other than VAT and sales tax | by its name in Stripe's tax reference | the comparison had VAT of Great Britain and sales tax of California only |
 | A time in the CSV of a query of [Sigma](/guide/reports#what-the-query-reads) | `2026-12-30 13:04:05.000` | the values of queries were compared, but not a file of a scheduled query |
 | A purchase when the Issuing balance is empty | approved until your test puts money there for the first time, and declined with `insufficient_funds` afterwards | this is a choice of the fake, so that a test without a balance works |
 | Which reason a declined purchase gets on a card that ended by itself, and on a financial account that is restricted | `spending_controls` and `not_allowed` | not documented |

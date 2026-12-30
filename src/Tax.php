@@ -832,7 +832,7 @@ final class Tax implements Endpoints
      *
      * How it is divided and rounded was read from three such reversals in Stripe test mode on 2026-12-30.
      *
-     * @return array{line_items: list<array<string, mixed>>, shipping_cost?: array{amount: int, amount_tax: int}}
+     * @return array{line_items: list<array<string, mixed>>, shipping_cost?: array{amount: int, amount_tax: int, _reference: string}}
      */
     private function spread(int $amount, Record $original): array
     {
@@ -859,7 +859,7 @@ final class Tax implements Endpoints
         }
         $ofShipping = $shipping === [] ? null : array_pop($parts);
 
-        return ['line_items' => array_map(fn (array $part, Record $line): array => $part + ['original_line_item' => $line->id, 'reference' => 'refund_'.$line->text('reference')], $parts, $lines)] + ($ofShipping === null ? [] : ['shipping_cost' => $ofShipping]);
+        return ['line_items' => array_map(fn (array $part, Record $line): array => $part + ['original_line_item' => $line->id, 'reference' => 'refund_'.$line->text('reference')], $parts, $lines)] + ($ofShipping === null ? [] : ['shipping_cost' => $ofShipping + ['_reference' => 'refund_shipping']]);
     }
 
     /** @return list<Record> */
