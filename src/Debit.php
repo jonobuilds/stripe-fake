@@ -74,7 +74,7 @@ final readonly class Debit
     }
 
     /**
-     * How the invoice item of a credit names it. The classic billing mode names an invoice item also when it is on an invoice. Checked in Stripe test mode on 2026-12-30.
+     * How the invoice item of a credit names it. The classic billing mode names an invoice item also when it is on an invoice, unless the subscription now ends earlier. Checked in Stripe test mode on 2026-12-30.
      *
      * @return array<string, mixed>|null
      */

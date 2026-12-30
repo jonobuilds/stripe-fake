@@ -36,10 +36,12 @@ it('does not take a coupon and a list of discounts for one phase', function () {
 })->skip(fn () => Version::isBefore('2023-10-16') || ! Version::isBefore('2025-03-31.basil'), 'This API version does not have both.');
 
 // https://docs.stripe.com/changelog/basil/2025-07-30/cancel-at-enums
-it('does not take a period as the end of a subscription', function () {
+it('takes a period as the end of a subscription', function () {
     $subscription = subscribe();
 
-    saysUnsupported('cancel_at=min_period_end', fn () => stripe()->subscriptions->update($subscription->id, ['cancel_at' => 'min_period_end']));
+    $changed = stripe()->subscriptions->update($subscription->id, ['cancel_at' => 'min_period_end']);
+
+    expect($changed->cancel_at)->toBe($subscription->items->data[0]->current_period_end);
 })->skip(fn () => Version::isBefore('2025-07-30.basil'), 'This API version only takes a time.');
 
 // Checked in Stripe test mode with five API versions on 2026-12-29.

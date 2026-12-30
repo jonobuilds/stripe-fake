@@ -31,12 +31,15 @@ final readonly class Pauses
         $now = $subscription->now();
         $next = clone $subscription;
         $next->resume($how->restarts ? $now : null);
+        if ($how->from !== null && ($how->from < $next->periodStart || $how->from > $next->periodEnd)) {
+            throw StripeError::billingRule('The proration date is outside the period in which the subscription goes on.');
+        }
         $lines = match (true) {
             $how->restarts => $this->catalogue->invoiceLines($next),
             $how->proration === 'none' => [],
-            default => $this->periods->parts($next, max($now, $next->periodStart), $next->periodEnd, $version),
+            default => $this->periods->parts($next, Periods::times($next, $this->prorationDate($next, $how)), $version),
         };
-        foreach ($lines as $line) {
+        foreach ($next->isClassic() ? $lines : array_reverse($lines) as $line) { // Checked in Stripe test mode on 2026-12-30.
             if ($line->item instanceof InvoiceItem) {
                 $line->item->subscription = $subscription;
                 $this->billing->addItem($line->item);
@@ -61,6 +64,16 @@ final readonly class Pauses
     }
 
     /**
+     * From when the rest of the period is billed. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/subscriptions/resume#resume_subscription-proration_date
+     */
+    private function prorationDate(Subscription $next, PlanChange $how): int
+    {
+        return $how->from ?? max($next->now(), $next->periodStart);
+    }
+
+    /**
      * It goes on when the customer has paid this invoice.
      *
      * @link https://docs.stripe.com/billing/subscriptions/pending-updates
@@ -71,7 +84,7 @@ final readonly class Pauses
     {
         $customer = $this->vault->customer($subscription->customer, $subscription->account) ?? throw new LogicException('A subscription has lost its customer.');
         $invoice = Invoice::ofChange($subscription, $customer, 'subscription_cycle', $lines, $anchor ?? $subscription->periodEnd);
-        $subscription->pendingUpdate = ['anchor' => $anchor, 'expires' => $subscription->now() + self::TIME_TO_PAY, 'trialEnd' => null];
+        $subscription->pendingUpdate = ['anchor' => $anchor, 'expires' => $subscription->now() + self::TIME_TO_PAY, 'trialEnd' => null, 'with' => []];
         $invoice->finalize($customer->nextInvoiceNumber());
         $subscription->latestInvoice = $invoice;
         $this->billing->addInvoice($invoice);

@@ -84,6 +84,9 @@ Stripe does not always do what its documentation says. These cases were found by
 | Setting `cancel_at` before the end of a trial, with the billing mode `classic` | shortens the trial. Taking `cancel_at` away again does not bring the old end back |
 | Previewing a subscription that has a schedule | the next phase counts too, also when the request names only the subscription |
 | `trial_end` of a Checkout session, less than two days away | 400, although a subscription without Checkout takes any time in the future |
+| Restarting the billing period with the billing mode `flexible`, while the price stays the same | nothing is given back. The customer pays only for the time after the old period, on the next invoice |
+| `coupon` or `promotion_code` for a subscription with several discounts, before 2025-03-31.basil | refused in an update, and ignored in a preview |
+| Resuming a subscription with a new period from now and a `proration_date` | 400 without a code |
 | Releasing a schedule whose subscription has an end | `canceled_at` becomes the time of the release |
 
 ## Invoices and discounts

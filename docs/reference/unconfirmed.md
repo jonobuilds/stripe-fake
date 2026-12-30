@@ -84,9 +84,9 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | Situation | What the fake answers | Why it is uncertain |
 | --- | --- | --- |
 | The line that takes what rounding leaves with automatic tax, when several have the same tax | the first ones | Stripe test mode did not always choose the same one |
-| `percentage` of the tax rate that Stripe makes for a country in which you collect no tax | 0 | Stripe knows the rate there, and the fake does not. The tax is 0 in both |
-| Automatic tax outside Great Britain and Germany, in states and cities, and with other percentages than 20 | one tax for each line, with the same rounding. A city has the whole percentage, with that of its state | the account used for the comparison collects tax in Great Britain only. Stripe can also show several taxes of one line |
-| `taxability_reason` of a product with a tax code of its own | `zero_rated`, `product_exempt` or `reduced_rated`, by the percentage and the type of the tax | only `zero_rated` in Great Britain was compared |
+| `percentage` of the tax rate that Stripe makes for a country or state in which you collect no tax | 0 | Stripe knows the rate there, and the fake does not. The tax is 0 in both |
+| Automatic tax outside Great Britain, Germany and the United States | one tax for each line, with the same rounding. A city has the whole percentage, with that of its state | the accounts used for the comparison collect tax in Great Britain, California and New York only |
+| `taxability_reason` of a product with a tax code of its own | `zero_rated`, `product_exempt` or `reduced_rated`, by the percentage and the type of the tax | only `zero_rated` in Great Britain and `product_exempt` in California were compared |
 | Goods for a customer abroad, sold from a country in which you collect tax | `not_collecting` | Stripe test mode said `zero_rated` for a customer in Germany and a seller in Great Britain, because it is an export. The tax is 0 in both |
 | Automatic tax that a connected account owes | the tax that `chargesTax()` says, like for your own account | the account used for the comparison has no connected account that is ready for it |
 | Automatic tax without a tax code on the product | it is taxed | Stripe refuses it when the tax settings have no default tax code either |

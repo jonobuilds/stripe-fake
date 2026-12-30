@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Contract\PlanStories;
 use JonoBuilds\StripeFake\Tests\Version;
@@ -82,16 +81,17 @@ it('bills a change from a free plan as the billing mode says', function (string 
 })->with([['classic', 2000, 0], ['flexible', 0, 1]])->skip(hasNoModes(...), 'This API version has no billing modes.');
 
 // https://docs.stripe.com/billing/subscriptions/billing-mode/compare#mixed-intervals-on-the-same-subscription
-it('refuses prices with different intervals with the classic billing mode only', function () {
-    $items = [['price' => monthly()], ['price' => weekly()]];
+it('mixes intervals with the flexible billing mode only', function () {
+    $items = [['price' => monthly()], ['price' => stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 10000, 'recurring' => ['interval' => 'year'], 'product_data' => ['name' => 'Plan']])->id]];
 
     $refused = thrownBy(fn () => subscribe(extra: ['items' => $items] + inMode('classic')));
-    $unsupported = thrownBy(fn () => subscribe(extra: ['items' => $items] + inMode('flexible')));
-    StripeFake::finish();
+    $subscription = subscribe(extra: ['items' => $items] + inMode('flexible'));
+    $first = invoiceOf($subscription)->total;
+    test()->fake->subscription($subscription->id)->renews();
+    $second = invoiceOf(stripe()->subscriptions->retrieve($subscription->id))->total;
 
     expect($refused)->toBeInstanceOf(InvalidRequestException::class)
-        ->and($unsupported)->toBeInstanceOf(UnsupportedRequest::class)
-        ->and($unsupported->getMessage())->toContain('different intervals');
+        ->and([$first, $second])->toBe([11000, 1000]);
 })->skip(hasNoModes(...), 'This API version has no billing modes.');
 
 // https://docs.stripe.com/api/subscriptions/migrate

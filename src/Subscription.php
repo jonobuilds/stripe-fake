@@ -65,6 +65,15 @@ final class Subscription
     /** The day on which it ends, whatever its period. */
     public ?int $cancelAt = null;
 
+    /** @var array<string, int> When the period of each item began that a new one, or a trial, has cut short. */
+    private array $cutStarts = [];
+
+    /** Since when a trial costs nothing. */
+    private ?int $freeFrom = null;
+
+    /** When it would have ended before it was cancelled at once. */
+    private ?int $wouldEndAt = null;
+
     /** Since when the customer has it, which can be before it was made. */
     public int $startDate;
 
@@ -95,7 +104,7 @@ final class Subscription
     /** @var array{type: string, account?: string} Whose name is on its invoices. */
     public array $issuer = ['type' => 'self'];
 
-    /** @var array{anchor: int|null, expires: int, trialEnd: int|null}|null How it goes on once its latest invoice is paid. */
+    /** @var array{anchor: int|null, expires: int, trialEnd: int|null, with: list<string>}|null How it goes on once its latest invoice is paid, and what else then changes. */
     public ?array $pendingUpdate = null;
 
     /** As it will be once the invoice for a change of its plan is paid. */
@@ -145,7 +154,7 @@ final class Subscription
     /** When it got its billing mode. */
     public int $modeSince;
 
-    /** @param  non-empty-list<SubscriptionItem>  $items  All with the same interval. */
+    /** @param  non-empty-list<SubscriptionItem>  $items  In the flexible billing mode their intervals can be multiples of the shortest one. */
     public function __construct(
         public readonly string $customer,
         public readonly string $currency,
@@ -160,7 +169,7 @@ final class Subscription
         $this->id = Id::make('sub');
         $this->modeSince = $created;
         $this->periodStart = $this->previousStart = $this->startDate = $created;
-        $this->periodEnd = $trialEnd ?? $items[0]->price->periodEnd($created);
+        $this->periodEnd = $trialEnd ?? self::shortestOf($items)->price->periodEnd($created);
         $this->anchor = $this->countsFrom = $trialEnd ?? $created;
         $this->periods = $trialEnd === null ? 1 : 0;
         $this->trialStart = $trialEnd === null ? null : $created;
@@ -179,6 +188,12 @@ final class Subscription
     public function beginOn(?int $start, ?int $anchor): void
     {
         $this->startDate = $start ?? $this->startDate;
+        if ($this->trialEnd !== null) { // A trial begins on the earlier day, and ends before the anchor. Checked in Stripe test mode on 2026-12-30.
+            $this->periodStart = $this->previousStart = $this->trialStart = $this->startDate;
+            $this->anchor = $this->countsFrom = $anchor ?? $this->trialEnd;
+
+            return;
+        }
         if ($anchor !== null) {
             [$this->anchor, $this->countsFrom, $this->periods] = [$anchor, $anchor, 0];
             $whole = $this->items[0]->price->periodEnd($this->created);
@@ -216,10 +231,94 @@ final class Subscription
         return $this->isClassic() && $this->isTrialPeriod() ? min($this->anchor, $this->cancelAt ?? PHP_INT_MAX) : $this->anchor;
     }
 
-    /** When the periods end, counted from the one that ends on the anchor. */
-    private function boundary(int $number): int
+    /** When the periods end, counted from the one that ends on the anchor. Those of the subscription are the ones of its shortest interval. */
+    private function boundary(int $number, ?Price $price = null): int
     {
-        return $this->items[0]->price->periodEnd($this->countsFrom, $number);
+        return ($price ?? self::shortestOf($this->items)->price)->periodEnd($this->countsFrom, $number);
+    }
+
+    /**
+     * The item that is billed most often. The first one when several are.
+     *
+     * @param  non-empty-list<SubscriptionItem>  $items
+     */
+    public static function shortestOf(array $items): SubscriptionItem
+    {
+        $shortest = $items[0];
+        foreach ($items as $item) {
+            $shortest = $item->price->days() < $shortest->price->days() ? $item : $shortest;
+        }
+
+        return $shortest;
+    }
+
+    /**
+     * The current period of one item, which is longer than that of the subscription when its interval is. All are counted from the same anchor.
+     *
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/mixed-interval#billing-periods-for-mixed-interval-subscriptions
+     *
+     * @return array{start: int, end: int, length: int} The length is that of a whole one.
+     */
+    public function periodOf(SubscriptionItem $item): array
+    {
+        if ($this->isBilledAsOften($item) || $this->isTrialPeriod()) {
+            return ['start' => $this->periodStart, 'end' => $this->periodEnd, 'length' => $this->length()];
+        }
+        $number = $this->numberAt($this->periodStart, $item->price);
+        [$start, $end] = [$this->boundary($number, $item->price), $this->boundary($number + 1, $item->price)];
+
+        return [
+            'start' => max($start, $this->startDate),
+            'end' => min($end, $this->cancelAt ?? $this->wouldEndAt ?? PHP_INT_MAX, $this->cancelsAtPeriodEnd ? $this->periodEnd : PHP_INT_MAX),
+            'length' => $end - $start,
+        ];
+    }
+
+    /** When the period of an item before its current one began, which is what its usage is billed for. */
+    public function previousStartOf(SubscriptionItem $item): int
+    {
+        if (isset($this->cutStarts[$item->id])) {
+            return $this->cutStarts[$item->id];
+        }
+        $start = $this->periodOf($item)['start'];
+        if ($this->isBilledAsOften($item) || $start === $this->trialEnd) {
+            return $this->previousStart;
+        }
+
+        return max($this->startDate, $this->boundary($this->numberAt($start, $item->price) - 1, $item->price));
+    }
+
+    private function isBilledAsOften(SubscriptionItem $item): bool
+    {
+        return $item->price->days() === self::shortestOf($this->items)->price->days();
+    }
+
+    /** Which period of a price a time is in, counted from the anchor. */
+    private function numberAt(int $time, Price $price): int
+    {
+        $number = 0;
+        while ($this->boundary($number, $price) > $time) {
+            $number--;
+        }
+        while ($this->boundary($number + 1, $price) <= $time) {
+            $number++;
+        }
+
+        return $number;
+    }
+
+    /** @return list<SubscriptionItem> Those whose period begins with the current one of the subscription. */
+    public function startingItems(): array
+    {
+        return array_values(array_filter($this->items, fn (SubscriptionItem $item): bool => $this->periodOf($item)['start'] === $this->periodStart));
+    }
+
+    /** @return non-empty-array<string, int> When the current period of each item ends, by its ID. */
+    public function ends(): array
+    {
+        return array_combine(array_column($this->items, 'id'), array_map(fn (SubscriptionItem $item): int => $this->periodOf($item)['end'], $this->items));
     }
 
     /** How long the current period is when nothing cuts it short. */
@@ -239,7 +338,7 @@ final class Subscription
      *
      * @return list<array{start: int, end: int, length: int}>
      */
-    public function partsOf(int $start, int $end): array
+    public function partsOf(int $start, int $end, Price $price): array
     {
         if ($this->wholeUntil !== null && $start >= $this->created && $end <= $this->boundary($this->periods)) {
             return $start < $end ? [['start' => $start, 'end' => $end, 'length' => $this->length()]] : [];
@@ -248,26 +347,19 @@ final class Subscription
             $whole = clone $this; // The classic billing mode counts from the first day.
             $whole->countsFrom = $start;
 
-            return $whole->partsBetween($start, $end);
+            return $whole->partsBetween($start, $end, $price);
         }
 
-        return $this->partsBetween($start, $end);
+        return $this->partsBetween($start, $end, $price);
     }
 
     /** @return list<array{start: int, end: int, length: int}> */
-    private function partsBetween(int $start, int $end): array
+    private function partsBetween(int $start, int $end, Price $price): array
     {
-        $number = $this->periods;
-        while ($this->boundary($number) > $start) {
-            $number--;
-        }
-        while ($this->boundary($number + 1) <= $start) {
-            $number++;
-        }
         $parts = [];
-        for (; $start < $end; $number++) {
-            $next = min($end, $this->boundary($number + 1));
-            $parts[] = ['start' => $start, 'end' => $next, 'length' => $this->boundary($number + 1) - $this->boundary($number)];
+        for ($number = $this->numberAt($start, $price); $start < $end; $number++) {
+            $next = min($end, $this->boundary($number + 1, $price));
+            $parts[] = ['start' => $start, 'end' => $next, 'length' => $this->boundary($number + 1, $price) - $this->boundary($number, $price)];
             $start = $next;
         }
 
@@ -352,6 +444,7 @@ final class Subscription
     /** The next period starts when this one, or the trial, is over. */
     public function startNextPeriod(): void
     {
+        $this->cutStarts = [];
         $isCutShort = $this->isTrialPeriod() && $this->periodEnd < $this->countsFrom;
         $this->previousStart = $this->periodStart;
         $this->periodStart = $this->periodEnd;
@@ -399,6 +492,7 @@ final class Subscription
     public function cancelNow(): void
     {
         $wasPaid = $this->status !== 'incomplete';
+        $this->wouldEndAt = $this->cancelsAtPeriodEnd ? $this->periodEnd : $this->cancelAt;
         $this->status = $wasPaid ? 'canceled' : 'incomplete_expired';
         $this->cancelsAtPeriodEnd = $this->cancelsAtPeriodEnd && ! $wasPaid;
         $this->cancelAt = $wasPaid ? null : $this->cancelAt;
@@ -456,6 +550,7 @@ final class Subscription
     /** A full period starts now, and the ones after it count from here. */
     public function restart(int $now): void
     {
+        $this->cutPeriods();
         $this->anchor = $this->countsFrom = $this->periodStart = $this->previousStart = $now;
         $this->periods = 1;
         $this->wholeUntil = null;
@@ -464,6 +559,21 @@ final class Subscription
             $this->status = 'active';
             $this->trialEnd = $now;
         }
+    }
+
+    /** What was used in them is billed at once. Checked in Stripe test mode on 2026-12-30. */
+    private function cutPeriods(): void
+    {
+        $this->cutStarts = [];
+        foreach ($this->status === 'paused' ? [] : $this->items as $item) {
+            $this->cutStarts[$item->id] = $this->periodOf($item)['start'];
+        }
+    }
+
+    /** Whether what was used in a time costs nothing, because it was in a trial. */
+    public function isFree(int $from, int $to): bool
+    {
+        return $this->trialEnd !== null && $to <= $this->trialEnd && $from >= ($this->freeFrom ?? 0);
     }
 
     /** The current period becomes the one of the new interval that the time lies in, counted from the anchor. Checked in Stripe test mode on 2026-12-30. */
@@ -484,7 +594,8 @@ final class Subscription
      */
     public function beginTrial(int $end): void
     {
-        $now = $this->now();
+        $this->cutPeriods();
+        $now = $this->freeFrom = $this->now();
         $this->trialStart = $this->isClassic() ? $this->trialStart ?? $now : $now;
         $this->periodStart = $this->previousStart = $now;
         $this->periods = 0;
@@ -527,10 +638,11 @@ final class Subscription
         $this->pausedAt = $this->pendingUpdate = null;
     }
 
-    /** What was billed after a time is given back already. */
-    public function cutDebits(int $end): void
+    /** What was billed after the current period of each item is given back already. */
+    public function cutDebits(): void
     {
-        $this->items = array_map(fn (SubscriptionItem $item): SubscriptionItem => $item->billedUntil($end), $this->items);
+        $ends = $this->ends();
+        $this->items = array_map(fn (SubscriptionItem $item): SubscriptionItem => $item->billedUntil($ends[$item->id]), $this->items);
     }
 
     /** Notes what an invoice bills for each item, because a later change gives part of that back. */
@@ -581,11 +693,24 @@ final class Subscription
     public function reachGoal(): void
     {
         if ($this->goal !== null) {
-            foreach (['items', 'anchor', 'countsFrom', 'periodStart', 'previousStart', 'periodEnd', 'periods', 'status', 'wholeUntil'] as $name) {
+            $names = ['items', 'anchor', 'countsFrom', 'periodStart', 'previousStart', 'periodEnd', 'periods', 'status', 'trialEnd', 'wholeUntil', 'cutStarts', 'freeFrom'];
+            foreach ($this->pendingUpdate['with'] ?? [] as $name) {
+                $names = [...$names, ...match ($name) {
+                    'cancel_at_period_end' => ['cancelsAtPeriodEnd', 'cancelAt', 'canceledAt', 'cancellationReason'],
+                    default => [$name],
+                }];
+            }
+            foreach ($names as $name) {
                 $this->{$name} = $this->goal->{$name};
             }
         }
         $this->goal = $this->pendingUpdate = null;
+    }
+
+    /** What it will be when the customer has paid, when the update that waits for that names this. */
+    private function waiting(string $name): ?self
+    {
+        return in_array($name, $this->pendingUpdate['with'] ?? [], true) ? $this->goal : null;
     }
 
     /** Puts everything back as it was before a change that failed. */
@@ -659,10 +784,10 @@ final class Subscription
                 'subscription_items' => $this->goal === null ? null : array_map(fn (SubscriptionItem $item): array => ['created' => $this->goal->now()] + $item->toArray($this->goal, $version), $this->goal->items),
                 'trial_end' => $this->pendingUpdate['trialEnd'],
                 'trial_from_plan' => null,
-                'cancel_at_period_end' => null,
+                'cancel_at_period_end' => $this->waiting('cancel_at_period_end')?->cancelsAtPeriodEnd,
                 'discount' => null,
-                'discounts' => null,
-                'metadata' => null,
+                'discounts' => $this->waiting('discounts') === null ? null : array_column($this->waiting('discounts')->discounts, 'id'),
+                'metadata' => $this->waiting('metadata') === null ? null : (object) $this->waiting('metadata')->metadata,
             ],
             'schedule' => $this->schedule,
             'start_date' => $this->startDate,

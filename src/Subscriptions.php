@@ -53,7 +53,7 @@ final readonly class Subscriptions implements Endpoints
 
     /** @link https://docs.stripe.com/billing/subscriptions/pending-updates-reference */
     private const CAN_WAIT = [
-        'add_invoice_items', 'billing_cycle_anchor', 'cancel_at_period_end', 'discounts', 'expand', 'items', 'metadata', 'off_session', 'payment_behavior', 'proration_behavior', 'proration_date', 'trial_end', 'trial_from_plan',
+        'add_invoice_items', 'billing_cycle_anchor', 'cancel_at_period_end', 'discounts', 'expand', 'items', 'metadata', 'payment_behavior', 'proration_behavior', 'proration_date', 'trial_end', 'trial_from_plan',
     ];
 
     public function __construct(
@@ -133,7 +133,7 @@ final readonly class Subscriptions implements Endpoints
         $customer = $this->customer($params, $account);
         $this->paymentBehaviour($params);
         $isProrated = $params->oneOf('proration_behavior', ['always_invoice', 'create_prorations', 'none']) !== 'none';
-        $trialEnd = $this->trialEnd($params, $now);
+        $trialEnd = $this->trialEnd($params, $now, $this->reader->count($params, 'backdate_start_date') ?? $now);
         $mode ??= BillingMode::read($params, $version);
         $items = $this->reader->newItems($params, $customer, $now, $mode);
         $currency = $items[0]->price->currency;
@@ -152,10 +152,7 @@ final readonly class Subscriptions implements Endpoints
         $this->readSettings($subscription, $params);
         $this->terms->begin($subscription, $params);
         $this->terms->share($subscription, $params);
-        $this->terms->end($subscription, $params);
-        if ($subscription->isClassic() && $subscription->cancelAt === $subscription->periodEnd) {
-            $subscription->endInFirstPeriod();
-        }
+        $this->terms->endNew($subscription, $params, $version);
 
         $subscription->taxRates = $this->taxRates->read($params, 'default_tax_rates', $account);
         $subscription->automaticTax = $this->taxRates->automatic($params);
@@ -288,7 +285,7 @@ final readonly class Subscriptions implements Endpoints
             // The classic billing mode gives them the period that is over, and so does the flexible one when the phase has the same items. Checked in Stripe test mode on 2026-12-30.
             $fee->period = $subscription->isClassic() || (! $subscription->isTrialPeriod() && self::bill($old) === self::bill($items))
                 ? ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd]
-                : ['start' => $subscription->periodEnd, 'end' => $items[0]->price->periodEnd($subscription->periodEnd)];
+                : ['start' => $subscription->periodEnd, 'end' => Subscription::shortestOf($items)->price->periodEnd($subscription->periodEnd)];
         }
 
         return $read;
@@ -473,7 +470,7 @@ final readonly class Subscriptions implements Endpoints
         if ($subscription->automaticTax === null && $payer !== null) { // One that has it already can go on without a place until it is billed.
             $changed->automaticTax?->at($payer, $params->notEmpty('default_payment_method') ?? $subscription->defaultPaymentMethod)->ensureLocated();
         }
-        $this->changes->ensurePossible($changed, $subscription->periodEnd, $plan, $params, $version);
+        $this->changes->ensurePossible($changed, $subscription->ends(), $plan, $params, $version);
         $newCard = null;
         if ($params->has('default_payment_method')) {
             $given = $params->string('default_payment_method');
@@ -523,11 +520,8 @@ final readonly class Subscriptions implements Endpoints
     /** @link https://docs.stripe.com/api/subscriptions/resume */
     public function resume(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
-        $given = Input::read($request, $version, self::RESUME);
+        Input::read($request, $version, self::RESUME);
         $params = Parameters::ofPage($request);
-        if (isset($given['proration_date'])) {
-            throw $params->unsupported('the proration_date parameter');
-        }
         $subscription = $this->find($id, $request);
         if ($subscription->hasEnded()) {
             throw StripeError::noSuchSubscription($id);
@@ -612,7 +606,7 @@ final readonly class Subscriptions implements Endpoints
         $this->readSettings($subscription, $params);
         $this->terms->share($subscription, $params);
         $this->terms->pause($subscription, $params);
-        $this->terms->end($subscription, $params);
+        $this->terms->end($subscription, $params, $version);
         $this->readCancellationDetails($subscription, $params);
     }
 
@@ -799,7 +793,7 @@ final readonly class Subscriptions implements Endpoints
     }
 
     /** When the trial ends, or null without one. */
-    private function trialEnd(Parameters $params, int $now): ?int
+    private function trialEnd(Parameters $params, int $now, int $start): ?int
     {
         $days = $this->reader->count($params, 'trial_period_days');
         $end = $params->string('trial_end');
@@ -810,7 +804,8 @@ final readonly class Subscriptions implements Endpoints
             return match (true) {
                 $days === 0 => null,
                 $days > self::LONGEST_TRIAL => throw StripeError::refusedValue('A trial can have at most '.self::LONGEST_TRIAL.' days.', 'trial_period_days'),
-                default => $now + $days * self::DAY,
+                $start + $days * self::DAY <= $now => throw StripeError::refusedValue('The trial would be over already.', 'trial_period_days'),
+                default => $start + $days * self::DAY,
             };
         }
 

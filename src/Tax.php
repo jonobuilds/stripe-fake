@@ -43,6 +43,17 @@ final class Tax implements Endpoints
     /** How Stripe names some countries. The others are shown by their code. */
     private const COUNTRIES = ['DE' => 'Germany', 'GB' => 'United Kingdom'];
 
+    /** What Stripe calls the states of the United States. */
+    private const STATES = [
+        'AL' => 'Alabama', 'AK' => 'Alaska', 'AZ' => 'Arizona', 'AR' => 'Arkansas', 'CA' => 'California', 'CO' => 'Colorado', 'CT' => 'Connecticut', 'DE' => 'Delaware',
+        'DC' => 'District of Columbia', 'FL' => 'Florida', 'GA' => 'Georgia', 'HI' => 'Hawaii', 'ID' => 'Idaho', 'IL' => 'Illinois', 'IN' => 'Indiana', 'IA' => 'Iowa',
+        'KS' => 'Kansas', 'KY' => 'Kentucky', 'LA' => 'Louisiana', 'ME' => 'Maine', 'MD' => 'Maryland', 'MA' => 'Massachusetts', 'MI' => 'Michigan', 'MN' => 'Minnesota',
+        'MS' => 'Mississippi', 'MO' => 'Missouri', 'MT' => 'Montana', 'NE' => 'Nebraska', 'NV' => 'Nevada', 'NH' => 'New Hampshire', 'NJ' => 'New Jersey', 'NM' => 'New Mexico',
+        'NY' => 'New York', 'NC' => 'North Carolina', 'ND' => 'North Dakota', 'OH' => 'Ohio', 'OK' => 'Oklahoma', 'OR' => 'Oregon', 'PA' => 'Pennsylvania', 'RI' => 'Rhode Island',
+        'SC' => 'South Carolina', 'SD' => 'South Dakota', 'TN' => 'Tennessee', 'TX' => 'Texas', 'UT' => 'Utah', 'VT' => 'Vermont', 'VA' => 'Virginia', 'WA' => 'Washington',
+        'WV' => 'West Virginia', 'WI' => 'Wisconsin', 'WY' => 'Wyoming',
+    ];
+
     /** Where a country alone does not say which tax applies, and what else does. See https://docs.stripe.com/tax/customer-locations */
     private const MORE_THAN_COUNTRY = ['US' => ['postal_code'], 'CA' => ['postal_code', 'state'], 'IN' => ['postal_code', 'state']];
 
@@ -153,7 +164,7 @@ final class Tax implements Endpoints
         return [
             'reason' => $reason,
             'percentage' => $code === self::NOT_TAXABLE ? 0.0 : $rate['percentage'] ?? 0.0,
-            'type' => $rate['type'] ?? 'vat',
+            'type' => $rate['type'] ?? ($place['country'] === 'US' ? 'sales_tax' : 'vat'),
             'state' => $rate['state'] ?? null,
             'city' => $rate['city'] ?? null,
         ];
@@ -296,7 +307,8 @@ final class Tax implements Endpoints
      * The tax rate that Stripe makes for a place. It is not active, no list has it, and Stripe uses it again.
      *
      * Checked in Stripe test mode on 2026-12-29. For a country in which you do not collect tax, Stripe knows the percentage and the fake does not.
-     * The taxes of a state and its city are one rate, as Stripe's documentation says of invoices. That was not compared.
+     * In the United States, the taxes of a state, its counties and its cities are one rate with the name of the state. It shows the usual
+     * percentage also when nothing is due. Checked in Stripe test mode on 2026-12-30, in California, New York and Texas.
      *
      * @link https://docs.stripe.com/tax/calculating#tax-breakdowns
      *
@@ -306,16 +318,18 @@ final class Tax implements Endpoints
     public function on(array $place, bool $isInclusive, ?string $code, string $exempt, ?string $account): array
     {
         ['reason' => $reason, 'percentage' => $percentage, 'type' => $type, 'state' => $state, 'city' => $city] = $this->treat($place, $code, $exempt);
+        $isAmerican = $place['country'] === 'US' && $place['state'] !== null;
+        $state = $isAmerican ? $place['state'] : $state;
         $values = [
             'active' => false,
             'country' => $place['country'],
             'display_name' => self::NAMES[$type] ?? strtoupper(str_replace('_', ' ', $type)),
             'effective_percentage' => in_array($reason, self::TAXED, true) ? $percentage : 0.0,
             'inclusive' => $isInclusive,
-            'jurisdiction' => $city ?? $state ?? self::COUNTRIES[$place['country']] ?? $place['country'],
-            'jurisdiction_level' => $city !== null ? 'multiple' : ($state !== null ? 'state' : 'country'),
+            'jurisdiction' => $isAmerican ? self::STATES[$state] ?? $state : $city ?? $state ?? self::COUNTRIES[$place['country']] ?? $place['country'],
+            'jurisdiction_level' => $isAmerican || $city !== null ? 'multiple' : ($state !== null ? 'state' : 'country'),
             'metadata' => [],
-            'percentage' => $percentage,
+            'percentage' => $isAmerican && $percentage === 0.0 ? $this->rate($place, null)['percentage'] ?? $percentage : $percentage,
             'rate_type' => 'percentage',
             'state' => $state,
             'tax_type' => $type,

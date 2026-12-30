@@ -280,6 +280,14 @@ final readonly class Basket
         return array_filter($this->items(), fn (InvoiceItem $item): bool => $item->price->recurring !== null) !== [];
     }
 
+    /** Whether it bills some prices more often than others. */
+    public function hasOtherIntervals(): bool
+    {
+        $intervals = array_filter(array_map(fn (InvoiceItem $item): ?array => $item->price->recurring, $this->items()));
+
+        return array_filter($intervals, fn (array $one): bool => $one !== reset($intervals)) !== [];
+    }
+
     /** @return array<string, int> */
     public function details(): array
     {

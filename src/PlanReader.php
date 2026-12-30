@@ -40,7 +40,7 @@ final readonly class PlanReader
             $quantity = $this->quantity($given, $price, 1);
             $discounts = $this->discounts->read($given, new Purchase($customer->id, $account, $currency, $price->total($quantity), $now));
             $items[] = new SubscriptionItem($price, $quantity, Metadata::merge([], $given->metadata()), $now, discounts: $discounts, taxRates: $this->taxRates->read($given, 'tax_rates', $account));
-            $this->ensureFit($items, $params, $mode);
+            $this->ensureFit($items, $mode);
         }
 
         return $items === [] ? throw StripeError::missingParameter($name) : $items;
@@ -65,7 +65,7 @@ final readonly class PlanReader
                 throw StripeError::refusedValue("The price {$price->id} is recurring. add_invoice_items takes prices for one payment.", $given->name('price'));
             }
             if ($price->custom !== null) {
-                throw $given->unsupported("the price {$price->id}, whose amount the customer chooses,");
+                throw StripeError::billingRule("The amount of the price {$price->id} is for a customer to choose, in Checkout or with a payment link. A subscription cannot have it."); // Checked in Stripe test mode on 2026-12-30.
             }
             $price = $price->in($subscription->currency) ?? $price;
             $quantity = $this->count($given, 'quantity') ?? 1;
@@ -210,7 +210,7 @@ final readonly class PlanReader
         if ($items === []) {
             throw StripeError::billingRule('A subscription needs at least one item. Cancel the subscription to end it.');
         }
-        $this->ensureFit($items, $params, $subscription->mode);
+        $this->ensureFit($items, $subscription->mode);
 
         $proration = $params->string("{$prefix}proration_behavior") ?? 'create_prorations';
         if (! in_array($proration, self::PRORATIONS, true)) {
@@ -220,7 +220,7 @@ final readonly class PlanReader
         if (! in_array($payment, self::PAYMENTS, true)) {
             throw StripeError::refusedValue('payment_behavior takes '.implode(', ', self::PAYMENTS).'.', 'payment_behavior');
         }
-        $from = $this->count($params, "{$prefix}proration_date");
+        $from = $params->boolean("{$prefix}cancel_now") ? null : $this->count($params, "{$prefix}proration_date"); // A preview of an end now ignores it. Checked in Stripe test mode on 2026-12-30.
         if ($from !== null && ($from < $subscription->periodStart || $from > $subscription->periodEnd)) {
             throw StripeError::billingRule('The proration date is outside the current period of the subscription.', $params->name("{$prefix}proration_date"));
         }
@@ -242,6 +242,11 @@ final readonly class PlanReader
     public function resumption(Subscription $subscription, Parameters $params, ApiVersion $version): PlanChange
     {
         $proration = $params->string('proration_behavior') ?? 'create_prorations';
+        $restarts = ! $params->has('billing_cycle_anchor') || $this->restarts($params, $version, 'billing_cycle_anchor');
+        $from = $this->count($params, 'proration_date');
+        if ($restarts && $from !== null) { // Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::billingRule('A subscription that goes on with a new period from now takes no proration_date.');
+        }
 
         return new PlanChange(
             items: $subscription->items,
@@ -249,7 +254,8 @@ final readonly class PlanReader
                 'always_invoice', 'create_prorations', 'none' => $proration,
                 default => throw StripeError::refusedValue('proration_behavior takes '.implode(', ', self::PRORATIONS).'.', 'proration_behavior'),
             },
-            restarts: ! $params->has('billing_cycle_anchor') || $this->restarts($params, $version, 'billing_cycle_anchor'),
+            from: $from,
+            restarts: $restarts,
         );
     }
 
@@ -300,12 +306,8 @@ final readonly class PlanReader
         if ($subscription->status === 'incomplete') {
             throw StripeError::firstPaymentIsOpen();
         }
-        if (! $isInTrial && $subscription->status !== 'active') {
-            throw $params->unsupported("starting a trial in a subscription that is {$subscription->status}");
-        }
-
-        if (! $isInTrial && array_filter($subscription->items, fn (SubscriptionItem $item): bool => $item->isMetered()) !== []) {
-            throw $params->unsupported('starting a trial in a subscription with metered prices');
+        if ($subscription->status === 'unpaid') { // The account used for the comparison has none.
+            throw $params->unsupported('a trial for a subscription that is unpaid');
         }
 
         return [$isInTrial && $end === $subscription->trialEnd ? null : $end, false];
@@ -345,21 +347,24 @@ final readonly class PlanReader
     }
 
     /** @param  list<SubscriptionItem>  $items */
-    private function ensureFit(array $items, Parameters $params, BillingMode $mode): void
+    private function ensureFit(array $items, BillingMode $mode): void
     {
-        if ($items !== []) {
-            Price::ensureCounted(array_sum(array_map(fn (SubscriptionItem $item): int => $item->price->total($item->quantity), $items)), $items[array_key_first($items)]->price->currency);
+        if ($items === []) {
+            return;
         }
+        Price::ensureCounted(array_sum(array_map(fn (SubscriptionItem $item): int => $item->price->total($item->quantity), $items)), $items[array_key_first($items)]->price->currency);
+        $shortest = Subscription::shortestOf($items)->price;
         foreach ($items as $position => $item) {
             foreach (array_slice($items, 0, $position) as $other) {
                 if ($other->price === $item->price) {
                     throw StripeError::refusedValue("The price {$item->price->id} is in this subscription twice. Use quantity instead.", 'plan');
                 }
-                if ($other->price->recurring !== $item->price->recurring) {
-                    throw $mode === BillingMode::Classic
-                        ? StripeError::refusedValue('All prices of a subscription need the same interval and interval_count.')
-                        : $params->unsupported('prices with different intervals in one subscription');
+                if ($mode === BillingMode::Classic && $other->price->recurring !== $item->price->recurring) {
+                    throw StripeError::refusedValue('All prices of a subscription need the same interval and interval_count.');
                 }
+            }
+            if (! $item->price->isMultipleOf($shortest)) { // Checked in Stripe test mode on 2026-12-30.
+                throw StripeError::refusedValue('The interval of every price in a subscription has to be a multiple of the shortest one.');
             }
         }
     }

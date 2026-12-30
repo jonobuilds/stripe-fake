@@ -38,16 +38,16 @@ final readonly class SubscriptionTerms
                 throw StripeError::refusedValue('A subscription takes billing_cycle_anchor or billing_cycle_anchor_config, not both.');
             }
             $subscription->anchorConfig = $this->anchorConfig($params->nested('billing_cycle_anchor_config', array_keys(self::CONFIG)));
-            $anchor = $this->nextTime($subscription, $params);
+            $anchor = $this->nextTime($subscription);
         }
         if ($anchor === null && $start === null) {
             return;
         }
-        if ($subscription->trialEnd !== null) {
-            throw $params->unsupported(($anchor === null ? 'backdate_start_date' : 'a billing cycle anchor').' together with a trial');
+        if ($subscription->trialEnd !== null && $anchor !== null && $anchor < $subscription->trialEnd) { // Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::refusedValue('trial_end cannot be after the billing cycle anchor.', 'trial_end');
         }
         // A day of the month can be some days later, after a shorter month. Checked with a test clock on 2027-02-28.
-        if ($anchor !== null && $subscription->anchorConfig === null && ($anchor < $subscription->created || $anchor > $subscription->periodEnd)) {
+        if ($anchor !== null && $subscription->anchorConfig === null && ($anchor < $subscription->created || $anchor > Subscription::shortestOf($subscription->items)->price->periodEnd($subscription->created))) {
             throw StripeError::refusedValue('billing_cycle_anchor has to be in the first period of the subscription.', 'billing_cycle_anchor');
         }
         $subscription->beginOn($start, $anchor);
@@ -76,12 +76,13 @@ final readonly class SubscriptionTerms
      *
      * @link https://docs.stripe.com/api/subscriptions/create#create_subscription-billing_cycle_anchor_config
      */
-    private function nextTime(Subscription $subscription, Parameters $params): int
+    private function nextTime(Subscription $subscription): int
     {
         $config = $subscription->anchorConfig ?? [];
-        $interval = $subscription->items[0]->price->recurring['interval'] ?? '';
-        if (! in_array($interval, ['month', 'year'], true) || (isset($config['month']) && $interval !== 'year')) {
-            throw $params->unsupported("billing_cycle_anchor_config with these settings for a price per {$interval}");
+        $shortest = Subscription::shortestOf($subscription->items)->price;
+        // Checked in Stripe test mode on 2026-12-30.
+        if (array_filter($subscription->items, fn (SubscriptionItem $item): bool => in_array($item->price->recurring['interval'] ?? '', ['month', 'year'], true)) === []) {
+            throw StripeError::billingRule('billing_cycle_anchor_config needs a price per month or per year.');
         }
         $day = (int) ($config['day_of_month'] ?? 1);
         [$year, $month, $hour, $minute, $second] = array_map(intval(...), explode(' ', gmdate('Y n G i s', $subscription->created)));
@@ -92,7 +93,14 @@ final readonly class SubscriptionTerms
                 break;
             }
         }
-        $step = ($subscription->items[0]->price->recurring['interval_count'] ?? 1) * ($interval === 'year' ? 12 : 1);
+        if (isset($config['month']) && $first + (min($day, (int) gmdate('t', $first)) - 1) * 24 * 60 * 60 > $shortest->periodEnd($subscription->created)) {
+            throw StripeError::billingRule('The month and day of billing_cycle_anchor_config have to be in the first period of the subscription.');
+        }
+        $step = match ($shortest->recurring['interval'] ?? '') {
+            'year' => $shortest->recurring['interval_count'] * 12,
+            'month' => $shortest->recurring['interval_count'],
+            default => 1,
+        };
         for ($number = 0; $number < 48; $number++) { // After 48 of them, the calendar has come round to a leap year.
             $later = Price::monthsAfter($first, $number * $step);
             if ((int) gmdate('t', $later) >= $day) {
@@ -108,7 +116,7 @@ final readonly class SubscriptionTerms
      *
      * @param  string  $prefix  What the names begin with in a preview.
      */
-    public function end(Subscription $subscription, Parameters $params, string $prefix = ''): void
+    public function end(Subscription $subscription, Parameters $params, ApiVersion $version, string $prefix = ''): void
     {
         [$at, $withPeriod] = ["{$prefix}cancel_at", "{$prefix}cancel_at_period_end"];
         $param = $params->name($at) === 'cancel_at' ? null : $params->name($at); // Only a preview names it.
@@ -116,10 +124,19 @@ final readonly class SubscriptionTerms
             throw StripeError::refusedValue('cancel_at_period_end takes true or false.', $params->name($withPeriod));
         }
         $endsWithPeriod = $params->has($withPeriod) ? $params->boolean($withPeriod) : null;
-        if (in_array($params->string($at), ['min_period_end', 'max_period_end'], true)) {
-            throw $params->unsupported("{$params->name($at)}={$params->string($at)}");
+        $ends = $subscription->ends();
+        if ($subscription->isClassic() && in_array($params->string($at), ['min_period_end', 'max_period_end'], true)) { // Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::billingRule("cancel_at={$params->string($at)} needs the flexible billing mode.");
         }
-        $time = $params->isEmpty($at) ? null : $this->reader->count($params, $at);
+        if ($params->string($at) === 'max_billed_until' && ($subscription->isClassic() || $version->isBefore(ApiVersion::May2026))) { // Stripe says otherwise. Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::billingRule('cancel_at=max_billed_until needs the flexible billing mode and the API version 2026-05-27.dahlia or later.');
+        }
+        $time = match (true) {
+            $params->isEmpty($at) => null,
+            $params->string($at) === 'min_period_end' => min($ends),
+            in_array($params->string($at), ['max_billed_until', 'max_period_end'], true) => max($ends),
+            default => $this->reader->count($params, $at),
+        };
         if ($time !== null && $endsWithPeriod !== null) {
             throw StripeError::refusedValue('A subscription takes cancel_at or cancel_at_period_end, not both.', $param);
         }
@@ -132,6 +149,15 @@ final readonly class SubscriptionTerms
             $subscription->cancelAtPeriodEnd();
         } elseif ($endsWithPeriod === false || $params->isEmpty($at)) {
             $subscription->keep();
+        }
+    }
+
+    /** When a subscription ends that has just begun, also in a preview. */
+    public function endNew(Subscription $subscription, Parameters $params, ApiVersion $version, string $prefix = ''): void
+    {
+        $this->end($subscription, $params, $version, $prefix);
+        if ($subscription->isClassic() && $subscription->cancelAt === $subscription->periodEnd) {
+            $subscription->endInFirstPeriod();
         }
     }
 

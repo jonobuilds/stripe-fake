@@ -179,11 +179,27 @@ $client->subscriptions->update($subscription->id, [
 ]);
 ```
 
-With `pending_if_incomplete`, a payment that fails leaves the old plan in place. The customer has 23 hours to pay the invoice. To let that time run out, use `$stripe->subscription($subscription->id)->expires()`.
+With `pending_if_incomplete`, a payment that fails leaves the old plan in place. The same goes for a discount, metadata, the end of a trial or `cancel_at_period_end` in that update, and `pending_update` shows what waits. The customer has 23 hours to pay the invoice. To let that time run out, use `$stripe->subscription($subscription->id)->expires()`.
 
 To find out beforehand what a change will cost, use `invoices->createPreview()`, or `invoices->upcoming()` before stripe-php 17. A preview can also show what it costs to end the subscription, with `cancel_at`, `cancel_at_period_end` or `cancel_now`. To preview a change that is planned for later, see [Schedules](#schedules).
 
 You can also pause and resume subscriptions, set them to end on a date, add discounts and tax rates, and send their invoices by email.
+
+## Prices with different intervals
+
+With the [flexible billing mode](https://docs.stripe.com/billing/subscriptions/mixed-interval), one subscription can bill some items more often than others, such as a monthly plan with a yearly add-on. This works from stripe-php 17.4 on:
+
+```php
+$subscription = $client->subscriptions->create([
+    'customer' => $customer->id,
+    'items' => [['price' => $monthly->id], ['price' => $yearly->id]],
+    'billing_mode' => ['type' => 'flexible'],
+]);
+
+$stripe->subscription($subscription->id)->renews(); // bills the monthly price only
+```
+
+Each item has its own `current_period_end`, and `renews()` goes to the first of them. As at Stripe, every interval has to be a multiple of the shortest one, so weeks and months do not go together. Checkout and payment links take prices with one interval only.
 
 ## Schedules
 

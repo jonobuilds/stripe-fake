@@ -106,6 +106,8 @@ final readonly class SubscriptionItem
      */
     public function toArray(Subscription $subscription, ApiVersion $version): array
     {
+        ['start' => $start, 'end' => $end] = $subscription->periodOf($this);
+
         return Specification::only('subscription_item', [
             'id' => $this->id,
             'object' => 'subscription_item',
@@ -116,8 +118,8 @@ final readonly class SubscriptionItem
             ...($this->isMetered() ? [] : ['quantity' => $this->quantity]),
             'subscription' => $subscription->id,
             'tax_rates' => TaxRates::show($this->taxRates, $version),
-            'current_period_end' => $subscription->periodEnd,
-            'current_period_start' => $subscription->status === 'paused' && ! $subscription->isClassic() ? max($subscription->periodStart, $this->created) : $subscription->periodStart, // Checked in Stripe test mode on 2026-12-30.
+            'current_period_end' => $end,
+            'current_period_start' => $subscription->status === 'paused' && ! $subscription->isClassic() ? max($start, $this->created) : $start, // Checked in Stripe test mode on 2026-12-30.
             'current_trial' => null,
             'discounts' => array_column($this->discounts, 'id'),
         ], $version) + ['plan' => Plans::of($this->price)->toArray($version)]; // Every version still shows it. Checked in Stripe test mode on 2026-12-30.
