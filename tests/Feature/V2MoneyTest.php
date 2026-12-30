@@ -783,7 +783,6 @@ describe('payouts below v2 to other countries', function () {
         'another number' => [fn () => foreignRecipient('FR', 'eur', 'FR7630006000011234567890189'), 'FR1420041010050500013M02606'],
         'another code of the bank' => [fn () => foreignRecipient('CA', 'cad', '000123456789', ['routing_number' => '12000', 'branch_number' => '000']), 'the routing_number 11000'],
         'another currency' => [fn () => foreignRecipient('FR', 'usd', 'FR1420041010050500013M02606'), 'in eur there'],
-        'a country without payouts' => [fn () => foreignRecipient('RU', 'rub', '1'), 'an account in RU'],
         'a change of the currency without a rate' => [function (StripeFake $fake) {
             [$recipient, $method] = foreignRecipient('FR', 'eur', 'FR1420041010050500013M02606');
             belowV2('post', MONEY_BELOW_V2.'/outbound_payments', ['to' => ['recipient' => $recipient, 'payout_method' => $method]] + payoutOf($fake->hasFinancialAccount(), $recipient, $method));

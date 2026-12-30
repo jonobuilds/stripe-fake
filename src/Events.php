@@ -67,6 +67,9 @@ final class Events
     /** @var (Closure(PaymentIntent): void)|null What follows from a payment, such as the dispute of a test card. */
     public ?Closure $afterPayment = null;
 
+    /** @var (Closure(string, array<array-key, mixed>, string|null): void)|null Hears of what only has a thin event. */
+    public ?Closure $afterThin = null;
+
     /** @var (Closure(Subscription): void)|null What else happens when a subscription begins, changes or ends. */
     public ?Closure $afterSubscription = null;
 
@@ -423,6 +426,14 @@ final class Events
         }
 
         return $event;
+    }
+
+    /** What only /v2 has an event for, such as payment_method.created. */
+    public function thin(string $type, PaymentMethod|InvoiceItem|Record $object): void
+    {
+        if ($this->afterThin !== null && $this->isListening()) {
+            ($this->afterThin)($type, $object->toArray($this->shown()), $object->account);
+        }
     }
 
     /**

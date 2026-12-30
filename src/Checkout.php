@@ -176,7 +176,10 @@ final class Checkout implements Deadlines, Endpoints
         $this->carts[$id] = $cart;
         $this->showBasket($session, $cart);
 
-        return $this->library->add($session);
+        $this->library->add($session);
+        $this->events->thin('checkout.session.created', $session);
+
+        return $session;
     }
 
     /** @link https://docs.stripe.com/connect/subscriptions */
