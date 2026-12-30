@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
+use JonoBuilds\StripeFake\ScheduleTimes;
+use JonoBuilds\StripeFake\SubscriptionTimes;
+use JonoBuilds\StripeFake\Tests\Version;
 
 /** Stories about quotes, which become an invoice or a subscription when the customer accepts them. */
 final class QuoteStories
@@ -56,6 +59,26 @@ final class QuoteStories
                 $quote = $story->tell('accepted', fn () => $stripe->quotes->accept($id));
                 PlanStories::look($story, 'after that', (string) $quote->subscription);
             },
+            ...(Version::isBefore('2023-10-16') ? [] : [
+                'quote with discounts on its lines' => self::reducedLines([]),
+                'quote with discounts on its lines that starts later' => self::reducedLines(['effective_date' => time() + 5 * 86400]),
+                'quote for one payment with a discount on a line' => function (Story $story): void {
+                    $stripe = $story->stripe;
+                    $customer = $story->customer();
+                    $price = $stripe->prices->create(['currency' => 'gbp', 'unit_amount' => 1500, 'product_data' => ['name' => 'stripe-fake contract test']])->id;
+                    $other = $stripe->prices->create(['currency' => 'gbp', 'unit_amount' => 700, 'product_data' => ['name' => 'stripe-fake contract test']])->id;
+                    $reduced = ['discounts' => [['coupon' => $story->coupon(['percent_off' => 30, 'duration' => 'once'])], ['coupon' => $story->coupon(['amount_off' => 100, 'currency' => 'gbp', 'duration' => 'once'])]]];
+                    $id = $story->tell('created', fn () => $stripe->quotes->create(['customer' => $customer, 'line_items' => [['price' => $price] + $reduced, ['price' => $other, 'quantity' => 2]]]))->id;
+                    $line = $story->tell('lines', fn () => $stripe->quotes->allLineItems($id, ['expand' => ['data.discounts']]))->data[0]->id;
+                    $story->tell('more of it', fn () => $stripe->quotes->update($id, ['line_items' => [['id' => $line, 'quantity' => 3]]]));
+                    $stripe->quotes->finalizeQuote($id);
+                    $quote = $story->tell('accepted', fn () => $stripe->quotes->accept($id));
+                    $story->tell('invoice', fn () => $stripe->invoices->retrieve((string) $quote->invoice));
+                    $story->tell('one price twice', fn () => $stripe->quotes->create(['customer' => $customer, 'line_items' => [['price' => $price], ['price' => $price, 'quantity' => 2]]]));
+                    $story->tell('without it', fn () => $stripe->quotes->create(['customer' => $customer, 'line_items' => [['price' => $price, 'discounts' => '']]]));
+                    $story->tell('unknown coupon', fn () => $stripe->quotes->create(['customer' => $customer, 'line_items' => [['price' => $price, 'discounts' => [['coupon' => 'unknown']]]]]));
+                },
+            ]),
             'quote with a trial' => function (Story $story): void {
                 $stripe = $story->stripe;
                 $customer = $story->customer();
@@ -139,6 +162,43 @@ final class QuoteStories
                 $story->tell('unknown lines', fn () => $stripe->quotes->allLineItems('qt_doesNotExist'));
             },
         ];
+    }
+
+    /**
+     * A plan with a discount for one invoice, and a plan with a lasting one. With the flexible billing mode also a discount on the fee, and one on all of it.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private static function reducedLines(array $data): Closure
+    {
+        return function (Story $story) use ($data): void {
+            $stripe = $story->stripe;
+            $customer = $story->customer(hasClock: true);
+            $quarter = $story->coupon(['percent_off' => 25, 'duration' => 'forever']);
+            $once = $story->coupon(['amount_off' => 300, 'currency' => 'gbp', 'duration' => 'once']);
+            $fee = $stripe->prices->create(['currency' => 'gbp', 'unit_amount' => 500, 'product_data' => ['name' => 'stripe-fake contract test']])->id;
+            // With several lasting discounts, the classic billing mode sends customer.discount.updated as if one became another. The fake does not.
+            $whole = Version::isBefore('2025-09-30.clover') ? [] : ['discounts' => [['coupon' => $story->coupon(['percent_off' => 10, 'duration' => 'forever'])]]];
+            $id = $story->tell('created', fn () => $stripe->quotes->create(['customer' => $customer, 'subscription_data' => $data, 'line_items' => [
+                ['price' => SubscriptionScenarios::price($stripe, ['unit_amount' => 2000]), 'quantity' => 2, 'discounts' => [['coupon' => $once]]],
+                ['price' => $fee] + ($whole === [] ? [] : ['discounts' => [['coupon' => $quarter]]]),
+                ['price' => SubscriptionScenarios::price($stripe, ['unit_amount' => 5000]), 'discounts' => [['coupon' => $quarter]]],
+            ]] + $whole))->id;
+            $story->tell('lines', fn () => $stripe->quotes->allLineItems($id, ['expand' => ['data.discounts']]));
+            $story->tell('upfront', fn () => $stripe->quotes->allComputedUpfrontLineItems($id));
+            $stripe->quotes->finalizeQuote($id);
+            $quote = $story->tell('accepted', fn () => $stripe->quotes->accept($id));
+            if ($quote->subscription_schedule !== null) {
+                $schedule = $story->tell('schedule', fn () => $stripe->subscriptionSchedules->retrieve((string) $quote->subscription_schedule));
+                $story->timeReaches((int) $schedule->phases[0]->start_date + 7200, $schedule->id, fn (ScheduleTimes $times) => $times->starts());
+                ScheduleStories::look($story, 'started', $schedule->id);
+
+                return;
+            }
+            PlanStories::look($story, 'after that', (string) $quote->subscription);
+            $story->periodEnds((string) $quote->subscription, fn (SubscriptionTimes $times) => $times->renews());
+            PlanStories::look($story, 'renewed', (string) $quote->subscription);
+        };
     }
 
     /** @param  array<string, mixed>  $params */

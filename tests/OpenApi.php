@@ -17,7 +17,7 @@ use Stripe\Util\ApiVersion;
 final class OpenApi
 {
     /** What Stripe shows although its specification does not have it, by object. */
-    private const UNDOCUMENTED = ['payment_intent' => ['shared_payment_granted_token'], 'payment_method' => ['shared_payment_granted_token'], 'subscription' => ['quantity']];
+    private const UNDOCUMENTED = ['payment_intent' => ['shared_payment_granted_token'], 'payment_method' => ['shared_payment_granted_token'], 'invoiceitem' => ['plan'], 'line_item' => ['plan'], 'subscription' => ['plan', 'quantity'], 'subscription_item' => ['plan']];
 
     private static ?Spec $spec = null;
 

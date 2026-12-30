@@ -185,6 +185,20 @@ public function afterLastRetry(string $status): void
 
 `$status` is `canceled`, `unpaid` or `past_due`. Without this call the subscription is cancelled, except with a test clock, which stops the test.
 
+### announcesRenewals() <Badge type="info" text="Since 0.14.0" /> {#announces-renewals}
+
+The `announcesRenewals` method says how many days before a renewal your Stripe account sends `invoice.upcoming`, for [`timePasses`](./later#time-passes), [`timeRuns`](./later#time-runs) and test clocks. It is the setting "Upcoming renewal events" of your account:
+
+```php
+$stripe->announcesRenewals(3);
+```
+
+```php [Signature]
+public function announcesRenewals(int $daysBefore): void
+```
+
+`$daysBefore` is at least 1. Without this call it is seven days. Call it before the test creates a subscription.
+
 ## Trials and endings
 
 ### subscription()->trialWillEnd() <Badge type="info" text="Since 0.3.0" /> {#trial-will-end}

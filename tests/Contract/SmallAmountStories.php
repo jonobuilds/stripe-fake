@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
+use JonoBuilds\StripeFake\SubscriptionTimes;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Invoice;
 use Stripe\StripeClient;
@@ -48,6 +49,35 @@ final class SmallAmountStories
                 $story->daysPass(100, $subscription->id);
                 $story->tell('less of it', $change(5, 'create_prorations'));
                 PlanStories::look($story, 'after that', $subscription->id);
+            };
+            $stories['renew for more than Stripe charges'.($mode === '' ? '' : ", {$mode}")] = function (Story $story) use ($extra): void {
+                $customer = $story->customer(hasClock: true);
+                $price = SubscriptionScenarios::price($story->stripe, ['unit_amount' => 90_909_090_909, 'recurring' => ['interval' => 'month']]);
+                $subscription = $story->tell('created', fn () => $story->stripe->subscriptions->create($extra + ['customer' => $customer, 'items' => [['price' => $price, 'quantity' => 12]], 'trial_period_days' => 3]));
+                $story->periodEnds($subscription->id, fn (SubscriptionTimes $times) => $times->trialEnds(), hoursLater: 1);
+                PlanStories::look($story, 'after the trial', $subscription->id);
+                $invoice = $story->stripe->invoices->all(['customer' => $customer, 'limit' => 1])->data[0]->id;
+                $story->tell('its invoice', fn () => $story->stripe->invoices->retrieve($invoice));
+                $story->tell('final after all', fn () => $story->stripe->invoices->finalizeInvoice($invoice));
+                $story->stripe->invoiceItems->create(['customer' => $customer, 'invoice' => $invoice, 'amount' => -1_000_000_000_000, 'currency' => 'gbp']);
+                $story->tell('final when it is less', fn () => $story->stripe->invoices->finalizeInvoice($invoice));
+                PlanStories::look($story, 'after that', $subscription->id);
+            };
+            $stories['count sums that are too large'.($mode === '' ? '' : ", {$mode}")] = function (Story $story) use ($extra): void {
+                $subscriptions = $story->stripe->subscriptions;
+                $customer = $story->customer(hasClock: true);
+                [$price, $other, $free] = array_map(fn (int $amount): string => SubscriptionScenarios::price($story->stripe, ['unit_amount' => $amount, 'recurring' => ['interval' => 'month']]), [99_999_999_999_999, 100, 0]);
+                $create = fn (array $items): Closure => fn () => $subscriptions->create($extra + ['customer' => $customer, 'items' => $items, 'trial_period_days' => 3]);
+                $story->tell('the most', $create([['price' => $price]]));
+                $story->tell('twice as much', $create([['price' => $price, 'quantity' => 2]]));
+                $story->tell('too much together', $create([['price' => $price], ['price' => $other]]));
+                $story->tell('very many for nothing', $create([['price' => $free, 'quantity' => 1_000_000_000_000_000]]));
+                $story->tell('more than can be counted', $create([['price' => $free, 'quantity' => '9223372036854775808']]));
+                $few = $story->tell('few', $create([['price' => $other]]));
+                $story->tell('changed to too many', fn () => $subscriptions->update($few->id, ['items' => [['id' => $few->items->data[0]->id, 'quantity' => 1_000_000_000_000]]]));
+                $item = fn (int $amount): Closure => fn () => $story->stripe->invoiceItems->create(['customer' => $customer, 'amount' => $amount, 'currency' => 'gbp']);
+                $story->tell('the most for once', $item(99_999_999_999_999));
+                $story->tell('too much for once', $item(100_000_000_000_000));
             };
         }
 

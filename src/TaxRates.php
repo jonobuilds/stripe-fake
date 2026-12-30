@@ -13,7 +13,7 @@ namespace JonoBuilds\StripeFake;
  */
 final readonly class TaxRates
 {
-    public function __construct(private Library $library, private Tax $tax) {}
+    public function __construct(private Library $library, private Tax $tax, private Accounts $accounts) {}
 
     /**
      * Whether a request switches automatic tax on.
@@ -29,11 +29,33 @@ final readonly class TaxRates
         }
         $given = $params->nested('automatic_tax', ['enabled', 'liability']);
         $given->required('enabled');
-        if ($given->nested('liability', ['type', 'account'])->oneOf('type', ['self']) !== null && $given->nested('liability', ['type', 'account'])->has('account')) {
-            throw $given->unsupported('automatic_tax[liability][account]');
+        $liability = $given->nested('liability', ['account', 'type']);
+        $type = $liability->oneOf('type', ['account', 'self']);
+        $liable = $this->liable($type, $liability->notEmpty('account'));
+        if (! $given->boolean('enabled')) {
+            return null;
         }
+        $tax = $current ?? $this->tax->automatic();
 
-        return $given->boolean('enabled') ? $current ?? $this->tax->automatic() : null;
+        return $type === null ? $tax : $tax->owedBy($liable);
+    }
+
+    /**
+     * The connected account that owes the tax. Its errors were checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/tax/tax-for-platforms
+     *
+     * @return string|null Null when it is your own account.
+     */
+    private function liable(?string $type, ?string $account): ?string
+    {
+        $param = 'automatic_tax[liability][account]';
+        if ($type !== 'account') {
+            return $account === null ? null : throw StripeError::refusedValue('Only a liability with type=account names an account.', $param);
+        }
+        $this->accounts->ensureExists($account ?? throw StripeError::refusedValue('A liability with type=account needs the account.', $param), 'account', $param);
+
+        return $account;
     }
 
     public function switchedOn(): AutomaticTax
@@ -49,11 +71,10 @@ final readonly class TaxRates
     public function automaticIn(array $given, RecordedRequest $request): ?AutomaticTax
     {
         $wanted = is_array($given['automatic_tax'] ?? null) ? $given['automatic_tax'] : [];
-        if (is_array($wanted['liability'] ?? null) && ($wanted['liability']['type'] ?? 'self') !== 'self') {
-            throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, 'automatic_tax[liability][type]=account');
-        }
+        $liability = is_array($wanted['liability'] ?? null) ? $wanted['liability'] : [];
+        $liable = $this->liable(...array_map(fn (string $name): ?string => is_string($liability[$name] ?? null) ? $liability[$name] : null, ['type', 'account']));
 
-        return ($wanted['enabled'] ?? false) === true ? $this->tax->automatic() : null;
+        return ($wanted['enabled'] ?? false) === true ? $this->tax->automatic($liable) : null;
     }
 
     /**

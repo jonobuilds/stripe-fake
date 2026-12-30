@@ -88,8 +88,7 @@ it('ends a pause of the collection before it announces the renewal after it', fu
     expect(sentAfter($before))->toBe(['test_helpers.test_clock.advancing', 'customer.subscription.updated', 'invoice.upcoming', 'test_helpers.test_clock.ready']);
 });
 
-// Stripe announces it, with what the next phase bills. The fake does not, and the documentation says so.
-it('announces nothing when a new phase begins with the period', function () {
+it('announces what a new phase bills when it begins with the period', function () {
     $subscription = subscribeWithClock();
     $schedule = stripe()->subscriptionSchedules->create(['from_subscription' => $subscription->id]);
     $phase = $schedule->phases[0];
@@ -98,7 +97,20 @@ it('announces nothing when a new phase begins with the period', function () {
         ['items' => [['price' => monthly(2000), 'quantity' => 1]]],
     ]]);
 
-    expect(upcomingAfter(30))->toBe(0);
+    expect(upcomingAfter(30))->toBe(1)
+        ->and(json_decode($this->fake->lastEvent('invoice.upcoming')->payload, true)['data']['object']['total'])->toBe(2000);
+});
+
+it('announces nothing when a new phase begins within the period', function () {
+    $subscription = subscribeWithClock();
+    $schedule = stripe()->subscriptionSchedules->create(['from_subscription' => $subscription->id]);
+    $phase = $schedule->phases[0];
+    stripe()->subscriptionSchedules->update($schedule->id, ['phases' => [
+        ['start_date' => $phase->start_date, 'end_date' => $phase->end_date - 3 * DAY, 'items' => [['price' => $phase->items[0]->price, 'quantity' => 1]]],
+        ['items' => [['price' => monthly(2000), 'quantity' => 1]]],
+    ]]);
+
+    expect(upcomingAfter(27))->toBe(0);
 });
 
 it('announces no renewal that does not come, or that Stripe says nothing about', function (array $extra) {

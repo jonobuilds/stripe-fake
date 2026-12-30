@@ -17,6 +17,9 @@ enum BillingMode: string
     case Classic = 'classic';
     case Flexible = 'flexible';
 
+    /** The flexible one, with proration_discounts=itemized. A request and an answer call it flexible too. */
+    case Itemized = 'itemized';
+
     /**
      * What a request gets that does not name a mode.
      *
@@ -48,7 +51,7 @@ enum BillingMode: string
             throw StripeError::emptyParameter($given->name('type'));
         }
         $type = $given->required('type');
-        $mode = self::tryFrom($type) ?? throw StripeError::refusedValue('billing_mode[type] takes classic or flexible.', $given->name('type'));
+        $mode = ($type === self::Itemized->value ? null : self::tryFrom($type)) ?? throw StripeError::refusedValue('billing_mode[type] takes classic or flexible.', $given->name('type'));
         if ($mode === self::Classic && $given->has('flexible')) {
             throw StripeError::refusedValue('Only the flexible billing mode has these settings.', $given->name('flexible'));
         }
@@ -56,11 +59,8 @@ enum BillingMode: string
         if (! in_array($discounts, [null, 'included', 'itemized'], true)) {
             throw StripeError::refusedValue('proration_discounts takes included or itemized.', "{$given->name('flexible')}[proration_discounts]");
         }
-        if ($discounts === 'itemized') {
-            throw $params->unsupported("{$given->name('flexible')}[proration_discounts]={$discounts}");
-        }
 
-        return $mode;
+        return $discounts === 'itemized' ? self::Itemized : $mode;
     }
 
     /**
@@ -70,9 +70,11 @@ enum BillingMode: string
      */
     public static function shown(array $values): ?self
     {
-        $type = is_array($values['billing_mode'] ?? null) ? $values['billing_mode']['type'] ?? null : null;
+        $mode = is_array($values['billing_mode'] ?? null) ? $values['billing_mode'] : [];
+        $type = $mode['type'] ?? null;
+        $discounts = is_array($mode['flexible'] ?? null) ? $mode['flexible']['proration_discounts'] ?? null : null;
 
-        return is_string($type) ? self::from($type) : null;
+        return is_string($type) ? self::from($discounts === self::Itemized->value ? $discounts : $type) : null;
     }
 
     /**
@@ -93,6 +95,6 @@ enum BillingMode: string
      */
     public function inQuote(): array
     {
-        return $this === self::Classic ? ['type' => 'classic'] : ['flexible' => ['proration_discounts' => 'included'], 'type' => 'flexible'];
+        return $this === self::Classic ? ['type' => 'classic'] : ['flexible' => ['proration_discounts' => $this === self::Itemized ? 'itemized' : 'included'], 'type' => 'flexible'];
     }
 }

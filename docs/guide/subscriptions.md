@@ -202,7 +202,9 @@ $preview = $client->invoices->createPreview(['schedule' => $schedule->id]);
 $preview->total; // the price of the next phase
 ```
 
-A preview of the subscription itself gives the same answer. A schedule that has not started yet previews its first invoice.
+A preview of the subscription itself gives the same answer. A schedule that has not started yet previews its first invoice. With `schedule_details` you can preview other phases, or a schedule that does not exist yet.
+
+`preview_mode=recurring` shows what a subscription costs every time, without prorations, trials and discounts for one invoice.
 
 ## Billing modes
 
@@ -226,6 +228,6 @@ $client->testHelpers->testClocks->advance($clock->id, ['frozen_time' => strtotim
 A few things differ from the `subscription` method:
 
 - The invoice of a renewal stays a draft for an hour, as at Stripe.
-- `invoice.upcoming` is sent seven days before a renewal.
+- `invoice.upcoming` is sent seven days before a renewal, or as many as you give to [`announcesRenewals()`](/reference/api/subscriptions#announces-renewals).
 - The clock is `ready` when you next look at it.
 - How often Stripe retries a declined card is a setting of your account. The test therefore stops at the last retry, and asks you to decide with `stopsRetrying`. You can also decide beforehand with [`afterLastRetry`](/guide/time#after-the-last-retry), and change [how often a payment is retried](/guide/time#how-often-a-payment-is-retried).

@@ -70,6 +70,21 @@ final class CardDecline
         'card_velocity_exceeded' => 'Your card was declined for making repeated attempts too frequently.',
     ];
 
+    /**
+     * Stripe does not charge a card again by itself after one of these.
+     *
+     * @link https://docs.stripe.com/billing/revenue-recovery/smart-retries#non-retryable-decline-codes
+     */
+    private const HARD = [
+        'authentication_required', 'highest_risk_level', 'incorrect_number', 'lost_card', 'pickup_card', 'revocation_of_all_authorizations',
+        'revocation_of_authorization', 'stolen_card', 'transaction_not_allowed',
+    ];
+
+    public static function isHard(?string $declineCode): bool
+    {
+        return in_array($declineCode, self::HARD, true);
+    }
+
     public static function ensureSupported(string $declineCode): void
     {
         if (! in_array($declineCode, self::CARD_DECLINED, true) && ! isset(self::OWN_CODE[$declineCode])) {

@@ -214,3 +214,16 @@ it('shows when the first trial began with the classic billing mode, and the last
 
     expect($changed->status)->toBe('trialing')->and($changed->trial_start === $subscription->trial_start)->toBe($isFirst);
 })->with([['classic', true], ['flexible', false]])->skip(hasNoModes(...), 'This API version has no billing modes.');
+
+// https://docs.stripe.com/billing/subscriptions/billing-mode "itemized" Checked in Stripe test mode on 2026-12-30.
+it('itemizes the discounts of prorations', function () {
+    $coupon = stripe()->coupons->create(['percent_off' => 25, 'duration' => 'forever'])->id;
+    $subscription = subscribe(extra: ['items' => [['price' => monthly(1000)]], 'discounts' => [['coupon' => $coupon]], 'billing_mode' => ['type' => 'flexible', 'flexible' => ['proration_discounts' => 'itemized']]]);
+    $changed = stripe()->subscriptions->update($subscription->id, ['items' => [['id' => $subscription->items->data[0]->id, 'price' => monthly(3000)]], 'proration_behavior' => 'always_invoice']);
+    $invoice = invoiceOf($changed);
+
+    expect($changed->billing_mode->flexible->proration_discounts)->toBe('itemized')
+        ->and(array_column($invoice->lines->data, 'amount'))->toBe([-1000, 3000])
+        ->and(array_map(fn ($line): int => $line->discount_amounts[0]->amount, $invoice->lines->data))->toBe([-250, 750])
+        ->and([$invoice->subtotal, $invoice->total])->toBe([2000, 1500]);
+})->skip(fn () => Version::isBefore('2025-09-30.clover'), 'This API version has no such setting.');

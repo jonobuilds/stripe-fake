@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Clock;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Event;
@@ -229,6 +230,32 @@ it('stays past due while the retries fail', function (Closure $retry, array $eve
     'by the test' => [fn ($times) => $times->retryFails('lost_card'), ['charge.failed', 'payment_intent.payment_failed', 'invoice.updated', 'invoice.updated', 'invoice.payment_failed']],
 ]);
 
+// https://docs.stripe.com/billing/revenue-recovery/smart-retries#non-retryable-decline-codes Not compared: no test card can be saved and then be refused this way.
+it('does not charge again after a hard decline until there is another card', function (string $declineCode) {
+    $subscription = subscribe();
+    $times = $this->fake->subscription($subscription->id);
+    $times->failsToRenew($declineCode);
+
+    $sent = listenTo(fn () => $times->retries());
+
+    expect($sent)->toBe(['invoice.updated', 'invoice.updated', 'invoice.payment_failed'])
+        ->and(progress(invoiceOf(again($subscription))))->toBe(['open', true, 2, true, true]);
+
+    changeCard($subscription, 'pm_card_mastercard');
+    $times->retries();
+
+    expect(again($subscription)->status)->toBe('active')->and(progress(invoiceOf(again($subscription))))->toBe(['paid', true, 3, false, false]);
+})->with(['lost_card', 'authentication_required', 'transaction_not_allowed']);
+
+it('charges again after a decline that may pass', function () {
+    $subscription = subscribe();
+    $times = $this->fake->subscription($subscription->id);
+    $times->failsToRenew('insufficient_funds');
+    $times->retries();
+
+    expect(again($subscription)->status)->toBe('active');
+});
+
 it('ends as the settings of the account say when Stripe stops trying', function (string $status, array $events) {
     $subscription = pastDue();
 
@@ -282,6 +309,33 @@ it('goes by the latest invoice when several are open', function () {
 
     $this->fake->browser(paymentOf(again($subscription))->id)->pays();
     expect(again($subscription)->status)->toBe('active');
+});
+
+// https://docs.stripe.com/billing/subscriptions/overview "The subscription continues to generate invoices each billing period, which remain in draft status."
+it('keeps an invoice for a change of an unpaid subscription as a draft', function (string $behavior) {
+    $subscription = pastDue();
+    $this->fake->subscription($subscription->id)->stopsRetrying('unpaid');
+    $this->fake->subscription($subscription->id)->daysPass(4);
+    changeCard($subscription, 'pm_card_visa');
+    $item = $subscription->items->data[0]->id;
+    $price = monthly(9000);
+    $events = listenTo(fn () => stripe()->subscriptions->update($subscription->id, ['items' => [['id' => $item, 'price' => $price]], 'proration_behavior' => 'always_invoice', 'payment_behavior' => $behavior]));
+    $now = again($subscription);
+
+    expect([$now->status, invoiceOf($now)->status, invoiceOf($now)->auto_advance])->toBe(['unpaid', 'draft', false])
+        ->and($now->latest_invoice)->not->toBe($subscription->latest_invoice)
+        ->and($now->items->data[0]->price->id)->toBe($price)
+        ->and($events)->toContain('invoice.created')->not->toContain('invoice.finalized', 'charge.succeeded');
+})->with(['allow_incomplete', 'default_incomplete']);
+
+it('stops when nobody can say how the payment of an unpaid subscription ends', function () {
+    $subscription = pastDue();
+    $this->fake->subscription($subscription->id)->stopsRetrying('unpaid');
+    $change = ['items' => [['id' => $subscription->items->data[0]->id, 'price' => monthly(9000)]], 'proration_behavior' => 'always_invoice', 'payment_behavior' => 'error_if_incomplete'];
+    $error = thrownBy(fn () => stripe()->subscriptions->update($subscription->id, $change));
+
+    expect($error)->toBeInstanceOf(UnsupportedRequest::class)->and(again($subscription)->latest_invoice)->toBe($subscription->latest_invoice);
+    StripeFake::finish();
 });
 
 it('does not start again when the invoice of a cancelled subscription is paid', function () {

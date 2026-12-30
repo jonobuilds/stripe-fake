@@ -35,8 +35,12 @@ final readonly class Expansion
         'invoiceitem.price' => 'price',
         'issuing.authorization.card' => 'issuing.card',
         'issuing.card.cardholder' => 'issuing.cardholder',
+        'invoiceitem.plan' => 'plan',
+        'line_item.plan' => 'plan',
         'line_item.price' => 'price',
         'subscription.discount' => 'discount',
+        'subscription.plan' => 'plan',
+        'subscription_item.plan' => 'plan',
         'subscription_item.price' => 'price',
     ];
 
@@ -66,8 +70,8 @@ final readonly class Expansion
     /** API versions from 2025-03-31.basil no longer have these, and leave them out without an error. Checked in Stripe test mode on 2026-12-28. */
     private const REMOVED = [
         'invoice' => ['charge', 'payment_intent', 'subscription'],
-        'invoiceitem' => ['price', 'subscription'],
-        'line_item' => ['price'],
+        'invoiceitem' => ['plan', 'price', 'subscription'],
+        'line_item' => ['plan', 'price'],
     ];
 
     public function __construct(
@@ -147,9 +151,8 @@ final readonly class Expansion
 
                 continue;
             }
-            // Stripe test mode still knows the plan of a subscription, which its documentation no longer has.
             $links = Specification::links($kind, $version);
-            if ($links === null || $step === 'plan' || $kind === 'price.currency_options') { // Such as the tiers of one currency.
+            if ($links === null || $kind === 'price.currency_options') { // Such as the tiers of one currency.
                 throw UnsupportedRequest::detail($request->method, $request->path, "expanding {$name}");
             }
             if (in_array($step, self::REMOVED[$kind] ?? [], true)) {

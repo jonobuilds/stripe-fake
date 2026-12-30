@@ -171,7 +171,7 @@ final class StripeFake
         $tax = new Tax($library, $events, $vault, $catalogue);
         $taxIds = new TaxIds($library, $vault, $events);
         $discounts = new Discounts($library, $events);
-        $taxRates = new TaxRates($library, $tax);
+        $taxRates = new TaxRates($library, $tax, $accounts);
         $planReader = new PlanReader($catalogue, $discounts, $taxRates);
         $periods = new Periods($catalogue);
         $planChanges = new PlanChanges($vault, $catalogue, $periods, $billing, $paymentIntents, $discounts, $events);
@@ -283,7 +283,7 @@ final class StripeFake
             $tax,
             new TaxCodes,
             new Settings($library, $events),
-            new Previews($vault, $catalogue, $billing, $planReader, $planChanges, $periods, $discounts, $taxRates, $terms, $library, $schedules, $subscriptions, $delays),
+            new Previews($vault, $catalogue, $billing, $planReader, $planChanges, $periods, $discounts, $taxRates, $terms, $library, $schedules, $subscriptions, $delays, $events),
             new CustomerBalanceTransactions($vault, $events),
             $balance,
             $accounts,
@@ -664,6 +664,17 @@ final class StripeFake
     public function retriesPaymentsAfter(int ...$days): void
     {
         $this->billing->retries->follow($days);
+    }
+
+    /**
+     * For an account with another setting for "Upcoming renewal events": how many days before a renewal invoice.upcoming comes while time
+     * passes. Without this it is seven. Say it before the test creates a subscription.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/webhooks
+     */
+    public function announcesRenewals(int $daysBefore): void
+    {
+        $this->timePassing->announceRenewals($daysBefore);
     }
 
     /** The next request of any kind, when it should fail before Stripe does anything. */
@@ -1126,17 +1137,35 @@ final class StripeFake
     /**
      * What Stripe Tax charges from now on, also with automatic_tax. The fake knows no tax rates.
      *
-     * Without a country it is the tax everywhere. When you only name countries, Stripe Tax collects nothing in any other one.
+     * Without a country it is the tax everywhere. When you only name countries or states, Stripe Tax collects nothing in any other one.
+     * Call it again for another place or tax code. The one that names the tax code counts first, and then the one with the closest place.
      *
      * @link https://docs.stripe.com/tax/set-up
+     * @link https://docs.stripe.com/tax/tax-codes
      *
      * @param  float  $percentage  Such as 20.
      * @param  string  $type  What Stripe calls the tax, such as vat, gst or sales_tax.
-     * @param  string|null  $country  Where the customer is, such as GB. Call it again for another country.
+     * @param  string|null  $country  Where the customer is, such as GB.
+     * @param  string|null  $state  The code of a state or province, such as WA.
+     * @param  string|null  $city  Such as Seattle. The percentage is the whole one there, with that of the state.
+     * @param  string|null  $taxCode  For products with this tax code only, such as txcd_35010000 for books.
      */
-    public function chargesTax(float $percentage, string $type = 'vat', ?string $country = null): void
+    public function chargesTax(float $percentage, string $type = 'vat', ?string $country = null, ?string $state = null, ?string $city = null, ?string $taxCode = null): void
     {
-        $this->tax->charge($percentage, $type, $country);
+        $this->tax->charge($percentage, $type, $country, $state, $city, $taxCode);
+    }
+
+    /**
+     * Where Stripe Tax finds an IP address, for a customer with tax[ip_address] and no address. The fake cannot look it up.
+     *
+     * @link https://docs.stripe.com/tax/customer-locations#ip-address-accuracy
+     *
+     * @param  string|null  $country  Such as GB. Null when Stripe cannot tell.
+     * @param  string|null  $state  Such as WA.
+     */
+    public function locatesIpAddress(string $address, ?string $country, ?string $state = null): void
+    {
+        $this->tax->findIpAddress($address, $country, $state);
     }
 
     /**

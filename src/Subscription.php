@@ -79,6 +79,9 @@ final class Subscription
     /** @var array{behavior: 'keep_as_draft'|'mark_uncollectible'|'void', resumes_at: int|null}|null What happens to its invoices while nothing is collected. */
     public ?array $pausedCollection = null;
 
+    /** @var array{failed_invoice_finalization: array{failed_at: int, invoice: string}, reason: string}|null An invoice of it that could not become final. */
+    public ?array $needsAttention = null;
+
     /** @var array<string, int|null>|null The day of the month on which it is billed, as the request gave it. */
     public ?array $anchorConfig = null;
 
@@ -124,6 +127,9 @@ final class Subscription
     /** When the period before this one started. */
     private int $previousStart;
 
+    /** When the first period would end if it had its whole length. Null once that is over, and when the length comes from the anchor. */
+    private ?int $wholeUntil = null;
+
     /** The ID of the test clock of its customer. */
     public ?string $clock = null;
 
@@ -164,6 +170,9 @@ final class Subscription
      * It began earlier, or is billed on another day than that. The flexible billing mode counts from the earlier day, and the
      * classic one from now. Checked in Stripe test mode on 2026-12-28.
      *
+     * With the classic billing mode, a whole first period has the length of one that begins now, whatever the anchor. After the 27th it ends on
+     * the day of the anchor, when that is later in the month. Checked in Stripe test mode on 2026-12-30, with test clocks in 13 months.
+     *
      * @link https://docs.stripe.com/billing/subscriptions/backdating
      * @link https://docs.stripe.com/billing/subscriptions/billing-cycle
      */
@@ -172,6 +181,18 @@ final class Subscription
         $this->startDate = $start ?? $this->startDate;
         if ($anchor !== null) {
             [$this->anchor, $this->countsFrom, $this->periods] = [$anchor, $anchor, 0];
+            $whole = $this->items[0]->price->periodEnd($this->created);
+            $day = $this->anchorConfig['day_of_month'] ?? 0;
+            if ((int) gmdate('j', $this->created) > 27 && $day > (int) gmdate('j', $this->created)) {
+                $whole += (min($day, (int) gmdate('t', $whole)) - (int) gmdate('j', $whole)) * 24 * 60 * 60;
+            }
+            while ($this->boundary($this->periods - 1) > $this->created && (! $this->isClassic() || $this->boundary($this->periods) > $whole)) {
+                $this->periods--;
+            }
+            while ($this->boundary($this->periods) <= $this->created) {
+                $this->periods++;
+            }
+            $this->wholeUntil = $this->isClassic() && $start === null ? $whole : null;
         } elseif ($start !== null && ! $this->isClassic()) {
             $this->anchor = $this->countsFrom = $start;
             while ($this->boundary($this->periods) <= $this->created) {
@@ -204,7 +225,7 @@ final class Subscription
     /** How long the current period is when nothing cuts it short. */
     public function length(): int
     {
-        return $this->boundary($this->periods) - $this->boundary($this->periods - 1);
+        return $this->wholeUntil !== null ? $this->wholeUntil - $this->created : $this->boundary($this->periods) - $this->boundary($this->periods - 1);
     }
 
     /** Whether the current period is shorter than that. */
@@ -220,6 +241,9 @@ final class Subscription
      */
     public function partsOf(int $start, int $end): array
     {
+        if ($this->wholeUntil !== null && $start >= $this->created && $end <= $this->boundary($this->periods)) {
+            return $start < $end ? [['start' => $start, 'end' => $end, 'length' => $this->length()]] : [];
+        }
         if ($this->isClassic() && $start < $this->created) {
             $whole = clone $this; // The classic billing mode counts from the first day.
             $whole->countsFrom = $start;
@@ -332,6 +356,7 @@ final class Subscription
         $this->previousStart = $this->periodStart;
         $this->periodStart = $this->periodEnd;
         $this->periods += $isCutShort ? 0 : 1;
+        $this->wholeUntil = null;
         $this->fitPeriod();
         if ($this->status === 'trialing') {
             $this->status = 'active';
@@ -433,6 +458,7 @@ final class Subscription
     {
         $this->anchor = $this->countsFrom = $this->periodStart = $this->previousStart = $now;
         $this->periods = 1;
+        $this->wholeUntil = null;
         $this->fitPeriod();
         if ($this->status === 'trialing') {
             $this->status = 'active';
@@ -440,11 +466,14 @@ final class Subscription
         }
     }
 
-    /** The current period gets the length of the new interval. */
+    /** The current period becomes the one of the new interval that the time lies in, counted from the anchor. Checked in Stripe test mode on 2026-12-30. */
     public function useNewInterval(): void
     {
-        $this->countsFrom = $this->periodStart;
-        $this->periods = 1;
+        $this->countsFrom = $this->anchor;
+        for ($this->periods = 1; $this->boundary($this->periods) <= $this->now(); $this->periods++);
+        for (; $this->boundary($this->periods - 1) > $this->now(); $this->periods--);
+        $this->periodStart = $this->boundary($this->periods - 1);
+        $this->wholeUntil = null;
         $this->fitPeriod();
     }
 
@@ -464,10 +493,20 @@ final class Subscription
         $this->moveTrialEnd($end);
     }
 
+    /** Another trial follows the one that is over, without a new start. Checked in Stripe test mode on 2026-12-30. */
+    public function prolongTrial(int $end): void
+    {
+        $this->periodStart = $this->previousStart = $this->now();
+        $this->periods = 0;
+        $this->isTrialEndTold = false;
+        $this->moveTrialEnd($end);
+    }
+
     /** The trial ends at another time. */
     public function moveTrialEnd(int $end): void
     {
         $this->trialEnd = $this->anchor = $this->countsFrom = $end;
+        $this->wholeUntil = null;
         $this->fitPeriod();
     }
 
@@ -506,8 +545,7 @@ final class Subscription
         }
         foreach ($billed as $item => $lines) {
             $period = $lines[0]->period();
-            $off = array_sum(array_map(fn (InvoiceLine $line): int => $sums->off($line->id), $lines));
-            $this->remember($item, new Debit($lines[0]->item->price, $lines[0]->item->quantity, $lines[0]->product, $period, $period['end'] - $period['start'], $lines, $invoice->id, $off));
+            $this->remember($item, new Debit($lines[0]->item->price, $lines[0]->item->quantity, $lines[0]->product, $period, $period['end'] - $period['start'], $lines, $invoice->id, $sums->discountsOf($lines), $invoice->taxRates));
         }
     }
 
@@ -543,7 +581,7 @@ final class Subscription
     public function reachGoal(): void
     {
         if ($this->goal !== null) {
-            foreach (['items', 'anchor', 'countsFrom', 'periodStart', 'previousStart', 'periodEnd', 'periods', 'status'] as $name) {
+            foreach (['items', 'anchor', 'countsFrom', 'periodStart', 'previousStart', 'periodEnd', 'periods', 'status', 'wholeUntil'] as $name) {
                 $this->{$name} = $this->goal->{$name};
             }
         }
@@ -643,7 +681,7 @@ final class Subscription
             'billing_cycle_anchor_config' => $this->anchorConfig,
             'billing_mode' => $this->mode->toArray($this->modeSince),
             'billing_schedules' => [],
-            'collection_details' => null,
+            'collection_details' => $this->needsAttention === null ? null : ['requires_attention' => $this->needsAttention],
             'customer_account' => null,
             'discounts' => array_column($this->discounts, 'id'),
             'invoice_settings' => ['account_tax_ids' => null, 'custom_fields' => null, 'description' => null, 'footer' => null, 'issuer' => $this->issuer],
@@ -654,8 +692,9 @@ final class Subscription
                 'type' => 'subscription',
             ]]] : []),
         ], $version) + [
-            // Stripe shows it although its specification does not have it, and Laravel Cashier reads it. Checked in Stripe test mode on 2026-12-29.
-            'quantity' => $only === null || $only->isMetered() ? null : $only->quantity,
+            // Stripe shows these although its specification does not have them, and Laravel Cashier reads the quantity. Checked in Stripe test mode on 2026-12-30.
+            'plan' => $only === null ? null : Plans::of($only->price)->toArray($version),
+            'quantity' => $only !== null && $only->isMetered() ? 1 : $only?->quantity,
         ];
     }
 }
