@@ -79,7 +79,7 @@ $stripe->fileContent($event->decoded()->data->object->file->id); // the CSV
 
 ### What the query reads <Badge type="info" text="Since 0.14.0" />
 
-The fake runs the SQL on what happened in the test. It needs the PHP extension `sqlite3`.
+The fake runs the SQL on what happened in the test. It needs the PHP extension `sqlite3`. The programs of the npm package have it in versions after 0.4.0.
 
 123 of Stripe's 256 tables have rows, such as `charges`, `balance_transactions`, `subscriptions`, `invoices` and `tax_transactions`. Stripe's SQL is that of Trino, and the fake translates it. About 140 expressions with dates, amounts, texts and lists were compared with Stripe test mode, and the tests of the fake repeat that.
 

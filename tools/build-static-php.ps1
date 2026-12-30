@@ -37,6 +37,17 @@ Build "$Directory\openssl" @(
     'nmake /nologo /s install_dev'
 )
 
+# For the SQL of Sigma, on a database in memory. Its own tools make one C file of the source.
+New-Item -ItemType Directory -Force "$Directory\sqlite" | Out-Null
+Download 41bba7dd1793db5a7c2c24de168226d30c4cc969b3d786c353afe55e49d7e5bf https://codeload.github.com/sqlite/sqlite/tar.gz/refs/tags/version-3.54.1 sqlite
+Build "$Directory\sqlite" @(
+    'nmake /nologo /f Makefile.msc NO_TCL=1 sqlite3.c'
+    'cl /nologo /c /O1 /MT /DSQLITE_THREADSAFE=0 /DSQLITE_OMIT_LOAD_EXTENSION sqlite3.c'
+    "lib /nologo /out:$Directory\libraries\lib\libsqlite3_a.lib sqlite3.obj"
+    "copy sqlite3.h $Directory\libraries\include"
+    "copy sqlite3ext.h $Directory\libraries\include"
+)
+
 Download 563b2914bab4de9c06b192021ad310a9134f426792021ba2242e2c8dc3a54d03 https://codeload.github.com/php/php-src/tar.gz/refs/tags/php-8.4.29 php
 Run git -c core.autocrlf=false clone -q https://github.com/static-php/phpmicro php\sapi\micro
 Run git -C php\sapi\micro -c core.autocrlf=false checkout -q fb6d497b6f4cf138ee3851a30c905d64b7b19aed
@@ -45,7 +56,7 @@ foreach ($patch in 'static_extensions_win32_84', 'cli_checks_84', 'vcruntime140_
 }
 Build "$Directory\php" @(
     'call buildconf.bat --force'
-    "call configure.bat --disable-all --disable-zts --disable-cli --disable-cgi --disable-phpdbg --with-php-build=$Directory\libraries --enable-micro --enable-phar --enable-mbstring --enable-ctype --enable-filter --with-openssl"
+    "call configure.bat --disable-all --disable-zts --disable-cli --disable-cgi --disable-phpdbg --with-php-build=$Directory\libraries --enable-micro --enable-phar --enable-mbstring --enable-ctype --enable-filter --with-openssl --with-sqlite3"
     'nmake /nologo CFLAGS_MICRO="/DZEND_ENABLE_STATIC_TSRMLS_CACHE=1" micro'
 )
 Copy-Item php\x64\Release\micro.sfx micro.sfx
@@ -60,5 +71,6 @@ foreach ($licence in 'LICENSE', 'Zend/LICENSE', 'Zend/asm/LICENSE', 'TSRM/LICENS
     $notices += '', '', "======== PHP: $licence ========", '', (Get-Content -Raw -Encoding utf8 "php/$licence")
 }
 $notices += '', '', '======== OpenSSL ========', '', (Get-Content -Raw -Encoding utf8 openssl/LICENSE.txt)
+$notices += '', '', '======== SQLite ========', '', (Get-Content -Raw -Encoding utf8 sqlite/LICENSE.md)
 Set-Content -Encoding utf8 NOTICES $notices
 Pop-Location
