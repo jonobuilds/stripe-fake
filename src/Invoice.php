@@ -52,6 +52,9 @@ final class Invoice
     /** When Stripe tries again by itself. */
     public ?int $nextAttemptAt = null;
 
+    /** Whether it bills what waited when a trial ended without a card. Stripe makes it by itself, and it does not name the subscription. */
+    public bool $isApart = false;
+
     public bool $isDeleted = false;
 
     public ?string $description = null;
@@ -127,7 +130,7 @@ final class Invoice
     public bool $isLast = false;
 
     /** Whether a preview is about the next period, and not about what a change costs now. */
-    private bool $isLater = true;
+    public bool $isLater = true;
 
     private ?int $prorationDate = null;
 
@@ -241,7 +244,7 @@ final class Invoice
     /**
      * The invoice for a change, or for the end, of a subscription.
      *
-     * @param  'subscription_cycle'|'subscription_update'  $reason
+     * @param  'manual'|'subscription_cycle'|'subscription_update'  $reason
      * @param  list<InvoiceLine>  $lines
      * @param  int|null  $periodStart  That of the current period when null.
      */
@@ -391,7 +394,7 @@ final class Invoice
     private function take(InvoiceLine $line): void
     {
         if ($line->item instanceof InvoiceItem) {
-            $line->item->invoice = $this;
+            $line->item->takenBy($this);
         }
     }
 
@@ -419,7 +422,7 @@ final class Invoice
     /** With the discounts and taxes of every line. */
     public function sums(): Sums
     {
-        return Sums::of($this->lines, $this->discounts, $this->taxRates, automatic: $this->automaticTax, shipping: $this->shippingRate === null ? null : ['rate' => $this->shippingRate, 'amount' => $this->shipping()], credit: $this->credits());
+        return Sums::of($this->lines, $this->discounts, $this->taxRates, automatic: $this->automaticTax, shipping: $this->shippingRate === null ? null : ['rate' => $this->shippingRate, 'amount' => $this->shipping()], credit: $this->credits(), isPreview: $this->isPreview && $this->subscription?->isClassic() === false);
     }
 
     /**
@@ -432,9 +435,16 @@ final class Invoice
         $this->automaticTax = $this->automaticTax?->at($this->customer, $this->defaultPaymentMethod ?? $this->subscription?->defaultPaymentMethod);
     }
 
+    /** Whether it is a preview of what a subscription costs every time. It leaves the balance of the customer alone. */
+    public bool $isRecurring = false;
+
     /** What the customer has to pay, after the balance that they had. */
     public function amountDue(): int
     {
+        if ($this->isRecurring) {
+            return max(0, $this->total());
+        }
+
         return $this->settled === null ? max(0, $this->total() + $this->startingBalance()) : $this->settled['due'] - $this->creditedBefore;
     }
 
@@ -542,11 +552,11 @@ final class Invoice
             throw new StripeFakeException("The invoice {$this->id} has automatic tax, and nobody knows where the customer {$this->customer->id} is. stripe-fake does not support that here. Give the customer an address.");
         }
         $this->finalizationError = null;
-        $finalizedAt = $this->reason === 'manual' ? $this->now() : $this->nextAttemptAt ?? $this->now();
+        $finalizedAt = $this->reason === 'manual' && ! $this->isApart ? $this->now() : $this->nextAttemptAt ?? $this->now();
         $this->credited = $this->customer->credits?->apply($this, $finalizedAt);
         $sum = $this->total() + $this->startingBalance();
         if (ChargeLimits::isTooLarge($sum)) {
-            throw new StripeFakeException("The invoice {$this->id} comes to {$sum}, which is more than Stripe charges. What Stripe does with it by itself is not documented, so stripe-fake does not support it.");
+            throw new StripeFakeException("The invoice {$this->id} comes to {$sum}, which is more than Stripe charges. What Stripe does with it here is not documented, so stripe-fake does not support it.");
         }
         $this->taxIdsThen = $this->taxIdsNow();
         $due = ChargeLimits::isTooSmall($sum, $this->currency) ? 0 : $sum;
@@ -555,7 +565,7 @@ final class Invoice
         $this->status = 'open';
         $this->number = $number;
         $this->finalizedAt = $finalizedAt;
-        if ($this->reason !== 'manual') {
+        if ($this->reason !== 'manual' || $this->isApart) {
             $this->nextAttemptAt = null;
         }
         $this->subscription?->moveTo($this->finalizedAt);
@@ -783,7 +793,7 @@ final class Invoice
             'discounts' => array_column($this->discounts, 'id'),
             'due_date' => $this->dueDate,
             'effective_at' => $this->finalizedAt,
-            'ending_balance' => $this->isLast ? null : ($this->isPreview ? min(0, $total + $this->startingBalance()) : $this->settled['ending'] ?? null),
+            'ending_balance' => $this->isLast ? null : ($this->isPreview ? min(0, ($this->isRecurring ? 0 : $total) + $this->startingBalance()) : $this->settled['ending'] ?? null),
             'footer' => $this->footer,
             'from_invoice' => null,
             ...($isNameless ? [] : [
@@ -812,12 +822,12 @@ final class Invoice
             'rendering' => null,
             'shipping_cost' => $this->shippingCost,
             'shipping_details' => $this->shippingDetails,
-            'starting_balance' => $total < 0 && $isDraft ? 0 : $this->startingBalance(),
+            'starting_balance' => $this->startingBalance(),
             'statement_descriptor' => $this->statementDescriptor,
             'status' => $this->status,
             'status_transitions' => ['finalized_at' => $this->finalizedAt, 'marked_uncollectible_at' => $this->givenUpAt, 'paid_at' => $this->paidAt, 'voided_at' => $this->voidedAt],
             'subtotal' => $sums->subtotal,
-            'subtotal_excluding_tax' => $sums->subtotal - $sums->inside(),
+            'subtotal_excluding_tax' => $sums->subtotal - $sums->itemized - $sums->inside(),
             'test_clock' => $this->customer->clock?->id,
             'total' => $total,
             'total_discount_amounts' => $discounts,
@@ -832,8 +842,8 @@ final class Invoice
             'paid_out_of_band' => $this->isPaidElsewhere,
             'payment_intent' => $this->isPaidElsewhere || $this->isCredited() ? null : $this->payment?->id,
             'quote' => $this->quote,
-            'subscription' => $this->subscription?->id,
-            'subscription_details' => ['metadata' => $this->subscription === null ? null : (object) $this->subscriptionMetadata],
+            'subscription' => $this->isApart ? null : $this->subscription?->id,
+            'subscription_details' => ['metadata' => $this->subscription === null || $this->isApart ? null : (object) $this->subscriptionMetadata],
             'tax' => $taxes === [] ? null : $sums->tax(),
             'total_tax_amounts' => InvoiceLine::taxAmounts($taxes),
             'transfer_data' => $terms->destination === null ? null : ['amount' => $terms->amount, 'destination' => $terms->destination],
@@ -842,7 +852,7 @@ final class Invoice
             'automatically_finalizes_at' => $isDraft && ! $this->isPreview ? $this->nextAttemptAt : null,
             'customer_account' => null,
             'issuer' => $this->subscription->issuer ?? ['type' => 'self'],
-            'parent' => $this->quote !== null ? ['quote_details' => ['quote' => $this->quote], 'subscription_details' => null, 'type' => 'quote_details'] : ($this->subscription === null ? null : [
+            'parent' => $this->quote !== null ? ['quote_details' => ['quote' => $this->quote], 'subscription_details' => null, 'type' => 'quote_details'] : ($this->subscription === null || $this->isApart ? null : [
                 'quote_details' => null,
                 'subscription_details' => ['metadata' => (object) $this->subscriptionMetadata, 'subscription' => $this->subscription->id, ...($this->prorationDate !== null ? ['subscription_proration_date' => $this->prorationDate] : [])],
                 'type' => 'subscription_details',

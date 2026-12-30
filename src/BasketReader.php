@@ -15,6 +15,9 @@ namespace JonoBuilds\StripeFake;
  */
 final readonly class BasketReader
 {
+    /** Of one line in Checkout. Checked in Stripe test mode on 2026-12-30. */
+    private const MOST = 10_000_000_000;
+
     public function __construct(private Library $library, private Catalogue $catalogue) {}
 
     /**
@@ -105,7 +108,7 @@ final readonly class BasketReader
         }
 
         return match (true) {
-            $sent < 1 => throw StripeError::notAnInteger("{$line}[quantity]"),
+            $sent < 1 || $sent > self::MOST => throw StripeError::notAnInteger("{$line}[quantity]"),
             // A payment link does not sell such a price at all.
             $price->isMetered() => throw self::takesNoQuantity($for === BasketKind::PaymentLink ? "{$line}[price]" : $line),
             default => $sent,

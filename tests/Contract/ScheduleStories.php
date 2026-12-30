@@ -117,6 +117,44 @@ final class ScheduleStories
             'schedule a trial that ends the plan' => self::laterTrial([[]], ['trial' => true, 'duration' => 7], ends: true),
             'schedule half a trial later' => self::laterTrial([[]], ['part' => 10, 'duration' => 40]),
             'schedule half a trial first' => self::laterTrial([], ['part' => 10, 'duration' => 40]),
+            'schedule a trial after a trial' => self::laterTrial([['duration' => 5, 'trial' => true]], ['trial' => true, 'duration' => 7], amount: 4000),
+            'schedule a trial and a fee after a trial' => self::laterTrial([['duration' => 5, 'trial' => true]], ['trial' => true, 'duration' => 40, 'fee' => true]),
+            'schedule a trial and a fee after a month' => self::laterTrial([[]], ['trial' => true, 'duration' => 14, 'fee' => true], amount: 4000),
+            'schedule a trial and a fee within the month' => self::laterTrial([['duration' => 12]], ['trial' => true, 'duration' => 45, 'fee' => true], amount: 4000),
+            'schedule a fee within the month' => self::laterTrial([['duration' => 12]], ['duration' => 40, 'fee' => true], amount: 4000),
+            'schedule a fee within the month at once' => self::laterTrial([['duration' => 12]], ['duration' => 40, 'fee' => true, 'proration' => 'always_invoice'], amount: 4000),
+            'schedule only a fee within the month at once' => self::laterTrial([['duration' => 12]], ['duration' => 40, 'fee' => true, 'proration' => 'always_invoice']),
+            'schedule a fee within the month without prorations' => self::laterTrial([['duration' => 12]], ['duration' => 40, 'fee' => true, 'proration' => 'none'], amount: 4000),
+            'schedule a fee with years' => self::laterTrial([['duration' => 12]], ['duration' => 400, 'fee' => true, 'interval' => 'year'], amount: 20000, isLast: true),
+            'schedule a fee with years after a month' => self::laterTrial([[]], ['duration' => 400, 'fee' => true, 'interval' => 'year'], amount: 20000, isLast: true),
+            'change the trial of the phase that runs' => function (Story $story): void {
+                $stripe = $story->stripe;
+                $customer = $story->customer(hasClock: true);
+                $item = ['items' => [['price' => SubscriptionScenarios::price($stripe)]]];
+                $schedule = $stripe->subscriptionSchedules->create(['customer' => $customer, 'start_date' => 'now', 'phases' => [$item + ['end_date' => time() + 30 * 86400]]]);
+                $phase = $item + ['start_date' => $schedule->phases[0]->start_date, 'end_date' => $schedule->phases[0]->end_date];
+                $story->daysPass(3, (string) $schedule->subscription);
+                foreach (['a trial' => ['trial_end' => $phase['start_date'] + 10 * 86400], 'a longer one' => ['trial_end' => $phase['start_date'] + 14 * 86400], 'a shorter one' => ['trial_end' => $phase['start_date'] + 8 * 86400], 'the whole phase' => ['trial' => true], 'none' => []] as $name => $trial) {
+                    $story->tell($name, fn () => $stripe->subscriptionSchedules->update($schedule->id, ['phases' => [$phase + $trial]]));
+                    self::look($story, "after {$name}", $schedule->id);
+                }
+            },
+            'schedule discounts and tax rates of single items' => function (Story $story): void {
+                $stripe = $story->stripe;
+                $customer = $story->customer(hasClock: true);
+                $price = SubscriptionScenarios::price($stripe);
+                $once = $stripe->prices->create(['currency' => 'gbp', 'unit_amount' => 500, 'product_data' => ['name' => 'stripe-fake contract test']])->id;
+                $reduced = ['discounts' => [['coupon' => $story->coupon(['percent_off' => 25, 'duration' => 'forever'])]], 'tax_rates' => [$story->taxRate()]];
+                $id = $story->tell('created', fn () => $stripe->subscriptionSchedules->create(['customer' => $customer, 'start_date' => 'now', 'phases' => [
+                    self::phase($price),
+                    self::phase($price, ['items' => [['price' => $price, 'metadata' => ['a' => 'b']] + $reduced], 'add_invoice_items' => [['price' => $once] + $reduced]]),
+                    self::phase($price),
+                ]]))->id;
+                foreach (['second', 'third'] as $step) {
+                    $story->phaseEnds($id, fn (ScheduleTimes $times) => $times->phaseEnds());
+                    self::look($story, $step, $id);
+                }
+            },
             'schedule with settings' => function (Story $story): void {
                 $stripe = $story->stripe;
                 $customer = $story->customer(null);
@@ -268,12 +306,13 @@ final class ScheduleStories
     /**
      * A trial in a phase, which another phase or the end of the plan follows.
      *
-     * @param  list<array<string, int>>  $first  The phases before it, of so many days or else a month.
-     * @param  array<string, int|bool>  $trial  How many days it takes, and for how many of them it is a trial.
+     * @param  list<array<string, int|bool>>  $first  The phases before it, of so many days or else a month.
+     * @param  array{duration: int, trial?: bool, part?: int, fee?: bool, proration?: string, interval?: string}  $trial  How many days it takes, for how many of them it is a trial, and what else it has.
+     * @param  bool  $isLast  Whether the story ends once it has begun.
      */
-    private static function laterTrial(array $first, array $trial, int $amount = 1000, bool $ends = false): Closure
+    private static function laterTrial(array $first, array $trial, int $amount = 1000, bool $ends = false, bool $isLast = false): Closure
     {
-        return function (Story $story) use ($first, $trial, $amount, $ends): void {
+        return function (Story $story) use ($first, $trial, $amount, $ends, $isLast): void {
             $customer = $story->customer(hasClock: true);
             $price = SubscriptionScenarios::price($story->stripe);
             $item = ['items' => [['price' => $price]]];
@@ -281,18 +320,22 @@ final class ScheduleStories
             $phases = [];
             foreach ($first as $phase) {
                 $end = isset($phase['duration']) ? $start + $phase['duration'] * 86400 : (int) strtotime('+1 month', $start);
-                $phases[] = $item + ['end_date' => $end];
+                $phases[] = $item + ['end_date' => $end] + (isset($phase['trial']) ? ['trial' => true] : []);
                 $start = $end;
             }
-            $item = $amount === 1000 ? $item : ['items' => [['price' => SubscriptionScenarios::price($story->stripe, ['unit_amount' => $amount])]]];
+            $item = $amount === 1000 ? $item : ['items' => [['price' => SubscriptionScenarios::price($story->stripe, ['unit_amount' => $amount] + (isset($trial['interval']) ? ['recurring' => ['interval' => $trial['interval']]] : []))]]];
             $end = $start + $trial['duration'] * 86400;
-            $phases[] = $item + ['end_date' => $end] + (isset($trial['part']) ? ['trial_end' => $start + $trial['part'] * 86400] : ['trial' => true]);
+            $fee = isset($trial['fee']) ? ['add_invoice_items' => [['price' => $story->stripe->prices->create(['currency' => 'gbp', 'unit_amount' => 500, 'product_data' => ['name' => 'stripe-fake contract test']])->id]]] : [];
+            $phases[] = $item + ['end_date' => $end] + $fee
+                + (isset($trial['proration']) ? ['proration_behavior' => $trial['proration']] : [])
+                + (isset($trial['part']) ? ['trial_end' => $start + $trial['part'] * 86400] : [])
+                + (isset($trial['trial']) ? ['trial' => true] : []);
             if (! $ends) {
                 $phases[] = $item + ['end_date' => $end + 40 * 86400];
             }
             $id = $story->tell('created', fn () => $story->stripe->subscriptionSchedules->create(['end_behavior' => $ends ? 'cancel' : 'release', 'customer' => $customer, 'start_date' => 'now', 'phases' => $phases]))->id;
             self::look($story, 'first', $id);
-            foreach ($first === [] ? ['second'] : ['trial', 'after it'] as $step) {
+            foreach ($first === [] ? ['second'] : ($isLast ? ['trial'] : ['trial', 'after it']) as $step) {
                 $story->phaseEnds($id, fn (ScheduleTimes $times) => $times->phaseEnds());
                 self::look($story, $step, $id);
             }

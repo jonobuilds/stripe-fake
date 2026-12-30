@@ -71,7 +71,8 @@ final readonly class SubscriptionTerms
     }
 
     /**
-     * The next time that the calendar shows this day. What the request leaves out comes from now.
+     * The next time that the calendar shows this day. What the request leaves out comes from now. A month without the day has a bill on its last
+     * one, but Stripe shows the first bill that is on the day itself. Checked in Stripe test mode on 2026-12-30.
      *
      * @link https://docs.stripe.com/api/subscriptions/create#create_subscription-billing_cycle_anchor_config
      */
@@ -82,15 +83,24 @@ final readonly class SubscriptionTerms
         if (! in_array($interval, ['month', 'year'], true) || (isset($config['month']) && $interval !== 'year')) {
             throw $params->unsupported("billing_cycle_anchor_config with these settings for a price per {$interval}");
         }
+        $day = (int) ($config['day_of_month'] ?? 1);
         [$year, $month, $hour, $minute, $second] = array_map(intval(...), explode(' ', gmdate('Y n G i s', $subscription->created)));
         $time = (int) gmmktime($config['hour'] ?? $hour, $config['minute'] ?? $minute, $config['second'] ?? $second, $config['month'] ?? $month, 1, $year);
         for ($number = 0; ; $number++) {
             $first = Price::monthsAfter($time, $number * (isset($config['month']) ? 12 : 1));
-            $next = $first + (min((int) ($config['day_of_month'] ?? 1), (int) gmdate('t', $first)) - 1) * 24 * 60 * 60;
-            if ($next >= $subscription->created) {
-                return $next;
+            if ($first + (min($day, (int) gmdate('t', $first)) - 1) * 24 * 60 * 60 >= $subscription->created) {
+                break;
             }
         }
+        $step = ($subscription->items[0]->price->recurring['interval_count'] ?? 1) * ($interval === 'year' ? 12 : 1);
+        for ($number = 0; $number < 48; $number++) { // After 48 of them, the calendar has come round to a leap year.
+            $later = Price::monthsAfter($first, $number * $step);
+            if ((int) gmdate('t', $later) >= $day) {
+                return $later + ($day - 1) * 24 * 60 * 60;
+            }
+        }
+
+        return $first + ((int) gmdate('t', $first) - 1) * 24 * 60 * 60;
     }
 
     /**

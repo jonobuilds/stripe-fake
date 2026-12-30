@@ -32,6 +32,8 @@ final class PaymentIntent
 
     /** What the last attempt was made with, for the page of the customer. */
     public ?string $refusedMethod = null;
+    /** The payment method that Stripe does not try again by itself, because the bank refused it for good. */
+    public ?string $refusedForGood = null;
 
     /** @var array<string, mixed>|null */
     public ?array $nextAction = null;
@@ -211,6 +213,7 @@ final class PaymentIntent
      */
     public function decline(array $error, PaymentMethod $card, bool $isAskedByBank = false): void
     {
+        $this->refusedForGood = CardDecline::isHard($error['decline_code'] ?? null) ? $card->id : null;
         // When Stripe itself asks for authentication there is no charge, and the one of an earlier attempt stays. Checked in Stripe test mode on 2026-12-28.
         if ($error['code'] !== 'authentication_required' || $isAskedByBank) {
             $this->addCharge(new Charge($this, $card, $error));

@@ -80,12 +80,40 @@ final class PhasePreviewStories
                 $plan([['price' => ['unit_amount' => 2000], 'trial' => true]], firstDays: 10);
                 $story->tell('within it', fn () => self::preview($story, ['schedule' => $schedule]));
             }),
+            'preview a phase with a fee' => self::story(function (Story $story, string $subscription, string $schedule, Closure $plan): void {
+                $fee = ['add_invoice_items' => [['price' => self::fee($story)]]];
+                foreach (['create_prorations', 'always_invoice', 'none'] as $proration) {
+                    $plan([['price' => ['unit_amount' => 2000], 'proration_behavior' => $proration] + $fee], firstDays: 10);
+                    $story->tell($proration, fn () => self::preview($story, ['schedule' => $schedule]));
+                }
+                $plan([['price' => ['unit_amount' => 3000], 'proration_behavior' => 'always_invoice'] + $fee], firstDays: 10);
+                $story->tell('only the fee', fn () => self::preview($story, ['schedule' => $schedule]));
+                $plan([['price' => self::YEARLY, 'days' => 400] + $fee], firstDays: 10);
+                $story->tell('another interval', fn () => self::preview($story, ['schedule' => $schedule]));
+                $plan([['price' => self::YEARLY, 'days' => 400] + $fee]);
+                $story->tell('another interval with the period', fn () => self::preview($story, ['schedule' => $schedule]));
+            }),
+            'preview a phase with a trial and a fee' => self::story(function (Story $story, string $subscription, string $schedule, Closure $plan): void {
+                $phase = ['price' => ['unit_amount' => 2000], 'trial' => true, 'add_invoice_items' => [['price' => self::fee($story)]]];
+                $plan([$phase]);
+                $story->tell('with the period', fn () => self::preview($story, ['schedule' => $schedule]));
+                $plan([$phase], firstDays: 10);
+                $story->tell('within it', fn () => self::preview($story, ['schedule' => $schedule]));
+            }),
+            'preview a trial after a trial' => self::story(function (Story $story, string $subscription, string $schedule, Closure $plan): void {
+                $end = $story->stripe->subscriptionSchedules->retrieve($schedule)->phases[0]->end_date;
+                $plan([['price' => ['unit_amount' => 1000], 'trial' => true, 'days' => 7]], first: ['trial_end' => $end]);
+                $story->tell('without a fee', fn () => self::preview($story, ['schedule' => $schedule]));
+                $plan([['price' => ['unit_amount' => 1000], 'trial' => true, 'days' => 7, 'add_invoice_items' => [['price' => self::fee($story)]]]], first: ['trial_end' => $end]);
+                $story->tell('with a fee', fn () => self::preview($story, ['schedule' => $schedule]));
+            }, ['trial_period_days' => 14]),
             'preview the phase after a trial' => self::story(function (Story $story, string $subscription, string $schedule, Closure $plan): void {
                 $story->tell('the same price', fn () => self::preview($story, ['schedule' => $schedule]));
                 $end = $story->stripe->subscriptionSchedules->retrieve($schedule)->phases[0]->end_date;
                 $plan([['price' => ['unit_amount' => 1000]]], first: ['trial_end' => $end]);
                 $story->tell('another price', fn () => self::preview($story, ['schedule' => $schedule]));
             }, ['trial_period_days' => 14]),
+            ...(self::hasModes() ? self::ofModes() : []),
             'preview a schedule for later' => function (Story $story): void {
                 $stripe = $story->stripe;
                 $customer = $story->customer();
@@ -134,6 +162,75 @@ final class PhasePreviewStories
             };
             $steps($story, $subscription, $schedule->id, $plan);
         };
+    }
+
+    /** Whether a preview takes a schedule that does not exist yet, and can be of what recurs. */
+    private static function hasModes(): bool
+    {
+        return ! Version::isBefore('2024-04-10');
+    }
+
+    /** @return array<string, Closure(Story): void> */
+    private static function ofModes(): array
+    {
+        return [
+            'preview what recurs' => function (Story $story): void {
+                $stripe = $story->stripe;
+                $customer = $story->customer(hasClock: true);
+                [$once, $always] = array_map(fn (string $duration): array => self::reduced($story->coupon(['percent_off' => 25, 'duration' => $duration])), ['once', 'forever']);
+                $price = SubscriptionScenarios::price($stripe, ['unit_amount' => 5000]);
+                $subscription = $stripe->subscriptions->create(['customer' => $customer, 'items' => [['price' => SubscriptionScenarios::price($stripe)]]] + $always);
+                $stripe->invoiceItems->create(['customer' => $customer, 'amount' => 700, 'currency' => 'gbp']);
+                $stripe->customers->update($customer, ['balance' => -300]);
+                $story->daysPass(3, $subscription->id);
+                $of = ['subscription' => $subscription->id, 'preview_mode' => 'recurring'];
+                $items = ['items' => [['id' => $subscription->items->data[0]->id, 'price' => $price]]];
+                $story->tell('next', fn () => self::preview($story, ['preview_mode' => 'next'] + $of));
+                $story->tell('recurring', fn () => self::preview($story, $of));
+                $story->tell('with a coupon for once', fn () => self::preview($story, $of + $once));
+                $story->tell('with another price', fn () => self::preview($story, $of, $items));
+                foreach (['none', 'create_prorations', 'always_invoice'] as $proration) {
+                    $story->tell($proration, fn () => self::preview($story, $of, $items + ['proration_behavior' => $proration]));
+                }
+                foreach (['cancel_at_period_end' => 'true', 'cancel_now' => 'true', 'proration_date' => time() + 86400, 'trial_end' => 'now'] as $name => $value) {
+                    $story->tell($name, fn () => self::preview($story, $of, [$name => $value]));
+                }
+                $story->tell('of a new one', fn () => self::preview($story, ['customer' => $customer, 'preview_mode' => 'recurring'] + $once, ['items' => [['price' => $price]]]));
+                $story->tell('of nothing', fn () => self::preview($story, ['customer' => $customer, 'preview_mode' => 'always'], ['items' => [['price' => $price]]]));
+                $stripe->subscriptionSchedules->create(['from_subscription' => $subscription->id]);
+                $story->tell('with a schedule', fn () => self::preview($story, $of));
+            },
+            'preview a schedule that is not there' => function (Story $story): void {
+                $stripe = $story->stripe;
+                $customer = $story->customer(hasClock: true);
+                $items = fn (int $amount): array => ['items' => [['price' => SubscriptionScenarios::price($stripe, ['unit_amount' => $amount])]]];
+                $story->stripe->invoiceItems->create(['customer' => $customer, 'amount' => 700, 'currency' => 'gbp']);
+                $new = fn (array $phases, array $more = []): Closure => fn () => self::preview($story, ['customer' => $customer, 'schedule_details' => ['phases' => $phases]] + $more);
+                $now = (int) $stripe->customers->retrieve($customer)->created;
+                $phase = $items(2000);
+                $story->tell('now', $new([['start_date' => 'now'] + $phase]));
+                $story->tell('later', $new([['start_date' => $now + 10 * self::DAY, 'add_invoice_items' => [['price' => self::fee($story)]]] + $phase]));
+                $story->tell('without a day', $new([$phase]));
+                $story->tell('with an unknown price', $new([['start_date' => 'now', 'items' => [['price' => 'price_unknown']]]]));
+                $story->tell('recurring', $new([['start_date' => 'now'] + $phase], ['preview_mode' => 'recurring']));
+            },
+            'preview another plan for a schedule' => self::story(function (Story $story, string $subscription, string $schedule): void {
+                $phase = $story->stripe->subscriptionSchedules->retrieve($schedule)->phases[0];
+                $begun = ['start_date' => $phase->start_date, 'end_date' => $phase->end_date];
+                $items = fn (int $amount): array => ['items' => [['price' => SubscriptionScenarios::price($story->stripe, ['unit_amount' => $amount])]]];
+                $same = ['items' => [['price' => $phase->items[0]->price, 'quantity' => $phase->items[0]->quantity]]];
+                $with = fn (array $details): Closure => fn () => self::preview($story, ['schedule' => $schedule, 'schedule_details' => $details]);
+                $story->stripe->invoiceItems->create(['customer' => (string) $story->stripe->subscriptions->retrieve($subscription)->customer, 'amount' => 700, 'currency' => 'gbp']);
+                $story->tell('another phase', $with(['phases' => [$begun + $same, $items(5000)]]));
+                $story->tell('a phase within the period', $with(['phases' => [['end_date' => $phase->start_date + 10 * self::DAY] + $begun + $same, $items(5000)]]));
+                foreach ([null, 'none', 'always_invoice'] as $proration) {
+                    $story->tell('another price, '.($proration ?? 'as usual'), $with(['phases' => [$begun + $items(5000)]] + ($proration === null ? [] : ['proration_behavior' => $proration])));
+                }
+                $story->tell('an end', $with(['end_behavior' => 'cancel']));
+                $story->tell('with the subscription', fn () => self::preview($story, ['subscription' => $subscription, 'schedule_details' => ['end_behavior' => 'cancel']]));
+                $story->tell('as it is', fn () => $story->stripe->subscriptionSchedules->retrieve($schedule));
+            }),
+        ];
     }
 
     private static function fee(Story $story): string

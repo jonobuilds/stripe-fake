@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
+use JonoBuilds\StripeFake\SubscriptionTimes;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Subscription;
 
@@ -31,7 +32,48 @@ final class ModeStories
             $stories["take a metered price away{$name}"] = self::metered($mode);
         }
 
+        foreach (self::hasModes() ? ['classic', 'included', 'itemized'] : [] as $shown) {
+            $stories["change the plan with several discounts ({$shown})"] = self::discounts($shown);
+        }
+
         return $stories + (self::hasModes() ? self::ofModes() : []);
+    }
+
+    /**
+     * How prorations show the discounts of an item and those of the whole subscription.
+     *
+     * @return Closure(Story): void
+     */
+    private static function discounts(string $shown): Closure
+    {
+        return function (Story $story) use ($shown): void {
+            $stripe = $story->stripe;
+            $customer = $story->customer(hasClock: true);
+            [$cheap, $dear] = array_map(fn (int $amount): string => SubscriptionScenarios::price($stripe, ['unit_amount' => $amount]), [1999, 4999]);
+            $subscription = $story->tell('created', fn () => $stripe->subscriptions->create([
+                'billing_mode' => $shown === 'classic' ? ['type' => $shown] : ['type' => 'flexible', 'flexible' => ['proration_discounts' => $shown]], 'customer' => $customer, 'default_tax_rates' => [$story->taxRate()],
+                'items' => [['price' => $cheap, 'discounts' => [['coupon' => $story->coupon(['amount_off' => 333, 'currency' => 'gbp', 'duration' => 'forever'])]]]],
+                'discounts' => [['coupon' => $story->coupon(['percent_off' => 33.3, 'duration' => 'forever'])], ['coupon' => $story->coupon(['amount_off' => 101, 'currency' => 'gbp', 'duration' => 'once'])]],
+            ]));
+            $story->daysPass(10, $subscription->id);
+            $items = fn (string $price, int $quantity): array => ['items' => [['id' => $subscription->items->data[0]->id, 'price' => $price, 'quantity' => $quantity]]];
+            $story->tell('preview', fn () => $stripe->invoices->createPreview(['subscription' => $subscription->id, 'subscription_details' => $items($dear, 1)]));
+            $story->tell('dearer', fn () => $stripe->subscriptions->update($subscription->id, $items($dear, 1)));
+            PlanStories::look($story, 'after that', $subscription->id);
+            $story->daysPass(3, $subscription->id);
+            $story->tell('more', fn () => $stripe->subscriptions->update($subscription->id, $items($dear, 2) + ['proration_behavior' => 'always_invoice']));
+            PlanStories::look($story, 'after more', $subscription->id);
+            $story->daysPass(3, $subscription->id);
+            $story->tell('cheaper', fn () => $stripe->subscriptions->update($subscription->id, $items($cheap, 1)));
+            PlanStories::look($story, 'after less', $subscription->id);
+            if ($shown !== 'classic') { // At a renewal with discounts of both kinds, that mode also has Stripe say that the one became the other.
+                $story->periodEnds($subscription->id, fn (SubscriptionTimes $times) => $times->renews(), hoursLater: 1);
+                PlanStories::look($story, 'after a month', $subscription->id);
+            }
+            $story->daysPass(5, $subscription->id);
+            $story->tell('ended', fn () => $stripe->subscriptions->cancel($subscription->id, ['prorate' => true, 'invoice_now' => true]));
+            PlanStories::look($story, 'after the end', $subscription->id);
+        };
     }
 
     /** Whether a request can say which billing mode it wants. */
@@ -173,6 +215,23 @@ final class ModeStories
                 $story->periodEnds($subscription->id, fn ($times) => $times->renews());
                 PlanStories::look($story, 'after the renewal', $subscription->id);
             }),
+            'migrate to itemized discounts' => function (Story $story): void {
+                $stripe = $story->stripe;
+                $customer = $story->customer(hasClock: true);
+                $coupon = $story->coupon(['percent_off' => 33.3, 'duration' => 'forever']);
+                $subscription = $stripe->subscriptions->create(self::mode('flexible') + ['customer' => $customer, 'items' => [['price' => SubscriptionScenarios::price($stripe, ['unit_amount' => 1999])]], 'discounts' => [['coupon' => $coupon]]]);
+                $story->daysPass(10, $subscription->id);
+                $dearer = SubscriptionScenarios::price($stripe, ['unit_amount' => 4999]);
+                $stripe->subscriptions->update($subscription->id, ['items' => [['id' => $subscription->items->data[0]->id, 'price' => $dearer]]]);
+                $to = fn (string $shown): Closure => fn () => $stripe->subscriptions->migrate($subscription->id, ['billing_mode' => ['type' => 'flexible', 'flexible' => ['proration_discounts' => $shown]]]);
+                $story->tell('itemized', $to('itemized'));
+                PlanStories::look($story, 'after that', $subscription->id);
+                $story->tell('again', $to('itemized'));
+                $story->tell('without saying how', fn () => $stripe->subscriptions->migrate($subscription->id, self::mode('flexible')));
+                $story->tell('back', $to('included'));
+                $story->tell('more', fn () => $stripe->subscriptions->update($subscription->id, ['items' => [['id' => $subscription->items->data[0]->id, 'quantity' => 2]], 'proration_behavior' => 'always_invoice']));
+                PlanStories::look($story, 'after more', $subscription->id);
+            },
             'migrate a subscription that has a schedule' => self::story(self::mode('classic'), function (Story $story, Subscription $subscription): void {
                 $stripe = $story->stripe;
                 foreach (['classic', 'flexible'] as $type) {
