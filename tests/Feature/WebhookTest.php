@@ -447,7 +447,7 @@ it('shows events in the version of the webhook endpoint', function () {
         ->and($event->data->object)->toHaveProperty('invoice')
         ->and(eventTypes())->not->toContain('refund.created')
         ->and($this->fake->lastEvent('charge.refunded')->decoded()->data->previous_attributes->amount_refunded)->toBe(0)
-        ->and(fn () => $this->fake->webhooksHaveVersion('2019-01-01'))->toThrow(StripeFakeException::class, '2023-08-16');
+        ->and(fn () => $this->fake->webhooksHaveVersion('2016-07-06'))->toThrow(StripeFakeException::class, '2017-04-06');
 });
 
 // https://docs.stripe.com/payments/cards/overview#automatic-card-updates "If the card update includes a new card number, the fingerprint changes."

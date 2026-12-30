@@ -146,7 +146,7 @@ final readonly class Pages
         $file = $this->library->record('file', $id, $account) ?? throw StripeError::noSuch(404, 'file', $id, 'file');
         $content = $file->values['_content'] ?? null;
         if (! is_string($content)) {
-            throw new StripeFakeException("stripe-fake does not know what is in {$id}, because nobody uploaded it to the local server.");
+            throw new StripeFakeException("The content of the file {$id} was removed.");
         }
         $type = self::SHOWN[$file->text('type') ?? ''] ?? null;
         $name = (string) preg_replace('/[^\w.-]+/', '_', $file->text('filename') ?? $id);

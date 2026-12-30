@@ -33,9 +33,7 @@ $stripe->reportRun($run->id)->succeeds("category,net_amount\ncharge,10.00\n");
 $client->reporting->reportRuns->retrieve($run->id)->result->size; // 33
 ```
 
-::: warning The file cannot be downloaded
-The fake knows the file, but serves no content at its `url`. Fake that download in the way that you fake other HTTP requests.
-:::
+The `url` of the file gives that content back to a request through stripe-php's HTTP client, and on the [local server](/guide/local-server#uploading-files). If your code downloads it with another client, such as Guzzle, fake that request in the way that you fake others.
 
 ## What a report takes <Badge type="info" text="Since 0.14.0" />
 
@@ -75,5 +73,5 @@ The fake does not run the SQL. This part follows Stripe's documentation only.
 
 ## What is not supported
 
-- What is in a report. Your test gives the CSV, and the fake only counts its size. A file is downloaded from `files.stripe.com`, which stripe-php does not do.
+- What is in a report. Your test gives the CSV.
 - Saved queries of Sigma, for which stripe-php has no method, and running SQL.

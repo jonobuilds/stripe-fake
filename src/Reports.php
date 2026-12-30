@@ -57,13 +57,11 @@ final readonly class Reports implements Deadlines, Endpoints
                 create: fn (array $given): array => $given, without: ['create'], called: 'scheduled query run',
             ))->routes(),
             'POST /v1/sigma/saved_queries/{id}' => function (RecordedRequest $request, ApiVersion $version, string $id): Response {
-                $given = Input::read($request, $version, 'POST /v1/sigma/saved_queries/{id}');
                 $query = $this->library->record(self::SAVED, $id, $request->account()) ?? throw StripeError::noSuch(404, 'reportingqueryfile', $id, 'id');
-                foreach (array_intersect_key($given, ['name' => 1, 'sql' => 1]) as $name => $value) {
-                    $query->values[$name] = $value;
-                }
+                $given = Parameters::read($request, $version, '', ['expand', 'name', 'sql'], ['expand', 'name', 'sql']); // stripe-php has no method for it, but Stripe's reference has.
+                $query->values = [...$query->values, 'name' => $given->string('name') ?? $query->text('name'), 'sql' => $given->string('sql') ?? $query->text('sql')];
 
-                return new Response(200, $query->toArray($version));
+                return new Response(200, ['id' => $id, 'object' => self::SAVED, 'created' => $query->created, 'livemode' => false, ...$query->values]);
             },
             'GET '.self::PATH.'types' => function (RecordedRequest $request, ApiVersion $version): Response {
                 Input::read($request, $version, 'GET '.self::PATH.'types');

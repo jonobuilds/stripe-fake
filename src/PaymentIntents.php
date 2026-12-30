@@ -50,6 +50,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         private readonly ConfirmationTokens $tokens,
         private readonly CashBalances $cash,
         private readonly SharedPaymentTokens $sharedTokens,
+        private readonly Delays $delays,
         public readonly OutcomeQueue $confirmations = new OutcomeQueue,
         public readonly OutcomeQueue $captures = new OutcomeQueue,
     ) {}
@@ -1367,7 +1368,12 @@ final class PaymentIntents implements Deadlines, Endpoints
         return $this->payments;
     }
 
-    /** Nobody paid a voucher in time, or took the money that is on hold. */
+    /**
+     * Nobody paid a voucher in time, or took the money that is on hold. And Stripe finishes a payment with automatic_async, for which it
+     * gives itself an hour. Usually it takes less, and here a minute.
+     *
+     * @link https://docs.stripe.com/payments/payment-intents/asynchronous-capture
+     */
     public function deadlines(): array
     {
         $all = [];
@@ -1381,6 +1387,13 @@ final class PaymentIntents implements Deadlines, Endpoints
             }
             if ($payment->status === 'requires_capture' && $payment->latestCharge !== null) {
                 $all[] = [$payment->latestCharge->capturesBefore(), fn () => $this->expire($payment, $this->events->version())];
+            }
+            $charge = $payment->latestCharge;
+            if ($charge?->isUnsettled() === true) {
+                $all[] = [$charge->created + $this->delays->seconds(), function () use ($payment, $charge): void {
+                    $charge->isSettled = true;
+                    $this->events->charge($payment);
+                }];
             }
         }
 

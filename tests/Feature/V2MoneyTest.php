@@ -459,6 +459,24 @@ describe('money into a financial account below v2', function () {
         }, ['succeeded', 'returned'], [0, 0, 0]],
     ]);
 
+    it('comes after some days', function (string $number, string $end, array $balance) {
+        $to = $this->fake->hasFinancialAccount(['usd' => 0]);
+        $bank = belowV2('post', '/v2/core/vault/us_bank_accounts', ['account_number' => $number, 'routing_number' => '110000000', 'currency' => 'usd'])['id'];
+        belowV2('post', "/v2/core/vault/us_bank_accounts/{$bank}/send_microdeposits");
+        belowV2('post', "/v2/core/vault/us_bank_accounts/{$bank}/confirm_microdeposits", ['descriptor_code' => 'SM11AA']);
+        $id = belowV2('post', MONEY_BELOW_V2.'/inbound_transfers', ['amount' => ['value' => 700, 'currency' => 'usd'], 'from' => ['payment_method' => $bank, 'currency' => 'usd'], 'to' => ['financial_account' => $to, 'currency' => 'usd']])['id'];
+        $this->fake->timePasses('4 days');
+        expect(partsOfBalance($to)['inbound_pending'])->toBe(700);
+        $this->fake->timePasses('2 days');
+
+        expect(array_column(belowV2('get', MONEY_BELOW_V2."/inbound_transfers/{$id}")['transfer_history'], 'type'))->toContain("bank_debit_{$end}")
+            ->and(array_values(partsOfBalance($to)))->toBe($balance);
+    })->with([
+        'paid' => ['000123456789', 'succeeded', [700, 0, 0]],
+        'not paid' => ['000111111112', 'failed', [0, 0, 0]],
+        'taken back' => ['000111111113', 'returned', [0, 0, 0]],
+    ]);
+
     it('comes from somebody else', function () {
         $to = $this->fake->hasFinancialAccount(['usd' => 100]);
         $address = belowV2('post', MONEY_BELOW_V2.'/financial_addresses', ['financial_account' => $to, 'type' => 'bank_account', 'bank_account' => ['currency' => 'usd', 'country' => 'us']]);
@@ -719,6 +737,36 @@ describe('payouts below v2 to other countries', function () {
         'Côte d\'Ivoire, without cents' => ['CI', 'xof', 'CI93CI0080111301134291200589', [], 'local', 2_050],
         'Bahrain, with three digits' => ['BH', 'bhd', 'BH29BMAG1299123456BH00', ['swift_code' => 'AAAABHBMXYZ'], 'swift', 2_050_000],
     ]);
+
+    // https://docs.stripe.com/api/v2/money-management/payout-intents/object
+    it('says what it costs, as the test says', function () {
+        [$recipient, $method] = foreignRecipient('DE', 'eur', 'DE89370400440532013000');
+        $this->fake->hasExchangeRate('usd', 'eur', '0.9');
+        $create = fn (): array => belowV2('post', MONEY_BELOW_V2.'/payout_intents', ['to' => ['recipient' => $recipient, 'payout_method' => $method]] + payoutOf($this->fake->hasFinancialAccount(['usd' => 5000]), $recipient, $method));
+        $free = $create()['estimated_fees'];
+        $this->fake->hasPayoutFee(150);
+        $this->fake->hasPayoutFee(90, 'USD', 'foreign_exchange_fee');
+        $this->fake->hasPayoutFee(20, 'usd', 'network_fee');
+        $this->fake->hasPayoutFee(800, 'usd', 'wire_payout_fee');
+        $fees = $create()['estimated_fees'];
+
+        expect($free)->toBe([])
+            ->and(array_map(fn (array $fee): array => [$fee['type'], $fee['amount']['value'], $fee['amount']['currency']], $fees))->toBe([['standard_payout_fee', 150, 'usd'], ['foreign_exchange_fee', 90, 'usd'], ['network_fee', 20, 'usd']])
+            ->and($fees[2]['network_fee_details']['network'])->toBe('local')
+            ->and(fn () => $this->fake->hasPayoutFee(1, 'usd', 'tip'))->toThrow(StripeFakeException::class, 'no fee tip')
+            ->and(fn () => $this->fake->hasPayoutFee(-1))->toThrow(StripeFakeException::class, 'less than 0');
+    });
+
+    it('says when it arrives, until it does not', function (string $number, bool $isKept) {
+        [$recipient, $method] = foreignRecipient('DE', 'eur', $number);
+        $this->fake->hasExchangeRate('usd', 'eur', '0.9');
+        $payment = belowV2('post', MONEY_BELOW_V2.'/outbound_payments', ['to' => ['recipient' => $recipient, 'payout_method' => $method]] + payoutOf($this->fake->hasFinancialAccount(['usd' => 5000]), $recipient, $method));
+        $this->fake->timePasses('2 days');
+        $later = belowV2('get', MONEY_BELOW_V2."/outbound_payments/{$payment['id']}")['expected_arrival_date'];
+
+        expect(strtotime($payment['expected_arrival_date']) - strtotime($payment['created']))->toBe(86400)
+            ->and($later)->toBe($isKept ? $payment['expected_arrival_date'] : null);
+    })->with(['one that arrives' => ['DE89370400440532013000', true], 'one that fails' => ['DE97370400440130010130', false]]);
 
     it('fails for a test account that fails', function () {
         [$recipient, $method] = foreignRecipient('DE', 'eur', 'DE97370400440130010130');

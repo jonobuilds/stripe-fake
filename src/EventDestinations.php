@@ -151,7 +151,7 @@ final readonly class EventDestinations implements Endpoints
         if (($given['enabled_events'] ?? null) === []) {
             throw UnsupportedRequest::detail($request->method, $request->path, 'enabled_events without any event');
         }
-        if (is_string($given['snapshot_api_version'] ?? null) && ApiVersion::tryFrom($given['snapshot_api_version']) === null) {
+        if (is_string($given['snapshot_api_version'] ?? null) && ApiVersion::tryFrom($given['snapshot_api_version']) === null && ! OlderVersions::has($given['snapshot_api_version'])) {
             throw UnsupportedRequest::detail($request->method, $request->path, "the snapshot_api_version {$given['snapshot_api_version']}");
         }
         $url = is_array($given['webhook_endpoint'] ?? null) ? $given['webhook_endpoint']['url'] ?? null : null;
