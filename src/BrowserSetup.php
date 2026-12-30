@@ -59,7 +59,7 @@ final readonly class BrowserSetup
         CardDecline::ensureSupported($declineCode);
 
         $setup = $this->start();
-        $setup->fail(CardDecline::error($declineCode));
+        $setup->fail(CardDecline::error($declineCode), $this->setups->methodOf($setup));
         $this->setups->announce($setup);
     }
 
@@ -99,7 +99,7 @@ final readonly class BrowserSetup
         $this->setups->refuse($setup, RedirectMethods::isKnown($type) ? RedirectMethods::setupRefusal($type) : [
             'type' => 'invalid_request_error',
             'code' => 'setup_intent_authentication_failure',
-            'message' => 'The payment method failed authentication.',
+            'message' => 'The latest attempt to set up the payment method has failed because authentication failed.',
         ]);
     }
 

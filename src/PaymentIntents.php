@@ -473,7 +473,7 @@ final class PaymentIntents implements Deadlines, Endpoints
             $this->events->payment($payment);
         }
         $this->vault->wasDeclined($method->id);
-        RedirectMethods::leavesCharge($method->type()) ? $payment->decline($error, $method) : $payment->fail($error);
+        RedirectMethods::leavesCharge($method->type()) ? $payment->decline($error, $method) : $payment->fail($error, $method);
     }
 
     /** The bank turned down the card that the customer used in the browser. */
@@ -670,13 +670,13 @@ final class PaymentIntents implements Deadlines, Endpoints
     {
         $card = $this->cardFor($payment);
         if ($card->isDetached) {
-            $payment->fail(StripeError::detachedCardError($card->id));
+            $payment->fail(StripeError::detachedCardError($card->id), $card);
             $this->announce($payment);
 
             throw StripeError::detachedBeforePayment($payment, $version);
         }
         if ($this->connect->accounts->takesNoPayments($payment->account ?? $payment->terms->onBehalfOf)) {
-            $payment->fail(StripeError::chargesDisabledError());
+            $payment->fail(StripeError::chargesDisabledError(), $card);
             $this->announce($payment);
 
             throw StripeError::chargesDisabled($payment, $version);
@@ -868,7 +868,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         $this->lastAttempted = $payment;
         // A subscription is incomplete then, and its invoice open. Checked in Stripe test mode on 2026-12-29.
         if ($this->connect->accounts->takesNoPayments($payment->account ?? $payment->terms->onBehalfOf)) {
-            $payment->fail(StripeError::chargesDisabledError());
+            $payment->fail(StripeError::chargesDisabledError(), $card);
 
             return;
         }
@@ -918,7 +918,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         }
         if ($this->connect->accounts->takesNoPayments($payment->account ?? $payment->terms->onBehalfOf)) {
             $this->lastAttempted = $payment;
-            $payment->fail(StripeError::chargesDisabledError());
+            $payment->fail(StripeError::chargesDisabledError(), $account);
             $this->events->payment($payment);
 
             return;
@@ -936,16 +936,17 @@ final class PaymentIntents implements Deadlines, Endpoints
     public function failToSettle(PaymentIntent $payment): void
     {
         if ($payment->latestCharge !== null && PaymentTypes::isDebit($payment->latestCharge->type())) {
+            $method = $this->methodOf($payment);
             $error = TestBankAccounts::failure($payment->latestCharge->testCard());
             $payment->latestCharge->fail(['code' => $error['failure_code']] + $error);
             $this->connect->takeBack($payment, $payment->latestCharge);
-            $payment->fail($error);
+            $payment->fail($error, $method);
         } else {
             $payment->fail([
                 'type' => 'invalid_request_error',
                 'code' => 'payment_intent_payment_attempt_failed',
                 'message' => 'The payment attempt failed.',
-            ]);
+            ], $this->methodOf($payment));
         }
     }
 
@@ -1050,7 +1051,7 @@ final class PaymentIntents implements Deadlines, Endpoints
                     'code' => '',
                     'decline_code' => 'payment_intent_customer_balance_insufficient_funds',
                     'message' => 'The customer does not have enough cash with Stripe. Use another amount, or set the funding_type of customer_balance.',
-                ]);
+                ], $this->methodOf($payment));
 
                 return;
             }

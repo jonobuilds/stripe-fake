@@ -7,8 +7,11 @@ namespace JonoBuilds\StripeFake\Tests\Contract;
 use Closure;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
+use Stripe\ErrorObject;
+use Stripe\Exception\ApiErrorException;
 use Stripe\Exception\CardException;
 use Stripe\PaymentIntent;
+use Stripe\StripeObject;
 
 /** Stories about payments that go on after the first answer: what can still change, what a card can do next, and refunds that fail later. */
 final class LateStories
@@ -71,6 +74,18 @@ final class LateStories
                 $story->tell('attached', fn () => $stripe->paymentMethods->attach($card, ['customer' => $customer]));
                 $story->tell('paid', fn () => $stripe->paymentIntents->confirm($payment->id));
             },
+            'what an error says about the payment method' => function (Story $story): void {
+                $stripe = $story->stripe;
+                $customer = $story->customer(null);
+                $payment = $stripe->paymentIntents->create(['amount' => 2000, 'currency' => 'gbp', 'customer' => $customer] + self::CARDS_ONLY)->id;
+                foreach (['new' => 'pm_card_visa_chargeDeclined', 'saved' => $stripe->paymentMethods->attach('pm_card_chargeCustomerFail', ['customer' => $customer])->id] as $step => $card) {
+                    self::tellRefused($story, "{$step} card", fn () => $stripe->paymentIntents->confirm($payment, ['payment_method' => $card]), fn () => $stripe->paymentIntents->retrieve($payment)->last_payment_error);
+                }
+                self::tellRefused($story, 'off session', fn () => $stripe->paymentIntents->create(['amount' => 2000, 'currency' => 'gbp', 'customer' => $customer, 'payment_method' => $stripe->paymentMethods->attach('pm_card_authenticationRequired', ['customer' => $customer])->id, 'confirm' => true, 'off_session' => true] + self::CARDS_ONLY));
+                $setup = $stripe->setupIntents->create(['customer' => $customer] + self::CARDS_ONLY)->id;
+                self::tellRefused($story, 'setup', fn () => $stripe->setupIntents->confirm($setup, ['payment_method' => 'pm_card_visa_chargeDeclined']), fn () => $stripe->setupIntents->retrieve($setup)->last_setup_error);
+                self::tellError($story, 'attempt', $stripe->setupIntents->retrieve($setup, ['expand' => ['latest_attempt']])->latest_attempt->setup_error);
+            },
         ];
         foreach (['declined', 'waiting', 'held', 'paid', 'canceled'] as $status) {
             $stories["change a {$status} payment"] = fn (Story $story) => self::change($story, $status);
@@ -118,6 +133,29 @@ final class LateStories
         if ($setup !== null) {
             $story->tell("{$card}: attempt", fn () => $stripe->setupIntents->retrieve($setup->id, ['expand' => ['latest_attempt']]));
         }
+    }
+
+    /**
+     * @param  Closure(): mixed  $refused
+     * @param  (Closure(): ?ErrorObject)|null  $look
+     */
+    private static function tellRefused(Story $story, string $step, Closure $refused, ?Closure $look = null): void
+    {
+        try {
+            $refused();
+        } catch (ApiErrorException $e) {
+            $error = $e->getError();
+            self::tellError($story, "{$step}: error", $error);
+            self::tellError($story, "{$step}: its payment", ($error->payment_intent ?? $error->setup_intent)?->{isset($error->payment_intent) ? 'last_payment_error' : 'last_setup_error'});
+        }
+        $look === null || self::tellError($story, "{$step}: looked up", $look());
+    }
+
+    /** Other stories leave this out of every error. */
+    private static function tellError(Story $story, string $step, ?StripeObject $error): void
+    {
+        $story->tell($step, fn () => $error?->payment_method);
+        $story->tell("{$step}, type", fn () => $error->payment_method_type ?? null);
     }
 
     private static function waitUntilItFails(Story $story, string $refund): void

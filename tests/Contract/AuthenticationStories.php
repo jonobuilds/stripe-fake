@@ -17,6 +17,17 @@ final class AuthenticationStories
     public static function all(): array
     {
         return [
+            'what a refused authentication says about the card' => function (Story $story): void {
+                $payment = self::pay($story, 'payment');
+                $story->authenticates($payment, false);
+                $error = $story->stripe->paymentIntents->retrieve($payment->id)->last_payment_error;
+                $story->tell('its card', fn () => $error->payment_method);
+                $story->tell('its type', fn () => $error->payment_method_type);
+                $setup = self::setUp($story, 'setup');
+                $story->authenticates($setup, false);
+                $error = $story->stripe->setupIntents->retrieve($setup->id)->last_setup_error;
+                $story->tell('card of the setup', fn () => $error->payment_method);
+            },
             'authenticate a payment' => function (Story $story): void {
                 $story->followCharges();
                 $payment = self::pay($story, 'waits', ['capture_method' => 'automatic']);

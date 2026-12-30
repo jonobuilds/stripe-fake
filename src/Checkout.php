@@ -789,8 +789,8 @@ final class Checkout implements Deadlines, Endpoints
             RedirectMethods::isKnown($method) ? $this->payments->refuse($payment) : $payment->fail([
                 'type' => 'invalid_request_error',
                 'code' => 'payment_intent_authentication_failure',
-                'message' => 'The payment method failed authentication.',
-            ]);
+                'message' => 'The provided PaymentMethod has failed authentication. You can provide payment_method_data or a new PaymentMethod to attempt to fulfill this PaymentIntent again.',
+            ], $this->vault->card($payment->paymentMethod));
         });
     }
 

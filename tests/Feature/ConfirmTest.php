@@ -346,3 +346,14 @@ it('does not guess what another card does while a payment with manual confirmati
     expect($error)->toBeInstanceOf(UnsupportedRequest::class)
         ->and(StripeFake::finish())->toHaveCount(1);
 });
+
+// Stripe test mode, checked on 2026-12-30.
+it('tells which payment method was refused, so that the customer can use it again', function () {
+    $id = customer();
+    $card = savedCard($id, 'pm_card_authenticationRequired');
+    $error = thrownBy(fn () => stripe()->paymentIntents->create(confirmed($card, ['customer' => $id, 'off_session' => true])))->getError();
+    $payment = stripe()->paymentIntents->retrieve($error->payment_intent->id);
+
+    expect([$error->payment_method->id, $payment->last_payment_error->payment_method->id, $payment->payment_method])->toBe([$card, $card, null])
+        ->and($payment->last_payment_error->payment_method_type)->toBe('card');
+});

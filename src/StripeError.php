@@ -372,7 +372,7 @@ final class StripeError extends Exception
     /** The card was detached after the payment was created. Checked in Stripe test mode on 2026-12-28. */
     public static function detachedBeforePayment(PaymentIntent $payment, ApiVersion $version): self
     {
-        return (new self(400, $payment->lastPaymentError ?? []))->about($payment, $version)->stored(ErrorStorage::Undocumented);
+        return (new self(400, $payment->lastError($version) ?? []))->about($payment, $version)->stored(ErrorStorage::Undocumented);
     }
 
     /** @return array{type: string, code: string, message: string} */
@@ -484,7 +484,7 @@ final class StripeError extends Exception
     /** @link https://docs.stripe.com/api/setup_intents/object#setup_intent_object-last_setup_error */
     public static function setupDeclined(SetupIntent $setup, ApiVersion $version): self
     {
-        return (new self(402, $setup->lastSetupError ?? []))->about($setup, $version)->stored(ErrorStorage::Saved);
+        return (new self(402, $setup->lastError($version) ?? []))->about($setup, $version)->stored(ErrorStorage::Saved);
     }
 
     /** @link https://docs.stripe.com/error-codes#payment-intent-unexpected-state */
@@ -621,7 +621,7 @@ final class StripeError extends Exception
      */
     public static function cardDeclined(PaymentIntent $payment, ApiVersion $version): self
     {
-        return (new self(402, $payment->lastPaymentError ?? []))->about($payment, $version)->stored(ErrorStorage::Saved);
+        return (new self(402, [...$payment->lastPaymentError ?? [], ...$payment->refused($version)]))->about($payment, $version)->stored(ErrorStorage::Saved);
     }
 
     /**

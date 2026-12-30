@@ -136,7 +136,7 @@ final readonly class Microdeposits implements Endpoints
         $isExpiredPayment = $code === 'payment_intent_payment_attempt_expired'; // The only one without a decline_code.
         $error = ['type' => 'card_error', 'code' => $code, 'message' => $message, ...($isExpiredPayment ? [] : ['decline_code' => 'generic_decline'])];
         if ($intent instanceof SetupIntent) {
-            $intent->fail($error);
+            $intent->fail($error, $account);
             $this->setups->announce($intent);
         } elseif ($account !== null) {
             $intent->decline($error + ['payment_method_type' => PaymentTypes::BANK_ACCOUNT], $account);
