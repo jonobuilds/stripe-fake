@@ -157,7 +157,7 @@ final class ReportRows
         }
         $found = $this->library->find($kind, $id, $account);
 
-        return $this->read["{$kind} {$id}"] ??= $found === null ? [] : Library::show($found, ApiVersion::newest());
+        return $this->read["{$kind} {$id}"] ??= $found === null ? [] : Library::plain($found);
     }
 
     private function invoiceOf(?string $payment, ?string $account): ?string
@@ -165,7 +165,7 @@ final class ReportRows
         if (! isset($this->invoices[(string) $account])) {
             $this->invoices[(string) $account] = [];
             foreach ($this->library->all('invoice_payment', $account) as $paid) {
-                $paid = Library::show($paid, ApiVersion::newest());
+                $paid = Library::plain($paid);
                 $by = self::text(Tree::map($paid, 'payment'), 'payment_intent');
                 $invoice = self::text($paid, 'invoice');
                 if ($by !== null && $invoice !== null) {

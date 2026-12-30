@@ -35,6 +35,9 @@ final class Vault
         if ($type !== PaymentTypes::BANK_ACCOUNT || $this->connected === null) {
             return $this->makeRedirect($type, $account, $data, $version);
         }
+        if (! $data->has('us_bank_account')) { // Checked in Stripe test mode on 2026-12-30.
+            $data->required('us_bank_account');
+        }
         $id = $data->nested('us_bank_account', ['financial_connections_account'])->required('financial_connections_account');
 
         return ($this->connected)($id, (new BillingDetails)->with($data), $account);

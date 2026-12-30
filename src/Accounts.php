@@ -704,6 +704,11 @@ final class Accounts implements Endpoints
         $this->refresh($account);
     }
 
+    public static function currencyOf(string $country): ?string
+    {
+        return self::CURRENCIES[$country] ?? (in_array($country, self::EURO, true) ? 'eur' : null);
+    }
+
     public static function knowsCountry(string $country): bool
     {
         return isset(self::CURRENCIES[$country]) || in_array($country, self::EURO, true);

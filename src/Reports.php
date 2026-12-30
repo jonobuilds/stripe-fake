@@ -92,7 +92,7 @@ final readonly class Reports implements Deadlines, Endpoints
     /** @param  string|null  $csv  What is in it. Worked out from the test when null, as far as the fake knows the type of report. */
     public function finish(Record $run, ?string $csv = null): void
     {
-        $csv ??= $this->contents->of($run) ?? '';
+        $csv ??= $this->contents->of($run);
         $this->change($run, [
             'status' => 'succeeded',
             'succeeded_at' => Clock::now(),

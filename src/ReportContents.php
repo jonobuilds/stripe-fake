@@ -27,9 +27,10 @@ final readonly class ReportContents
 
     private const PAYOUTS = ['payout', 'payout_reversal'];
 
-    private const MONEY = ['customer_facing_amount', 'fee', 'fee_net_of_withheld_tax', 'gross', 'net', 'withheld_tax'];
+    /** Columns with an amount, and what those of the tax reports have in their name. */
+    private const MONEY = '/^(customer_facing_amount|fee|fee_net_of_withheld_tax|gross|net|withheld_tax|subtotal|(filing_)?(\w+_amount|total(_\w+)?|tax_payable))$/';
 
-    private const TIMES = ['automatic_payout_effective_at', 'available_on', 'charge_created', 'created', 'effective_at', 'payout_reversed_at'];
+    private const TIMES = ['automatic_payout_effective_at', 'available_on', 'charge_created', 'created', 'effective_at', 'payout_reversed_at', 'tax_date', 'transaction_date', 'transaction_date_end', 'transaction_date_start'];
 
     private const BALANCES = 'balance.summary';
 
@@ -40,23 +41,26 @@ final readonly class ReportContents
         'payout_reconciliation.summary', 'payouts.itemized', 'payouts.summary',
     ];
 
-    public function __construct(private Library $library) {}
+    private const TAXES = ['tax.filing.itemized', 'tax.itemized_export', 'tax.summarized_export', 'tax.transactions.itemized'];
+
+    public function __construct(private Library $library, private TaxEntries $taxes) {}
 
     /**
-     * The CSV of a report run, or null when the fake does not know what Stripe puts in reports of its type.
+     * The CSV of a report run. It has no rows when the fake does not know what Stripe puts in reports of its type.
      */
-    public function of(Record $run): ?string
+    public function of(Record $run): string
     {
         $type = (string) $run->text('report_type');
         $name = substr($type, 0, (int) strrpos($type, '.'));
         $isConnected = str_starts_with($name, 'connected_account_');
         $family = $isConnected ? substr($name, strlen('connected_account_')) : $name;
-        if (! in_array($family, self::FAMILIES, true)) {
-            return null;
-        }
         $asked = $run->map('parameters');
-        $data = new ReportRows($this->library, $isConnected ? $this->connected($asked) : [$run->account]);
-        $rows = $this->rows($family, $data, $asked, str_ends_with($type, '.1'));
+        $accounts = $isConnected ? $this->connected($asked) : [$run->account];
+        $rows = match (true) {
+            in_array($family, self::TAXES, true) => $this->taxes($family, $accounts, $asked),
+            in_array($family, self::FAMILIES, true) => $this->rows($family, new ReportRows($this->library, $accounts), $asked, str_ends_with($type, '.1')),
+            default => [],
+        };
         $columns = array_values(array_filter(is_array($asked['columns'] ?? null) && $asked['columns'] !== [] ? $asked['columns'] : ReportTypes::ALL[$type][2], is_string(...)));
 
         return self::write($columns, $rows, is_string($asked['timezone'] ?? null) ? $asked['timezone'] : 'Etc/UTC');
@@ -111,6 +115,25 @@ final readonly class ReportContents
         }
 
         return $rows;
+    }
+
+    /**
+     * @param  list<string|null>  $accounts
+     * @param  array<array-key, mixed>  $asked
+     * @return list<array<string, mixed>>
+     */
+    private function taxes(string $family, array $accounts, array $asked): array
+    {
+        $entries = $this->taxes->of($accounts, is_int($asked['interval_start'] ?? null) ? $asked['interval_start'] : 0, is_int($asked['interval_end'] ?? null) ? $asked['interval_end'] : PHP_INT_MAX);
+        $entries = array_values(array_filter($entries, fn (array $entry): bool => ! isset($asked['currency']) || $entry['currency'] === $asked['currency']));
+
+        return match ($family) {
+            'tax.filing.itemized' => TaxEntries::summary($entries, true),
+            'tax.summarized_export' => TaxEntries::summary($entries, false),
+            // The two kinds of report write this differently, by their documentation.
+            'tax.itemized_export' => array_map(fn (array $entry): array => [...$entry, 'taxability' => $entry['taxability'] === 'taxable' ? 'taxable' : 'nontaxable', 'transaction_type' => $entry['_type']], $entries),
+            default => $entries,
+        };
     }
 
     /** What brought the money of a payout back that failed or was canceled. */
@@ -261,17 +284,17 @@ final readonly class ReportContents
     /** @param  array<string, mixed>  $row */
     private static function cell(array $row, string $column, string $zone): ?string
     {
-        if (preg_match('/^(payment|refund|transfer)_metadata\[(.*)]$/s', $column, $match) === 1) {
+        if (preg_match('/^(credit_note|invoice|payment|refund|tax_transaction|transfer)_metadata\[(.*)]$/s', $column, $match) === 1) {
             $value = Tree::map($row, "_{$match[1]}_metadata")[$match[2]] ?? null;
         } elseif (str_ends_with($column, '_utc') && in_array($name = substr($column, 0, -4), self::TIMES, true)) {
-            return is_int($row[$name] ?? null) ? self::time($row[$name], 'Etc/UTC', 'Y-m-d H:i:s') : null;
+            return is_int($row[$name] ?? null) ? self::time($row[$name], 'Etc/UTC', isset($row['tax_date']) ? 'Y-m-d H:i' : 'Y-m-d H:i:s') : null; // Checked in Stripe test mode on 2026-12-30.
         } else {
             $value = $row[$column] ?? null;
         }
 
         return match (true) {
             is_int($value) && in_array($column, self::TIMES, true) => self::time($value, $zone, 'Y-m-d H:i:s'),
-            is_int($value) && in_array($column, self::MONEY, true) => self::money($value, is_string($row['currency'] ?? null) ? $row['currency'] : ''),
+            is_int($value) && preg_match(self::MONEY, $column) === 1 => self::money($value, is_string($currency = (str_starts_with($column, 'filing_') ? $row['filing_currency'] ?? null : null) ?? $row['currency'] ?? $row['transaction_currency'] ?? null) ? $currency : ''),
             is_bool($value) => $value ? 'true' : 'false',
             default => is_scalar($value) ? (string) $value : null,
         };

@@ -35,7 +35,7 @@ final class Tax implements Endpoints
     private const NOT_TAXABLE = 'txcd_00000000';
 
     /** The code of Stripe for what is sold electronically, when neither the product nor the settings have one. */
-    private const DEFAULT_CODE = 'txcd_10000000';
+    public const DEFAULT_CODE = 'txcd_10000000';
 
     /** How a tax rate that Stripe makes calls the tax. Checked in Stripe test mode on 2026-12-29 for vat only. */
     private const NAMES = ['gst' => 'GST', 'hst' => 'HST', 'jct' => 'JCT', 'pst' => 'PST', 'qst' => 'QST', 'sales_tax' => 'Sales Tax', 'vat' => 'VAT'];
@@ -60,6 +60,16 @@ final class Tax implements Endpoints
             throw new StripeFakeException("The country '{$country}' is unknown. Use a two-letter code, such as GB.");
         }
         $this->rates[$country ?? ''] = [$percentage, $type];
+    }
+
+    public static function nameOf(string $type): string
+    {
+        return self::NAMES[$type] ?? strtoupper(str_replace('_', ' ', $type));
+    }
+
+    public static function countryName(string $country): string
+    {
+        return self::COUNTRIES[$country] ?? $country;
     }
 
     /** Automatic tax for something that is new, before Stripe knows where the customer is. */
@@ -202,10 +212,10 @@ final class Tax implements Endpoints
         $values = [
             'active' => false,
             'country' => $place['country'],
-            'display_name' => self::NAMES[$type] ?? strtoupper(str_replace('_', ' ', $type)),
+            'display_name' => self::nameOf($type),
             'effective_percentage' => $reason === 'standard_rated' ? $percentage : 0.0,
             'inclusive' => $isInclusive,
-            'jurisdiction' => self::COUNTRIES[$place['country']] ?? $place['country'],
+            'jurisdiction' => self::countryName($place['country']),
             'jurisdiction_level' => 'country',
             'metadata' => [],
             'percentage' => $percentage,
@@ -286,7 +296,7 @@ final class Tax implements Endpoints
             $sums['amount'] += $amount + ($isInclusive ? 0 : $tax);
             $sums[$isInclusive ? 'inclusive' : 'exclusive'] += $tax;
 
-            return ['amount' => $amount, 'amount_tax' => $tax, 'tax_behavior' => $isInclusive ? 'inclusive' : 'exclusive', 'tax_code' => $code];
+            return ['amount' => $amount, 'amount_tax' => $tax, 'tax_behavior' => $isInclusive ? 'inclusive' : 'exclusive', 'tax_code' => $code, '_rate' => $rate, '_reason' => $why, '_type' => $type];
         };
         foreach (is_array($given['line_items'] ?? null) ? $given['line_items'] : [] as $position => $item) {
             $item = is_array($item) ? $item : [];
