@@ -313,14 +313,14 @@ final class Charge
         return TestCards::details($this->card->testCard)[0];
     }
 
-    /** The network that took the payment. Accounts in France use Cartes Bancaires where a card has it, unless the customer or the application chose another. Checked in Stripe test mode on 2026-12-30. */
+    /** The network that took the payment. In euros it is Cartes Bancaires where a card has it, unless the customer or the application chose another. Checked in Stripe test mode on 2026-12-30. */
     private function network(): string
     {
         $wanted = $this->options['network'] ?? $this->card->preferredNetwork;
 
         return match (true) {
             is_string($wanted) => $wanted,
-            $this->payment->country === 'FR' => TestCards::networks($this->card->testCard)[0],
+            $this->payment->currency === 'eur' => TestCards::networks($this->card->testCard)[0],
             default => $this->brand(),
         };
     }

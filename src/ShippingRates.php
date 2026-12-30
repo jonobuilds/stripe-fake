@@ -41,9 +41,10 @@ final readonly class ShippingRates implements Endpoints
      * What a shipping_options parameter makes. Stripe makes a rate that is not active for shipping_rate_data.
      *
      * @param  string  $currency  That of the prices.
+     * @param  bool  $isReused  Whether they are those of a payment link, which can be archived.
      * @return list<Record>
      */
-    public function read(mixed $given, ?string $account, string $currency): array
+    public function read(mixed $given, ?string $account, string $currency, bool $isReused = false): array
     {
         $rates = [];
         foreach (is_array($given) ? array_values($given) : [] as $place => $option) {
@@ -51,6 +52,9 @@ final readonly class ShippingRates implements Endpoints
             $id = $option['shipping_rate'] ?? null;
             if (is_string($id)) {
                 $rates[] = $this->library->record('shipping_rate', $id, $account) ?? throw StripeError::noSuch(400, 'shipping rate', $id, "shipping_options[{$place}][shipping_rate]");
+                if (! $isReused && ! $rates[$place]->is('active')) { // Checked in Stripe test mode on 2026-12-30.
+                    throw StripeError::refusedValue("The shipping rate {$id} is archived, as is one that shipping_rate_data made.", "shipping_options[{$place}]");
+                }
             } elseif (is_array($option['shipping_rate_data'] ?? null)) {
                 $rates[] = $this->library->add(new Record('shipping_rate', Id::make('shr'), $account, ['active' => false] + self::values(Library::named($option['shipping_rate_data']))));
             } else {

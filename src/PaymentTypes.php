@@ -242,18 +242,18 @@ final readonly class PaymentTypes
         return is_string($own) ? ($own === 'none' ? null : $own) : $ofPayment;
     }
 
-    /** Whether the application asks for 3D Secure, whatever the card needs. @link https://docs.stripe.com/payments/3d-secure/authentication-flow#manual-three-ds */
-    public function asksToAuthenticate(): bool
-    {
-        return in_array($this->wanted[self::CARD]['request_three_d_secure'] ?? null, ['any', 'challenge'], true);
-    }
-
     /** @return array<string, mixed>|null What another provider found out about the customer. @link https://docs.stripe.com/payments/payment-intents/three-d-secure-import */
     public function authenticatedElsewhere(): ?array
     {
         $given = $this->wanted[self::CARD]['three_d_secure'] ?? null;
 
         return is_array($given) ? Library::named($given) : null;
+    }
+
+    /** With what the Checkout Session that it belongs to says. */
+    public function ofSession(self $session): self
+    {
+        return new self($this->types, $this->namedBy, [...$this->wanted, ...MethodOptions::ofSession($session->wanted)], $this->allowed, null, $session->configuration);
     }
 
     /** With the options that were sent before the types changed. */
@@ -311,6 +311,24 @@ final readonly class PaymentTypes
     public function wantedFor(string $type): array
     {
         return $this->wanted[$type] ?? [];
+    }
+
+    /** Whether the application asks for 3D Secure, whatever the card needs. */
+    public function asksToAuthenticate(): bool
+    {
+        return in_array($this->wanted[self::CARD]['request_three_d_secure'] ?? null, ['any', 'challenge'], true);
+    }
+
+    /**
+     * Whether the application wants the customer to authenticate this card, although their bank may not ask for it.
+     *
+     * Without the customer that fails for every card. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/payments/3d-secure/authentication-flow#manual-three-ds
+     */
+    public function wantAuthentication(PaymentMethod $card, bool $isOffSession = false): bool
+    {
+        return $card->type() === self::CARD && $this->asksToAuthenticate() && ($isOffSession || TestCards::is3ds($card->testCard));
     }
 
     /** The type of the payment method that is chosen, or that a customer would choose in the browser. */

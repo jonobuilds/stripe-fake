@@ -724,6 +724,7 @@ final readonly class Subscriptions implements Endpoints
         if ($behaviour === 'error_if_incomplete') {
             $error = StripeError::firstPaymentFailed($payment, $card, $version);
             $payment->invoice = null;
+            $payment->description = null; // Checked in Stripe test mode on 2026-12-30.
             $payment->cancel('failed_invoice');
             $this->events->payment($payment);
 

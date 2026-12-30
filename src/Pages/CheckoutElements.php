@@ -160,7 +160,7 @@ final readonly class CheckoutElements
             return ['error' => ForBrowser::error(CardDecline::error($code)), 'session' => $this->show($session)];
         }
         $answer = Html::text($asked, 'answer');
-        if (($asked['approved'] ?? false) !== true && CardForm::needsApproval($card, $takesMoney)) {
+        if (($asked['approved'] ?? false) !== true && (CardForm::needsApproval($card, $takesMoney) || $this->checkout->wantsAnswer($session->id, $card))) {
             if ($answer === '') {
                 return ['approve' => TestCards::isKnown($card) ? PaymentTypes::CARD : CardForm::nameOf($way), 'what' => $takesMoney ? Words::in('To pay: {amount}', ['amount' => Html::money($this->checkout->basketOf($session->id)->total(), $session->text('currency') ?? '')]) : Words::in('To save it for later payments.')];
             }

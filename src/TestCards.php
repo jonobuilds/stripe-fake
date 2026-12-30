@@ -343,6 +343,14 @@ final class TestCards
         return [...self::more()[$name][4]['networks'] ?? [], self::details($name)[0]];
     }
 
+    /** Checked in Stripe test mode on 2026-12-30. */
+    public static function ensureHasNetwork(string $name, ?string $network): void
+    {
+        if ($network !== null && ! in_array($network, self::networks($name), true)) {
+            throw StripeError::refusedValue("This card does not have the network {$network}, but ".implode(' and ', self::networks($name)).'.');
+        }
+    }
+
     public static function is3ds(string $name): bool
     {
         return self::more()[$name][4]['is3ds'] ?? true;
@@ -390,6 +398,16 @@ final class TestCards
         $checks = self::failedChecks($name);
 
         return (isset($checks['address_line1_check']) ? ['line1' => '1234 Main Street'] : []) + (isset($checks['address_postal_code_check']) ? ['postal_code' => '94110'] : []);
+    }
+
+    /** With what a payment is declined after an authentication that only the application asked for, or null. */
+    public static function declineOnceAuthenticated(string $name): ?string
+    {
+        return self::declineAfterwards($name) ?? match (true) {
+            self::rule($name) !== null => 'fraudulent',
+            $name === self::DECLINE_WHEN_ATTACHED => 'generic_decline',
+            default => self::decline($name),
+        };
     }
 
     /** With what a card is declined when it is attached to a customer. "You can't attach cards that simulate issuer declines" */

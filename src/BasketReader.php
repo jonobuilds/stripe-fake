@@ -26,12 +26,14 @@ final readonly class BasketReader
      * @param  array{}|null  $metadata  What a line without metadata shows.
      * @param  array<int, string>  $ids  Of the lines that were there before, by place.
      * @param  string|null  $wanted  The currency of everything. Null for that of the prices.
+     * @param  int  $first  The place of the first line in the request, for the errors.
      */
-    public function read(array $given, ?string $account, bool $isTrial = false, BasketKind $for = BasketKind::Checkout, ?array $metadata = [], array $ids = [], ?string $wanted = null): Basket
+    public function read(array $given, ?string $account, bool $isTrial = false, BasketKind $for = BasketKind::Checkout, ?array $metadata = [], array $ids = [], ?string $wanted = null, int $first = 0): Basket
     {
         $lines = $extras = [];
         $currency = null;
-        foreach (array_values($given) as $place => $one) {
+        foreach (array_values($given) as $position => $one) {
+            $place = $position + $first;
             $one = is_array($one) ? $one : [];
             $price = $this->price($one, $account, $place);
             if ($wanted !== null) {
@@ -48,10 +50,10 @@ final readonly class BasketReader
             $item = new InvoiceItem('', $price, $count, $isTrial && $price->recurring !== null ? 0 : $price->custom['preset'] ?? $price->total($count), $account);
             $item->description = $this->catalogue->nameOf($price);
             $item->taxRates = $this->rates($one['tax_rates'] ?? null, $account, "line_items[{$place}][tax_rates]");
-            $lines[] = $line = InvoiceLine::ofItem($item, $ids[$place] ?? null);
+            $lines[] = $line = InvoiceLine::ofItem($item, $ids[$position] ?? null);
             $adjustable = $one['adjustable_quantity'] ?? null;
             $extras[$line->id] = [
-                'adjustable_quantity' => is_array($adjustable) && ($adjustable['enabled'] ?? false) === true ? $adjustable + ['maximum' => 99, 'minimum' => 0] : null,
+                'adjustable_quantity' => is_array($adjustable) ? Basket::adjustment($adjustable) : null,
                 'metadata' => is_array($one['metadata'] ?? null) ? $one['metadata'] : $metadata,
             ];
         }

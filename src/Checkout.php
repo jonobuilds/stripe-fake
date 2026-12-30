@@ -19,7 +19,7 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
  */
 final class Checkout implements Deadlines, Endpoints
 {
-    use CheckoutChanges;
+    use CheckoutChanges, CheckoutUpdates;
 
     private const PATH = '/v1/checkout/sessions';
 
@@ -30,14 +30,14 @@ final class Checkout implements Deadlines, Endpoints
 
     /** Parameters that are no field of a session. */
     private const HANDLED = [
-        'customer_update', 'discounts', 'line_items', 'payment_intent_data', 'setup_intent_data', 'shipping_options', 'subscription_data',
+        'customer_update', 'discounts', 'excluded_payment_method_types', 'line_items', 'payment_intent_data', 'payment_method_configuration', 'payment_method_options', 'setup_intent_data', 'shipping_options', 'subscription_data',
     ];
 
     /** What the fake can pass on to the payment, the subscription and the setup. */
     private const PASSED_ON = [
-        'payment_intent_data' => ['application_fee_amount', 'capture_method', 'description', 'metadata', 'on_behalf_of', 'receipt_email', 'setup_future_usage', 'shipping', 'statement_descriptor_suffix', 'transfer_data', 'transfer_group'],
+        'payment_intent_data' => ['application_fee_amount', 'capture_method', 'description', 'metadata', 'on_behalf_of', 'receipt_email', 'setup_future_usage', 'shipping', 'statement_descriptor', 'statement_descriptor_suffix', 'transfer_data', 'transfer_group'],
         'subscription_data' => ['application_fee_percent', 'billing_cycle_anchor', 'billing_cycle_anchor_config', 'billing_mode', 'default_tax_rates', 'description', 'invoice_settings', 'metadata', 'on_behalf_of', 'proration_behavior', 'transfer_data', 'trial_end', 'trial_period_days', 'trial_settings'],
-        'setup_intent_data' => ['description', 'metadata'],
+        'setup_intent_data' => ['description', 'metadata', 'on_behalf_of'],
     ];
 
     private const ADDRESS = ['city', 'country', 'line1', 'line2', 'postal_code', 'state'];
@@ -66,6 +66,7 @@ final class Checkout implements Deadlines, Endpoints
         private readonly Accounts $accounts,
         private readonly CheckoutDates $dates,
         private readonly TaxRates $taxRates,
+        private readonly MethodConfigurations $offers,
     ) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -90,18 +91,6 @@ final class Checkout implements Deadlines, Endpoints
         Input::read($request, $version, 'GET '.self::PATH.'/{id}');
 
         return new Response(200, $this->find($id, $request)->toArray($version));
-    }
-
-    private function update(RecordedRequest $request, ApiVersion $version, string $id): Response
-    {
-        $given = Input::read($request, $version, 'POST '.self::PATH.'/{id}');
-        $session = $this->find($id, $request, 'session');
-        foreach (array_keys(array_diff_key($given, ['metadata' => true])) as $name) {
-            throw UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter");
-        }
-        $session->values = Input::merge($session->values, $given);
-
-        return new Response(200, $session->toArray($version));
     }
 
     private function expire(RecordedRequest $request, ApiVersion $version, string $id): Response
@@ -134,6 +123,7 @@ final class Checkout implements Deadlines, Endpoints
         $mode = $given['mode'] ?? null;
         $lines = is_array($given['line_items'] ?? null) ? $given['line_items'] : [];
         $this->ensureFits($given, $mode, $lines);
+        self::ensureDescriptors($request);
         $customer = is_string($given['customer'] ?? null) ? $given['customer'] : null;
         $known = $customer === null ? null : $this->vault->customer($customer, $request->account());
         if ($customer !== null && ($known === null || $known->isDeleted)) {
@@ -149,28 +139,32 @@ final class Checkout implements Deadlines, Endpoints
         $this->dates->ensurePossible($basket, $plan, $known?->now() ?? Clock::now());
         CheckoutDates::ensureFitsDiscounts($basket->discounts, $plan);
         $basket = $this->dates->shorten($basket, $plan, $known?->now() ?? Clock::now(), $request->account(), $billing, $version);
-        $shipping = $this->shipping->read($given['shipping_options'] ?? null, $request->account(), $basket->currency());
+        $shipping = $this->shipping->read($given['shipping_options'] ?? null, $request->account(), $basket->currency(), isReused: isset($own['payment_link']));
         $tax = $this->automaticTax($given, $request, $basket, $shipping, $known);
-        $cart = new Cart($given, ($shipping === [] ? $basket : $basket->sentWith($shipping[0]))->taxed($tax), $version);
+        $cart = new Cart($given, ($shipping === [] ? $basket : $basket->sentWith($shipping[0]))->taxed($tax), $version, CheckoutMethods::read($given, $request, $version, $this->offers, is_string($mode) ? $mode : '', $mode === 'setup' ? null : $basket->currency()));
         if ($cart->basket->custom() === null || $cart->basket->subtotal() > 0) { // The customer still has to choose what to pay.
             ChargeLimits::ensureTotal($cart->basket->total(), $cart->basket->currency(), $mode === 'subscription');
             if ($terms->amount !== null && $terms->amount > $cart->basket->total()) {
                 throw StripeError::rule('The transfer_data[amount] of a Checkout Session cannot be more than its total.'); // Checked in Stripe test mode on 2026-12-29.
             }
         }
+        $behalf = $cart->data('setup_intent_data')['on_behalf_of'] ?? null;
+        if (is_string($behalf)) {
+            $this->accounts->ensureExists($behalf, 'on_behalf_of', 'setup_intent_data[on_behalf_of]');
+        }
         $setup = $mode !== 'setup' ? null : $this->inside->make('POST /v1/setup_intents', [
             ...($customer === null ? [] : ['customer' => $customer]),
-            ...array_intersect_key($cart->data('setup_intent_data'), array_flip(self::PASSED_ON['setup_intent_data'])),
+            ...array_intersect_key($cart->data('setup_intent_data'), ['description' => 1, 'metadata' => 1]),
         ], $request->account(), $version);
         if ($setup !== null) {
-            $this->setups->showNoMethods($setup); // Checkout shows them itself.
+            $this->setups->askInCheckout($setup, $cart->methods->types, is_string($behalf) ? $behalf : null);
         }
 
         $id = 'cs_test_'.bin2hex(random_bytes(29));
         $session = new Record('checkout.session', $id, $request->account(), [
             ...$this->values($cart, $id, $known),
             ...$own,
-            'shipping_options' => array_map(fn (Record $rate): array => ['shipping_amount' => ShippingRates::amount($rate, $basket->currency()), 'shipping_rate' => $rate->id], $shipping),
+            'shipping_options' => self::shippingOptions($shipping, $basket->currency()),
             'setup_intent' => $setup,
         ]);
         $this->carts[$id] = $cart;
@@ -294,6 +288,9 @@ final class Checkout implements Deadlines, Endpoints
         if (! $isInside && ! isset($given['success_url'])) {
             throw StripeError::missingParameter('success_url');
         }
+        if (str_starts_with(is_string($given['ui_mode'] ?? null) ? $given['ui_mode'] : '', 'embedded') && is_array($given['permissions'] ?? null) && isset($given['permissions']['update_shipping_details'])) { // Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::refusedValue('permissions[update_shipping_details] is only for ui_mode=elements.', 'permissions[update_shipping_details]');
+        }
         if (isset($given['customer'], $given['customer_email'])) {
             throw StripeError::refusedValue('A Checkout Session takes a customer or a customer_email, not both.', 'customer');
         }
@@ -323,6 +320,21 @@ final class Checkout implements Deadlines, Endpoints
             $wanted = $customer->currency;
         }
         $basket = $this->reader->read($lines, $request->account(), isset($data['trial_period_days']) || isset($data['trial_end']), wanted: $wanted);
+        $this->ensureSellable($basket, $isPlan);
+        foreach ($basket->custom() === null ? [] : ['discounts', 'allow_promotion_codes'] as $name) {
+            if (isset($given[$name]) && $given[$name] !== false && $given[$name] !== []) { // Checked in Stripe test mode on 2026-12-29.
+                throw StripeError::refusedValue("A price whose amount the customer chooses takes no {$name}.", $name);
+            }
+        }
+        $discounts = $this->discounts->read(Parameters::ofPage($request), new Purchase($customer->id ?? '', $request->account(), $basket->currency(), $basket->subtotal(), Clock::now(), isInCheckout: true));
+        $rates = $this->reader->rates($data['default_tax_rates'] ?? null, $request->account(), 'subscription_data[default_tax_rates]');
+
+        return $basket->with(array_map(fn (Discount $discount): Discount => $discount->estimated(), $discounts), $rates, 0);
+    }
+
+    /** Whether the prices fit the mode. */
+    private function ensureSellable(Basket $basket, bool $isPlan): void
+    {
         foreach ($basket->items() as $place => $item) {
             if (! $isPlan && $item->price->recurring !== null) {
                 throw StripeError::refusedValue('mode=payment takes prices for one payment only. Use mode=subscription for a recurring price.', "line_items[{$place}]");
@@ -334,15 +346,6 @@ final class Checkout implements Deadlines, Endpoints
         if ($basket->hasOtherIntervals()) { // Checked in Stripe test mode on 2026-12-30.
             throw StripeError::refusedValue('Checkout takes recurring prices with the same interval and interval_count only.');
         }
-        foreach ($basket->custom() === null ? [] : ['discounts', 'allow_promotion_codes'] as $name) {
-            if (isset($given[$name]) && $given[$name] !== false && $given[$name] !== []) { // Checked in Stripe test mode on 2026-12-29.
-                throw StripeError::refusedValue("A price whose amount the customer chooses takes no {$name}.", $name);
-            }
-        }
-        $discounts = $this->discounts->read(Parameters::ofPage($request), new Purchase($customer->id ?? '', $request->account(), $basket->currency(), $basket->subtotal(), Clock::now(), isInCheckout: true));
-        $rates = $this->reader->rates($data['default_tax_rates'] ?? null, $request->account(), 'subscription_data[default_tax_rates]');
-
-        return $basket->with(array_map(fn (Discount $discount): Discount => $discount->estimated(), $discounts), $rates, 0);
     }
 
     /**
@@ -392,7 +395,10 @@ final class Checkout implements Deadlines, Endpoints
             'invoice_creation' => $mode !== 'payment' ? null : self::invoiceCreation($cart),
             'metadata' => $given['metadata'] ?? [],
             'payment_method_collection' => $given['payment_method_collection'] ?? ($mode === 'payment' ? 'if_required' : 'always'),
-            'payment_method_types' => $given['payment_method_types'] ?? ['card'],
+            ...($cart->methods->types->excluded === null ? [] : ['excluded_payment_method_types' => $cart->methods->types->excluded]),
+            'payment_method_configuration_details' => $cart->methods->types->configurationDetails(),
+            'payment_method_options' => $cart->methods->shown(),
+            'payment_method_types' => $cart->methods->types->types,
             'payment_status' => $mode === 'setup' ? 'no_payment_required' : 'unpaid',
             'phone_number_collection' => $given['phone_number_collection'] ?? ['enabled' => false],
             'status' => 'open',
@@ -587,7 +593,7 @@ final class Checkout implements Deadlines, Endpoints
     private function sentTo(Record $session, array $details): ?array
     {
         if (! isset($details['shipping'])) {
-            if ($this->requiresAddress && $session->map('shipping_address_collection') !== []) {
+            if ($this->requiresAddress && $this->carts[$session->id]->sentTo === null && $session->map('shipping_address_collection') !== []) {
                 throw new StripeFakeException("The page of the Checkout Session {$session->id} asks for a shipping address, so the customer cannot complete it without one. Give completes() the detail 'shipping'.");
             }
 
@@ -630,7 +636,7 @@ final class Checkout implements Deadlines, Endpoints
         $this->ensureChosen($session, $cart);
         $this->ensureTakesTaxId($session, $details);
         $billing = $this->billingDetails($session, $details);
-        $cart->sentTo = $this->sentTo($session, $details);
+        $cart->sentTo = $this->sentTo($session, $details) ?? $cart->sentTo;
         $this->findForTax($session, $cart, $details);
         $this->ensureStillValid($session, $cart);
         $this->ensureCanCharge($session, $cart);
@@ -702,17 +708,20 @@ final class Checkout implements Deadlines, Endpoints
         if (PaymentTypes::isSwitchedOff($type)) {
             throw new StripeFakeException("The page of the Checkout Session {$session->id} does not have the payment method type {$type}, because the test switched it off.");
         }
-        $named = $cart->given['payment_method_types'] ?? $cart->given['allowed_payment_method_types'] ?? null;
-        if (is_array($named) && ! in_array($type, $named, true)) {
-            throw new StripeFakeException("The page of the Checkout Session {$session->id} does not have the payment method type {$type}. It has ".implode(', ', array_filter($named, is_string(...))).'.');
+        if (! $cart->methods->offer($type)) {
+            throw new StripeFakeException("The page of the Checkout Session {$session->id} does not have the payment method type {$type}. It has ".implode(', ', $cart->methods->types->types).'.');
         }
         if ($type === PaymentTypes::CARD) {
+            $refusal = $cart->methods->refusal($name);
+
+            $refusal === null || throw new StripeFakeException("The page of the Checkout Session {$session->id} does not take {$name}, because {$refusal}.");
+
             return;
         }
         $mode = $session->text('mode');
         $isInvoiced = ($cart->data('invoice_creation')['enabled'] ?? false) === true;
         $usage = $mode === 'payment' ? $cart->data('payment_intent_data')['setup_future_usage'] ?? null : 'off_session';
-        $usage = is_string($usage) ? $usage : null;
+        $usage = $cart->methods->types->usage($type, is_string($usage) ? $usage : null);
         if (! $isAccount && $usage !== null && ! RedirectMethods::isUnknown($type, $usage) && (! in_array($usage, RedirectMethods::usages($type), true) || ($mode === 'subscription' && ! RedirectMethods::paysSubscriptions($type)))) {
             throw new StripeFakeException("The page of the Checkout Session {$session->id} does not have the payment method type {$type}, because it cannot be saved for later payments ".($mode === 'subscription' ? 'by subscriptions.' : "with {$usage}."));
         }
@@ -729,7 +738,7 @@ final class Checkout implements Deadlines, Endpoints
         }
         if ($mode !== 'setup') {
             try {
-                PaymentTypes::ensureTakes($type, $cart->basket->currency(), ($cart->data('payment_intent_data')['capture_method'] ?? null) === 'manual' ? 'manual' : 'automatic');
+                PaymentTypes::ensureTakes($type, $cart->basket->currency(), $cart->methods->types->captureMethod($type, ($cart->data('payment_intent_data')['capture_method'] ?? null) === 'manual' ? 'manual' : 'automatic'));
             } catch (StripeError $error) {
                 throw new StripeFakeException("The page of the Checkout Session {$session->id} does not have the payment method type {$type}. {$error->getMessage()}");
             }
@@ -787,7 +796,13 @@ final class Checkout implements Deadlines, Endpoints
      */
     public function decline(string $id, string $declineCode, array $details = []): void
     {
-        $this->attempt($id, 'pm_card_visa', $details, fn (PaymentIntent $payment) => $this->payments->decline($payment, $declineCode));
+        $this->attempt($id, 'pm_card_visa', $details, function (PaymentIntent $payment) use ($declineCode): void {
+            $card = $this->vault->card($payment->paymentMethod);
+            if ($card !== null && $payment->types->wantAuthentication($card)) { // Its bank acknowledges that first. Checked in Stripe test mode on 2026-12-30.
+                $this->payments->askOnPage($payment, $card);
+            }
+            $this->payments->decline($payment, $declineCode);
+        });
     }
 
     /**
@@ -870,13 +885,19 @@ final class Checkout implements Deadlines, Endpoints
         return $session->text('mode') !== 'setup' && ($basket->total() > 0 || ($basket->custom() !== null && $basket->subtotal() === 0)); // Still to be chosen.
     }
 
+    /** Whether the bank asks the customer who they are because the session wants it. Another card passes without a question. Checked in Stripe test mode on 2026-12-30. */
+    public function wantsAnswer(string $id, string $testCard): bool
+    {
+        return $this->carts[$id]->methods->types->asksToAuthenticate() && TestCards::isEnrolled($testCard);
+    }
+
     /** @return list<string> The types of payment method that the page offers and the fake can complete it with. When the session names none, only the most common. */
     public function waysToPay(string $id): array
     {
         $session = $this->open($id);
 
         $cart = $this->carts[$id];
-        $isNamed = isset($cart->given['payment_method_types']) || isset($cart->given['allowed_payment_method_types']);
+        $isNamed = $cart->methods->types->namedBy !== null;
 
         return array_values(array_filter([PaymentTypes::CARD, ...PaymentTypes::debits(), ...($isNamed ? RedirectMethods::types() : RedirectMethods::COMMON)], function (string $type) use ($session, $id): bool {
             try {
@@ -932,6 +953,7 @@ final class Checkout implements Deadlines, Endpoints
             [$card->expiryMonth, $card->expiryYear] = $typed;
         }
         $card->billingDetails = RedirectMethods::details($card->type(), $billing);
+        $card->allowRedisplay = $session->text('mode') === 'setup' ? 'always' : 'limited'; // Checked in Stripe test mode on 2026-12-30.
         $card->bank = $card->type() === 'fpx' ? 'maybank2u' : null;
 
         return $card;
@@ -1042,12 +1064,14 @@ final class Checkout implements Deadlines, Endpoints
             'amount' => $cart->basket->total(),
             'currency' => $cart->basket->currency(),
             ...($customer === null ? [] : ['customer' => $customer]),
-            ...$data,
+            ...array_diff_key($data, ['statement_descriptor' => 1]),
             ...($cart->sentTo === null ? [] : ['shipping' => $cart->sentTo]),
             ...($isPlan ? ['capture_method' => 'automatic', 'description' => 'Subscription creation', 'setup_future_usage' => 'off_session'] : []), // Checked in Stripe test mode on 2026-12-29.
         ], $session->account, $cart->version);
         $payment = $this->payments->onAnyAccount($id) ?? throw new StripeFakeException("The payment {$id} is gone.");
         $payment->automaticPaymentMethods = null; // Checkout shows the methods itself.
+        $payment->types = $payment->types->ofSession($cart->methods->types);
+        $payment->statementDescriptor = is_string($data['statement_descriptor'] ?? null) ? $data['statement_descriptor'] : null;
         $payment->amountDetails = $isPlan ? [] : self::amountDetails($payment, $cart);
 
         return $payment;
@@ -1056,7 +1080,7 @@ final class Checkout implements Deadlines, Endpoints
     /** @return array<string, mixed> */
     private static function amountDetails(PaymentIntent $payment, Cart $cart): array
     {
-        return $payment->captureMethod === 'manual' ? [] : [
+        return $payment->captureFor(PaymentTypes::CARD) === 'manual' ? [] : [
             'shipping' => ['amount' => $cart->basket->shipping, 'from_postal_code' => null, 'to_postal_code' => null],
             'tax' => ['total_tax_amount' => $cart->basket->details()['amount_tax']],
         ];
@@ -1171,6 +1195,7 @@ final class Checkout implements Deadlines, Endpoints
         $subscription->defaultPaymentMethod = $card?->id;
         $subscription->shared = $this->sharedRevenue($data, $session->account);
         $subscription->keepsCard = true;
+        $subscription->cardOptions = array_intersect_key($cart->methods->types->wantedFor(PaymentTypes::CARD), ['request_three_d_secure' => 1]) ?: null;
         $subscription->taxRates = $cart->basket->rates;
         $subscription->automaticTax = $cart->basket->automaticTax;
         $subscription->discounts = $this->discountsOf($cart, $customer);
@@ -1207,7 +1232,7 @@ final class Checkout implements Deadlines, Endpoints
 
             return [];
         }
-        $asks = $card !== null && TestCards::onPage($card->testCard, false)->outcome === Outcome::RequiresAction;
+        $asks = $card !== null && ($cart->methods->types->wantAuthentication($card) || TestCards::onPage($card->testCard, false)->outcome === Outcome::RequiresAction);
         $this->trySetup($session, $cart, $card, new PlannedOutcome($asks ? Outcome::RequiresAction : Outcome::Succeeds));
         if ($asks) {
             (new BrowserSetup($this->setups, $session->text('setup_intent') ?? ''))->completesAuthentication();

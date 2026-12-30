@@ -249,6 +249,32 @@ final readonly class Parameters
         };
     }
 
+    /**
+     * Whether the customer is not there to authenticate a payment: true, or the kind of payment. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/payment_intents/create#create_payment_intent-off_session
+     */
+    public function isOffSession(): bool
+    {
+        return match ($this->notEmpty('off_session')) {
+            'true', 'one_off', 'recurring' => true,
+            null, 'false' => false,
+            default => throw StripeError::refusedValue('off_session is true, false, one_off or recurring.', 'off_session'),
+        };
+    }
+
+    /**
+     * One of the values that Stripe takes, for a parameter of which the fake knows them all.
+     *
+     * @param  list<string>  $allowed
+     */
+    public function choice(string $name, array $allowed): ?string
+    {
+        $value = $this->notEmpty($name);
+
+        return $value === null || in_array($value, $allowed, true) ? $value : throw StripeError::refusedValue("{$this->name($name)} is one of ".implode(', ', $allowed).'.', $this->name($name));
+    }
+
     /** @param  list<string>  $allowed */
     public function oneOf(string $name, array $allowed): ?string
     {

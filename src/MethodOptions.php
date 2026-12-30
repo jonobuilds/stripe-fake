@@ -30,7 +30,7 @@ final class MethodOptions
     private const USED_UP = ['card' => ['cvc_token', 'three_d_secure'], 'paypal' => ['risk_correlation_id']];
 
     /** What only makes sense while a payment is confirmed. */
-    private const WHEN_CONFIRMING = ['cvc_token', 'network', 'three_d_secure'];
+    private const WHEN_CONFIRMING = ['cvc_token', 'network', 'stored_credential_usage', 'three_d_secure'];
 
     /** Between how many days from now a debit can be asked for. */
     private const TARGET = [3, 15];
@@ -69,6 +69,22 @@ final class MethodOptions
                 $options['installments'] = array_replace($before[$type]['installments'], $options['installments']);
             }
             $all[$type] = array_filter(array_replace($before[$type] ?? [], self::filled($type, $options)), fn (mixed $value): bool => $value !== null);
+        }
+
+        return $all;
+    }
+
+    /**
+     * What a Checkout Session says about them, for its payment or its setup.
+     *
+     * @param  array<string, array<string, mixed>>  $wanted
+     * @return array<string, array<string, mixed>>
+     */
+    public static function ofSession(array $wanted): array
+    {
+        $all = [];
+        foreach ($wanted as $type => $options) {
+            $all[$type] = self::filled($type, $options);
         }
 
         return $all;

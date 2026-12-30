@@ -57,6 +57,9 @@ final class SetupIntent
     /** What the customer agreed to, when a bank account is saved. */
     public ?string $mandate = null;
 
+    /** The account that it is for, which only Checkout sets. */
+    public ?string $onBehalfOf = null;
+
     /** @var array<string, mixed>|null How the customer agreed to it, when the request said so. */
     public ?array $acceptance = null;
 
@@ -165,7 +168,7 @@ final class SetupIntent
             'mandate' => $this->mandate,
             'metadata' => (object) $this->metadata,
             'next_action' => $this->nextAction,
-            'on_behalf_of' => null,
+            'on_behalf_of' => $this->onBehalfOf,
             'payment_method' => $this->paymentMethod,
             'payment_method_configuration_details' => $this->subscription === null ? $this->types->configurationDetails() : null,
             'payment_method_options' => $this->types->options(isSetup: true),
