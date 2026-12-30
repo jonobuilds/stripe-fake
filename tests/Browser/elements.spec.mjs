@@ -278,7 +278,7 @@ test('says what an application does wrong', async ({page, app, fake}) => {
     expect(await thrown(`await stripe.handleCardAction('${payment.client_secret}')`)).toContain('does not require manual server-side confirmation');
     expect(await thrown("stripe.elements({mode: 'payment', amount: 100, currency: 'usd', paymentMethodTypes: ['card']})")).toContain('allowedPaymentMethodTypes');
     expect(await thrown("stripe.elements({mode: 'payment', currency: 'usd'})")).toContain('amount should be a number');
-    expect(await thrown('await stripe.createSource()')).toContain('does not support stripe.createSource()');
+    expect(await thrown('await stripe.createSource()')).toBe('VersionError: Unsupported on version [endive]: stripe.createSource');
     expect(await page.evaluate(() => Stripe('pk_test_shop').retrievePaymentIntent('pi_1_secret_2'))).toMatchObject({error: {type: 'invalid_request_error', code: 'resource_missing'}});
 });
 
@@ -294,7 +294,7 @@ test('pays with a payment method by its ID, and without one says what is missing
         ];
     }, payment.client_secret);
     expect(card.error).toMatchObject({code: 'payment_intent_incompatible_payment_method', payment_intent: {id: payment.id}});
-    expect(nothing.error).toMatchObject({code: 'payment_intent_unexpected_state', message: 'A processing error occurred.', payment_intent: {id: payment.id}});
+    expect(nothing.error).toMatchObject({code: 'payment_intent_unexpected_state', message: 'A processing error occurred.', shouldRetry: false, payment_intent: {id: payment.id}});
     expect(paid.paymentIntent.status).toBe('succeeded');
 });
 

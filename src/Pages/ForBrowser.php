@@ -61,7 +61,7 @@ final class ForBrowser
         if (is_array($shown[$problem] ?? null)) {
             $shown[$problem] = self::explained($shown[$problem]);
             if (is_array($refused)) {
-                $shown[$problem] += ['payment_method' => $refused] + ($problem === 'last_payment_error' ? ['payment_method_type' => $refused['type'] ?? null] : []);
+                $shown[$problem] += ['payment_method' => self::method(Library::named($refused)) + ['shared_payment_granted_token' => null]] + ($problem === 'last_payment_error' ? ['payment_method_type' => $refused['type'] ?? null] : []);
             }
         }
 
@@ -76,6 +76,9 @@ final class ForBrowser
      */
     public static function error(array $error): array
     {
+        if (is_array($error['payment_method'] ?? null)) {
+            $error['payment_method'] = self::method(Library::named($error['payment_method'])) + ['shared_payment_granted_token' => null];
+        }
         if (is_array($error['payment_intent'] ?? null)) {
             $error['payment_intent'] = self::payment(Library::named($error['payment_intent']), $error['payment_method'] ?? null);
         }
@@ -83,6 +86,7 @@ final class ForBrowser
             $error['setup_intent'] = self::setup(Library::named($error['setup_intent']), $error['payment_method'] ?? null);
         }
         $code = $error['code'] ?? null;
+        $lacksMethod = $code === 'payment_intent_unexpected_state' && is_array($error['payment_intent'] ?? null) && ($error['payment_intent']['status'] ?? null) === 'requires_payment_method';
         $message = match (true) {
             ($error['decline_code'] ?? null) === 'insufficient_funds' => 'Your card has insufficient funds. Try a different card.',
             ($error['message'] ?? null) === 'Your card was declined.' => 'Your card has been declined.',
@@ -94,7 +98,7 @@ final class ForBrowser
             $error['message'] = $message;
         }
 
-        return self::explained($error) + ($code === 'card_declined' ? ['shouldRetry' => false] : []);
+        return self::explained($error) + ($code === 'card_declined' || $lacksMethod ? ['shouldRetry' => false] : []);
     }
 
     /**

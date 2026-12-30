@@ -719,7 +719,7 @@
         _state() {
             const {empty, complete, error} = super._state();
 
-            return {...(error ? {error} : {}), empty, complete, country: this._fields[0].value.slice(0, 2), bankName: /^DE\d\d37040044/.test(this._fields[0].value.replace(/\s/g, '')) ? 'COMMERZBANK' : ''};
+            return {error, value: undefined, empty, complete, country: this._fields[0].value.slice(0, 2), bankName: /^DE\d\d37040044/.test(this._fields[0].value.replace(/\s/g, '')) ? 'COMMERZBANK' : ''};
         }
     }
 
@@ -999,8 +999,9 @@
             const map = this._panels?.[this._active]?.map ?? {};
             if (this._chosen) {
                 const method = this._saved.find((one) => one.id === this._chosen);
+                const {tax_id: _, ...details} = method.billing_details;
 
-                return {collapsed: false, empty: false, complete: true, value: {type: method.type, payment_method: {id: method.id, billing_details: method.billing_details, type: method.type, customer: method.customer}}};
+                return {collapsed: false, empty: false, complete: true, value: {type: method.type, payment_method: {id: method.id, billing_details: details, type: method.type}}};
             }
             const typed = Object.entries(map).filter(([name]) => name !== 'country').every(([, field]) => field.value === '');
             const details = {
@@ -1821,7 +1822,7 @@
         /** What names the ways to pay has another name since endive. */
         _checkTypes(options) {
             if (RELEASE === 'endive' && options.paymentMethodTypes !== undefined) {
-                refuse('Stripe.js endive takes allowedPaymentMethodTypes in place of paymentMethodTypes.');
+                refuse('Invalid value for elements(): `paymentMethodTypes` is no longer supported in this version of Stripe.js. Use `allowedPaymentMethodTypes` or Dynamic Payment Methods instead.');
             }
         }
 
@@ -2946,7 +2947,12 @@
     }
     for (const [names, reason] of Object.entries(UNSUPPORTED)) {
         for (const name of names.split(' ')) {
-            StripeFake.prototype[name] = () => refuse(`stripe-fake does not support stripe.${name}(), ${reason}.`);
+            StripeFake.prototype[name] = () => {
+                if (RELEASE === 'endive' && name === 'createSource') {
+                    throw Object.assign(new Error(`Unsupported on version [${RELEASE}]: stripe.${name}`), {name: 'VersionError'});
+                }
+                refuse(`stripe-fake does not support stripe.${name}(), ${reason}.`);
+            };
         }
     }
 

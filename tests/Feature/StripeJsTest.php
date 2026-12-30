@@ -156,7 +156,9 @@ it('gives a page the errors that Stripe has for customers', function () {
 
     expect($declined)->toMatchArray(['message' => 'Your card has been declined.', 'shouldRetry' => false, 'doc_url' => 'https://stripe.com/docs/error-codes/card-declined'])
         ->and($declined['request_log_url'])->toStartWith('https://dashboard.stripe.com/')
-        ->and($declined['payment_intent']['last_payment_error']['payment_method']['type'])->toBe('card')
+        ->and($declined['payment_intent']['last_payment_error']['payment_method'])->toBe($declined['payment_method'])
+        ->and($declined['payment_method'])->toHaveKey('shared_payment_granted_token')->not->toHaveKey('metadata')
+        ->and($declined['payment_method']['card'])->not->toHaveKey('fingerprint')
         ->and($declined['payment_intent']['last_payment_error'])->toMatchArray(['message' => 'Your card was declined.', 'payment_method_type' => 'card'])
         ->and($unknown)->toMatchArray(['code' => 'resource_missing', 'message' => "No such payment_intent: 'pi_unknown'"])
         ->and($again)->toMatchArray(['code' => 'payment_intent_unexpected_state', 'message' => 'A processing error occurred.']);
