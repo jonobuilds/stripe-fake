@@ -138,7 +138,7 @@ final class OutboundPayments implements Endpoints
         $error = match (true) {
             $method->is('archived') => ['payout_method_archived', 'Error returned when the payout method in the OutboundPayment/OutboundTransfer request is archived and invalid.'],
             $method->text('type') === 'card' && ! $method->is('is_debit') => ['card_payout_method_not_supported', 'Error returned when the provided Card payout method is not eligible for outbound payment or outbound transfer.'],
-            $method->text('type') === 'card' && $method->number('exp_year') * 100 + $method->number('exp_month') < (int) gmdate('Ym') => ['payout_method_expired', 'Error returned when the provided payout method is expired.'],
+            $method->text('type') === 'card' && $method->number('exp_year') * 100 + $method->number('exp_month') < (int) gmdate('Ym', Clock::now()) => ['payout_method_expired', 'Error returned when the provided payout method is expired.'],
             self::isAbroad($account, $method) => ['invalid_payout_method_country', 'Error returned when the payout method country does not match the recipient account country.'],
             $method->text('country') === 'US' && $method->text('payments') !== 'eligible' => ['payout_method_disabled', 'Error returned when the payout method in the OutboundPayment/OutboundTransfer request is disabled and needs to be enabled via OutboundSetupIntent.'],
             default => null,

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake\Pages;
 
+use JonoBuilds\StripeFake\Clock;
 use JonoBuilds\StripeFake\Outcome;
 use JonoBuilds\StripeFake\RedirectMethods;
 use JonoBuilds\StripeFake\Server\Answer;
@@ -31,7 +32,7 @@ final class CardForm
             throw new Refused('Type the month and year in which the card expires, such as 12/34.');
         }
         $year = (int) $date[2] < 100 ? 2000 + (int) $date[2] : (int) $date[2];
-        if ($year * 12 + (int) $date[1] < (int) date('Y') * 12 + (int) date('n')) {
+        if ($year * 12 + (int) $date[1] < (int) date('Y', Clock::now()) * 12 + (int) date('n', Clock::now())) {
             throw new Refused('This card has expired. Type a date in the future, such as 12/34.');
         }
         if (preg_match('/^\d{3,4}$/', Html::text($form, 'cvc')) !== 1) {

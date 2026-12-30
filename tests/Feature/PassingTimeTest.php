@@ -5,6 +5,7 @@ declare(strict_types=1);
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Time;
+use JonoBuilds\StripeFake\Tests\Version;
 
 /* Nothing here was compared with Stripe as a whole. Each step is the one of a test clock or of a helper, which were. */
 
@@ -346,3 +347,51 @@ it('follows the clock of the application', function () {
     $this->fake->timePasses('1 day');
     expect(stripe()->customers->create()->created)->toBe(strtotime('2025-03-02 09:00 UTC'));
 });
+
+// Checked in Stripe test mode on 2026-12-30, with the minutes that it takes there.
+it('pays out by itself on the days of the schedule', function () {
+    $this->fake->paysOutAutomatically();
+    paid(); // On a Thursday.
+    $this->fake->timePasses('12 days');
+    $payout = stripe()->payouts->all()->data[0];
+
+    expect([$payout->amount, $payout->automatic, $payout->status, $payout->reconciliation_status, $payout->description])->toBe([10000, true, 'paid', 'completed', 'STRIPE PAYOUT'])
+        ->and(sentAt('payout.created'))->toBe('2026-01-22 00:30')
+        ->and(sentAt('payout.reconciliation_completed'))->toBe('2026-01-22 00:30')
+        ->and(sentAt('payout.paid'))->toBe('2026-01-22 00:36')
+        ->and(array_keys((array) $this->fake->lastEvent('payout.updated')->decoded()->data->previous_attributes))->toBe(['trace_id'])
+        ->and(stripe()->balanceTransactions->all(['payout' => $payout->id])->data)->toHaveCount(2)
+        ->and(stripe()->balance->retrieve()->available[0]->amount)->toBe(0);
+});
+
+it('leaves the balance alone without that', function () {
+    paid();
+    $this->fake->timePasses('1 month');
+
+    expect(stripe()->payouts->all()->data)->toBe([])->and(stripe()->balance->retrieve()->available[0]->amount)->toBe(10000);
+});
+
+// https://docs.stripe.com/connect/manage-payout-schedule
+it('follows the payout schedule of a connected account', function (array $schedule, string $day) {
+    $account = $this->fake->connectAccount(country: 'GB')->id;
+    stripe()->accounts->update($account, ['settings' => ['payouts' => ['schedule' => $schedule]]]);
+    $this->fake->paysOutAutomatically($account);
+    stripe()->paymentIntents->create(confirmed(), ['stripe_account' => $account]);
+    $this->fake->timePasses('3 months');
+
+    expect(sentAt('payout.created'))->toBe($day);
+})->with([
+    'every week' => [['interval' => 'weekly', 'weekly_anchor' => 'friday'], '2026-01-23 00:30'],
+    'every month' => [['interval' => 'monthly', 'monthly_anchor' => 31], '2026-01-31 00:30'],
+    'by hand' => [['interval' => 'manual'], 'never'],
+]);
+
+// https://docs.stripe.com/payouts/minimum-balances-for-automatic-payouts
+it('keeps the balance that the account wants to keep', function () {
+    stripe()->balanceSettings->update(['payments' => ['payouts' => ['minimum_balance_by_currency' => ['gbp' => 4000], 'schedule' => ['interval' => 'weekly', 'weekly_payout_days' => ['tuesday']]]]]);
+    $this->fake->paysOutAutomatically();
+    paid();
+    $this->fake->timePasses('3 weeks');
+
+    expect(sentAt('payout.created'))->toBe('2026-01-27 00:30')->and(stripe()->payouts->all()->data[0]->amount)->toBe(6000);
+})->skip(fn () => Version::isBefore('2025-09-30.clover'), 'The balance settings came with 2025-09-30.clover.');

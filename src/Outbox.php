@@ -46,8 +46,8 @@ final class Outbox
             }
             foreach ($endpoints as $endpoint) {
                 $from = ($endpoint->map('delivery')['connect'] ?? false) === true ? '@accounts' : '@self';
-                if (self::wants($endpoint, $event) && self::isFrom([$from], $endpoint, $event)) {
-                    $due[] = self::to($endpoint, $event, $endpoint->text('url'), $endpoint->map('delivery')['secret'] ?? null);
+                if (self::wants($endpoint, $event) && ! self::isLater($event, $endpoint->text('api_version')) && self::isFrom([$from], $endpoint, $event)) {
+                    $due[] = self::to($endpoint, $event->in($endpoint->text('api_version')), $endpoint->text('url'), $endpoint->map('delivery')['secret'] ?? null);
                 }
             }
         }
@@ -56,12 +56,32 @@ final class Outbox
                 $isPing = $event->type === 'v2.core.event_destination.ping';
                 if ($isPing ? self::isAbout($destination, $event) : self::wants($destination, $event) && self::isFrom($destination->map('events_from'), $destination, $event)) {
                     $endpoint = $destination->map('webhook_endpoint');
-                    $due[] = self::to($destination, $event, $endpoint['url'] ?? null, $endpoint['signing_secret'] ?? null);
+                    $due[] = self::to($destination, $takesThin($destination) ? $event : $event->in($destination->text('snapshot_api_version')), $endpoint['url'] ?? null, $endpoint['signing_secret'] ?? null);
                 }
             }
         }
 
         return $due;
+    }
+
+    /** @return list<ApiVersion> In which versions events are delivered. The fake does not know those before 2023-08-16, and uses that of the request instead. */
+    public function versions(): array
+    {
+        $versions = [];
+        foreach ([...$this->library->everywhere('webhook_endpoint'), ...$this->library->everywhere('v2.core.event_destination')] as $endpoint) {
+            $version = ApiVersion::tryFrom($endpoint->text('api_version') ?? $endpoint->text('snapshot_api_version') ?? '');
+            if ($version !== null && self::isEnabled($endpoint)) {
+                $versions[$version->value] = $version;
+            }
+        }
+
+        return array_values($versions);
+    }
+
+    /** Whether an endpoint with this API version gets no such event: https://docs.stripe.com/changelog/acacia/2024-10-28/refund-webhook-update */
+    private static function isLater(WebhookEvent $event, ?string $version): bool
+    {
+        return str_starts_with($event->type, 'refund.') && ApiVersion::tryFrom((string) $version)?->isBefore(ApiVersion::October2024) === true;
     }
 
     /** "If your destination has been disabled or deleted when we attempt a retry, we prevent future retries of that event." */
