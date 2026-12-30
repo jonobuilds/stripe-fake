@@ -17,7 +17,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - Raising the hold after a part of it was captured, and `request_incremental_authorization` or `request_overcapture` without `capture_method=manual`. Stripe does not say what happens then.
 - Multicapture or a raised hold for a [shared payment token](/guide/shared-payments) of an AI agent, for the same reason.
 - Bank accounts and cards other than [Stripe's test ones](https://docs.stripe.com/testing), so that no real number ends up in a test.
-- Saving `crypto` and `payto` with `usage=on_session`, and a later payment above the limit of a PayTo mandate at a renewal. Stripe does not document either.
+- Saving `crypto` with `usage=on_session`. Stripe does not document it.
 - What Klarna makes of `on_demand` and `subscriptions`. Stripe does not show it.
 - Resolving a shared payment token for another payment processor, which gets the number of a real card, and Link Agent Wallet.
 
@@ -96,7 +96,8 @@ Most of the fake was compared with Stripe test mode, on every [API version that 
 - payments that stay `processing`, except direct debits
 - what the pages of the local server do, beyond the methods of the fake that they use: Connect onboarding, the dashboard of a connected account, and in the customer portal everything but cancelling and changing a plan
 - [payment methods that open a page](/guide/payment-methods#klarna-ideal-and-others-that-open-a-page) after the customer has gone there, for [some of them](/reference/unconfirmed#payment-methods-that-open-a-page)
-- `alma`, `boleto`, `grabpay`, `konbini`, `mobilepay`, `paynow`, `paypay`, `payto`, `promptpay`, `sequra` and `swish`, and direct debits in Australia and New Zealand
+- `boleto`, `promptpay`, `sequra` and `swish`, direct debits in New Zealand and bank transfers in Mexican pesos, because Stripe refused them in every account used for the comparison
+- refunds of payments by `konbini` and of bank transfers in yen, because Stripe asks the customer by email and does not send such emails from a sandbox
 - refunds that fail later, for other payments than by card
 - connected accounts made with `/v1/accounts`, and the fees and transfers of subscriptions, invoices, Checkout and quotes. Those of payments, and accounts below `/v2`, were compared
 - reviews, which no test card opens
