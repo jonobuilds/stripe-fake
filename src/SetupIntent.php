@@ -89,10 +89,11 @@ final class SetupIntent
         $this->nextAction = null;
     }
 
-    public function requireAction(?string $returnUrl): void
+    /** @param  array<string, mixed>|null  $action  What the customer has to do, unless it is to authenticate a card. */
+    public function requireAction(?string $returnUrl, ?array $action = null): void
     {
         $this->status = 'requires_action';
-        $this->nextAction = NextAction::authenticate($this->id, $returnUrl);
+        $this->nextAction = $action ?? NextAction::authenticate($this->id, $returnUrl);
     }
 
     /**

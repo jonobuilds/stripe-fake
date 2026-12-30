@@ -551,6 +551,18 @@ final class StripeError extends Exception
      *
      * @link https://docs.stripe.com/changelog/2023-08-16/automatic-payment-methods
      */
+    /** A payment without the customer, or one that saves a payment method, before the customer agreed to it. Checked in Stripe test mode on 2026-12-30. */
+    public static function missingMandate(string $type, ?string $code = null): self
+    {
+        return self::invalidRequest(400, $code, "A payment method of type {$type} can only be used without the customer after they agreed to a mandate. Send mandate_data when you save it.");
+    }
+
+    /** This type cannot be saved, or not in this way. Checked in Stripe test mode on 2026-12-30. */
+    public static function cannotSave(string $type, string $usage, ?string $code, ?string $param = null): self
+    {
+        return self::invalidRequest(400, $code, "A payment method of type {$type} cannot be saved for {$usage}.", $param);
+    }
+
     public static function missingReturnUrl(): self
     {
         return self::invalidRequest(400, null, 'A return_url is required, because the payment methods may redirect the customer. '
@@ -941,6 +953,10 @@ final class StripeError extends Exception
      */
     public static function firstPaymentFailed(PaymentIntent $payment, PaymentMethod $card, ApiVersion $version): self
     {
+        if ($payment->status === 'requires_confirmation') { // With a type such as revolut_pay. Checked in Stripe test mode on 2026-12-30.
+            return self::missingReturnUrl();
+        }
+
         return new self(402, $payment->status === 'requires_action' ? [
             'type' => 'card_error',
             'code' => 'subscription_payment_intent_requires_action',

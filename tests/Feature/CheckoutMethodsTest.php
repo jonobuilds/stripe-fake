@@ -108,7 +108,8 @@ it('says what a page does not have', function (Closure $open, string $method, st
     'a card where it names another type' => [fn () => pageFor(['klarna']), 'pm_card_visa', 'card'],
     'another currency' => [fn () => pageFor([]), 'pm_sepaDebit_success_de', 'eur'],
     'something unknown' => [fn () => pageFor([]), 'pm_bacsDebit_nope', 'pm_bacsDebit_nope'],
-    'Klarna for a plan' => [fn () => planPageFor(['card', 'klarna']), 'klarna', 'mode=subscription'],
+    'EPS for a plan' => [fn () => planPageFor(['card', 'eps']), 'eps', 'by subscriptions'],
+    'BLIK for a plan' => [fn () => planPageFor(['card', 'blik']), 'blik', 'mandate'],
     'an invoice by direct debit' => [fn () => pageFor(['bacs_debit'], extra: ['customer' => customer(), 'invoice_creation' => ['enabled' => true]]), 'pm_bacsDebit_success', 'invoice_creation'],
 ]);
 

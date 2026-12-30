@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 /**
- * What a customer agrees to before their bank account is debited.
+ * What a customer agrees to before their bank account is debited, or before a payment method such as PayPal is charged without them.
  *
  * @internal
  *
@@ -16,8 +16,8 @@ final class Mandate
     /** Checks what a request says about it. Nothing of it is ever shown. */
     public static function read(Parameters $params, ?string $type): void
     {
-        if ($type === null || ! PaymentTypes::isDebit($type)) {
-            throw $params->unsupported('mandate_data with a payment method that is not a bank account');
+        if ($type === null || (! PaymentTypes::isDebit($type) && RedirectMethods::usages($type) === [])) {
+            throw $params->unsupported('mandate_data with a payment method that is no bank account and cannot be saved');
         }
         if ($type === PaymentTypes::BACS) {
             // Only a page of Stripe can ask for a Bacs mandate, unless Stripe allows your account more. Checked in Stripe test mode on 2026-12-29.
@@ -26,6 +26,10 @@ final class Mandate
         $acceptance = $params->nested('mandate_data', ['customer_acceptance'])->nested('customer_acceptance', ['accepted_at', 'offline', 'online', 'type']);
         $acceptance->required('type');
         if ($acceptance->oneOf('type', ['offline', 'online']) === 'offline') {
+            if ($type === PaymentTypes::ACSS) { // Checked in Stripe test mode on 2026-12-30.
+                throw StripeError::refusedValue('A mandate for acss_debit cannot be accepted offline.', $acceptance->name('type'));
+            }
+
             return;
         }
         if (! $acceptance->has('online')) {

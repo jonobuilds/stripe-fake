@@ -8,6 +8,7 @@ use Closure;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use LogicException;
+use Throwable;
 
 /**
  * The PaymentIntent endpoints and the rules that Stripe documents for them.
@@ -75,7 +76,7 @@ final class PaymentIntents implements Deadlines, Endpoints
             'metadata', 'payment_method_types', 'receipt_email', 'statement_descriptor_suffix', 'transfer_group',
             'confirm', 'off_session', 'payment_method', 'return_url', 'customer', 'setup_future_usage',
             'application_fee_amount', 'on_behalf_of', 'transfer_data',
-            'allowed_payment_method_types', 'mandate_data', 'payment_method_data', 'payment_method_options', 'shipping',
+            'allowed_payment_method_types', 'mandate', 'mandate_data', 'payment_method_data', 'payment_method_options', 'shipping',
         ]);
 
         $shared = $this->sharedTokens->named($params, $request->account());
@@ -110,10 +111,10 @@ final class PaymentIntents implements Deadlines, Endpoints
 
         $confirm = $params->boolean('confirm');
         if ($confirm) {
-            $this->ensureReturnUrl($payment, $params);
+            $this->ensureReady($payment, $payment->types, $params);
         }
         $this->ensureChargeable($amount, $currency, $params, $request->account());
-        foreach ($confirm ? [] : ['mandate_data', 'off_session', 'return_url'] as $name) {
+        foreach ($confirm ? [] : ['mandate', 'mandate_data', 'off_session', 'return_url'] as $name) {
             if ($params->has($name)) {
                 throw StripeError::onlyWhenConfirming($name);
             }
@@ -144,7 +145,7 @@ final class PaymentIntents implements Deadlines, Endpoints
     {
         $sent = $request;
         $request = $this->tokens->replace($request, 'payment_intent');
-        $params = Parameters::read($request, $version, self::CONFIRM, ['mandate_data', 'off_session', 'payment_method', 'payment_method_data', 'payment_method_options', 'return_url', 'setup_future_usage', 'shipping']);
+        $params = Parameters::read($request, $version, self::CONFIRM, ['mandate', 'mandate_data', 'off_session', 'payment_method', 'payment_method_data', 'payment_method_options', 'return_url', 'setup_future_usage', 'shipping']);
         $payment = $this->find($id, $request);
 
         // https://docs.stripe.com/payments/paymentintents/lifecycle
@@ -165,8 +166,8 @@ final class PaymentIntents implements Deadlines, Endpoints
         }
 
         $shared = $this->sharedTokens->named($params, $payment->account);
-        $this->ensureReturnUrl($payment, $params);
         $types = $payment->types->with($params);
+        $this->ensureReady($payment, $types, $params);
         $types->ensureFor($params, $payment->currency, $payment->captureMethod, $payment->customer);
         $shipping = ShippingDetails::read($params, $payment->shipping);
         $usage = $this->futureUsage($params) ?? $payment->setupFutureUsage;
@@ -412,9 +413,8 @@ final class PaymentIntents implements Deadlines, Endpoints
             $method = $this->vault->makeCard($name ?? 'pm_card_visa', $payment->account);
             $payment->types = $payment->types->including($method->type());
             PaymentTypes::ensureTakes($method->type(), $payment->currency, $payment->captureMethod);
-            if ($method->type() === 'p24') {
-                $method->billingDetails = new BillingDetails(['email' => 'customer@example.com']);
-            }
+            $method->billingDetails = RedirectMethods::details($method->type(), $method->billingDetails);
+            $method->bank = $method->type() === 'fpx' ? 'maybank2u' : null;
             $method->isUsed = true;
             $payment->paymentMethod = $method->id;
         }
@@ -426,6 +426,11 @@ final class PaymentIntents implements Deadlines, Endpoints
     {
         $method = $this->cardFor($payment);
         $error = RedirectMethods::refusal($method->type());
+        if (RedirectMethods::isVoucher($method->type())) { // Nobody paid it in time. Checked in Stripe test mode on 2026-12-30.
+            $payment->status = 'processing';
+            $payment->nextAction = null;
+            $this->events->payment($payment);
+        }
         $this->vault->wasDeclined($method->id);
         RedirectMethods::leavesCharge($method->type()) ? $payment->decline($error, $method) : $payment->fail($error);
     }
@@ -444,8 +449,14 @@ final class PaymentIntents implements Deadlines, Endpoints
         }
         $this->vault->ensureUsable($payment->paymentMethod);
         $this->ensureCardFeatures($payment);
-        $this->cardFor($payment)->isApproved = true;
-        $payment->authorise($this->cardFor($payment));
+        $method = $this->cardFor($payment);
+        $method->isApproved = true;
+        $account = $payment->setupFutureUsage === null ? null : RedirectMethods::accountOf($method->type());
+        $saved = $account === null ? null : $this->vault->saveAccountOf($method, $account, (string) $payment->setupFutureUsage, $payment->customer);
+        $payment->authorise($method);
+        if ($saved !== null) {
+            $saved->generatedFrom = ['charge' => (string) $payment->latestCharge?->id];
+        }
         $this->group($payment);
         $this->saveCard($payment);
         if ($payment->captureMethod !== 'manual') {
@@ -736,13 +747,21 @@ final class PaymentIntents implements Deadlines, Endpoints
         $card = $this->cardFor($payment);
         $chosen = $this->confirmations->take();
         if (! PaymentTypes::isCard($card->type())) {
-            if ($chosen !== null && ! ($chosen->plannedBy === '' && PaymentTypes::isDebit($card->type()))) { // Checkout has no plan of the test.
+            $isSaved = RedirectMethods::isKnown($card->type());
+            if ($isSaved && $chosen?->plannedBy === '') { // The customer approves it while the page of Checkout is open.
+                $payment->requireAction(null, NextAction::leave($card->type(), $payment->id, 'https://checkout.stripe.com'));
+                $this->events->payment($payment);
+                $this->succeed($payment);
+
+                return false;
+            }
+            if ($chosen !== null && ! $isSaved && ! ($chosen->plannedBy === '' && PaymentTypes::isDebit($card->type()))) {
                 throw $params->unsupported("nextConfirmation() with a payment by {$card->type()}");
             }
             match (true) {
                 $card->type() === PaymentTypes::CASH => $this->askForTransfer($payment, $params),
                 PaymentTypes::isDebit($card->type()) => $this->debit($payment, $card),
-                default => $this->redirect($payment, $card, $isOffSession, $returnUrl, $params),
+                default => $this->redirect($payment, $card, $chosen, $isOffSession, $isByStripe, $returnUrl, $params),
             };
 
             return false;
@@ -773,6 +792,11 @@ final class PaymentIntents implements Deadlines, Endpoints
         $this->useForInvoice($payment, $card);
         if (PaymentTypes::isDebit($card->type())) {
             $this->collectFromBank($payment, $card, $chosen);
+
+            return true;
+        }
+        if (RedirectMethods::isKnown($card->type())) {
+            $this->collectSaved($payment, $card, $chosen);
 
             return true;
         }
@@ -822,6 +846,18 @@ final class PaymentIntents implements Deadlines, Endpoints
         } else {
             $this->succeed($payment);
         }
+    }
+
+    /** Stripe charges a payment method such as PayPal for a renewal. */
+    private function collectSaved(PaymentIntent $payment, PaymentMethod $method, ?PlannedOutcome $chosen): void
+    {
+        if ($method->setUpFor !== 'off_session') {
+            throw new StripeFakeException("The customer has not agreed to payments by {$method->type()} without them, so {$method->id} cannot pay a renewal. Save it first, for example with browserSetup()->saves('{$method->type()}').");
+        }
+        $this->lastAttempted = $payment;
+        $payment->isUnattended = true;
+        $this->chargeLater($payment, $method, $chosen, fn (string $what): StripeFakeException => new StripeFakeException("stripe-fake does not support {$what}."));
+        $this->events->payment($payment);
     }
 
     /** The money is on its way. When the test wants the renewal to fail, the days until the bank says no go by at once. */
@@ -879,17 +915,57 @@ final class PaymentIntents implements Deadlines, Endpoints
         }
     }
 
-    /** The customer goes to the page of the provider. What they do there is up to browser(). */
-    private function redirect(PaymentIntent $payment, PaymentMethod $method, bool $isOffSession, ?string $returnUrl, Parameters $params): void
+    /**
+     * The customer goes on somewhere else. What they do there is up to browser(). Without them, only one that they agreed to can be charged.
+     *
+     * @link https://docs.stripe.com/payments/paypal/set-up-future-payments
+     */
+    private function redirect(PaymentIntent $payment, PaymentMethod $method, ?PlannedOutcome $chosen, bool $isOffSession, bool $isByStripe, ?string $returnUrl, Parameters $params): void
     {
-        if ($isOffSession) {
-            throw $params->unsupported("off_session with {$method->type()}");
-        }
-        if ($payment->setupFutureUsage !== null) {
-            throw $params->unsupported("setup_future_usage with {$method->type()}");
-        }
+        $type = $method->type();
         $this->lastAttempted = $payment;
-        $payment->requireAction($returnUrl);
+        $isAgreed = $method->setUpFor === 'off_session';
+        if ($isByStripe && ! $isAgreed) { // Checked in Stripe test mode on 2026-12-30.
+            if ($type === 'paypal') { // Only for PayPal does Stripe open the page without a return_url.
+                $payment->requireAction(null, NextAction::leave($type, $payment->id, null));
+
+                return;
+            }
+            if ($isOffSession && $payment->invoice?->isAttempted === true) {
+                throw StripeError::missingMandate($type);
+            }
+            $payment->status = 'requires_confirmation';
+
+            return;
+        }
+        if ($isOffSession) {
+            if (! $isAgreed) {
+                throw StripeError::missingMandate($type); // Checked in Stripe test mode on 2026-12-30.
+            }
+            $this->chargeLater($payment, $method, $chosen, $params->unsupported(...));
+
+            return;
+        }
+        if ($chosen !== null) {
+            throw $params->unsupported("nextConfirmation() with a payment by {$type} while the customer is there");
+        }
+        $payment->requireAction($returnUrl, NextAction::leave($type, $payment->id, $returnUrl));
+    }
+
+    /**
+     * A saved payment method is charged without the customer.
+     *
+     * @param  Closure(string): Throwable  $unsupported
+     */
+    private function chargeLater(PaymentIntent $payment, PaymentMethod $method, ?PlannedOutcome $chosen, Closure $unsupported): void
+    {
+        if ($chosen === null || $chosen->outcome === Outcome::Succeeds) {
+            $this->succeed($payment);
+        } elseif ($chosen->outcome === Outcome::Declines && $chosen->code === 'generic_decline') {
+            $payment->decline(RedirectMethods::declineLater($method->type()), $method);
+        } else {
+            throw $unsupported("this outcome for a payment by {$method->type()}, which has no authentication and no decline codes. Use a generic decline");
+        }
     }
 
     /**
@@ -1013,7 +1089,7 @@ final class PaymentIntents implements Deadlines, Endpoints
 
             return;
         }
-        if ($payment->setupFutureUsage !== null) {
+        if ($payment->setupFutureUsage !== null && $card?->generatedAccount === null) {
             $this->vault->save($payment->paymentMethod, $payment->setupFutureUsage, $payment->customer);
         }
     }
@@ -1054,7 +1130,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         $given = $params->string('payment_method');
         $data = null;
         if ($params->has('payment_method_data')) {
-            $data = $params->nested('payment_method_data', ['billing_details', 'type']);
+            $data = $params->nested('payment_method_data', ['billing_details', 'fpx', 'type']);
             $data->required('type');
             $given = $given === null ? $data->oneOf('type', [PaymentTypes::CASH, ...RedirectMethods::types()]) : throw $params->unsupported('payment_method_data together with payment_method');
         }
@@ -1071,7 +1147,9 @@ final class PaymentIntents implements Deadlines, Endpoints
                 default => $this->vault->makeRedirect($given, $payment->account, $data, $version),
             };
             if ($payment->invoice !== null) {
-                self::ensurePaysInvoices($method, $params);
+                if (! RedirectMethods::isKnown($method->type()) || $payment->setupFutureUsage !== null) { // An invoice that was sent can be paid in more ways.
+                    self::ensurePaysInvoices($method, $params);
+                }
                 if ($method->isUnverified()) {
                     throw $params->unsupported('paying an invoice from a bank account that waits for microdeposits');
                 }
@@ -1095,33 +1173,85 @@ final class PaymentIntents implements Deadlines, Endpoints
         }
     }
 
-    /** The fake knows how invoices are paid by card and by bank debit. */
+    /** The fake knows how invoices are paid by card, by bank debit and by what can be saved, such as PayPal. */
     public static function ensurePaysInvoices(PaymentMethod $method, Parameters $params): void
     {
-        if ($method->type() !== PaymentTypes::CARD && ! PaymentTypes::isDebit($method->type())) {
+        $type = $method->type();
+        if ($type !== PaymentTypes::CARD && ! RedirectMethods::paysSubscriptions($type) && (! PaymentTypes::isDebit($type) || $type === PaymentTypes::ACSS)) {
             throw $params->unsupported("paying an invoice with a payment method of type {$method->type()}");
         }
     }
 
-    /** What a payment method needs before anything changes. Checked in Stripe test mode on 2026-12-29. */
-    private function ensureReturnUrl(PaymentIntent $payment, Parameters $params): void
+    /** What a payment method needs before anything changes. Checked in Stripe test mode on 2026-12-29, and what saving one needs on 2026-12-30. */
+    private function ensureReady(PaymentIntent $payment, PaymentTypes $types, Parameters $params): void
     {
         $type = $this->typeIn($payment, $params);
-        if ($type !== null && RedirectMethods::isKnown($type)) {
-            if (($payment->automaticPaymentMethods['allow_redirects'] ?? null) === 'never') {
-                throw $params->unsupported("{$type} with automatic_payment_methods[allow_redirects]=never");
+        $usage = $params->string('setup_future_usage') ?? $payment->setupFutureUsage;
+        $isOffSession = $params->boolean('off_session');
+        $method = $this->vault->card($params->string('payment_method') ?? $payment->paymentMethod);
+        if ($type !== null && RedirectMethods::isKnown($type) && $type !== RedirectMethods::LINK && $payment->sharedToken === null) {
+            RedirectMethods::ensureOptions($type, $types->wantedFor($type));
+            if (! $isOffSession && RedirectMethods::needsReturnUrl($type)) {
+                if (($payment->automaticPaymentMethods['allow_redirects'] ?? null) === 'never') {
+                    throw $params->unsupported("{$type} with automatic_payment_methods[allow_redirects]=never");
+                }
+                if (! $params->has('return_url')) {
+                    throw StripeError::missingReturnUrl();
+                }
             }
-            if (! $params->has('return_url')) {
-                throw StripeError::missingReturnUrl();
+            if ($usage !== null) {
+                self::ensureSaves($type, $usage, $params);
+                if ($usage === 'off_session' && $method?->setUpFor !== 'off_session' && ! $params->has('mandate_data') && RedirectMethods::needsMandate($type)) {
+                    throw StripeError::missingMandate($type, 'parameter_missing');
+                }
             }
         }
-        $usage = $params->string('setup_future_usage') ?? $payment->setupFutureUsage;
-        if ($type === PaymentTypes::SEPA && $usage !== null && ! $params->has('mandate_data') && $this->vault->card($params->string('payment_method') ?? $payment->paymentMethod)?->setUpFor === null) {
+        if ($type === PaymentTypes::SEPA && $usage !== null && ! $params->has('mandate_data') && $method?->setUpFor === null) {
             throw StripeError::refusedValue('Saving a payment method of type sepa_debit needs mandate_data.');
         }
-        if (! $params->boolean('off_session')) {
+        if ($type === PaymentTypes::ACSS) {
+            $this->ensureCanadianMandate($method, $types, $params);
+        }
+        if (! $isOffSession) {
             AutomaticPaymentMethods::ensureReturnUrl($payment->automaticPaymentMethods, $params);
         }
+    }
+
+    /** @link https://docs.stripe.com/payments/acss-debit#mandates Every debit names what the customer agreed to. Checked in Stripe test mode on 2026-12-30. */
+    private function ensureCanadianMandate(?PaymentMethod $method, PaymentTypes $types, Parameters $params): void
+    {
+        $mandate = $params->string('mandate');
+        if ($mandate !== null) {
+            if ($mandate !== $method?->mandate) {
+                throw StripeError::refusedValue("The mandate {$mandate} does not belong to this payment method.", 'mandate');
+            }
+
+            return;
+        }
+        if (! isset($types->wantedFor(PaymentTypes::ACSS)['mandate_options'])) {
+            throw StripeError::refusedValue('A payment by acss_debit needs the ID of a mandate, or payment_method_options[acss_debit][mandate_options].');
+        }
+        if (! $params->has('mandate_data')) {
+            throw StripeError::missingMandate(PaymentTypes::ACSS);
+        }
+    }
+
+    /** What Stripe refuses when a payment asks to save a type that cannot be saved in this way. Checked in Stripe test mode on 2026-12-30. */
+    private static function ensureSaves(string $type, string $usage, Parameters $params): void
+    {
+        if (RedirectMethods::isSavedOtherwise($type)) {
+            throw $params->unsupported("setup_future_usage with {$type}, which has a mandate of its own,");
+        }
+        $usages = RedirectMethods::usages($type);
+        if (in_array($usage, $usages, true)) {
+            return;
+        }
+
+        throw match (true) {
+            $usages !== [], $usage === 'on_session' && in_array($type, ['afterpay_clearpay', 'pay_by_bank'], true) => StripeError::cannotSave($type, $usage, 'payment_intent_invalid_parameter'),
+            in_array($type, ['alipay', 'wero'], true) => StripeError::cannotSave($type, $usage, null),
+            default => StripeError::cannotSave($type, $usage, null, 'setup_future_usage'),
+        };
     }
 
     /**
@@ -1171,11 +1301,18 @@ final class PaymentIntents implements Deadlines, Endpoints
         return $this->payments;
     }
 
-    /** Nobody took the money that is on hold. What happens after a part of it was taken is not documented, so such a payment stays as it is. */
+    /** Nobody paid a voucher in time, or took the money that is on hold. What happens after a part of it was taken is not documented, so such a payment stays as it is. */
     public function deadlines(): array
     {
         $all = [];
         foreach ($this->payments as $payment) {
+            $end = $payment->status === 'requires_action' ? NextAction::voucherEnds($payment->nextAction) : null;
+            if ($end !== null) {
+                $all[] = [$end, function () use ($payment): void {
+                    $this->refuse($payment);
+                    $this->announce($payment);
+                }];
+            }
             if ($payment->status === 'requires_capture' && $payment->amountReceived === 0 && $payment->latestCharge !== null) {
                 $all[] = [$payment->latestCharge->created + Charge::TIME_TO_CAPTURE, fn () => $this->expire($payment, $this->events->version())];
             }

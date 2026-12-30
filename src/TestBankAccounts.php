@@ -9,7 +9,8 @@ use stdClass;
 /**
  * The bank accounts that Stripe has for tests, and what a payment method or a charge says about them.
  *
- * Checked in Stripe test mode on 2026-12-28, and those of Bacs and SEPA on 2026-12-29.
+ * Checked in Stripe test mode on 2026-12-28, those of Bacs and SEPA on 2026-12-29, and those of Canada on 2026-12-30. Of those of Australia
+ * and New Zealand only the payment method was checked. How their payments go follows the documentation.
  *
  * @internal
  *
@@ -23,12 +24,18 @@ final class TestBankAccounts
         PaymentTypes::BANK_ACCOUNT => 'pm_usBankAccount_success',
         PaymentTypes::BACS => 'pm_bacsDebit_success',
         PaymentTypes::SEPA => 'pm_sepaDebit_success_de',
+        PaymentTypes::ACSS => 'pm_acssDebit_success',
+        PaymentTypes::AU_BECS => 'pm_auBecsDebit_success',
+        PaymentTypes::NZ_BANK_ACCOUNT => 'pm_nzBankAccount_success',
     ];
 
     /** It waits for microdeposits. By itself it fails a few seconds later, but until then they can be confirmed. */
     private const UNVERIFIED = 'pm_usBankAccount_failMicrodeposits';
 
-    private const KINDS = ['pm_usBankAccount_' => PaymentTypes::BANK_ACCOUNT, 'pm_bacsDebit_' => PaymentTypes::BACS, 'pm_sepaDebit_' => PaymentTypes::SEPA];
+    private const KINDS = [
+        'pm_usBankAccount_' => PaymentTypes::BANK_ACCOUNT, 'pm_bacsDebit_' => PaymentTypes::BACS, 'pm_sepaDebit_' => PaymentTypes::SEPA,
+        'pm_acssDebit_' => PaymentTypes::ACSS, 'pm_auBecsDebit_' => PaymentTypes::AU_BECS, 'pm_nzBankAccount_' => PaymentTypes::NZ_BANK_ACCOUNT,
+    ];
 
     /** The last four digits, and why a debit fails days later. */
     private const ACCOUNTS = [
@@ -41,6 +48,23 @@ final class TestBankAccounts
         'pm_bacsDebit_success' => ['2345', null],
         'pm_bacsDebit_debitNotAuthorized' => ['3335', 'debit_not_authorized'],
         'pm_bacsDebit_insufficientFunds' => ['2227', 'insufficient_funds'],
+        'pm_acssDebit_success' => ['6789', null],
+        'pm_acssDebit_accountClosed' => ['1113', 'bank_cannot_process'],
+        'pm_acssDebit_debitNotAuthorized' => ['3335', 'bank_cannot_process'],
+        'pm_acssDebit_insufficientFunds' => ['2227', 'insufficient_funds'],
+        'pm_acssDebit_noAccount' => ['1116', 'bank_cannot_process'],
+        'pm_auBecsDebit_success' => ['3456', null],
+        'pm_auBecsDebit_successDelayed' => ['3456', null],
+        'pm_auBecsDebit_accountClosed' => ['1113', 'account_closed'],
+        'pm_auBecsDebit_debitNotAuthorized' => ['3335', 'debit_not_authorized'],
+        'pm_auBecsDebit_noAccount' => ['1116', 'no_account'],
+        'pm_auBecsDebit_referToCustomer' => ['2227', 'refer_to_customer'],
+        'pm_auBecsDebit_referToCustomerDelayed' => ['2227', 'refer_to_customer'],
+        'pm_nzBankAccount_success' => ['0000', null],
+        'pm_nzBankAccount_debitNotAuthorized' => ['5555', 'debit_not_authorized'],
+        'pm_nzBankAccount_insufficientFunds' => ['2222', 'insufficient_funds'],
+        'pm_nzBankAccount_noAccount' => ['1111', 'no_account'],
+        'pm_nzBankAccount_referToCustomer' => ['8888', 'refer_to_customer'],
     ];
 
     /** The names of SEPA accounts end in one of these: the bank, the branch, and the last four digits of the account that works and of the one that fails. */
@@ -52,6 +76,9 @@ final class TestBankAccounts
         'nl' => ['RABO', '', '5264', '4300'], 'no' => ['8601', '', '7947', '7948'], 'pt' => ['0002', '0123', '0154', '0155'],
     ];
 
+    /** The end of each account number in New Zealand. */
+    private const NZ_SUFFIXES = ['0000' => '010', '1111' => '016', '2222' => '027', '5555' => '059', '8888' => '000'];
+
     /** What fails with each kind of SEPA account. */
     private const SEPA_RESULTS = ['success' => null, 'failed' => 'incorrect_account_holder_name', 'insufficientFunds' => 'insufficient_funds', 'mandateRevoked' => 'debit_not_authorized'];
 
@@ -60,14 +87,20 @@ final class TestBankAccounts
         PaymentTypes::BANK_ACCOUNT => ['account_closed' => 'R02', 'debit_not_authorized' => 'R05', 'insufficient_funds' => 'R01', 'no_account' => 'R03'],
         PaymentTypes::BACS => ['debit_not_authorized' => '4', 'insufficient_funds' => '0'],
         PaymentTypes::SEPA => ['debit_not_authorized' => 'MD01', 'incorrect_account_holder_name' => 'RR01', 'insufficient_funds' => 'AM04'],
+        PaymentTypes::ACSS => ['insufficient_funds' => 'Non-sufficient funds'],
     ];
+
+    /** Canadian banks have one code for several problems, and the network tells them apart. */
+    private const CANADIAN_CODES = ['pm_acssDebit_accountClosed' => '3', 'pm_acssDebit_debitNotAuthorized' => 'R05', 'pm_acssDebit_noAccount' => '5'];
 
     private const MESSAGES = [
         'account_closed' => 'The bank account was closed.',
+        'bank_cannot_process' => 'The bank of the customer could not process this payment.',
         'debit_not_authorized' => 'The customer has told their bank that they did not agree to this payment.',
         'incorrect_account_holder_name' => 'The payment attempt failed.',
         'insufficient_funds' => 'The bank account does not have enough money.',
         'no_account' => 'There is no such bank account.',
+        'refer_to_customer' => 'The bank refused the debit. Ask the customer to talk to their bank.',
     ];
 
     public static function isKnown(string $name): bool
@@ -106,22 +139,27 @@ final class TestBankAccounts
     public static function failure(string $name): array
     {
         $type = self::type($name);
-        $problem = self::problem($name) ?? 'insufficient_funds';
+        $problem = self::problem($name) ?? ($type === PaymentTypes::AU_BECS ? 'refer_to_customer' : 'insufficient_funds');
 
         return [
             'type' => 'card_error',
-            // Only this one has another code in the error of the payment than in the charge.
-            'code' => $problem === 'incorrect_account_holder_name' ? 'payment_intent_payment_attempt_failed' : $problem,
+            // Only these two have another code in the error of the payment than in the charge.
+            'code' => in_array($problem, ['bank_cannot_process', 'incorrect_account_holder_name'], true) ? 'payment_intent_payment_attempt_failed' : $problem,
             'decline_code' => 'generic_decline',
             'failure_code' => $problem,
             'message' => self::MESSAGES[$problem],
-            'network_decline_code' => self::NETWORK_CODES[$type][$problem],
+            ...array_filter(['network_decline_code' => self::CANADIAN_CODES[$name] ?? self::NETWORK_CODES[$type][$problem] ?? null], is_string(...)),
             'payment_method_type' => $type,
         ];
     }
 
     public static function billingDetails(string $name): BillingDetails
     {
+        foreach (['pm_acssDebit_' => 'acssDebit', 'pm_auBecsDebit_' => 'auBecsDebit', 'pm_nzBankAccount_' => 'nzBankAccount'] as $start => $kind) {
+            if (str_starts_with($name, $start)) {
+                return new BillingDetails(['email' => "{$kind}GeneratorTest+".substr($name, strlen($start)).'@stripe.com', 'name' => "Created from {$name}"]);
+            }
+        }
         [$email, $address] = match (self::type($name)) {
             PaymentTypes::BACS => ['bacsDebitGeneratorTest+'.substr($name, strlen('pm_bacsDebit_')).'@stripe.com', ['country' => 'GB', 'postal_code' => 'AB12 3CD']],
             PaymentTypes::SEPA => ['sepaDebitGeneratorTest+'.substr($name, strlen('pm_sepaDebit_')).'@stripe.com', ['country' => 'IE', 'postal_code' => '12345']],
@@ -135,8 +173,8 @@ final class TestBankAccounts
     public static function method(PaymentMethod $account): array
     {
         return self::details($account) + match (self::type($account->testCard)) {
-            PaymentTypes::BACS => [],
-            PaymentTypes::SEPA => ['generated_from' => ['charge' => null, 'setup_attempt' => null]],
+            PaymentTypes::ACSS, PaymentTypes::AU_BECS, PaymentTypes::BACS, PaymentTypes::NZ_BANK_ACCOUNT => [],
+            PaymentTypes::SEPA => ['generated_from' => $account->generatedFrom + ['charge' => null, 'setup_attempt' => null]],
             default => ['financial_connections_account' => null, 'networks' => ['preferred' => 'ach', 'supported' => ['ach']], 'status_details' => new stdClass],
         };
     }
@@ -152,7 +190,7 @@ final class TestBankAccounts
 
         return self::details($account) + ['mandate' => $mandate] + (self::type($account->testCard) === PaymentTypes::BANK_ACCOUNT
             ? ['payment_reference' => $isOver ? $reference : null]
-            : ['expected_debit_date' => date('Y-m-d', $created), 'payment_reference' => $reference]);
+            : ['expected_debit_date' => date('Y-m-d', $created), ...(in_array(self::type($account->testCard), [PaymentTypes::AU_BECS, PaymentTypes::NZ_BANK_ACCOUNT], true) ? [] : ['payment_reference' => $reference])]);
     }
 
     /** @return array<string, mixed> */
@@ -172,6 +210,16 @@ final class TestBankAccounts
         }
         if (self::type($name) === PaymentTypes::BACS) {
             return ['fingerprint' => $account->fingerprint(), 'last4' => self::ACCOUNTS[$name][0], 'sort_code' => '108800']; // Stripe's own sort code for tests.
+        }
+
+        $last4 = self::ACCOUNTS[$name][0] ?? '';
+        switch (self::type($name)) { // Stripe's own banks for tests.
+            case PaymentTypes::ACSS:
+                return ['bank_name' => 'STRIPE TEST BANK', 'fingerprint' => $account->fingerprint(), 'institution_number' => '000', 'last4' => $last4, 'transit_number' => '11000'];
+            case PaymentTypes::AU_BECS:
+                return ['bsb_number' => '000000', 'fingerprint' => $account->fingerprint(), 'last4' => $last4];
+            case PaymentTypes::NZ_BANK_ACCOUNT:
+                return ['account_holder_name' => null, 'bank_code' => '11', 'bank_name' => 'STRIPE TEST BANK', 'branch_code' => '0000', 'last4' => $last4, 'suffix' => self::NZ_SUFFIXES[$last4] ?? '000'];
         }
 
         return [

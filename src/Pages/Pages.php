@@ -134,19 +134,23 @@ final readonly class Pages
     {
         $name = $of instanceof PaymentIntent ? 'payment_intent' : 'setup_intent';
         $shown = $of->toArray($this->events->version());
+        $type = $of instanceof PaymentIntent ? $this->payments->methodOf($of)?->type() ?? 'card' : $this->setups->typeOf($of);
         $back = Html::text($shown, 'next_action.redirect_to_url.return_url');
-        if ($back === '') {
+        $back = $back === '' ? Html::text($shown, 'next_action.alipay_handle_redirect.return_url') : $back;
+        if ($of->status !== 'requires_action' || ($back === '' && ! RedirectMethods::isKnown($type))) {
             return Html::say('There is nothing to approve', 'The status is '.$of->status.'.');
         }
-        $type = $of instanceof PaymentIntent ? $this->payments->methodOf($of)?->type() ?? 'card' : 'card';
         if ($method !== 'POST') {
-            return CardForm::approve(RedirectMethods::isKnown($type) ? $type : 'card', $of instanceof PaymentIntent ? 'To pay: '.Html::money($of->amount, $of->currency) : 'To save it for later payments.');
+            return CardForm::approve(RedirectMethods::isKnown($type) ? $type : 'card', $of instanceof PaymentIntent ? 'To pay: '.Html::money($of->amount, $of->currency) : 'To save it for later payments.', takesMoney: $of instanceof PaymentIntent);
         }
         $browser = $of instanceof PaymentIntent ? new Browser($this->payments, $of->id) : new BrowserSetup($this->setups, $of->id);
         try {
             Html::text($form, 'do') === 'approve' ? $browser->completesAuthentication() : $browser->failsAuthentication();
         } catch (StripeFakeException $problem) {
             return Html::say('This does not work', $problem->getMessage());
+        }
+        if ($back === '') { // The customer paid in an app or with a code, so there is no page to go back to.
+            return Html::say(Html::text($form, 'do') === 'approve' ? 'Approved' : 'Refused', 'Your application learns it from a webhook, or when it looks the payment up.');
         }
         $address = explode('#', $back, 2)[0];
         $fragment = substr($back, strlen($address));

@@ -15,7 +15,7 @@ final readonly class BillingDetails
 {
     private const ADDRESS = ['city', 'country', 'line1', 'line2', 'postal_code', 'state'];
 
-    private const CONTACT = ['email', 'name', 'phone'];
+    private const CONTACT = ['email', 'name', 'phone', 'tax_id'];
 
     /**
      * @param  array<string, string>  $contact
@@ -23,12 +23,13 @@ final readonly class BillingDetails
      */
     public function __construct(private array $contact = [], private array $address = []) {}
 
-    public function with(Parameters $params): self
+    /** @param  bool  $hasTaxId  Whether the type of the payment method takes a tax_id, which Stripe otherwise refuses. */
+    public function with(Parameters $params, bool $hasTaxId = false): self
     {
         if (! $params->has('billing_details')) {
             return $this;
         }
-        $given = $params->nested('billing_details', [...self::CONTACT, 'address']);
+        $given = $params->nested('billing_details', [...array_diff(self::CONTACT, $hasTaxId ? [] : ['tax_id']), 'address']);
         $email = $given->string('email');
         if ($email !== null && $email !== '' && filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
             throw StripeError::invalidEmail($email, $given->name('email'));
@@ -44,6 +45,32 @@ final readonly class BillingDetails
         return ($this->contact['email'] ?? '') === '' ? null : $this->contact['email'];
     }
 
+    public function taxId(): ?string
+    {
+        return $this->contact['tax_id'] ?? null;
+    }
+
+    /** Whether it has this part, such as name or address. */
+    public function has(string $name): bool
+    {
+        return $name === 'address' ? $this->address !== [] : ($this->contact[$name] ?? '') !== '';
+    }
+
+    /**
+     * With made-up values for the parts that are missing.
+     *
+     * @param  list<string>  $names
+     */
+    public function filled(array $names): self
+    {
+        $made = ['email' => 'customer@example.com', 'name' => 'Jenny Rosen', 'phone' => '+351911111111', 'tax_id' => '000.000.000-00'];
+
+        return new self(
+            $this->contact + array_intersect_key($made, array_flip($names)),
+            $this->address === [] && in_array('address', $names, true) ? ['city' => 'City', 'country' => 'GB', 'line1' => 'Test line1', 'postal_code' => 'AB12 3CD'] : $this->address,
+        );
+    }
+
     /** @return array<string, string> */
     public function address(): array
     {
@@ -56,7 +83,6 @@ final readonly class BillingDetails
         return [
             'address' => $this->address + array_fill_keys(self::ADDRESS, null),
             ...$this->contact + array_fill_keys(self::CONTACT, null),
-            'tax_id' => null,
         ];
     }
 

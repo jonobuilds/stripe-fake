@@ -32,6 +32,18 @@ final class PaymentMethod
     /** The customer approved a payment with it on the page of the provider. */
     public bool $isApproved = false;
 
+    /** The bank that the customer named, for fpx. */
+    public ?string $bank = null;
+
+    /** What the customer agreed to when it was saved. */
+    public ?string $mandate = null;
+
+    /** The bank account that Stripe saved instead of it, as for iDEAL. */
+    public ?string $generatedAccount = null;
+
+    /** @var array<string, string> The charge or the attempt of a setup that this bank account was made from. */
+    public array $generatedFrom = [];
+
     /** Its customer was deleted. It still names that customer, but it can only be detached. */
     public bool $isOrphaned = false;
 

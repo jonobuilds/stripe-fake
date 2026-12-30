@@ -98,7 +98,7 @@ final class Vault
     }
 
     /**
-     * A payment method for which the customer goes to another page.
+     * A payment method that the customer uses somewhere else, such as on another page.
      *
      * @param  Parameters  $params  Which can have billing_details.
      */
@@ -107,11 +107,14 @@ final class Vault
         if (! Specification::has('payment_method', $type, $version)) {
             throw $params->unsupported("the payment method type {$type}, which this API version does not know,");
         }
-        $details = (new BillingDetails)->with($params);
-        if ($type === 'p24' && $details->email() === null) {
-            throw StripeError::missingParameter($params->nested('billing_details', null)->name('email')); // Checked in Stripe test mode on 2026-12-29.
+        if ($type === RedirectMethods::LINK) {
+            throw StripeError::refusedValue('A payment method of type link cannot be made directly. The customer uses Link on a page of Stripe or with Stripe.js.'); // Checked in Stripe test mode on 2026-12-30.
         }
+        $details = (new BillingDetails)->with($params, hasTaxId: in_array($type, ['boleto', 'pix'], true));
+        RedirectMethods::ensureDetails($type, $details, $params);
+        $bank = $type === 'fpx' ? $params->nested('fpx', ['bank'])->required('bank') : null;
         $method = $this->makeCard($type, $account);
+        $method->bank = $bank;
         $method->billingDetails = $details;
 
         return $method;
@@ -127,7 +130,7 @@ final class Vault
         if (TestCards::isKnown($id) || TestBankAccounts::isKnown($id)) {
             return $this->makeCard($id, $account);
         }
-        if (preg_match('/^pm_(?!card_|usBankAccount_|bacsDebit_|sepaDebit_)/', $id) !== 1) {
+        if (preg_match('/^pm_(?!card_|usBankAccount_|bacsDebit_|sepaDebit_|acssDebit_|auBecsDebit_|nzBankAccount_)/', $id) !== 1) {
             throw $params->unsupported("the payment method '{$id}'");
         }
         $card = $this->card($id);
@@ -190,8 +193,9 @@ final class Vault
         if ($card->type() === PaymentTypes::CASH) {
             throw $params->unsupported('attaching a payment method for customer_balance');
         }
-        if (RedirectMethods::isKnown($card->type())) {
-            throw $params->unsupported("attaching a payment method of type {$card->type()}");
+        // Checked in Stripe test mode on 2026-12-30.
+        if (RedirectMethods::isKnown($card->type()) && $card->setUpFor === null && ! RedirectMethods::isAttachedDirectly($card->type())) {
+            throw StripeError::refusedValue("A payment method of type {$card->type()} cannot be attached to a customer".(RedirectMethods::usages($card->type()) === [] || RedirectMethods::accountOf($card->type()) !== null ? '.' : ' before it was set up. Use a SetupIntent or setup_future_usage.'));
         }
         if ($card->customer === $customer) {
             return; // Nothing changes. Checked in Stripe test mode on 2026-12-28.
@@ -269,6 +273,19 @@ final class Vault
                 $this->events->record('payment_method.attached', $card);
             }
         }
+    }
+
+    /** Saves the bank account that Stripe learns from a payment by iDEAL or Bancontact, for debits by SEPA. @link https://docs.stripe.com/payments/ideal/set-up-payment */
+    public function saveAccountOf(PaymentMethod $method, string $name, string $usage, ?string $customer): PaymentMethod
+    {
+        $account = $this->makeCard($name, $method->account);
+        $account->billingDetails = $method->billingDetails;
+        $account->isUsed = $account->isSpent = true;
+        $account->mandate = $method->mandate ??= Id::make('mandate');
+        $method->generatedAccount = $account->id;
+        $this->save($account->id, $usage, $customer);
+
+        return $account;
     }
 
     public function detach(PaymentMethod $card): void

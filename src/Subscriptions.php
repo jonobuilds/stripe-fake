@@ -145,9 +145,9 @@ final readonly class Subscriptions implements Endpoints
         $subscription->description = $this->description($params, $params->notEmpty('description'));
         $subscription->metadata = Metadata::merge([], $params->map('metadata'));
         $subscription->defaultPaymentMethod = $this->card($params, $params->notEmpty('default_payment_method'), $customer, $currency)?->id;
+        $this->terms->collection($subscription, $params);
         $this->readSettings($subscription, $params);
         $this->terms->begin($subscription, $params);
-        $this->terms->collection($subscription, $params);
         $this->terms->share($subscription, $params);
         $this->terms->end($subscription, $params);
         if ($subscription->isClassic() && $subscription->cancelAt === $subscription->periodEnd) {
@@ -535,8 +535,8 @@ final readonly class Subscriptions implements Endpoints
         if ($params->has('description')) {
             $subscription->description = $params->isEmpty('description') ? null : $this->description($params, $params->string('description'));
         }
-        $this->readSettings($subscription, $params);
         $this->terms->collection($subscription, $params);
+        $this->readSettings($subscription, $params);
         $this->terms->share($subscription, $params);
         $this->terms->pause($subscription, $params);
         $this->terms->end($subscription, $params);
@@ -595,7 +595,7 @@ final readonly class Subscriptions implements Endpoints
             throw $error;
         }
         $invoice->isCollecting = true;
-        if ($payment->status === 'requires_action' && $payment->latestCharge === null) {
+        if (in_array($payment->status, ['requires_action', 'requires_confirmation'], true) && $payment->latestCharge === null) {
             $invoice->isAttempted = true; // Without a charge the attempt does not count.
         } else {
             $invoice->fail();
@@ -793,9 +793,7 @@ final readonly class Subscriptions implements Endpoints
             $subscription->paymentMethodTypes = null;
         } elseif ($settings->has('payment_method_types')) {
             $types = $settings->strings('payment_method_types');
-            foreach (array_diff($types, [PaymentTypes::CARD, ...PaymentTypes::debits()]) as $type) {
-                throw $params->unsupported("payment_settings[payment_method_types][]={$type}");
-            }
+            self::ensureTypes($types, $subscription->collectionMethod === 'send_invoice', $settings, $params);
             $subscription->paymentMethodTypes = $types;
         }
         $type = $this->vault->card($subscription->defaultPaymentMethod)?->type();
@@ -809,6 +807,27 @@ final readonly class Subscriptions implements Endpoints
             throw StripeError::refusedValue('missing_payment_method takes cancel, create_invoice or pause.', $end->name('missing_payment_method'));
         }
         $subscription->whenTrialEndsWithoutCard = $missing ?? $subscription->whenTrialEndsWithoutCard;
+    }
+
+    /**
+     * What a subscription can be paid with. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @param  list<string>  $types
+     */
+    private static function ensureTypes(array $types, bool $isSent, Parameters $settings, Parameters $params): void
+    {
+        foreach ($types as $place => $type) {
+            if ($type === PaymentTypes::CARD || RedirectMethods::paysSubscriptions($type) || (PaymentTypes::isDebit($type) && $type !== PaymentTypes::ACSS) || ($isSent && RedirectMethods::paysOnlySent($type))) {
+                continue;
+            }
+            $name = $settings->name('payment_method_types');
+
+            throw match (true) {
+                RedirectMethods::paysOnlySent($type) => StripeError::refusedValue("A subscription that is charged automatically cannot be paid by {$type}. Use collection_method=send_invoice.", $name),
+                ! RedirectMethods::isKnown($type) || RedirectMethods::isSavedOtherwise($type) => $params->unsupported("payment_settings[payment_method_types][]={$type}"),
+                default => StripeError::refusedValue("The payment method type {$type} does not pay invoices.", "{$name}[{$place}]"),
+            };
+        }
     }
 
     /** @link https://docs.stripe.com/api/subscriptions/update#update_subscription-cancellation_details */

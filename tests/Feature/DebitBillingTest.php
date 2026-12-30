@@ -237,7 +237,7 @@ it('names what it does not know about invoices that are not paid by card', funct
     expect($error)->toBeInstanceOf(UnsupportedRequest::class)->and($error->getMessage())->toContain($named);
     StripeFake::finish();
 })->with([
-    'Klarna for a subscription' => [fn () => debitSubscription(customer(), ['payment_settings' => ['payment_method_types' => ['klarna']]]), 'klarna'],
+    'a Canadian account for a subscription' => [fn () => debitSubscription(debtor('pm_acssDebit_success')), 'acss_debit'],
     'a default account for another currency' => [fn () => debitSubscription(debtor('pm_sepaDebit_success_de')), 'eur'],
     'microdeposits' => [function () {
         $invoice = debitInvoice(customer());

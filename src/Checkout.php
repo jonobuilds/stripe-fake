@@ -660,10 +660,15 @@ final class Checkout implements Deadlines, Endpoints
         }
         $mode = $session->text('mode');
         $isInvoiced = ($cart->data('invoice_creation')['enabled'] ?? false) === true;
+        $usage = $mode === 'payment' ? $cart->data('payment_intent_data')['setup_future_usage'] ?? null : 'off_session';
+        $usage = is_string($usage) ? $usage : null;
+        if (! $isAccount && $usage !== null && ! RedirectMethods::isSavedOtherwise($type) && (! in_array($usage, RedirectMethods::usages($type), true) || ($mode === 'subscription' && ! RedirectMethods::paysSubscriptions($type)))) {
+            throw new StripeFakeException("The page of the Checkout Session {$session->id} does not have the payment method type {$type}, because it cannot be saved for later payments ".($mode === 'subscription' ? 'by subscriptions.' : "with {$usage}."));
+        }
         $problem = match (true) {
             $isAccount && TestBankAccounts::isUnverified($name) => 'an account that waits for microdeposits',
-            ! $isAccount && $mode !== 'payment' => "mode={$mode}",
-            ! $isAccount && isset($cart->data('payment_intent_data')['setup_future_usage']) => 'setup_future_usage',
+            $type === PaymentTypes::ACSS => 'payment_method_options for its mandate',
+            ! $isAccount && $usage !== null && RedirectMethods::isSavedOtherwise($type) => 'a mandate of its own',
             $isAccount && $isInvoiced => 'invoice_creation',
             default => null,
         };
@@ -741,7 +746,7 @@ final class Checkout implements Deadlines, Endpoints
     {
         $this->attempt($id, $method, $details, function (PaymentIntent $payment) use ($method): void {
             $payment->types = $payment->types->including(RedirectMethods::isKnown($method) ? $method : PaymentTypes::CARD);
-            $payment->requireAction(null);
+            $payment->requireAction(null, RedirectMethods::isKnown($method) ? NextAction::leave($method, $payment->id, null) : null);
             $this->payments->announce($payment);
             RedirectMethods::isKnown($method) ? $this->payments->refuse($payment) : $payment->fail([
                 'type' => 'invalid_request_error',
@@ -807,12 +812,15 @@ final class Checkout implements Deadlines, Endpoints
         return $session->text('mode') !== 'setup' && ($basket->total() > 0 || ($basket->custom() !== null && $basket->subtotal() === 0)); // Still to be chosen.
     }
 
-    /** @return list<string> The types of payment method that the page offers and the fake can complete it with. */
+    /** @return list<string> The types of payment method that the page offers and the fake can complete it with. When the session names none, only the most common. */
     public function waysToPay(string $id): array
     {
         $session = $this->open($id);
 
-        return array_values(array_filter([PaymentTypes::CARD, ...PaymentTypes::debits(), ...RedirectMethods::types()], function (string $type) use ($session, $id): bool {
+        $cart = $this->carts[$id];
+        $isNamed = isset($cart->given['payment_method_types']) || isset($cart->given['allowed_payment_method_types']);
+
+        return array_values(array_filter([PaymentTypes::CARD, ...PaymentTypes::debits(), ...($isNamed ? RedirectMethods::types() : RedirectMethods::COMMON)], function (string $type) use ($session, $id): bool {
             try {
                 $this->ensureOffered($type === PaymentTypes::CARD ? 'pm_card_visa' : TestBankAccounts::SUCCESS[$type] ?? $type, $session, $this->carts[$id]);
 
@@ -859,7 +867,8 @@ final class Checkout implements Deadlines, Endpoints
     private function newCard(string $name, BillingDetails $billing, Record $session): PaymentMethod
     {
         $card = $this->vault->makeCard($name, $session->account);
-        $card->billingDetails = $billing;
+        $card->billingDetails = RedirectMethods::details($card->type(), $billing);
+        $card->bank = $card->type() === 'fpx' ? 'maybank2u' : null;
 
         return $card;
     }
@@ -930,7 +939,7 @@ final class Checkout implements Deadlines, Endpoints
         $payment->paymentMethod = $card->id;
         $payment->types = $payment->types->including($card->type());
         if (RedirectMethods::isKnown($card->type())) { // Until the customer comes back, it waits for them. Checked in Stripe test mode on 2026-12-29.
-            $payment->requireAction('https://checkout.stripe.com');
+            $payment->requireAction(null, NextAction::leave($card->type(), $payment->id, 'https://checkout.stripe.com'));
             $this->payments->announce($payment);
         }
         $this->charge($payment, $card, $session);
@@ -1033,6 +1042,11 @@ final class Checkout implements Deadlines, Endpoints
     {
         assert($customer !== null);
         if ($card !== null) {
+            if (RedirectMethods::isKnown($card->type())) { // The customer agrees to it on the page of the provider.
+                $card->isApproved = true;
+                $card->mandate = Id::make('mandate');
+                $card->setUpFor = 'off_session';
+            }
             $this->inside->call('POST /v1/payment_methods/{id}/attach', ['customer' => $customer->id], $session->account, $cart->version, $card->id);
         }
         if (self::startsUnpaid($cart)) {
@@ -1125,7 +1139,7 @@ final class Checkout implements Deadlines, Endpoints
     /** @return array<string, mixed> */
     private function save(Record $session, Cart $cart, ?PaymentMethod $card): array
     {
-        if ($card !== null && PaymentTypes::isDebit($card->type())) { // The page asks for the mandate itself.
+        if ($card !== null && $card->type() !== PaymentTypes::CARD) { // The page asks for the mandate itself.
             $this->setups->saveAccount($session->text('setup_intent') ?? '', $card);
 
             return [];

@@ -359,7 +359,7 @@ it('names what it does not do with bank payments', function (Closure $call, stri
 })->with([
     'another test account' => [fn () => byBankAccount('pm_usBankAccount_exceedsWeeklyLimit'), 'pm_usBankAccount_exceedsWeeklyLimit'],
     'an account number' => [fn () => stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'usd', 'payment_method_data' => ['type' => 'us_bank_account']] + methodTypes('us_bank_account')), 'payment_method_data[type]'],
-    'another type' => [fn () => stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'aud'] + methodTypes('au_becs_debit')), 'au_becs_debit'],
+    'another type' => [fn () => stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'aud'] + methodTypes('sofort')), 'sofort'],
     'a mandate for a card' => [fn () => stripe()->paymentIntents->create(confirmed(extra: AGREED)), 'mandate_data'],
     'a refund of a bank transfer' => [function () {
         $payment = byBankTransfer($customer = customer());

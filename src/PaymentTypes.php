@@ -34,8 +34,19 @@ final readonly class PaymentTypes
     /** @link https://docs.stripe.com/payments/sepa-debit */
     public const SEPA = 'sepa_debit';
 
-    /** The kinds of bank account that are debited, which takes days, and the only currency of each. */
-    private const DEBITS = [self::BANK_ACCOUNT => 'usd', self::BACS => 'gbp', self::SEPA => 'eur'];
+    /** @link https://docs.stripe.com/payments/acss-debit */
+    public const ACSS = 'acss_debit';
+
+    /** @link https://docs.stripe.com/payments/au-becs-debit */
+    public const AU_BECS = 'au_becs_debit';
+
+    /** @link https://docs.stripe.com/payments/nz-bank-account */
+    public const NZ_BANK_ACCOUNT = 'nz_bank_account';
+
+    /** The kinds of bank account that are debited, which takes days, and the currencies of each. */
+    private const DEBITS = [
+        self::BANK_ACCOUNT => ['usd'], self::BACS => ['gbp'], self::SEPA => ['eur'], self::ACSS => ['cad', 'usd'], self::AU_BECS => ['aud'], self::NZ_BANK_ACCOUNT => ['nzd'],
+    ];
 
     /** Cash that the customer has with Stripe, which comes by bank transfer. @link https://docs.stripe.com/payments/customer-balance */
     public const CASH = 'customer_balance';
@@ -74,7 +85,7 @@ final readonly class PaymentTypes
     private static function currencies(string $type): ?array
     {
         return match (true) {
-            self::isDebit($type) => [self::DEBITS[$type]],
+            self::isDebit($type) => self::DEBITS[$type],
             RedirectMethods::isKnown($type) => RedirectMethods::currencies($type),
             default => null,
         };
@@ -118,7 +129,7 @@ final readonly class PaymentTypes
         if (! $params->has('payment_method_options')) {
             return $this;
         }
-        $given = $params->nested('payment_method_options', [self::CARD, self::BANK_ACCOUNT, self::CASH]);
+        $given = $params->nested('payment_method_options', [self::CARD, self::BANK_ACCOUNT, self::CASH, self::ACSS, ...array_filter(RedirectMethods::types(), fn (string $type): bool => RedirectMethods::optionNames($type) !== [])]);
         $wanted = $this->wanted;
         if ($given->has(self::CARD)) {
             $card = $given->nested(self::CARD, ['request_incremental_authorization', 'request_multicapture', 'request_overcapture']);
@@ -132,6 +143,18 @@ final readonly class PaymentTypes
         }
         if ($given->has(self::BANK_ACCOUNT)) {
             $wanted[self::BANK_ACCOUNT] = ['verification_method' => $given->nested(self::BANK_ACCOUNT, ['verification_method'])->oneOf('verification_method', ['automatic', 'microdeposits'])];
+        }
+        if ($given->has(self::ACSS)) {
+            $wanted[self::ACSS] = $this->canadianMandate($given->nested(self::ACSS, ['currency', 'mandate_options', 'verification_method']));
+        }
+        foreach (RedirectMethods::types() as $type) {
+            if ($given->has($type)) {
+                $options = $given->nested($type, RedirectMethods::optionNames($type));
+                foreach (RedirectMethods::optionNames($type) as $name) {
+                    $value = $options->string($name);
+                    $wanted[$type][$name] = $value !== null && in_array($name, ['expires_after_days', 'expires_after_seconds', 'expires_at'], true) ? (int) $value : $value;
+                }
+            }
         }
         if ($given->has(self::CASH)) {
             $wanted[self::CASH] = $this->transfer($given->nested(self::CASH, ['bank_transfer', 'funding_type']));
@@ -165,6 +188,12 @@ final readonly class PaymentTypes
         if ($currencies !== null && ! in_array($currency, $currencies, true)) {
             throw StripeError::refusedValue("The payment method type {$type} takes ".implode(', ', $currencies)." only, and not {$currency}.", 'currency');
         }
+    }
+
+    /** @return array<string, mixed> What was asked for with payment_method_options. */
+    public function wantedFor(string $type): array
+    {
+        return $this->wanted[$type] ?? [];
     }
 
     /** The type of the payment method that is chosen, or that a customer would choose in the browser. */
@@ -220,9 +249,12 @@ final readonly class PaymentTypes
     {
         $shown = [];
         foreach ($this->types as $type) {
-            $shown[$type] = ($this->wanted[$type] ?? []) + match ($type) {
+            $wanted = array_diff_key($this->wanted[$type] ?? [], ['code' => 1]); // A code of blik is used up.
+            $shown[$type] = $wanted + match ($type) {
                 self::BANK_ACCOUNT => ['mandate_options' => new stdClass, ...($isSetup ? [] : ['transaction_purpose' => 'unspecified']), 'verification_method' => 'automatic'],
                 self::BACS, self::SEPA => $isSetup ? ['mandate_options' => new stdClass] : [],
+                self::ACSS => ['verification_method' => 'automatic'],
+                self::AU_BECS, self::NZ_BANK_ACCOUNT => [],
                 self::CASH => ['funding_type' => null],
                 self::PRESENT => $isSetup ? [] : ['request_extended_authorization' => false, 'request_incremental_authorization_support' => false, 'surcharge' => ['maximum_amount' => 0, 'status' => 'unavailable']],
                 default => RedirectMethods::isKnown($type) ? RedirectMethods::options($type) : [...($isSetup ? [] : ['installments' => null]), 'mandate_options' => null, 'network' => null, 'request_three_d_secure' => 'automatic'],
@@ -230,6 +262,29 @@ final readonly class PaymentTypes
         }
 
         return array_map(fn (array $one): array|stdClass => $one === [] ? new stdClass : $one, $shown);
+    }
+
+    /**
+     * What the customer agrees to, which Stripe needs before every debit in Canada. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/payments/acss-debit#mandates
+     *
+     * @return array<string, mixed>
+     */
+    private function canadianMandate(Parameters $given): array
+    {
+        $wanted = ['currency' => $given->oneOf('currency', self::DEBITS[self::ACSS]), 'verification_method' => $given->oneOf('verification_method', ['automatic', 'instant', 'microdeposits'])];
+        if (! $given->has('mandate_options')) {
+            return $wanted;
+        }
+        $mandate = $given->nested('mandate_options', ['interval_description', 'payment_schedule', 'transaction_type']);
+        $schedule = $mandate->oneOf('payment_schedule', ['combined', 'interval', 'sporadic']) ?? throw StripeError::refusedValue('A mandate for acss_debit needs a payment_schedule.');
+        $interval = $mandate->string('interval_description');
+        if ($interval === null && $schedule !== 'sporadic') {
+            throw StripeError::refusedValue("A mandate with the payment_schedule {$schedule} needs an interval_description.");
+        }
+
+        return [...$wanted, 'mandate_options' => ['interval_description' => $interval, 'payment_schedule' => $schedule, 'transaction_type' => $mandate->oneOf('transaction_type', ['business', 'personal'])]];
     }
 
     /** @return array<string, mixed> */

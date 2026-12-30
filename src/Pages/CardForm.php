@@ -48,12 +48,12 @@ final class CardForm
     }
 
     /** The page of the bank or of a provider such as Klarna, where the customer says yes or no. */
-    public static function approve(string $method, string $what, string $hidden = ''): Answer
+    public static function approve(string $method, string $what, string $hidden = '', bool $takesMoney = true): Answer
     {
         $isCard = ! RedirectMethods::isKnown($method);
         $by = $isCard ? 'the bank' : self::nameOf($method);
 
-        return Html::page('Approve', '<div class="box"><h1>'.Html::e($isCard ? 'Authenticate your card' : "Pay with {$by}").'</h1><p>'.Html::e($what).'</p>'
+        return Html::page('Approve', '<div class="box"><h1>'.Html::e($isCard ? 'Authenticate your card' : ($takesMoney ? "Pay with {$by}" : "Save {$by} for later payments")).'</h1><p>'.Html::e($what).'</p>'
             .'<p class="soft">Here the page of '.Html::e($by).' would open. Choose what the customer does there.</p>'
             ."<form method=\"post\">{$hidden}<div class=\"actions\"><button class=\"main\" name=\"do\" value=\"approve\">Approve</button><button name=\"do\" value=\"refuse\">Refuse</button></div></form></div>", isNarrow: true);
     }
@@ -61,9 +61,14 @@ final class CardForm
     public static function nameOf(string $type): string
     {
         return [
-            'card' => 'Card', 'us_bank_account' => 'US bank account', 'bacs_debit' => 'Bacs Direct Debit', 'sepa_debit' => 'SEPA Direct Debit', 'amazon_pay' => 'Amazon Pay',
-            'bancontact' => 'Bancontact', 'eps' => 'EPS', 'ideal' => 'iDEAL', 'klarna' => 'Klarna', 'p24' => 'Przelewy24', 'pay_by_bank' => 'Pay by Bank', 'paypal' => 'PayPal',
-            'revolut_pay' => 'Revolut Pay', 'twint' => 'TWINT',
+            'card' => 'Card', 'us_bank_account' => 'US bank account', 'bacs_debit' => 'Bacs Direct Debit', 'sepa_debit' => 'SEPA Direct Debit', 'acss_debit' => 'Canadian pre-authorized debit',
+            'au_becs_debit' => 'BECS Direct Debit', 'nz_bank_account' => 'New Zealand BECS Direct Debit', 'affirm' => 'Affirm', 'afterpay_clearpay' => 'Afterpay (Clearpay)', 'alipay' => 'Alipay',
+            'alma' => 'Alma', 'amazon_pay' => 'Amazon Pay', 'bancontact' => 'Bancontact', 'billie' => 'Billie', 'bizum' => 'Bizum', 'blik' => 'BLIK', 'boleto' => 'Boleto', 'cashapp' => 'Cash App Pay',
+            'crypto' => 'Stablecoins', 'eps' => 'EPS', 'fpx' => 'FPX', 'grabpay' => 'GrabPay', 'ideal' => 'iDEAL', 'kakao_pay' => 'Kakao Pay', 'klarna' => 'Klarna', 'konbini' => 'Konbini',
+            'kr_card' => 'Korean card', 'link' => 'Link', 'mb_way' => 'MB WAY', 'mobilepay' => 'MobilePay', 'multibanco' => 'Multibanco', 'naver_pay' => 'Naver Pay', 'oxxo' => 'OXXO',
+            'p24' => 'Przelewy24', 'pay_by_bank' => 'Pay by Bank', 'payco' => 'PAYCO', 'paynow' => 'PayNow', 'paypal' => 'PayPal', 'paypay' => 'PayPay', 'payto' => 'PayTo', 'pix' => 'Pix',
+            'promptpay' => 'PromptPay', 'revolut_pay' => 'Revolut Pay', 'samsung_pay' => 'Samsung Pay', 'satispay' => 'Satispay', 'scalapay' => 'Scalapay', 'sequra' => 'seQura', 'sunbit' => 'Sunbit',
+            'swish' => 'Swish', 'twint' => 'TWINT', 'upi' => 'UPI', 'wechat_pay' => 'WeChat Pay', 'wero' => 'Wero', 'zip' => 'Zip',
         ][$type] ?? $type;
     }
 }
