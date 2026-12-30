@@ -39,10 +39,7 @@ final readonly class PortalScreen
      */
     public function answer(Record $session, string $method, array $query, array $form): Answer
     {
-        Words::speak($session->text('locale'));
-        if (Words::isFromRight()) {
-            Words::speak('en'); // The portal of Stripe has neither Arabic nor Hebrew.
-        }
+        self::speak($session->text('locale'));
         try {
             return $method === 'POST' ? $this->act($session, $form) : $this->show($session, $query);
         } catch (Refused|StripeFakeException|StripeError $problem) {
@@ -51,6 +48,14 @@ final readonly class PortalScreen
             } catch (Refused $again) {
                 return Html::say('This cannot be done here', $method === 'POST' ? $problem->getMessage() : $again->getMessage(), $this->path($session).'?view=home', 'To the start of the portal');
             }
+        }
+    }
+
+    private static function speak(?string $locale): void
+    {
+        Words::speak($locale);
+        if (Words::isFromRight()) {
+            Words::speak('en'); // The portal of Stripe has neither Arabic nor Hebrew.
         }
     }
 
@@ -63,6 +68,7 @@ final readonly class PortalScreen
      */
     public function signIn(Record $configuration, string $method, array $form): Answer
     {
+        self::speak('auto');
         $problem = null;
         if ($method === 'POST') {
             $email = strtolower(Html::text($form, 'email'));
@@ -76,8 +82,8 @@ final readonly class PortalScreen
             $problem = 'There is no customer with this email address.';
         }
 
-        return Html::page('Sign in', '<div class="box"><h1>Manage your billing</h1><p>Stripe sends a link to this address. Here the portal opens at once.</p>'.Html::problem($problem)
-            .'<form method="post">'.Html::field('Email', 'email', Html::text($form, 'email'), ['type' => 'email']).'<button class="main wide">Sign in</button></form></div>', isNarrow: true);
+        return Html::page('Sign in', '<div class="box"><h1>'.Html::in('Manage your billing').'</h1><p>'.Html::in('Stripe sends a link to this address. Here the portal opens at once.').'</p>'.Html::problem($problem)
+            .'<form method="post">'.Html::field('Email', 'email', Html::text($form, 'email'), ['type' => 'email']).'<button class="main wide">'.Html::in('Sign in').'</button></form></div>', isNarrow: true);
     }
 
     /**
@@ -277,7 +283,7 @@ final readonly class PortalScreen
     {
         $this->ensureEnabled($session, 'payment_method_update');
 
-        return $this->form($session, 'Add a payment method', 'card', Html::problem($problem).'<div>'.Html::card($form).Html::field('Name on the card', 'name', Html::text($form, 'name'), [], false).'</div><p class="soft">It becomes your default payment method.</p>', 'Save');
+        return $this->form($session, 'Add a payment method', 'card', Html::problem($problem).'<div>'.Html::card($form).Html::field('Name on the card', 'name', Html::text($form, 'name'), [], false).'</div><p class="soft">'.Html::in('It becomes your default payment method.').'</p>', 'Save');
     }
 
     /** @param  array<array-key, mixed>  $form */
@@ -288,7 +294,7 @@ final readonly class PortalScreen
             'customer' => $session->text('customer'), 'payment_method' => $card, 'automatic_payment_methods' => ['enabled' => 'true', 'allow_redirects' => 'never'], 'usage' => 'off_session', 'confirm' => 'true',
         ]);
         if (Html::text($setup, 'status') === 'requires_action') {
-            return CardForm::approve($card, 'To save it for later payments.', Html::hidden(['view' => 'card', 'setup' => Html::text($setup, 'id'), 'name' => Html::text($form, 'name')]));
+            return CardForm::approve($card, Words::in('To save it for later payments.'), Html::hidden(['view' => 'card', 'setup' => Html::text($setup, 'id'), 'name' => Html::text($form, 'name')]));
         }
 
         return $this->useCard($session, $setup, Html::text($form, 'name'));
@@ -337,7 +343,7 @@ final readonly class PortalScreen
         $written .= in_array('address', $allowed, true) ? '<h2>'.Html::e(Words::in('Billing address')).'</h2>'.Html::address('address', Tree::map($known, 'address')) : '';
         $written .= in_array('shipping', $allowed, true) ? '<h2>'.Html::e(Words::in('Delivery address')).'</h2>'.Html::field('Name', 'shipping[name]', Html::text($known, 'shipping.name')).Html::address('shipping[address]', Tree::map($known, 'shipping.address')) : '';
         if (in_array('tax_id', $allowed, true)) {
-            $written .= '<h2>Tax IDs</h2>';
+            $written .= '<h2>'.Html::in('Tax IDs').'</h2>';
             foreach ($this->taxIds($session) as $id => $taxId) {
                 $written .= '<label class="choice"><input type="checkbox" name="remove_tax[]" value="'.Html::e($id).'"><span>'.Html::e(Words::in('Remove').' '.TaxIdForm::nameOf(Html::text($taxId, 'type')).' '.Html::text($taxId, 'value')).'</span></label>';
             }
@@ -436,7 +442,7 @@ final readonly class PortalScreen
         $entry = $this->plannedPause($session, $subscription);
         $isPaused = Html::text($subscription, 'status') === 'paused';
         if ($isPaused && Tree::map($subscription, 'pending_update') !== []) {
-            return '<p>It goes on once <a href="/i/'.Html::e(Html::text($subscription, 'latest_invoice')).'">this invoice</a> is paid.</p>';
+            return '<p><a href="/i/'.Html::e(Html::text($subscription, 'latest_invoice')).'">'.Html::in('It goes on once this invoice is paid.').'</a></p>';
         }
         $resumesAt = Html::text($entry, 'resume.status.type') === 'scheduled' ? Words::in('Goes on again on {date}.', ['date' => Html::date(Html::number($entry, 'resume.resume_at'))]) : '';
         $pausesAt = Html::text($entry, 'pause.status.type') === 'scheduled' ? Words::in('Pauses on {date}.', ['date' => Html::date(Html::number($entry, 'pause.pause_at'))]) : '';
@@ -482,7 +488,7 @@ final readonly class PortalScreen
             foreach ($durations as $place => [$interval, $count]) {
                 $written .= '<label class="choice"><input type="radio" name="duration" value="'.$place.'"'.($place === 0 ? ' checked' : '').'><span>'.Html::e(Words::language() !== 'en' ? '' : ($count === 1 ? "1 {$interval}" : "{$count} {$interval}s")).'</span><span>'.Html::e(Words::in('until {date}', ['date' => Html::date(Price::after($end, $interval, $count))])).'</span></label>';
             }
-            $written .= '</fieldset>'.(Words::language() === 'en' ? '<p class="soft">On that day we charge your default payment method, and your subscription goes on.</p>' : '');
+            $written .= '</fieldset>'.'<p class="soft">'.Html::in('On that day we charge your default payment method, and your subscription goes on.').'</p>';
         }
 
         return $this->form($session, 'Pause your subscription', 'pause', Html::hidden(['subscription' => Html::text($subscription, 'id')]).$written, 'Pause subscription');
@@ -770,7 +776,7 @@ final readonly class PortalScreen
         }
         $found = Html::text($this->ask($session, 'GET /v1/promotion_codes', ['code' => $code, 'active' => 'true', 'limit' => 1]), 'data.0.id');
 
-        return $found !== '' ? $found : throw new Refused("The promotion code {$code} does not exist or has ended.");
+        return $found !== '' ? $found : throw new Refused(Words::in('The promotion code {code} does not exist or has ended.', ['code' => $code]));
     }
 
     /**

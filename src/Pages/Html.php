@@ -103,7 +103,7 @@ final class Html
     {
         $nonce = bin2hex(random_bytes(12));
         $html = '<!DOCTYPE html><html lang="'.Words::language().'"'.(Words::isFromRight() ? ' dir="rtl"' : '').'><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>'.self::e(Words::in($title)).'</title><style>'.self::STYLE.'</style></head>'
-            .'<body><div class="strip" lang="en" dir="ltr">stripe-fake test page. No real money moves. Use test cards and made-up details only.</div><main'.($isNarrow ? ' class="narrow"' : '').'>'.$body.'</main>'
+            .'<body><div class="strip">'.self::in('stripe-fake test page. No real money moves. Use test cards and made-up details only.').'</div><main'.($isNarrow ? ' class="narrow"' : '').'>'.$body.'</main>'
             ."<script nonce=\"{$nonce}\">".self::SCRIPT.'</script></body></html>';
 
         return new Answer($status, $html, [
@@ -234,13 +234,13 @@ final class Html
     {
         $cards = '';
         foreach (['4242 4242 4242 4242' => 'Pays', '4000 0025 0000 3155' => 'Asks to authenticate', '4000 0000 0000 0002' => 'Is declined', '4000 0000 0000 9995' => 'Has too little money'] as $number => $what) {
-            $cards .= "<button type=\"button\" data-card=\"{$number}\"><span>{$what}</span><span>{$number}</span></button>";
+            $cards .= "<button type=\"button\" data-card=\"{$number}\"><span>".self::in($what)."</span><span dir=\"ltr\">{$number}</span></button>";
         }
 
         return self::field('Card number', 'number', self::text($form, 'number'), ['inputmode' => 'numeric', 'autocomplete' => 'off', 'data-late' => 1])
             .'<div class="pair">'.self::field('Expiry date', 'expiry', self::text($form, 'expiry'), ['autocomplete' => 'off', 'placeholder' => '12/34', 'data-late' => 1])
             .self::field('Security code', 'cvc', self::text($form, 'cvc'), ['inputmode' => 'numeric', 'autocomplete' => 'off', 'maxlength' => 4, 'data-late' => 1]).'</div>'
-            ."<details lang=\"en\" dir=\"ltr\"><summary>Fill in a test card</summary><div class=\"cards\">{$cards}</div></details>";
+            .'<details><summary>'.self::in('Fill in a test card')."</summary><div class=\"cards\">{$cards}</div></details>";
     }
 
     /** @param  array<array-key, mixed>  $values */

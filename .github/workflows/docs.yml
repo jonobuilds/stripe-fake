@@ -1,8 +1,14 @@
 name: Docs
 
 # Run by hand, so that the site describes the released version and not unreleased work on main.
+# Always run it from main. To correct the site while main has unreleased work, give the commit or branch whose pages to build.
 on:
   workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit, tag or branch whose pages to build. Empty builds main.
+        required: false
+        type: string
 
 # A deployment that has started always finishes.
 concurrency:
@@ -25,6 +31,7 @@ jobs:
       # The pages include files from tests/Examples.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
