@@ -152,6 +152,9 @@ final class TestCards
         '4000000000000119' => 'pm_card_chargeDeclinedProcessingError',
     ];
 
+    /** @var array<string, array{string, string, string, string}>|null */
+    private static ?array $countries = null;
+
     private const DECLINE = [
         'pm_card_visa_chargeDeclined' => 'generic_decline',
         'pm_card_visa_chargeDeclinedInsufficientFunds' => 'insufficient_funds',
@@ -165,7 +168,7 @@ final class TestCards
 
     public static function isKnown(string $name): bool
     {
-        return isset(self::CARDS[$name]);
+        return isset(self::CARDS[$name]) || $name === 'pm_card_us' || isset(self::countries()[$name]);
     }
 
     /**
@@ -209,7 +212,12 @@ final class TestCards
     /** The name of the test card with this number, or null. */
     public static function fromNumber(string $number): ?string
     {
-        return self::NUMBERS[$number] ?? null;
+        if (isset(self::NUMBERS[$number])) {
+            return self::NUMBERS[$number];
+        }
+        $name = array_search($number, array_column(self::countries(), 0), true);
+
+        return $name === false ? null : array_keys(self::countries())[$name];
     }
 
     /** What a page has to do with a card that a customer types for the first time: take it, ask for authentication, or say why it is declined. */
@@ -225,7 +233,25 @@ final class TestCards
     /** @return array{string, string, string, string} Brand, last four digits, funding and country. */
     public static function details(string $name): array
     {
-        return self::CARDS[$name] ?? self::ONLY_PRESENTED[$name];
+        if (isset(self::countries()[$name])) {
+            [$number, $brand, $funding, $country] = self::countries()[$name];
+
+            return [$brand, substr($number, -4), $funding, $country];
+        }
+
+        return self::CARDS[$name === 'pm_card_us' ? 'pm_card_visa' : $name] ?? self::ONLY_PRESENTED[$name];
+    }
+
+    /** @return array<string, array{string, string, string, string}> Number, brand, funding and country, by name. */
+    private static function countries(): array
+    {
+        if (self::$countries === null) {
+            /** @var array<string, array{string, string, string, string}> $read */
+            $read = require __DIR__.'/test-country-cards.php';
+            self::$countries = $read;
+        }
+
+        return self::$countries;
     }
 
     /**

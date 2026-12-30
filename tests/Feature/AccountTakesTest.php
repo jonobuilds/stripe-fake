@@ -116,9 +116,25 @@ it('takes the numbers of test cards once the account may send them', function ()
     expect([$card->brand, $card->last4, $card->exp_month])->toBe(['amex', '0005', 4])
         ->and(stripe()->paymentIntents->create(['payment_method_data' => cardOf('4242424242424242')] + array_diff_key(confirmed(), ['payment_method' => 1]))->status)->toBe('succeeded')
         ->and(thrownBy(fn () => stripe()->paymentIntents->create(['payment_method_data' => cardOf('4000000000009995')] + array_diff_key(confirmed(), ['payment_method' => 1])))->getDeclineCode())->toBe('insufficient_funds')
-        ->and(fn () => stripe()->paymentMethods->create(cardOf('4000000760000002')))->toThrow(UnsupportedRequest::class, 'common ones');
+        ->and(fn () => stripe()->paymentMethods->create(cardOf('4111111111111111')))->toThrow(UnsupportedRequest::class, 'common ones');
     StripeFake::finish();
 });
+
+// Checked in Stripe test mode on 2026-12-30.
+it('knows the test cards of other countries', function (string $name, string $number, array $expected) {
+    $this->fake->acceptsCardNumbers();
+    $facts = fn (object $card) => [$card->brand, $card->last4, $card->funding, $card->country];
+
+    expect($facts(stripe()->paymentMethods->retrieve($name)->card))->toBe($expected)
+        ->and($facts(stripe()->paymentMethods->create(cardOf($number))->card))->toBe($expected)
+        ->and(stripe()->paymentIntents->create(confirmed($name))->status)->toBe('succeeded');
+})->with([
+    ['pm_card_us', '4242424242424242', ['visa', '4242', 'credit', 'US']],
+    ['pm_card_br', '4000000760000002', ['visa', '0002', 'credit', 'BR']],
+    ['pm_card_gb_mastercard', '5555558265554449', ['mastercard', '4449', 'credit', 'GB']],
+    ['pm_card_th_debit', '4000057640000008', ['visa', '0008', 'debit', 'TH']],
+    ['pm_card_bypassPendingInternational', '4000003720000278', ['visa', '0278', 'credit', 'IE']],
+]);
 
 it('says what is wrong with the number of a card', function (string $number, array $extra, string $code) {
     $this->fake->acceptsCardNumbers();

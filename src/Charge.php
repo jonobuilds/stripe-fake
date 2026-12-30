@@ -155,7 +155,7 @@ final class Charge
         $this->showsMulticapture = $payment->types->mayCaptureAgain() && $failure === null && $card->type() === PaymentTypes::CARD && $card->testCard !== TestCards::ONLY_ONE_CAPTURE;
         $this->mayCaptureAgain = $this->showsMulticapture && $payment->captureMethod === 'manual'; // Otherwise "you can't perform multiple captures because the PaymentIntent is automatically captured in full"
         $this->mayTakeMore = $payment->types->mayOvercapture() && $payment->captureMethod === 'manual' && $failure === null && TestCards::mayOvercapture($card);
-        $this->isAvailable = $card->testCard === 'pm_card_bypassPending';
+        $this->isAvailable = $card->testCard === 'pm_card_bypassPending' || $card->testCard === 'pm_card_bypassPendingInternational';
     }
 
     /**

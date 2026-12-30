@@ -12,7 +12,21 @@ Money that a payment takes is `pending` at first. Until it is available, a payou
 $stripe->fundsBecomeAvailable();
 ```
 
-The fake charges no Stripe fees, so the whole amount arrives.
+## Fees and other currencies <Badge type="info" text="Since 0.14.0" /> {#fees-and-other-currencies}
+
+By itself the fake takes no fees and converts nothing, so the whole amount arrives in the currency of the payment. Your own prices and rates decide that at Stripe. Name them when your code reads the fee or the net amount:
+
+```php
+$stripe->chargesFees(1.5, 20);
+$stripe->settlesIn('gbp', ['usd' => 0.79], conversionFee: 2);
+
+$money = $client->balanceTransactions->all()->data[0];
+
+$money->fee;           // in pence
+$money->exchange_rate; // 0.79 for a payment in dollars
+```
+
+The fake then rounds as Stripe does. See [`chargesFees`](/reference/api/setup#charges-fees) and [`settlesIn`](/reference/api/setup#settles-in).
 
 ## Payouts
 

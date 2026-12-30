@@ -15,9 +15,9 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 
 | Endpoint | What works | Notes |
 | --- | --- | --- |
-| `payment_intents` | Create, retrieve, update, list, search, `apply_customer_balance`, `cancel`, `capture`, `confirm`, `increment_authorization`, `verify_microdeposits` | Cards, direct debits (such as `bacs_debit`, `sepa_debit`, `us_bank_account`), bank transfers (`customer_balance`), and [types that open another page](/guide/payment-methods#all-the-types), such as `klarna`. After an attempt, only `metadata` and `description` change. |
+| `payment_intents` | Create, retrieve, update, list, search, `apply_customer_balance`, `cancel`, `capture`, `confirm`, `increment_authorization`, `verify_microdeposits` | Cards, direct debits (such as `bacs_debit`, `sepa_debit`, `us_bank_account`), bank transfers (`customer_balance`), and [types that open another page](/guide/payment-methods#all-the-types), such as `klarna`. What can still change after an attempt depends on the status, as at Stripe. |
 | `charges` | Create, retrieve, update, list, search, `refunds`, `capture` | Payments make them. `create` is always an error, because Stripe no longer takes cards for it. |
-| `refunds` | Create, retrieve, update, list, `cancel` | `cancel` is always an error, because Stripe cancels card refunds only in the Dashboard. |
+| `refunds` | Create, retrieve, update, list, `cancel` | `cancel` works for a refund that [waits for the customer](/guide/refunds#refunds-that-need-the-customer). For any other it is an error, as at Stripe. |
 | `disputes` | Retrieve, update, list, `close` |  |
 | `reviews` | Retrieve, list, `approve` |  |
 | `balance` | Retrieve | Fees are 0. |
@@ -30,7 +30,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 
 | Endpoint | What works | Notes |
 | --- | --- | --- |
-| `payment_methods` | Create, retrieve, update, list, `attach`, `detach` | Cards from test tokens, Stripe's test accounts for direct debits, and types that open another page. |
+| `payment_methods` | Create, retrieve, update, list, `attach`, `detach` | Cards from test tokens, Stripe's test accounts for direct debits, by name or by number, and types that open another page. |
 | `setup_intents` | Create, retrieve, update, list, `cancel`, `confirm`, `verify_microdeposits` |  |
 | `setup_attempts` | List |  |
 | `payment_method_configurations` | Create, retrieve, update, list |  |

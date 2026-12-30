@@ -14,15 +14,16 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 ### Payments
 
-- Overcapture. With multicapture: API versions before 2025-03-31.basil, a part below the smallest charge, fees or transfers with several captures, and a partial refund that also takes back the fee or the transfer.
-- Card and account numbers, and the payment methods `sofort` and `giropay`, which Stripe has discontinued.
-- Saving `blik`, `boleto`, `crypto`, `payto`, `pix` and `upi` for later payments, whose mandates are of another kind. Paying invoices and subscriptions with `acss_debit` or `customer_balance`.
-- Which payment methods are switched on in your account, and what Klarna makes of `on_demand` and `subscriptions`.
-- Disputes about direct debits, refunds of a payment that is still `processing`, and Stripe's test accounts that exceed a limit.
-- Stripe's fees, which are 0, and currency conversion. Where Stripe uses the currency of your account, the fake uses `usd`.
-
+- With multicapture: API versions before 2025-03-31.basil, a part below the smallest charge, fees or transfers with several captures, and raising the hold or cancelling after a part was captured. Stripe does not say what happens then.
+- Multicapture together with overcapture. A transfer to a connected account together with a [conversion](/reference/api/setup#settles-in).
+- Bank accounts and cards other than [Stripe's test ones](https://docs.stripe.com/testing), so that no real number ends up in a test. Accounts in Canada work by the name of a test account only.
+- The payment methods `sofort` and `giropay`, which Stripe has discontinued.
+- Saving `boleto`, `crypto` and `payto` for later payments. The account used for the comparison does not have them, and Stripe describes their mandates only in part.
+- Paying subscriptions with `acss_debit`. In Stripe test mode the first renewal always failed and cancelled the subscription.
+- What Klarna makes of `on_demand` and `subscriptions`. Stripe does not show it.
+- Several payments that wait for the same bank transfer. Stripe chooses one of them, and does not document how.
+- Changing `transfer_data` after a payment was tried.
 - Resolving a [shared payment token](/guide/shared-payments) of an AI agent for another payment processor, and Link Agent Wallet.
-- The field `shared_payment_granted_token` on payments that were not made with such a token. Stripe shows it as null there.
 
 ### Checkout and pages
 

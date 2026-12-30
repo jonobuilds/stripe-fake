@@ -143,9 +143,9 @@ it('stops the test instead of guessing about cards', function (Closure $call, st
         ->and(thrownBy($call)->getMessage())->toContain($named);
     StripeFake::finish();
 })->with([
-    'card number' => [fn () => card(['card' => ['number' => '1', 'exp_month' => 1, 'exp_year' => 2030]]), 'a card number. Use a test token, such as tok_visa,'],
+    'card number' => [fn () => card(['card' => ['number' => '1', 'exp_month' => 1, 'exp_year' => 2030]]), 'acceptsCardNumbers()'],
     'unknown token' => [fn () => card(['card' => ['token' => 'tok_nope']]), "the token 'tok_nope'"],
-    'other type' => [fn () => card(['type' => 'sepa_debit']), 'type=sepa_debit'],
+    'other type' => [fn () => card(['type' => 'sepa_debit']), 'the card parameter'],
     'list of another type' => [fn () => stripe()->customers->allPaymentMethods(customer(), ['type' => 'sofort']), 'type=sofort'],
     'list without a customer' => [fn () => stripe()->paymentMethods->all(['type' => 'card']), 'a list of payment methods without a customer'],
 ]);

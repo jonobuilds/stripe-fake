@@ -169,7 +169,7 @@ A token that was used up or revoked, or that has expired already, **throws** a [
 
 ### lastRefund() {#last-refund}
 
-The `lastRefund` method finds the refund that your application made last. Call one of the three methods below on what it returns:
+The `lastRefund` method finds the refund that your application made last. Call one of the four methods below on what it returns:
 
 ```php
 $stripe->lastRefund()->succeeds();
@@ -206,6 +206,22 @@ $event = $stripe->lastRefund()->succeeds();
 ```php [Signature]
 public function succeeds(): WebhookEvent
 ```
+
+**Returns** the event `refund.updated`, or `charge.refund.updated` before API version 2024-10-28.acacia.
+
+### lastRefund()->getsBankDetails() <Badge type="info" text="Since 0.14.0" /> {#last-refund-gets-bank-details}
+
+The `getsBankDetails` method acts for a customer whom Stripe [asks by email](https://docs.stripe.com/refunds#refunds-requiring-action) where the money should go. That happens for `customer_balance`, `boleto`, `konbini` and `promptpay`, whose refunds wait at `requires_action`. The refund is `pending` then:
+
+```php
+$event = $stripe->lastRefund()->getsBankDetails();
+```
+
+```php [Signature]
+public function getsBankDetails(): WebhookEvent
+```
+
+Any other refund **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception).
 
 **Returns** the event `refund.updated`, or `charge.refund.updated` before API version 2024-10-28.acacia.
 
@@ -249,7 +265,7 @@ public function renewCard(string $paymentMethod, int $expMonth, int $expYear, ?s
 
 ## Disputes, warnings and reviews
 
-These work for card payments that have taken money.
+These work for card payments that have taken money. From 0.14.0 on, `disputePayment` works for direct debits too.
 
 ### disputePayment() <Badge type="info" text="Since 0.5.0" /> {#dispute-payment}
 
@@ -262,16 +278,18 @@ $dispute->isWon();
 ```
 
 ```php [Signature]
-public function disputePayment(string $payment, string $reason = 'fraudulent', bool $isInquiry = false): DisputeTimes
+public function disputePayment(string $payment, ?string $reason = null, bool $isInquiry = false): DisputeTimes
 ```
 
 | Parameter | Meaning |
 | --- | --- |
 | `$payment` | The ID of the payment or of its charge. |
-| `$reason` | One of the reasons below. |
+| `$reason` | One of the reasons below. When null, it is `fraudulent` for a card, and what Stripe's test account says for a direct debit. |
 | `$isInquiry` | True when the bank only [asks a question](https://docs.stripe.com/disputes/how-disputes-work#inquiries) first, and takes no money. |
 
 The reasons are `bank_cannot_process`, `check_returned`, `credit_not_processed`, `customer_initiated`, `debit_not_authorized`, `duplicate`, `fraudulent`, `general`, `incorrect_account_details`, `insufficient_funds`, `product_not_received`, `product_unacceptable`, `subscription_canceled` and `unrecognized`.
+
+A dispute about a direct debit is `lost` at once, because the banks decide without you.
 
 **Returns** a `DisputeTimes`, with the methods [`isWon()`](#dispute-is-won) and [`isLost()`](#dispute-is-lost) and the ID of the dispute in its read-only property `$id`.
 
