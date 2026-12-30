@@ -90,7 +90,7 @@ final readonly class Transfers implements Endpoints
 
         return match (true) {
             ! $charge instanceof Charge => throw StripeError::noSuch(400, 'charge', $id, 'source_transaction'),
-            $charge->mayCaptureAgain => throw UnsupportedRequest::detail('POST', '/v1/transfers', 'a source_transaction that was paid with multicapture'), // "aren't supported"
+            $charge->mayCaptureAgain => throw StripeError::rule("The charge {$id} uses multicapture, which does not work with source_transaction.", 'source_transaction'), // "aren't supported"
             ! $charge->isCaptured() => throw StripeError::rule("The charge {$id} has no money to transfer, because it was not captured.", 'source_transaction'),
             default => $charge,
         };
@@ -103,6 +103,9 @@ final readonly class Transfers implements Endpoints
      */
     public function send(int $amount, string $currency, string $destination, ?string $account, ?Charge $charge, ?string $group = null, int $fee = 0): Record
     {
+        if ($account === null && Settlement::rate($currency) !== null) {
+            throw UnsupportedRequest::detail('POST', '/v1/transfers', "a transfer in {$currency}, which settlesIn() converts");
+        }
         if ($charge !== null) {
             // Only a group that Stripe makes up is also that of the payment. Checked in Stripe test mode on 2026-12-29.
             if ($group === null) {

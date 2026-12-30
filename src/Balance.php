@@ -7,7 +7,7 @@ namespace JonoBuilds\StripeFake;
 use Closure;
 
 /**
- * The money of an account, and everything that changed it. Stripe's fees depend on the account and the card, so the fake takes none.
+ * The money of an account, and everything that changed it. Stripe's fees depend on the account, so the test has to say them.
  *
  * @internal
  *
@@ -57,6 +57,63 @@ final readonly class Balance implements Deadlines, Endpoints
     }
 
     /**
+     * Money of a customer that comes or goes back. On your own account Stripe converts it and takes its fees. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/currencies/conversions
+     *
+     * @param  'dispute'|'failure'|'payment'|'refund'|'release'|'return'  $what
+     * @param  int  $amount  In the currency of the payment.
+     * @param  int  $earlier  What has moved of the same payment in this direction before, so that all parts together come to the whole.
+     * @param  string|null  $undoes  The ID of the transaction that it takes back.
+     * @param  int  $applicationFee  What your platform keeps on a connected account.
+     */
+    public function move(string $what, string $id, string $type, string $source, int $amount, string $currency, ?string $description, ?string $account, bool $isAvailable = false, ?string $reported = null, int $earlier = 0, ?string $undoes = null, int $applicationFee = 0): void
+    {
+        if ($account !== null) { // Its currency and its fees are its own.
+            $this->add($id, $type, $source, $amount, $currency, $description, $account, $isAvailable, $applicationFee, $reported);
+
+            return;
+        }
+        $undone = $undoes === null ? null : $this->library->record('balance_transaction', $undoes, null);
+        $rate = $undone === null ? Settlement::rate($currency) : $undone->values['exchange_rate'] ?? null;
+        $into = $undone?->text('currency') ?? ($rate === null ? $currency : Settlement::currency());
+        $converted = $undone === null
+            ? ($amount <=> 0) * (Settlement::convert($earlier + abs($amount), $currency) - Settlement::convert($earlier, $currency))
+            : -$undone->number('amount');
+        $fees = match ($what) {
+            'payment' => Settlement::ofPayment($converted, $rate !== null),
+            'release' => Settlement::ofRelease(-$converted),
+            'dispute' => Settlement::ofDispute(),
+            'failure' => [...$this->feesOf($undone), ...Settlement::ofFailure()],
+            default => [],
+        };
+        $this->add($id, $type, $source, $converted, $into, $description, null, $isAvailable, 0, $reported);
+        $transaction = $this->library->record('balance_transaction', $id, null);
+        if ($transaction !== null) {
+            $fee = array_sum(array_column($fees, 0));
+            $transaction->values = [
+                'exchange_rate' => in_array($what, ['dispute', 'return'], true) ? null : $rate,
+                'fee' => $fee,
+                'fee_details' => array_map(fn (array $one): array => ['amount' => $one[0], 'application' => null, 'currency' => $into, 'description' => $one[1], 'type' => 'stripe_fee'], $fees),
+                'net' => $converted - $fee,
+            ] + $transaction->values;
+        }
+    }
+
+    /** @return list<array{int, string}> The fees that Stripe gives back when a bank debit fails. */
+    private function feesOf(?Record $transaction): array
+    {
+        $fees = [];
+        foreach ($transaction?->map('fee_details') ?? [] as $fee) {
+            if (is_array($fee) && is_int($fee['amount'] ?? null) && is_string($fee['description'] ?? null)) {
+                $fees[] = [-$fee['amount'], $fee['description']];
+            }
+        }
+
+        return $fees;
+    }
+
+    /**
      * The days have passed after which Stripe lets an account use its money. It sends balance.available.
      *
      * @param  int|null  $until  Only the money that is available by then. All of it when null.
@@ -100,7 +157,7 @@ final readonly class Balance implements Deadlines, Endpoints
             $amount = $status === 'none' ? 0 : $this->in($currency, $status === 'pending' ? 'pending' : 'available', $account);
 
             return ['amount' => $amount, 'currency' => $currency, ...($status === 'none' ? [] : ['source_types' => ['card' => $amount]])];
-        }, $currencies === [] ? ['usd'] : $currencies);
+        }, $currencies === [] ? [Settlement::currency()] : $currencies);
 
         return [
             'available' => $amounts('available'),

@@ -137,8 +137,8 @@ final readonly class PaymentTypes
             foreach (['request_incremental_authorization', 'request_multicapture', 'request_overcapture'] as $name) {
                 $wanted[self::CARD][$name] = $card->oneOf($name, ['if_available', 'never']);
             }
-            if ($wanted[self::CARD]['request_overcapture'] === 'if_available') { // How much more depends on the card, its country and what your business sells.
-                throw $params->unsupported('payment_method_options[card][request_overcapture]=if_available');
+            if ($wanted[self::CARD]['request_overcapture'] === 'if_available' && ! ChargeLimits::allowsOvercapture()) { // How much more depends on the card, its country and what your business sells.
+                throw $params->unsupported('payment_method_options[card][request_overcapture]=if_available before the test names your limit with allowsOvercapture()');
             }
         }
         if ($given->has(self::BANK_ACCOUNT)) {
@@ -151,6 +151,15 @@ final readonly class PaymentTypes
             if ($given->has($type)) {
                 $options = $given->nested($type, RedirectMethods::optionNames($type));
                 foreach (array_diff(RedirectMethods::optionNames($type), ['on_demand', 'subscriptions']) as $name) { // Stripe does not show what these tell Klarna.
+                    if ($name === 'mandate_options') {
+                        if ($options->has($name)) {
+                            $wanted[$type][$name] = self::mandate($options->nested($name, $type === 'pix'
+                                ? ['amount', 'amount_includes_iof', 'amount_type', 'currency', 'end_date', 'payment_schedule', 'reference', 'start_date']
+                                : ['amount', 'amount_type', 'description', 'end_date']), $type === 'upi');
+                        }
+
+                        continue;
+                    }
                     $value = $options->string($name);
                     $wanted[$type][$name] = $value !== null && in_array($name, ['expires_after_days', 'expires_after_seconds', 'expires_at'], true) ? (int) $value : $value;
                 }
@@ -178,6 +187,13 @@ final readonly class PaymentTypes
             : throw StripeError::refusedValue("The payment method is of type {$type}, but this takes ".implode(', ', $this->types).' only.'); // Checked in Stripe test mode on 2026-12-28.
     }
 
+    public static function isTaken(string $type, string $currency): bool
+    {
+        $currencies = self::currencies($type);
+
+        return $currencies === null || in_array($currency, $currencies, true);
+    }
+
     /** What Stripe refuses when a payment is made with a payment method of this type. */
     public static function ensureTakes(string $type, string $currency, string $captureMethod): void
     {
@@ -188,6 +204,24 @@ final readonly class PaymentTypes
         if ($currencies !== null && ! in_array($currency, $currencies, true)) {
             throw StripeError::refusedValue("The payment method type {$type} takes ".implode(', ', $currencies)." only, and not {$currency}.", 'currency');
         }
+    }
+
+    /**
+     * What the customer agrees to for later payments by Pix or UPI, as Stripe shows it again.
+     *
+     * @return array<string, int|string|null>
+     */
+    private static function mandate(Parameters $given, bool $endsAtTime): array
+    {
+        $shown = [];
+        foreach (['amount', 'amount_includes_iof', 'amount_type', 'currency', 'description', 'end_date', 'payment_schedule', 'reference', 'start_date'] as $name) {
+            if ($given->has($name)) {
+                $value = $given->string($name);
+                $shown[$name] = $name === 'amount' || ($name === 'end_date' && $endsAtTime) ? (int) $value : $value;
+            }
+        }
+
+        return $shown;
     }
 
     /** @return array<string, mixed> What was asked for with payment_method_options. */
@@ -212,6 +246,12 @@ final readonly class PaymentTypes
     public function mayCaptureAgain(): bool
     {
         return ($this->wanted[self::CARD]['request_multicapture'] ?? null) === 'if_available';
+    }
+
+    /** @link https://docs.stripe.com/payments/overcapture */
+    public function mayOvercapture(): bool
+    {
+        return ($this->wanted[self::CARD]['request_overcapture'] ?? null) === 'if_available';
     }
 
     /** The kind of bank transfer that can bring the money, or null when only the cash that is there can pay. */
@@ -249,6 +289,11 @@ final readonly class PaymentTypes
     {
         $shown = [];
         foreach ($this->types as $type) {
+            if ($isSetup && in_array($type, ['pix', 'upi'], true)) { // Checked in Stripe test mode on 2026-12-30.
+                $shown += isset($this->wanted[$type]['mandate_options']) ? [$type => ['mandate_options' => $this->wanted[$type]['mandate_options']]] : [];
+
+                continue;
+            }
             $wanted = array_diff_key($this->wanted[$type] ?? [], ['code' => 1, 'risk_correlation_id' => 1] + ($isSetup || $type !== 'klarna' ? [] : ['currency' => 1])); // A code of blik is used up.
             $shown[$type] = $wanted + match ($type) {
                 self::BANK_ACCOUNT => ['mandate_options' => new stdClass, ...($isSetup ? [] : ['transaction_purpose' => 'unspecified']), 'verification_method' => 'automatic'],
@@ -285,6 +330,43 @@ final readonly class PaymentTypes
         }
 
         return [...$wanted, 'mandate_options' => ['interval_description' => $interval, 'payment_schedule' => $schedule, 'transaction_type' => $mandate->oneOf('transaction_type', ['business', 'personal'])]];
+    }
+
+    /**
+     * The bank transfer with which an invoice can be paid: payment_settings[payment_method_options].
+     *
+     * @param  array<string, mixed>|null  $before
+     * @return array<string, mixed>|null
+     */
+    public static function transferOfInvoice(Parameters $settings, ?array $before): ?array
+    {
+        if ($settings->isEmpty('payment_method_options')) {
+            return null;
+        }
+        if (! $settings->has('payment_method_options')) {
+            return $before;
+        }
+        $options = $settings->nested('payment_method_options', [self::CASH]);
+
+        return match (true) {
+            $options->isEmpty(self::CASH) => null,
+            $options->has(self::CASH) => (new self)->transfer($options->nested(self::CASH, ['bank_transfer', 'funding_type'])),
+            default => $before,
+        };
+    }
+
+    /**
+     * How an invoice or a subscription shows that again. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @param  array<string, mixed>|null  $transfer
+     * @return array<string, mixed>|null
+     */
+    public static function optionsOfInvoice(?array $transfer): ?array
+    {
+        return $transfer === null ? null : [
+            self::ACSS => null, 'bancontact' => null, 'billie' => null, 'blik' => null, self::CARD => null, self::CASH => $transfer, 'konbini' => null, 'payto' => null, 'pix' => null,
+            self::SEPA => null, 'upi' => null, self::BANK_ACCOUNT => null,
+        ];
     }
 
     /** @return array<string, mixed> */

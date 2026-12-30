@@ -95,12 +95,17 @@ final readonly class BankTransfers implements Endpoints
         }
         $waiting = array_values(array_filter(
             $this->payments->all($request->account()),
-            fn (PaymentIntent $payment): bool => $payment->customer === $customer && $payment->currency === $currency && $payment->waitsFor('display_bank_transfer_instructions'),
+            fn (PaymentIntent $payment): bool => $payment->customer === $customer && $payment->currency === $currency && ($payment->waitsFor('display_bank_transfer_instructions') || PaymentIntents::waitsForCash($payment)),
         ));
         if (count($waiting) > 1) {
             throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, 'cash of a customer while several payments wait for it (set cash_balance[settings][reconciliation_mode]=manual for the customer and choose the payment with applyCustomerBalance())');
         }
         foreach ($waiting as $payment) {
+            if ($payment->invoice !== null && $payment->nextAction === null) {
+                $this->payments->payFromCash($payment->invoice);
+
+                continue;
+            }
             $this->fund($payment, min($this->cash->available($payment), $payment->amount - $payment->amountFunded), isByStripe: true); // Its events name this request too. Checked in Stripe test mode on 2026-12-28.
         }
     }

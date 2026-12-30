@@ -145,7 +145,7 @@ final readonly class Customers implements Endpoints
             throw StripeError::notAnInteger('balance');
         }
         if ($balance !== null && (int) $balance !== $customer->balance) {
-            $customer->addToBalance((int) $balance - $customer->balance, $customer->currency ?? 'usd', 'adjustment');
+            $customer->addToBalance((int) $balance - $customer->balance, $customer->currency ?? Settlement::currency(), 'adjustment');
         }
 
         [$customer->description, $customer->email, $customer->name, $customer->phone] = array_values($text);

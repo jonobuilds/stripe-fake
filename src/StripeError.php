@@ -382,6 +382,12 @@ final class StripeError extends Exception
         return new self(402, CardDecline::error($declineCode) + ['param' => ''], ErrorStorage::Undocumented);
     }
 
+    /** Checked in Stripe test mode on 2026-12-30. */
+    public static function missingPaymentMethod(): self
+    {
+        return self::invalidRequest(400, 'payment_intent_unexpected_state', 'A payment with confirm=true needs a payment method. Send payment_method, or a confirmation token.');
+    }
+
     /** Stripe test mode names no param here, checked on 2026-12-28. */
     public static function missingCustomerToAttach(): self
     {
@@ -485,9 +491,9 @@ final class StripeError extends Exception
      *
      * @link https://docs.stripe.com/api/payment_intents/capture#capture_payment_intent-amount_to_capture
      */
-    public static function captureTooLarge(int $amount, PaymentIntent $payment, ApiVersion $version): self
+    public static function captureTooLarge(int $amount, int $most, PaymentIntent $payment, ApiVersion $version): self
     {
-        return self::invalidRequest(400, 'amount_too_large', "The amount to capture ({$amount}) is greater than the amount that can be captured ({$payment->amountCapturable}).")
+        return self::invalidRequest(400, 'amount_too_large', "The amount to capture ({$amount}) is greater than the amount that can be captured ({$most}).")
             ->about($payment, $version)->stored(ErrorStorage::Saved);
     }
 
@@ -611,6 +617,18 @@ final class StripeError extends Exception
             'charge_already_refunded' => 'This payment has already been refunded.',
             default => 'This payment cannot be refunded because it is disputed.',
         })->stored(ErrorStorage::Undocumented);
+    }
+
+    /** The bank sent the money of an earlier refund back. Checked in Stripe test mode on 2026-12-30. */
+    public static function refundFailedBefore(string $charge): self
+    {
+        return self::rule("An earlier refund of the charge {$charge} failed, so it cannot be refunded any more. Pay the customer in another way.");
+    }
+
+    /** Refunds of a bank debit whose money is not there yet. Checked in Stripe test mode on 2026-12-30. */
+    public static function refundsPending(): self
+    {
+        return self::rule('Everything that is left of this payment is covered by a refund that is pending.', code: 'payment_method_provider_decline');
     }
 
     /**

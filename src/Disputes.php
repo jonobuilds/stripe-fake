@@ -66,6 +66,9 @@ final readonly class Disputes implements Deadlines, Endpoints
         }
         $charge->isFollowed = true;
         $this->events->afterwards(function () use ($charge): void {
+            if (PaymentTypes::isDebit($charge->type()) && TestBankAccounts::isDisputed($charge->testCard())) {
+                $this->open($charge, TestBankAccounts::disputedFor($charge->type()), false);
+            }
             match ($charge->testCard()) {
                 'pm_card_createDispute' => $this->open($charge, 'fraudulent', false),
                 'pm_card_createDisputeProductNotReceived' => $this->open($charge, 'product_not_received', false),
@@ -77,22 +80,23 @@ final readonly class Disputes implements Deadlines, Endpoints
     }
 
     /** The charge that a test means: by its own ID, or by that of its payment. */
-    public function chargeOf(string $id): Charge
+    public function chargeOf(string $id, bool $canBeDebit = false): Charge
     {
         $payment = $this->payments->onAnyAccount($id) ?? $this->payments->withChargeAnywhere($id);
         $charge = $payment?->latestCharge;
         if ($charge === null || ! $charge->isCaptured()) {
             throw new StripeFakeException("{$id} is not a payment or charge in this test that has taken money.");
         }
-        if ($charge->type() !== PaymentTypes::CARD) {
-            throw new StripeFakeException("The payment {$id} is by {$charge->type()}. The fake has disputes, warnings and reviews for cards only.");
+        if ($charge->type() !== PaymentTypes::CARD && ! ($canBeDebit && PaymentTypes::isDebit($charge->type()))) {
+            throw new StripeFakeException("The payment {$id} is by {$charge->type()}. The fake has ".($canBeDebit ? 'disputes for cards and direct debits' : 'warnings and reviews for cards').' only.');
         }
 
         return $charge;
     }
 
     /**
-     * The bank takes the money back, or only asks a question about the payment.
+     * The bank takes the money back, or only asks a question about the payment. Nobody can contest what the bank says about a direct debit, so
+     * that dispute is lost at once. Checked in Stripe test mode on 2026-12-30.
      *
      * @link https://docs.stripe.com/disputes/how-disputes-work#inquiries
      */
@@ -104,6 +108,10 @@ final readonly class Disputes implements Deadlines, Endpoints
         if ($this->ofCharge($charge) !== null) {
             throw new StripeFakeException("The charge {$charge->id} is disputed already.");
         }
+        $isDebit = PaymentTypes::isDebit($charge->type());
+        if ($isDebit && $isInquiry) {
+            throw new StripeFakeException("A bank asks no questions about a payment by {$charge->type()}. It takes the money back at once.");
+        }
         $amount = $charge->payment->amountReceived - $charge->amountRefunded();
         $dispute = new Record('dispute', Id::make('du'), $charge->payment->account);
         $dispute->values = [
@@ -111,9 +119,9 @@ final readonly class Disputes implements Deadlines, Endpoints
             'balance_transactions' => [],
             'charge' => $charge->id,
             'currency' => $charge->payment->currency,
-            'evidence' => ['enhanced_evidence' => (object) [], 'product_description' => $isInquiry ? null : $charge->description],
+            'evidence' => ['enhanced_evidence' => (object) [], 'product_description' => $isInquiry || $isDebit ? null : $charge->description],
             'evidence_details' => [
-                'due_by' => (intdiv(Clock::now(), 86400) + self::DAYS_TO_ANSWER + 1) * 86400 - 1,
+                'due_by' => $isDebit ? 0 : (intdiv(Clock::now(), 86400) + self::DAYS_TO_ANSWER + 1) * 86400 - 1,
                 'enhanced_eligibility' => (object) [],
                 'has_evidence' => false,
                 'past_due' => false,
@@ -124,12 +132,12 @@ final readonly class Disputes implements Deadlines, Endpoints
             'is_charge_refundable' => $isInquiry,
             'metadata' => [],
             'payment_intent' => $charge->payment->id,
-            'payment_method_details' => [
+            ...($isDebit ? [] : ['payment_method_details' => [
                 'card' => ['brand' => $charge->brand(), 'case_type' => $isInquiry ? 'inquiry' : 'chargeback', 'network' => $charge->brand(), 'network_reason_code' => $isInquiry ? '10' : self::CODES[$reason] ?? null],
                 'type' => 'card',
-            ],
+            ]]),
             'reason' => $reason,
-            'status' => $isInquiry ? 'warning_needs_response' : 'needs_response',
+            'status' => $isInquiry ? 'warning_needs_response' : ($isDebit ? 'lost' : 'needs_response'),
         ];
         $this->library->add($dispute);
         $charge->isDisputed = true;
@@ -137,11 +145,14 @@ final readonly class Disputes implements Deadlines, Endpoints
             $charge->announced['disputed'] = true; // Stripe sends no charge.updated about it.
         }
         if (! $isInquiry) {
-            $this->move($dispute, -$amount, "Chargeback withdrawal for {$charge->id}", isAvailable: $charge->isAvailable);
+            $this->move($dispute, -$amount, "Chargeback withdrawal for {$charge->id}", isAvailable: $charge->isAvailable, earlier: $charge->amountRefunded());
         }
         $this->events->record('charge.dispute.created', $dispute);
         if (! $isInquiry) {
             $this->events->record('charge.dispute.funds_withdrawn', $dispute);
+        }
+        if ($isDebit) {
+            $this->events->record('charge.dispute.closed', $dispute);
         }
 
         return $dispute;
@@ -343,10 +354,13 @@ final readonly class Disputes implements Deadlines, Endpoints
         $isByYou ? $this->events->changed('charge.dispute.closed', $before, $dispute) : $this->events->record('charge.dispute.closed', $dispute);
     }
 
-    private function move(Record $dispute, int $amount, string $description, bool $isAvailable): void
+    /** @param  int  $earlier  What was refunded before. */
+    private function move(Record $dispute, int $amount, string $description, bool $isAvailable, int $earlier = 0): void
     {
         $id = Id::make('txn');
-        $this->balance->add($id, 'adjustment', $dispute->id, $amount, (string) $dispute->text('currency'), $description, $dispute->account, $isAvailable, reported: $amount < 0 ? 'dispute' : 'dispute_reversal');
+        $first = $dispute->map('balance_transactions')[0] ?? null;
+        $isBack = $amount > 0 && $first instanceof Record;
+        $this->balance->move($isBack ? 'return' : 'dispute', $id, 'adjustment', $dispute->id, $amount, (string) $dispute->text('currency'), $description, $dispute->account, $isAvailable, reported: $amount < 0 ? 'dispute' : 'dispute_reversal', earlier: $earlier, undoes: $isBack ? $first->id : null);
         $transaction = $this->library->record('balance_transaction', $id, $dispute->account);
         $dispute->values['balance_transactions'] = [...$dispute->map('balance_transactions'), $transaction];
     }

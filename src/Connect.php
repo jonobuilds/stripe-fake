@@ -42,9 +42,12 @@ final readonly class Connect
         // "we cap the application fee at the captured amount"
         $fee = $terms->fee === null ? 0 : min($terms->fee, $amount);
         $isDirect = $terms->destination === null && $payment->account !== null;
-        $this->balance->add($isAnother ? Id::make('txn') : $charge->balanceTransaction, PaymentTypes::isCard($charge->type()) ? 'charge' : 'payment', $charge->id, $amount + ($release->amount ?? 0), $payment->currency, $charge->description, $payment->account, $charge->isAvailable, $isDirect ? $fee : 0);
+        if ($payment->account === null && $terms->destination !== null && Settlement::rate($payment->currency) !== null) {
+            throw new UnsupportedRequest("stripe-fake does not support a payment with transfer_data in {$payment->currency}, which settlesIn() converts. Connected accounts have a currency of their own.");
+        }
+        $this->balance->move('payment', $isAnother ? Id::make('txn') : $charge->balanceTransaction, PaymentTypes::isCard($charge->type()) ? 'charge' : 'payment', $charge->id, $amount + ($release->amount ?? 0), $payment->currency, $charge->description, $payment->account, $charge->isAvailable, earlier: $isAnother ? $payment->amountReceived - $amount : 0, applicationFee: $isDirect ? $fee : 0);
         if ($release !== null) {
-            $this->balance->add($release->balanceTransaction, 'refund', $release->id, -$release->amount, $payment->currency, $release->about(), $payment->account, $charge->isAvailable, reported: 'partial_capture_reversal');
+            $this->balance->move('release', $release->balanceTransaction, 'refund', $release->id, -$release->amount, $payment->currency, $release->about(), $payment->account, $charge->isAvailable, reported: 'partial_capture_reversal');
         }
         if ($isDirect && $fee > 0) {
             $charge->fee = $this->fees->take($fee, $payment->currency, (string) $payment->account, $charge->id, null, $charge->isAvailable);
@@ -77,9 +80,9 @@ final readonly class Connect
      */
     public function takeBack(PaymentIntent $payment, Charge $charge): void
     {
-        $this->balance->add($charge->balanceTransaction, 'payment', $charge->id, $payment->amount, $payment->currency, $charge->description, $payment->account);
+        $this->balance->move('payment', $charge->balanceTransaction, 'payment', $charge->id, $payment->amount, $payment->currency, $charge->description, $payment->account);
         $charge->failureBalanceTransaction = Id::make('txn');
-        $this->balance->add($charge->failureBalanceTransaction, 'payment_failure_refund', $charge->id, -$payment->amount, $payment->currency, "Funds reversed due to payment {$charge->id} failed", $payment->account, reported: 'charge_failure');
+        $this->balance->move('failure', $charge->failureBalanceTransaction, 'payment_failure_refund', $charge->id, -$payment->amount, $payment->currency, "Funds reversed due to payment {$charge->id} failed", $payment->account, reported: 'charge_failure', undoes: $charge->balanceTransaction);
     }
 
     /**
@@ -105,7 +108,7 @@ final readonly class Connect
 
     /**
      * "Stripe doesn't support partial refunds with refund_application_fee=true or reverse_transfer=true." And after "the application fee refund
-     * or transfer reversal endpoints, Stripe doesn't support any further refunds with" them. What it answers then is not documented.
+     * or transfer reversal endpoints, Stripe doesn't support any further refunds with" them. How it words that is not documented.
      *
      * @link https://docs.stripe.com/payments/multicapture#refunds
      */
@@ -121,7 +124,7 @@ final readonly class Connect
             default => null,
         };
         if ($problem !== null) {
-            throw UnsupportedRequest::detail('POST', '/v1/refunds', "{$problem}, for a payment with multicapture,");
+            throw StripeError::rule("Stripe does not support {$problem}, for a payment with multicapture.");
         }
     }
 

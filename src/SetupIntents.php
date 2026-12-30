@@ -258,7 +258,7 @@ final class SetupIntents implements Endpoints
         }
 
         $setup->paymentMethod = $card->id;
-        $planned = $this->outcomes->take() ?? TestCards::setup($card);
+        $planned = $this->outcomes->take() ?? TestCards::setup($card, $setup->usage);
         if ($planned->code !== null) {
             throw $params->unsupported('a card that is declined while Stripe sets it up for a subscription');
         }
@@ -445,6 +445,7 @@ final class SetupIntents implements Endpoints
         if ($method !== null) {
             $method->isApproved = true;
             $method->mandate = $setup->mandate;
+            $method->mandateLimit = RedirectMethods::limit($method->type(), $setup->types->wantedFor($method->type()));
         }
         $this->vault->save($setup->paymentMethod, $setup->usage, $setup->customer);
     }
@@ -471,7 +472,7 @@ final class SetupIntents implements Endpoints
         if (PaymentTypes::isDebit($card->type()) || RedirectMethods::isKnown($card->type())) {
             return $this->attemptWithMandate($setup, $card, $params, $version, $isNew);
         }
-        $planned = $this->outcomes->take() ?? TestCards::setup($card);
+        $planned = $this->outcomes->take() ?? TestCards::setup($card, $setup->usage);
 
         $setup->start();
         $setup->hadSavedCard = $card->customer !== null;

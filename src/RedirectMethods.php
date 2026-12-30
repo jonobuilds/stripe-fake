@@ -89,19 +89,31 @@ final class RedirectMethods
     /**
      * Those that can be saved, and for what: also for payments while the customer is there, or only for those without them.
      *
-     * Checked in Stripe test mode on 2026-12-30, except cashapp.
+     * Checked in Stripe test mode on 2026-12-30, except cashapp. The account that was used does not have boleto, crypto and payto.
      *
      * @link https://docs.stripe.com/payments/payment-methods/payment-method-support#product-support
      */
     private const SAVED = [
-        'amazon_pay' => ['off_session', 'on_session'], 'bancontact' => ['off_session'], 'cashapp' => ['off_session', 'on_session'], 'ideal' => ['off_session'],
+        'amazon_pay' => ['off_session', 'on_session'], 'bancontact' => ['off_session'], 'blik' => ['off_session'], 'cashapp' => ['off_session', 'on_session'], 'ideal' => ['off_session'],
         'kakao_pay' => ['off_session', 'on_session'], 'klarna' => ['off_session', 'on_session'], 'kr_card' => ['off_session', 'on_session'], 'link' => ['off_session'],
-        'naver_pay' => ['off_session', 'on_session'], 'paypal' => ['off_session', 'on_session'], 'revolut_pay' => ['off_session', 'on_session'],
-        'satispay' => ['off_session', 'on_session'], 'twint' => ['off_session'],
+        'naver_pay' => ['off_session', 'on_session'], 'paypal' => ['off_session', 'on_session'], 'pix' => ['off_session'], 'revolut_pay' => ['off_session', 'on_session'],
+        'satispay' => ['off_session', 'on_session'], 'twint' => ['off_session'], 'upi' => ['off_session', 'on_session'],
     ];
 
     /** Those that Stripe also saves, but with mandates of their own that the fake does not have. */
-    private const SAVED_OTHERWISE = ['blik', 'boleto', 'crypto', 'payto', 'pix', 'upi'];
+    private const SAVED_OTHERWISE = ['boleto', 'crypto', 'payto'];
+
+    /**
+     * Once saved, the money of these comes some time after the payment: the seconds until then. The bank tells the customer first about a payment
+     * by Pix or UPI. How long blik takes is not documented, and it was some seconds in Stripe test mode.
+     *
+     * @link https://docs.stripe.com/payments/pix/pix-automatico#pre-debit-notifications
+     * @link https://docs.stripe.com/payments/upi/upi-autopay#subsequent-payments
+     */
+    private const TAKES = ['blik' => 60, 'pix' => 3 * 86400, 'upi' => 86400];
+
+    /** The most that UPI takes without the customer, in paise: "15,000 INR per automatic charge". */
+    private const UPI_LIMIT = 1_500_000;
 
     /** A bank account is saved instead: the test account that a payment with one of these leaves. */
     private const ACCOUNTS = ['bancontact' => 'pm_sepaDebit_success_be', 'ideal' => 'pm_sepaDebit_success_nl'];
@@ -128,7 +140,8 @@ final class RedirectMethods
     private const OPTIONS = [
         'afterpay_clearpay' => ['reference'], 'billie' => ['reference'], 'blik' => ['code'], 'boleto' => ['expires_after_days'],
         'konbini' => ['confirmation_number', 'expires_after_days', 'expires_at', 'product_description'], 'klarna' => ['currency', 'on_demand', 'preferred_locale', 'subscriptions'], 'oxxo' => ['expires_after_days'],
-        'paypal' => ['preferred_locale', 'reference', 'risk_correlation_id'], 'pix' => ['expires_after_seconds', 'expires_at'], 'swish' => ['reference'], 'wechat_pay' => ['app_id', 'client'],
+        'paypal' => ['preferred_locale', 'reference', 'risk_correlation_id'], 'pix' => ['expires_after_seconds', 'expires_at', 'mandate_options'], 'swish' => ['reference'], 'upi' => ['mandate_options'],
+        'wechat_pay' => ['app_id', 'client'],
     ];
 
     /** Those for which the customer does not leave the page, or leaves it with a code. The others need a return_url. */
@@ -205,6 +218,24 @@ final class RedirectMethods
         return self::SAVED[$type] ?? [];
     }
 
+    /** After how many seconds the money of a saved one comes, or null when it is there at once. */
+    public static function takes(string $type): ?int
+    {
+        return self::TAKES[$type] ?? null;
+    }
+
+    /**
+     * The most that a payment without the customer may take with the mandate of a saved one. Pix goes on with more in Stripe test mode, checked on 2026-12-30.
+     *
+     * @param  array<string, mixed>  $wanted  Its payment_method_options.
+     */
+    public static function limit(string $type, array $wanted): ?int
+    {
+        $amount = is_array($wanted['mandate_options'] ?? null) ? $wanted['mandate_options']['amount'] ?? null : null;
+
+        return $type === 'upi' ? min(is_int($amount) ? $amount : self::UPI_LIMIT, self::UPI_LIMIT) : null;
+    }
+
     public static function isSavedOtherwise(string $type): bool
     {
         return in_array($type, self::SAVED_OTHERWISE, true);
@@ -262,7 +293,9 @@ final class RedirectMethods
     /** What a customer of a test fills in on the page, as far as the type needs it. */
     public static function details(string $type, BillingDetails $given): BillingDetails
     {
-        return isset(self::NEEDED[$type]) ? $given->filled(self::NEEDED[$type]) : $given;
+        $given = isset(self::NEEDED[$type]) ? $given->filled(self::NEEDED[$type]) : $given;
+
+        return $type === 'pix' ? $given->withDigits() : $given;
     }
 
     /** @return list<string> */
@@ -276,12 +309,12 @@ final class RedirectMethods
      *
      * @param  array<string, mixed>  $wanted
      */
-    public static function ensureOptions(string $type, array $wanted): void
+    public static function ensureOptions(string $type, array $wanted, bool $isSaved = false): void
     {
         if ($type === 'wechat_pay' && ! isset($wanted['client'])) {
             throw StripeError::missingParameter('payment_method_options[wechat_pay][client]');
         }
-        if ($type === 'blik' && ! isset($wanted['code'])) {
+        if ($type === 'blik' && ! $isSaved && ! isset($wanted['code'])) {
             throw StripeError::refusedValue('A payment by blik needs payment_method_options[blik][code].');
         }
     }
@@ -379,7 +412,7 @@ final class RedirectMethods
             'link' => ['email' => $method->billingDetails->email()],
             'naver_pay' => ['buyer_id' => $method->isApproved ? 'testmode_fake_buyer_id' : null, 'funding' => 'card'],
             'pix' => ['fingerprint' => $method->fingerprint()],
-            'upi' => ['vpa' => null],
+            'upi' => ['vpa' => $method->mandate === null ? null : 'testbuyer@bank'],
             'ideal' => ['bank' => null, 'bic' => null],
             'paypal' => match (true) {
                 ! $method->isApproved => ['country' => null, 'payer_email' => null, 'payer_id' => null],
@@ -449,7 +482,7 @@ final class RedirectMethods
             'oxxo' => ['number' => null],
             'paynow' => ['location' => null, 'reader' => null, 'reference' => null],
             'paypay' => ['fingerprint' => $method->fingerprint()],
-            'pix' => ['bank_transaction_id' => null, 'fingerprint' => $method->fingerprint()],
+            'pix' => ['bank_transaction_id' => null, 'fingerprint' => $method->fingerprint(), ...($method->mandate === null ? [] : ['mandate' => $method->mandate])],
             'promptpay' => ['reference' => null],
             'swish' => ['fingerprint' => $method->fingerprint(), 'payment_reference' => null, 'verified_phone_last4' => null],
             'upi' => ['vpa' => null],

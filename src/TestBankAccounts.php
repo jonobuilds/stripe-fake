@@ -39,6 +39,21 @@ final class TestBankAccounts
     /** It waits for microdeposits. By itself it fails a few seconds later, but until then they can be confirmed. */
     private const UNVERIFIED = 'pm_usBankAccount_failMicrodeposits';
 
+    /** Radar blocks it. */
+    private const RISKY = 'pm_usBankAccount_riskLevelHighest';
+
+    /** Its payments stay processing until they are canceled. */
+    private const ENDLESS = 'pm_usBankAccount_processing';
+
+    /** Its bank refuses the mandate, so that nothing can be debited. */
+    private const WITHOUT_MANDATE = 'pm_bacsDebit_mandateRefused';
+
+    /** What the customer tells their bank about a payment that they dispute, by the kind of account. */
+    private const DISPUTED_FOR = [
+        PaymentTypes::BANK_ACCOUNT => 'debit_not_authorized', PaymentTypes::BACS => 'bank_cannot_process', PaymentTypes::SEPA => 'customer_initiated',
+        PaymentTypes::ACSS => 'debit_not_authorized', PaymentTypes::AU_BECS => 'debit_not_authorized', PaymentTypes::NZ_BANK_ACCOUNT => 'debit_not_authorized',
+    ];
+
     private const KINDS = [
         'pm_usBankAccount_' => PaymentTypes::BANK_ACCOUNT, 'pm_bacsDebit_' => PaymentTypes::BACS, 'pm_sepaDebit_' => PaymentTypes::SEPA,
         'pm_acssDebit_' => PaymentTypes::ACSS, 'pm_auBecsDebit_' => PaymentTypes::AU_BECS, 'pm_nzBankAccount_' => PaymentTypes::NZ_BANK_ACCOUNT,
@@ -52,14 +67,26 @@ final class TestBankAccounts
         'pm_usBankAccount_debitNotAuthorized' => ['3335', 'debit_not_authorized'],
         'pm_usBankAccount_insufficientFunds' => ['2227', 'insufficient_funds'],
         'pm_usBankAccount_noAccount' => ['1116', 'no_account'],
+        'pm_usBankAccount_dispute' => ['5559', null],
+        'pm_usBankAccount_weeklyLimitExceeded' => ['7771', null],
+        self::RISKY => ['4954', null],
+        self::ENDLESS => ['0009', null],
         'pm_bacsDebit_success' => ['2345', null],
+        'pm_bacsDebit_successDelayed' => ['2345', null],
         'pm_bacsDebit_debitNotAuthorized' => ['3335', 'debit_not_authorized'],
+        'pm_bacsDebit_debitNotAuthorizedDelayed' => ['3335', 'debit_not_authorized'],
         'pm_bacsDebit_insufficientFunds' => ['2227', 'insufficient_funds'],
+        'pm_bacsDebit_insufficientFundsDelayed' => ['2227', 'insufficient_funds'],
+        'pm_bacsDebit_dispute' => ['5559', null],
+        'pm_bacsDebit_exceedsTransactionLimit' => ['1212', null],
+        'pm_bacsDebit_exceedsWeeklyLimit' => ['3434', null],
+        self::WITHOUT_MANDATE => ['3333', null],
         'pm_acssDebit_success' => ['6789', null],
         'pm_acssDebit_accountClosed' => ['1113', 'bank_cannot_process'],
         'pm_acssDebit_debitNotAuthorized' => ['3335', 'bank_cannot_process'],
         'pm_acssDebit_insufficientFunds' => ['2227', 'insufficient_funds'],
         'pm_acssDebit_noAccount' => ['1116', 'bank_cannot_process'],
+        'pm_acssDebit_dispute' => ['5559', null],
         'pm_auBecsDebit_success' => ['3456', null],
         'pm_auBecsDebit_successDelayed' => ['3456', null],
         'pm_auBecsDebit_accountClosed' => ['1113', 'account_closed'],
@@ -67,6 +94,9 @@ final class TestBankAccounts
         'pm_auBecsDebit_noAccount' => ['1116', 'no_account'],
         'pm_auBecsDebit_referToCustomer' => ['2227', 'refer_to_customer'],
         'pm_auBecsDebit_referToCustomerDelayed' => ['2227', 'refer_to_customer'],
+        'pm_auBecsDebit_dispute' => ['6660', null],
+        'pm_auBecsDebit_exceedsTransactionLimit' => ['2121', null],
+        'pm_auBecsDebit_exceedsWeeklyLimit' => ['4343', null],
         'pm_nzBankAccount_success' => ['0000', null],
         'pm_nzBankAccount_debitNotAuthorized' => ['5555', 'debit_not_authorized'],
         'pm_nzBankAccount_insufficientFunds' => ['2222', 'insufficient_funds'],
@@ -74,20 +104,28 @@ final class TestBankAccounts
         'pm_nzBankAccount_referToCustomer' => ['8888', 'refer_to_customer'],
     ];
 
-    /** The names of SEPA accounts end in one of these: the bank, the branch, and the last four digits of the account that works and of the one that fails. */
+    /** The names of SEPA accounts end in one of these: the bank, the branch, and the last four digits for each of the first five results below. */
     private const SEPA_COUNTRIES = [
-        'at' => ['19043', '', '3201', '3202'], 'be' => ['510', '', '7061', '7034'], 'ch' => ['00762', '', '2957', '6497'], 'de' => ['37040044', '', '3000', '3001'],
-        'ee' => ['22', '00', '5685', '5680'], 'es' => ['0012', '0345', '7890', '1332'], 'fi' => ['123456', '', '0785', '0786'], 'fr' => ['20041', '01005', '2606', '2607'],
-        'gb' => ['WEST', '123456', '5432', '5433'], 'gi' => ['MPFS', '', '3385', '7751'], 'hr' => ['2402006', '', '7589', '9248'], 'ie' => ['AIBK', '931152', '5678', '5679'],
-        'it' => ['05428', '11101', '3456', '3456'], 'li' => ['08800', '', '8777', '5626'], 'lt' => ['10000', '', '1000', '1001'], 'lu' => ['001', '', '0000', '0001'],
-        'nl' => ['RABO', '', '5264', '4300'], 'no' => ['8601', '', '7947', '7948'], 'pt' => ['0002', '0123', '0154', '0155'],
+        'at' => ['19043', '', '3201', '3202', '3204', '3205', '3203'], 'be' => ['510', '', '7061', '7034', '7064', '7065', '7063'],
+        'ch' => ['00762', '', '2957', '6497', '1553', '4438', '3069'], 'de' => ['37040044', '', '3000', '3001', '3003', '3004', '3002'],
+        'ee' => ['22', '00', '5685', '5680', '5682', '5683', '5681'], 'es' => ['0012', '0345', '7890', '1332', '7893', '7894', '7892'],
+        'fi' => ['123456', '', '0785', '0786', '0788', '0789', '0787'], 'fr' => ['20041', '01005', '2606', '2607', '2609', '2600', '2608'],
+        'gb' => ['WEST', '123456', '5432', '5433', '5435', '5436', '5434'], 'gi' => ['MPFS', '', '3385', '7751', '4533', '3297', '4696'],
+        'hr' => ['2402006', '', '7589', '9248', '6649', '7427', '3553'], 'ie' => ['AIBK', '931152', '5678', '5679', '5671', '5672', '5670'],
+        'it' => ['05428', '11101', '3456', '3456', '3459', '3450', '3458'], 'li' => ['08800', '', '8777', '5626', '1369', '5566', '7723'],
+        'lt' => ['10000', '', '1000', '1001', '1003', '1004', '1002'], 'lu' => ['001', '', '0000', '0001', '0003', '0004', '0002'],
+        'nl' => ['RABO', '', '5264', '4300', '5267', '5268', '5266'], 'no' => ['8601', '', '7947', '7948', '7940', '7941', '7949'],
+        'pt' => ['0002', '0123', '0154', '0155', '0157', '0158', '0156'], 'se' => ['500', '', '0003', '0004', '0006', '0007', '0005'],
     ];
 
     /** The end of each account number in New Zealand. */
     private const NZ_SUFFIXES = ['0000' => '010', '1111' => '016', '2222' => '027', '5555' => '059', '8888' => '000'];
 
     /** What fails with each kind of SEPA account. */
-    private const SEPA_RESULTS = ['success' => null, 'failed' => 'incorrect_account_holder_name', 'insufficientFunds' => 'insufficient_funds', 'mandateRevoked' => 'debit_not_authorized'];
+    private const SEPA_RESULTS = [
+        'success' => null, 'failed' => 'incorrect_account_holder_name', 'successDelayed' => null, 'failedDelayed' => 'incorrect_account_holder_name', 'disputed' => null,
+        'insufficientFunds' => 'insufficient_funds', 'mandateRevoked' => 'debit_not_authorized', 'exceedsWeeklyTransactionLimit' => null, 'exceedsWeeklyVolumeLimit' => null,
+    ];
 
     /** What the bank calls each problem. */
     private const NETWORK_CODES = [
@@ -127,13 +165,13 @@ final class TestBankAccounts
         $last4 = substr($number, -4);
         if ($type === PaymentTypes::SEPA) {
             $country = strtolower(substr($number, 0, 2));
-            [, , $works, $fails] = self::SEPA_COUNTRIES[$country] ?? ['', '', null, null];
+            foreach (isset(self::SEPA_COUNTRIES[$country]) ? array_keys(self::SEPA_RESULTS) : [] as $result) {
+                if (self::sepaDigits($result, $country) === $last4 && self::isKnown("pm_sepaDebit_{$result}_{$country}")) {
+                    return "pm_sepaDebit_{$result}_{$country}";
+                }
+            }
 
-            return match ($last4) {
-                $works => "pm_sepaDebit_success_{$country}",
-                $fails => "pm_sepaDebit_failed_{$country}",
-                default => null,
-            };
+            return null;
         }
         foreach (self::ACCOUNTS as $name => [$end]) {
             if (self::type($name) === $type && $end === $last4) {
@@ -159,6 +197,58 @@ final class TestBankAccounts
     public static function isUnverified(string $name): bool
     {
         return $name === self::UNVERIFIED;
+    }
+
+    /** Whether nobody ever says how a debit of this account ends. */
+    public static function isEndless(string $name): bool
+    {
+        return $name === self::ENDLESS;
+    }
+
+    public static function hasNoMandate(string $name): bool
+    {
+        return $name === self::WITHOUT_MANDATE;
+    }
+
+    /** Whether the customer disputes every payment from this account as soon as it is there. */
+    public static function isDisputed(string $name): bool
+    {
+        return isset(self::ACCOUNTS[$name]) ? str_ends_with($name, '_dispute') : (self::sepa($name)[0] ?? null) === 'disputed';
+    }
+
+    /** @param  string  $type  One of the types in PaymentTypes. */
+    public static function disputedFor(string $type): string
+    {
+        return self::DISPUTED_FOR[$type];
+    }
+
+    /**
+     * Why Stripe does not even ask the bank, or null. The error of the payment, and what the outcome of the charge says. Checked in Stripe test
+     * mode on 2026-12-30, except for Australia.
+     *
+     * @return array{error: array<string, string>, outcome: array<string, int|string>}|null
+     */
+    public static function refusal(string $name): ?array
+    {
+        $result = self::sepa($name)[0] ?? substr((string) strrchr($name, '_'), 1);
+        $type = ['payment_method_type' => self::type($name)];
+        $score = self::type($name) === PaymentTypes::BACS ? [] : ['risk_score' => 20];
+
+        return match (isset(self::ACCOUNTS[$name]) || self::sepa($name) !== null ? $result : '') {
+            'exceedsTransactionLimit', 'exceedsWeeklyTransactionLimit' => [
+                'error' => ['type' => 'invalid_request_error', 'code' => 'charge_exceeds_transaction_limit', 'message' => 'The amount is more than this bank account can pay at once.', 'param' => 'amount'] + $type,
+                'outcome' => ['reason' => 'source_payment_too_large', 'risk_level' => 'not_assessed', 'seller_message' => 'The amount is more than this bank account can pay at once.', 'type' => 'invalid'],
+            ],
+            'exceedsWeeklyLimit', 'exceedsWeeklyVolumeLimit', 'weeklyLimitExceeded' => [
+                'error' => ['type' => 'card_error', 'code' => 'charge_exceeds_source_limit', 'message' => 'The amount is more than this bank account can still pay this week.'] + $type,
+                'outcome' => ['reason' => 'charge_exceeds_source_limit', 'risk_level' => 'normal', 'seller_message' => 'The amount is more than this bank account can still pay this week.', 'type' => 'invalid'] + $score,
+            ],
+            'riskLevelHighest' => [
+                'error' => ['type' => 'invalid_request_error', 'code' => 'payment_intent_payment_attempt_failed', 'message' => 'The payment failed.'] + $type,
+                'outcome' => ['reason' => 'rule', 'risk_level' => 'highest', 'risk_score' => 99, 'rule' => 'block_if_high_fraud_dispute_score', 'seller_message' => 'One of your rules blocked this payment.', 'type' => 'blocked'],
+            ],
+            default => null,
+        };
     }
 
     /** Whether a debit of this account goes through in the end. */
@@ -218,13 +308,15 @@ final class TestBankAccounts
     /**
      * @param  bool  $isOver  Whether the bank has answered. In the United States the reference comes then.
      * @param  int  $created  When the debit began. In Stripe test mode the bank is debited on the same day.
+     * @param  bool  $isRefused  Whether Stripe did not even ask the bank. Then only Bacs names the mandate. Checked in Stripe test mode on 2026-12-30.
      * @return array<string, mixed>
      */
-    public static function charge(PaymentMethod $account, string $mandate, int $created, bool $isOver): array
+    public static function charge(PaymentMethod $account, string $mandate, int $created, bool $isOver, bool $isRefused = false): array
     {
+        $type = self::type($account->testCard);
         $reference = substr(hash('sha256', $mandate), 0, 32);
 
-        return self::details($account) + ['mandate' => $mandate] + (self::type($account->testCard) === PaymentTypes::BANK_ACCOUNT
+        return self::details($account) + ($isRefused && $type === PaymentTypes::BANK_ACCOUNT ? [] : ['mandate' => $isRefused && $type !== PaymentTypes::BACS ? null : $mandate]) + (self::type($account->testCard) === PaymentTypes::BANK_ACCOUNT
             ? ['payment_reference' => $isOver ? $reference : null]
             : ['expected_debit_date' => date('Y-m-d', $created), ...(in_array(self::type($account->testCard), [PaymentTypes::AU_BECS, PaymentTypes::NZ_BANK_ACCOUNT], true) ? [] : ['payment_reference' => $reference])]);
     }
@@ -235,14 +327,9 @@ final class TestBankAccounts
         $name = $account->testCard;
         if (self::type($name) === PaymentTypes::SEPA) {
             [$result, $country] = self::sepa($name) ?? ['success', 'de'];
-            [$bank, $branch, $last4, $failing] = self::SEPA_COUNTRIES[$country];
+            [$bank, $branch] = self::SEPA_COUNTRIES[$country];
 
-            return ['bank_code' => $bank, 'branch_code' => $branch, 'country' => strtoupper($country), 'fingerprint' => $account->fingerprint(), 'last4' => match ($result) {
-                'failed' => $failing,
-                'insufficientFunds' => '2227',
-                'mandateRevoked' => '4545',
-                default => $last4,
-            }];
+            return ['bank_code' => $bank, 'branch_code' => $branch, 'country' => strtoupper($country), 'fingerprint' => $account->fingerprint(), 'last4' => self::sepaDigits($result, $country)];
         }
         if (self::type($name) === PaymentTypes::BACS) {
             return ['fingerprint' => $account->fingerprint(), 'last4' => self::ACCOUNTS[$name][0], 'sort_code' => '108800']; // Stripe's own sort code for tests.
@@ -266,6 +353,17 @@ final class TestBankAccounts
             'last4' => self::ACCOUNTS[$name][0],
             'routing_number' => '110000000', // Stripe's own routing number for tests.
         ];
+    }
+
+    private static function sepaDigits(string $result, string $country): string
+    {
+        return match ($result) {
+            'insufficientFunds' => '2227',
+            'mandateRevoked' => '4545',
+            'exceedsWeeklyTransactionLimit' => '1212',
+            'exceedsWeeklyVolumeLimit' => '3434',
+            default => self::SEPA_COUNTRIES[$country][2 + (int) array_search($result, array_keys(self::SEPA_RESULTS), true)] ?? '',
+        };
     }
 
     private static function problem(string $name): ?string

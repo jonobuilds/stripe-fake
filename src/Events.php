@@ -247,13 +247,18 @@ final class Events
         }
     }
 
-    /** @return WebhookEvent|null Null when nothing changed. */
-    public function refundChanged(Refund|Record $before, Refund|Record $refund): ?WebhookEvent
+    /**
+     * @param  bool  $isNamed  Whether the events say what changed.
+     * @return WebhookEvent|null Null when nothing changed.
+     */
+    public function refundChanged(Refund|Record $before, Refund|Record $refund, bool $isNamed = true): ?WebhookEvent
     {
         $previous = $this->previous($before, $refund);
         if ($previous === []) {
             return null;
         }
+        unset($previous['destination_details']); // Its reference changes, but Stripe does not name it. Checked in Stripe test mode on 2026-12-30.
+        $previous = $isNamed ? $previous : new stdClass;
         $event = $this->sendsRefundEvents()
             ? $this->record($refund instanceof Refund && $before instanceof Refund && $refund->status === 'failed' && $before->status !== 'failed' ? 'refund.failed' : 'refund.updated', $refund, $previous)
             : null;

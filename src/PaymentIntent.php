@@ -38,6 +38,9 @@ final class PaymentIntent
 
     public ?int $canceledAt = null;
 
+    /** Since when a saved payment method such as Pix is being charged. */
+    public ?int $processingSince = null;
+
     public ?string $cancellationReason = null;
 
     /** The customer has passed authentication, so the next server confirmation does not ask again. */
@@ -184,7 +187,17 @@ final class PaymentIntent
     public function process(PaymentMethod $card): void
     {
         $this->status = 'processing';
+        $this->processingSince = null;
         $this->addCharge(new Charge($this, $card, isDelayed: true));
+        $this->lastPaymentError = null;
+        $this->nextAction = null;
+    }
+
+    /** The same without a charge, which Stripe makes once the bank has answered. */
+    public function processSaved(): void
+    {
+        $this->status = 'processing';
+        $this->processingSince = Clock::now();
         $this->lastPaymentError = null;
         $this->nextAction = null;
     }
@@ -259,6 +272,13 @@ final class PaymentIntent
         $this->latestCharge?->raise($amount);
     }
 
+    /** "The captured PaymentIntent that returns has an updated amount" @link https://docs.stripe.com/payments/overcapture */
+    public function overcapture(int $amount): void
+    {
+        $this->amount = $amount;
+        $this->latestCharge?->overcapture($amount);
+    }
+
     /** The customer can still pay with the card that needed them. */
     public function tryAgainWithAuthentication(PaymentMethod $card): void
     {
@@ -321,8 +341,9 @@ final class PaymentIntent
             'invoice' => $this->invoice?->id,
             ...($this->recordId === null ? [] : ['payment_record' => $this->recordId]),
         ], $version);
+        $shown['shared_payment_granted_token'] = null; // Every API version shows it, and the specification of none. Checked in Stripe test mode on 2026-12-30.
         if ($this->sharedToken !== null) {
-            // Every API version shows both, and the specification of none. A payment that was declined no longer names it.
+            // Every API version shows both. A payment that was declined no longer names it.
             $shown['next_action'] = $this->nextAction;
             $shown['shared_payment_granted_token'] = $this->status === 'requires_payment_method' && $this->lastPaymentError !== null ? null : $this->sharedToken->id;
         }

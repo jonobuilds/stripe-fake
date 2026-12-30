@@ -186,6 +186,7 @@ final readonly class Renewals
         if ($invoice->isSent()) {
             $this->events->changed('invoice.updated', $draft, $invoice);
             $this->events->record('invoice.sent', $invoice);
+            $this->payments->payFromCash($invoice);
 
             return;
         }
@@ -387,7 +388,7 @@ final readonly class Renewals
             return true;
         }
         if ($invoice->payment->status === 'processing') {
-            $invoice->attemptCount++;
+            $invoice->attemptCount += $invoice->payment->processingSince === null ? 1 : 0;
             $invoice->await();
             $this->events->changed('invoice.updated', $before, $invoice);
 

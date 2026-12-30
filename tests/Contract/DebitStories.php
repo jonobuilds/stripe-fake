@@ -250,7 +250,7 @@ final class DebitStories
     }
 
     /** The newest payment of a customer. */
-    private static function payment(Story $story, string $customer): string
+    public static function payment(Story $story, string $customer): string
     {
         return $story->stripe->paymentIntents->all(['customer' => $customer, 'limit' => 1])->data[0]->id;
     }

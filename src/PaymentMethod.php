@@ -38,6 +38,9 @@ final class PaymentMethod
     /** What the customer agreed to when it was saved. */
     public ?string $mandate = null;
 
+    /** The most that a payment without the customer may take, when the mandate has a limit that Stripe keeps to. */
+    public ?int $mandateLimit = null;
+
     /** The bank account that Stripe saved instead of it, as for iDEAL. */
     public ?string $generatedAccount = null;
 
@@ -179,7 +182,7 @@ final class PaymentMethod
             'type' => $this->type(),
             'allow_redisplay' => $this->allowRedisplay,
             'customer_account' => null,
-        ], $version) + ($this->sharedToken === null ? [] : ['shared_payment_granted_token' => $this->sharedToken]); // Every API version shows it, and the specification of none.
+        ], $version) + ['shared_payment_granted_token' => $this->sharedToken]; // Every API version shows it, and the specification of none.
     }
 
     /**

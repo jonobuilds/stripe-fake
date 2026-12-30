@@ -81,7 +81,7 @@ final class Story
     /** @return array<string, Closure(self): void> */
     public static function all(): array
     {
-        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...CreditStories::all(), ...BillingCreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...PhasePreviewStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...DebitStories::all(), ...AutomaticTaxStories::all(), ...SharedPaymentStories::all(), ...TerminalStories::all(), ...IdentityStories::all(), ...ClimateStories::all(), ...BankConnectionStories::all()];
+        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...CreditStories::all(), ...BillingCreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...PhasePreviewStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...DebitStories::all(), ...AutomaticTaxStories::all(), ...SharedPaymentStories::all(), ...TerminalStories::all(), ...IdentityStories::all(), ...ClimateStories::all(), ...BankConnectionStories::all(), ...AfterPaymentStories::all()];
     }
 
     /** @return array<string, mixed> The whole story. */
@@ -234,6 +234,24 @@ final class Story
         $service = $intent instanceof PaymentIntent ? $this->stripe->paymentIntents : $this->stripe->setupIntents;
         $this->soon(fn () => $service->retrieve($intent->id), fn ($now): bool => ! in_array($now->status, ['processing', 'requires_action'], true));
         sleep(2); // Until the rest has followed.
+    }
+
+    /** The customer approves a payment or a setup by blik, Pix or UPI, which Stripe test mode does by itself for the first two. */
+    public function approves(PaymentIntent|SetupIntent $intent, string $type): void
+    {
+        if ($this->fake !== null) {
+            $this->answersPage($intent);
+
+            return;
+        }
+        if ($type === 'upi') {
+            $kind = $intent instanceof PaymentIntent ? 'payment' : 'setup';
+            preg_match('/ data-message="([^"]+)"/', self::open("https://payments.stripe.com/payment_methods/test_{$kind}?{$kind}_attempt=".($intent->latest_attempt ?? '')), $page);
+            self::open((string) ((array) json_decode((string) base64_decode($page[1] ?? '', true), true))['redirect_url_success']);
+        }
+        $service = $intent instanceof PaymentIntent ? $this->stripe->paymentIntents : $this->stripe->setupIntents;
+        $this->soon(fn () => $service->retrieve($intent->id), fn ($now): bool => $now->status !== 'requires_action');
+        sleep(2);
     }
 
     /** Follows a link as far as Stripe goes, and not back to the shop. */
@@ -434,9 +452,9 @@ final class Story
                 is_string($value) && str_starts_with($value, 'https://pm-redirects.stripe.com/return/') => 'https://example.com', // Stripe goes there first, and then on to the return_url.
                 is_int($value) && $value > 1_000_000_000 => 'hour '.(int) round(($value - $this->start) / 3600),
                 $name === 'payment_reference' && is_string($value), $name === 'failure_message' && is_string($value) && isset($values['failure_balance_transaction']) => 'string',
-                $name === 'failure_message' && is_string($value) && RedirectMethods::isKnown($values['payment_method_details']['type'] ?? '') => 'string',
+                $name === 'failure_message' && is_string($value) && (RedirectMethods::isKnown($values['payment_method_details']['type'] ?? '') || str_starts_with($values['outcome']['network_status'] ?? '', 'not_sent')) => 'string',
                 $name === 'failure_message' && is_string($value) && is_string($values['type'] ?? null) && isset($values[$values['type']]) => 'string', // Of a reader.
-                $name === 'description' && is_string($value) && str_starts_with($value, 'Chargeback ') => substr($value, 0, 21),
+                $name === 'description' && is_string($value) && preg_match('/^(Chargeback |Credit for failed refund )/', $value) === 1 => substr($value, 0, 21),
                 is_string($value) && preg_match('/^(FinanceReportRun )?frr_\w+\.?/', $value) === 1 => preg_replace('/frr_\w+/', '<frr>', $value),
                 $name === 'description' && is_string($value) && str_contains($value, 'arbon removal order by ') => strstr($value, ' climorder_', true),
                 $name === 'description' && is_string($value) && preg_match('/^(\d+ × |Trial |Free trial |Unused time|Remaining time|Time on |.* \(tier \d)/iu', $value) === 1 => 'made by Stripe',

@@ -221,6 +221,12 @@ final class TestCards
         return $card->type() === PaymentTypes::CARD && in_array(self::details($card->testCard)[0], ['amex', 'mastercard', 'visa'], true);
     }
 
+    /** @link https://docs.stripe.com/payments/overcapture#availability */
+    public static function mayOvercapture(PaymentMethod $card): bool
+    {
+        return $card->type() === PaymentTypes::CARD && $card->testCard !== self::NEVER_INCREASED && in_array(self::details($card->testCard)[0], ['amex', 'discover', 'mastercard', 'visa'], true);
+    }
+
     /** The code with which a card is always declined, or null. */
     public static function decline(string $name): ?string
     {
@@ -228,32 +234,30 @@ final class TestCards
     }
 
     /**
-     * How a payment with this card ends. Null when the documentation does not settle it.
+     * How a payment with this card ends.
      *
      * @link https://docs.stripe.com/testing#authentication-and-setup
      */
-    public static function payment(PaymentMethod $card, bool $isOffSession): ?PlannedOutcome
+    public static function payment(PaymentMethod $card, bool $isOffSession): PlannedOutcome
     {
         return match ($card->testCard) {
             self::ALWAYS_AUTHENTICATE, self::THREE_D_SECURE => new PlannedOutcome(Outcome::RequiresAction),
             self::ALREADY_SET_UP => new PlannedOutcome($isOffSession ? Outcome::Succeeds : Outcome::RequiresAction),
             // Also without a customer. Checked in Stripe test mode on 2026-12-28.
             self::DECLINE_WHEN_ATTACHED => new PlannedOutcome(Outcome::Declines, 'generic_decline'),
-            // After setup, one table says that on-session payments still authenticate and the other that they do not.
-            self::AUTHENTICATE_UNLESS_SET_UP => match (true) {
-                $card->setUpFor === null => new PlannedOutcome(Outcome::RequiresAction),
-                $card->setUpFor === 'off_session' && $isOffSession => new PlannedOutcome(Outcome::Succeeds),
-                default => null,
-            },
+            // Stripe's two tables disagree about on-session payments after a setup. They ask again. Checked in Stripe test mode on 2026-12-30.
+            self::AUTHENTICATE_UNLESS_SET_UP => new PlannedOutcome($card->setUpFor === 'off_session' && $isOffSession ? Outcome::Succeeds : Outcome::RequiresAction),
             default => self::ordinary($card),
         };
     }
 
     /** How setting this card up ends. Checked in Stripe test mode on 2026-12-28. */
-    public static function setup(PaymentMethod $card): PlannedOutcome
+    public static function setup(PaymentMethod $card, string $usage): PlannedOutcome
     {
         return match ($card->testCard) {
-            self::ALWAYS_AUTHENTICATE, self::AUTHENTICATE_UNLESS_SET_UP, self::ALREADY_SET_UP, self::THREE_D_SECURE => new PlannedOutcome(Outcome::RequiresAction),
+            // For payments on session there is nothing to authenticate yet. Checked in Stripe test mode on 2026-12-30.
+            self::AUTHENTICATE_UNLESS_SET_UP => new PlannedOutcome($usage === 'on_session' ? Outcome::Succeeds : Outcome::RequiresAction),
+            self::ALWAYS_AUTHENTICATE, self::ALREADY_SET_UP, self::THREE_D_SECURE => new PlannedOutcome(Outcome::RequiresAction),
             default => self::ordinary($card),
         };
     }

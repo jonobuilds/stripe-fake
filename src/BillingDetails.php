@@ -50,6 +50,14 @@ final readonly class BillingDetails
         return $this->contact['tax_id'] ?? null;
     }
 
+    /** Stripe shows only the digits for Pix. Checked in Stripe test mode on 2026-12-30. */
+    public function withDigits(): self
+    {
+        $taxId = $this->taxId();
+
+        return $taxId === null ? $this : new self(['tax_id' => (string) preg_replace('/\D/', '', $taxId)] + $this->contact, $this->address);
+    }
+
     /** Whether it has this part, such as name or address. */
     public function has(string $name): bool
     {
