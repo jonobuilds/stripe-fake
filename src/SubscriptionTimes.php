@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 
 /**
@@ -34,7 +35,7 @@ final readonly class SubscriptionTimes
         if ($subscription->status === 'trialing') {
             throw new StripeFakeException("The subscription {$this->id} is in a trial. Use trialEnds().");
         }
-        $this->renewals->renew($subscription);
+        $this->happens(fn () => $this->renewals->renew($subscription));
     }
 
     /**
@@ -53,7 +54,7 @@ final readonly class SubscriptionTimes
         if ($subscription->phaseEnd !== null && $time >= $subscription->phaseEnd) {
             throw $this->phaseEndsFirst($subscription);
         }
-        $this->renewals->pass($subscription, $time);
+        $this->happens(fn () => $this->renewals->pass($subscription, $time));
     }
 
     /**
@@ -65,7 +66,7 @@ final readonly class SubscriptionTimes
     {
         CardDecline::ensureSupported($declineCode);
 
-        $this->renewals->renew($this->chargeable(), new PlannedOutcome(Outcome::Declines, $declineCode));
+        $this->happens(fn () => $this->renewals->renew($this->chargeable(), new PlannedOutcome(Outcome::Declines, $declineCode)));
     }
 
     /**
@@ -76,7 +77,7 @@ final readonly class SubscriptionTimes
      */
     public function renewalRequiresAction(): void
     {
-        $this->renewals->renew($this->chargeable(), new PlannedOutcome(Outcome::RequiresAction));
+        $this->happens(fn () => $this->renewals->renew($this->chargeable(), new PlannedOutcome(Outcome::RequiresAction)));
     }
 
     /**
@@ -86,7 +87,7 @@ final readonly class SubscriptionTimes
      */
     public function retries(): void
     {
-        $this->renewals->retry($this->failed());
+        $this->happens(fn () => $this->renewals->retry($this->failed()));
     }
 
     /** Stripe tries the latest invoice again, and the card is declined. */
@@ -96,7 +97,7 @@ final readonly class SubscriptionTimes
 
         $invoice = $this->failed();
         $this->ensureCard($this->started());
-        $this->renewals->retry($invoice, new PlannedOutcome(Outcome::Declines, $declineCode));
+        $this->happens(fn () => $this->renewals->retry($invoice, new PlannedOutcome(Outcome::Declines, $declineCode)));
     }
 
     /**
@@ -111,7 +112,7 @@ final readonly class SubscriptionTimes
         if (! in_array($status, self::AFTER_RETRIES, true)) {
             throw new StripeFakeException("When Stripe stops trying, a subscription becomes 'canceled', 'unpaid' or 'past_due', not '{$status}'. The settings of your Stripe account say which.");
         }
-        $this->renewals->giveUp($this->failed(), $status);
+        $this->happens(fn () => $this->renewals->giveUp($this->failed(), $status));
     }
 
     /**
@@ -121,7 +122,7 @@ final readonly class SubscriptionTimes
      */
     public function trialEnds(): void
     {
-        $this->renewals->endTrial($this->withoutPhaseEnd($this->inTrial()));
+        $this->happens(fn () => $this->renewals->endTrial($this->withoutPhaseEnd($this->inTrial())));
     }
 
     /**
@@ -133,14 +134,14 @@ final readonly class SubscriptionTimes
     {
         $subscription = $this->running();
         if ($subscription->pendingUpdate !== null) {
-            $this->billing->dropPendingUpdate($subscription);
+            $this->happens(fn () => $this->billing->dropPendingUpdate($subscription));
 
             return;
         }
         if ($subscription->status !== 'incomplete') {
             throw new StripeFakeException("Only a subscription whose first payment is still open expires. Its status is {$subscription->status}.");
         }
-        $this->billing->expire($subscription);
+        $this->happens(fn () => $this->billing->expire($subscription));
     }
 
     /**
@@ -157,7 +158,7 @@ final readonly class SubscriptionTimes
             throw new StripeFakeException("The subscription {$this->id} goes on after its period, because it is not set to end then. Use ".($subscription->status === 'trialing' ? 'trialEnds()' : 'renews()').'.');
         }
 
-        return $this->renewals->end($subscription);
+        return $this->happens(fn (): WebhookEvent => $this->renewals->end($subscription));
     }
 
     /**
@@ -187,6 +188,19 @@ final readonly class SubscriptionTimes
         }
 
         return $this->renewals->announce($subscription);
+    }
+
+    /**
+     * Everything that comes with it is sent at the time that the subscription has reached, as at Stripe.
+     *
+     * @template T
+     *
+     * @param  Closure(): T  $what
+     * @return T
+     */
+    private function happens(Closure $what): mixed
+    {
+        return $this->events->inTimeOf($this->running(), $what);
     }
 
     private function inTrial(): Subscription

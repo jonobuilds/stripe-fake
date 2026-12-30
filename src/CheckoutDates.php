@@ -20,6 +20,11 @@ final readonly class CheckoutDates
 {
     private const PATH = '/v1/checkout/sessions';
 
+    private const DAY = 24 * 60 * 60;
+
+    /** In days. The first counts for trial_end only: trial_period_days can be 1. */
+    private const TRIAL = [2, 730];
+
     public function __construct(private SubscriptionTerms $terms, private Periods $periods, private Accounts $accounts) {}
 
     /** @param  array<string, mixed>  $data  The subscription_data of the session. */
@@ -43,7 +48,7 @@ final readonly class CheckoutDates
      *
      * @param  array<string, mixed>  $data
      */
-    public function ensureFit(array $data): void
+    public function ensureFit(array $data, ?Customer $customer): void
     {
         if (isset($data['proration_behavior']) && ! self::areGiven($data)) {
             throw StripeError::refusedValue('proration_behavior needs billing_cycle_anchor or billing_cycle_anchor_config.', 'subscription_data[proration_behavior]');
@@ -58,10 +63,43 @@ final readonly class CheckoutDates
                 throw StripeError::outOfRange("subscription_data[billing_cycle_anchor_config][{$name}]", $least, $most);
             }
         }
+        $this->ensureTrialFits($data, $customer);
         $issuer = self::issuer($data);
         if ($issuer['type'] === 'account') {
             $param = 'subscription_data[invoice_settings][issuer][account]';
             $this->accounts->ensureExists($issuer['account'] ?? throw StripeError::refusedValue('An issuer with type=account needs the account.', $param), 'account', $param);
+        }
+    }
+
+    /**
+     * A trial that Checkout can offer. With a test clock its time counts, and the error names no parameter.
+     *
+     * Checked in Stripe test mode on 2026-12-30, on 2023-08-16, 2025-02-24.acacia and 2026-12-16.endive.
+     *
+     * @link https://docs.stripe.com/payments/checkout/free-trials
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private function ensureTrialFits(array $data, ?Customer $customer): void
+    {
+        [$least, $most] = self::TRIAL;
+        $days = $data['trial_period_days'] ?? null;
+        $end = $data['trial_end'] ?? null;
+        if ($days !== null && $end !== null) {
+            throw StripeError::refusedValue('Checkout takes trial_end or trial_period_days, not both.', 'subscription_data[trial_end]');
+        }
+        if (is_int($days) && ($days < 1 || $days > $most)) {
+            throw StripeError::refusedValue("A trial in Checkout has 1 to {$most} days.", 'subscription_data[trial_period_days]');
+        }
+        if (! is_int($end)) {
+            return;
+        }
+        $now = $customer?->now() ?? Clock::now();
+        if ($end < $now + $least * self::DAY) {
+            throw StripeError::refusedValue("trial_end has to be at least {$least} days in the future in Checkout.", $customer?->clock === null ? 'subscription_data[trial_end]' : null);
+        }
+        if ($end > $now + $most * self::DAY) {
+            throw StripeError::refusedValue("A trial can have at most {$most} days.", 'subscription_data[trial_end]');
         }
     }
 

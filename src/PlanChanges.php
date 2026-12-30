@@ -329,7 +329,10 @@ final readonly class PlanChanges
      */
     private function debit(Subscription $subscription, SubscriptionItem $item, int $from, bool $isOlder, int $off): ?InvoiceItem
     {
-        $amount = Periods::share($item->costs() - $off, $subscription->periodEnd - $from, $subscription->length());
+        [$left, $length] = [$subscription->periodEnd - $from, $subscription->length()];
+        $amount = Periods::share($item->costs(), $left, $length);
+        // The flexible billing mode rounds the share of the discount, and the classic one takes the discount off the rounded amount. Checked in Stripe test mode on 2026-12-30.
+        $amount -= $isOlder && $item->costs() !== 0 ? Periods::share($off, $amount, $item->costs()) : Periods::share($off, $left, $length);
 
         return $item->isMetered() || ($isOlder ? $item->costs() === 0 : $from === $subscription->periodEnd) ? null : InvoiceItem::proration(
             $subscription, $item, $item->price, $item->quantity, $amount,

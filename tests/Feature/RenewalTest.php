@@ -608,3 +608,50 @@ it('says how Stripe used the saved card without the customer', function () {
     ]);
     expect(credentialUsage($customer))->toBeNull(); // Only for invoices.
 });
+
+/** @return list<string> The days on which the events since then were sent, each once. */
+function sentOn(callable $call): array
+{
+    $before = count(test()->fake->events());
+    $call();
+
+    return array_values(array_unique(array_map(fn ($event): string => gmdate('Y-m-d', $event->decoded()->created), array_slice(test()->fake->events(), $before))));
+}
+
+it('dates the events with the day on which they happen', function () {
+    $subscription = subscribe();
+    $renewal = gmdate('Y-m-d', periodOf($subscription)[1]);
+
+    expect(sentOn(fn () => $this->fake->subscription($subscription->id)->failsToRenew())[0])->toBe($renewal);
+
+    $invoice = invoiceOf(again($subscription));
+    $failed = json_decode($this->fake->lastEvent('invoice.payment_failed')->payload, true);
+    expect($failed['created'])->toBeGreaterThanOrEqual($invoice->created)
+        ->and($failed['created'])->toBeLessThanOrEqual($invoice->created + 2 * HOUR);
+
+    $this->fake->subscription($subscription->id)->retries();
+    expect(json_decode($this->fake->lastEvent('invoice.paid')->payload, true)['created'])->toBeGreaterThan($failed['created']);
+});
+
+it('dates the events of what the application does afterwards in the same time', function () {
+    $subscription = subscribe();
+    $end = periodOf($subscription)[1];
+    $this->fake->subscription($subscription->id)->renews();
+
+    stripe()->subscriptions->update($subscription->id, ['metadata' => ['tier' => 'two']]);
+    stripe()->customers->create();
+
+    expect(json_decode($this->fake->lastEvent('customer.subscription.updated')->payload, true)['created'])->toBeGreaterThanOrEqual($end)
+        ->and(json_decode($this->fake->lastEvent('customer.created')->payload, true)['created'])->toBeLessThan($end);
+});
+
+it('sends the events of a test clock in real time, as Stripe does', function () {
+    $clock = stripe()->testHelpers->testClocks->create(['frozen_time' => time()]);
+    $customer = stripe()->customers->create(['test_clock' => $clock->id])->id;
+    stripe()->customers->update($customer, ['invoice_settings' => ['default_payment_method' => savedCard($customer)]]);
+    stripe()->subscriptions->create(['customer' => $customer, 'items' => [['price' => monthly()]]]);
+
+    stripe()->testHelpers->testClocks->advance($clock->id, ['frozen_time' => time() + 32 * DAY]);
+
+    expect(json_decode($this->fake->lastEvent('invoice.paid')->payload, true)['created'])->toBeLessThan(time() + DAY);
+});

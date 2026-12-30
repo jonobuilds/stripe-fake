@@ -40,6 +40,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - Billing credits on an invoice. A test that would need them stops.
 - Changing the items of a `paused` subscription, and charging at once for a change of an `unpaid` one.
 - In schedules: a trial right after another trial, a trial together with `add_invoice_items` in any phase but the first, and another trial for the phase that runs. Discounts on single lines of a quote.
+- `schedule_details` and `preview_mode=recurring` in a preview.
 - `invoice.upcoming` before a new phase of a schedule. Nothing says so when a test clock passes that day.
 - A trial that ends without a card and with `missing_payment_method=cancel`, while invoice items wait. The test stops.
 

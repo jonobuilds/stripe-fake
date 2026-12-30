@@ -82,6 +82,8 @@ Stripe does not always do what its documentation says. These cases were found by
 | `quantity` on a subscription itself | not documented, but it works for a subscription with one item and the billing mode `classic`. Laravel Cashier sends it |
 | `end_behavior` of a schedule | `none` and `renew` are in the specification, and Stripe refuses both: 400 without a code |
 | Setting `cancel_at` before the end of a trial, with the billing mode `classic` | shortens the trial. Taking `cancel_at` away again does not bring the old end back |
+| Previewing a subscription that has a schedule | the next phase counts too, also when the request names only the subscription |
+| `trial_end` of a Checkout session, less than two days away | 400, although a subscription without Checkout takes any time in the future |
 | Releasing a schedule whose subscription has an end | `canceled_at` becomes the time of the release |
 
 ## Invoices and discounts
