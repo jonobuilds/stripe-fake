@@ -3,7 +3,6 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use Stripe\Exception\CardException;
 use Stripe\Exception\InvalidRequestException;
@@ -124,29 +123,23 @@ it('lets the test choose the outcome for a saved card', function () {
     expect(thrownBy($pay)->getDeclineCode())->toBe('insufficient_funds')->and($pay()->status)->toBe('succeeded');
 });
 
-it('stops the test rather than guess', function (Closure $call, string $names) {
-    expect(thrownBy($call))->toBeInstanceOf(UnsupportedRequest::class)
-        ->and(StripeFake::finish())->toHaveCount(1)->{0}->toContain($names);
-})->with([
-    // The two tables on the testing page disagree.
-    'on session after setup' => [function () {
-        $id = customer();
-        $setup = stripe()->setupIntents->create(['customer' => $id, 'confirm' => true, 'payment_method' => 'pm_card_authenticationRequiredOnSetup', 'return_url' => 'https://shop.test']);
-        test()->fake->browserSetup($setup->id)->completesAuthentication();
-        stripe()->paymentIntents->create(confirmed($setup->payment_method, ['customer' => $id]));
-    }, 'pm_card_authenticationRequiredOnSetup'],
-    'off session after setup for on-session use' => [function () {
-        $id = customer();
-        $card = stripe()->paymentIntents->create(['customer' => $id, 'setup_future_usage' => 'on_session'] + confirmed('pm_card_authenticationRequiredOnSetup'));
-        test()->fake->browser($card->id)->completesAuthentication();
-        stripe()->paymentIntents->create(confirmed($card->payment_method, ['customer' => $id, 'off_session' => true]));
-    }, 'pm_card_authenticationRequiredOnSetup'],
-    'a card that an unfinished payment already names' => [function () {
-        $card = stripe()->paymentMethods->retrieve('pm_card_visa')->id;
-        stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp', 'payment_method' => $card]);
-        stripe()->paymentIntents->create(confirmed($card));
-    }, 'unfinished'],
-]);
+// Stripe test mode, checked on 2026-12-30. The two tables on the testing page disagree.
+it('asks for authentication on session, also after the card was set up', function (string $usage, ?string $offSession) {
+    $id = customer();
+    $payment = stripe()->paymentIntents->create(['customer' => $id, 'setup_future_usage' => $usage] + confirmed('pm_card_authenticationRequiredOnSetup'));
+    $this->fake->browser($payment->id)->completesAuthentication();
+    $pay = fn (array $extra = []) => stripe()->paymentIntents->create(confirmed($payment->payment_method, ['customer' => $id] + $extra));
+
+    expect($pay()->status)->toBe('requires_action');
+    $offSession === null ? expect($pay(['off_session' => true])->status)->toBe('succeeded') : expect(thrownBy(fn () => $pay(['off_session' => true]))->getDeclineCode())->toBe($offSession);
+})->with([['off_session', null], ['on_session', 'authentication_required']]);
+
+it('refuses a card that an unfinished payment uses', function () {
+    $card = stripe()->paymentMethods->retrieve('pm_card_threeDSecure2Required')->id;
+    stripe()->paymentIntents->create(confirmed($card));
+
+    expect(thrownBy(fn () => stripe()->paymentIntents->create(confirmed($card))))->toBeInstanceOf(InvalidRequestException::class);
+});
 
 // https://docs.stripe.com/api/payment_methods/detach "can no longer be used for payments"
 it('never uses a card that was removed after the payment or setup was created', function (Closure $remove, Closure $use) {

@@ -81,7 +81,7 @@ final class Story
     /** @return array<string, Closure(self): void> */
     public static function all(): array
     {
-        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...CreditStories::all(), ...BillingCreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...PhasePreviewStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...DebitStories::all(), ...AutomaticTaxStories::all(), ...SharedPaymentStories::all(), ...TerminalStories::all(), ...IdentityStories::all(), ...ClimateStories::all(), ...BankConnectionStories::all()];
+        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...AuthenticationStories::all(), ...LateStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...CreditStories::all(), ...BillingCreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...PhasePreviewStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...DebitStories::all(), ...AutomaticTaxStories::all(), ...SharedPaymentStories::all(), ...TerminalStories::all(), ...IdentityStories::all(), ...ClimateStories::all(), ...BankConnectionStories::all()];
     }
 
     /** @return array<string, mixed> The whole story. */
@@ -233,6 +233,25 @@ final class Story
         self::open((string) $links[$approves ? 'redirect_url_success' : 'redirect_url_failure']);
         $service = $intent instanceof PaymentIntent ? $this->stripe->paymentIntents : $this->stripe->setupIntents;
         $this->soon(fn () => $service->retrieve($intent->id), fn ($now): bool => ! in_array($now->status, ['processing', 'requires_action'], true));
+        sleep(2); // Until the rest has followed.
+    }
+
+    /**
+     * The customer answers the test page of their bank, in a real browser. This needs the packages of tests/Browser.
+     */
+    public function authenticates(PaymentIntent|SetupIntent $intent, bool $succeeds = true): void
+    {
+        if ($this->fake !== null) {
+            $browser = $intent instanceof PaymentIntent ? $this->fake->browser($intent->id) : $this->fake->browserSetup($intent->id);
+            $succeeds ? $browser->completesAuthentication() : $browser->failsAuthentication();
+
+            return;
+        }
+        $command = ['node', dirname(__DIR__).'/Browser/authenticate.mjs', (string) $intent->next_action?->redirect_to_url?->url, $succeeds ? 'complete' : 'fail'];
+        exec(implode(' ', array_map(escapeshellarg(...), $command)).' 2>&1', $output, $status);
+        if ($status !== 0) {
+            throw new RuntimeException('The page of the bank could not be answered: '.implode(PHP_EOL, $output));
+        }
         sleep(2); // Until the rest has followed.
     }
 
@@ -438,6 +457,7 @@ final class Story
                 $name === 'failure_message' && is_string($value) && is_string($values['type'] ?? null) && isset($values[$values['type']]) => 'string', // Of a reader.
                 $name === 'description' && is_string($value) && str_starts_with($value, 'Chargeback ') => substr($value, 0, 21),
                 is_string($value) && preg_match('/^(FinanceReportRun )?frr_\w+\.?/', $value) === 1 => preg_replace('/frr_\w+/', '<frr>', $value),
+                $name === 'description' && is_string($value) && str_starts_with($value, 'Credit for failed refund ') => 'Credit for failed refund',
                 $name === 'description' && is_string($value) && str_contains($value, 'arbon removal order by ') => strstr($value, ' climorder_', true),
                 $name === 'description' && is_string($value) && preg_match('/^(\d+ × |Trial |Free trial |Unused time|Remaining time|Time on |.* \(tier \d)/iu', $value) === 1 => 'made by Stripe',
                 is_string($value) && preg_match('/^([a-z]+(?:_[a-z]+)*)_(?=[A-Za-z0-9]*[A-Z0-9])[A-Za-z0-9]{8,}$/', $value, $match) === 1 => "<{$match[1]}>",

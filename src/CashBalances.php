@@ -34,10 +34,13 @@ final readonly class CashBalances implements Endpoints
         'usd' => ['us_bank_transfer', 'US', ['aba' => ['ach', 'domestic_wire_us'], 'swift' => ['swift']]],
     ];
 
+    /** Where Stripe has accounts for euros. Checked in Stripe test mode on 2026-12-30. */
+    private const EURO_COUNTRIES = ['DE', 'FR', 'IE', 'NL'];
+
     /** Accounts that do not exist. */
     private const ACCOUNTS = [
         'aba' => ['account_number' => '11119987600453127', 'account_type' => 'checking', 'bank_name' => 'Test Bank', 'routing_number' => '999999999'],
-        'iban' => ['bic' => 'TESTDEFFXXX', 'country' => 'DE', 'iban' => 'DE00000000000000000000'],
+        'iban' => ['iban' => '00000000000000000000'],
         'sort_code' => ['account_number' => '00012345', 'sort_code' => '108800'],
         'spei' => ['bank_code' => '000', 'bank_name' => 'Test Bank', 'clabe' => '000000000000000000'],
         'swift' => ['account_number' => '11119987600453127', 'account_type' => 'checking', 'bank_name' => 'Test Bank', 'swift_code' => 'TESTUS99XXX'],
@@ -137,7 +140,7 @@ final readonly class CashBalances implements Endpoints
         return ['type' => 'display_bank_transfer_instructions', 'display_bank_transfer_instructions' => [
             'amount_remaining' => $payment->amount - $payment->amountFunded,
             'currency' => $payment->currency,
-            'financial_addresses' => $this->addresses($payment->currency),
+            'financial_addresses' => $this->addresses($payment->currency, $payment->types->transferCountry()),
             // A reserved domain that can never resolve: https://www.rfc-editor.org/rfc/rfc2606#section-2
             'hosted_instructions_url' => "https://stripe-fake.invalid/bank_transfers/{$payment->id}",
             'reference' => strtoupper(substr(hash('sha256', $payment->id), 0, 12)),
@@ -169,10 +172,11 @@ final readonly class CashBalances implements Endpoints
         $amount = is_int($given['amount'] ?? null) && $given['amount'] > 0 ? $given['amount'] : throw StripeError::rule('The amount has to be at least 1.', 'amount', 'parameter_invalid_integer');
         [$type] = self::TRANSFERS[$currency] ?? throw StripeError::rule("There are no bank transfers in {$currency}.");
         $from = match ($type) {
-            'eu_bank_transfer' => ['bic' => 'TESTDEFFXXX', 'iban_last4' => '0000', 'sender_name' => 'Test Sender'],
+            // Checked in Stripe test mode on 2026-12-30, like the dollars.
+            'eu_bank_transfer' => ['bic' => 'COBADEFFXXX', 'iban_last4' => '3000', 'sender_name' => 'Test Sender'],
             'gb_bank_transfer' => ['account_number_last4' => '2345', 'sender_name' => 'Test Sender', 'sort_code' => '108800'],
             'jp_bank_transfer' => ['sender_bank' => 'Test Bank', 'sender_branch' => 'Test', 'sender_name' => 'Test Sender'],
-            'us_bank_transfer' => ['network' => 'ach', 'sender_name' => 'Test Sender'],
+            'us_bank_transfer' => ['network' => 'ach', 'sender_name' => ''],
             default => null, // The specification has no details for Mexico.
         };
         $movement = $this->move($customer, $request->account(), $currency, $amount, 'funded', ['bank_transfer' => [...($from === null ? [] : [$type => $from]), 'reference' => $given['reference'] ?? null, 'type' => $type]]);
@@ -216,9 +220,15 @@ final readonly class CashBalances implements Endpoints
             throw StripeError::rule('This kind of bank transfer does not take the currency '.$currency.'.');
         }
 
+        $wantedCountry = is_array($wanted['eu_bank_transfer'] ?? null) ? $wanted['eu_bank_transfer']['country'] ?? null : null;
+        if ($type === 'eu_bank_transfer' && is_string($wantedCountry)) {
+            self::ensureServes($wantedCountry, 'bank_transfer[eu_bank_transfer][country]');
+            $country = $wantedCountry;
+        }
+
         return new Response(200, Specification::complete('funding_instructions', [
             'object' => 'funding_instructions',
-            'bank_transfer' => ['country' => $country, 'financial_addresses' => $this->addresses($currency), 'type' => $type],
+            'bank_transfer' => ['country' => $country, 'financial_addresses' => $this->addresses($currency, $country), 'type' => $type],
             'currency' => $currency,
             'funding_type' => 'bank_transfer',
         ], $version));
@@ -229,20 +239,37 @@ final readonly class CashBalances implements Endpoints
      *
      * @return list<array<string, mixed>>
      */
-    private function addresses(string $currency): array
+    private function addresses(string $currency, ?string $wanted = null): array
     {
         [, $country, $addresses] = self::TRANSFERS[$currency] ?? [null, '', []];
+        $country = $wanted ?? $country;
         $address = ['city' => 'Test', 'country' => $country, 'line1' => '1 Test Street', 'line2' => null, 'postal_code' => '00000', 'state' => 'Test'];
         $shown = [];
         foreach ($addresses as $kind => $networks) {
             $shown[] = [
-                $kind => ['account_holder_address' => $address, 'account_holder_name' => 'Test Holder', 'bank_address' => $address, ...self::ACCOUNTS[$kind]],
+                $kind => ['account_holder_address' => $address, 'account_holder_name' => 'Test Holder', 'bank_address' => $address, ...self::account($kind, $country)],
                 'supported_networks' => $networks,
                 'type' => $kind,
             ];
         }
 
         return $shown;
+    }
+
+    /** @return array<string, string> */
+    private static function account(string $kind, string $country): array
+    {
+        return $kind === 'iban'
+            ? ['bic' => "TEST{$country}FFXXX", 'country' => $country, 'iban' => $country.self::ACCOUNTS['iban']['iban']]
+            : self::ACCOUNTS[$kind];
+    }
+
+    /** Whether Stripe has an account for euros there. */
+    public static function ensureServes(string $country, string $param): void
+    {
+        if (! in_array($country, self::EURO_COUNTRIES, true)) {
+            throw StripeError::refusedValue('Stripe has accounts for euros in these countries only: '.implode(', ', self::EURO_COUNTRIES).'.', $param);
+        }
     }
 
     private function find(string $id, RecordedRequest $request): Record

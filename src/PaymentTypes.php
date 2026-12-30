@@ -214,6 +214,16 @@ final readonly class PaymentTypes
         return ($this->wanted[self::CARD]['request_multicapture'] ?? null) === 'if_available';
     }
 
+    /** Where the bank account is to which a customer sends euros. */
+    public function transferCountry(): ?string
+    {
+        $transfer = $this->wanted[self::CASH]['bank_transfer'] ?? null;
+        $wanted = is_array($transfer) ? $transfer['eu_bank_transfer'] ?? null : null;
+        $country = is_array($wanted) ? $wanted['country'] ?? null : null;
+
+        return is_string($country) ? $country : null;
+    }
+
     /** The kind of bank transfer that can bring the money, or null when only the cash that is there can pay. */
     public function transferType(): ?string
     {
@@ -302,9 +312,9 @@ final readonly class PaymentTypes
         if (! $transfer->has('eu_bank_transfer')) {
             throw StripeError::missingParameter($transfer->name('eu_bank_transfer'));
         }
-        $country = $transfer->nested('eu_bank_transfer', ['country']);
-        $country->required('country');
+        $country = $transfer->nested('eu_bank_transfer', ['country'])->required('country');
+        CashBalances::ensureServes($country, $transfer->name('eu_bank_transfer').'[country]');
 
-        return ['bank_transfer' => ['eu_bank_transfer' => ['country' => $country->oneOf('country', ['DE'])], 'type' => $type], 'funding_type' => 'bank_transfer'];
+        return ['bank_transfer' => ['eu_bank_transfer' => ['country' => $country], 'type' => $type], 'funding_type' => 'bank_transfer'];
     }
 }

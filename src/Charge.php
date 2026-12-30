@@ -90,6 +90,9 @@ final class Charge
     /** Why the saved card was used without the customer. Null for every other payment. */
     private readonly ?string $credentialUsage;
 
+    /** @var array<string, string|null>|null What the bank of the customer said about them, when it asked. */
+    private readonly ?array $authentication;
+
     /** Follows the payment until the application changes it here. */
     public ?string $receiptEmail;
 
@@ -131,6 +134,7 @@ final class Charge
             $payment->invoice?->subscription === null => 'unscheduled',
             default => 'recurring',
         };
+        $this->authentication = $payment->isAuthenticated && $card->type() === PaymentTypes::CARD ? [...ThreeDSecure::details(isPassed: true), 'exemption_indicator' => null] : null;
         $this->description = $payment->description;
         $this->receiptEmail = $payment->receiptEmail;
         $this->metadata = $payment->metadata;
@@ -240,12 +244,10 @@ final class Charge
         $this->refunds[] = $refund;
     }
 
-    /** What Stripe shows while money is on its way, and after a refund failed, was never compared with Stripe test mode. */
+    /** What Stripe shows while the money of a card is on its way was never compared with Stripe test mode. */
     public function isKnown(): bool
     {
-        $hasFailedRefund = array_filter($this->refunds, fn (Refund $refund): bool => $refund->status === 'failed') !== [];
-
-        return ! $hasFailedRefund && (! $this->isDelayed || ! PaymentTypes::isCard($this->type()) || $this->payment->status === 'succeeded');
+        return ! $this->isDelayed || ! PaymentTypes::isCard($this->type()) || $this->payment->status === 'succeeded';
     }
 
     /** @return array<string, mixed> */
@@ -255,7 +257,7 @@ final class Charge
         $captured = $this->hasMoney() ? $this->payment->amountReceived : 0;
         $isByBank = $this->isDelivered() || ($this->hasFailed() && RedirectMethods::isKnown($this->type()) && $this->payment->captureMethod !== 'manual');
         $isPaid = $this->status() === 'succeeded';
-        $returned = array_sum(array_map(fn (Refund $refund): int => $refund->amount, $this->refunds));
+        $returned = $this->amountRefunded(); // Without refunds that failed. Checked in Stripe test mode on 2026-12-30.
         $released = $this->released($version);
 
         $shown = Specification::only('charge', [
@@ -415,10 +417,10 @@ final class Charge
             'network' => $brand,
             'network_token' => ['used' => false],
             'overcapture' => ['maximum_amount_capturable' => $this->amount, 'status' => 'unavailable'],
-            'three_d_secure' => null,
+            'three_d_secure' => $this->authentication,
             'wallet' => null,
             'authorization_code' => $this->failure === null ? '123456' : null,
-            'electronic_commerce_indicator' => '07',
+            'electronic_commerce_indicator' => $this->authentication === null ? ThreeDSecure::NOT_VOUCHED : ThreeDSecure::VOUCHED,
             'network_transaction_id' => '123456789012345',
             'regulated_status' => 'unregulated',
             'transaction_link_id' => null,

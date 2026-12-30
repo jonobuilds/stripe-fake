@@ -94,6 +94,6 @@ final readonly class Charges implements Endpoints
             throw StripeError::noSuch(404, 'charge', $id, 'id');
         }
 
-        return $charge->isKnown() ? $charge : throw UnsupportedRequest::detail($request->method, $request->path, 'a charge whose money is on its way, or whose refund failed,');
+        return $charge->isKnown() ? $charge : throw UnsupportedRequest::detail($request->method, $request->path, 'a charge by card whose money is on its way');
     }
 }

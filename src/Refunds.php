@@ -162,7 +162,8 @@ final class Refunds implements Endpoints
     public function returned(Refund $refund): void
     {
         if ($refund->failure !== null) {
-            $this->balance->add($refund->failure['failure_balance_transaction'], 'refund_failure', $refund->id, $refund->amount, $refund->payment->currency, null, $refund->payment->account);
+            $this->balance->add($refund->failure['failure_balance_transaction'], 'refund_failure', $refund->id, $refund->amount, $refund->payment->currency, "Credit for failed refund {$refund->id}", $refund->payment->account);
+            $this->events->charge($refund->payment, isSilent: true); // Only the refund has an event. Checked in Stripe test mode on 2026-12-30.
         }
     }
 
@@ -228,9 +229,11 @@ final class Refunds implements Endpoints
         $failed = $this->total($payment, isFailed: true);
         $left = $payment->amountReceived - $this->total($payment, isFailed: false);
 
-        // Whether the money from a failed refund can be refunded again is not documented, so only what was never refunded is certain.
-        if ($left > 0 && $failed > 0 && ($amount === null || $amount > $left - $failed)) {
-            throw $params->unsupported('refunding money again after its refund failed, which Stripe does not document,');
+        if ($failed > 0) {
+            // Even for another part of the money. Checked in Stripe test mode on 2026-12-30, with cards.
+            throw PaymentTypes::isCard($payment->latestCharge?->type() ?? PaymentTypes::CARD)
+                ? StripeError::rule('This payment cannot be refunded because an earlier refund of it failed. Send the money to the customer in another way.')
+                : $params->unsupported('refunding a payment again after its refund failed, which Stripe does not document,');
         }
         if ($left === 0) {
             throw StripeError::refundRefused('charge_already_refunded');

@@ -1866,7 +1866,7 @@
             }
             const problem = this._submitted(elements, method);
 
-            return problem ?? this._ask({do: 'confirmation_token', ...elements._collect(params, method), setup_future_usage: elements._options.setupFutureUsage});
+            return problem ?? this._ask({do: 'confirmation_token', ...elements._collect(params, method), setup_future_usage: elements._options.setupFutureUsage ?? (['setup', 'subscription'].includes(elements._options.mode) ? 'off_session' : undefined)});
         }
 
         async createToken(source, details = {}) {

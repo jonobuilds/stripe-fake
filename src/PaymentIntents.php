@@ -19,6 +19,19 @@ final class PaymentIntents implements Deadlines, Endpoints
 {
     private const CREATE = 'POST /v1/payment_intents';
 
+    private const ALWAYS_CHANGEABLE = ['description', 'metadata'];
+
+    /** What else can change while a card payment has this status. */
+    private const CHANGEABLE = [
+        'requires_action' => ['amount', 'currency', 'customer', 'payment_method', 'payment_method_options', 'receipt_email', 'setup_future_usage', 'shipping', 'transfer_group'],
+        'requires_capture' => ['customer', 'receipt_email', 'shipping', 'statement_descriptor_suffix', 'transfer_group'],
+        'succeeded' => ['customer', 'receipt_email', 'shipping', 'transfer_group'],
+        'canceled' => ['shipping'],
+    ];
+
+    /** After these the customer has to be asked again. */
+    private const STARTS_AGAIN = ['amount', 'currency', 'payment_method', 'payment_method_options', 'setup_future_usage'];
+
     private const UPDATE = 'POST /v1/payment_intents/{intent}';
 
     private const CANCEL = 'POST /v1/payment_intents/{intent}/cancel';
@@ -149,14 +162,15 @@ final class PaymentIntents implements Deadlines, Endpoints
         $payment = $this->find($id, $request);
 
         // https://docs.stripe.com/payments/paymentintents/lifecycle
-        if ($payment->status === 'requires_action') {
+        $wasWaiting = $payment->status === 'requires_action';
+        if ($wasWaiting) {
             // Stripe test mode changes nothing here, checked on 2026-12-28 without parameters.
             if ($request->params === [] && $payment->confirmationMethod === 'automatic') {
                 return new Response(200, $payment->toArray($version));
             }
             // Another card starts the payment again, also when the customer came back from Klarna. Checked in Stripe test mode on 2026-12-28 and 2026-12-30.
             $type = $this->cardFor($payment)->type();
-            if (! $params->has('payment_method') || $payment->confirmationMethod !== 'automatic' || ($type !== PaymentTypes::CARD && ! RedirectMethods::isKnown($type))) {
+            if ((! $params->has('payment_method') && array_keys($request->params) !== ['return_url']) || $payment->confirmationMethod !== 'automatic' || ($type !== PaymentTypes::CARD && ! RedirectMethods::isKnown($type))) {
                 throw $params->unsupported('confirming again with changes while the payment waits for authentication');
             }
         } elseif (! in_array($payment->status, ['requires_payment_method', 'requires_confirmation'], true)) {
@@ -193,6 +207,13 @@ final class PaymentIntents implements Deadlines, Endpoints
         $payment->types = $types->including($this->cardFor($payment)->type());
         $payment->shipping = $shipping;
         $this->tokens->wasUsed($sent, 'payment_intent', $payment->id);
+        if ($wasWaiting && array_keys($request->params) === ['return_url']) {
+            // The invoice has said already that it waits for the customer. Checked in Stripe test mode on 2026-12-30.
+            $payment->requireAction(NextAction::returnUrl($params, $params->string('return_url')));
+            $this->events->payment($payment);
+
+            return new Response(200, $payment->toArray($version));
+        }
 
         return $this->attempt($payment, $params, $version);
     }
@@ -217,15 +238,8 @@ final class PaymentIntents implements Deadlines, Endpoints
             throw $params->unsupported('payment_method for a payment that was tried with a shared payment token');
         }
 
-        // Stripe test mode allows metadata and description at any time, checked on 2026-12-28. What else can change is not documented.
         if (! in_array($payment->status, ['requires_payment_method', 'requires_confirmation'], true)) {
-            if (in_array($payment->status, ['requires_capture', 'succeeded'], true) && $params->has('amount')) {
-                throw StripeError::unexpectedState($payment, $version, 'The amount cannot change because the payment is already authorised.', 'amount');
-            }
-            $changeable = ['metadata', 'description', ...($payment->status === 'requires_action' && $this->cardFor($payment)->type() === PaymentTypes::CARD ? ['amount'] : [])];
-            foreach (array_diff(array_keys($request->params), $changeable) as $name) {
-                throw $params->unsupported("changing {$name} while the status is {$payment->status}, which Stripe does not document,");
-            }
+            $this->ensureCanChange($payment, array_keys($request->params), $params, $version);
         }
 
         // Everything is read before anything changes, so that a refused update leaves the payment as it was.
@@ -271,8 +285,9 @@ final class PaymentIntents implements Deadlines, Endpoints
             }
         }
         $payment->setupFutureUsage = $usage;
-        if ($payment->status === 'requires_action' && $params->has('amount')) {
-            $payment->stopWaiting();
+        if ($payment->nextAction !== null && array_intersect(array_keys($request->params), self::STARTS_AGAIN) !== []) {
+            $payment->nextAction = null;
+            $payment->status = $payment->paymentMethod === null ? 'requires_payment_method' : 'requires_confirmation';
         }
         $method = $this->methodOf($payment);
         $payment->types = $method === null ? $types : $types->including($method->type());
@@ -292,6 +307,31 @@ final class PaymentIntents implements Deadlines, Endpoints
         $payment->lastPaymentError = null; // Whatever changes. Checked in Stripe test mode on 2026-12-29.
 
         return new Response(200, $payment->toArray($version));
+    }
+
+    /**
+     * What can change once somebody tried to pay. Checked in Stripe test mode on 2026-12-28 and 2026-12-30, with cards.
+     *
+     * @param  list<string>  $names
+     */
+    private function ensureCanChange(PaymentIntent $payment, array $names, Parameters $params, ApiVersion $version): void
+    {
+        $isByCard = PaymentTypes::isCard($this->methodOf($payment)?->type() ?? PaymentTypes::CARD);
+        $names = in_array('amount', $names, true) ? ['amount', ...$names] : $names; // Stripe looks at it first.
+        foreach (array_diff($names, self::ALWAYS_CHANGEABLE, $isByCard ? self::CHANGEABLE[$payment->status] ?? [] : []) as $name) {
+            $isTerm = $payment->status !== 'canceled' && in_array($name, ['application_fee_amount', 'transfer_data'], true);
+            if ($isTerm && $payment->account === null && $payment->terms->destination === null && $payment->status !== 'succeeded') {
+                continue; // The payment has nobody to share with, which is another error.
+            }
+            if ($isTerm && $isByCard && $payment->status === 'succeeded') {
+                throw StripeError::rule("The {$name} of this PaymentIntent cannot change because its money was captured.")->about($payment, $version);
+            }
+            if ($isTerm || ! isset(self::CHANGEABLE[$payment->status]) || (! $isByCard && ($name !== 'amount' || $payment->status === 'requires_action'))) {
+                throw $params->unsupported("changing {$name} while the status is {$payment->status}, which Stripe does not document,");
+            }
+
+            throw StripeError::unexpectedState($payment, $version, "The {$name} of this PaymentIntent cannot change because its status is {$payment->status}.", in_array([$payment->status, $name], [['requires_capture', 'payment_method'], ['canceled', 'transfer_group']], true) ? null : $name);
+        }
     }
 
     /**
@@ -772,8 +812,7 @@ final class PaymentIntents implements Deadlines, Endpoints
             return false;
         }
         $planned = $chosen
-            ?? TestCards::payment($card, $isOffSession)
-            ?? throw $params->unsupported("paying with {$card->testCard} in this way, which Stripe does not document clearly,");
+            ?? TestCards::payment($card, $isOffSession);
         if ($planned->outcome === Outcome::StaysProcessing && $payment->captureMethod === 'manual') {
             throw $params->unsupported('staysProcessing() with manual capture');
         }
@@ -806,8 +845,7 @@ final class PaymentIntents implements Deadlines, Endpoints
             return true;
         }
         $planned = $chosen
-            ?? TestCards::payment($card, isOffSession: true)
-            ?? throw new StripeFakeException("Stripe does not document clearly how a renewal with {$card->testCard} ends here. Choose it with failsToRenew(), renewalRequiresAction() or retryFails(), or use another card.");
+            ?? TestCards::payment($card, isOffSession: true);
         $this->carryOut($payment, $planned, $chosen !== null, isOffSession: true, isByStripe: true, returnUrl: null);
         $this->events->payment($payment);
 

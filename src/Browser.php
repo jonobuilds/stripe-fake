@@ -97,8 +97,8 @@ final readonly class Browser
     public function completesAuthentication(): void
     {
         $payment = $this->waitingForAuthentication();
+        $payment->isAuthenticated = true;
         if ($payment->confirmationMethod === 'manual') {
-            $payment->isAuthenticated = true;
             $payment->nextAction = null;
             $payment->status = 'requires_confirmation';
         } else {

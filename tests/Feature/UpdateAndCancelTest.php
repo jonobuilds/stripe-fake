@@ -76,11 +76,28 @@ it('will not change the amount of a payment that is authorised or paid', functio
         ->and(stripe()->paymentIntents->retrieve($id)->amount)->toBe(10000);
 })->with(['paid' => [fn () => paid()], 'authorised' => [fn () => authorised()]]);
 
+// Stripe test mode, checked on 2026-12-30.
+it('lets some fields change after an attempt, and refuses the others', function (Closure $payment, array $allowed, array $refused) {
+    $changes = ['receipt_email' => 'sam@example.com', 'statement_descriptor_suffix' => 'TEA', 'transfer_group' => 'tea', 'currency' => 'eur', 'setup_future_usage' => 'off_session', 'capture_method' => 'manual'];
+    foreach ($allowed as $name) {
+        expect(stripe()->paymentIntents->update($payment(), [$name => $changes[$name]])->{$name})->toBe($changes[$name]);
+    }
+    foreach ($refused as $name) {
+        $error = thrownBy(fn () => stripe()->paymentIntents->update($payment(), [$name => $changes[$name]]));
+        expect($error)->toBeInstanceOf(InvalidRequestException::class)->and($error->getStripeCode())->toBe('payment_intent_unexpected_state');
+    }
+})->with([
+    'waiting' => [fn () => stripe()->paymentIntents->create(confirmed('pm_card_authenticationRequired'))->id, ['receipt_email', 'transfer_group', 'currency', 'setup_future_usage'], ['statement_descriptor_suffix', 'capture_method']],
+    'authorised' => [fn () => authorised(), ['receipt_email', 'transfer_group', 'statement_descriptor_suffix'], ['currency', 'setup_future_usage', 'capture_method']],
+    'paid' => [fn () => paid(), ['receipt_email', 'transfer_group'], ['statement_descriptor_suffix', 'currency', 'setup_future_usage', 'capture_method']],
+]);
+
 it('stops the test when it does not know if a field can still change', function () {
-    $id = authorised();
+    $this->fake->nextConfirmation()->staysProcessing();
+    $id = stripe()->paymentIntents->create(confirmed())->id;
 
     expect(thrownBy(fn () => stripe()->paymentIntents->update($id, ['transfer_group' => 'x'])))->toBeInstanceOf(UnsupportedRequest::class)
-        ->and(StripeFake::finish())->toHaveCount(1)->{0}->toContain('transfer_group')->toContain('requires_capture');
+        ->and(StripeFake::finish())->toHaveCount(1)->{0}->toContain('transfer_group')->toContain('processing');
 });
 
 it('changes nothing when one parameter of an update is wrong', function (array $params) {

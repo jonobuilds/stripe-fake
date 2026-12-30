@@ -232,19 +232,15 @@ final class TestCards
      *
      * @link https://docs.stripe.com/testing#authentication-and-setup
      */
-    public static function payment(PaymentMethod $card, bool $isOffSession): ?PlannedOutcome
+    public static function payment(PaymentMethod $card, bool $isOffSession): PlannedOutcome
     {
         return match ($card->testCard) {
             self::ALWAYS_AUTHENTICATE, self::THREE_D_SECURE => new PlannedOutcome(Outcome::RequiresAction),
             self::ALREADY_SET_UP => new PlannedOutcome($isOffSession ? Outcome::Succeeds : Outcome::RequiresAction),
             // Also without a customer. Checked in Stripe test mode on 2026-12-28.
             self::DECLINE_WHEN_ATTACHED => new PlannedOutcome(Outcome::Declines, 'generic_decline'),
-            // After setup, one table says that on-session payments still authenticate and the other that they do not.
-            self::AUTHENTICATE_UNLESS_SET_UP => match (true) {
-                $card->setUpFor === null => new PlannedOutcome(Outcome::RequiresAction),
-                $card->setUpFor === 'off_session' && $isOffSession => new PlannedOutcome(Outcome::Succeeds),
-                default => null,
-            },
+            // Stripe's two tables of test cards disagree about payments on session. Checked in Stripe test mode on 2026-12-30.
+            self::AUTHENTICATE_UNLESS_SET_UP => new PlannedOutcome($card->setUpFor === 'off_session' && $isOffSession ? Outcome::Succeeds : Outcome::RequiresAction),
             default => self::ordinary($card),
         };
     }

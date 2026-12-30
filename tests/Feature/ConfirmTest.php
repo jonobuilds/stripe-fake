@@ -298,10 +298,11 @@ it('changes nothing when a payment that waits for authentication is confirmed ag
         ->and(StripeFake::finish())->toHaveCount(1)->{0}->toContain('never used');
 });
 
-it('stops the test when that second confirmation also changes something', function () {
+it('takes another return_url with that second confirmation, and stops the test for other changes', function () {
     $id = stripe()->paymentIntents->create(confirmed('pm_card_authenticationRequired'))->id;
 
-    expect(thrownBy(fn () => stripe()->paymentIntents->confirm($id, ['return_url' => 'https://shop.test'])))->toBeInstanceOf(UnsupportedRequest::class)
+    expect(stripe()->paymentIntents->confirm($id, ['return_url' => 'https://shop.test'])->next_action->redirect_to_url->return_url)->toBe('https://shop.test')
+        ->and(thrownBy(fn () => stripe()->paymentIntents->confirm($id, ['setup_future_usage' => 'off_session'])))->toBeInstanceOf(UnsupportedRequest::class)
         ->and(StripeFake::finish())->toHaveCount(1);
 });
 

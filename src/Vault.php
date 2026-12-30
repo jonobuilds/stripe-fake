@@ -160,7 +160,7 @@ final class Vault
             if ($card->setUpFor !== null) {
                 throw StripeError::cardUsedBefore($id); // It can only be attached. Checked in Stripe test mode on 2026-12-28.
             }
-            $this->ensureUnused($card, $params);
+            $this->ensureUnused($card);
         }
         $card->isUsed = true;
 
@@ -208,7 +208,7 @@ final class Vault
         }
         // After a setup it is allowed: https://docs.stripe.com/payments/paymentintents/lifecycle
         if ($card->setUpFor === null) {
-            $this->ensureUnused($card, $params);
+            $this->ensureUnused($card);
         }
         // https://docs.stripe.com/testing "You can't attach cards that simulate issuer declines to a Customer object."
         $code = TestCards::decline($card->testCard);
@@ -221,17 +221,15 @@ final class Vault
     }
 
     /**
-     * Without a customer a card is used only once, whatever came of it. Checked in Stripe test mode on 2026-12-28.
+     * Without a customer a card is used only once, whatever came of it, and also while the first payment or setup waits for the
+     * customer. Checked in Stripe test mode on 2026-12-28 and 2026-12-30.
      *
      * @link https://docs.stripe.com/payments/save-and-reuse
      */
-    private function ensureUnused(PaymentMethod $card, Parameters $params): void
+    private function ensureUnused(PaymentMethod $card): void
     {
-        if ($card->isSpent) {
+        if ($card->isSpent || $card->isUsed) {
             throw StripeError::cardUsedBefore($card->id);
-        }
-        if ($card->isUsed) {
-            throw $params->unsupported('using a card again while another payment or setup with it is unfinished, or after its authentication failed,');
         }
     }
 
@@ -258,6 +256,7 @@ final class Vault
         $card = $this->card($id);
         if ($card !== null) {
             $card->isSpent = true;
+            $card->isChecked = true;
         }
     }
 

@@ -212,13 +212,6 @@ final class PaymentIntent
         $this->fail($error);
     }
 
-    /** Stripe test mode does this when the amount changes during authentication. Checked on 2026-12-28. */
-    public function stopWaiting(): void
-    {
-        $this->status = 'requires_confirmation';
-        $this->nextAction = null;
-    }
-
     /** @param  array<string, string|null>  $error */
     public function fail(array $error): void
     {

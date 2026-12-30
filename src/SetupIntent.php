@@ -23,6 +23,9 @@ final class SetupIntent
     /** @var array<string, mixed>|null */
     public ?array $lastSetupError = null;
 
+    /** @var array<string, string|null>|null What the bank of the customer said about them, when it asked. */
+    public ?array $authentication = null;
+
     /** @var array<string, mixed>|null */
     public ?array $nextAction = null;
 
@@ -69,6 +72,7 @@ final class SetupIntent
 
     public function start(): void
     {
+        $this->authentication = null;
         $this->latestAttempt = Id::make('setatt');
         $this->lastSetupError = null;
         $this->nextAction = null;
