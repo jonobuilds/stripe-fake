@@ -465,3 +465,67 @@ it('buys in another currency at the rate that the test gives', function () {
         ->and(fn () => spend($card, 400, ['merchant_currency' => 'gbp']))->toThrow(UnsupportedRequest::class, 'only the card network knows the rate');
     StripeFake::finish();
 })->skip(Version::isBefore('2024-11-20'), 'This API version has no merchant_amount for a test purchase.');
+
+it('uses an exchange rate of the test for a purchase in another currency', function () {
+    $this->fake->hasExchangeRate('eur', 'usd', '1.2500');
+    $card = issued();
+    $purchase = spend($card, 1000, ['merchant_currency' => 'eur']);
+    expect([$purchase->amount, $purchase->merchant_amount, $purchase->merchant_currency])->toBe([1000, 800, 'eur']);
+
+    $purchase = stripe()->request('post', '/v1/test_helpers/issuing/authorizations', ['card' => $card, 'merchant_amount' => 800, 'merchant_currency' => 'eur'], []);
+    expect($purchase->amount)->toBe(1000);
+
+    $this->fake->hasExchangeRate('usd', 'jpy', '150');
+    $purchase = spend($card, 1500, ['currency' => 'jpy']);
+    expect([$purchase->amount, $purchase->currency, $purchase->merchant_amount, $purchase->merchant_currency])->toBe([1000, 'usd', 1500, 'jpy']);
+})->skip(Version::isBefore('2024-11-20'), 'This API version has no merchant_amount for a test purchase.');
+
+// https://docs.stripe.com/issuing/cards/pin-management#online-and-offline-pins
+it('blocks a card after three wrong PINs in a row', function () {
+    $card = issued();
+    $person = $this->fake->issuedCard($card);
+    $person->entersPin(1000, isRight: false);
+    $wrong = $person->entersPin(1000, isRight: false)->decoded()->data->object;
+    expect([$wrong->approved, $wrong->request_history[0]->reason])->toBe([false, 'verification_failed'])
+        ->and($person->entersPin(1000)->decoded()->data->object->approved)->toBeTrue();
+
+    foreach ([1, 2, 3] as $time) {
+        expect(stripe()->issuing->cards->retrieve($card)->status)->toBe('active');
+        $person->entersPin(1000, isRight: false);
+    }
+    expect(stripe()->issuing->cards->retrieve($card)->status)->toBe('inactive')
+        ->and($person->entersPin(1000)->decoded()->data->object->request_history[0]->reason)->toBe('pin_blocked')
+        ->and(spend($card, 1000)->request_history[0]->reason)->toBe('card_inactive');
+
+    stripe()->issuing->cards->update($card, ['status' => 'active']);
+    expect($person->entersPin(1000)->decoded()->data->object->approved)->toBeTrue();
+});
+
+it('hears of a wrong PIN that a terminal checks only the third time', function () {
+    $card = issued();
+    $person = $this->fake->issuedCard($card);
+    expect($person->entersPin(1000, isRight: false, isOffline: true))->toBeNull()
+        ->and($person->entersPin(1000, isRight: false, isOffline: true))->toBeNull()
+        ->and($person->entersPin(1000, isRight: false, isOffline: true)->decoded()->data->object->request_history[0]->reason)->toBe('verification_failed')
+        ->and($person->entersPin(1000, isOffline: true))->toBeNull()
+        ->and(stripe()->issuing->cards->retrieve($card)->status)->toBe('active')
+        ->and(spend($card, 1000)->approved)->toBeTrue();
+
+    stripe()->issuing->cards->update($card, ['pin' => ['encrypted_number' => 'eyJhbGciOiJSU0']]);
+    expect($person->entersPin(1000, isOffline: true)->decoded()->data->object->approved)->toBeTrue();
+});
+
+// https://docs.stripe.com/issuing/cards/virtual/issue-cards#accept-authorized-user-terms
+it('checks whether a cardholder is complete', function () {
+    $this->fake->checksCardholders();
+    $holder = employee(['individual' => ['first_name' => 'Jenny', 'last_name' => 'Rosen']]);
+    expect(stripe()->issuing->cardholders->retrieve($holder)->requirements->toArray())->toBe([
+        'disabled_reason' => 'requirements.past_due', 'past_due' => ['individual.card_issuing.user_terms_acceptance.date', 'individual.card_issuing.user_terms_acceptance.ip'],
+    ])->and(fn () => issued(['cardholder' => $holder]))->toThrow(InvalidRequestException::class, 'Stripe still needs');
+
+    $card = issued(['cardholder' => $holder, 'status' => 'inactive']);
+    expect(fn () => stripe()->issuing->cards->update($card, ['status' => 'active']))->toThrow(InvalidRequestException::class);
+    stripe()->issuing->cardholders->update($holder, ['individual' => ['card_issuing' => ['user_terms_acceptance' => ['date' => 1470266163, 'ip' => '91.121.146.224']]]]);
+    expect(stripe()->issuing->cards->update($card, ['status' => 'active'])->status)->toBe('active')
+        ->and(stripe()->issuing->cardholders->create(['name' => 'Acme', 'type' => 'company', 'billing' => ['address' => CARDHOLDER_ADDRESS]])->requirements->past_due)->toBe([]);
+});

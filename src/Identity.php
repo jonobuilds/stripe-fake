@@ -195,7 +195,7 @@ final readonly class Identity implements Endpoints
             if ($report !== null) {
                 foreach ($this->library->records('file', $request->account()) as $file) {
                     if ($file->text('_report') === $report->id) {
-                        $file->values = [...$file->values, 'size' => 0, 'url' => null]; // Its content is gone.
+                        $file->values = [...$file->values, '_content' => null, 'size' => 0, 'url' => null]; // Its content is gone.
                     }
                 }
                 $report->values = Library::named(self::hide($report->values));

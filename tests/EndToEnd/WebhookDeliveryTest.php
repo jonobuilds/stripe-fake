@@ -228,3 +228,31 @@ it('answers others while a program does not read its answer', function () {
         ->and(substr_count($answers, 'a'))->toBeGreaterThanOrEqual(strlen($text))
         ->and($answers)->toEndWith('{"ok":true}');
 });
+
+// https://docs.stripe.com/issuing/controls/real-time-authorizations
+it('asks an application about a purchase with an issued card, and waits for its answer', function (string $path, array $expected) {
+    $stripe = $this->stripe['url'];
+    if ($path !== '') {
+        askRunning('POST', "{$stripe}/_fake/webhooks", json_encode(['url' => $this->app['url'].$path]));
+    }
+    askRunning('POST', "{$stripe}/_fake", json_encode([['asksAboutPurchases', true]]));
+    $holder = askRunning('POST', "{$stripe}/v1/issuing/cardholders", 'name=Jenny&billing[address][line1]=1+Main+Street&billing[address][city]=Boston&billing[address][postal_code]=02110&billing[address][country]=US')->id;
+    $card = askRunning('POST', "{$stripe}/v1/issuing/cards", "cardholder={$holder}&currency=usd&type=virtual&status=active")->id;
+
+    foreach ([1000, 9000] as $i => $amount) {
+        $purchase = askRunning('POST', "{$stripe}/v1/test_helpers/issuing/authorizations", "card={$card}&amount={$amount}");
+        expect([$purchase->approved, $purchase->request_history[0]->reason])->toBe($expected[$i]);
+        if ($path === '/late') {
+            break;
+        }
+    }
+    if ($path === '/webhooks') {
+        $webhooks = askRunning('GET', "{$stripe}/_fake/webhooks")->webhooks;
+        expect($purchase->metadata->by)->toBe('us')
+            ->and(array_column($webhooks, 'type'))->toContain('issuing_authorization.request', 'issuing_authorization.created');
+    }
+})->with([
+    'an answer' => ['/webhooks', [[true, 'webhook_approved'], [false, 'webhook_declined']]],
+    'too late' => ['/late', [[false, 'webhook_timeout']]],
+    'no endpoint' => ['', [[false, 'webhook_timeout'], [false, 'webhook_timeout']]],
+]);

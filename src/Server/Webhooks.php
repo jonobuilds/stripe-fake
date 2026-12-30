@@ -55,7 +55,7 @@ final class Webhooks implements Deadlines
     private function tryAgain(Delivery $delivery): void
     {
         $delivery->retryAt = null;
-        if ($delivery->isOver && ! $delivery->isDelivered() && ($delivery->endpoint === null || $this->outbox->stillTakes($delivery->endpoint))) {
+        if ($delivery->isOver && ! $delivery->isDelivered() && ! $delivery->isQuestion() && ($delivery->endpoint === null || $this->outbox->stillTakes($delivery->endpoint))) {
             $delivery->again();
             $this->queue($delivery);
         }
@@ -97,7 +97,7 @@ final class Webhooks implements Deadlines
         foreach ($this->lines as $name => $line) {
             while ($line !== [] && $line[0]->isOver) {
                 $over = array_shift($line);
-                if (! $over->isDelivered()) {
+                if (! $over->isDelivered() && ! $over->isQuestion()) {
                     $this->failed[] = $over;
                 }
             }
@@ -110,6 +110,32 @@ final class Webhooks implements Deadlines
         }
 
         return $due;
+    }
+
+    /**
+     * What the application said about a purchase, or null while it may still say something.
+     *
+     * @return array{array<array-key, mixed>|null, string}|null
+     */
+    public function answerAbout(string $authorization): ?array
+    {
+        $answer = [null, 'webhook_timeout']; // Also when no endpoint takes the event.
+        $event = null;
+        foreach (array_reverse($this->all) as $delivery) {
+            $about = $delivery->isQuestion() ? $delivery->event->decoded() : null;
+            $object = is_object($about->data ?? null) ? $about->data->object ?? null : null;
+            if ($about === null || ! is_object($object) || ($object->id ?? null) !== $authorization || ($event !== null && $about->id !== $event)) {
+                continue;
+            }
+            $event = $about->id;
+            if (! $delivery->isOver) {
+                return null;
+            }
+            $said = $delivery->said();
+            $answer = $said[0] !== null || $answer[0] === null && $said[1] === 'webhook_error' ? $said : $answer;
+        }
+
+        return $answer;
     }
 
     public function areOver(): bool

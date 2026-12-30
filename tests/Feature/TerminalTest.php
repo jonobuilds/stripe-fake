@@ -337,3 +337,60 @@ it('knows the provinces of Italy and Spain and the areas of Hong Kong', function
     $create = fn () => stripe()->terminal->locations->create(['display_name' => 'Shop', 'address' => ['line1' => '1', 'city' => 'City', 'country' => $country, 'state' => $state] + ($country === 'HK' ? [] : ['postal_code' => '28001'])]);
     $isKnown ? expect($create()->address->state)->toBe($state) : expect($create)->toThrow(InvalidRequestException::class, 'state or province');
 })->with([['IT', 'RM', true], ['IT', 'Forlì-Cesena', true], ['IT', 'Rome', false], ['ES', 'málaga', true], ['ES', 'XX', false], ['HK', 'Kowloon', true], ['HK', 'KO', false]]);
+
+/** The file of an app, with nothing in it but its version. */
+function androidApp(int $code, string $name): string
+{
+    $text = fn (string $one): string => pack('v', strlen($one)).mb_convert_encoding($one, 'UTF-16LE').pack('v', 0);
+    $texts = [$text($name), $text('manifest')];
+    $pool = pack('V2', 0, strlen($texts[0])).implode('', $texts);
+    $pool = str_pad($pool, (int) ceil(strlen($pool) / 4) * 4, "\0");
+    $attribute = fn (int $attribute, int $type, int $value): string => pack('V3vCCV', 0xFFFFFFFF, $attribute, $type === 3 ? $value : 0xFFFFFFFF, 8, 0, $type, $value);
+    $chunk = fn (int $type, string $rest, int $header): string => pack('vvV', $type, $header, 8 + strlen($rest)).$rest;
+    $manifest = $chunk(3, $chunk(1, pack('V5', 2, 0, 0, 36, 0).$pool, 28)
+        .$chunk(0x180, pack('V2', 0x0101021B, 0x0101021C), 8)
+        .$chunk(0x102, pack('V4v6', 1, 0xFFFFFFFF, 0xFFFFFFFF, 1, 20, 20, 2, 0, 0, 0).$attribute(0, 0x10, $code).$attribute(1, 3, 0), 16), 8);
+    $packed = gzdeflate($manifest);
+    $file = 'AndroidManifest.xml';
+    $about = pack('v5V3v2', 20, 0, 8, 0, 0, crc32($manifest), strlen($packed), strlen($manifest), strlen($file), 0);
+    $local = "PK\3\4{$about}{$file}{$packed}";
+    $central = "PK\1\2".pack('v', 20).$about.pack('v3V2', 0, 0, 0, 0, 0).$file;
+
+    return $local.$central."PK\5\6".pack('v4V2v', 0, 0, 1, 1, strlen($central), strlen($local), 0);
+}
+
+it('reads the version of an app from its file', function () {
+    $path = tempnam(sys_get_temp_dir(), 'apk').'.apk';
+    file_put_contents($path, androidApp(42, '1.4.2'));
+    $ask = fn (string $path, array $params) => stripe()->request('post', "/v1/terminal/{$path}", $params, []);
+    $app = $ask('device_assets', ['name' => 'Till', 'type' => 'android_apk', 'android_apk' => ['package_name' => 'com.example.till']])->id;
+    $file = stripe()->files->create(['purpose' => 'dispute_evidence', 'file' => fopen($path, 'r')])->id;
+    unlink($path);
+    $version = $ask('device_asset_versions', ['device_asset' => $app, 'file' => $file, 'compatible_device_types' => ['stripe_s700']]);
+
+    expect([$version->android_apk->version_code, $version->android_apk->version_name])->toBe([42, '1.4.2']);
+})->skip(Version::isBefore('2026-12-16.endive'), 'Apps came later.');
+
+it('counts the readers that installed an app', function () {
+    $ask = fn (string $path, array $params = [], string $method = 'post') => stripe()->request($method, "/v1/terminal/{$path}", $params, []);
+    $file = stripe()->files->create(['purpose' => 'dispute_evidence', 'file' => fopen(__FILE__, 'r')])->id;
+    $app = $ask('device_assets', ['name' => 'Till', 'type' => 'android_apk', 'android_apk' => ['package_name' => 'com.example.till']])->id;
+    $version = $ask('device_asset_versions', ['device_asset' => $app, 'file' => $file, 'compatible_device_types' => ['stripe_s700']])->id;
+    $this->fake->appReview($version)->approves();
+    $group = $ask('device_deploy_groups', ['name' => 'Alpha', 'compatible_device_types' => ['stripe_s700']])->id;
+    $place = stripe()->terminal->locations->create(['display_name' => 'Shop', 'address' => ['line1' => '1 High Street', 'city' => 'Leeds', 'postal_code' => 'LS1 1AA', 'country' => 'GB']])->id;
+    $ask("locations/{$place}", ['device_deploy_groups' => [$group]]);
+    $readers = array_map(fn (string $code) => stripe()->terminal->readers->create(['registration_code' => $code, 'location' => $place])->id, ['simulated-s700', 'simulated-s700', 'simulated-s700', 'simulated-wpe']);
+    $this->fake->reader($readers[2])->goesOffline();
+    $plan = $ask('deploy_plans', ['device_deploy_group' => $group, 'device_asset_versions_to_install' => [$version], 'mandatory_update_configuration' => ['type' => 'immediate'], 'rollout_percentages' => [10, 100]])->id;
+    $installed = fn ($plan) => $plan->install_deploy_statuses[0]->progress->toArray();
+
+    expect($installed($ask("deploy_plans/{$plan}/activate")))->toBe(['applied' => 1, 'error' => 0, 'pending' => 2, 'served' => 0]);
+    $all = $ask("deploy_plans/{$plan}/advance", ['target_rollout_percentage' => 100]);
+    expect($installed($all)['applied'])->toBe(2)
+        ->and([$all->total_device_count, $all->current_rollout_stage->served_device_count, $all->current_rollout_stage->cumulative_served_device_count])->toBe([3, 1, 2]);
+
+    $this->fake->reader($readers[2])->comesOnline();
+    expect($installed($ask("deploy_plans/{$plan}", [], 'get'))['applied'])->toBe(3)
+        ->and($ask("device_deploy_groups/{$group}", [], 'get')->total_device_count)->toBe(3);
+})->skip(Version::isBefore('2026-12-16.endive'), 'Apps came later.');

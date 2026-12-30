@@ -45,7 +45,10 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
     /** The smallest unit up to which a purchase can be a look at whether the card works: 1.00. @link https://docs.stripe.com/issuing/controls/lifecycle-controls */
     private const SMALL = 100;
 
-    public function __construct(private Library $library, private Events $events, private IssuedMoney $money, public IssuingRules $rules) {}
+    /** How many wrong PINs in a row block a PIN. @link https://docs.stripe.com/issuing/cards/pin-management#unblock-a-cards-pin */
+    private const PINS = 3;
+
+    public function __construct(private Library $library, private Events $events, private IssuedMoney $money, public IssuingRules $rules, private ExchangeRates $exchangeRates) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -103,7 +106,7 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
     public function authorize(Record $card, array $given, bool $asks, ?string $refusal = null): Record
     {
         $currency = $card->text('currency');
-        [$amount, $merchantAmount, $merchantCurrency] = self::converted($given, (string) $currency);
+        [$amount, $merchantAmount, $merchantCurrency] = $this->converted($given, (string) $currency);
         $seller = [...self::SELLER, ...(is_array($given['merchant_data'] ?? null) ? $given['merchant_data'] : [])];
         $method = $given['authorization_method'] ?? 'online';
         $holder = $card->values['cardholder'];
@@ -151,11 +154,46 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
         return $authorization;
     }
 
+    /**
+     * Someone pays with a card and its PIN. The terminal checks an offline PIN by itself, and Stripe only hears of it when it is right, or wrong
+     * for the third time.
+     *
+     * @link https://docs.stripe.com/issuing/cards/pin-management#online-and-offline-pins
+     *
+     * @param  array<string, mixed>  $given
+     * @return bool Whether Stripe heard of it.
+     */
+    public function authorizeWithPin(Record $card, array $given, bool $isRight, bool $isOffline): bool
+    {
+        [$counter, $kind] = $isOffline ? ['_wrongOfflinePins', 'offline'] : ['_wrongOnlinePins', 'online'];
+        $wrong = $card->number($counter);
+        if ($isOffline && $wrong >= self::PINS) {
+            return false;
+        }
+        $isUsable = $card->text('status') === 'active';
+        if ($isUsable) {
+            $card->values[$counter] = $isRight ? 0 : ++$wrong;
+        }
+        if ($isUsable && $isOffline && ! $isRight && $wrong < self::PINS) {
+            return false;
+        }
+        $checks = is_array($given['verification_data'] ?? null) ? $given['verification_data'] : [];
+        // Stripe's guide has pin_check, but its reference does not, so an answer does not show it.
+        $this->authorize($card, ['verification_data' => ['pin_check' => $kind.($isRight ? '_pin_match' : '_pin_mismatch')] + $checks] + $given + ['authorization_method' => 'chip'], asks: false);
+        if ($isUsable && ! $isOffline && ! $isRight && $wrong >= self::PINS) {
+            $before = clone $card;
+            $card->values['status'] = 'inactive';
+            $this->events->changed('issuing_card.updated', $before, $card);
+        }
+
+        return true;
+    }
+
     /** Stripe decides, or asks the application when the account has real-time authorizations. */
     private function decideNew(Record $authorization, ?string $refusal, bool $asks, bool $isNew): void
     {
         $answer = $this->rules->answer;
-        if ($refusal !== null || (! $asks && $answer === null)) {
+        if ($refusal !== null || (! $asks && $answer === null && ! $this->rules->asksByWebhook)) {
             if ($refusal === 'suspected_fraud' && $this->rules->challengesFraud) {
                 $this->challenge($authorization);
             }
@@ -168,10 +206,16 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
         if ($answer === null || $authorization->map('pending_request') === []) {
             return; // It waits for an answer, or the application gave one with a request of its own.
         }
+        $this->hear($authorization, $said, $said === null ? 'webhook_timeout' : 'webhook_error', $isNew);
+    }
+
+    /** The answer of the application to a request, or why there is none that Stripe can use. */
+    public function hear(Record $authorization, mixed $said, string $problem, bool $isNew = true): void
+    {
         $said = is_bool($said) ? ['approved' => $said] : $said;
         $isApproved = is_array($said) && is_bool($said['approved'] ?? null) ? $said['approved'] : null;
         if (! is_array($said) || $isApproved === null) {
-            $this->conclude($authorization, false, $said === null ? 'webhook_timeout' : 'webhook_error', isNew: $isNew);
+            $this->conclude($authorization, false, $problem, isNew: $isNew);
 
             return;
         }
@@ -229,28 +273,46 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
     }
 
     /**
-     * The amount in the currency of the card, and in that of the seller. Only the card network knows its rate of the day.
+     * The amount in the currency of the card, and in that of the seller. Only the card network knows its rate of the day, so a test gives it.
      *
      * @link https://docs.stripe.com/issuing/purchases/authorizations#authorizations-in-other-currencies
      *
      * @param  array<string, mixed>  $given
      * @return array{int, int, string}
      */
-    private static function converted(array $given, string $currency): array
+    private function converted(array $given, string $currency): array
     {
         $path = self::HELPERS.'/authorizations';
-        if (is_string($given['currency'] ?? null) && strtolower($given['currency']) !== $currency) {
-            throw UnsupportedRequest::detail('POST', $path, "an amount in {$given['currency']} for a card in {$currency}, because only the card network knows the rate. Send amount in {$currency}, with merchant_amount and merchant_currency for the other currency,");
-        }
-        $other = is_string($given['merchant_currency'] ?? null) ? strtolower($given['merchant_currency']) : $currency;
+        $asked = is_string($given['currency'] ?? null) ? strtolower($given['currency']) : $currency;
+        $other = is_string($given['merchant_currency'] ?? null) ? strtolower($given['merchant_currency']) : $asked;
         $amount = is_int($given['amount'] ?? null) ? $given['amount'] : null;
+        if ($asked !== $currency && $amount !== null) {
+            $amount = $this->exchange($amount, $asked, $currency) ?? throw UnsupportedRequest::detail('POST', $path, "an amount in {$asked} for a card in {$currency}, because only the card network knows the rate. Give it with hasExchangeRate(), or send both amount and merchant_amount,");
+            $given['merchant_amount'] ??= $asked === $other ? $given['amount'] : null;
+        }
         $merchantAmount = is_int($given['merchant_amount'] ?? null) ? $given['merchant_amount'] : null;
-        if ($other !== $currency && ($amount === null || $merchantAmount === null)) {
-            throw UnsupportedRequest::detail('POST', $path, "a purchase in {$other} without both amount and merchant_amount, because only the card network knows the rate,");
+        if ($other !== $currency) {
+            $amount ??= $merchantAmount === null ? 0 : $this->exchange($merchantAmount, $other, $currency);
+            $merchantAmount ??= $amount === null ? null : $this->exchange($amount, $currency, $other);
+            if ($amount === null || $merchantAmount === null) {
+                throw UnsupportedRequest::detail('POST', $path, "a purchase in {$other} without both amount and merchant_amount, because only the card network knows the rate. Give it with hasExchangeRate(), or send both amounts,");
+            }
         }
         $amount ??= $merchantAmount ?? 0;
 
         return [$amount, $merchantAmount ?? $amount, $other];
+    }
+
+    /** An amount in another currency, at a rate of the test in either direction. */
+    private function exchange(int $amount, string $from, string $to): ?int
+    {
+        $rate = $this->exchangeRates->find($from, $to);
+        if ($rate !== null) {
+            return ExchangeRates::exchange($amount, $rate, ChargeLimits::places($from), ChargeLimits::places($to));
+        }
+        $rate = $this->exchangeRates->find($to, $from);
+
+        return $rate === null ? null : ExchangeRates::reverse($amount, $rate, ChargeLimits::places($to), ChargeLimits::places($from));
     }
 
     /** A part of a purchase in the currency of the seller, at the rate of the whole. */
@@ -353,6 +415,23 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
         }
     }
 
+    /** @return list<string> The purchases that the application has to answer in its response to the event. */
+    public function unanswered(): array
+    {
+        $all = $this->rules->asksByWebhook ? $this->library->everywhere(self::AUTHORIZATION) : [];
+
+        return array_values(array_map(fn (Record $one): string => $one->id, array_filter($all, fn (Record $one): bool => $one->map('pending_request') !== [])));
+    }
+
+    /** What it answered. */
+    public function decidedByWebhook(string $id, mixed $said, string $problem): void
+    {
+        $authorization = $this->library->onAnyAccount(self::AUTHORIZATION, $id);
+        if ($authorization !== null && $authorization->map('pending_request') !== []) {
+            $this->events->afterwards(fn () => $this->hear($authorization, $said, $problem, $authorization->map('request_history') === []));
+        }
+    }
+
     /** The newest request of a card that waits for an answer. */
     public function waiting(Record $card): ?Record
     {
@@ -408,12 +487,12 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
 
         return match (true) {
             $card->text('status') === 'canceled' => 'card_canceled',
-            $card->text('status') === 'inactive' => 'card_inactive',
+            $card->text('status') === 'inactive' => isset($checks['pin_check']) && $card->number('_wrongOnlinePins') >= self::PINS ? 'pin_blocked' : 'card_inactive',
             $isExpired => 'card_expired',
             $holder instanceof Record && $holder->text('status') === 'blocked' => 'cardholder_blocked',
             $holder instanceof Record && $holder->text('status') === 'inactive' => 'cardholder_inactive',
             $holder instanceof Record && isset($holder->map('requirements')['disabled_reason']) => 'cardholder_verification_required',
-            ($checks['cvc_check'] ?? null) === 'mismatch', ($checks['expiry_check'] ?? null) === 'mismatch' => 'verification_failed',
+            ($checks['cvc_check'] ?? null) === 'mismatch', ($checks['expiry_check'] ?? null) === 'mismatch', str_ends_with(is_string($checks['pin_check'] ?? null) ? $checks['pin_check'] : '', 'mismatch') => 'verification_failed',
             $amount > self::MOST, ! $this->isAllowed($card, $authorization, $amount, [$card, ...$this->replacedBy($card)]) => 'spending_controls',
             $holder instanceof Record && ! $this->isAllowed($holder, $authorization, $amount, array_values(array_filter($this->library->records(Issuing::CARD, $card->account), fn (Record $one): bool => $one->values['cardholder'] === $holder))) => 'spending_controls',
             $amount <= self::SMALL && self::payments($card) !== null && $this->used($card)[1] >= self::payments($card) => 'spending_controls',

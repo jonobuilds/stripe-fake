@@ -60,7 +60,7 @@ final readonly class RecordedRequest
         // Before 22.1.0, stripe-php only looked at the setting for every client: https://github.com/stripe/stripe-php/blob/master/CHANGELOG.md
         $looksAtClient = version_compare(Stripe::VERSION, '22.1.0', '>=');
 
-        $contents = array_map(fn (Upload $upload): string => $upload->content, array_filter($params, fn (mixed $value): bool => $value instanceof Upload));
+        $contents = array_filter(array_map(self::contentOf(...), $params), is_string(...));
         [$params, $uploads] = self::uploads($params);
 
         // stripe-php's own encoder decides what reaches the wire, so 10.5 arrives here as "10.5" and is judged as Stripe would judge it.
@@ -125,6 +125,14 @@ final readonly class RecordedRequest
         }
 
         return [$params, $uploads];
+    }
+
+    /** What is in a file that a request sends, or null for any other parameter. */
+    private static function contentOf(mixed $value): ?string
+    {
+        $path = $value instanceof CURLFile ? $value->getFilename() : (is_resource($value) ? stream_get_meta_data($value)['uri'] ?? '' : '');
+
+        return $value instanceof Upload ? $value->content : (is_file($path) ? (string) file_get_contents($path) : null);
     }
 
     /** @internal */
