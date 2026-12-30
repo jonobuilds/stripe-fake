@@ -72,6 +72,13 @@ it('announces the renewal after a trial of seven days as the trial begins, once'
         ->and(upcomingAfter(6.9))->toBe(1);
 });
 
+it('announces that renewal also when a second passes before the test moves the clock', function () {
+    subscribeWithClock(['trial_period_days' => 7]);
+    time_sleep_until((float) (time() + 1));
+
+    expect(upcomingAfter(1))->toBe(1);
+});
+
 it('ends a pause of the collection before it announces the renewal after it', function () {
     $subscription = subscribeWithClock();
     stripe()->subscriptions->update($subscription->id, ['pause_collection' => ['behavior' => 'void', 'resumes_at' => gmmktime(12, 0, 0, 3, 11, 2027)]]);
