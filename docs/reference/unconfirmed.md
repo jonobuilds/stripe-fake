@@ -57,10 +57,12 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | --- | --- | --- |
 | Subscribing in another currency right after a cancelled subscription was changed | allowed | newer API versions sometimes refuse it |
 | `next_payment_attempt` after a failed renewal | 42 hours later | Stripe chooses the time of every retry. In test mode it was 41 to 45 hours later |
-| A retry after a hard decline, such as a lost card | the card is charged again and declined | Stripe's documentation says that it waits for a new card, and counts the attempt |
+| A retry after a hard decline, such as a lost card | the attempt is counted, and the card is charged again only when there is a new one | it follows the documentation. No test card of Stripe can be saved and then be refused that way |
 | The order of several billing credits on one line of a final invoice | the order in which they are used | Stripe shows them in another order each time |
 | `stopsRetrying('unpaid')` and `stopsRetrying('past_due')`, and changes, renewals, payments and the end of an unpaid subscription | they follow the documentation | the account used for the comparison cancels the subscription instead |
-| `invoice.upcoming` with a test clock | seven days before the renewal, which is what the account used for the comparison does | the number of days is a setting of your account |
+| `invoice.upcoming` with a test clock | seven days before the renewal, unless you call [`announcesRenewals()`](/reference/api/subscriptions#announces-renewals) | the number of days is a setting of your account. The one used for the comparison has seven |
+| `customer.discount.updated` when a subscription with several lasting discounts renews in the billing mode `classic` | nothing is sent | Stripe test mode sends it once or twice, as if one discount had become another, although none changed |
+| An invoice for a change of an unpaid subscription | it stays a draft | it follows the documentation, because the account used for the comparison cancels the subscription instead |
 | When things happen while [time passes](/guide/time) | retries every 42 hours and eight at most, debits after five days, holds for seven days | Stripe chooses the time of each retry. Debits depend on the bank, and holds on the card |
 | An invoice of its own with `auto_advance`, when time passes | charged after an hour, and tried again like a renewal | it follows the documentation |
 | Usage in the same minute as a change of the price | counts for the old price | Stripe counts by whole minutes, so it counts for the new price too |
@@ -83,7 +85,10 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | --- | --- | --- |
 | The line that takes what rounding leaves with automatic tax, when several have the same tax | the first ones | Stripe test mode did not always choose the same one |
 | `percentage` of the tax rate that Stripe makes for a country in which you collect no tax | 0 | Stripe knows the rate there, and the fake does not. The tax is 0 in both |
-| Automatic tax outside Great Britain and Germany, on several levels such as a state and a city, and with other percentages than 20 | one tax for the country, with the same rounding | the account used for the comparison collects tax in Great Britain only |
+| Automatic tax outside Great Britain and Germany, in states and cities, and with other percentages than 20 | one tax for each line, with the same rounding. A city has the whole percentage, with that of its state | the account used for the comparison collects tax in Great Britain only. Stripe can also show several taxes of one line |
+| `taxability_reason` of a product with a tax code of its own | `zero_rated`, `product_exempt` or `reduced_rated`, by the percentage and the type of the tax | only `zero_rated` in Great Britain was compared |
+| Goods for a customer abroad, sold from a country in which you collect tax | `not_collecting` | Stripe test mode said `zero_rated` for a customer in Germany and a seller in Great Britain, because it is an export. The tax is 0 in both |
+| Automatic tax that a connected account owes | the tax that `chargesTax()` says, like for your own account | the account used for the comparison has no connected account that is ready for it |
 | Automatic tax without a tax code on the product | it is taxed | Stripe refuses it when the tax settings have no default tax code either |
 
 ## Connect

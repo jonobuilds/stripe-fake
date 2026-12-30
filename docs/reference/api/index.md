@@ -27,6 +27,7 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | [`acceptsSmallAmounts()`](./setup#accepts-small-amounts) | Turns off Stripe's minimum amounts. |
 | [`requiresShippingAddress()`](./setup#requires-shipping-address) | Makes a Checkout page insist on an address. |
 | [`chargesTax()`](./setup#charges-tax) | Says what Stripe Tax and automatic tax charge. |
+| [`locatesIpAddress()`](./setup#locates-ip-address) | Says where Stripe Tax finds an IP address. |
 | [`accountWithKey()`](./setup#account-with-key) | A second Stripe account, with a secret key of its own. |
 
 ## Checking the result
@@ -71,6 +72,7 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | [`timeStartsAt()`](./later#time-starts-at) and [`timeFollows()`](./later#time-follows) | The test takes place on a fixed day, or by the clock of your application. |
 | [`retriesPayments()`](./subscriptions#retries-payments) and [`retriesPaymentsAfter()`](./subscriptions#retries-payments-after) | How often your account retries a failed payment. |
 | [`afterLastRetry()`](./subscriptions#after-last-retry) | What your account does when the last retry fails. |
+| [`announcesRenewals()`](./subscriptions#announces-renewals) | How many days before a renewal `invoice.upcoming` comes. |
 | [`lastPayment()`](./later#last-payment) | A payment that is processing settles or fails. |
 | [`lastRefund()`](./later#last-refund) | A refund fails, a pending one succeeds, or one gets its reference number. |
 | [`renewCard()`](./later#renew-card) | The bank gives a customer a new card, and Stripe updates the saved one. |

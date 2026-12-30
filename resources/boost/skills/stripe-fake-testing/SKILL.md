@@ -88,7 +88,7 @@ $subscription->willRenew();                        // returns invoice.upcoming, 
 $subscription->ends();                             // returns customer.subscription.deleted, after cancel_at_period_end or cancel_at
 ```
 
-Test clocks work as well: create one with `testHelpers->testClocks`, create the customer on it, and `advance()` it. It sends `invoice.upcoming` seven days before a renewal.
+Test clocks work as well: create one with `testHelpers->testClocks`, create the customer on it, and `advance()` it. It sends `invoice.upcoming` seven days before a renewal, or as many as `$stripe->announcesRenewals(3)` says.
 
 These act for the customer on Stripe's pages, for the bank and for Stripe:
 
@@ -124,7 +124,7 @@ $stripe->reportRun($runId)->succeeds();                      // or fails(). runS
 $stripe->climateOrder($orderId)->isDelivered();              // or isDelayed(), isSubstituted() or isCanceled()
 $stripe->fundsBecomeAvailable();
 $stripe->payout($payoutId)->arrives();                       // or fails()
-$stripe->chargesTax(20);                                     // for automatic_tax and the Stripe Tax API. Or (20, country: 'GB') for one country
+$stripe->chargesTax(20);                                     // for automatic_tax and the Stripe Tax API. Or (20, country: 'GB') for one country, also with state:, city: or taxCode:
 ```
 
 Read what they sent with `$stripe->lastEvent('invoice.payment_failed')` or `$stripe->events()`.
@@ -192,7 +192,7 @@ $client->customers->allPaymentMethods($customerId); // newest first, ten at a ti
 $client->paymentIntents->retrieve($id, ['expand' => ['latest_charge']])->latest_charge->payment_method_details->card->last4;
 ```
 
-Call `chargesTax()` before a request with `automatic_tax`, give the customer an address and the price a `tax_behavior`. A Checkout page with automatic tax needs the `address` detail in `completes()`, unless its customer already has an address.
+Call `chargesTax()` before a request with `automatic_tax`, give the customer an address and the price a `tax_behavior`. A Checkout page with automatic tax needs the `address` detail in `completes()`, unless its customer already has an address. For `tax[ip_address]`, call `$stripe->locatesIpAddress('8.8.8.8', 'US', 'CA')`.
 
 Coupons, tax rates, one-off invoices, credit notes, quotes, usage and searching work in the same way. Search finds new objects at once.
 

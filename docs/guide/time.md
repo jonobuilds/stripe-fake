@@ -68,7 +68,7 @@ Webhooks that you sign with `signedWith` still carry the real time, so your appl
 | What | When |
 | --- | --- |
 | A subscription renews, or ends if it was set to | at the end of its period. The card is charged an hour later |
-| `invoice.upcoming` | seven days before a renewal |
+| `invoice.upcoming` | seven days before a renewal, or before a schedule's next phase if that starts a new period. You can [change that](/reference/api/subscriptions#announces-renewals) |
 | A trial ends | on its day. `customer.subscription.trial_will_end` comes three days before |
 | A failed renewal is tried again | every 42 hours, eight times. You can [change that](#how-often-a-payment-is-retried) |
 | A subscription that was never paid expires | after 23 hours |
@@ -106,6 +106,8 @@ $stripe->retriesPaymentsAfter(3, 5, 7); // 3, 8 and 15 days after the renewal
 ```
 
 When invoices of several periods are unpaid, each one is retried on its own days.
+
+After a hard decline, such as `lost_card`, Stripe does not charge the same card again. The retries are counted, and the next one after the customer has another card charges that one.
 
 ### After the last retry
 
