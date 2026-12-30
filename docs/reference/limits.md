@@ -80,32 +80,21 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 ### Connected accounts and payouts
 
-- `reverse_transfer` on a refund for a connected account [without reserves](/reference/api/connect#has-no-reserves). Only reversing the transfer itself looks at the balance.
-- Payouts below `/v2` to an account of your own. Stripe's specification has no outbound transfer below `/v2` yet. Outbound payments from Great Britain to another country, which Stripe only makes from a payout intent.
-- Payouts to bank accounts in other countries that are not [Stripe's test accounts](https://docs.stripe.com/global-payouts/testing), in another currency than that of the country, or below its minimum. Stripe does not document what it checks there, or how it refuses them. Pix and crypto wallets are missing too.
-- `estimated_fees`, `expected_arrival_date` and `receipt_url` of those payouts are null. The fees depend on the contract of your account, and Stripe gives no exact date or address.
+- Payouts below `/v2` to an account of your own, to crypto wallets and by Pix, and the `receipt_url` of a payout. Stripe has them only in its preview versions of the API, which the released stripe-php does not send.
+- Payouts to bank accounts in other countries that are not [Stripe's test accounts](https://docs.stripe.com/global-payouts/testing), in another currency than that of the country, or below its minimum, and outbound payments from Great Britain to another country. Stripe does not document how it refuses them, so the test stops. For the last one, use a payout intent.
 
 ### Time and delays
 
-- Some things do not happen when [time passes](/guide/time), because a person, a bank or a supplier decides about them: card payments that stay `processing`, purchases of an issued card, checks of Identity and orders of Climate. Settle those with their own method.
-- Transfers into a financial account below `/v2`, imports, sandboxes and signals, for which Stripe gives no times.
-- Stripe's delays. Search, meters, entitlements, subscriptions and invoices are up to date at once. Stripe says that search takes less than a minute, and not how long the others take.
+- When [time passes](/guide/time), the test still decides what a person, a bank or a supplier does: card payments that stay `processing`, purchases of an issued card, checks of Identity, orders of Climate, catalogue imports and account signals. Each has a method of its own.
 
 ### Requests
 
-- The wait between the retries of stripe-php. The fake makes them at once.
-- Streaming requests, except for the PDF of a quote. That PDF is a short one of the fake, and not the design of Stripe.
-- `request_log_url` has the address that Stripe uses, but there is no log behind it.
+- The fake makes the retries of stripe-php at once, without the wait between them, so that your tests stay fast.
+- The PDF of a quote is a short one of the fake, and not the design of Stripe. `request_log_url` has the address that Stripe uses, but there is no log behind it.
 
 ### Webhooks
 
-- The `context` of an event below `/v1`, for a connected account. Stripe has the field, and does not say what is in it. The thin events below `/v2` have it.
-- Events in an API version before 2023-08-16. An endpoint with such a version gets the version of the request.
-- The `refund.*` events of a request before API version 2024-10-28.acacia, for an endpoint with a later one. It gets `charge.refund.updated`.
-
-### Details
-
-- Some details inside objects.
+- Events in an API version before 2017-04-06. Stripe called payouts transfers then.
 
 ## Never compared with Stripe
 

@@ -107,6 +107,17 @@ describe('claimable sandboxes below v2', function () {
             ->and(array_slice(errorBelowV2(fn () => belowV2('post', SANDBOXES_BELOW_V2."/{$id}/renew_onboarding_link")), 0, 2))->toBe([400, 'claimable_sandbox_cannot_renew_link']);
     });
 
+    it('expires when nobody claims it', function () {
+        $id = sandboxBelowV2()['id'];
+        $this->fake->timePasses('53 days');
+        $warned = eventsAboutBelowV2($id);
+        $this->fake->timePasses('7 days');
+
+        expect($warned)->toBe(['v2.core.claimable_sandbox.created', 'v2.core.claimable_sandbox.expiring'])
+            ->and(eventsAboutBelowV2($id))->toBe([...$warned, 'v2.core.claimable_sandbox.expired'])
+            ->and(belowV2('get', SANDBOXES_BELOW_V2."/{$id}")['status'])->toBe('expired');
+    });
+
     it('is live at once where the app is already', function () {
         $id = sandboxBelowV2()['id'];
         $this->fake->claimableSandbox($id)->isClaimedIntoExistingAccount(hasApp: true);

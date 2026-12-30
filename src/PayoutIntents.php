@@ -158,7 +158,7 @@ final readonly class PayoutIntents implements Deadlines, Endpoints
         $quote = $plan['rate'] === null ? null : ExchangeRates::quote($plan['debited']['currency'], $plan['credited']['currency'], $plan['rate']);
         $intent->values = [
             'amount' => MoneyObjects::amount($plan['value'], $plan['currency']), 'description' => $given['description'] ?? null,
-            'fx_quote' => $quote, 'from' => ['currency' => $plan['debited']['currency'], 'debited' => $plan['debited'], 'financial_account' => $plan['source']->id],
+            'estimated_fees' => $this->payments->fees($plan), 'fx_quote' => $quote, 'from' => ['currency' => $plan['debited']['currency'], 'debited' => $plan['debited'], 'financial_account' => $plan['source']->id],
             'recipient_notification' => $given['recipient_notification'] ?? null, 'schedule_options' => $given['schedule_options'] ?? null, 'statement_descriptor' => $given['statement_descriptor'] ?? null,
             'recipient_verification' => $check === null ? null : ['match_result' => $check->text('match_result'), 'match_result_details' => $check->map('match_result_details')],
             'to' => ['credited' => $plan['credited'], 'currency' => $plan['credited']['currency'], 'payout_method' => $plan['method']->id, 'payout_method_options' => $plan['options'], 'recipient' => $plan['recipient']],

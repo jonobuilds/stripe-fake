@@ -59,6 +59,7 @@ final class StripeFake
         private readonly MoneyAccounts $money,
         private readonly OutboundPayments $outboundPayments,
         private readonly ExchangeRates $exchangeRates,
+        private readonly PayoutFees $payoutFees,
         private readonly PayoutIntents $payoutIntents,
         private readonly InboundTransfers $inboundTransfers,
         private readonly CatalogueImports $catalogueImports,
@@ -76,6 +77,8 @@ final class StripeFake
         private readonly Pages $pages,
         private readonly StripeJs $stripeJs,
         private readonly Calendar $calendar,
+        private readonly Delays $delays,
+        private readonly SearchIndex $searchIndex,
         private readonly TimePassing $timePassing,
         private readonly OutcomeQueue $requestFailures,
         private readonly ?ClientInterface $previousClient,
@@ -144,7 +147,7 @@ final class StripeFake
         $coreAccounts = new CoreAccounts($library, $events, $thinEvents, $accounts);
         $fees = new ApplicationFees($library, $events, $balance);
         $transfers = new Transfers($library, $events, $balance, $accounts, $fees);
-        $connect = new Connect($library, $events, $balance, $accounts, $transfers, $fees);
+        $connect = new Connect($library, $events, $balance, $accounts, $transfers, $fees, $delays = new Delays);
         $treasury = new Treasury($library, $events);
         $flows = new TreasuryFlows($library, $events, $treasury);
         $payouts = new Payouts($library, $events, $balance, $treasury, $flows);
@@ -154,14 +157,14 @@ final class StripeFake
         $tokens = new ConfirmationTokens($library, $vault);
         $cash = new CashBalances($library, $vault, $events);
         $sharedTokens = new SharedPaymentTokens($vault, $events);
-        $paymentIntents = new PaymentIntents($vault, $events, $billing, $connect, $tokens, $cash, $sharedTokens);
+        $paymentIntents = new PaymentIntents($vault, $events, $billing, $connect, $tokens, $cash, $sharedTokens, $delays);
         $setupIntents = new SetupIntents($vault, $events, $billing, $library, $tokens, $accounts);
         $disputes = new Disputes($library, $events, $balance, $paymentIntents);
         $events->afterPayment = $disputes->follow(...);
         $refunds = new Refunds($paymentIntents, $events, $balance, $connect, $disputes, $library);
         $credits = new Credits($library, $events, $vault);
-        $usage = new Usage($events);
-        $meters = new Meters($library, $events, $billing, $usage);
+        $usage = new Usage($events, $delays);
+        $meters = new Meters($library, $events, $billing, $usage, $delays);
         $catalogue = new Catalogue($library, $usage);
         $entitlements = new Entitlements($library, $events, $catalogue, $billing);
         $events->afterSubscription = $entitlements->follow(...);
@@ -204,7 +207,7 @@ final class StripeFake
         $moneyObjects = new MoneyObjects($library, $thinEvents);
         $money = new MoneyAccounts($moneyObjects);
         $payoutMethods = new PayoutMethods($moneyObjects);
-        $outboundPayments = new OutboundPayments($moneyObjects, $money, $payoutMethods, new PayoutCapabilities($library), $exchangeRates = new ExchangeRates);
+        $outboundPayments = new OutboundPayments($moneyObjects, $money, $payoutMethods, new PayoutCapabilities($library), $exchangeRates = new ExchangeRates, $payoutFees = new PayoutFees);
         $payoutIntents = new PayoutIntents($moneyObjects, $money, $outboundPayments);
         $inboundTransfers = new InboundTransfers($moneyObjects, $money, $payoutMethods);
         $catalogueImports = new CatalogueImports($moneyObjects, $thinEvents);
@@ -280,7 +283,7 @@ final class StripeFake
             $tax,
             new TaxCodes,
             new Settings($library, $events),
-            new Previews($vault, $catalogue, $billing, $planReader, $planChanges, $periods, $discounts, $taxRates, $terms, $library, $schedules, $subscriptions),
+            new Previews($vault, $catalogue, $billing, $planReader, $planChanges, $periods, $discounts, $taxRates, $terms, $library, $schedules, $subscriptions, $delays),
             new CustomerBalanceTransactions($vault, $events),
             $balance,
             $accounts,
@@ -301,10 +304,11 @@ final class StripeFake
             $quotes,
             new CreditNotes($library, $billing, $taxRates, $events, $inside),
             new Lists($library),
-            new Search($library),
+            new Search($library, $searchIndex = new SearchIndex($library, $events, $delays, array_keys(Search::FIELDS))),
         ];
         $inside->use($endpoints);
-        $calendar->watch([$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), $refunds, $sharedTokens, $quotes, $disputes, $balance, $payouts, $automaticPayouts, $topUps, $issuedPurchases, $connections, $reports, $flows, $credits, $payoutIntents, $outboundPayments]);
+        $calendar->watch([$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), $refunds, $sharedTokens, $quotes, $disputes, $balance, $payouts, $automaticPayouts, $topUps, $issuedPurchases, $connections, $reports, $flows, $credits, $payoutIntents, $outboundPayments, $inboundTransfers, $claimableSandboxes]);
+        $calendar->beforeEachStep($searchIndex->keep(...));
         $client = new FakeHttpClient(
             $endpoints,
             new Expansion($paymentIntents, $billing, $library),
@@ -338,6 +342,7 @@ final class StripeFake
             $money,
             $outboundPayments,
             $exchangeRates,
+            $payoutFees,
             $payoutIntents,
             $inboundTransfers,
             $catalogueImports,
@@ -355,6 +360,8 @@ final class StripeFake
             new Pages($library, $billing, $checkout, $paymentLinks, $paymentIntents, $setupIntents, $events, $inside, new Onboarding($library, $accounts, $coreAccounts, $inside, $events), $accounts),
             new StripeJs($library, $vault, $paymentIntents, $setupIntents, $inside, new CheckoutElements($library, $checkout), $connections, $identity, $events),
             $calendar,
+            $delays,
+            $searchIndex,
             $timePassing,
             $requestFailures,
             $previous,
@@ -591,6 +598,21 @@ final class StripeFake
     }
 
     /**
+     * Stripe finishes some things in the background, and from now on so does the fake: a search, a summary of a meter and an invoice preview do not
+     * know what is new, and a payment with automatic_async has no transfer or application fee yet. Let the time pass to see them.
+     *
+     * @link https://docs.stripe.com/search#data-freshness
+     * @link https://docs.stripe.com/payments/payment-intents/asynchronous-capture
+     *
+     * @param  string  $time  How long that takes, such as '1 minute'.
+     */
+    public function hasDelays(string $time = '1 minute'): void
+    {
+        $this->delays->set($time);
+        $this->searchIndex->begin();
+    }
+
+    /**
      * From now on time passes by itself, as at Stripe or faster. What has happened shows at the next request, or when a test asks for events or money.
      *
      * @param  float  $speed  How many seconds pass in one, such as 86400 for a day every second.
@@ -752,6 +774,20 @@ final class StripeFake
     public function hasExchangeRate(string $from, string $to, string $rate): void
     {
         $this->exchangeRates->set($from, $to, $rate);
+    }
+
+    /**
+     * What Stripe charges for a payout from a financial account. A payout intent shows it in estimated_fees when it fits, such as a fee for a
+     * wire. Your balance does not change.
+     *
+     * @link https://docs.stripe.com/api/v2/money-management/payout-intents/object
+     *
+     * @param  int  $amount  In minor units.
+     * @param  string  $type  One of Stripe's types, such as 'real_time_payout_fee'.
+     */
+    public function hasPayoutFee(int $amount, string $currency = 'usd', string $type = 'standard_payout_fee'): void
+    {
+        $this->payoutFees->set($amount, $currency, $type);
     }
 
     /** What the bank does with a payout from a financial account. */

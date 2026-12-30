@@ -62,7 +62,7 @@ it('calls the statuses of a payment what they were before 2019-02-11', function 
 it('shows a customer with their lists before 2020-08-27', function () {
     $change = function (): void {
         $subscription = subscribe();
-        stripe()->taxIds->create(['type' => 'eu_vat', 'value' => 'DE123456789', 'owner' => ['type' => 'customer', 'customer' => $subscription->customer]]);
+        stripe()->customers->createTaxId($subscription->customer, ['type' => 'eu_vat', 'value' => 'DE123456789']);
         stripe()->customers->update($subscription->customer, ['name' => 'Ada']);
         stripe()->customers->delete($subscription->customer);
     };

@@ -26,6 +26,20 @@ public function timePasses(string $time): void
 
 `$time` is a number and a unit: `seconds`, `minutes`, `hours`, `days`, `weeks`, `months` or `years`. Anything else **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception). The clock of your test does not move.
 
+### hasDelays() <Badge type="info" text="Since 0.14.0" /> {#has-delays}
+
+The `hasDelays` method makes the fake finish some things [in the background](/guide/time#what-stripe-does-in-the-background), as Stripe does, instead of at once:
+
+```php
+$stripe->hasDelays();
+```
+
+```php [Signature]
+public function hasDelays(string $time = '1 minute'): void
+```
+
+`$time` is how long that takes, written as for [`timePasses`](#time-passes). What was there before the call can be found at once.
+
 ### timeRuns() <Badge type="info" text="Since 0.12.0" /> {#time-runs}
 
 The `timeRuns` method makes time pass by itself from now on. The fake catches up at every request, and when you ask for events or money:
