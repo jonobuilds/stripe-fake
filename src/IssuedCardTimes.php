@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 
 /**
@@ -80,6 +81,30 @@ final readonly class IssuedCardTimes
         return $this->authorize($amount, [], asks: false, refusal: $reason);
     }
 
+    /**
+     * The person pays at a terminal or takes money from a machine, and enters the PIN of the card.
+     *
+     * The third wrong PIN in a row blocks it. A blocked online PIN makes the card inactive, until your application makes it active again. A blocked
+     * offline PIN only stops payments with that PIN, until your application changes the PIN.
+     *
+     * @link https://docs.stripe.com/issuing/cards/pin-management
+     *
+     * @param  int  $amount  In the smallest unit of the currency of the card.
+     * @param  bool  $isOffline  Whether the terminal checks the PIN by itself, as in the United Kingdom, Ireland and France.
+     * @param  array<string, mixed>  $details  The other parameters of the test helper that creates an authorization, such as merchant_data.
+     * @return WebhookEvent|null The authorization, or null when the terminal said no and Stripe never heard of it.
+     */
+    public function entersPin(int $amount, bool $isRight = true, bool $isOffline = false, array $details = []): ?WebhookEvent
+    {
+        $isKnown = false;
+        $before = count($this->events->sent);
+        $this->attempt($details, function () use ($amount, $details, $isRight, $isOffline, &$isKnown): void {
+            $isKnown = $this->purchases->authorizeWithPin($this->card, ['amount' => $amount] + $details, $isRight, $isOffline);
+        });
+
+        return $isKnown ? $this->events->sent[$before] : null;
+    }
+
     /** The person adds the card to the wallet of a phone. */
     public function isAddedTo(string $wallet = 'apple_pay'): WebhookEvent
     {
@@ -93,19 +118,28 @@ final readonly class IssuedCardTimes
     /** @param  array<string, mixed>  $details */
     private function authorize(int $amount, array $details, bool $asks, ?string $refusal = null): WebhookEvent
     {
+        $this->attempt($details, function () use ($amount, $details, $asks, $refusal): void {
+            $this->purchases->authorize($this->card, ['amount' => $amount] + $details, $asks, $refusal);
+        });
+
+        return $this->last();
+    }
+
+    /**
+     * @param  array<string, mixed>  $details
+     * @param  Closure(): void  $pays
+     */
+    private function attempt(array $details, Closure $pays): void
+    {
         $unknown = array_diff(array_keys($details), array_keys(Specification::parameters('POST /v1/test_helpers/issuing/authorizations', $this->events->version()) ?? []), ['expand', 'card', 'amount']);
         if ($unknown !== []) {
             throw new StripeFakeException('An authorization has no '.implode(', ', $unknown).'. See https://docs.stripe.com/api/issuing/authorizations/test_mode_create for what it has.');
         }
         try {
-            $this->events->afterwards(function () use ($amount, $details, $asks, $refusal): void {
-                $this->purchases->authorize($this->card, ['amount' => $amount] + $details, $asks, $refusal);
-            });
+            $this->events->afterwards($pays);
         } catch (StripeError $error) {
             throw new StripeFakeException($error->getMessage());
         }
-
-        return $this->last();
     }
 
     private function conclude(bool $isApproved, string $reason, ?int $amount, bool $isChallenged = false): WebhookEvent

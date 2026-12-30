@@ -76,6 +76,9 @@ final readonly class Payouts implements Deadlines, Endpoints
         } catch (StripeError) {
             return; // The money stays until the account has a bank account for it.
         }
+        if ($bank->text('status') === FinancialConnections::ENDED) {
+            return; // "This account will need to be reverified to continue using it for money movement."
+        }
         $included = array_filter($this->library->records('balance_transaction', $account), fn (Record $one): bool => $one->text('balance_type') === Balance::PAYMENTS && $one->text('currency') === $currency && $one->text('status') === 'available' && $one->text('payout') === null);
         $payout = $this->make($amount, $currency, $bank->id, $account, ['description' => 'STRIPE PAYOUT', 'metadata' => [], 'method' => 'standard', 'source_type' => 'card'], [
             'arrival_date' => intdiv(Clock::now(), 86400) * 86400, 'automatic' => true, 'reconciliation_status' => 'completed', 'status' => 'in_transit',
@@ -218,9 +221,6 @@ final readonly class Payouts implements Deadlines, Endpoints
         if ($payout->text('status') !== 'paid' || $payout->text('reversed_by') !== null) {
             throw StripeError::rule($payout->text('reversed_by') !== null ? "The payout {$id} was reversed already." : "Only a payout that has arrived can be reversed, and the status of {$id} is {$payout->text('status')}.");
         }
-        if ($this->target($payout) !== null) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'a payout to a financial account, for which Stripe documents no reversal,');
-        }
         $reversing = $this->make(-$payout->number('amount'), (string) $payout->text('currency'), (string) $payout->text('destination'), $payout->account, [
             'metadata' => Metadata::merge([], is_array($given['metadata'] ?? null) ? $given['metadata'] : []),
             'method' => 'standard',
@@ -236,6 +236,23 @@ final readonly class Payouts implements Deadlines, Endpoints
     public function arrive(string $id): void
     {
         $payout = $this->waiting($id, 'pending', 'in_transit');
+        $target = $this->target($payout);
+        if ($target !== null && ! $this->treasury->isReachable($target)) {
+            $this->fail($id, 'account_closed', BankFailures::message('account_closed'));
+
+            return;
+        }
+        if ($this->library->record('bank_account', (string) $payout->text('destination'), $payout->account)?->text('status') === FinancialConnections::ENDED) {
+            $this->fail($id, 'invalid_account_number', BankFailures::message('invalid_account_number'));
+
+            return;
+        }
+        // "Reverses a payout by debiting the destination bank account."
+        if ($target !== null && $payout->number('amount') < 0 && $this->treasury->forwarding($target) === null && $this->treasury->cash($target) < -$payout->number('amount')) {
+            $this->fail($id, 'insufficient_funds', BankFailures::message('insufficient_funds'));
+
+            return;
+        }
         if ($payout->is('automatic')) {
             $payout->values['status'] = 'paid'; // Its payout.updated does not say that this changed. Checked in Stripe test mode on 2026-12-30.
         }
@@ -244,9 +261,8 @@ final readonly class Payouts implements Deadlines, Endpoints
             'trace_id' => ['status' => 'supported', 'value' => strtoupper(substr(hash('sha256', $payout->id), 0, 24))],
         ] + $payout->values);
         $this->events->record('payout.paid', $payout);
-        $target = $this->target($payout);
         if ($target !== null) {
-            $this->flows->takePayout($target, $payout);
+            $payout->number('amount') < 0 ? $this->flows->returnPayout($target, $payout) : $this->flows->takePayout($target, $payout);
         }
     }
 

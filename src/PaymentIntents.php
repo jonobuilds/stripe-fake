@@ -815,8 +815,10 @@ final class PaymentIntents implements Deadlines, Endpoints
     {
         $card = $this->cardFor($payment);
         $code = $card->presented?->declines($card->testCard, $payment->amount);
-        if ($card->type() === PaymentTypes::INTERAC && $payment->captureFor($card->type()) === 'manual') {
-            $code ??= 'generic_decline'; // "Interac card payments are always declined."
+        $isEftpos = $card->presented?->network === TestCards::EFTPOS_NETWORK;
+        $payment->isTakenAtOnce = $isEftpos && $payment->types->prefersToWait();
+        if (($isEftpos || $card->type() === PaymentTypes::INTERAC) && $payment->captureFor($card->type()) === 'manual') {
+            $code ??= 'generic_decline'; // "Interac card payments are always declined." "eftpos card payments will always decline."
         }
         $planned = $code === null ? new PlannedOutcome(Outcome::Succeeds) : new PlannedOutcome(Outcome::Declines, $code);
         $this->carryOut($payment, $planned, isChosen: true, isOffSession: false, isByStripe: false, returnUrl: null);
@@ -825,6 +827,22 @@ final class PaymentIntents implements Deadlines, Endpoints
             $this->events->charge($payment);
             $this->vault->save($generated->id, (string) $payment->setupFutureUsage, $payment->customer);
         }
+        $this->announce($payment);
+    }
+
+    /**
+     * Someone types in the card of a customer who orders by phone or by mail.
+     *
+     * @link https://docs.stripe.com/terminal/features/mail-telephone-orders/payments
+     */
+    public function payTyped(PaymentIntent $payment, string $testCard, int $month, int $year, ?string $allowRedisplay): void
+    {
+        $card = $this->vault->makeTyped($testCard, $payment->account, $month, $year, $allowRedisplay);
+        $payment->paymentMethod = $card->id;
+        $payment->lastPaymentError = null;
+        $code = TestCards::decline($testCard);
+        $planned = $code === null ? new PlannedOutcome(Outcome::Succeeds) : new PlannedOutcome(Outcome::Declines, $code);
+        $this->carryOut($payment, $planned, isChosen: true, isOffSession: false, isByStripe: false, returnUrl: null);
         $this->announce($payment);
     }
 
@@ -1348,7 +1366,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         $this->vault->hasPaid($payment->paymentMethod);
         $card = $this->vault->card($payment->paymentMethod);
         if ($card?->presented !== null) {
-            if ($payment->setupFutureUsage !== null && $payment->allowRedisplay !== null && $card->type() === PaymentTypes::PRESENT) {
+            if ($payment->setupFutureUsage !== null && $payment->allowRedisplay !== null && ! TestCards::isLocalOnly($card->testCard)) {
                 $this->vault->generateCard($card, $card->presented, $payment->setupFutureUsage, $payment->allowRedisplay);
             }
 

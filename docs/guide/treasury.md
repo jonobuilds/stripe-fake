@@ -106,6 +106,8 @@ $payout = $client->payouts->create(['amount' => 500, 'currency' => 'usd']);
 $stripe->payout($payout->id)->arrives();
 ```
 
+When a payout is reversed, the money leaves the financial account again as a received debit.
+
 For a connected account, create an external account with the account number of its financial account. An [issued card](/guide/issuing) with a `financial_account` spends from it too.
 
 ## Restrictions <Badge type="info" text="Since 0.14.0" />
@@ -115,6 +117,18 @@ With `platform_restrictions`, your application stops money that comes in or goes
 ```php
 $client->treasury->financialAccounts->update($account->id, [
     'platform_restrictions' => ['outbound_flows' => 'restricted'],
+]);
+```
+
+Money that others send by ACH fails with `account_frozen`, and an outbound payment to such an account comes back. A wire still arrives, because nobody can refuse one.
+
+### Accounts that were closed <Badge type="info" text="Since 0.14.0" />
+
+Without `forwarding_settings`, money for a closed account fails with `account_closed`. With them, the fake sends it on to another financial account or to a bank account:
+
+```php
+$client->treasury->financialAccounts->close($account->id, [
+    'forwarding_settings' => ['type' => 'financial_account', 'financial_account' => $other->id],
 ]);
 ```
 
@@ -131,6 +145,4 @@ ACH takes two days in the fake, a wire an hour, and a payment to another financi
 ## What is not supported
 
 - ACH on the same day. It is a private preview, and Stripe refuses its parameters without access.
-- Money that arrives after an account was closed. `forwarding_settings` are checked, but nothing is forwarded.
-- What Stripe does with money that others send to an account that is restricted.
-- Stripe's own wording of errors, which the documentation does not give.
+- Stripe's own wording of errors, and what forwarded money looks like in its objects. The documentation gives neither.

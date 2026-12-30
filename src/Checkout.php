@@ -646,6 +646,7 @@ final class Checkout implements Deadlines, Endpoints
         $session->values = [
             ...$done,
             'status' => 'complete',
+            '_completed' => Clock::now(),
             'url' => null,
             'client_secret' => null,
             'customer' => $customer?->id,

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use Closure;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 
 /**
@@ -18,6 +19,13 @@ final class Vault
 
     /** @var array<string, PaymentMethod> */
     private array $cards = [];
+
+    /**
+     * Makes a payment method from a bank account of Financial Connections.
+     *
+     * @var (Closure(string, BillingDetails, string|null): PaymentMethod)|null
+     */
+    public ?Closure $connected = null;
 
     public function __construct(private readonly Events $events) {}
 
@@ -99,6 +107,18 @@ final class Vault
         }
 
         return $this->cards[$card->id] = $card;
+    }
+
+    /** A card whose number someone typed in on a reader. */
+    public function makeTyped(string $testCard, ?string $account, int $month, int $year, ?string $allowRedisplay): PaymentMethod
+    {
+        $card = $this->makeCard($testCard, $account);
+        $card->expiryMonth = $month;
+        $card->expiryYear = $year;
+        $card->isUsed = true;
+        $card->allowRedisplay = $allowRedisplay ?? $card->allowRedisplay;
+
+        return $card;
     }
 
     /**
@@ -198,13 +218,17 @@ final class Vault
             throw StripeError::missingParameter($params->name($type));
         }
         $given = $params->nested($type, match ($type) {
-            PaymentTypes::BANK_ACCOUNT => ['account_holder_type', 'account_number', 'account_type', 'routing_number'],
+            PaymentTypes::BANK_ACCOUNT => ['account_holder_type', 'account_number', 'account_type', 'financial_connections_account', 'routing_number'],
             PaymentTypes::BACS => ['account_number', 'sort_code'],
             PaymentTypes::SEPA => ['iban'],
             PaymentTypes::AU_BECS => ['account_number', 'bsb_number'],
             PaymentTypes::NZ_BANK_ACCOUNT => ['account_holder_name', 'account_number', 'bank_code', 'branch_code', 'suffix'],
             default => ['account_number', 'institution_number', 'transit_number'],
         });
+        $connected = $given->string('financial_connections_account');
+        if ($connected !== null && $this->connected !== null) {
+            return ($this->connected)($connected, (new BillingDetails)->with($params), $account);
+        }
         $name = TestBankAccounts::fromDetails($type, $given);
         $details = (new BillingDetails)->with($params);
         // The documentation of each type names what a debit needs.

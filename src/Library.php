@@ -80,6 +80,18 @@ final class Library
     }
 
     /**
+     * An object as JSON in the newest version has it, with an array for everything that is inside.
+     *
+     * @return array<string, mixed>
+     */
+    public static function plain(object $object): array
+    {
+        $plain = json_decode((string) json_encode(self::show($object, ApiVersion::newest())), true);
+
+        return is_array($plain) ? self::named($plain) : [];
+    }
+
+    /**
      * @param  array<array-key, mixed>  $values
      * @return array<string, mixed>
      */

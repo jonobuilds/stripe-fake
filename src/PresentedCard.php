@@ -62,10 +62,14 @@ final class PresentedCard
     /** What the test wants the bank to say, instead of what the card does by itself. */
     public ?string $declineCode = null;
 
+    /** The network of eftpos that a payment in Australia goes through, instead of the one of the brand. */
+    public ?string $network = null;
+
     /** The amount for which the bank was asked, when that is why it said no. */
     private ?int $refusedAmount = null;
 
-    public function __construct(public readonly string $reader, public readonly ?string $location) {}
+    /** @param  bool  $isInterac  Whether a card of another brand, such as Visa, also belongs to Interac and pays through it. */
+    public function __construct(public readonly string $reader, public readonly ?string $location, public readonly bool $isInterac = false) {}
 
     /** The decline code of an amount that Stripe's test mode always declines, or null. */
     public static function declineByAmount(int $amount): ?string
@@ -135,7 +139,7 @@ final class PresentedCard
             'generated_card' => $this->generatedCard,
             'incremental_authorization_supported' => $mayIncrease,
             ...($isSetup ? [] : ['location' => $this->location]),
-            'network' => TestCards::details($card->testCard)[0],
+            'network' => $this->isInterac ? 'interac' : $this->network ?? TestCards::details($card->testCard)[0],
             'network_transaction_id' => $isSetup ? null : '123456789012345',
             'overcapture_supported' => false,
             ...($isSetup ? [] : ['reader' => $this->reader]),

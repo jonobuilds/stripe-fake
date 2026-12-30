@@ -122,7 +122,7 @@ final readonly class TopUps implements Deadlines, Endpoints
     {
         $source = $this->source($topUp);
 
-        return $source === null || $topUp->number('amount') <= $this->treasury->cash($source);
+        return $source === null || $this->treasury->forwarding($source) !== null || $topUp->number('amount') <= $this->treasury->cash($source);
     }
 
     /** The money has come, and your platform can use it. */

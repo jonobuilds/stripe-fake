@@ -25,15 +25,34 @@ final readonly class ReaderTimes
      *
      * @link https://docs.stripe.com/terminal/references/testing#simulated-test-cards
      *
-     * @param  string|null  $card  The number of one of Stripe's test cards. Null for a Visa card, or for the one of Interac when nothing else can pay.
+     * @param  string|null  $card  The number of one of Stripe's test cards. Null for a Visa card, for the one of Interac when nothing else can pay, or for the one that paid when it is a refund.
      * @param  int  $tip  What the customer adds to the amount, in its smallest unit.
+     * @param  string|null  $network  Which network the customer chooses for an Australian card that belongs to two: eftpos_au, visa or mastercard. It counts where your application leaves the choice to them.
      */
-    public function presentsCard(?string $card = null, int $tip = 0): WebhookEvent
+    public function presentsCard(?string $card = null, int $tip = 0, ?string $network = null): WebhookEvent
     {
-        $card ??= $this->actions->takesInteracOnly($this->reader) ? TestCards::INTERAC : 'pm_card_visa';
+        $card ??= $this->actions->usualCard($this->reader);
         $name = TestCards::presented($card) ?? throw new StripeFakeException("'{$card}' is not one of Stripe's test cards for a reader that the fake knows. See https://docs.stripe.com/terminal/references/testing");
 
-        return $this->present($name, $tip, null);
+        return $this->present($name, $tip, null, $network);
+    }
+
+    /**
+     * Someone types in the card of a customer who orders by phone or by mail, after an action with process_config[moto].
+     *
+     * @link https://docs.stripe.com/terminal/features/mail-telephone-orders/overview
+     *
+     * @param  string  $number  The number of one of Stripe's test cards.
+     */
+    public function typesCard(string $number = '4242424242424242'): WebhookEvent
+    {
+        $this->ensureWaiting(['process_payment_intent', 'process_setup_intent']);
+        if (! $this->actions->isTyped($this->reader)) {
+            throw new StripeFakeException("The reader {$this->reader->id} does not ask for a card number. Send process_config[moto] with the action first.");
+        }
+        $this->actions->type($this->reader, $number, 12, (int) gmdate('Y', Clock::now()) + 1);
+
+        return $this->last();
     }
 
     /**
@@ -45,9 +64,7 @@ final readonly class ReaderTimes
     {
         CardDecline::ensureSupported($declineCode);
 
-        $isRefund = $this->actions->waiting($this->reader, ['refund_payment']) !== null;
-
-        return $this->present($isRefund || $this->actions->takesInteracOnly($this->reader) ? TestCards::INTERAC : 'pm_card_visa', 0, $declineCode);
+        return $this->present($this->actions->usualCard($this->reader), 0, $declineCode);
     }
 
     /** The customer presses the cancel button, which is there when your application sent enable_customer_cancellation. */
@@ -127,11 +144,11 @@ final readonly class ReaderTimes
         $this->reader->values['_refusal'] = ReaderActions::TIMEOUT;
     }
 
-    private function present(string $card, int $tip, ?string $declineCode): WebhookEvent
+    private function present(string $card, int $tip, ?string $declineCode, ?string $network = null): WebhookEvent
     {
         $this->ensureWaiting(['process_payment_intent', 'collect_payment_method', 'process_setup_intent', 'refund_payment']);
         try {
-            $this->actions->present($this->reader, $card, $tip, $declineCode);
+            $this->actions->present($this->reader, $card, $tip, $declineCode, $this->actions->takesInteracOnly($this->reader), $network);
         } catch (StripeError $error) {
             throw new StripeFakeException($error->getMessage());
         }

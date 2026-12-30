@@ -179,6 +179,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | `reporting/report_runs` | Create, retrieve, list | See [Reports and Sigma](/guide/reports). |
 | `reporting/report_types` | Retrieve, list |  |
 | `sigma/scheduled_query_runs` | Retrieve, list | A test runs a query with `runScheduledQuery()`. |
+| `sigma/saved_queries` | Update | A test saves a query with `hasSavedQuery()`. |
 | `climate/orders` | Create, retrieve, update, list, `cancel` | From stripe-php 13. See [Climate orders](/guide/climate). |
 | `climate/products`, `climate/suppliers` | Retrieve, list | The four products of December 2026. A test adds others with `addClimateProduct()`. |
 

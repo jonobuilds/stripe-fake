@@ -35,7 +35,7 @@ final class Tax implements Endpoints
     private const NOT_TAXABLE = 'txcd_00000000';
 
     /** The code of Stripe for what is sold electronically, when neither the product nor the settings have one. */
-    private const DEFAULT_CODE = 'txcd_10000000';
+    public const DEFAULT_CODE = 'txcd_10000000';
 
     /** How a tax rate that Stripe makes calls the tax. Checked in Stripe test mode on 2026-12-29 for vat only. */
     private const NAMES = ['gst' => 'GST', 'hst' => 'HST', 'jct' => 'JCT', 'pst' => 'PST', 'qst' => 'QST', 'sales_tax' => 'Sales Tax', 'vat' => 'VAT'];
@@ -78,6 +78,16 @@ final class Tax implements Endpoints
             throw new StripeFakeException("'{$code}' is not a tax code of Stripe, such as txcd_35010000.");
         }
         $this->rates[implode('|', [$country, $state, mb_strtolower((string) $city), $code])] = ['percentage' => $percentage, 'type' => $type, 'country' => $country, 'state' => $state, 'city' => $city, 'code' => $code];
+    }
+
+    public static function nameOf(string $type): string
+    {
+        return self::NAMES[$type] ?? strtoupper(str_replace('_', ' ', $type));
+    }
+
+    public static function countryName(string $country): string
+    {
+        return self::COUNTRIES[$country] ?? $country;
     }
 
     public function findIpAddress(string $address, ?string $country, ?string $state): void
@@ -309,10 +319,10 @@ final class Tax implements Endpoints
         $values = [
             'active' => false,
             'country' => $place['country'],
-            'display_name' => self::NAMES[$type] ?? strtoupper(str_replace('_', ' ', $type)),
+            'display_name' => self::nameOf($type),
             'effective_percentage' => in_array($reason, self::TAXED, true) ? $percentage : 0.0,
             'inclusive' => $isInclusive,
-            'jurisdiction' => $city ?? $state ?? self::COUNTRIES[$place['country']] ?? $place['country'],
+            'jurisdiction' => $city ?? $state ?? self::countryName($place['country']),
             'jurisdiction_level' => $city !== null ? 'multiple' : ($state !== null ? 'state' : 'country'),
             'metadata' => [],
             'percentage' => $percentage,
@@ -377,7 +387,7 @@ final class Tax implements Endpoints
         $sums = ['amount' => 0, 'exclusive' => 0, 'inclusive' => 0];
         $add = function (array $item, string $code) use (&$breakdown, &$sums, $place, $exempt, $address): array {
             $isInclusive = ($item['tax_behavior'] ?? 'exclusive') === 'inclusive';
-            ['reason' => $why, 'percentage' => $rate, 'type' => $type] = $this->treat($place, $code, $exempt);
+            ['reason' => $why, 'percentage' => $rate, 'type' => $type, 'state' => $state, 'city' => $city] = $this->treat($place, $code, $exempt);
             $isTaxed = in_array($why, self::TAXED, true);
             $rate = $isTaxed ? $rate : 0.0;
             $amount = is_int($item['amount'] ?? null) ? $item['amount'] : 0;
@@ -395,7 +405,7 @@ final class Tax implements Endpoints
             $sums['amount'] += $amount + ($isInclusive ? 0 : $tax);
             $sums[$isInclusive ? 'inclusive' : 'exclusive'] += $tax;
 
-            return ['amount' => $amount, 'amount_tax' => $tax, 'tax_behavior' => $isInclusive ? 'inclusive' : 'exclusive', 'tax_code' => $code];
+            return ['amount' => $amount, 'amount_tax' => $tax, 'tax_behavior' => $isInclusive ? 'inclusive' : 'exclusive', 'tax_code' => $code, '_rate' => $rate, '_reason' => $why, '_type' => $type, '_state' => $state, '_city' => $city];
         };
         foreach (is_array($given['line_items'] ?? null) ? $given['line_items'] : [] as $position => $item) {
             $item = is_array($item) ? $item : [];

@@ -29,6 +29,8 @@ final class TestCards
     /** Its network wants an option of the payment that only accounts in Australia have. */
     public const EFTPOS = 'eftpos_au_debit';
 
+    public const EFTPOS_NETWORK = 'eftpos_au';
+
     private const DECLINE_WHEN_ATTACHED = 'pm_card_chargeCustomerFail';
 
     private const AUTHENTICATE_UNLESS_SET_UP = 'pm_card_authenticationRequiredOnSetup';
@@ -232,6 +234,18 @@ final class TestCards
     public static function presented(string $card): ?string
     {
         return self::PRESENTED[$card] ?? (in_array($card, self::PRESENTED, true) ? $card : null);
+    }
+
+    /** Whether it belongs to a network of one country and to no other. Such a card cannot pay without a reader, so none is saved. */
+    public static function isLocalOnly(string $name): bool
+    {
+        return $name === self::INTERAC || $name === self::EFTPOS;
+    }
+
+    /** Whether it belongs to eftpos in Australia, alone or together with Visa or Mastercard. */
+    public static function isEftpos(string $name): bool
+    {
+        return str_starts_with($name, 'eftpos_au_');
     }
 
     /** How the customer showed the reader that the card is theirs. */
