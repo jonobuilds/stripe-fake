@@ -76,6 +76,8 @@ Events have the API version of stripe-php. A real endpoint has [a version of its
 $stripe->webhooksHaveVersion('2025-03-31.basil');
 ```
 
+Old endpoints keep the version that they were made with, so this goes back to 2017-04-06. A webhook endpoint that your code creates with an `api_version` gets its events in that version too.
+
 ## Repeated events and other orders
 
 Stripe may send an event twice, or send events in another order. The `events` method returns all of them, so a test can do the same:

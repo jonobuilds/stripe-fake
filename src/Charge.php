@@ -44,6 +44,12 @@ final class Charge
     /** What takes the money of a bank debit back when it did not come. */
     public ?string $failureBalanceTransaction = null;
 
+    /** Whether Stripe has added what it adds later to a payment with automatic_async. */
+    public bool $isSettled = false;
+
+    /** Whether the transfer and the fee are missing until then too. */
+    public bool $settlesLater = false;
+
     private int $amount;
 
     private readonly PaymentMethod $card;
@@ -286,7 +292,7 @@ final class Charge
             'amount_captured' => $isByBank ? $this->amount : $captured, // Also before the money comes, and when it does not. Checked in Stripe test mode on 2026-12-28.
             'amount_refunded' => $returned + $released,
             'application' => $this->payment->application(),
-            'application_fee' => $this->fee?->id,
+            'application_fee' => $this->settlesLater && $this->waitsForBalance() ? null : $this->fee?->id,
             'application_fee_amount' => $this->payment->terms->fee,
             'balance_transaction' => $this->failureBalanceTransaction !== null || ($this->hasMoney() && ! $this->waitsForBalance()) ? $this->balanceTransaction : null,
             'billing_details' => $this->card->billingDetails->toArray($version),
@@ -335,7 +341,7 @@ final class Charge
             'statement_descriptor' => null,
             'statement_descriptor_suffix' => $this->statementDescriptorSuffix,
             'status' => $this->status(),
-            ...($this->transfer === null ? [] : ['transfer' => $this->transfer->id]),
+            ...($this->transfer === null ? [] : ['transfer' => $this->settlesLater && $this->waitsForBalance() ? null : $this->transfer->id]),
             'transfer_data' => $this->payment->terms->destination === null ? null : ['amount' => $this->payment->terms->amount, 'destination' => $this->payment->terms->destination],
             'transfer_group' => $this->transferGroup,
             'invoice' => $this->invoice,
@@ -370,7 +376,12 @@ final class Charge
      */
     private function waitsForBalance(): bool
     {
-        return ! PaymentTypes::isDebit($this->type()) && $this->payment->captureFor($this->type()) === 'automatic_async' && $this->refunds === [];
+        return ! PaymentTypes::isDebit($this->type()) && $this->payment->captureFor($this->type()) === 'automatic_async' && $this->refunds === [] && ! $this->isSettled;
+    }
+
+    public function isUnsettled(): bool
+    {
+        return $this->hasMoney() && $this->failureBalanceTransaction === null && $this->waitsForBalance();
     }
 
     /**

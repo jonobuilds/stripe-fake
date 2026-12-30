@@ -25,7 +25,7 @@ final readonly class Previews implements Endpoints
 
     private const FOR_PREVIEW = ['billing_mode', ...self::DETAILS];
 
-    public function __construct(private Vault $vault, private Catalogue $catalogue, private Billing $billing, private PlanReader $reader, private PlanChanges $changes, private Periods $periods, private Discounts $discounts, private TaxRates $taxRates, private SubscriptionTerms $terms, private Library $library, private SubscriptionSchedules $schedules, private Subscriptions $subscriptions) {}
+    public function __construct(private Vault $vault, private Catalogue $catalogue, private Billing $billing, private PlanReader $reader, private PlanChanges $changes, private Periods $periods, private Discounts $discounts, private TaxRates $taxRates, private SubscriptionTerms $terms, private Library $library, private SubscriptionSchedules $schedules, private Subscriptions $subscriptions, private Delays $delays) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -70,6 +70,11 @@ final readonly class Previews implements Endpoints
 
     /** @param  Parameters  $details  The change, whose names begin with the prefix. */
     private function answer(RecordedRequest $request, Parameters $params, Parameters $details, string $prefix, ApiVersion $version, bool $isKept = false): Response
+    {
+        return $this->delays->lookingAhead(fn (): Response => $this->look($request, $params, $details, $prefix, $version, $isKept));
+    }
+
+    private function look(RecordedRequest $request, Parameters $params, Parameters $details, string $prefix, ApiVersion $version, bool $isKept): Response
     {
         $customerId = $params->notEmpty('customer');
         $customer = $customerId === null ? null : $this->vault->customer($customerId, $request->account());

@@ -255,6 +255,20 @@ describe('a transfer', function () {
             ->and(stripe()->transfers->createReversal($id, ['amount' => 300])->amount)->toBe(300);
     });
 
+    it('is not taken back by a refund either when the money is not there', function () {
+        $seller = $this->fake->connectAccount()->id;
+        $payment = stripe()->paymentIntents->create(confirmed('pm_card_visa', ['transfer_data' => ['destination' => $seller]]));
+        $this->fake->connectedAccount($seller)->hasNoReserves();
+        $refund = fn (): int => stripe()->refunds->create(['payment_intent' => $payment->id, 'reverse_transfer' => true])->amount;
+
+        expect(thrownBy($refund)->getStripeCode())->toBe('balance_insufficient')
+            ->and(stripe()->refunds->all()->data)->toBe([]);
+
+        $this->fake->fundsBecomeAvailable($seller);
+
+        expect($refund())->toBe($payment->amount);
+    });
+
     // https://docs.stripe.com/api/transfer_reversals/create#create_transfer_reversal-refund_application_fee "an amount proportional to the amount of the transfer reversed"
     it('gives back the fee of the payment that it came from', function () {
         $seller = $this->fake->connectAccount()->id;

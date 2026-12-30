@@ -27,6 +27,8 @@ final readonly class WebhookEvent
         /** The connected account that it belongs to, or null for your own. */
         public ?string $account,
         private array $elsewhere = [],
+        /** Whether it is only there for a webhook endpoint with a later API version than the request. */
+        private bool $isOnlyElsewhere = false,
     ) {}
 
     /**
@@ -36,7 +38,13 @@ final readonly class WebhookEvent
      */
     public function in(?string $version): self
     {
-        return isset($this->elsewhere[(string) $version]) ? new self($this->type, $this->elsewhere[(string) $version], $this->account) : $this;
+        return isset($this->elsewhere[(string) $version]) ? new self(OlderVersions::typeOf($this->type, $version), $this->elsewhere[(string) $version], $this->account) : $this;
+    }
+
+    /** @internal */
+    public function isOnlyElsewhere(): bool
+    {
+        return $this->isOnlyElsewhere;
     }
 
     /** @internal */
