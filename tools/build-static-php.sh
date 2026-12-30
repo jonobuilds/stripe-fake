@@ -13,9 +13,17 @@ if [ "$(uname)" = Darwin ]; then
     export MACOSX_DEPLOYMENT_TARGET=13.0
 fi
 
+# Downloads a source, and stops when it is not the one that this script was written for.
+download() {
+    curl -fsSL -o source.tar.gz "$2"
+    echo "$1  source.tar.gz" | shasum -a 256 -c -
+    tar xzf source.tar.gz --strip-components 1 -C "$3"
+    rm source.tar.gz
+}
+
 # For webhooks to https:// addresses. Without the parts that load files from the computer, because the program has to work on any.
 mkdir -p openssl
-curl -fsSL https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz | tar xz --strip-components 1 -C openssl
+download 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03 https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz openssl
 (
     cd openssl
     ./config --prefix="$directory/libraries" --libdir=lib --openssldir=/nonexistent no-shared no-module no-dso no-engine no-tests no-apps no-docs no-legacy -Os
@@ -23,7 +31,7 @@ curl -fsSL https://github.com/openssl/openssl/releases/download/openssl-3.5.10/o
     make install_dev > /dev/null
 )
 
-curl -fsSL https://codeload.github.com/php/php-src/tar.gz/refs/tags/php-8.4.29 | tar xz --strip-components 1
+download 563b2914bab4de9c06b192021ad310a9134f426792021ba2242e2c8dc3a54d03 https://codeload.github.com/php/php-src/tar.gz/refs/tags/php-8.4.29 .
 git clone -q https://github.com/static-php/phpmicro sapi/micro
 git -C sapi/micro checkout -q fb6d497b6f4cf138ee3851a30c905d64b7b19aed
 # A program for Linux has everything in it. macOS does not have that, and always has the libraries that this one needs.

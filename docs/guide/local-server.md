@@ -44,6 +44,10 @@ curl http://127.0.0.1:12111/v1/customers -u sk_test_anything: -d email=ada@examp
 
 Live keys are refused.
 
+::: info Names that the server answers to
+You can also reach it by an IP address, `localhost`, a name without a dot, or a name that ends in `.localhost`, `.test` or `.internal`, such as `host.docker.internal`. The server refuses any other name, because a website could use its own name to reach your server from your browser.
+:::
+
 ## One key for each test
 
 Every key has a Stripe of its own, which starts empty. When each test makes up a key, such as `sk_test_` and a random word, your tests can run side by side without seeing each other's customers.

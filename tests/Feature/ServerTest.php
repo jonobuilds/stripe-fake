@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Server\Delivery;
+use JonoBuilds\StripeFake\Server\Later;
 use JonoBuilds\StripeFake\Server\Request;
 use JonoBuilds\StripeFake\Server\Server;
 use Stripe\Webhook;
@@ -78,6 +79,22 @@ it('refuses live keys, no key, and methods that are not public', function () {
         ->and(askServer($server, 'POST', '/_fake', '[["__construct"]]')->status)->toBe(501)
         ->and(askServer($server, 'POST', '/_fake', 'nonsense')->status)->toBe(400);
 });
+
+it('answers to names of this computer only', function (string $host, int $status) {
+    $server = new Server(address: 'http://127.0.0.1:12111');
+    $key = ['authorization' => 'Bearer sk_test_one'];
+
+    foreach ([['GET', '/v1/customers', $key], ['POST', '/_fake/webhooks/retry', $key], ['GET', '/_fake/health', []]] as [$method, $target, $headers]) {
+        $answer = $server->answer(new Request($method, $target, ['host' => $host] + $headers));
+        $answer = $answer instanceof Later ? ($answer->answer)() : $answer;
+
+        expect($answer?->status)->toBe($status)->and(str_contains((string) $answer?->body, '127.0.0.1:12111'))->toBe($status === 403);
+    }
+})->with([
+    ['127.0.0.1:12111', 200], ['localhost:12111', 200], ['LOCALHOST', 200], ['localhost.:12111', 200], ['[::1]:12111', 200], ['192.168.1.20:12111', 200],
+    ['stripe.localhost', 200], ['stripe-fake:12111', 200], ['stripe.test', 200], ['host.docker.internal:12111', 200], ['', 200],
+    ['example.com:12111', 403], ['example.com.', 403], ['127.0.0.1.example.com:12111', 403], ['localhost.example.com', 403], ['test.example.com', 403], ['[::1].example.com', 403],
+]);
 
 it('takes JSON below /v2', function () {
     $server = new Server;
