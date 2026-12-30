@@ -435,6 +435,9 @@ final class Story
         if (($values['object'] ?? null) === 'tax_rate' && ($values['jurisdiction'] ?? null) === 'United Kingdom') { // Stripe made it, perhaps long ago for another invoice.
             unset($values['created']);
         }
+        if (($values['object'] ?? null) === 'price' && ($values['active'] ?? null) === false) { // Stripe uses the one that it made for the same amount on an earlier day.
+            $values['created'] = max($this->start, $values['created'] ?? 0);
+        }
         if (($values['object'] ?? null) === 'climate.product') { // Stripe changes them, and shows the price in the currency of the account only.
             unset($values['created'], $values['current_prices_per_metric_ton'], $values['metric_tons_available']);
         }
@@ -522,7 +525,7 @@ final class Story
             $isMet = ($this->customer !== '' && ($object->customer ?? null) === $this->customer && $isNamed) || $object->id === $this->customer || isset($this->met[$object->id]);
             $isLeftOut = str_starts_with($event->type, 'charge.') && (! $this->followsCharges || ($event->request?->id === null && ! str_starts_with($event->type, 'charge.dispute.')));
             // The older version of the API has no events about refunds, and the newer one adds the reference later.
-            $isLeftOut = $isLeftOut || $event->type === 'refund.updated' || ($event->type === 'refund.created' && Version::isBefore('2024-10-28.acacia'));
+            $isLeftOut = $isLeftOut || $event->type === 'refund.updated' || (in_array($event->type, ['refund.created', 'refund.failed'], true) && Version::isBefore('2024-10-28.acacia'));
             if (! $isMet || $isLeftOut || in_array($event->type, self::EARLY, true)) {
                 continue;
             }
