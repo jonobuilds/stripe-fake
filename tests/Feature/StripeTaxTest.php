@@ -120,3 +120,12 @@ it('refuses registrations that cannot be', function (array $registration, string
     'no state' => [['country' => 'US', 'country_options' => ['us' => ['state' => 'QQ', 'type' => 'state_sales_tax']]], 'country_options[us][state]'],
     'another country' => [['country' => 'US', 'country_options' => ['gb' => ['type' => 'standard']]], 'country_options[gb]'],
 ]);
+
+it('leaves a registration that ended alone', function () {
+    onlySince('2024-06-20');
+    $registration = stripe()->tax->registrations->create(['country' => 'US', 'country_options' => ['us' => ['state' => 'CA', 'type' => 'state_sales_tax']], 'active_from' => 'now']);
+    $end = fn () => stripe()->tax->registrations->update($registration->id, ['expires_at' => 'now']);
+
+    expect($end()->status)->toBe('expired')
+        ->and(thrownBy($end)->getHttpStatus())->toBe(400);
+});

@@ -379,6 +379,9 @@ final class Tax implements Endpoints
                 return $made;
             },
             update: function (array $given, Record $registration): array {
+                if ($given !== [] && self::dated($registration->values)['status'] === 'expired') {
+                    throw StripeError::rule('This registration has ended, so it cannot change.');
+                }
                 $changed = self::dated(Input::merge($registration->values, $given));
                 self::ensureOrder($changed);
 
@@ -398,10 +401,14 @@ final class Tax implements Endpoints
         }, $routes);
     }
 
-    /** @param  array<string, mixed>  $registration */
+    /**
+     * A test takes no time, so that one can end in the second in which it began. Stripe refuses that.
+     *
+     * @param  array<string, mixed>  $registration
+     */
     private static function ensureOrder(array $registration): void
     {
-        if ($registration['expires_at'] !== null && $registration['expires_at'] <= $registration['active_from']) {
+        if ($registration['expires_at'] !== null && $registration['expires_at'] < $registration['active_from']) {
             throw StripeError::rule('A registration has to begin before it ends.', 'expires_at');
         }
     }

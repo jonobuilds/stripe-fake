@@ -84,7 +84,7 @@ final class SandboxStories
             'domain for wallets' => function (Story $story): void {
                 $of = $story->stripe->paymentMethodDomains;
                 $name = 'stripe-fake-'.bin2hex(random_bytes(6)).'.example.com';
-                $told = fn ($domain): array => ['domain_name' => 'name'] + array_diff_key($domain->toArray(), ['id' => 1, 'created' => 1] + (Version::isBefore('2024-06-20') ? ['amazon_pay' => 1, 'klarna' => 1] : [])); // Stripe has these before its specification does.
+                $told = fn ($domain): array => ['domain_name' => 'name'] + array_diff_key($domain->toArray(), ['id' => 1, 'created' => 1] + (Version::isBefore('2025-02-24.acacia') ? ['amazon_pay' => 1] : []) + (Version::isBefore('2025-03-31.basil') ? ['klarna' => 1] : [])); // Stripe has these before its specification does.
                 $made = $of->create(['domain_name' => $name]);
                 $story->tell('created', fn () => $told($made));
                 $story->tell('found', fn () => $told($of->retrieve($made->id)));
@@ -117,8 +117,10 @@ final class SandboxStories
                 $story->tell('as the parent has it', fn () => $told($of->update($made->id, ['klarna' => $prefers('none')])));
                 $story->tell('off', fn () => $told($of->update($made->id, ['active' => false])));
                 $story->tell('changed when off', fn () => $told($of->update($made->id, ['name' => 'Off'])));
-                $story->tell('the first one', fn () => array_values(array_map(fn ($one): array => array_diff_key($told($one), ['klarna' => 1]), array_filter($of->all()->data, fn ($one): bool => $one->is_default))));
-                $story->tell('the first one, off', fn () => $of->update(array_values(array_filter($of->all()->data, fn ($one): bool => $one->is_default))[0]->id, ['active' => false]));
+                if (! Version::isBefore('2024-04-10')) { // The list cannot be longer before that.
+                    $story->tell('the first one', fn () => array_values(array_map(fn ($one): array => array_diff_key($told($one), ['klarna' => 1]), array_filter($of->all(['limit' => 100])->data, fn ($one): bool => $one->is_default))));
+                    $story->tell('the first one, off', fn () => $of->update(array_values(array_filter($of->all(['limit' => 100])->data, fn ($one): bool => $one->is_default))[0]->id, ['active' => false]));
+                }
                 $story->tell('no name', function () use ($of, $told, $story): array {
                     $made = $of->create();
                     $story->remove(fn () => $of->update($made->id, ['active' => false]));
@@ -136,6 +138,12 @@ final class SandboxStories
                 $told = function ($settings): array { // Whether payouts are on depends on the account.
                     $shown = $settings->toArray();
                     unset($shown['payments']['payouts']['status']);
+                    if (Version::isBefore('2026-12-16.endive')) { // Stripe has these before its specification does.
+                        unset($shown['payments']['default_settlement_currency'], $shown['payments']['settlement_currencies']);
+                    }
+                    if (Version::isBefore('2026-06-24.dahlia')) {
+                        unset($shown['payments']['payouts']['automatic_transfer_rules_by_currency'], $shown['payments']['settlement_timing']['start_of_day']);
+                    }
 
                     return $shown;
                 };
@@ -295,6 +303,7 @@ final class SandboxStories
                 $later = $story->tell('later', fn () => $of->create($in('OH', ['active_from' => $story->start + 30 * 86400, 'expires_at' => $story->start + 60 * 86400])));
                 $later === null || $end($later);
                 $story->tell('later, changed', fn () => $of->update($later->id, ['active_from' => 'now', 'expires_at' => '']));
+                $story->isReal() && sleep(2); // Within the same second, Stripe says that it ends before it begins.
                 $story->tell('ended', fn () => $of->update($later->id, ['expires_at' => 'now']));
                 $story->tell('ended, changed', fn () => $of->update($later->id, ['expires_at' => $story->start + 60 * 86400]));
                 $story->tell('ended, found', fn () => $of->retrieve($later->id));
