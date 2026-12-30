@@ -148,7 +148,7 @@ final class TimePassing implements Deadlines
             && ($subscription->phaseEnd === null || $subscription->phaseEnd > $subscription->periodEnd); // Stripe also announces the first invoice of a new phase, which the fake cannot show yet.
         // A trial of exactly that long is announced as it begins, and a period of that length is not. Checked in Stripe test mode on 2026-12-29.
         $isInTime = $subscription->status === 'trialing'
-            ? $time >= max($subscription->periodStart, $subscription->now()) && $subscription->announcedEnd !== $subscription->periodEnd
+            ? ($time === $subscription->periodStart || $time >= max($subscription->periodStart, $subscription->now())) && $subscription->announcedEnd !== $subscription->periodEnd
             : $time > max($subscription->periodStart, $subscription->now());
 
         return ! $renews || ! $isInTime ? null : [$time, function () use ($subscription, $time): void {

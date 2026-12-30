@@ -229,11 +229,12 @@ final class PaymentIntent
         $this->lastPaymentError = $error;
     }
 
-    public function requireAction(?string $returnUrl): void
+    /** @param  array<string, mixed>|null  $action  What the customer has to do, unless it is to authenticate a card. */
+    public function requireAction(?string $returnUrl, ?array $action = null): void
     {
         $this->status = 'requires_action';
         $this->lastPaymentError = null; // Checked in Stripe test mode on 2026-12-28.
-        $this->nextAction = $this->sharedToken === null ? NextAction::authenticate($this->id, $returnUrl) : NextAction::askAgent();
+        $this->nextAction = $this->sharedToken === null ? $action ?? NextAction::authenticate($this->id, $returnUrl) : NextAction::askAgent();
     }
 
     /** @param  array<string, mixed>  $nextAction  How the customer sends the money, or proves that a bank account is theirs. */

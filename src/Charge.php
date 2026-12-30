@@ -253,7 +253,7 @@ final class Charge
     {
         $isCaptured = $this->isCaptured();
         $captured = $this->hasMoney() ? $this->payment->amountReceived : 0;
-        $isByBank = $this->isDelivered();
+        $isByBank = $this->isDelivered() || ($this->hasFailed() && RedirectMethods::isKnown($this->type()) && $this->payment->captureMethod !== 'manual');
         $isPaid = $this->status() === 'succeeded';
         $returned = array_sum(array_map(fn (Refund $refund): int => $refund->amount, $this->refunds));
         $released = $this->released($version);
@@ -360,6 +360,9 @@ final class Charge
     private function outcome(): array
     {
         $reason = $this->failure === null ? null : $this->failure['decline_code'] ?? $this->failure['code'];
+        if ($reason === 'payment_intent_payment_attempt_expired') { // Of a voucher. Checked in Stripe test mode on 2026-12-30.
+            $reason = 'generic_decline';
+        }
         [$advice, $networkAdvice, $networkDecline] = match (true) {
             PaymentTypes::isCard($this->type()) => self::ADVICE[$reason ?? ''] ?? [null, null, null],
             // Checked in Stripe test mode on 2026-12-29.

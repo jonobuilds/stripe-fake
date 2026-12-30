@@ -53,6 +53,11 @@ final readonly class StripeJs
         'payment_method', 'payment_method_configuration_details', 'payment_method_types', 'status', 'usage',
     ];
 
+    /** The types that the script knows. */
+    public const WAYS = [
+        PaymentTypes::CARD, PaymentTypes::BANK_ACCOUNT, PaymentTypes::BACS, PaymentTypes::SEPA, 'amazon_pay', 'bancontact', 'eps', 'ideal', 'klarna', 'p24', 'pay_by_bank', 'paypal', 'revolut_pay', 'twint',
+    ];
+
     public function __construct(
         private Library $library,
         private Vault $vault,
@@ -203,7 +208,7 @@ final readonly class StripeJs
     private function ways(array $types, ?string $currency, string $captureMethod, bool $staysHere): array
     {
         return array_values(array_filter(array_unique($types), function (string $type) use ($currency, $captureMethod, $staysHere): bool {
-            if (! in_array($type, [PaymentTypes::CARD, ...PaymentTypes::debits(), ...RedirectMethods::types()], true) || ($staysHere && RedirectMethods::isKnown($type))) {
+            if (! in_array($type, self::WAYS, true) || ($staysHere && RedirectMethods::isKnown($type))) {
                 return false;
             }
             try {
@@ -357,7 +362,7 @@ final readonly class StripeJs
         $params = Parameters::ofPage(self::request('/v1/payment_methods', array_intersect_key($data, ['billing_details' => 1]), $account));
         $type = Html::text($data, 'type');
         $details = Tree::map($data, $type);
-        if (RedirectMethods::isKnown($type)) {
+        if (RedirectMethods::isKnown($type) && in_array($type, self::WAYS, true)) {
             return $this->vault->makeRedirect($type, $account, $params, $version);
         }
         $method = $this->vault->makeCard(self::wayOf($data), $account);
@@ -382,12 +387,15 @@ final readonly class StripeJs
     {
         $type = Html::text($data, 'type');
         $details = Tree::map($data, $type);
-        if (PaymentTypes::isDebit($type)) {
+        if (! in_array($type, self::WAYS, true)) {
+            throw new StripeFakeException("stripe-fake does not support payment methods of type '{$type}' on a page of your application.");
+        }
+        if (isset(TestBankAccounts::EXAMPLES[$type])) {
             return TestBankAccounts::fromNumber($type, Html::text($details, 'iban').Html::text($details, 'account_number'))
                 ?? throw StripeError::rule('This is no test account that stripe-fake knows. Use a number from docs.stripe.com/testing, such as '.TestBankAccounts::EXAMPLES[$type].'.', "{$type}[".($type === PaymentTypes::SEPA ? 'iban' : 'account_number').']');
         }
         if ($type !== PaymentTypes::CARD) {
-            return RedirectMethods::isKnown($type) ? $type : throw new StripeFakeException("stripe-fake does not support payment methods of type '{$type}' on a page.");
+            return $type;
         }
         $token = Html::text($details, 'token');
         $name = $token !== '' ? TestCards::fromToken($token) : TestCards::fromNumber((string) preg_replace('/\D+/', '', Html::text($details, 'number')));

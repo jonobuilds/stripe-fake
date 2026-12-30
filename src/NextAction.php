@@ -39,6 +39,59 @@ final class NextAction
     }
 
     /**
+     * Where the customer goes on with a payment method of a type in RedirectMethods. Checked in Stripe test mode on 2026-12-30, except those of
+     * boleto, cashapp, konbini, oxxo, paynow, payto, promptpay and swish, which follow the specification and the documentation.
+     *
+     * @return array<string, mixed>
+     */
+    public static function leave(string $type, string $id, ?string $returnUrl): array
+    {
+        $page = "https://stripe-fake.invalid/authenticate/{$id}";
+        $images = ['image_url_png' => "{$page}.png", 'image_url_svg' => "{$page}.svg"];
+        $minutes = fn (int $minutes): int => Clock::now() + $minutes * 60;
+        $days = fn (int $days): int => $minutes($days * 24 * 60);
+
+        [$name, $details] = match ($type) {
+            'alipay' => ['alipay_handle_redirect', ['native_data' => $page, 'native_url' => $page, 'return_url' => $returnUrl, 'url' => $page]],
+            'bizum' => ['await_authorization', null],
+            'blik' => ['blik_authorize', new stdClass],
+            'boleto' => ['boleto_display_details', ['expires_at' => $days(3), 'hosted_voucher_url' => $page, 'number' => '01010101010101010101010101010101010101010101010', 'pdf' => "{$page}.pdf"]],
+            'cashapp' => ['cashapp_handle_redirect_or_display_qr_code', ['hosted_instructions_url' => $page, 'mobile_auth_url' => $page, 'qr_code' => ['expires_at' => $minutes(60), ...$images]]],
+            'konbini' => ['konbini_display_details', ['expires_at' => $days(3), 'hosted_voucher_url' => $page, 'stores' => array_fill_keys(['familymart', 'lawson', 'ministop', 'seicomart'], ['confirmation_number' => '01234567890', 'payment_code' => '123456'])]],
+            'mb_way' => ['mb_way_await_authorization', null],
+            'multibanco' => ['multibanco_display_details', ['entity' => '12345', 'expires_at' => $days(7), 'hosted_voucher_url' => $page, 'reference' => '123456789']],
+            'oxxo' => ['oxxo_display_details', ['expires_after' => $days(3), 'hosted_voucher_url' => $page, 'number' => '12345678901234567890123456789012']],
+            'paynow' => ['paynow_display_qr_code', ['data' => 'stripe-fake', 'hosted_instructions_url' => $page, ...$images]],
+            'payto' => ['await_authorization', null],
+            'pix' => ['pix_display_qr_code', ['data' => 'stripe-fake', 'expires_at' => $minutes(4 * 60), 'hosted_instructions_url' => $page, ...$images]],
+            'promptpay' => ['promptpay_display_qr_code', ['data' => 'stripe-fake', 'hosted_instructions_url' => $page, ...$images]],
+            'swish' => ['swish_handle_redirect_or_display_qr_code', ['hosted_instructions_url' => $page, 'qr_code' => ['data' => 'stripe-fake', 'expires_at' => $minutes(3), ...$images]]],
+            'upi' => ['upi_handle_redirect_or_display_qr_code', ['hosted_instructions_url' => $page, 'qr_code' => ['expires_at' => $minutes(5), ...$images]]],
+            'wechat_pay' => ['wechat_pay_display_qr_code', ['data' => 'weixin://stripe-fake', 'hosted_instructions_url' => $page, 'image_data_url' => 'data:image/png;base64,', ...$images]],
+            default => ['redirect_to_url', ['return_url' => $returnUrl, 'url' => $page]],
+        };
+
+        return $details === null ? ['type' => $name] : ['type' => $name, $name => $details];
+    }
+
+    /**
+     * When a voucher can no longer be paid, or null when the customer has none.
+     *
+     * @param  array<string, mixed>|null  $action
+     */
+    public static function voucherEnds(?array $action): ?int
+    {
+        foreach (['boleto_display_details' => 'expires_at', 'konbini_display_details' => 'expires_at', 'multibanco_display_details' => 'expires_at', 'oxxo_display_details' => 'expires_after'] as $type => $name) {
+            $details = $action[$type] ?? null;
+            if (is_array($details) && is_int($details[$name] ?? null)) {
+                return $details[$name];
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Where the customer comes back to after authenticating a card, or null when Stripe.js asks them on your own page.
      * Checked in Stripe test mode on 2026-12-30.
      *

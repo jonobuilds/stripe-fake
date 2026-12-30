@@ -165,6 +165,8 @@ Every payment method asks the customer in a window here, also those that have a 
 ## What is missing
 
 - Apple Pay, Google Pay and Link.
+- [Payment methods](/guide/payment-methods) other than cards, Bacs, SEPA and US direct debits, `amazon_pay`, `bancontact`, `eps`, `ideal`, `klarna`, `p24`, `pay_by_bank`, `paypal`, `revolut_pay` and `twint`. The Payment Element leaves the others out. They work on the server and in Checkout.
+- Saving a payment method that has a page of its own, such as PayPal. Save it on your server or in Checkout.
 - The elements `currencySelector`, `taxId`, `terms`, `auBankAccount`, those of single banks, and those for issued cards.
 - Connecting a bank account through Financial Connections. Type the numbers of a [test account](https://docs.stripe.com/testing#non-card-payments) instead.
 - In Checkout with elements: changing quantities, optional items, tax IDs, and paying with a saved card.

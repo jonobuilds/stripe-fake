@@ -20,7 +20,7 @@ final class SetupIntent
     /** Whether the card belonged to a customer before the last attempt. */
     public bool $hadSavedCard = false;
 
-    /** @var array<string, string>|null */
+    /** @var array<string, mixed>|null */
     public ?array $lastSetupError = null;
 
     /** @var array<string, mixed>|null */
@@ -89,16 +89,17 @@ final class SetupIntent
         $this->nextAction = null;
     }
 
-    public function requireAction(?string $returnUrl): void
+    /** @param  array<string, mixed>|null  $action  What the customer has to do, unless it is to authenticate a card. */
+    public function requireAction(?string $returnUrl, ?array $action = null): void
     {
         $this->status = 'requires_action';
-        $this->nextAction = NextAction::authenticate($this->id, $returnUrl);
+        $this->nextAction = $action ?? NextAction::authenticate($this->id, $returnUrl);
     }
 
     /**
      * @link https://docs.stripe.com/payments/paymentintents/lifecycle Back to requires_payment_method.
      *
-     * @param  array<string, string>  $error
+     * @param  array<string, mixed>  $error
      */
     public function fail(array $error): void
     {

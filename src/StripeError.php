@@ -546,6 +546,30 @@ final class StripeError extends Exception
             ->about($payment, $version)->stored(ErrorStorage::Saved);
     }
 
+    /** A payment without the customer, or one that saves a payment method, before the customer agreed to it. Checked in Stripe test mode on 2026-12-30. */
+    public static function missingMandate(string $type, ?string $code = null): self
+    {
+        return self::invalidRequest(400, $code, "A payment method of type {$type} can only be used without the customer after they agreed to a mandate. Send mandate_data when you save it.");
+    }
+
+    /** This type cannot be saved, or not in this way. Checked in Stripe test mode on 2026-12-30. */
+    public static function cannotSave(string $type, string $usage, ?string $code, ?string $param = null): self
+    {
+        return self::invalidRequest(400, $code, "A payment method of type {$type} cannot be saved for {$usage}.", $param);
+    }
+
+    /** What saving Klarna needs. Checked in Stripe test mode on 2026-12-30. */
+    public static function missingKlarnaCurrency(): self
+    {
+        return self::invalidRequest(400, null, 'Saving Klarna needs payment_method_options[klarna][currency], with a currency that Klarna takes.', 'payment_method_options[klarna][currency]');
+    }
+
+    /** The bank account behind iDEAL and Bancontact is saved with the name of its owner. Checked in Stripe test mode on 2026-12-30. */
+    public static function missingOwner(string $type): self
+    {
+        return self::invalidRequest(400, 'parameter_missing', "Saving a payment method of type {$type} needs its billing_details[name] and billing_details[email].");
+    }
+
     /**
      * Stripe test mode sends no code with this, checked on 2026-12-28.
      *
@@ -941,6 +965,10 @@ final class StripeError extends Exception
      */
     public static function firstPaymentFailed(PaymentIntent $payment, PaymentMethod $card, ApiVersion $version): self
     {
+        if ($payment->status === 'requires_confirmation') { // With a type such as revolut_pay. Checked in Stripe test mode on 2026-12-30.
+            return self::missingReturnUrl();
+        }
+
         return new self(402, $payment->status === 'requires_action' ? [
             'type' => 'card_error',
             'code' => 'subscription_payment_intent_requires_action',

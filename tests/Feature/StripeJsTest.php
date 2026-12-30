@@ -133,3 +133,13 @@ it('reads the numbers of test bank accounts', function () {
     expect(TestBankAccounts::fromNumber('sepa_debit', 'DE89370400440532013000'))->not->toBeNull()
         ->and(TestBankAccounts::fromNumber('sepa_debit', 'DE00000000000000000000'))->toBeNull();
 });
+
+it('offers only the ways to pay that the script knows', function () {
+    $server = new Server;
+    $payment = askAsShop($server, 'POST', '/v1/payment_intents', ['amount' => 5000, 'currency' => 'eur', 'allowed_payment_method_types' => ['card', 'klarna', 'alipay', 'multibanco']]);
+    $asked = ['do' => 'confirm', 'secret' => $payment->client_secret, 'return_url' => 'https://shop.example'];
+
+    expect(pageGets($server, ['do' => 'open', 'secret' => $payment->client_secret])['ways'])->toBe(['card', 'klarna'])
+        ->and(pageGets($server, $asked + ['data' => ['type' => 'klarna', 'billing_details' => ['email' => 'ada@example.com', 'address' => ['country' => 'GB']]]])['paymentIntent']['next_action']['type'])->toBe('redirect_to_url')
+        ->and(askAsPage($server, $asked + ['data' => ['type' => 'alipay']])->body)->toContain('alipay');
+});

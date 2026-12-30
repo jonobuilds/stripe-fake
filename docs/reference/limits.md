@@ -15,8 +15,10 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 ### Payments
 
 - Overcapture. With multicapture: API versions before 2025-03-31.basil, a part below the smallest charge, fees or transfers with several captures, and a partial refund that also takes back the fee or the transfer.
-- Card and account numbers, and payment methods other than cards, direct debits, bank transfers and [the types that open a page](/guide/payment-methods#klarna-ideal-and-others-that-open-a-page), such as `afterpay_clearpay`, `alipay`, `au_becs_debit`, `acss_debit`, `cashapp` and `link`. For the others, use `staysProcessing()`.
-- Saving Klarna, PayPal and the other types that open a page for later payments, or billing a subscription with them. Disputes about direct debits, refunds of a payment that is still `processing`, and Stripe's test accounts that exceed a limit.
+- Card and account numbers, and the payment methods `sofort` and `giropay`, which Stripe has discontinued.
+- Saving `blik`, `boleto`, `crypto`, `payto`, `pix` and `upi` for later payments, whose mandates are of another kind. Paying invoices and subscriptions with `acss_debit` or `customer_balance`.
+- Which payment methods are switched on in your account, and what Klarna makes of `on_demand` and `subscriptions`.
+- Disputes about direct debits, refunds of a payment that is still `processing`, and Stripe's test accounts that exceed a limit.
 - Stripe's fees, which are 0, and currency conversion. Where Stripe uses the currency of your account, the fake uses `usd`.
 
 - Resolving a [shared payment token](/guide/shared-payments) of an AI agent for another payment processor, and Link Agent Wallet.
@@ -109,7 +111,8 @@ Most of the fake was compared with Stripe test mode, on every [API version that 
 - card payments and setups that the customer completes in the browser, and the stand-in for Stripe.js, which follows Stripe's documentation and the types in its npm package
 - payments that stay `processing`, except direct debits
 - what the pages of the local server do, beyond the methods of the fake that they use: the customer portal, Connect onboarding, and what Checkout says after a refused authentication
-- payments by Klarna, Pay by Bank and TWINT after the customer has gone to their page
+- [payment methods that open a page](/guide/payment-methods#klarna-ideal-and-others-that-open-a-page) after the customer has gone there, for Klarna, Pay by Bank, WeChat Pay and [some others](/reference/unconfirmed#payment-methods-that-open-a-page)
+- `affirm`, `alma`, `boleto`, `cashapp`, `crypto`, `fpx`, `grabpay`, `konbini`, `mobilepay`, `oxxo`, `paynow`, `paypay`, `payto`, `promptpay`, `sequra`, `sunbit`, `swish` and `zip`, and direct debits in Australia and New Zealand
 - refunds that fail later
 - connected accounts made with `/v1/accounts`, and the fees and transfers of subscriptions, invoices, Checkout and quotes. Those of payments, and accounts below `/v2`, were compared
 - the Stripe Tax API, reviews, webhook endpoints, payment method domains and configurations, and balance settings

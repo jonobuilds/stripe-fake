@@ -120,7 +120,7 @@ final readonly class CheckoutScreen
             return $this->show($session, $form, CardDecline::error($code)['message']);
         }
         if (CardForm::needsApproval($method, $takesMoney)) {
-            return CardForm::approve($method, $takesMoney ? 'To pay: '.$this->total($session) : 'To save it for later payments.', Html::hidden(['method' => $method] + array_diff_key($form, ['do' => 1, 'number' => 1, 'expiry' => 1, 'cvc' => 1])));
+            return CardForm::approve($method, $takesMoney ? 'To pay: '.$this->total($session) : 'To save it for later payments.', Html::hidden(['method' => $method] + array_diff_key($form, ['do' => 1, 'number' => 1, 'expiry' => 1, 'cvc' => 1])), $takesMoney);
         }
 
         return $this->complete($session, $method, $form);

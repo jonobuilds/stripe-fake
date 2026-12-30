@@ -20,8 +20,8 @@ final readonly class Browser
     /**
      * The payment goes through, including any authentication. With manual capture the money is only held.
      *
-     * @param  string|null  $method  How the customer pays: the name of a test card, or a type such as klarna or paypal. When null, with
-     *                               what the payment has already, or else with a Visa card.
+     * @param  string|null  $method  How the customer pays: the name of a test card, or a type such as klarna, paypal or link. When null,
+     *                               with what the payment has already, or else with a Visa card.
      */
     public function pays(?string $method = null): void
     {
@@ -55,7 +55,8 @@ final readonly class Browser
         if ($this->payment()->status !== 'requires_action') {
             $payment = $this->startPaying($method);
             $this->ensureNoDebit($payment, 'leaves');
-            $payment->requireAction(null);
+            $type = $this->typeOf($payment);
+            $payment->requireAction(null, RedirectMethods::isKnown($type) ? NextAction::leave($type, $payment->id, null) : null);
             $this->payments->announce($payment);
         }
     }
@@ -163,11 +164,12 @@ final readonly class Browser
         if ($type === PaymentTypes::CASH) {
             throw new StripeFakeException("The payment {$this->id} is by {$type}. Confirm it through stripe-php, and use testHelpers->customers->fundCashBalance().");
         }
-        if ($payment->invoice !== null && RedirectMethods::isKnown($method ?? $type)) {
-            throw new StripeFakeException('stripe-fake does not support paying an invoice by '.($method ?? $type).'.');
+        $chosen = $method ?? $type;
+        if ($payment->setupFutureUsage !== null && RedirectMethods::isKnown($chosen) && ! in_array($payment->setupFutureUsage, RedirectMethods::usages($chosen), true)) {
+            throw new StripeFakeException("The payment {$this->id} saves the payment method for {$payment->setupFutureUsage}, and ".(RedirectMethods::isSavedOtherwise($chosen) ? "stripe-fake does not support that for {$chosen}." : "Stripe cannot do that for {$chosen}."));
         }
-        if ($payment->setupFutureUsage !== null && RedirectMethods::isKnown($method ?? $type)) {
-            throw new StripeFakeException('stripe-fake does not support setup_future_usage with '.($method ?? $type).'.');
+        if ($payment->invoice !== null && TestBankAccounts::isKnown($chosen) && TestBankAccounts::type($chosen) === PaymentTypes::ACSS) {
+            throw new StripeFakeException('stripe-fake does not support paying an invoice by acss_debit.');
         }
         try {
             $this->payments->useMethod($payment, $method);

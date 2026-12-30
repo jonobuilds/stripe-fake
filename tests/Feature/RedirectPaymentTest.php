@@ -118,11 +118,7 @@ it('names what it does not know about payments on another page', function (Closu
     expect($error)->toBeInstanceOf(UnsupportedRequest::class)->and($error->getMessage())->toContain($named);
     StripeFake::finish();
 })->with([
-    'saving it' => [fn () => redirected('klarna', extra: ['customer' => customer(), 'setup_future_usage' => 'off_session']), 'setup_future_usage'],
-    'without the customer' => [fn () => redirected('klarna', extra: ['off_session' => true]), 'off_session'],
-    'attaching it' => [fn () => stripe()->paymentMethods->attach(stripe()->paymentMethods->create(['type' => 'klarna'])->id, ['customer' => customer()]), 'klarna'],
     'without redirects' => [fn () => stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'eur', 'confirm' => true, 'return_url' => 'https://example.com', 'payment_method_data' => ['type' => 'ideal'], 'automatic_payment_methods' => ['enabled' => true, 'allow_redirects' => 'never']]), 'allow_redirects'],
-    'another type' => [fn () => redirected('alipay'), 'alipay'],
 ]);
 
 it('has no decline codes for a payment on another page', function () {

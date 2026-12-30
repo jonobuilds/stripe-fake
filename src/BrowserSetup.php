@@ -26,6 +26,19 @@ final readonly class BrowserSetup
     }
 
     /**
+     * The customer saves a payment method such as PayPal and approves that on its page. For ideal and bancontact, Stripe saves the bank
+     * account behind it, as a payment method of type sepa_debit.
+     *
+     * @param  string  $method  One of the types that can be saved, such as paypal, klarna, cashapp or link.
+     */
+    public function saves(string $method): void
+    {
+        $setup = $this->start($this->savable($method));
+        $this->setups->succeed($setup);
+        $this->setups->announce($setup);
+    }
+
+    /**
      * The customer gives a bank account and agrees to its debits, as with the Payment Element.
      *
      * @param  string  $account  The name of a test account: pm_bacsDebit_success, pm_sepaDebit_success_de or pm_usBankAccount_success.
@@ -36,7 +49,6 @@ final readonly class BrowserSetup
             throw new StripeFakeException("'{$account}' is no bank account that browserSetup() can save. Use one such as ".implode(', ', TestBankAccounts::SUCCESS).'.');
         }
         $setup = $this->start($account);
-        $setup->mandate = Id::make('mandate');
         $this->setups->succeed($setup);
         $this->setups->announce($setup);
     }
@@ -51,12 +63,17 @@ final readonly class BrowserSetup
         $this->setups->announce($setup);
     }
 
-    /** The bank asks for authentication and the customer closes the page. The setup stays at requires_action. */
-    public function leaves(): void
+    /**
+     * The bank asks for authentication and the customer closes the page. The setup stays at requires_action.
+     *
+     * @param  string|null  $method  A type such as paypal. When null, what the setup has already, or else a card.
+     */
+    public function leaves(?string $method = null): void
     {
         if ($this->setup()->status !== 'requires_action') {
-            $setup = $this->start();
-            $setup->requireAction(null);
+            $setup = $this->start($method === null ? null : $this->savable($method));
+            $type = $this->setups->typeOf($setup);
+            $setup->requireAction(null, RedirectMethods::isKnown($type) ? NextAction::leave($type, $setup->id, null) : null);
             $this->setups->announce($setup);
         }
     }
@@ -68,10 +85,15 @@ final readonly class BrowserSetup
         $this->setups->announce($setup);
     }
 
-    /** @link https://docs.stripe.com/error-codes#setup-intent-authentication-failure */
+    /** @link https://docs.stripe.com/error-codes#setup-intent-authentication-failure PayPal, iDEAL and the like can have another code. */
     public function failsAuthentication(): void
     {
         $setup = $this->waitingForAuthentication();
+        if (RedirectMethods::isKnown($this->setups->typeOf($setup))) {
+            $this->setups->refuse($setup);
+
+            return;
+        }
         $setup->fail([
             'type' => 'invalid_request_error',
             'code' => 'setup_intent_authentication_failure',
@@ -89,8 +111,12 @@ final readonly class BrowserSetup
         if (in_array($setup->status, ['succeeded', 'canceled'], true)) {
             throw new StripeFakeException("A customer cannot save a card with {$this->id} because its status is {$setup->status}.");
         }
-        if ($account === null && $this->setups->typeOf($setup) !== PaymentTypes::CARD) {
-            throw new StripeFakeException("The setup {$this->id} is for {$this->setups->typeOf($setup)}. Use savesBankAccount(), with a test account such as pm_bacsDebit_success.");
+        $type = $this->setups->typeOf($setup);
+        if ($account === null && RedirectMethods::isKnown($type)) {
+            throw new StripeFakeException("The setup {$this->id} is for {$type}. Name it: saves('{$type}') or leaves('{$type}').");
+        }
+        if ($account === null && $type !== PaymentTypes::CARD) {
+            throw new StripeFakeException("The setup {$this->id} is for {$type}. Use savesBankAccount(), with a test account such as pm_bacsDebit_success.");
         }
         try {
             $this->setups->start($setup, $account);
@@ -101,11 +127,17 @@ final readonly class BrowserSetup
         return $setup;
     }
 
+    private function savable(string $method): string
+    {
+        return RedirectMethods::usages($method) !== [] ? $method : throw new StripeFakeException("'{$method}' is no type that browserSetup() can save. Use savesCard(), savesBankAccount() or one of: ".implode(', ', array_filter(RedirectMethods::types(), fn (string $type): bool => RedirectMethods::usages($type) !== [])).'.');
+    }
+
     private function waitingForAuthentication(): SetupIntent
     {
         $setup = $this->setup();
-        if ($setup->status === 'requires_action' && $this->setups->typeOf($setup) !== PaymentTypes::CARD) {
-            throw new StripeFakeException("The setup {$this->id} is for {$this->setups->typeOf($setup)}, so it waits for microdeposits and not for authentication.");
+        $type = $this->setups->typeOf($setup);
+        if ($setup->status === 'requires_action' && $type !== PaymentTypes::CARD && ! RedirectMethods::isKnown($type)) {
+            throw new StripeFakeException("The setup {$this->id} is for {$type}, so it waits for microdeposits and not for authentication.");
         }
 
         return $setup->status === 'requires_action'

@@ -22,7 +22,12 @@ final class Refund
     private const DESTINATIONS = [
         PaymentTypes::BACS => 'gb_bank_transfer', PaymentTypes::BANK_ACCOUNT => 'us_bank_transfer', PaymentTypes::SEPA => 'eu_bank_transfer',
         'bancontact' => 'eu_bank_transfer', 'p24' => 'p24',
+        'boleto' => 'br_bank_transfer', 'konbini' => 'jp_bank_transfer', 'mb_way' => 'mb_way', 'multibanco' => 'multibanco', 'oxxo' => 'mx_bank_transfer', 'promptpay' => 'th_bank_transfer',
+        'upi' => 'upi',
     ];
+
+    /** Those about which Stripe says nothing more than their name. */
+    private const WITHOUT_REFERENCE = ['affirm', 'afterpay_clearpay', 'alipay', 'alma', 'amazon_pay', 'cashapp', 'eps', 'grabpay', 'paynow', 'pix', 'scalapay', 'wechat_pay', 'zip'];
 
     public readonly string $balanceTransaction;
 
@@ -80,7 +85,8 @@ final class Refund
             'id' => $this->id,
             'object' => 'refund',
             'amount' => $this->amount,
-            'balance_transaction' => $this->isRelease && $this->payment->amountReceived === 0 ? null : $this->balanceTransaction, // No money moved then.
+            // No money moved then. PayPal takes a few seconds. Checked in Stripe test mode on 2026-12-30.
+            'balance_transaction' => ($this->isRelease && $this->payment->amountReceived === 0) || ($this->status === 'pending' && $this->payment->latestCharge?->type() === 'paypal') ? null : $this->balanceTransaction,
             'charge' => $this->payment->latestCharge?->id,
             'created' => $this->created,
             'currency' => $this->payment->currency,
@@ -110,7 +116,8 @@ final class Refund
 
     /**
      * Stripe adds the reference later. Checked in Stripe test mode on 2026-12-29 for the money that it releases, and for refunds of payments that
-     * are not by card. That of iDEAL has none, and those of Klarna, Pay by Bank and TWINT were not compared.
+     * are not by card. That of iDEAL has none, and those of Klarna, Pay by Bank and TWINT were not compared. Bizum, MB WAY,
+     * Multibanco and Pix were checked on 2026-12-30, and the other newer types follow the specification.
      *
      * @return array<string, mixed>|null
      */
@@ -123,9 +130,11 @@ final class Refund
             $this->isRelease => ['card' => ['type' => 'pending'], 'type' => 'card'],
             $this->isByCard() => ['card' => ['reference_status' => 'pending', 'reference_type' => 'acquirer_reference_number', 'type' => 'refund'], 'type' => 'card'],
             $type === 'paypal' => ['paypal' => ['network_decline_code' => null, ...$sent], 'type' => 'paypal'],
+            $type === 'bizum' => ['bizum' => $sent, 'type' => 'bizum'],
+            $type === 'afterpay_clearpay' => [$type => new stdClass, 'type' => $type],
             $this->status !== 'succeeded' => null,
             isset(self::DESTINATIONS[$type]) => [self::DESTINATIONS[$type] => $sent, 'type' => self::DESTINATIONS[$type]],
-            in_array($type, ['amazon_pay', 'eps'], true) => [$type => new stdClass, 'type' => $type],
+            in_array($type, self::WITHOUT_REFERENCE, true) => [$type => new stdClass, 'type' => $type],
             $type === 'revolut_pay' => ['revolut' => new stdClass, 'type' => 'revolut'],
             default => null,
         };

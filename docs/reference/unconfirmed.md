@@ -11,7 +11,6 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | Situation | What the fake answers | Why it is uncertain |
 | --- | --- | --- |
 | Raising an authorisation | it follows the documentation. Only Visa, Mastercard and American Express | the account used for the comparison may not do it. What Stripe refuses before it asks the bank was checked |
-| Payments by Klarna, Pay by Bank and TWINT that the customer approved or turned down | they follow the documentation and the other types that open a page | their test pages could not be completed for the comparison, or the account does not have them. What happens until the customer goes there was compared for Klarna |
 | Capturing after the authorisation expired | 400 `charge_expired_for_capture`. The payment has the `cancellation_reason` `expired`, or `automatic` before 2025-03-31.basil | test mode cannot let an authorisation expire. `capture_charge_authorization_expired` is also documented. The error message says it is unconfirmed |
 | Failed authentication, or a payment that fails to settle | `last_payment_error` has the documented code and the type `invalid_request_error` | the type is not documented |
 | Changing other fields after a payment attempt, except the amount of an authorised or paid payment, which is an error | the test fails | the documentation does not say which fields can still change |
@@ -26,11 +25,22 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | The event of a shared payment token that expires | always sent | documented for every token, but test mode sends it only when a payment was tried with the token |
 | A payment with a shared payment token that the customer authenticated | it goes through and uses the token up | only the payment that waits was compared |
 
+## Payment methods that open a page
+
+| Situation | What the fake answers | Why it is uncertain |
+| --- | --- | --- |
+| Payments that the customer approved or turned down, except by Afterpay, Alipay, Amazon Pay, Bancontact, EPS, iDEAL, Kakao Pay, Naver Pay, PAYCO, PayPal, Przelewy24, Revolut Pay, Samsung Pay, Satispay and TWINT | they follow the documentation and those fifteen | the test pages of the others, such as Klarna, Pay by Bank and WeChat Pay, could not be completed for the comparison. What happens until the customer goes there was compared |
+| `affirm`, `alma`, `boleto`, `cashapp`, `crypto`, `fpx`, `grabpay`, `konbini`, `mobilepay`, `oxxo`, `paynow`, `paypay`, `payto`, `promptpay`, `sequra`, `sunbit`, `swish` and `zip` | they follow the documentation and Stripe's specification | the account used for the comparison does not have them |
+| Saving Cash App, Klarna, Korean cards and Link, and paying with them later | they follow the documentation, and PayPal and the others that were compared | their test pages could not be completed, or the account does not have them |
+| A later payment with a saved PayPal or similar method that the provider turns down | it fails with `payment_method_provider_decline` | Stripe has no test payment method for it. Later payments that succeed were compared |
+| PayPal saved with `setup_future_usage=on_session` | it can only be charged while the customer is there | Stripe test mode answered with an error of its own |
+
 ## Bank accounts and transfers
 
 | Situation | What the fake answers | Why it is uncertain |
 | --- | --- | --- |
 | A default bank account that cannot pay in the currency of an invoice | the test fails | not compared |
+| Direct debits in Australia and New Zealand | they follow the documentation, and the debits in other countries | the account used for the comparison does not have them |
 | Bank transfers in other currencies than GBP, and bank holidays | they follow the documentation | not compared |
 
 ## Cards and setups
