@@ -362,6 +362,12 @@ final class TestCards
         return $name === 'pm_card_threeDSecureOptional' || self::onPage($name, false)->outcome === Outcome::RequiresAction;
     }
 
+    /** Whether it was issued in India, where the rules for recurring payments are stricter. See IndianMandate. */
+    public static function isIndian(string $name): bool
+    {
+        return self::details($name)[3] === 'IN';
+    }
+
     /** Whether the customer has to authenticate, also a second time, which only the cards in the file say in this way. */
     private static function asks(string $name): bool
     {
@@ -441,7 +447,7 @@ final class TestCards
             self::AUTHENTICATE_UNLESS_SET_UP => new PlannedOutcome($card->setUpFor === 'off_session' && $isOffSession ? Outcome::Succeeds : Outcome::RequiresAction),
             default => match (true) {
                 self::rule($card->testCard) !== null => new PlannedOutcome(Outcome::Declines, 'fraudulent'),
-                self::asks($card->testCard) && $card->setUpFor === 'off_session' && $isOffSession => self::declineAfterwards($card->testCard) === null ? new PlannedOutcome(Outcome::Succeeds) : new PlannedOutcome(Outcome::Declines, self::declineAfterwards($card->testCard)),
+                self::asks($card->testCard) && $card->setUpFor === 'off_session' && $isOffSession && ! self::isIndian($card->testCard) => self::declineAfterwards($card->testCard) === null ? new PlannedOutcome(Outcome::Succeeds) : new PlannedOutcome(Outcome::Declines, self::declineAfterwards($card->testCard)),
                 self::asks($card->testCard) => new PlannedOutcome(Outcome::RequiresAction),
                 default => self::ordinary($card),
             },

@@ -176,13 +176,14 @@ final readonly class PaymentTypes
         $given = $params->nested('payment_method_options', [self::CARD, self::PRESENT, self::INTERAC, self::BANK_ACCOUNT, self::CASH, self::ACSS, ...array_filter(RedirectMethods::types(), fn (string $type): bool => RedirectMethods::optionNames($type) !== [])]);
         $wanted = $this->wanted;
         if ($given->has(self::CARD)) {
-            $card = $given->nested(self::CARD, ['request_incremental_authorization', 'request_multicapture', 'request_overcapture', 'setup_future_usage', ...array_keys(self::CARD_USE)]);
+            $card = $given->nested(self::CARD, ['request_incremental_authorization', 'request_multicapture', 'request_overcapture', 'mandate_options', 'setup_future_usage', ...array_keys(self::CARD_USE)]);
             foreach (['request_incremental_authorization', 'request_multicapture', 'request_overcapture'] as $name) {
                 $wanted[self::CARD][$name] = $card->oneOf($name, ['if_available', 'never']) ?? $wanted[self::CARD][$name] ?? null;
             }
             foreach (self::CARD_USE as $name => $values) {
                 $wanted[self::CARD][$name] = $card->choice($name, $values) ?? $wanted[self::CARD][$name] ?? null;
             }
+            $wanted[self::CARD]['mandate_options'] = IndianMandate::read($card) ?? $wanted[self::CARD]['mandate_options'] ?? null;
             if ($card->isEmpty('setup_future_usage')) {
                 unset($wanted[self::CARD]['setup_future_usage']);
             } elseif ($card->has('setup_future_usage')) {
@@ -240,7 +241,7 @@ final readonly class PaymentTypes
     /**
      * With how the invoice wants its card to be used.
      *
-     * @param  array<string, string>  $card
+     * @param  array<string, mixed>  $card
      */
     public function using(array $card): self
     {
@@ -549,8 +550,8 @@ final readonly class PaymentTypes
      * How an invoice or a subscription wants its card to be used: payment_settings[payment_method_options][card].
      *
      * @param  list<string>  $names  What it takes.
-     * @param  array<string, string>|null  $before
-     * @return array<string, string>|null
+     * @param  array<string, mixed>|null  $before
+     * @return array<string, mixed>|null
      */
     public static function cardOfInvoice(Parameters $settings, array $names, ?array $before): ?array
     {
@@ -565,12 +566,12 @@ final readonly class PaymentTypes
             return null;
         }
         $card = $options->nested(self::CARD, $names);
-        $wanted = [];
-        foreach ($names as $name) {
+        $wanted = ['mandate_options' => IndianMandate::ofSubscription($card)];
+        foreach (array_diff($names, ['mandate_options']) as $name) {
             $wanted[$name] = $card->choice($name, self::CARD_USE[$name]);
         }
 
-        return array_filter($wanted, fn (?string $value): bool => $value !== null) + ['request_three_d_secure' => 'automatic'];
+        return array_filter($wanted, fn (mixed $value): bool => $value !== null) + ['request_three_d_secure' => 'automatic'];
     }
 
     /**
@@ -600,7 +601,7 @@ final readonly class PaymentTypes
      * How an invoice or a subscription shows that again. Checked in Stripe test mode on 2026-12-30.
      *
      * @param  array<string, mixed>|null  $transfer
-     * @param  array<string, string|null>|null  $card
+     * @param  array<string, mixed>|null  $card
      * @return array<string, mixed>|null
      */
     public static function optionsOfInvoice(?array $transfer, ?array $card): ?array

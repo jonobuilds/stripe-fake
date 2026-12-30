@@ -162,7 +162,7 @@ final class Invoice
     /** @var array<string, mixed>|null The bank transfer that can pay it. */
     public ?array $bankTransfer = null;
 
-    /** @var array<string, string>|null How a card is used for it. */
+    /** @var array<string, mixed>|null How a card is used for it. */
     public ?array $cardOptions = null;
 
     /** Whether a payment by acss_debit was tried without the ID of its mandate. */
@@ -840,7 +840,7 @@ final class Invoice
             'next_payment_attempt' => $this->isSent() ? null : $this->nextAttemptAt,
             'number' => $this->number,
             'on_behalf_of' => $this->terms->onBehalfOf,
-            'payment_settings' => ['default_mandate' => null, 'payment_method_options' => PaymentTypes::optionsOfInvoice($this->bankTransfer, $this->cardOptions === null ? null : array_diff_key($this->cardOptions, ['network' => 1])), 'payment_method_types' => $this->paymentMethodTypes],
+            'payment_settings' => ['default_mandate' => null, 'payment_method_options' => PaymentTypes::optionsOfInvoice($this->bankTransfer, $this->cardOptions === null ? null : array_diff_key($this->cardOptions, ['mandate_options' => 1, 'network' => 1])), 'payment_method_types' => $this->paymentMethodTypes],
             'period_end' => $this->period['end'],
             'period_start' => $this->period['start'],
             'post_payment_credit_notes_amount' => $this->creditedAfter,

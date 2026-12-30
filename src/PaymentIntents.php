@@ -595,6 +595,9 @@ final class PaymentIntents implements Deadlines, Endpoints
         }
         $account = $payment->setupFutureUsage === null ? null : RedirectMethods::accountOf($method->type());
         $saved = $account === null ? null : $this->vault->saveAccountOf($method, $account, (string) $payment->setupFutureUsage, $payment->customer);
+        if ($payment->setupFutureUsage !== null && $this->vault->agree($method, $payment->types)) { // Without saving the card there is no mandate.
+            $method->mandate = Id::make('mandate');
+        }
         $payment->authorise($method);
         if ($saved !== null) {
             $saved->generatedFrom = ['charge' => (string) $payment->latestCharge?->id];
@@ -809,6 +812,9 @@ final class PaymentIntents implements Deadlines, Endpoints
         if ($card->isBlocked) {
             throw StripeError::unusableBankAccount()->about($payment, $version);
         }
+        if ($params->isOffSession() && ! $isWaiting && IndianMandate::isNeededFor($card) && $params->string('off_session') !== 'one_off') { // The payment stays. Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::needsIndianMandate()->about($payment, $version);
+        }
         // PayPal wants to know the device of a customer who is there. The payment stays. Checked in Stripe test mode on 2026-12-30.
         if ($card->type() === 'paypal' && $card->setUpFor !== null && ! $params->isOffSession() && ! isset($payment->types->wantedFor('paypal')['risk_correlation_id'])) {
             throw StripeError::missingParameter('payment_method_options[paypal][risk_correlation_id]')->about($payment, $version);
@@ -917,7 +923,7 @@ final class PaymentIntents implements Deadlines, Endpoints
             $payment->types = new PaymentTypes($named, PaymentTypes::BY_SUBSCRIPTION, $invoice->bankTransfer === null ? [] : [PaymentTypes::CASH => $invoice->bankTransfer]);
         }
         if ($invoice->cardOptions !== null) {
-            $payment->types = $payment->types->using($invoice->cardOptions);
+            $payment->types = $payment->types->using(IndianMandate::options($invoice->cardOptions, null, null));
         }
         if ($card !== null) {
             $this->useForInvoice($payment, $card);
@@ -951,6 +957,10 @@ final class PaymentIntents implements Deadlines, Endpoints
 
     public function useForInvoice(PaymentIntent $payment, PaymentMethod $card): void
     {
+        if ($payment->invoice?->subscription !== null && IndianMandate::isNeededFor($card)) { // The customer has to come, and agrees again. Checked in Stripe test mode on 2026-12-30.
+            $payment->setupFutureUsage = 'off_session';
+            $payment->types = $payment->types->using(IndianMandate::options($payment->invoice->subscription->cardOptions ?? [], $payment->invoice->subscription, $card));
+        }
         self::ensureCurrency($card, $payment->currency);
         $card->isUsed = true;
         $payment->types = $payment->types->including($card->type());
@@ -1076,7 +1086,8 @@ final class PaymentIntents implements Deadlines, Endpoints
         $needsAuthentication = $planned->outcome === Outcome::RequiresAction && ($isChosen || ! $payment->isAuthenticated);
 
         // Nobody is there to authenticate: https://docs.stripe.com/payments/save-and-reuse#charge-saved-payment-method
-        $isRefused = $needsAuthentication && ($isOffSession || $refusesAction);
+        // A card from India waits for the customer instead, also when it renews a subscription. Checked in Stripe test mode on 2026-12-30.
+        $isRefused = $needsAuthentication && (($isOffSession && ! ($isByStripe && IndianMandate::isNeededFor($card))) || $refusesAction);
         $declineCode = match (true) {
             $isRefused => 'authentication_required',
             $planned->outcome === Outcome::RequiresAction && ! $needsAuthentication => TestCards::declineAfterwards($card->testCard),
@@ -1476,6 +1487,10 @@ final class PaymentIntents implements Deadlines, Endpoints
             return;
         }
         $card = $options->nested(PaymentTypes::CARD, null);
+        if ($card->has('mandate_options') && $card->nested('mandate_options', null)->has('currency')) {
+            throw StripeError::unknownParameter('currency');
+        }
+        $this->vault->ensureNewMandate($params, $payment->account);
         $isUpdate = ! $isConfirming && isset($this->payments[$payment->id]);
         $testCard = $isUpdate ? null : $this->testCardIn($payment, $params);
         if ($testCard !== null) {
@@ -1570,6 +1585,9 @@ final class PaymentIntents implements Deadlines, Endpoints
         $payment->mandate = $params->string('mandate');
         if ($payment->mandate !== null && $payment->mandate !== $this->vault->card($method)?->mandate) {
             throw StripeError::noSuch(400, 'mandate', $payment->mandate, 'mandate'); // Checked in Stripe test mode on 2026-12-30.
+        }
+        if ($payment->mandate !== null && IndianMandate::isNeededFor($this->vault->card($method))) { // The bank never confirms it for Stripe's test card.
+            throw StripeError::mandateIsNotActive();
         }
         $payment->acceptance = $params->has('mandate_data') ? Mandate::read($params, $this->vault->card($method)?->type()) : null;
     }

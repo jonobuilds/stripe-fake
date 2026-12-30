@@ -20,6 +20,9 @@ final class Vault
     /** @var array<string, PaymentMethod> */
     private array $cards = [];
 
+    /** @var array<string, true> The references of mandates that customers with a card from India agreed to. */
+    private array $references = [];
+
     /**
      * Makes a payment method from a bank account of Financial Connections.
      *
@@ -52,6 +55,30 @@ final class Vault
     public function timeOf(?string $customer, ?string $account): int
     {
         return ($customer === null ? null : $this->customer($customer, $account))?->now() ?? Clock::now();
+    }
+
+    /** A customer with a card from India agreed to a mandate, when the payment or the setup has one. */
+    public function agree(PaymentMethod $card, PaymentTypes $types): bool
+    {
+        $options = $types->wantedFor(PaymentTypes::CARD)['mandate_options'] ?? null;
+        if (! is_array($options) || ! IndianMandate::isNeededFor($card)) {
+            return false;
+        }
+        $reference = $options['reference'] ?? null;
+        if (is_string($reference)) {
+            $this->references["{$card->account}/{$reference}"] = true;
+        }
+
+        return true;
+    }
+
+    /** Every mandate has a reference of its own, also when it is for another customer. Checked in Stripe test mode on 2026-12-30. */
+    public function ensureNewMandate(Parameters $params, ?string $account): void
+    {
+        $reference = IndianMandate::referenceIn($params);
+        if ($reference !== null && isset($this->references["{$account}/{$reference}"])) {
+            throw StripeError::rule("A mandate has the reference {$reference} already.", code: 'resource_already_exists');
+        }
     }
 
     /** The customer named by a parameter. Deleting one "prevents any further operations". */
