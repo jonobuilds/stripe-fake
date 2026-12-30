@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 
 /**
  * Financial accounts, and the book of what moved in and out of them.
@@ -36,6 +36,14 @@ final readonly class Treasury implements Endpoints
         'outbound_payments.ach', 'outbound_payments.us_domestic_wire', 'outbound_transfers.ach', 'outbound_transfers.us_domestic_wire',
     ];
 
+    /** The features that each platform restriction switches off, in whole or in part. @link https://docs.stripe.com/treasury/connect/legacy/v1/account-management/financial-account-features#restricted-features */
+    private const RESTRICTIONS = [
+        'inbound_flows' => ['financial_addresses.aba', 'inbound_transfers.ach', 'intra_stripe_flows'],
+        'outbound_flows' => ['financial_addresses.aba', 'intra_stripe_flows', 'outbound_payments.ach', 'outbound_payments.us_domestic_wire', 'outbound_transfers.ach', 'outbound_transfers.us_domestic_wire'],
+    ];
+
+    private const ROUTING_NUMBER = '0000000001';
+
     private Resource $accounts;
 
     public function __construct(private Library $library, private Events $events)
@@ -53,7 +61,11 @@ final readonly class Treasury implements Endpoints
             $this->library, $this->events, self::TRANSACTION, self::PATH.'/transactions', 'trxn', 'id',
             create: fn (array $given): array => $given, without: ['create'], called: 'treasury transaction',
             filters: ['financial_account' => 'financial_account', 'status' => 'status', 'status_transitions' => '', 'order_by' => ''],
+            order: fn (array $shown, array $given): mixed => ($given['order_by'] ?? null) === 'posted_at' && is_array($shown['status_transitions']) ? $shown['status_transitions']['posted_at'] : $shown['created'],
             isListed: function (array $shown, array $given): bool {
+                if (isset($given['status_transitions']) && (($given['status'] ?? null) !== 'posted' || ($given['order_by'] ?? null) !== 'posted_at')) {
+                    throw StripeError::rule('A list by status_transitions also needs status=posted and order_by=posted_at.', 'status_transitions');
+                }
                 $posted = is_array($given['status_transitions'] ?? null) ? $given['status_transitions']['posted_at'] ?? null : null;
 
                 return Lists::isWithin($posted, is_array($shown['status_transitions']) ? $shown['status_transitions']['posted_at'] ?? 0 : 0);
@@ -63,6 +75,7 @@ final readonly class Treasury implements Endpoints
             $this->library, $this->events, self::ENTRY, self::PATH.'/transaction_entries', 'trxne', 'id',
             create: fn (array $given): array => $given, without: ['create'], called: 'treasury transaction entry',
             filters: ['financial_account' => 'financial_account', 'transaction' => 'transaction', 'effective_at' => '', 'order_by' => ''],
+            order: fn (array $shown, array $given): mixed => $shown[($given['order_by'] ?? null) === 'effective_at' ? 'effective_at' : 'created'],
             isListed: fn (array $shown, array $given): bool => Lists::isWithin($given['effective_at'] ?? null, $shown['effective_at']),
         );
 
@@ -106,16 +119,47 @@ final readonly class Treasury implements Endpoints
         return $account;
     }
 
-    public function ensureFeature(Record $account, string $feature): void
+    /** @param  'inbound_flows'|'outbound_flows'|null  $direction  Which way the money goes. */
+    public function ensureFeature(Record $account, string $feature, ?string $direction = null): void
     {
         if (($account->map('_features')[$feature] ?? null) !== 'active') {
             throw StripeError::rule("The financial account {$account->id} needs the feature {$feature} for this. Ask for it in its features.", 'financial_account');
         }
+        if ($direction !== null && self::isRestricted($account, $direction) && in_array($feature, self::RESTRICTIONS[$direction], true)) {
+            throw StripeError::rule("The platform_restrictions of the financial account {$account->id} have {$direction} restricted, so it has no {$feature}.", 'financial_account');
+        }
     }
 
-    public function hasFeature(Record $account, string $feature): bool
+    /** @param  'inbound_flows'|'outbound_flows'  $direction */
+    public static function isRestricted(Record $account, string $direction): bool
     {
-        return ($account->map('_features')[$feature] ?? null) === 'active';
+        return ($account->map('platform_restrictions')[$direction] ?? null) === 'restricted';
+    }
+
+    /** The open financial account that a bank account of payouts and top-ups is, or null when it is at another bank. */
+    public function behind(Record $bank): ?Record
+    {
+        foreach ($this->library->everywhere(self::ACCOUNT) as $account) {
+            $number = $account->text('financial_addresses.aba.account_number');
+            if ($number !== null && $account->text('status') === 'open' && ExternalAccounts::fingerprint(self::ROUTING_NUMBER." {$number}") === $bank->text('fingerprint')) {
+                return $account;
+            }
+        }
+
+        return null;
+    }
+
+    /** @return array<string, mixed> The bank account that a financial account is for payouts and top-ups. */
+    public function asBank(Record $account): array
+    {
+        $number = $account->text('financial_addresses.aba.account_number') ?? throw new StripeFakeException("The financial account {$account->id} has no account number. Give it the feature financial_addresses.aba first.");
+
+        return [...ExternalAccounts::testBank(), 'fingerprint' => ExternalAccounts::fingerprint(self::ROUTING_NUMBER." {$number}"), 'last4' => substr($number, -4), 'routing_number' => self::ROUTING_NUMBER];
+    }
+
+    public function named(string $id): ?Record
+    {
+        return $this->library->onAnyAccount(self::ACCOUNT, $id);
     }
 
     public function cash(Record $account): int
@@ -147,6 +191,15 @@ final readonly class Treasury implements Endpoints
         $this->enter($id, $account, $entry ?? $flowType, $impact);
 
         return $id;
+    }
+
+    /** A transaction that is still open is about more or less money. */
+    public function adjust(string $id, int $amount): void
+    {
+        $transaction = $this->library->onAnyAccount(self::TRANSACTION, $id);
+        if ($transaction !== null) {
+            $transaction->values['amount'] = $transaction->number('amount') + $amount;
+        }
     }
 
     /**
@@ -183,7 +236,7 @@ final readonly class Treasury implements Endpoints
     }
 
     /** @param  array{cash?: int, inbound_pending?: int, outbound_pending?: int}  $impact */
-    private function enter(string $id, Record $account, string $type, array $impact): void
+    public function enter(string $id, Record $account, string $type, array $impact): void
     {
         $transaction = $this->library->onAnyAccount(self::TRANSACTION, $id);
         if ($transaction === null) {
@@ -222,12 +275,13 @@ final readonly class Treasury implements Endpoints
         $features = is_array($given['features'] ?? null) ? Library::named($given['features']) : [];
         unset($given['features']);
         $account = $this->library->add(new Record(self::ACCOUNT, Id::make('fa'), $request->account(), [
-            ...self::checked($given, $request),
+            ...$given,
             'active_features' => [], 'pending_features' => [], 'restricted_features' => [],
             'balance' => ['cash' => ['usd' => 0], 'inbound_pending' => ['usd' => 0], 'outbound_pending' => ['usd' => 0]],
             'country' => 'US',
             'financial_addresses' => [],
             'metadata' => $given['metadata'] ?? [],
+            'platform_restrictions' => (is_array($given['platform_restrictions'] ?? null) ? $given['platform_restrictions'] : []) + ['inbound_flows' => 'unrestricted', 'outbound_flows' => 'unrestricted'],
             'status' => 'open',
             'status_details' => ['closed' => null],
         ]));
@@ -246,8 +300,14 @@ final readonly class Treasury implements Endpoints
         $account = $this->account($id, $request->account(), 404);
         $features = is_array($given['features'] ?? null) ? Library::named($given['features']) : [];
         unset($given['features']);
-        $account->values = Input::merge($account->values, self::checked($given, $request));
+        $this->forward($given, $account);
+        unset($given['forwarding_settings']);
+        $before = clone $account;
+        $account->values = Input::merge($account->values, $given);
         $this->request($account, $features);
+        if ($account->map('platform_restrictions') !== $before->map('platform_restrictions')) {
+            $this->events->changed(self::ACCOUNT.'.features_status_updated', $before, $account);
+        }
         $response = new Response(200, $account->toArray($version));
         $this->activate($account);
 
@@ -257,8 +317,9 @@ final readonly class Treasury implements Endpoints
     /** @link https://docs.stripe.com/api/treasury/financial_accounts/close */
     private function close(RecordedRequest $request, ApiVersion $version, string $id): Response
     {
-        self::checked(Input::read($request, $version, 'POST '.self::ACCOUNTS.'/{id}/close'), $request);
+        $given = Input::read($request, $version, 'POST '.self::ACCOUNTS.'/{id}/close');
         $account = $this->openAccount($this->account($id, $request->account(), 404)->id, $request->account());
+        $this->forward($given, $account);
         if (array_filter(self::parts($account)) !== []) {
             throw StripeError::rule('The balance of a financial account has to be zero before you close it.', 'financial_account');
         }
@@ -273,6 +334,7 @@ final readonly class Treasury implements Endpoints
             }
         }
         $before = clone $account;
+        $this->show($account, []); // Without its features, as the documentation has it for a closed account.
         $account->values = [...$account->values, 'status' => 'closed', 'status_details' => ['closed' => ['reasons' => ['closed_by_platform']]]];
         $this->events->changed(self::ACCOUNT.'.closed', $before, $account);
 
@@ -305,16 +367,16 @@ final readonly class Treasury implements Endpoints
     private function activate(Record $account): void
     {
         $features = $account->map('_features');
-        if (! in_array('pending', $features, true)) {
+        if (! in_array('pending', $features, true) && ! $this->needsNumber($account)) {
             return;
         }
         $this->events->afterwards(function () use ($account, $features): void {
             $before = clone $account;
             $this->show($account, array_fill_keys(array_keys($features), 'active'));
-            if (isset($features['financial_addresses.aba']) && $account->map('financial_addresses') === []) {
+            if ($this->needsNumber($account)) {
                 $number = '00'.random_int(1000000000, 9999999999);
                 $account->values['financial_addresses'] = [[
-                    'aba' => ['account_holder_name' => 'Jenny Rosen', 'account_number_last4' => substr($number, -4), 'bank_name' => 'STRIPE TEST BANK', 'routing_number' => '0000000001'],
+                    'aba' => ['account_holder_name' => 'Jenny Rosen', 'account_number_last4' => substr($number, -4), 'bank_name' => 'STRIPE TEST BANK', 'routing_number' => self::ROUTING_NUMBER],
                     'supported_networks' => ['ach', 'us_domestic_wire'],
                     'type' => 'aba',
                 ]];
@@ -324,31 +386,50 @@ final readonly class Treasury implements Endpoints
         });
     }
 
+    /** "If the financial_address.aba feature is restricted during financial account creation, no financial address is created until the restriction is lifted." */
+    private function needsNumber(Record $account): bool
+    {
+        return isset($account->map('_features')['financial_addresses.aba']) && $account->map('financial_addresses') === []
+            && ! self::isRestricted($account, 'inbound_flows') && ! self::isRestricted($account, 'outbound_flows');
+    }
+
     /** @param  array<array-key, mixed>  $features */
     private function show(Record $account, array $features): void
     {
-        $in = fn (string $status): array => array_values(array_filter(self::ALL_FEATURES, fn (string $feature): bool => ($features[$feature] ?? null) === $status));
+        $restrictions = [];
+        foreach (self::RESTRICTIONS as $direction => $restricted) {
+            foreach (self::isRestricted($account, $direction) ? $restricted : [] as $feature) {
+                $restrictions[$feature][] = ['code' => 'restricted_by_platform', 'resolution' => 'remove_restriction', 'restriction' => $direction];
+            }
+        }
+        $shown = [];
+        foreach ($features as $feature => $status) {
+            $shown[$feature] = isset($restrictions[$feature]) ? 'restricted' : $status;
+        }
+        $in = fn (string $status): array => array_values(array_filter(self::ALL_FEATURES, fn (string $feature): bool => ($shown[$feature] ?? null) === $status));
         $account->values = [
             ...$account->values,
             '_features' => $features,
             'active_features' => $in('active'),
-            'features' => self::tree($features),
+            'features' => self::tree($shown, $restrictions),
             'pending_features' => $in('pending'),
+            'restricted_features' => $in('restricted'),
         ];
     }
 
     /**
      * @param  array<array-key, mixed>  $features
+     * @param  array<string, list<array<string, string>>>  $restrictions
      * @return array<string, mixed>
      */
-    private static function tree(array $features): array
+    private static function tree(array $features, array $restrictions): array
     {
         $tree = ['object' => self::FEATURES];
         foreach (self::ALL_FEATURES as $feature) {
             if (! isset($features[$feature])) {
                 continue;
             }
-            $one = ['requested' => true, 'status' => $features[$feature], 'status_details' => $features[$feature] === 'pending' ? [['code' => 'activating']] : []];
+            $one = ['requested' => true, 'status' => $features[$feature], 'status_details' => $restrictions[$feature] ?? ($features[$feature] === 'pending' ? [['code' => 'activating']] : [])];
             [$group, $name] = [...explode('.', $feature), null];
             if ($name === null) {
                 $tree[$group] = $one;
@@ -366,16 +447,25 @@ final readonly class Treasury implements Endpoints
     }
 
     /**
+     * Where Stripe sends what reaches the account after it closed. An answer never shows it.
+     *
+     * @link https://docs.stripe.com/treasury/connect/legacy/v1/account-management/financial-accounts#handle-transactions-on-closed-accounts
+     *
      * @param  array<string, mixed>  $given
-     * @return array<string, mixed>
      */
-    private static function checked(array $given, RecordedRequest $request): array
+    private function forward(array $given, Record $account): void
     {
-        if (isset($given['forwarding_settings'])) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'the forwarding_settings parameter');
+        $settings = $given['forwarding_settings'] ?? null;
+        if (! is_array($settings)) {
+            return;
         }
-
-        return $given;
+        $type = $settings['type'] === 'financial_account' ? 'financial_account' : 'payment_method';
+        $id = is_string($settings[$type] ?? null) ? $settings[$type] : throw StripeError::missingParameter("forwarding_settings[{$type}]");
+        if ($type === 'financial_account') {
+            $this->named($id) ?? throw StripeError::noSuch(400, 'financial account', $id, 'forwarding_settings[financial_account]');
+        } elseif (! str_starts_with($id, 'pm_usBankAccount') && $this->library->find('payment_method', $id, $account->account) === null) {
+            throw StripeError::noSuch(400, 'PaymentMethod', $id, 'forwarding_settings[payment_method]');
+        }
     }
 
     /** @return array{cash: int, inbound_pending: int, outbound_pending: int} */

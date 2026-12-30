@@ -375,6 +375,15 @@ final class CoreAccounts implements Endpoints
         return ! isset($responsibilities['losses_collector']) || ($responsibilities['losses_collector'] === 'application' && ($account['dashboard'] ?? null) === 'none') ? 'application' : 'stripe';
     }
 
+    /** An account that stands for a customer, where a request names one instead of a customer. */
+    public static function ensureCustomer(Library $library, string $id, string $param): void
+    {
+        $account = $library->onAnyAccount(self::KIND, $id);
+        if ($account === null || ! in_array('customer', self::applied($account), true)) {
+            throw StripeError::noSuchCustomer($id, 400, $param); // Checked in Stripe test mode on 2026-12-30.
+        }
+    }
+
     /** @return list<string> */
     public static function applied(Record $account): array
     {

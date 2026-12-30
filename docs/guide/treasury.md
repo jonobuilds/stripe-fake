@@ -6,7 +6,7 @@ description: Test Stripe Treasury, with financial accounts that hold money, pay 
 
 ## Introduction <Badge type="info" text="Since 0.12.0" />
 
-With [Stripe Treasury](https://docs.stripe.com/treasury), your application opens financial accounts that hold money and move it to and from banks in the US. The fake needs no methods of its own for this. You use stripe-php, and Stripe's test helpers decide what the bank does:
+With [Stripe Treasury](https://docs.stripe.com/treasury), your application opens financial accounts that hold money and move it to and from banks in the US. The fake needs hardly any methods of its own for this. You use stripe-php, and Stripe's test helpers decide what the bank does:
 
 ```php
 $payment = $client->treasury->outboundPayments->create([
@@ -93,6 +93,31 @@ The money is in `balance.inbound_pending` until the transfer succeeds:
 $client->testHelpers->treasury->inboundTransfers->succeed($transfer->id); // or fail() or returnInboundTransfer()
 ```
 
+A bank account of your own needs no customer. Save it with `attach_to_self`, and it can be used again and again. That was compared with Stripe test mode.
+
+## Payouts and top-ups <Badge type="info" text="Since 0.14.0" />
+
+The `banksWith` method makes a financial account the bank account of your Stripe account, which Stripe only has in the Dashboard. Payouts arrive there as a received credit, and top-ups leave it as a received debit:
+
+```php
+$stripe->banksWith($account->id);
+
+$payout = $client->payouts->create(['amount' => 500, 'currency' => 'usd']);
+$stripe->payout($payout->id)->arrives();
+```
+
+For a connected account, create an external account with the account number of its financial account. An [issued card](/guide/issuing) with a `financial_account` spends from it too.
+
+## Restrictions <Badge type="info" text="Since 0.14.0" />
+
+With `platform_restrictions`, your application stops money that comes in or goes out. The features that need it become `restricted`, and requests that use them are refused:
+
+```php
+$client->treasury->financialAccounts->update($account->id, [
+    'platform_restrictions' => ['outbound_flows' => 'restricted'],
+]);
+```
+
 ## Letting time pass
 
 Without a test helper, the bank account decides when [time passes](/guide/time). `pm_usBankAccount` succeeds, and [Stripe's other test accounts](https://docs.stripe.com/treasury/account-management/working-with-bankaccounts#test-bank-accounts) fail or return the money:
@@ -105,6 +130,7 @@ ACH takes two days in the fake, a wire an hour, and a payment to another financi
 
 ## What is not supported
 
-- `attach_to_self` when you save a bank account, `forwarding_settings`, `platform_restrictions` and the order of a list with `order_by`.
-- Payouts and top-ups that use a financial account, and [issued cards](/guide/issuing) that spend from it.
+- ACH on the same day. It is a private preview, and Stripe refuses its parameters without access.
+- Money that arrives after an account was closed. `forwarding_settings` are checked, but nothing is forwarded.
+- What Stripe does with money that others send to an account that is restricted.
 - Stripe's own wording of errors, which the documentation does not give.

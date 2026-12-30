@@ -120,11 +120,17 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | [Issuing](/guide/issuing), [Treasury](/guide/treasury) and Sigma | they follow the documentation. The codes and words of many errors are guesses | the account used for the comparison does not have these products |
 | A reader that is offline or loses its connection, and a customer who cancels at the reader | the documented code | a simulated reader cannot do it |
 | The results of an [identity check](/guide/identity) | they follow the documentation | a person has to send in a document |
-| Which postal codes and tax rules a Terminal location needs | any address with a country | only addresses in Great Britain were compared |
+| The address of a Terminal location | the fields and the format of the postal code that a country needs | compared for Great Britain, Ireland, Hong Kong, France, the Netherlands, Spain, the United States and Japan. The others follow the documentation |
+| Interac, and apps on readers | they follow the documentation | the account used for the comparison is in Great Britain, and may not install apps |
+| A purchase when the Issuing balance is empty | approved until your test puts money there for the first time, and declined with `insufficient_funds` afterwards | this is a choice of the fake, so that a test without a balance works |
+| Which reason a declined purchase gets on a card that ended by itself, and on a financial account that is restricted | `spending_controls` and `not_allowed` | not documented |
+| A dispute of a purchase from a financial account that is won | the debit reversal succeeds at once | Stripe gives no time |
 | Bank accounts that a customer [connected](/guide/bank-connections) | they follow the documentation. A new refresh is possible at once, and disconnecting clears the balance and the owners | a person has to sign in to a bank. Sessions were compared |
 | A [Climate order](/guide/climate) that is delivered, delayed, replaced or cancelled by Stripe | it follows the documentation | it takes years. Placing and cancelling an order was compared |
 | The prices of Climate products | those of one day in December 2026, and examples for some currencies | Stripe changes them every day |
 | How long a report, a purchase on hold and a transfer take when [time passes](/guide/time) | a minute, seven days, and up to two days | Stripe gives no exact times |
+| The error of a payment with a bank account whose tokenized number ended | 400 `bank_account_unusable` | the code is documented, and the rest is not |
+| `related_person` with a person who does not exist | 400 `resource_missing` | only the errors about the account were compared |
 
 ## Webhook events
 

@@ -103,12 +103,13 @@ final class Events
     public function during(string $requestId, ?string $idempotencyKey, ApiVersion $version, callable $execute): mixed
     {
         $this->version = $version;
+        $before = $this->request; // An application can ask something while it answers an event.
         $this->request = ['id' => $requestId, 'idempotency_key' => $idempotencyKey];
 
         try {
             return $execute();
         } finally {
-            $this->request = ['id' => null, 'idempotency_key' => null];
+            $this->request = $before;
         }
     }
 
