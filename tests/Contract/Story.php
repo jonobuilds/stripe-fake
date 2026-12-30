@@ -25,6 +25,7 @@ use Stripe\Exception\InvalidRequestException;
 use Stripe\Exception\RateLimitException;
 use Stripe\PaymentIntent;
 use Stripe\PaymentLink;
+use Stripe\Refund;
 use Stripe\SearchResult;
 use Stripe\SetupIntent;
 use Stripe\StripeClient;
@@ -38,7 +39,7 @@ use Stripe\StripeObject;
 final class Story
 {
     /** What the fake says in its own words, or what only Stripe knows. */
-    private const OWN_WORDS = ['bank_name', 'client_secret', 'fingerprint', 'hosted_instructions_url', 'hosted_verification_url', 'hosted_invoice_url', 'invoice_pdf', 'invoice_prefix', 'message', 'number', 'pdf', 'receipt_url', 'url'];
+    private const OWN_WORDS = ['bank_name', 'client_secret', 'expires_after', 'fingerprint', 'hosted_voucher_url', 'hosted_instructions_url', 'hosted_verification_url', 'mobile_auth_url', 'hosted_invoice_url', 'invoice_pdf', 'invoice_prefix', 'message', 'number', 'pdf', 'receipt_url', 'url'];
 
     /** What a page or an app shows. */
     private const SHOWN = ['data', 'image_data_url', 'image_url_png', 'image_url_svg', 'native_data', 'native_url', 'order_id', 'payer_id', 'transaction_id'];
@@ -158,6 +159,19 @@ final class Story
         return $answer;
     }
 
+    /** The bank or the provider has given the money back. */
+    public function refundArrives(Refund $refund): Refund
+    {
+        $this->fake?->timePasses('10 seconds');
+        $ask = fn (): Refund => $this->stripe->refunds->retrieve($refund->id);
+        for ($tries = 0; $this->fake === null && $tries < 30 && $ask()->status === 'pending'; $tries++) {
+            sleep(3);
+        }
+        $this->fake ?? sleep(3); // Until its reference is there.
+
+        return $ask();
+    }
+
     /** What the events at the end are about, when a step made the customer. */
     public function follow(string $customer): void
     {
@@ -232,16 +246,32 @@ final class Story
         }
         $action = $intent->next_action?->toArray() ?? [];
         $details = $action[$action['type']];
-        $address = (string) ($details['url'] ?? $details['data']);
+        $address = (string) ($details['url'] ?? $details['mobile_auth_url'] ?? $details['hosted_instructions_url'] ?? $details['data']);
         if (array_intersect(['klarna', 'pay_by_bank'], $intent->payment_method_types) !== []) { // They have pages of their own.
             self::inBrowser('approve.mjs', $address, $approves ? 'approve' : 'refuse');
         } else {
-            preg_match('/ data-message="([^"]+)"/', self::open($address), $page);
-            $links = (array) json_decode((string) base64_decode($page[1] ?? '', true), true);
+            $links = self::linksOf($address);
+            if (isset($links['testmode_simulate_scan_url'])) { // The page shows a code to scan first.
+                $links = self::linksOf((string) $links['testmode_simulate_scan_url']);
+            }
             self::open((string) ($links[$approves ? 'redirect_url_success' : 'redirect_url_failure'] ?? $links[$approves ? 'notify_url_success' : 'notify_url_failure']));
         }
         $service = $intent instanceof PaymentIntent ? $this->stripe->paymentIntents : $this->stripe->setupIntents;
         $this->soon(fn () => $service->retrieve($intent->id), fn ($now): bool => ! in_array($now->status, ['processing', 'requires_action'], true));
+        sleep(2); // Until the rest has followed.
+    }
+
+    /** The customer approves a payment in an app or pays a voucher. In test mode that happens by itself for some details of the customer. */
+    public function paysElsewhere(PaymentIntent $payment, bool $pays = true): void
+    {
+        if ($this->fake !== null) {
+            $pays ? $this->fake->browser($payment->id)->completesAuthentication() : $this->fake->browser($payment->id)->failsAuthentication();
+
+            return;
+        }
+        for ($tries = 0; $tries < 60 && in_array($this->stripe->paymentIntents->retrieve($payment->id)->status, ['processing', 'requires_action'], true); $tries++) {
+            sleep(3);
+        }
         sleep(2); // Until the rest has followed.
     }
 
@@ -300,6 +330,14 @@ final class Story
         }
         $page = $this->fake->pages()->at((string) parse_url($session->url, PHP_URL_PATH)) ?? throw new RuntimeException('The fake has no page for this session.');
         $page('POST', [], ['do' => str_contains((string) $session->flow?->type, 'cancel') ? 'cancel' : 'confirm', 'subscription' => $session->flow?->subscription_cancel->subscription ?? $session->flow?->subscription_update_confirm?->subscription, 'feedback' => $does['feedback'] ?? '']);
+    }
+
+    /** @return array<array-key, mixed> What a test page of Stripe can do. */
+    private static function linksOf(string $address): array
+    {
+        preg_match('/ data-message="([^"]+)"/', self::open($address), $page);
+
+        return (array) json_decode((string) base64_decode($page[1] ?? '', true), true);
     }
 
     private static function inBrowser(string $script, string $address, string $answer): void

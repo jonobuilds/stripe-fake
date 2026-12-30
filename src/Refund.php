@@ -22,8 +22,8 @@ final class Refund
     private const DESTINATIONS = [
         PaymentTypes::BACS => 'gb_bank_transfer', PaymentTypes::BANK_ACCOUNT => 'us_bank_transfer', PaymentTypes::SEPA => 'eu_bank_transfer',
         'bancontact' => 'eu_bank_transfer', 'p24' => 'p24',
-        'boleto' => 'br_bank_transfer', 'konbini' => 'jp_bank_transfer', 'mb_way' => 'mb_way', 'multibanco' => 'multibanco', 'oxxo' => 'mx_bank_transfer', 'promptpay' => 'th_bank_transfer',
-        'upi' => 'upi',
+        'konbini' => 'jp_bank_transfer', 'mb_way' => 'mb_way', 'multibanco' => 'multibanco', 'promptpay' => 'th_bank_transfer',
+        'upi' => 'upi', 'wero' => 'eu_bank_transfer',
     ];
 
     /** Those about which Stripe says nothing more than their name. */
@@ -156,7 +156,9 @@ final class Refund
             $type === 'paypal' => ['paypal' => ['network_decline_code' => null, ...$sent], 'type' => 'paypal'],
             $type === 'bizum' => ['bizum' => $sent, 'type' => 'bizum'],
             $type === 'afterpay_clearpay', $type === 'klarna' => [$type => new stdClass, 'type' => $type],
+            $type === 'upi' && $this->status !== 'succeeded' => ['type' => 'upi', 'upi' => new stdClass],
             $this->status !== 'succeeded' => null,
+            $type === 'blik' => ['blik' => ['network_decline_code' => null, ...$sent], 'type' => 'blik'],
             isset(self::DESTINATIONS[$type]) => [self::DESTINATIONS[$type] => $sent, 'type' => self::DESTINATIONS[$type]],
             in_array($type, self::WITHOUT_REFERENCE, true) => [$type => new stdClass, 'type' => $type],
             $type === 'revolut_pay' => ['revolut' => new stdClass, 'type' => 'revolut'],

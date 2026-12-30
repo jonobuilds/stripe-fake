@@ -22,7 +22,7 @@ final class SandboxStories
     /** @return array<string, Closure(Story): void> */
     public static function all(): array
     {
-        return [...self::settings(), ...self::taxes(), ...self::money()];
+        return [...self::settings(), ...self::taxes(), ...self::money(), ...self::methods()];
     }
 
     /** @return array<string, Closure(Story): void> */
@@ -366,5 +366,63 @@ final class SandboxStories
                 $story->tell('approved', fn () => $story->stripe->reviews->approve('prv_doesNotExist'));
             },
         ];
+    }
+
+    /**
+     * Payment methods that an account in the United Kingdom does not have.
+     *
+     * @return array<string, Closure(Story): void>
+     */
+    private static function methods(): array
+    {
+        $types = [
+            'cashapp' => ['usd', '2023-08-16'], 'zip' => ['usd', '2023-08-16'], 'kr_card' => ['krw', '2025-02-24.acacia'], 'fpx' => ['myr', '2023-08-16'],
+            'upi' => ['inr', '2026-06-24.dahlia'], 'sunbit' => ['usd', '2026-06-24.dahlia'], 'scalapay' => ['eur', '2026-06-24.dahlia'], 'wero' => ['eur', '2026-12-16.endive'],
+        ];
+        $of = fn (string ...$types): array => [Version::isBefore('2026-09-30.endive') ? 'payment_method_types' : 'allowed_payment_method_types' => $types];
+        $details = ['name' => 'Sam Smith', 'email' => 'sam@example.com', 'phone' => '+15555550123', 'address' => self::OAKLAND];
+        $data = fn (string $type): array => ['confirm' => true, 'return_url' => 'https://example.com', 'payment_method_data' => ['type' => $type, 'billing_details' => $details] + ($type === 'fpx' ? ['fpx' => ['bank' => 'affin_bank']] : [])] + $of($type);
+        $stories = [];
+        foreach ($types as $type => [$currency, $since]) {
+            if (Version::isBefore($since)) {
+                continue;
+            }
+            foreach (['approved' => true, 'refused' => false] as $name => $approves) {
+                $stories["payment by {$type} that was {$name}"] = function (Story $story) use ($type, $currency, $approves, $data): void {
+                    $stripe = $story->stripe;
+                    $payment = $story->tell('waits', fn () => $stripe->paymentIntents->create(['amount' => 60000, 'currency' => $currency, 'capture_method' => 'automatic', 'shipping' => ['name' => 'Sam Smith', 'address' => self::OAKLAND]] + $data($type)));
+                    $story->answersPage($payment, $approves);
+                    $story->tell('answered', fn () => $stripe->paymentIntents->retrieve($payment->id, ['expand' => ['latest_charge']]));
+                    if ($approves) {
+                        $refund = $story->tell('refunded', fn () => $stripe->refunds->create(['payment_intent' => $payment->id, 'amount' => 500]));
+                        $story->tell('arrived', fn () => $story->refundArrives($refund));
+                    } else {
+                        $story->tell('canceled', fn () => $stripe->paymentIntents->cancel($payment->id));
+                    }
+                };
+            }
+        }
+
+        $elsewhere = ['oxxo' => ['mxn', '2023-08-16'], 'blik' => ['pln', '2023-08-16'], 'mb_way' => ['eur', '2025-10-29.clover'], 'bizum' => ['eur', '2026-06-24.dahlia']];
+        foreach ($elsewhere as $type => [$currency, $since]) {
+            if (Version::isBefore($since)) {
+                continue;
+            }
+            $stories["payment by {$type} in an app or a shop"] = function (Story $story) use ($type, $currency, $of): void {
+                $details = ['name' => 'Sam Smith', 'email' => 'succeed_immediately@example.com'] + (['bizum' => ['phone' => '+34612345678'], 'mb_way' => ['phone' => '+351912345678']][$type] ?? []);
+                $payment = $story->tell('waits', fn () => $story->stripe->paymentIntents->create(
+                    ['amount' => 60000, 'currency' => $currency, 'capture_method' => 'automatic', 'confirm' => true, 'payment_method_data' => ['type' => $type, 'billing_details' => $details]]
+                    + ($type === 'blik' ? ['payment_method_options' => ['blik' => ['code' => '123456']]] : []) + $of($type)
+                ));
+                $story->paysElsewhere($payment);
+                $story->tell('paid', fn () => $story->stripe->paymentIntents->retrieve($payment->id, ['expand' => ['latest_charge']]));
+                $refund = $story->tell('refunded', fn () => $story->stripe->refunds->create(['payment_intent' => $payment->id, 'amount' => 500]));
+                if ($refund !== null) {
+                    $story->tell('arrived', fn () => $story->refundArrives($refund));
+                }
+            };
+        }
+
+        return $stories;
     }
 }

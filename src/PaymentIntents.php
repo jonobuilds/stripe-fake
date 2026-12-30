@@ -925,7 +925,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         if ($payment->isAuthenticated || (! $isElsewhere && ($method->type() !== PaymentTypes::CARD || TestCards::onPage($method->testCard, true)->outcome !== Outcome::RequiresAction))) {
             return;
         }
-        $payment->requireAction(null, $isElsewhere ? NextAction::leave($method->type(), $payment->id, 'https://checkout.stripe.com') : null);
+        $payment->requireAction(null, $isElsewhere ? NextAction::leave($method->type(), $payment->id, 'https://checkout.stripe.com', $payment->types->wantedFor($method->type())) : null);
         $payment->invoice?->isPaidInCheckout === true ? $this->events->payment($payment) : $this->announce($payment); // Nobody hears of that invoice yet.
         $payment->isAuthenticated = true;
     }
@@ -1020,7 +1020,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         }
         if ($isByStripe && ! $isAgreed) {
             if ($type === 'paypal') { // Only for PayPal does Stripe open the page without a return_url.
-                $payment->requireAction(null, NextAction::leave($type, $payment->id, null));
+                $payment->requireAction(null, NextAction::leave($type, $payment->id, null, $payment->types->wantedFor($type)));
 
                 return;
             }
@@ -1048,7 +1048,7 @@ final class PaymentIntents implements Deadlines, Endpoints
 
             return;
         }
-        $payment->requireAction($returnUrl, NextAction::leave($type, $payment->id, $returnUrl));
+        $payment->requireAction($returnUrl, NextAction::leave($type, $payment->id, $returnUrl, $payment->types->wantedFor($type)));
     }
 
     /**

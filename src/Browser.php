@@ -56,7 +56,7 @@ final readonly class Browser
             $payment = $this->startPaying($method);
             $this->ensureNoDebit($payment, 'leaves');
             $type = $this->typeOf($payment);
-            $payment->requireAction(null, RedirectMethods::isKnown($type) ? NextAction::leave($type, $payment->id, null) : null);
+            $payment->requireAction(null, RedirectMethods::isKnown($type) ? NextAction::leave($type, $payment->id, null, $payment->types->wantedFor($type)) : null);
             $this->payments->announce($payment);
         }
     }

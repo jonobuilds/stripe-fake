@@ -329,6 +329,10 @@ final class Refunds implements Deadlines, Endpoints
             throw StripeError::refundRefused($payment->refundRefusal);
         }
 
+        if (! RedirectMethods::isRefundable($payment->latestCharge?->type() ?? PaymentTypes::CARD)) {
+            throw StripeError::rule("A payment by {$payment->latestCharge?->type()} cannot be refunded.");
+        }
+
         $failed = $this->total($payment, isFailed: true);
         $left = $payment->amountReceived - $this->total($payment, isFailed: false);
 
