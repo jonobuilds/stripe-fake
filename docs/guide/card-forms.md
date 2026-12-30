@@ -227,6 +227,8 @@ Make an account session on your server, as at Stripe. Each component is then a f
 
 The `features` of the account session decide which buttons there are. The listeners call your page back, such as `setOnExit`, `setOnNotificationsChange`, `setOnAfterTaxRegistrationAdded` and `setOnCheckoutFinished`.
 
+The components speak the `locale` that you give to `initialize`, or else the language of the browser. `update({ locale: 'de' })` changes it on the page.
+
 Some of what the components show is the fake's own:
 
 - The products, prices and delivery days of the Terminal shop. An order is on its way after one day and delivered after four, so move the time to see it.

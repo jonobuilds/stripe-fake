@@ -64,6 +64,13 @@
             return this.localName.replace('stripe-connect-', '');
         }
 
+        /** Its page in the language that the application chose since. */
+        #again = (event) => {
+            if (event.detail === this.#connector) {
+                this.#show();
+            }
+        };
+
         setConnector(connector) {
             this.#connector = connector;
             this.#show();
@@ -71,11 +78,13 @@
 
         connectedCallback() {
             window.addEventListener('message', this.#hear);
+            document.addEventListener('stripe-fake:locale', this.#again);
             this.#show();
         }
 
         disconnectedCallback() {
             window.removeEventListener('message', this.#hear);
+            document.removeEventListener('stripe-fake:locale', this.#again);
             if (this.#frame) {
                 this.#frame.remove();
                 this.#frame = null;
@@ -111,6 +120,9 @@
             for (const name of (SETTINGS[this.component] || []).filter((name) => SENT.includes(name) && this.#told[name] !== undefined && this.#told[name] !== null)) {
                 const value = this.#told[name];
                 settings.set(name, value instanceof Date ? value.toISOString() : (typeof value === 'object' && !Array.isArray(value) ? JSON.stringify(value) : String(value)));
+            }
+            if (connector.locale()) {
+                settings.set('locale', connector.locale());
             }
             const frame = document.createElement('iframe');
             frame.title = `stripe-fake: ${this.component.replace(/-/g, ' ')}`;
@@ -194,7 +206,10 @@
             throw new IntegrationError('stripe-fake takes publishable test keys only, such as pk_test_shop.');
         }
         let secret = options.metaOptions && options.metaOptions.eagerClientSecretPromise ? Promise.resolve(options.metaOptions.eagerClientSecretPromise) : null;
+        let locale = options.locale;
         const connect = {
+            // Without one, the pages follow the browser.
+            locale: () => locale,
             secret: () => {
                 if (secret === null) {
                     secret = Promise.resolve().then(() => options.fetchClientSecret());
@@ -220,7 +235,12 @@
                 return element;
             },
             // Its pages look plain whatever the appearance says.
-            update: () => {},
+            update: (changes) => {
+                if (changes && changes.locale && changes.locale !== locale) {
+                    locale = changes.locale;
+                    document.dispatchEvent(new CustomEvent('stripe-fake:locale', {detail: connect}));
+                }
+            },
             logout: async () => {
                 secret = null;
             },

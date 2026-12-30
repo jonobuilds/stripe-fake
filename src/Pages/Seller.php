@@ -83,7 +83,7 @@ final readonly class Seller
     /** The address of the same page about something else. */
     public function link(string $text, string $name, string $value): string
     {
-        return '<a href="?'.Html::e(http_build_query([$name => $value] + $this->query)).'">'.Html::e($text).'</a>';
+        return '<a href="?'.Html::e(http_build_query([$name => $value] + $this->query)).'">'.Html::in($text).'</a>';
     }
 
     /**
@@ -109,12 +109,12 @@ final readonly class Seller
     /** @param  array<array-key, mixed>  $of */
     public static function line(array $of, string $name, int $amount, string $currency, string $status, string $more = ''): string
     {
-        return '<li><div class="row"><span>'.Html::e($name).'<br><span class="soft">'.Html::e(Html::date(Html::number($of, 'created')).', '.$status).'</span></span><span>'.Html::e(Html::money($amount, $currency))."</span></div>{$more}</li>";
+        return '<li><div class="row"><span>'.Html::e($name).'<br><span class="soft">'.Html::e(Html::date(Html::number($of, 'created')).', '.Words::in($status)).'</span></span><span>'.Html::e(Html::money($amount, $currency))."</span></div>{$more}</li>";
     }
 
     public static function list(string $title, string $lines, string $nothing): string
     {
-        return "<div class=\"box\"><h2>{$title}</h2>".($lines === '' ? "<p>{$nothing}</p>" : "<ul class=\"rows\">{$lines}</ul>").'</div>';
+        return '<div class="box"><h2>'.Html::in($title).'</h2>'.($lines === '' ? '<p>'.Html::in($nothing).'</p>' : "<ul class=\"rows\">{$lines}</ul>").'</div>';
     }
 
     /**
@@ -124,17 +124,24 @@ final readonly class Seller
      */
     public static function sum(array $form, string $currency, ?int $all = null, string $field = 'amount'): int
     {
-        $typed = str_replace(',', '', Html::text($form, $field));
+        $typed = Words::typed(Html::text($form, $field));
         if ($typed === '' && $all !== null) {
             return $all;
         }
 
-        return preg_match('/^\d{1,9}(\.\d{1,3})?$/D', $typed) === 1 ? (int) round((float) $typed * 10 ** ChargeLimits::places($currency)) : throw new Refused('Type how much, such as 25.50.');
+        return preg_match('/^\d{1,9}(\.\d{1,3})?$/D', $typed) === 1 ? (int) round((float) $typed * 10 ** ChargeLimits::places($currency)) : throw new Refused(Words::in('Type how much, such as {amount}.', ['amount' => Words::amount('25.50')]));
     }
 
     /** What Stripe calls something, in words. */
     public static function words(string $name): string
     {
-        return ucfirst(str_replace('_', ' ', $name));
+        $plain = str_replace('_', ' ', $name);
+        $found = Words::in(ucfirst($plain));
+        if ($found !== ucfirst($plain)) {
+            return $found;
+        }
+        $found = Words::in($plain);
+
+        return mb_strtoupper(mb_substr($found, 0, 1)).mb_substr($found, 1);
     }
 }

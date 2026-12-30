@@ -67,12 +67,12 @@ final readonly class HardwareShop
     {
         $written = '';
         foreach (self::PRODUCTS as $sku => [$name, $about, $price]) {
-            $written .= '<div class="row"><span>'.Html::e($name).'<br><span class="soft">'.Html::e($about).'</span></span><span>'.Html::e(Html::money($price, 'usd')).'</span></div>'
-                .Html::field("How many: {$name}", "items[{$sku}]", '0', ['type' => 'number', 'min' => 0, 'max' => self::MOST]);
+            $written .= '<div class="row"><span>'.Html::in($name).'<br><span class="soft">'.Html::in($about).'</span></span><span>'.Html::e(Html::money($price, 'usd')).'</span></div>'
+                .Html::field(Words::in('How many: {name}', ['name' => Words::in($name)]), "items[{$sku}]", '0', ['type' => 'number', 'min' => 0, 'max' => self::MOST]);
         }
 
-        return '<form method="post"><div class="box"><h2>Card readers</h2>'.$written.'</div><div class="box"><h2>Where to send it</h2>'.Html::field('Name', 'name', '', ['autocomplete' => 'name']).Html::address('address', [])
-            .'</div><div class="box"><h2>Pay by card</h2>'.Html::card([]).'<button class="main wide" name="do" value="buy">Order</button></div></form>';
+        return '<form method="post"><div class="box"><h2>'.Html::in('Card readers').'</h2>'.$written.'</div><div class="box"><h2>'.Html::in('Where to send it').'</h2>'.Html::field('Name', 'name', '', ['autocomplete' => 'name']).Html::address('address', [])
+            .'</div><div class="box"><h2>'.Html::in('Pay by card').'</h2>'.Html::card([]).'<button class="main wide" name="do" value="buy">'.Html::in('Order').'</button></div></form>';
     }
 
     /**
@@ -107,7 +107,7 @@ final readonly class HardwareShop
             'items' => $items, 'total' => $total, 'to' => Html::text($form, 'name').", {$address}", 'card' => TestCards::details($card)[1], 'tracking' => 'FAKE'.random_int(100_000_000, 999_999_999),
         ]));
 
-        return ["Thank you. Your order {$order->id} is being prepared.", Seller::call('OnCheckoutFinished')];
+        return [Words::in('Thank you. Your order {number} is being prepared.', ['number' => $order->id]), Seller::call('OnCheckoutFinished')];
     }
 
     private static function state(Record $order): string
@@ -129,10 +129,10 @@ final readonly class HardwareShop
         $page = max(0, (int) $seller->told('page'));
         $written = '';
         foreach (array_slice($some, $page * self::ON_A_PAGE, self::ON_A_PAGE) as $one) {
-            $written .= '<li><div class="row"><span>'.$seller->link($one->id, 'order', $one->id).'<br><span class="soft">'.Html::e(Html::date($one->created).', '.strtolower(self::STATES[self::state($one)])).'</span></span><span>'.Html::e(Html::money($one->number('total'), 'usd')).'</span></div></li>';
+            $written .= '<li><div class="row"><span>'.$seller->link($one->id, 'order', $one->id).'<br><span class="soft">'.Html::e(Html::date($one->created).', '.Words::within(self::STATES[self::state($one)])).'</span></span><span>'.Html::e(Html::money($one->number('total'), 'usd')).'</span></div></li>';
         }
 
-        return ($orders === [] ? '' : '<form method="get" class="filters">'.Html::hidden(array_diff_key($seller->query, ['state' => 1, 'page' => 1, 'order' => 1])).Html::select('Show', 'state', self::STATES, $state, false).'<button>Show</button></form>')
+        return ($orders === [] ? '' : '<form method="get" class="filters">'.Html::hidden(array_diff_key($seller->query, ['state' => 1, 'page' => 1, 'order' => 1])).Html::select('Show', 'state', Words::each(self::STATES), $state, false).'<button>'.Html::in('Show').'</button></form>')
             .Seller::list('Hardware orders', $written, 'There are no orders.')
             .'<p class="actions">'.($page > 0 ? $seller->link('Newer orders', 'page', (string) ($page - 1)) : '').(count($some) > ($page + 1) * self::ON_A_PAGE ? $seller->link('Older orders', 'page', (string) ($page + 1)) : '').'</p>';
     }
@@ -146,17 +146,17 @@ final readonly class HardwareShop
         }
         $claims = '';
         foreach ($order->map('claims') as $claim) {
-            $claims .= '<li>'.Html::e((Html::text($claim, 'kind') === 'return' ? 'Return' : 'Warranty claim').' started on '.Html::date(Html::number($claim, 'at')).': '.Html::text($claim, 'why')).'</li>';
+            $claims .= '<li>'.Html::in(Html::text($claim, 'kind') === 'return' ? 'Return, started on {date}: {why}' : 'Warranty claim, started on {date}: {why}', ['date' => Html::date(Html::number($claim, 'at')), 'why' => Html::text($claim, 'why')]).'</li>';
         }
         $form = '';
         if ($state === 'delivered' && $claims === '') {
             $canReturn = Clock::now() < $order->created + 34 * self::DAY;
-            $form = '<h2>Something wrong?</h2><form method="post">'.Html::hidden(['id' => $order->id]).Html::field('What is the matter', 'why').'<div class="actions">'.($canReturn ? '<button name="do" value="return">Return it</button>' : '').'<button name="do" value="warranty">Claim the warranty</button></div></form>';
+            $form = '<h2>'.Html::in('Something wrong?').'</h2><form method="post">'.Html::hidden(['id' => $order->id]).Html::field('What is the matter?', 'why').'<div class="actions">'.($canReturn ? '<button name="do" value="return">'.Html::in('Return it').'</button>' : '').'<button name="do" value="warranty">'.Html::in('Claim the warranty').'</button></div></form>';
         }
 
-        return '<div class="box"><h2>Order '.Html::e($order->id).'</h2><dl>'.$items.Html::row('Paid with the card ending in '.$order->text('card'), Html::money($order->number('total'), 'usd'), true)
-            .Html::row('Sent to', (string) $order->text('to')).Html::row('State', self::STATES[$state]).($state === 'preparing' ? '' : Html::row('Tracking number', (string) $order->text('tracking'))).'</dl>'
-            .($claims === '' ? '' : "<h2>Returns and claims</h2><ul class=\"rows\">{$claims}</ul>").$form.'<p>'.$seller->link('All orders', 'order', '').'</p></div>';
+        return '<div class="box"><h2>'.Html::in('Order {number}', ['number' => $order->id]).'</h2><dl>'.$items.Html::row(Words::in('Paid with').' •••• '.$order->text('card'), Html::money($order->number('total'), 'usd'), true)
+            .Html::row('Sent to', (string) $order->text('to')).Html::row('Status', Words::in(self::STATES[$state])).($state === 'preparing' ? '' : Html::row('Tracking number', (string) $order->text('tracking'))).'</dl>'
+            .($claims === '' ? '' : '<h2>'.Html::in('Returns and claims')."</h2><ul class=\"rows\">{$claims}</ul>").$form.'<p>'.$seller->link('All orders', 'order', '').'</p></div>';
     }
 
     /**

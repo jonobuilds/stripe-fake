@@ -29,6 +29,25 @@ test('takes a seller through onboarding inside the page', async ({page, app, fak
     expect((await fake.get(`accounts/${account.id}`)).payouts_enabled).toBe(true);
 });
 
+test('speaks the language that the page names, and changes it', async ({page, app, fake}) => {
+    const account = await fake.post('accounts', {type: 'express', country: 'GB', capabilities: {transfers: {requested: true}}});
+    const secret = await session(fake, account.id, ['account_onboarding', 'payouts']);
+    await open(page, app, fake);
+    await page.evaluate((secret) => {
+        window.connect = StripeConnect.init({publishableKey: 'pk_test_shop', fetchClientSecret: async () => secret, locale: 'de-DE'});
+        document.body.append(connect.create('payouts'), connect.create('account-onboarding'));
+    }, secret);
+
+    const payouts = page.frameLocator('stripe-connect-payouts iframe');
+    const form = page.frameLocator('stripe-connect-account-onboarding iframe');
+    await expect(payouts.getByText('Es gibt noch keine Auszahlungen.')).toBeVisible();
+    await expect(form.getByLabel('Vorname').first()).toBeVisible();
+    await page.evaluate(() => connect.update({locale: 'fr-FR'}));
+    await expect(payouts.locator('html')).toHaveAttribute('lang', 'fr');
+    await expect(form.locator('html')).toHaveAttribute('lang', 'fr');
+    await expect(page.locator('stripe-connect-payouts iframe')).toHaveCount(1);
+});
+
 test('works with the package of Stripe', async ({page, app, fake}) => {
     const {result: account} = await fake.call(['connectAccount']);
     const secret = await session(fake, account.id, ['payments']);

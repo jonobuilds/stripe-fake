@@ -127,12 +127,12 @@ it('says what is missing or wrong, and keeps the rest', function (array $change,
         ->and($page->body)->toContain($problem)->toContain('value="Rosen"')
         ->and(askOnboarding($server, 'GET', "/v1/accounts/{$id}")['details_submitted'])->toBeFalse();
 })->with([
-    'no first name' => [['first_name' => ' '], 'Fill in the first name.'],
-    'no category' => [['category' => ''], 'Fill in what the business does.'],
+    'no first name' => [['first_name' => ' '], 'Fill in this field: First name'],
+    'no category' => [['category' => ''], 'Fill in this field: What the business does'],
     'neither website nor description' => [['website' => ''], 'Fill in the website, or say what the business sells.'],
     'no website' => [['website' => 'books'], 'This is no address of a website.'],
     'no email' => [['email' => 'jenny'], 'This is no email address.'],
-    'a company without a name' => [['type' => 'company'], 'Fill in the name of the business.'],
+    'a company without a name' => [['type' => 'company'], 'Fill in this field: Business name'],
 ]);
 
 it('can ask for a document, or still be checking', function () {
@@ -280,7 +280,7 @@ it('takes the owners and directors of a company', function (string $made, string
     $browser(['do' => 'submit', 'type' => 'company', 'company_name' => 'Rosen Ltd', 'more' => ['company.tax_id' => '12345678']] + $someone('Ada', ['owner']) + SELLER);
 
     expect($without->body)->toContain('what they are in the company')
-        ->and($page->body)->toContain('Grace Hopper')->toContain('Owner, director')->toContain('value="Rosen Ltd"')
+        ->and($page->body)->toContain('Grace Hopper')->toContain('Owner, Director')->toContain('value="Rosen Ltd"')
         ->and($added)->toContain('Grace')->and($removed)->not->toContain('Grace')
         ->and($names())->toContain('Ada')->toContain('Jenny');
 })->with([['seller', '/v1/accounts/%s/persons', 'first_name'], ['sellerBelowV2', '/v2/core/accounts/%s/persons', 'given_name']]);
@@ -309,7 +309,7 @@ it('opens the dashboard of a connected account', function () {
         ->and($paid->body)->toContain('on its way')
         ->and($open("{$visit}&section=payouts-list")->body)->toContain('$12.50')
         ->and($refused->body)->toContain('does not allow this here')
-        ->and($open("{$visit}&section=account-management")->body)->toContain('ending in 6789')
+        ->and($open("{$visit}&section=account-management")->body)->toContain('•••• 6789')
         ->and($edit->headers['Location'])->toStartWith("/setup/c/{$id}/");
 });
 
