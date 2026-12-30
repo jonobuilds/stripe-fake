@@ -16,7 +16,7 @@ use Closure;
 final readonly class Balance implements Deadlines, Endpoints
 {
     /** What Stripe calls each type in its reports, when that is another word. */
-    private const REPORTED_AS = ['payment' => 'charge', 'adjustment' => 'dispute'];
+    private const REPORTED_AS = ['payment' => 'charge', 'adjustment' => 'dispute', 'payout_cancel' => 'payout_reversal', 'payout_failure' => 'payout_reversal'];
 
     private const DAYS_UNTIL_AVAILABLE = 7;
 

@@ -18,8 +18,12 @@ final readonly class ReportRunTimes
     /** @internal */
     public function __construct(private Reports $reports, private Events $events, private Record $run) {}
 
-    /** The report is ready. Its file says how large the CSV is, but the fake does not serve what is in it. */
-    public function succeeds(string $csv = ''): WebhookEvent
+    /**
+     * The report is ready. Read what is in its file with StripeFake::fileContent().
+     *
+     * @param  string|null  $csv  What is in it. Without one, reports about the balance and payouts tell what happened in the test, and others are empty.
+     */
+    public function succeeds(?string $csv = null): WebhookEvent
     {
         $this->ensureIsPending();
         $this->reports->finish($this->run, $csv);

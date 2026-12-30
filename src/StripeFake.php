@@ -215,7 +215,7 @@ final class StripeFake
         $issuedPurchases = new IssuedPurchases($library, $events, $issuedMoney, $issuingRules, $exchangeRates);
         $climate = new Climate($library, $events, $balance);
         $connections = new FinancialConnections($library, $events, $vault);
-        $reports = new Reports($library, $events, $files);
+        $reports = new Reports($library, $events, $files, new ReportContents($library));
         $terminalUpdates = new TerminalUpdates($library, $events);
         $readerActions = new ReaderActions($library, $events, $paymentIntents, $setupIntents, $refunds);
         $timePassing = new TimePassing($library, $vault, $billing, $renewals, $schedules, $events);
