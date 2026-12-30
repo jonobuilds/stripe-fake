@@ -326,7 +326,7 @@ it('saves a card number that is typed in on a reader', function () {
     $saved = stripe()->paymentMethods->retrieve(stripe()->setupIntents->retrieve($setup)->payment_method);
 
     expect([$saved->type, $saved->customer, $saved->card->last4, $saved->card->exp_month])->toBe(['card', $customer, '4444', 5]);
-})->skip(Version::isBefore('2024-09-30.acacia'), 'allow_redisplay came with 2024-09-30.acacia.');
+})->skip(Version::isBefore('2025-08-27'), 'The test helper takes a typed card since 2025-08-27.basil.');
 
 // Checked in Stripe test mode on 2026-12-30.
 it('leaves the refunds of the Terminal SDK to that', function () {

@@ -350,6 +350,6 @@ it('takes a payout back from a financial account', function () {
     $reversing = stripe()->payouts->reverse($payout, [], $as)->id;
     $this->fake->payout($reversing)->arrives();
     $debit = stripe()->treasury->receivedDebits->all(['financial_account' => $account], $as)->data[0];
-    expect([$debit->amount, $debit->linked_flows->payout ?? null])->toBe([600, Version::isBefore('2026-01-28') ? null : $reversing])
+    expect([$debit->amount, $debit->linked_flows->payout ?? null])->toBe([600, Version::isBefore('2023-10-16') ? null : $reversing])
         ->and(stripe()->treasury->financialAccounts->retrieve($account, [], $as)->balance->cash->usd)->toBe(0);
 });

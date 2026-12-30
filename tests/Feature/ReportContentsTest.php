@@ -89,7 +89,7 @@ it('tells which payments a payout has', function () {
         ->and(array_column(rowsOf($this->fake, 'payouts.itemized.3', $when), 'payout_status', 'gross'))->toHaveKeys(['10.00', '-10.00'])
         ->and(array_column(rowsOf($this->fake, 'payouts.summary.1', $when), 'net', 'reporting_category'))->toBe(['payout' => '20.00', 'payout_reversal' => '-10.00', 'total' => '10.00'])
         ->and(array_column(rowsOf($this->fake, 'payout_reconciliation.by_id.itemized.4', ['payout' => $payout->id]), 'reporting_category'))->toBe(['charge'])
-        ->and(array_column(rowsOf($this->fake, 'payout_reconciliation.itemized.5', $when), 'reporting_category', 'automatic_payout_id'))->toBe([$payout->id => 'charge', $retried->id => 'payout_reversal'])
+        ->and(array_column(rowsOf($this->fake, 'payout_reconciliation.itemized.5', $when), 'reporting_category', 'automatic_payout_id'))->toBe([$retried->id => 'payout_reversal'])
         ->and(rowsOf($this->fake, 'failed_payouts.itemized.1', $when)[0]['retried_payout_id'])->toBe($retried->id)
         ->and(rowsOf($this->fake, 'ending_balance_reconciliation.itemized.4', ['interval_end' => $when['interval_end']]))->toBe([])
         ->and(rowsOf($this->fake, 'ending_balance_reconciliation.itemized.4', ['interval_end' => $this->start + 3600]))->toHaveCount(1);

@@ -5,6 +5,7 @@ declare(strict_types=1);
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
 use Stripe\Exception\InvalidRequestException;
+use Stripe\StripeClient;
 
 /*
  * Queries of Sigma: https://docs.stripe.com/stripe-data/write-queries
@@ -117,4 +118,4 @@ it('changes a saved query', function () {
         ->and($change($id, ['name' => 'Refunds']))->toMatchArray(['name' => 'Refunds', 'sql' => 'select 2'])
         ->and(fn () => $change('qry_1', ['name' => 'Refunds']))->toThrow(InvalidRequestException::class, "No such reportingqueryfile: 'qry_1'")
         ->and(fn () => $change($id, ['nonsense' => 1]))->toThrow(InvalidRequestException::class, 'Received unknown parameter: nonsense');
-});
+})->skip(! method_exists(StripeClient::class, 'rawRequest'), 'This release of stripe-php has no rawRequest().');
