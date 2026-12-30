@@ -608,7 +608,7 @@ final class Story
     private function events(): array
     {
         if ($this->fake !== null) {
-            return $this->about(array_map(fn (WebhookEvent $event): Event => Event::constructFrom((array) json_decode($event->payload, true)), $this->fake->events()));
+            return $this->about(array_map(fn (WebhookEvent $event): Event => Event::constructFrom((array) json_decode($event->payload, true)), array_filter($this->fake->events(), fn (WebhookEvent $event): bool => $event->account === null))); // Stripe lists those of a connected account only there.
         }
         // Events can take a moment, so read them until two readings agree.
         $found = null;

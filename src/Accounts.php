@@ -420,6 +420,11 @@ final class Accounts implements Endpoints
     /** @param  array<string, mixed>  $given */
     private function change(Record $account, array $given, mixed $bank, RecordedRequest $request, ApiVersion $version): void
     {
+        foreach (array_keys(array_intersect_key($given, ['individual' => 1, 'company' => 1])) as $of) {
+            if (! isset($given['business_type']) && $account->text('business_type') === null) { // Checked in Stripe test mode on 2026-12-30.
+                throw StripeError::rule('Send the business_type together with individual or company, because the account has none yet.', $of);
+            }
+        }
         // First, because a wrong file leaves everything as it was.
         foreach (['individual', 'company'] as $of) {
             if (is_array($given[$of] ?? null)) {
@@ -627,7 +632,7 @@ final class Accounts implements Endpoints
             'available_payout_methods' => ['standard'],
             'default_for_currency' => true,
             'metadata' => [],
-        ]));
+        ] + ExternalAccounts::NEEDS_NOTHING));
     }
 
     /** @param  list<string>  $missing  What Stripe asks for. */

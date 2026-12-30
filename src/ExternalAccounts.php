@@ -26,6 +26,12 @@ final readonly class ExternalAccounts implements Endpoints
         'btok_us_verified_debitNotAuthorized', 'btok_us_verified_invalidCurrency', 'btok_gb',
     ];
 
+    /** What Stripe wants to know about a bank account. Checked in Stripe test mode on 2026-12-30. */
+    public const NEEDS_NOTHING = [
+        'future_requirements' => ['currently_due' => [], 'errors' => [], 'past_due' => [], 'pending_verification' => []],
+        'requirements' => ['currently_due' => [], 'errors' => [], 'past_due' => [], 'pending_verification' => []],
+    ];
+
     /** What an update can change. */
     private const CHANGES = [
         'bank_account' => ['account_holder_name', 'account_holder_type', 'account_type', 'default_for_currency', 'metadata'],
@@ -117,7 +123,7 @@ final readonly class ExternalAccounts implements Endpoints
             'account' => $account->id,
             'default_for_currency' => $isDefault,
             'metadata' => Metadata::merge([], $metadata),
-        ]));
+        ] + ($kind === 'bank_account' ? self::NEEDS_NOTHING : [])));
         $this->events->record('account.external_account.created', $bank);
 
         return $bank;
