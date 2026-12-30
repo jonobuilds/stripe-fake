@@ -102,6 +102,9 @@ final class Charge
     /** @var array<array-key, mixed>|null What its last event said. Null before the first one. */
     public ?array $announced = null;
 
+    /** @var array<string, array<array-key, mixed>> The same for webhook endpoints with another version, by that. */
+    public array $announcedElsewhere = [];
+
     /** @var list<Refund> */
     private array $refunds = [];
 
@@ -409,7 +412,7 @@ final class Charge
             'funding' => $funding,
             'incremental_authorization' => ['status' => $this->mayIncrease ? 'available' : 'unavailable'],
             'installments' => null,
-            'last4' => $last4,
+            'last4' => $this->card->renewedAs ?? $last4,
             'mandate' => null,
             'multicapture' => ['status' => $this->mayCaptureAgain ? 'available' : 'unavailable'],
             'network' => $brand,

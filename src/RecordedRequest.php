@@ -26,9 +26,9 @@ final readonly class RecordedRequest
         public array $params,
         public array $headers,
         public ?string $idempotencyKey,
-        /** Retries that stripe-php was set to make. The fake never makes them. */
+        /** Retries that stripe-php was set to make. */
         public int $configuredRetries,
-        /** True when the real client would have added an idempotency key of its own. The fake does not. */
+        /** True when your application gave no idempotency key, and stripe-php adds one of its own. */
         public bool $wouldHaveAutomaticIdempotencyKey,
         public array $uploads = [],
         private array $contents = [],
@@ -180,23 +180,29 @@ final readonly class RecordedRequest
         return new self('GET', "{$this->path}/{$id}", array_intersect_key($this->params, ['include' => 1]), $this->headers, null, $this->configuredRetries, false);
     }
 
-    /** The connected account that the request was made for, or null for your own. */
+    /** The connected account that the request was made for, or null for your own. Stripe-Context can also be a path that leads to it. */
     public function account(): ?string
     {
         // "The `Stripe-Context` header supersedes the `Stripe-Account` header." https://docs.stripe.com/context
-        return ($this->takesContext() ? $this->header('Stripe-Context') : null) ?? $this->header('Stripe-Account');
+        return $this->header('Stripe-Context') ?? $this->header('Stripe-Account');
     }
 
     /**
-     * Whether Stripe-Context names the account that a request is for.
+     * Whether it is about the money or the bank accounts of a recipient, who needs to be no connected account.
      *
      * @internal
-     *
-     * @link https://docs.stripe.com/context
      */
-    public function takesContext(): bool
+    public function isAboutMoney(): bool
     {
         return preg_match('#^/v2/(money_management|test_helpers/money_management|core/vault)/#', $this->path) === 1;
+    }
+
+    /** @internal */
+    public function withContext(?string $account): self
+    {
+        $others = array_filter($this->headers, fn (string $name): bool => ! in_array(strtolower($name), ['stripe-context', 'stripe-account'], true), ARRAY_FILTER_USE_KEY);
+
+        return new self($this->method, $this->path, $this->params, $others + ($account === null ? [] : ['Stripe-Context' => $account]), $this->idempotencyKey, $this->configuredRetries, $this->wouldHaveAutomaticIdempotencyKey, $this->uploads);
     }
 
     /** @param  array<string, string>  $headers */

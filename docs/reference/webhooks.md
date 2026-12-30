@@ -14,7 +14,7 @@ Asking for any other type fails with an explanation. You can [describe such an e
 | Charges | `charge.*`: `succeeded`, `failed`, `captured`, `updated`, `refunded`, `expired` |
 | Refunds | `refund.*`: `created`, `updated`, `failed`, and `charge.refund.updated` |
 | Disputes and fraud | `charge.dispute.*`: `created`, `updated`, `closed`, `funds_withdrawn`, `funds_reinstated`. `radar.early_fraud_warning.*`, `review.opened`, `review.closed` |
-| Setups and cards | `setup_intent.*`: `created`, `succeeded`, `setup_failed`, `requires_action`, `canceled`. `payment_method.*`: `attached`, `updated`, `detached` |
+| Setups and cards | `setup_intent.*`: `created`, `succeeded`, `setup_failed`, `requires_action`, `canceled`. `payment_method.*`: `attached`, `updated`, `automatically_updated`, `detached` |
 | Customers | `customer.*`: `created`, `updated`, `deleted`. `customer.tax_id.*`, `customer.discount.*`, `customer_cash_balance_transaction.created`, `cash_balance.funds_available` |
 | Products | `product.*`, `price.*` and `plan.*`: `created`, `updated`, `deleted`. `coupon.*`, `promotion_code.*`, `tax_rate.*` |
 | Subscriptions | `customer.subscription.*`: `created`, `updated`, `deleted`, `paused`, `resumed`, `trial_will_end`, `pending_update_applied`, `pending_update_expired`. `subscription_schedule.*` |

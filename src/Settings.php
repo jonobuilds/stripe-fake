@@ -151,6 +151,9 @@ final readonly class Settings implements Endpoints
         if (is_array($changed['payouts']) && isset($payouts['schedule'])) {
             $changed['payouts']['schedule'] = $payouts['schedule'];
         }
+        if (is_array($changed['payouts']) && is_array($payouts['minimum_balance_by_currency'] ?? null)) { // Its names are free, so nothing said that these are numbers.
+            $changed['payouts']['minimum_balance_by_currency'] = array_map(fn (mixed $amount): ?int => is_numeric($amount) ? (int) $amount : null, $payouts['minimum_balance_by_currency']);
+        }
         if (is_array($changed['settlement_timing']) && isset($changed['settlement_timing']['delay_days_override'])) {
             $changed['settlement_timing']['delay_days'] = $changed['settlement_timing']['delay_days_override'];
         }

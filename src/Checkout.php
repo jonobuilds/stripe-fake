@@ -1238,6 +1238,12 @@ final class Checkout implements Deadlines, Endpoints
             ?? throw StripeError::noSuch(404, 'checkout.session', $id, $param);
     }
 
+    /** The ID of a session, for a test that only has the address of its page. The server has another address, with the same end. */
+    public static function idIn(string $idOrUrl): string
+    {
+        return preg_match('#^https?://[^/]+/c/pay/([^/?\#]+)#', $idOrUrl, $match) === 1 ? $match[1] : $idOrUrl;
+    }
+
     /** The session that a test means, whichever account it belongs to. */
     private function open(string $id): Record
     {

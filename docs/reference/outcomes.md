@@ -22,6 +22,7 @@ Plan these first. They are used in order, and one that is never used fails the t
 | [A response that is lost](/guide/connection-problems#lost-responses) | `$stripe->nextConfirmation()->succeedsButLosesResponse()` |
 | [A request that never arrives](/guide/connection-problems#requests-that-never-arrive) | `$stripe->nextRequest()->losesConnectionBeforeSending()` |
 | [Too many requests](/guide/connection-problems#rate-limits) | `$stripe->nextRequest()->isRateLimited()` |
+| [Something that goes wrong at Stripe](/guide/connection-problems#errors-of-stripe) | `$stripe->nextRequest()->hasServerError()` |
 | [Automatic tax](/guide/invoices#automatic-tax) | `$stripe->chargesTax(20)` |
 | [An amount below Stripe's minimum](/guide/payments#minimum-amounts) | `$stripe->acceptsSmallAmounts()` |
 | [An endpoint the fake does not support](/guide/connection-problems#unsupported-endpoints) | `$stripe->respondTo('POST', '/v1/forwarding/requests', [...])` |
@@ -51,6 +52,8 @@ Your code makes no request for these, so it learns the result from a webhook or 
 | [Money that arrives](/guide/payments#payments-that-take-days) | `$stripe->lastPayment()->settles()` |
 | [Money that doesn't](/guide/payments#payments-that-take-days) | `$stripe->lastPayment()->failsToSettle()` |
 | [A refund that fails](/guide/refunds#refunds-that-fail-later) | `$stripe->lastRefund()->fails('lost_or_stolen_card')` |
+| [The number by which a refund can be traced](/guide/refunds#reference-numbers) | `$stripe->lastRefund()->getsReference()` |
+| [A new card from the bank](/guide/saved-cards#cards-that-the-bank-replaces) | `$stripe->renewCard($id, 4, 2031)` |
 | [An AI agent's token that expires](/guide/shared-payments#tokens-that-end-early) | `$stripe->sharedPaymentToken($id)->expires()` |
 | [A month that goes by, with all that is due](/guide/time) | `$stripe->timePasses('1 month')` |
 | [A renewal](/guide/subscriptions#renewals) | `$stripe->subscription($id)->renews()` |
@@ -59,6 +62,7 @@ Your code makes no request for these, so it learns the result from a webhook or 
 | [The end of a trial](/guide/subscriptions#trials) | `$stripe->subscription($id)->trialEnds()` |
 | [The end of a subscription](/guide/subscriptions#endings) | `$stripe->subscription($id)->ends()` |
 | [A disputed payment](/guide/disputes) | `$stripe->disputePayment($id)` |
+| [Every webhook in order](/guide/webhooks#sending-every-event) | `$stripe->deliverWebhooks(fn ($webhook) => ...)` |
 | [Money that can be paid out](/guide/balance) | `$stripe->fundsBecomeAvailable()` |
 | [A payout that arrives](/guide/balance#payouts) | `$stripe->payout($id)->arrives()` |
 

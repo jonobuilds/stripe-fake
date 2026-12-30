@@ -117,7 +117,7 @@ The server answers once your application has answered every webhook, including t
 
 ### Sending failed webhooks again
 
-Stripe sends a webhook again when your application does not answer with a 2xx status. Here that happens when your test says so. The answer is the same list as before:
+Stripe sends a webhook again when your application does not answer with a 2xx status. Here that happens while [time passes](/guide/time), up to three times, or when your test says so. The answer is the same list as before:
 
 ```bash
 curl -X POST http://127.0.0.1:12111/_fake/webhooks/retry -u sk_test_anything:
@@ -132,7 +132,7 @@ curl http://127.0.0.1:12111/v1/webhook_endpoints -u sk_test_anything: \
     -d url=http://localhost:3000/stripe/webhook -d "enabled_events[]=invoice.paid"
 ```
 
-With `connect=true` it gets the events of connected accounts instead of your own. An event destination can ask for thin events.
+With an `api_version`, the events have that version. With `connect=true` it gets the events of connected accounts instead of your own. An event destination can ask for thin events.
 
 ::: info Only near you
 The server sends webhooks to addresses on your computer and in its private network, such as another Docker container. An endpoint anywhere else can be registered, but nothing is sent to it, and `error` says why.

@@ -272,10 +272,21 @@ final class Accounts implements Endpoints
         return new Response(200, $account->toArray($version));
     }
 
+    /** The ID of your own account. */
+    public function ownId(): string
+    {
+        return (string) $this->ownRecord()->text('account');
+    }
+
+    private function ownRecord(): Record
+    {
+        return $this->library->onAnyAccount('platform', 'platform') ?? $this->library->add(new Record('platform', 'platform', null, ['account' => 'acct_'.substr(Id::make(''), 1, 16)]));
+    }
+
     /** Your own account. It leaves out what only your platform sees of a connected one. Checked in Stripe test mode on 2026-12-28. */
     private function platform(): Record
     {
-        $account = $this->library->onAnyAccount('platform', 'platform') ?? $this->library->add(new Record('platform', 'platform', null, ['account' => 'acct_'.substr(Id::make(''), 1, 16)]));
+        $account = $this->ownRecord();
 
         return new Record('account', (string) $account->text('account'), null, array_diff_key([
             ...$this->fields('US', 'standard'),

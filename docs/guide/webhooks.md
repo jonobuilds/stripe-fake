@@ -6,7 +6,26 @@ description: Find the event that Stripe would have sent, sign it, and send it to
 
 ## Introduction
 
-The fake records every event that Stripe would have sent, but in PHP it delivers none. In a test you take an event, sign it, and send it to your own webhook route. The [local server](/guide/local-server#receiving-webhooks) for other languages can send them by itself.
+The fake records every event that Stripe would have sent. In a test you send them to your own webhook route, all of them in order or one at a time. The [local server](/guide/local-server#receiving-webhooks) for other languages can send them by itself.
+
+## Sending every event <Badge type="info" text="Since 0.14.0" /> {#sending-every-event}
+
+Use the `deliverWebhooks` method to hand your application everything that happened since the last call, signed and in order. In a Laravel test:
+
+```php
+$stripe->deliverWebhooks(fn ($webhook) => $this->call('POST', '/stripe/webhook', server: [
+    'HTTP_STRIPE_SIGNATURE' => $webhook->signature,
+    'CONTENT_TYPE' => 'application/json',
+], content: $webhook->payload)->assertOk());
+```
+
+If your application calls Stripe while it handles a webhook, the events of that follow in the same call. When an assertion fails, the next call begins with the same event again.
+
+Name the events that your endpoint listens to if it does not get all of them:
+
+```php
+$stripe->deliverWebhooks($deliver, types: ['invoice.paid', 'customer.subscription.deleted']);
+```
 
 ## Sending an event to your application
 
@@ -48,6 +67,14 @@ $webhook = $event->signedWith('whsec_test');
 ::: info Older API versions
 Before API version 2024-10-28.acacia (stripe-php 16.2), both refund events are `charge.refund.updated`.
 :::
+
+## The version of your endpoint <Badge type="info" text="Since 0.14.0" /> {#the-version-of-your-endpoint}
+
+Events have the API version of stripe-php. A real endpoint has [a version of its own](https://docs.stripe.com/webhooks/versioning), which can be older. If yours is, say so:
+
+```php
+$stripe->webhooksHaveVersion('2025-03-31.basil');
+```
 
 ## Repeated events and other orders
 

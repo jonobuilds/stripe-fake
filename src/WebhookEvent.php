@@ -15,14 +15,29 @@ use stdClass;
  */
 final readonly class WebhookEvent
 {
-    /** @internal */
+    /**
+     * @internal
+     *
+     * @param  array<string, string>  $elsewhere  The body for webhook endpoints with another API version, by that.
+     */
     public function __construct(
         public string $type,
         /** The JSON body. */
         public string $payload,
         /** The connected account that it belongs to, or null for your own. */
         public ?string $account,
+        private array $elsewhere = [],
     ) {}
+
+    /**
+     * As an endpoint with this API version gets it.
+     *
+     * @internal
+     */
+    public function in(?string $version): self
+    {
+        return isset($this->elsewhere[(string) $version]) ? new self($this->type, $this->elsewhere[(string) $version], $this->account) : $this;
+    }
 
     /** @internal */
     public function decoded(): stdClass

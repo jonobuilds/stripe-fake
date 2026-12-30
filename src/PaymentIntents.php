@@ -546,12 +546,10 @@ final class PaymentIntents implements Deadlines, Endpoints
 
         $planned = $this->captures->take();
         if ($planned?->outcome === Outcome::IsRejected) {
-            if ($payment->amountReceived > 0) {
-                throw $params->unsupported('an authorisation that expires after a part of it was captured');
-            }
+            $wasTaken = $payment->amountReceived > 0;
             $this->events->afterwards(fn () => $this->expire($payment, $version)); // It expired by itself, before this request.
 
-            throw StripeError::authorisationExpired($payment, $version);
+            throw $wasTaken ? StripeError::alreadyCaptured($payment, $version) : StripeError::authorisationExpired($payment, $version);
         }
 
         $payment->mergeMetadata($metadata);
@@ -569,10 +567,18 @@ final class PaymentIntents implements Deadlines, Endpoints
     /**
      * Nobody took the money in time. Follows the documentation, because it cannot happen in test mode. In which order the events come is not documented.
      *
+     * After a part was captured, "Stripe releases any remaining funds and transitions the PaymentIntent to a succeeded state".
+     *
+     * @link https://docs.stripe.com/payments/multicapture
      * @link https://docs.stripe.com/changelog/basil/2025-03-31/remove-refund-from-partial-capture-and-payment-cancellation-flow
      */
     private function expire(PaymentIntent $payment, ApiVersion $version): void
     {
+        if ($payment->amountReceived > 0) {
+            $this->takePart($payment, 0, true);
+
+            return;
+        }
         $payment->expireAuthorisation($version);
         $this->release($payment);
         if ($payment->latestCharge !== null) {
@@ -1322,7 +1328,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         return $this->payments;
     }
 
-    /** Nobody paid a voucher in time, or took the money that is on hold. What happens after a part of it was taken is not documented, so such a payment stays as it is. */
+    /** Nobody paid a voucher in time, or took the money that is on hold. */
     public function deadlines(): array
     {
         $all = [];
@@ -1334,7 +1340,7 @@ final class PaymentIntents implements Deadlines, Endpoints
                     $this->announce($payment);
                 }];
             }
-            if ($payment->status === 'requires_capture' && $payment->amountReceived === 0 && $payment->latestCharge !== null) {
+            if ($payment->status === 'requires_capture' && $payment->latestCharge !== null) {
                 $all[] = [$payment->latestCharge->created + Charge::TIME_TO_CAPTURE, fn () => $this->expire($payment, $this->events->version())];
             }
         }

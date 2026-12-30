@@ -49,29 +49,32 @@ it('loses the response to a payment confirmed while being created', function () 
         ->and($this->fake->captured('gbp'))->toBe(10000);
 });
 
-it('makes one attempt and says so, however stripe-php is set to retry', function (bool $perClient) {
-    $supportsPerClient = version_compare(Stripe::VERSION, '17.0.0', '>=');
-    if ($perClient && ! $supportsPerClient) {
-        $this->markTestSkipped('This stripe-php has no max_network_retries setting per client.');
+it('gets the saved answer when stripe-php tries again', function (bool $perClient) {
+    if ($perClient && ! version_compare(Stripe::VERSION, '22.1.0', '>=')) {
+        $this->markTestSkipped('This stripe-php adds no idempotency key for the setting of one client.');
     }
     $perClient || Stripe::setMaxNetworkRetries(3);
     $client = $perClient ? new StripeClient(['api_key' => 'sk_test_x', 'max_network_retries' => 3]) : stripe();
     $this->fake->nextConfirmation()->succeedsButLosesResponse();
 
-    $error = thrownBy(fn () => $client->paymentIntents->create(confirmed()));
-    [$request] = $this->fake->requests();
+    $payment = $client->paymentIntents->create(confirmed());
+    [$request, $again] = $this->fake->requests();
 
-    expect($this->fake->requests())->toHaveCount(1)
-        ->and($error->getMessage())->toContain('one attempt')->toContain('up to 3 times')
+    expect($payment->status)->toBe('succeeded')
+        ->and($payment->getLastResponse()->headers['Idempotent-Replayed'])->toBe('true')
+        ->and($this->fake->timesCaptured())->toBe(1)
+        ->and($again->params)->toBe($request->params)
         ->and($request->configuredRetries)->toBe(3)
         ->and($request->idempotencyKey)->toBeNull()
-        ->and($request->wouldHaveAutomaticIdempotencyKey)->toBe(! $perClient || version_compare(Stripe::VERSION, '22.1.0', '>='));
+        ->and($request->wouldHaveAutomaticIdempotencyKey)->toBeTrue()
+        ->and(json_decode($this->fake->lastEvent('payment_intent.succeeded')->payload)->request->idempotency_key)->toMatch('/^[0-9a-f-]{36}$/');
 })->with(['set for all clients' => false, 'set on one client' => true]);
 
-it('does not mention retries when there would have been none', function () {
+it('does not try again without the setting', function () {
     $this->fake->nextConfirmation()->succeedsButLosesResponse();
 
-    expect(thrownBy(fn () => stripe()->paymentIntents->create(confirmed()))->getMessage())->not->toContain('attempt')
+    expect(thrownBy(fn () => stripe()->paymentIntents->create(confirmed()))->getMessage())->not->toContain('retried')
+        ->and($this->fake->requests())->toHaveCount(1)
         ->and($this->fake->requests()[0]->wouldHaveAutomaticIdempotencyKey)->toBeFalse();
 });
 
