@@ -7,8 +7,8 @@ namespace JonoBuilds\StripeFake;
 /**
  * An account is one of /v1 and one below /v2 at the same time, whichever of them made it. This says what one calls the fields of the other.
  *
- * Both directions come from Stripe test mode, checked on 2026-12-30 with an account that was made below /v2 and changed with /v1. Which configurations
- * an account from /v1 has follows its capabilities here, because Stripe did not make such an account available below /v2 while this was compared.
+ * Compared with Stripe test mode on 2026-12-30: an account that was made below /v2 and changed with /v1, and a standard, an express and a custom account
+ * and one with a controller that were made with /v1 and read below /v2.
  *
  * @internal
  *

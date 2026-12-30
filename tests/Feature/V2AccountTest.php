@@ -575,7 +575,6 @@ describe('one account in v1 and v2', function () {
         expect(thrownBy(fn () => stripe()->accounts->delete($customer))->getMessage())->toContain('must be closed by the v2/core/accounts/:id/close endpoint');
     });
 
-    // Not checked in Stripe test mode: Stripe did not make such an account available below /v2 within half an hour.
     it('uses an account made with v1 below v2', function () {
         $id = stripe()->accounts->create(['type' => 'custom', 'country' => 'GB', 'email' => 'sam@example.com', 'business_type' => 'individual', 'individual' => ['first_name' => 'Sam'], 'capabilities' => ['transfers' => ['requested' => true]], 'metadata' => ['a' => '1']])->id;
         $account = belowV2('get', "/v2/core/accounts/{$id}?".http_build_query(['include' => ALL_OF_ACCOUNT]));
@@ -593,6 +592,16 @@ describe('one account in v1 and v2', function () {
             ->and(stripe()->accounts->retrieve($id)->individual->first_name)->toBe('Kim')
             ->and(stripe()->customers->all()->data[0]->customer_account)->toBe($id);
     });
+
+    it('gives an account made with v1 the configurations that Stripe does', function (array $given, array $configurations, string $dashboard) {
+        $id = stripe()->accounts->create($given + ['country' => 'US'])->id;
+
+        expect(belowV2('get', "/v2/core/accounts/{$id}"))->toMatchArray(['applied_configurations' => $configurations, 'dashboard' => $dashboard]);
+    })->with([
+        'standard' => [['type' => 'standard'], ['merchant'], 'full'],
+        'express' => [['type' => 'express', 'capabilities' => ['card_payments' => ['requested' => true], 'transfers' => ['requested' => true]]], ['recipient', 'merchant'], 'express'],
+        'custom' => [['type' => 'custom', 'capabilities' => ['transfers' => ['requested' => true]]], ['recipient'], 'none'],
+    ]);
 
     it('uses a connected account that a test has', function () {
         $id = $this->fake->connectAccount()->id;

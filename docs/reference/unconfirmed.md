@@ -103,7 +103,6 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | Situation | What the fake answers | Why it is uncertain |
 | --- | --- | --- |
 | Accounts made with `/v1/accounts` | they follow the documentation, and a new account needs what the example in the API reference needs | the account used for the comparison can only make accounts below `/v2` |
-| Which configurations an account made with `/v1/accounts` has below `/v2` | `recipient` for `transfers`, and `merchant` for any other capability or a standard account | Stripe did not make such an account available below `/v2` within half an hour. Accounts made below `/v2` and changed with `/v1` were compared |
 | Application fees and transfers of subscriptions, invoices, Checkout, payment links and quotes, and of several captures | they follow the documentation | only payments, transfers, reversals and refunds were compared |
 | `transfer` and `application_fee` of an `automatic_async` charge | set as soon as the money is captured. With [`hasDelays()`](/reference/api/later#has-delays), they and the balance transaction come a minute later | Stripe adds them some time later. It promises the `charge.updated` event within an hour |
 | The `description` of an application fee in the balance | null | Stripe names your application and the connected account there |
