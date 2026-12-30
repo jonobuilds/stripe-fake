@@ -30,6 +30,8 @@ final readonly class Reports implements Deadlines, Endpoints
 
     private const QUERY = 'scheduled_query_run';
 
+    private const SAVED = 'sigma.sigma_api_query';
+
     private const PATH = '/v1/reporting/report_';
 
     /** The first moment that the fake has reports about: 2020-01-01. */
@@ -40,7 +42,7 @@ final readonly class Reports implements Deadlines, Endpoints
 
     private const YEAR = 365 * 86400;
 
-    public function __construct(private Library $library, private Events $events, private Files $files, private ReportContents $contents) {}
+    public function __construct(private Library $library, private Events $events, private Files $files, private ReportContents $contents, private Sigma $sigma) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -54,6 +56,15 @@ final readonly class Reports implements Deadlines, Endpoints
                 $this->library, $this->events, self::QUERY, '/v1/sigma/scheduled_query_runs', 'sqr', 'scheduled_query_run',
                 create: fn (array $given): array => $given, without: ['create'], called: 'scheduled query run',
             ))->routes(),
+            'POST /v1/sigma/saved_queries/{id}' => function (RecordedRequest $request, ApiVersion $version, string $id): Response {
+                $given = Input::read($request, $version, 'POST /v1/sigma/saved_queries/{id}');
+                $query = $this->library->record(self::SAVED, $id, $request->account()) ?? throw StripeError::noSuch(404, 'reportingqueryfile', $id, 'id');
+                foreach (array_intersect_key($given, ['name' => 1, 'sql' => 1]) as $name => $value) {
+                    $query->values[$name] = $value;
+                }
+
+                return new Response(200, $query->toArray($version));
+            },
             'GET '.self::PATH.'types' => function (RecordedRequest $request, ApiVersion $version): Response {
                 Input::read($request, $version, 'GET '.self::PATH.'types');
                 $types = array_map(fn (string $id): array => $this->type($id, $request->account())->toArray($version), array_keys(ReportTypes::ALL));
@@ -106,8 +117,9 @@ final readonly class Reports implements Deadlines, Endpoints
     }
 
     /** Sigma ran a query that someone scheduled in the dashboard. Without an error it has a result. */
-    public function runQuery(string $title, string $sql, string $csv, ?string $error): void
+    public function runQuery(string $title, string $sql, ?string $csv, ?string $error): void
     {
+        $csv ??= $error === null ? $this->sigma->run($sql, null) : '';
         $this->events->begin();
         $id = Id::make('sqr');
         $run = $this->library->add(new Record(self::QUERY, $id, null, [
@@ -121,6 +133,12 @@ final readonly class Reports implements Deadlines, Endpoints
         $this->events->afterwards(function () use ($run): void {
             $this->events->record('sigma.scheduled_query_run.created', $run);
         });
+    }
+
+    /** Someone saved a query in the dashboard. */
+    public function saveQuery(string $name, string $sql): string
+    {
+        return $this->library->add(new Record(self::SAVED, Id::make('qry'), null, ['name' => $name, 'sql' => $sql]))->id;
     }
 
     /**

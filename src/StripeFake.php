@@ -215,7 +215,7 @@ final class StripeFake
         $issuedPurchases = new IssuedPurchases($library, $events, $issuedMoney, $issuingRules, $exchangeRates);
         $climate = new Climate($library, $events, $balance);
         $connections = new FinancialConnections($library, $events, $vault);
-        $reports = new Reports($library, $events, $files, new ReportContents($library, new TaxEntries($library, $exchangeRates)));
+        $reports = new Reports($library, $events, $files, new ReportContents($library, $taxEntries = new TaxEntries($library, $exchangeRates)), new Sigma($library, $accounts, $taxEntries));
         $terminalUpdates = new TerminalUpdates($library, $events);
         $readerActions = new ReaderActions($library, $events, $paymentIntents, $setupIntents, $refunds);
         $timePassing = new TimePassing($library, $vault, $billing, $renewals, $schedules, $events);
@@ -1037,14 +1037,26 @@ final class StripeFake
      *
      * @link https://docs.stripe.com/sigma/scheduled-queries
      *
-     * @param  string  $csv  What it found. The file says how large it is, but the fake does not serve what is in it.
+     * @param  string|null  $csv  What it found. Without it, the fake runs the query on what happened in the test, which needs the PHP extension sqlite3.
      * @param  string|null  $error  Why it failed.
      */
-    public function runScheduledQuery(string $title, string $sql, string $csv = '', ?string $error = null): WebhookEvent
+    public function runScheduledQuery(string $title, string $sql, ?string $csv = null, ?string $error = null): WebhookEvent
     {
         $this->reports->runQuery($title, $sql, $csv, $error);
 
         return $this->events->last('sigma.scheduled_query_run.created');
+    }
+
+    /**
+     * Someone saved a query of Sigma in the dashboard, so that your application can change it.
+     *
+     * @link https://docs.stripe.com/api/sigma/saved_query/update
+     *
+     * @return string The ID of the query.
+     */
+    public function hasSavedQuery(string $name, string $sql): string
+    {
+        return $this->reports->saveQuery($name, $sql);
     }
 
     /** What Stripe finds out about someone who has a card that your application issued. */

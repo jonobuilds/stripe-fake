@@ -209,7 +209,7 @@ final readonly class TaxEntries
             }
             $shipping = $transaction->map('shipping_cost');
             if ($shipping !== []) {
-                $rows[] = [...$this->external($shipping, $common, (string) $transaction->text('currency'), $address), 'quantity' => null, 'quantity_decimal' => null];
+                $rows[] = [...$this->external($shipping, $common, (string) $transaction->text('currency'), $address), 'quantity' => null, 'quantity_decimal' => null, '_isShipping' => true];
             }
         }
 
@@ -236,6 +236,7 @@ final readonly class TaxEntries
             'quantity' => $line['quantity'] ?? null,
             'tax_code' => $line['tax_code'] ?? null,
             '_line' => $line['id'] ?? null,
+            '_lineMetadata' => $line['metadata'] ?? [],
         ], $currency, is_int($amount) ? $amount : 0, is_int($tax) ? $tax : 0, $line['tax_behavior'] === 'inclusive', is_string($line['_reason'] ?? null) ? $line['_reason'] : 'standard_rated', [
             'country' => $country, 'jurisdiction' => Tax::countryName($country), 'jurisdiction_level' => 'country', 'percentage' => is_numeric($rate) ? (float) $rate : 0.0, 'tax_type' => $line['_type'] ?? 'vat',
         ]);
@@ -369,7 +370,7 @@ final readonly class TaxEntries
             'customer_id' => self::word($of, 'customer'),
             'customer_name' => self::word($entered, 'name') ?? self::word($customer, 'name'),
             'customer_shipping_address_country' => Tree::get($customer, 'shipping.address.country'),
-            'customer_tax_id' => Tree::get($entered, 'tax_ids.0.value'),
+            'customer_tax_id' => $taxId = Tree::get($entered, 'tax_ids.0.value'),
             'customer_taxability_override' => ['exempt' => 'customer_exempt', 'reverse' => 'reverse_charge'][self::word($entered, 'tax_exempt') ?? ''] ?? 'none',
             'effective_at' => $at,
             'id' => $id,
@@ -381,6 +382,8 @@ final readonly class TaxEntries
             'type' => $type,
             '_payment_metadata' => $payment === null ? [] : Tree::map(Library::plain($payment), 'metadata'),
             '_state' => $sentTo['state'] ?? '',
+            '_taxIdCountry' => $taxId === null ? null : Tree::get($entered, 'address.country'),
+            '_taxIdType' => Tree::get($entered, 'tax_ids.0.type'),
             '_type' => 'transaction',
             ...self::address('origin_resolved_address', $office),
             ...self::address('destination_resolved_address', $sentTo),

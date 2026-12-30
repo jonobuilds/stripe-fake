@@ -249,7 +249,7 @@ final class SigmaTables
     /** @var array<string, list<array<string, mixed>>> */
     private array $found = [];
 
-    public function __construct(private readonly Library $library, private readonly ?string $account, private readonly string $merchant) {}
+    public function __construct(private readonly Library $library, private readonly ?string $account, private readonly string $merchant, private readonly SigmaTax $tax) {}
 
     /**
      * The rows of a table with these columns, by name.
@@ -261,7 +261,7 @@ final class SigmaTables
     {
         $isMetadata = str_ends_with($table, '_metadata');
         $rows = [];
-        foreach ($isMetadata ? $this->metadata($table, $columns) : $this->contents($table) as $row) {
+        foreach (str_starts_with($table, 'tax_transaction') ? $this->tax->rows($table) : ($isMetadata ? $this->metadata($table, $columns) : $this->contents($table)) as $row) {
             $flat = self::flat($row);
             $values = [];
             foreach ($columns as $name => $type) {
