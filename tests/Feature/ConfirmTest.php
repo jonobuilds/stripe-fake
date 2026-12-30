@@ -3,7 +3,6 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\CardException;
@@ -236,18 +235,18 @@ it('cannot use a payment method for another payment without a customer', functio
         ->and(StripeFake::finish())->toBe([]);
 });
 
-it('stops the test for a value of allow_redirects that it does not know', function () {
+it('refuses a value of allow_redirects that does not exist', function () {
     $params = ['amount' => 100, 'currency' => 'gbp', 'automatic_payment_methods' => ['enabled' => true, 'allow_redirects' => 'nevr']];
 
-    expect(thrownBy(fn () => stripe()->paymentIntents->create($params)))->toBeInstanceOf(UnsupportedRequest::class);
-    expect(StripeFake::finish())->toHaveCount(1)->{0}->toContain('nevr');
+    expect(refusal(fn () => stripe()->paymentIntents->create($params)))->toBe([400, null, 'automatic_payment_methods[allow_redirects]']);
 });
 
-it('stops the test for a Stripe test card that it does not model', function () {
+it('refuses a card that does not exist, and names the test cards', function () {
     $error = thrownBy(fn () => stripe()->paymentIntents->create(confirmed('pm_card_visa_debit_unknownThing')));
 
-    expect($error)->toBeInstanceOf(UnsupportedRequest::class)
-        ->and(StripeFake::finish())->toHaveCount(1);
+    expect($error)->toBeInstanceOf(InvalidRequestException::class)
+        ->and($error->getStripeCode())->toBe('resource_missing')
+        ->and($error->getMessage())->toContain('pm_card_visa');
 });
 
 // https://docs.stripe.com/error-codes and https://docs.stripe.com/currencies#minor-units

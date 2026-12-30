@@ -48,6 +48,9 @@ final class ChargeLimits
         'xpf' => '# Fr', 'yer' => '# ﷼', 'zar' => 'R#', 'zmw' => '# ZK',
     ];
 
+    /** The other currencies that Stripe takes. */
+    private const WITHOUT_SIGN = ['bhd', 'btn', 'eek', 'ghs', 'jod', 'kwd', 'ltl', 'lvl', 'mro', 'omr', 'sll', 'svc', 'tnd', 'usdc', 'vef'];
+
     /** Those without a smaller unit. */
     private const WHOLE = ['bif', 'clp', 'djf', 'gnf', 'jpy', 'kmf', 'krw', 'mga', 'pyg', 'rwf', 'vnd', 'vuv', 'xaf', 'xof', 'xpf'];
 
@@ -190,6 +193,12 @@ final class ChargeLimits
     public static function places(string $currency): int
     {
         return in_array($currency, self::WHOLE, true) ? 0 : 2;
+    }
+
+    /** Checked in Stripe test mode on 2026-12-30. */
+    public static function isCurrency(string $code): bool
+    {
+        return self::hasSign($code) || in_array($code, self::WITHOUT_SIGN, true);
     }
 
     public static function hasSign(string $currency): bool

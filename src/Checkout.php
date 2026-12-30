@@ -708,13 +708,14 @@ final class Checkout implements Deadlines, Endpoints
         $isInvoiced = ($cart->data('invoice_creation')['enabled'] ?? false) === true;
         $usage = $mode === 'payment' ? $cart->data('payment_intent_data')['setup_future_usage'] ?? null : 'off_session';
         $usage = is_string($usage) ? $usage : null;
-        if (! $isAccount && $usage !== null && ! RedirectMethods::isSavedOtherwise($type) && (! in_array($usage, RedirectMethods::usages($type), true) || ($mode === 'subscription' && ! RedirectMethods::paysSubscriptions($type)))) {
+        if (! $isAccount && $usage !== null && ! RedirectMethods::isUnknown($type, $usage) && (! in_array($usage, RedirectMethods::usages($type), true) || ($mode === 'subscription' && ! RedirectMethods::paysSubscriptions($type)))) {
             throw new StripeFakeException("The page of the Checkout Session {$session->id} does not have the payment method type {$type}, because it cannot be saved for later payments ".($mode === 'subscription' ? 'by subscriptions.' : "with {$usage}."));
         }
         $problem = match (true) {
             $isAccount && TestBankAccounts::isUnverified($name) => 'an account that waits for microdeposits',
             $type === PaymentTypes::ACSS => 'payment_method_options for its mandate',
-            ! $isAccount && $usage !== null && RedirectMethods::isSavedOtherwise($type) => 'a mandate of its own',
+            ! $isAccount && $usage !== null && RedirectMethods::isUnknown($type, $usage) => 'setup_future_usage=on_session, which Stripe does not document,',
+            RedirectMethods::isRefused($type) => 'a payment method that Stripe has discontinued',
             $isAccount && $isInvoiced => 'invoice_creation',
             default => null,
         };
@@ -1100,7 +1101,7 @@ final class Checkout implements Deadlines, Endpoints
         if ($card !== null) {
             if (RedirectMethods::isKnown($card->type())) { // The customer agrees to it on the page of the provider.
                 $card->isApproved = true;
-                $card->mandate = Id::make('mandate');
+                $card->mandate = RedirectMethods::hasMandate($card->type()) ? Id::make('mandate') : null;
                 $card->setUpFor = 'off_session';
             }
             $this->inside->call('POST /v1/payment_methods/{id}/attach', ['customer' => $customer->id], $session->account, $cart->version, $card->id);

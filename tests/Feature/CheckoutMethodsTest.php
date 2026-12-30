@@ -109,7 +109,6 @@ it('says what a page does not have', function (Closure $open, string $method, st
     'another currency' => [fn () => pageFor([]), 'pm_sepaDebit_success_de', 'eur'],
     'something unknown' => [fn () => pageFor([]), 'pm_bacsDebit_nope', 'pm_bacsDebit_nope'],
     'EPS for a plan' => [fn () => planPageFor(['card', 'eps']), 'eps', 'by subscriptions'],
-    'Boleto for a plan' => [fn () => planPageFor(['card', 'boleto']), 'boleto', 'mandate'],
     'an invoice by direct debit' => [fn () => pageFor(['bacs_debit'], extra: ['customer' => customer(), 'invoice_creation' => ['enabled' => true]]), 'pm_bacsDebit_success', 'invoice_creation'],
 ]);
 

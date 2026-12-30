@@ -3,7 +3,6 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\IdempotencyException;
@@ -75,8 +74,7 @@ it('reads a currency in capitals', function () {
 
     expect(stripe()->paymentIntents->retrieve($id)->currency)->toBe('gbp')
         ->and(stripe()->paymentIntents->update($id, ['amount' => 50, 'currency' => 'JPY'])->currency)->toBe('jpy')
-        ->and(thrownBy(fn () => stripe()->paymentIntents->create(['amount' => 1000, 'currency' => 'Gb'])))->toBeInstanceOf(UnsupportedRequest::class);
-    StripeFake::finish();
+        ->and(refusal(fn () => stripe()->paymentIntents->create(['amount' => 1000, 'currency' => 'Gb'])))->toBe([400, null, 'currency']);
 });
 
 it('writes the limit in the currency of the request on every endpoint', function (string $currency, array $few, string $least, int $many, string $most) {

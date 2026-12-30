@@ -64,6 +64,7 @@ final class TestBankAccounts
 
     /** The last four digits, and why a debit fails days later. */
     private const ACCOUNTS = [
+        'pm_usBankAccount' => ['6789', null],
         'pm_usBankAccount_success' => ['6789', null],
         self::UNVERIFIED => ['6661', null],
         'pm_usBankAccount_accountClosed' => ['1113', 'account_closed'],

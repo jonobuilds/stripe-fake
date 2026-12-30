@@ -47,6 +47,9 @@ final class PaymentMethod
     /** The most that a payment without the customer may take, when the mandate has a limit that Stripe keeps to. */
     public ?int $mandateLimit = null;
 
+    /** Whether each payment has to take exactly that. */
+    public bool $isMandateFixed = false;
+
     /** The bank account that Stripe saved instead of it, as for iDEAL. */
     public ?string $generatedAccount = null;
 

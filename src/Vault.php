@@ -54,7 +54,7 @@ final class Vault
             return null;
         }
         if ($id === '') {
-            throw $params->unsupported('an empty customer');
+            throw StripeError::emptyParameter($params->name('customer')); // Checked in Stripe test mode on 2026-12-30.
         }
         $customer = $this->customer($id, $account);
 
@@ -114,12 +114,50 @@ final class Vault
             throw StripeError::refusedValue('A payment method of type link cannot be made directly. The customer uses Link on a page of Stripe or with Stripe.js.'); // Checked in Stripe test mode on 2026-12-30.
         }
         $details = (new BillingDetails)->with($params, hasTaxId: in_array($type, ['boleto', 'pix'], true));
+        if ($type === 'boleto' && $params->has($type)) {
+            $details = $details->withTaxId($params->nested($type, ['tax_id'])->required('tax_id'));
+        }
         RedirectMethods::ensureDetails($type, $details, $params);
         $details = $type === 'pix' ? $details->withDigits() : $details;
         $bank = $type === 'fpx' ? $params->nested('fpx', ['bank'])->required('bank') : null;
+        if ($type === 'sofort') { // Checked in Stripe test mode on 2026-12-30.
+            $given = $params->has($type) ? $params->nested($type, ['country']) : throw StripeError::missingParameter($params->name($type));
+            $bank = $given->required('country');
+            if (! in_array($bank, RedirectMethods::SOFORT, true)) {
+                throw StripeError::refusedValue('sofort is for accounts in '.implode(', ', RedirectMethods::SOFORT).'.', $given->name('country'));
+            }
+        }
         $method = $this->makeCard($type, $account);
         $method->bank = $bank;
+        $method->holder = $type === 'payto' ? self::payTo($params) : null;
         $method->billingDetails = $details;
+
+        return $method;
+    }
+
+    /**
+     * How a customer in Australia is found: by a PayID, or by one of Stripe's test accounts.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/payto#test-your-integration
+     *
+     * @return array<string, string|null>
+     */
+    private static function payTo(Parameters $params): array
+    {
+        $given = $params->nested('payto', ['account_number', 'bsb_number', 'pay_id']);
+        $number = $given->string('account_number');
+        if ($number !== null && ! in_array($number, ['000123456', '222222227', '333333335', '333333337', '444444447', '666666667'], true)) {
+            throw $given->unsupported('an account number that is none of https://docs.stripe.com/billing/subscriptions/payto#test-your-integration');
+        }
+
+        return ['bsb_number' => $given->string('bsb_number'), 'last4' => $number === null ? null : substr($number, -4), 'pay_id' => $given->string('pay_id')];
+    }
+
+    /** The cash that a customer has with Stripe. */
+    public function makeCash(?string $account, Parameters $params): PaymentMethod
+    {
+        $method = $this->makeCard(PaymentTypes::CASH, $account);
+        $method->billingDetails = (new BillingDetails)->with($params);
 
         return $method;
     }
@@ -208,9 +246,6 @@ final class Vault
         if (TestCards::isKnown($id) || TestBankAccounts::isKnown($id)) {
             return $this->makeCard($id, $account);
         }
-        if (preg_match('/^pm_(?!card_|usBankAccount_|bacsDebit_|sepaDebit_|acssDebit_|auBecsDebit_|nzBankAccount_)/', $id) !== 1) {
-            throw $params->unsupported("the payment method '{$id}'");
-        }
         $card = $this->card($id);
 
         return $card?->account === $account && $card !== null ? $card : throw StripeError::noSuchPaymentMethod($id, $isInPath);
@@ -269,7 +304,7 @@ final class Vault
             throw StripeError::refusedValue("A payment method of type {$card->type()} cannot be attached to a customer. Attach the card that was generated from it.");
         }
         if ($card->type() === PaymentTypes::CASH) {
-            throw $params->unsupported('attaching a payment method for customer_balance');
+            throw StripeError::refusedValue('A payment method of type customer_balance cannot be attached to a customer, because their cash belongs to them already.'); // Checked in Stripe test mode on 2026-12-30.
         }
         // Checked in Stripe test mode on 2026-12-30.
         if (RedirectMethods::isKnown($card->type()) && $card->setUpFor === null && ! RedirectMethods::isAttachedDirectly($card->type())) {

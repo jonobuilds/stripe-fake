@@ -872,7 +872,7 @@ final readonly class Subscriptions implements Endpoints
 
             throw match (true) {
                 $type === PaymentTypes::CASH, RedirectMethods::paysOnlySent($type) => StripeError::refusedValue("What is charged automatically cannot be paid by {$type}. Use collection_method=send_invoice.", $name),
-                ! RedirectMethods::isKnown($type) || RedirectMethods::isSavedOtherwise($type) => $params->unsupported("payment_settings[payment_method_types][]={$type}"),
+                ! RedirectMethods::isKnown($type) => $params->unsupported("payment_settings[payment_method_types][]={$type}"),
                 default => StripeError::refusedValue("The payment method type {$type} does not pay invoices.", "{$name}[{$place}]"),
             };
         }

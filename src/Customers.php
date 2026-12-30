@@ -209,6 +209,8 @@ final readonly class Customers implements Endpoints
             $address[$line] = is_string($value) ? ($value === '' ? null : $value) : throw $params->unsupported("a nested value for address[{$line}]");
         }
 
+        $address['country'] = preg_match('/^[a-z]{2}$/', $address['country'] ?? '') === 1 ? strtoupper($address['country']) : $address['country']; // Checked in Stripe test mode on 2026-12-30.
+
         return $address;
     }
 
@@ -246,9 +248,11 @@ final readonly class Customers implements Endpoints
             return null;
         }
         // The same name twice in one request means the same card. Checked in Stripe test mode on 2026-12-28.
-        $card = is_string($given) ? $this->vault->card($attached[$given] ?? $given) : null;
+        $id = is_string($given) ? $given : throw $params->unsupported('a nested value for invoice_settings[default_payment_method]');
+        // A test card is a new one, which no customer has yet. Checked in Stripe test mode on 2026-12-30.
+        $card = $this->vault->card($attached[$id] ?? $id) ?? (TestCards::isKnown($id) || TestBankAccounts::isKnown($id) ? $this->vault->makeCard($id, $customer->account) : null);
         if ($card === null) {
-            throw $params->unsupported('invoice_settings[default_payment_method] with anything but the ID of an existing card');
+            throw StripeError::noSuchPaymentMethod($id, param: 'invoice_settings[default_payment_method]');
         }
         PaymentIntents::ensurePaysInvoices($card, $params);
         if ($card->customer !== $customer->id) {

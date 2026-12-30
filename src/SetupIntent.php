@@ -48,6 +48,9 @@ final class SetupIntent
     /** What the customer agreed to, when a bank account is saved. */
     public ?string $mandate = null;
 
+    /** @var array<string, mixed>|null How the customer agreed to it, when the request said so. */
+    public ?array $acceptance = null;
+
     /** The subscription that needs this card. */
     public ?Subscription $subscription = null;
 

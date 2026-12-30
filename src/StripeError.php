@@ -799,6 +799,11 @@ final class StripeError extends Exception
         return self::invalidRequest(400, "{$kind}_intent_invalid_parameter", "The payment method type {$type} is not switched on in your Stripe account.", 'payment_method_types');
     }
 
+    public static function unknownType(string $type, string $kind, string $param): self
+    {
+        return self::invalidRequest(400, "{$kind}_intent_invalid_parameter", "The payment method type {$type} is not one that a {$kind} takes.", $param);
+    }
+
     public static function allTypesSwitchedOff(?string $param = null): self
     {
         return self::invalidRequest(400, null, 'None of the types in allowed_payment_method_types is switched on in your Stripe account.', $param);

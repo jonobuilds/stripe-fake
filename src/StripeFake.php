@@ -174,6 +174,8 @@ final class StripeFake
         $periods = new Periods($catalogue);
         $planChanges = new PlanChanges($vault, $catalogue, $periods, $billing, $paymentIntents, $discounts, $events);
         $library->shelve('charge', fn (?string $account): array => $paymentIntents->charges($account) + $transfers->received($account));
+        $mandates = new Mandates($vault, $paymentIntents, $setupIntents);
+        $library->shelve('mandate', $mandates->all(...));
         $library->shelve('customer', $vault->customers(...));
         $library->shelve('discount', $discounts->all(...));
         $library->shelve('invoice', $billing->invoices(...));
@@ -272,6 +274,7 @@ final class StripeFake
             $entitlements,
             $cash,
             new BankTransfers($cash, $paymentIntents, $events),
+            $mandates,
             new Microdeposits($paymentIntents, $setupIntents, $vault),
             new IncrementalAuthorization($paymentIntents, $events),
             new DirectCharges($library, $vault),

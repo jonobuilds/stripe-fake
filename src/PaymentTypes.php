@@ -93,7 +93,7 @@ final readonly class PaymentTypes
     /** @return list<string> What a payment can be made with. */
     public static function known(): array
     {
-        return [self::CARD, self::PRESENT, self::INTERAC, ...self::debits(), self::CASH, ...RedirectMethods::types()];
+        return [self::CARD, self::PRESENT, self::INTERAC, ...self::debits(), self::CASH, ...array_filter(RedirectMethods::types(), fn (string $type): bool => ! RedirectMethods::isGone($type))];
     }
 
     /** @return list<string>|null The currencies that a type takes, or null for any. */
@@ -129,14 +129,17 @@ final readonly class PaymentTypes
         if ($name === null) {
             return (new self)->with($params);
         }
-        $types = $params->strings($name);
+        $types = $params->isEmpty($name) ? [] : array_values(array_unique($params->strings($name)));
+        if ($types === []) {
+            throw StripeError::emptyParameter($name); // Checked in Stripe test mode on 2026-12-30, like the unknown types.
+        }
         foreach ($types as $type) {
-            if (! in_array($type, $supported, true)) {
+            if ($type === 'custom') {
                 throw $params->unsupported("{$name}[]={$type}");
             }
-        }
-        if ($types === [] || (in_array(self::CASH, $types, true) && count($types) > 1)) {
-            throw $params->unsupported($types === [] ? "an empty {$name}" : "{$name} with customer_balance and another type");
+            if (! in_array($type, $supported, true)) {
+                throw StripeError::unknownType($type, $kind, $name);
+            }
         }
 
         // Checked in Stripe test mode on 2026-12-30.
@@ -193,9 +196,11 @@ final readonly class PaymentTypes
                 foreach (array_diff(RedirectMethods::optionNames($type), ['on_demand', 'subscriptions']) as $name) { // Stripe does not show what these tell Klarna.
                     if ($name === 'mandate_options') {
                         if ($options->has($name)) {
-                            $wanted[$type][$name] = self::mandate($options->nested($name, $type === 'pix'
-                                ? ['amount', 'amount_includes_iof', 'amount_type', 'currency', 'end_date', 'payment_schedule', 'reference', 'start_date']
-                                : ['amount', 'amount_type', 'description', 'end_date']), $type === 'upi');
+                            $wanted[$type][$name] = self::mandate($options->nested($name, match ($type) {
+                                'payto' => ['amount', 'amount_type', 'end_date', 'payment_schedule', 'payments_per_period', 'purpose', 'start_date'],
+                                'pix' => ['amount', 'amount_includes_iof', 'amount_type', 'currency', 'end_date', 'payment_schedule', 'reference', 'start_date'],
+                                default => ['amount', 'amount_type', 'description', 'end_date'],
+                            }), $type === 'upi');
                         }
 
                         continue;
@@ -210,6 +215,12 @@ final readonly class PaymentTypes
         }
 
         return new self($this->types, $this->namedBy, array_map(fn (array $one): array => array_filter($one, fn (mixed $value): bool => $value !== null), $wanted), $this->allowed);
+    }
+
+    /** With the options that were sent before the types changed. */
+    public function remembering(self $earlier): self
+    {
+        return new self($this->types, $this->namedBy, $earlier->wanted, $this->allowed);
     }
 
     /**
@@ -259,10 +270,10 @@ final readonly class PaymentTypes
     private static function mandate(Parameters $given, bool $endsAtTime): array
     {
         $shown = [];
-        foreach (['amount', 'amount_includes_iof', 'amount_type', 'currency', 'description', 'end_date', 'payment_schedule', 'reference', 'start_date'] as $name) {
+        foreach (['amount', 'amount_includes_iof', 'amount_type', 'currency', 'description', 'end_date', 'payment_schedule', 'payments_per_period', 'purpose', 'reference', 'start_date'] as $name) {
             if ($given->has($name)) {
                 $value = $given->string($name);
-                $shown[$name] = $name === 'amount' || ($name === 'end_date' && $endsAtTime) ? (int) $value : $value;
+                $shown[$name] = $name === 'amount' || $name === 'payments_per_period' || ($name === 'end_date' && $endsAtTime) ? (int) $value : $value;
             }
         }
 
@@ -330,6 +341,40 @@ final readonly class PaymentTypes
         return is_array($transfer) && is_string($transfer['type'] ?? null) ? $transfer['type'] : null;
     }
 
+    /** Where the account is that the customer sends euros to, or null for the usual one. */
+    public function transferCountry(): ?string
+    {
+        $transfer = $this->wanted[self::CASH]['bank_transfer'] ?? null;
+        $country = is_array($transfer) && is_array($transfer['eu_bank_transfer'] ?? null) ? $transfer['eu_bank_transfer']['country'] ?? null : null;
+
+        return is_string($country) ? $country : null;
+    }
+
+    /** Checked in Stripe test mode on 2026-12-30. */
+    public function ensureSaves(?string $usage): void
+    {
+        if ($usage !== null && in_array(self::CASH, $this->types, true)) {
+            throw StripeError::refusedValue('setup_future_usage does not go together with the payment method type customer_balance.');
+        }
+    }
+
+    /**
+     * The type of a payment method that a request describes.
+     *
+     * @param  list<string>  $others  Besides cards, bank accounts and what the customer uses somewhere else.
+     */
+    public static function ofMethod(Parameters $params, array $others = []): ?string
+    {
+        $type = $params->string('type');
+        if ($type === null || in_array($type, [self::CARD, ...$others, ...self::debits(), ...RedirectMethods::types()], true)) {
+            return $type;
+        }
+
+        throw in_array($type, ['custom', 'stripe_balance', 'vipps'], true)
+            ? $params->unsupported("{$params->name('type')}={$type}")
+            : StripeError::refusedValue("There is no payment method type '{$type}' to make.", $params->name('type')); // Checked in Stripe test mode on 2026-12-30.
+    }
+
     /** What Stripe refuses as soon as a payment names a type. */
     public function ensureFor(Parameters $params, string $currency, string $captureMethod, ?string $customer): void
     {
@@ -338,9 +383,9 @@ final readonly class PaymentTypes
             if ($this->namedBy === 'allowed_payment_method_types' && count($this->types) > 1 && $currencies !== null && ! in_array($currency, $currencies, true)) {
                 throw $params->unsupported("{$type} with {$currency}, which Stripe then leaves out by itself,");
             }
-            self::ensureTakes($type, $currency, count($this->types) === 1 ? $captureMethod : 'automatic');
+            self::ensureTakes($type, $currency, count($this->types) === 1 || $type === self::CASH ? $captureMethod : 'automatic');
         }
-        if ($this->types !== [self::CASH]) {
+        if (! in_array(self::CASH, $this->types, true)) {
             return;
         }
         if ($customer === null) {
@@ -357,7 +402,7 @@ final readonly class PaymentTypes
     {
         $shown = [];
         foreach ($this->types as $type) {
-            if ($isSetup && in_array($type, ['pix', 'upi'], true)) { // Checked in Stripe test mode on 2026-12-30.
+            if ($isSetup && in_array($type, ['pix', 'sofort', 'upi'], true)) { // Checked in Stripe test mode on 2026-12-30.
                 $shown += isset($this->wanted[$type]['mandate_options']) ? [$type => ['mandate_options' => $this->wanted[$type]['mandate_options']]] : [];
 
                 continue;
@@ -442,7 +487,7 @@ final readonly class PaymentTypes
     private function transfer(Parameters $given): array
     {
         if ($given->oneOf('funding_type', ['bank_transfer']) === null) {
-            return $given->has('bank_transfer') ? throw $given->unsupported($given->name('bank_transfer').' without funding_type') : [];
+            return $given->has('bank_transfer') ? throw StripeError::refusedValue('A bank transfer needs payment_method_options[customer_balance][funding_type]=bank_transfer.') : []; // Checked in Stripe test mode on 2026-12-30.
         }
         $transfer = $given->nested('bank_transfer', ['eu_bank_transfer', 'type']);
         $type = $transfer->oneOf('type', CashBalances::transferTypes())
@@ -454,8 +499,11 @@ final readonly class PaymentTypes
             throw StripeError::missingParameter($transfer->name('eu_bank_transfer'));
         }
         $country = $transfer->nested('eu_bank_transfer', ['country']);
-        $country->required('country');
+        $code = $country->required('country');
+        if (! in_array($code, CashBalances::COUNTRIES, true)) {
+            throw StripeError::refusedValue('The account for an eu_bank_transfer can be in '.implode(', ', CashBalances::COUNTRIES).'.', $country->name('country')); // Checked in Stripe test mode on 2026-12-30.
+        }
 
-        return ['bank_transfer' => ['eu_bank_transfer' => ['country' => $country->oneOf('country', ['DE'])], 'type' => $type], 'funding_type' => 'bank_transfer'];
+        return ['bank_transfer' => ['eu_bank_transfer' => ['country' => $code], 'type' => $type], 'funding_type' => 'bank_transfer'];
     }
 }

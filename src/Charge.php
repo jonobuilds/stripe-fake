@@ -51,7 +51,16 @@ final class Charge
 
     private readonly PaymentMethod $card;
 
-    private readonly string $mandate;
+    public readonly string $mandate;
+
+    /** The mandate from an earlier setup, when the request named it. */
+    public readonly ?string $savedMandate;
+
+    /** @var array<string, mixed>|null How the customer agreed to it. */
+    public readonly ?array $acceptance;
+
+    /** Whether they agreed to this payment only. */
+    public readonly bool $isAgreedOnce;
 
     /** Whether the application may still raise what the bank holds. @link https://docs.stripe.com/payments/incremental-authorization */
     public readonly bool $mayIncrease;
@@ -130,7 +139,10 @@ final class Charge
         private readonly bool $isDelayed = false,
     ) {
         $this->id = Id::make(PaymentTypes::isCard($card->type()) ? 'ch' : 'py');
-        $this->mandate = Id::make('mandate');
+        $this->savedMandate = $payment->mandate;
+        $this->mandate = $payment->mandate ?? Id::make('mandate');
+        $this->acceptance = $payment->acceptance;
+        $this->isAgreedOnce = $payment->acceptance !== null && $payment->setupFutureUsage === null;
         $this->created = Clock::now();
         $this->balanceTransaction = Id::make('txn');
         $this->amount = $payment->amount;
@@ -198,6 +210,11 @@ final class Charge
     public function wasCaptured(): void
     {
         $this->statementDescriptorSuffix = $this->payment->statementDescriptorSuffix;
+    }
+
+    public function method(): PaymentMethod
+    {
+        return $this->card;
     }
 
     public function testCard(): string
@@ -468,6 +485,8 @@ final class Charge
             RedirectMethods::isKnown($this->type()) => [null, null, $reason === null ? null : ''],
             default => [null, null, $this->failure['network_decline_code'] ?? null],
         };
+
+        $reason = $reason === 'payment_method_not_available' ? 'generic_decline' : $reason; // Checked in Stripe test mode on 2026-12-30.
 
         return [
             'network_status' => $reason === null ? 'approved_by_network' : 'declined_by_network',

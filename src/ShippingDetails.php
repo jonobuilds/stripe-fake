@@ -61,7 +61,7 @@ final class ShippingDetails
         $lines = [];
         foreach ($names as $name) {
             $value = $given->string($name);
-            $lines[$name] = $value === '' ? null : $value;
+            $lines[$name] = $value === '' ? null : ($name === 'country' && $value !== null ? strtoupper($value) : $value); // Checked in Stripe test mode on 2026-12-30.
         }
 
         return $lines;

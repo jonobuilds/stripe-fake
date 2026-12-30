@@ -38,6 +38,15 @@ final class PaymentIntent
 
     public ?int $canceledAt = null;
 
+    /** @var array<string, mixed>|null How the customer agreed to a debit, when the request said so. */
+    public ?array $acceptance = null;
+
+    /** The mandate that a request named. */
+    public ?string $mandate = null;
+
+    /** Since when it waits for a bank transfer. */
+    public ?int $waitsSince = null;
+
     /** Since when a saved payment method such as Pix is being charged. */
     public ?int $processingSince = null;
 
@@ -262,6 +271,7 @@ final class PaymentIntent
         $this->status = 'requires_action';
         $this->lastPaymentError = null;
         $this->nextAction = $nextAction;
+        $this->waitsSince ??= Clock::now();
         $this->wrongMicrodeposits = 0; // Each bank account gets microdeposits of its own. Checked in Stripe test mode on 2026-12-29.
     }
 

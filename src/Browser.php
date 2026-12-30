@@ -154,6 +154,8 @@ final readonly class Browser
         if ($payment->sharedToken !== null) {
             throw new StripeFakeException("The payment {$this->id} was tried with a shared payment token, so only a server can confirm it, with the same token.");
         }
+        $payment->mandate = null;
+        $payment->acceptance = Mandate::accepted(Clock::now());
         $type = $payment->types->of($this->payments->methodOf($payment));
         if ($method === null && $payment->paymentMethod === null && RedirectMethods::isKnown($type)) {
             $method = $type; // The only way to pay, or the first one.
@@ -166,7 +168,10 @@ final readonly class Browser
         }
         $chosen = $method ?? $type;
         if ($payment->setupFutureUsage !== null && RedirectMethods::isKnown($chosen) && ! in_array($payment->setupFutureUsage, RedirectMethods::usages($chosen), true)) {
-            throw new StripeFakeException("The payment {$this->id} saves the payment method for {$payment->setupFutureUsage}, and ".(RedirectMethods::isSavedOtherwise($chosen) ? "stripe-fake does not support that for {$chosen}." : "Stripe cannot do that for {$chosen}."));
+            throw new StripeFakeException("The payment {$this->id} saves the payment method for {$payment->setupFutureUsage}, and ".(RedirectMethods::isUnknown($chosen, $payment->setupFutureUsage) ? "stripe-fake does not support that for {$chosen}." : "Stripe cannot do that for {$chosen}."));
+        }
+        if (RedirectMethods::isRefused($chosen)) {
+            throw new StripeFakeException("Stripe has discontinued {$chosen}, so the customer cannot pay with it any more.");
         }
         if ($payment->invoice !== null && TestBankAccounts::isKnown($chosen) && TestBankAccounts::type($chosen) === PaymentTypes::ACSS) {
             throw new StripeFakeException('stripe-fake does not support paying an invoice by acss_debit.');

@@ -178,4 +178,4 @@ it('does not show what is switched off on a page', function () {
 
 it('only switches off what it knows', function (string $type) {
     expect(fn () => $this->fake->switchesOff($type))->toThrow(StripeFakeException::class, $type);
-})->with(['card', 'sofort', 'klarma']);
+})->with(['card', 'giropay', 'klarma']);
