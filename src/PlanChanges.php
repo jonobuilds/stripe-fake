@@ -305,7 +305,7 @@ final readonly class PlanChanges
         foreach ($prorations as $proration) {
             if ($proration->credits === null && $proration->subscriptionItem !== null && ! $proration->price->isMetered()) {
                 $product = $this->catalogue->nameOf($proration->price);
-                $subscription->remember($proration->subscriptionItem->id, new Debit($proration->price, $proration->quantity, $product, $proration->period, $subscription->length(), $proration, off: $sums[$proration->subscriptionItem->id]), isMore: $change->restarts);
+                $subscription->remember($proration->subscriptionItem->id, new Debit($proration->price, $proration->quantity, $product, $proration->period, $subscription->length(), $proration, discounts: $sums[$proration->subscriptionItem->id]), isMore: $change->restarts);
             }
         }
 
@@ -362,16 +362,18 @@ final readonly class PlanChanges
         $credits = [];
         foreach ($isOlder ? array_slice($item->debits, -1) : array_reverse($item->debits) as $debit) {
             [$price, $quantity] = $isOlder ? [$item->price, $item->quantity] : [$debit->price, $debit->quantity];
-            [$from, $to, $whole] = $isOlder ? [$now, $end, $length] : [max($now, $debit->period['start']), $debit->period['end'], $debit->length];
+            // The flexible billing mode gives back a share of the rounded amounts that it billed. Checked in Stripe test mode on 2026-12-30.
+            [$from, $to, $whole] = $isOlder ? [$now, $end, $length] : [max($now, $debit->period['start']), $debit->period['end'], $debit->span()];
             if ($price->total($quantity) === 0 || $to <= $from) {
                 continue;
             }
             $product = $isOlder ? $this->catalogue->nameOf($price) : $debit->product;
             $credits[] = InvoiceItem::proration(
                 $subscription, $item, $price, $quantity, $isOlder
-                    ? -Periods::share(max(0, $price->total($quantity) - $debit->off), $to - $from, $whole)
-                    : Periods::share(min($debit->off, $price->total($quantity)), $to - $from, $whole) - Periods::share($price->total($quantity), $to - $from, $whole),
+                    ? -Periods::share(max(0, $price->total($quantity) - $debit->off()), $to - $from, $whole)
+                    : -Periods::share(Periods::share($price->total($quantity), $debit->span(), $debit->length), $to - $from, $whole),
                 'Unused time on '.Periods::described($quantity, $product, $from), $from, $to, $debit,
+                $isOlder ? [] : Periods::shares(Periods::shares($debit->discounts, $debit->span(), $debit->length), $to - $from, $whole, -1),
             );
         }
 
@@ -383,18 +385,21 @@ final readonly class PlanChanges
      * what is billed by usage. The flexible one also has nothing to bill when a new period starts at the moment at which the last one did.
      * Checked in Stripe test mode on 2026-12-29.
      *
-     * @param  int  $off  What discounts take off it in a whole period.
+     * @param  list<array{discount: Discount, amount: int}>  $off  What discounts take off it in a whole period.
      */
-    private function debit(Subscription $subscription, SubscriptionItem $item, int $from, bool $isOlder, int $off): ?InvoiceItem
+    private function debit(Subscription $subscription, SubscriptionItem $item, int $from, bool $isOlder, array $off): ?InvoiceItem
     {
         [$left, $length] = [$subscription->periodEnd - $from, $subscription->length()];
         $amount = Periods::share($item->costs(), $left, $length);
-        // The flexible billing mode rounds the share of the discount, and the classic one takes the discount off the rounded amount. Checked in Stripe test mode on 2026-12-30.
-        $amount -= $isOlder && $item->costs() !== 0 ? Periods::share($off, $amount, $item->costs()) : Periods::share($off, $left, $length);
+        // The flexible billing mode rounds the share of each discount, and the classic one takes them off the rounded amount. Checked in Stripe test mode on 2026-12-30.
+        $whole = $amount;
+        foreach ($isOlder && $item->costs() !== 0 ? $off : [] as $one) {
+            $amount -= $one['amount'] === 0 ? 0 : $one['discount']->ofPart($amount, $one['amount'], $whole, $item->costs());
+        }
 
         return $item->isMetered() || ($isOlder ? $item->costs() === 0 : $from === $subscription->periodEnd) ? null : InvoiceItem::proration(
             $subscription, $item, $item->price, $item->quantity, $amount,
-            'Remaining time on '.Periods::described($item->quantity, $this->catalogue->nameOf($item->price), $from), $from, $subscription->periodEnd, null,
+            'Remaining time on '.Periods::described($item->quantity, $this->catalogue->nameOf($item->price), $from), $from, $subscription->periodEnd, null, $isOlder ? [] : Periods::shares($off, $left, $length),
         );
     }
 

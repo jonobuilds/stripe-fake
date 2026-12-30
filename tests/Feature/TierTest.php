@@ -171,10 +171,8 @@ it('counts packages and tiers when it says that a subscription costs too much', 
 
     expect(invoiceOf(subscribeToTiers(packagePrice(), 900_000))->total)->toBe(90_000_000)
         ->and(invoiceOf(subscribeToTiers($tiers, 900_000))->total)->toBe(909_990)
-        ->and(thrownBy(fn () => subscribeToTiers(tieredPrice(), 900_000_000_000)))->toBeInstanceOf(UnsupportedRequest::class)
-        ->and(thrownBy(fn () => subscribeToTiers($flat, 1)))->toBeInstanceOf(UnsupportedRequest::class);
-
-    StripeFake::finish(); // The test expects both.
+        ->and(thrownBy(fn () => subscribeToTiers(tieredPrice(), 900_000_000_000))?->getStripeCode())->toBe('amount_too_large')
+        ->and(thrownBy(fn () => subscribeToTiers($flat, 1))?->getStripeCode())->toBe('amount_too_large');
 });
 
 it('sells packages for one payment', function () {
@@ -461,13 +459,15 @@ describe('usage', function () {
         'all twelve decimals, just below a half' => ['0.000000499999', 1_000_000, 0],
         'all twelve decimals, a half' => ['0.000000500000', 1_000_000, 1],
         'all twelve decimals of many' => ['0.000999999999', 10_000_000_000, 9_999_999 + 1],
+        'more than a million million, just below a half' => ['0.000000499999', 3_000_001_000_001, 1_499_997],
+        'more than a million million, just above a half' => ['0.000000500001', 3_000_001_000_001, 1_500_004],
         'a whole and a fraction' => ['1.000000000001', 50_000_000, 50_000_000],
     ]);
 
     it('says that it cannot count more than that', function () {
         [$subscription, $use] = usedInTiers(['unit_amount_decimal' => '0.5']);
-        $use(4_000_000_000_000);
+        $use(400_000_000_000_000);
 
-        expect(fn () => $this->fake->subscription($subscription->id)->renews())->toThrow(StripeFakeException::class, 'too large to count exactly');
+        expect(fn () => $this->fake->subscription($subscription->id)->renews())->toThrow(StripeFakeException::class, 'costs more than Stripe counts');
     });
 });

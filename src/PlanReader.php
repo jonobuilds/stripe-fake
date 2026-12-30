@@ -347,6 +347,9 @@ final readonly class PlanReader
     /** @param  list<SubscriptionItem>  $items */
     private function ensureFit(array $items, Parameters $params, BillingMode $mode): void
     {
+        if ($items !== []) {
+            Price::ensureCounted(array_sum(array_map(fn (SubscriptionItem $item): int => $item->price->total($item->quantity), $items)), $items[array_key_first($items)]->price->currency);
+        }
         foreach ($items as $position => $item) {
             foreach (array_slice($items, 0, $position) as $other) {
                 if ($other->price === $item->price) {
@@ -367,12 +370,8 @@ final readonly class PlanReader
             // Checked in Stripe test mode on 2026-12-28.
             return $given->has('quantity') ? throw StripeError::refusedValue('A price that is billed by usage takes no quantity.', $given->name('quantity')) : 0;
         }
-        $quantity = $this->count($given, 'quantity') ?? $default;
-        if ($price->isTooMuch($quantity)) {
-            throw $given->unsupported('a subscription that costs so much');
-        }
 
-        return $quantity;
+        return $this->count($given, 'quantity') ?? $default;
     }
 
     public function count(Parameters $params, string $name): ?int
@@ -381,7 +380,7 @@ final readonly class PlanReader
 
         return match (true) {
             $given === null => null,
-            preg_match('/^[0-9]{1,18}$/', $given) === 1 => (int) $given,
+            preg_match('/^[0-9]{1,19}$/', $given) === 1 && (float) $given < 2 ** 63 && (string) (int) $given === (ltrim($given, '0') ?: '0') => (int) $given,
             preg_match('/^-[0-9]+$/', $given) === 1 => throw StripeError::refusedValue("{$params->name($name)} cannot be negative.", $params->name($name)),
             default => throw StripeError::notAnInteger($params->name($name)),
         };

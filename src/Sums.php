@@ -28,6 +28,8 @@ final readonly class Sums
      * @param  array<string, list<array{discount: Discount, amount: int}>>  $discounts  By line.
      * @param  array<string, list<array{rate: Record, amount: int, taxable: int, reason: string|null}>>  $taxes  By line.
      * @param  array<string, list<array{grant: Record, amount: int, transaction: string|null}>>  $credits  The billing credits, by line.
+     * @param  list<array{discount: Discount, amount: int}>  $totalDiscounts  Also with what a line does not show.
+     * @param  int  $itemized  What prorations itemize and the subtotal still has.
      */
     private function __construct(
         public array $discounts,
@@ -35,6 +37,8 @@ final readonly class Sums
         public int $subtotal,
         public int $total,
         public array $credits,
+        private array $totalDiscounts,
+        public int $itemized,
     ) {}
 
     /**
@@ -44,13 +48,14 @@ final readonly class Sums
      * @param  array<string, int>  $known  What the only discount takes off some lines, by line.
      * @param  AutomaticTax|null  $automatic  Which finds the taxes itself when it is on.
      * @param  array{rate: Record, amount: int}|null  $shipping  What sending it costs, which only automatic tax counts. It is not in the total.
+     * @param  bool  $isPreview  Whether it is a preview for a subscription with the flexible billing mode.
      * @param  (Closure(InvoiceLine, int): list<array{grant: Record, amount: int, transaction: string|null}>)|null  $credit  The billing credits for a line, given what is left to pay of it.
      */
-    public static function of(array $lines, array $discounts, array $rates, array $known = [], ?AutomaticTax $automatic = null, ?array $shipping = null, ?Closure $credit = null): self
+    public static function of(array $lines, array $discounts, array $rates, array $known = [], ?AutomaticTax $automatic = null, ?array $shipping = null, ?Closure $credit = null, bool $isPreview = false): self
     {
         $left = $off = $products = $ofItem = [];
         foreach ($lines as $line) {
-            $left[$line->id] = $line->amount();
+            $left[$line->id] = $line->net();
             $off[$line->id] = [];
             $products[$line->id] = $line->item->price->product;
             $ofItem[$line->item->id][] = $line;
@@ -72,6 +77,18 @@ final readonly class Sums
                 }
             }
         }
+        $totals = self::totals($lines, $off, $discounts, $isPreview);
+        $itemized = 0;
+        // What prorations itemize comes off after the subtotal, unless it belongs to an item. A preview leaves out a discount that is used up. Checked in Stripe test mode on 2026-12-30.
+        $later = array_column($isPreview ? $discounts : array_filter(array_column($totals, 'discount'), fn (Discount $one): bool => $one->subscriptionItem === null), 'id');
+        foreach ($lines as $line) {
+            foreach ($line->item instanceof InvoiceItem ? $line->item->itemized : [] as $one) {
+                $itemized += in_array($one['discount']->id, $later, true) ? $one['amount'] : 0;
+            }
+            if ($line->item instanceof InvoiceItem && $line->item->listsDiscounts) {
+                $off[$line->id] = self::listed($line->item, $off[$line->id]);
+            }
+        }
         // After the discounts and before the taxes: https://docs.stripe.com/billing/subscriptions/usage-based/billing-credits#apply-credit-grants
         $credits = [];
         foreach ($lines as $line) {
@@ -89,7 +106,7 @@ final readonly class Sums
             $added += $tax['rate']->is('inclusive') ? 0 : $tax['amount'];
         }
 
-        return new self($off, $taxes, $subtotal, array_sum($left) + $added, array_filter($credits));
+        return new self($off, $taxes, $subtotal + $itemized, array_sum($left) + $added, array_filter($credits), $totals, $itemized);
     }
 
     /** What the discounts take off a line. */
@@ -117,15 +134,85 @@ final readonly class Sums
     /** @return list<array{discount: Discount, amount: int}> */
     public function totalDiscounts(): array
     {
-        $totals = [];
-        foreach ($this->discounts as $ofLine) {
-            foreach ($ofLine as $one) {
-                $id = $one['discount']->id;
-                $totals[$id] = ['discount' => $one['discount'], 'amount' => ($totals[$id]['amount'] ?? 0) + $one['amount']];
+        return $this->totalDiscounts;
+    }
+
+    /**
+     * What each discount takes off some lines together.
+     *
+     * @param  list<InvoiceLine>  $lines
+     * @return list<array{discount: Discount, amount: int}>
+     */
+    public function discountsOf(array $lines): array
+    {
+        return self::added(array_merge(...array_map(fn (InvoiceLine $line): array => $this->discounts[$line->id] ?? [], $lines)));
+    }
+
+    /**
+     * What each discount takes off everything, in the order of the lines. What is used up comes last, and in a preview those of items come first.
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @param  list<InvoiceLine>  $lines
+     * @param  array<string, list<array{discount: Discount, amount: int}>>  $off  By line.
+     * @param  list<Discount>  $discounts  Of the whole invoice.
+     * @return list<array{discount: Discount, amount: int}>
+     */
+    private static function totals(array $lines, array $off, array $discounts, bool $isPreview): array
+    {
+        $ofInvoice = array_column($discounts, 'id');
+        $first = $then = $last = $isTaken = [];
+        foreach ($lines as $line) {
+            $itemized = $line->item instanceof InvoiceItem ? $line->item->itemized : [];
+            // The place of a discount that a line only names counts too.
+            $named = $line->item instanceof InvoiceItem && $line->item->listsDiscounts ? self::listed($line->item, []) : [];
+            foreach ($itemized === [] ? $named : [] as $one) {
+                $then[] = $one;
+            }
+            foreach ([...$itemized, ...$off[$line->id]] as $place => $one) {
+                $isTaken[$one['discount']->id] = true;
+                $isShared = in_array($one['discount']->id, $ofInvoice, true);
+                if ($place < count($itemized) && ! $isShared && $one['discount']->subscriptionItem === null) {
+                    $last[] = $one;
+                } elseif ($isPreview && ! $isShared) {
+                    $first[] = $one;
+                } else {
+                    $then[] = $one;
+                }
             }
         }
 
+        return array_values(array_filter(self::added([...$first, ...$then, ...$last]), fn (array $one): bool => isset($isTaken[$one['discount']->id])));
+    }
+
+    /**
+     * @param  list<array{discount: Discount, amount: int}>  $all
+     * @return list<array{discount: Discount, amount: int}> Each discount once.
+     */
+    private static function added(array $all): array
+    {
+        $totals = [];
+        foreach ($all as $one) {
+            $id = $one['discount']->id;
+            $totals[$id] = ['discount' => $one['discount'], 'amount' => ($totals[$id]['amount'] ?? 0) + $one['amount']];
+        }
+
         return array_values($totals);
+    }
+
+    /**
+     * The line of a proration shows the discounts that its amount counts, as nothing when it does not itemize them.
+     *
+     * @param  list<array{discount: Discount, amount: int}>  $off  What the discounts of the invoice take off it.
+     * @return list<array{discount: Discount, amount: int}>
+     */
+    private static function listed(InvoiceItem $item, array $off): array
+    {
+        if ($item->itemized !== []) {
+            return $item->itemized;
+        }
+        $own = array_filter($item->subscriptionItem->discounts ?? [], fn (Discount $discount): bool => in_array($discount->id, $item->countedDiscounts(), true));
+
+        return [...array_map(fn (Discount $discount): array => ['discount' => $discount, 'amount' => 0], array_values($own)), ...$off];
     }
 
     /** @return list<array{rate: Record, amount: int, taxable: int, reason: string|null}> */
@@ -168,11 +255,21 @@ final readonly class Sums
         return $parts;
     }
 
-    /** $sum * $until / $all, rounded down. The product of two large sums is more than an integer holds. */
+    /** $sum * $until / $all, rounded down. */
     private static function portion(int $sum, int $until, int $all): int
     {
+        return self::shareOf($sum, $until, $all)[0];
+    }
+
+    /**
+     * $sum * $until / $all, and what is left. The product of two large sums is more than an integer holds.
+     *
+     * @return array{int, int}
+     */
+    private static function shareOf(int $sum, int $until, int $all): array
+    {
         if ($sum === 0 || $until <= intdiv(PHP_INT_MAX, $sum)) {
-            return intdiv($sum * $until, $all);
+            return [intdiv($sum * $until, $all), $sum * $until % $all];
         }
         $whole = $rest = 0;
         foreach (str_split(decbin($sum)) as $bit) {
@@ -181,7 +278,7 @@ final readonly class Sums
             $rest %= $all;
         }
 
-        return $whole;
+        return [$whole, $rest];
     }
 
     /**
@@ -246,17 +343,17 @@ final readonly class Sums
             $rate = $lines[array_key_first($amounts)]['rate'];
             $parts = self::parts($rate);
             $whole = self::PARTS + ($rate->is('inclusive') ? $parts : 0);
-            $sum = abs(array_sum($amounts)) * $parts;
-            $isDown = $sum % $whole !== 0 && 2 * ($sum % $whole) < $whole;
-            $group = array_map(fn (int $amount): int => self::divided($amount * $parts, $whole, $isDown), $amounts);
-            $difference = self::divided(array_sum($amounts) * $parts, $whole) - array_sum($group);
+            $rest = self::shareOf(abs(array_sum($amounts)), $parts, $whole)[1];
+            $isDown = $rest !== 0 && 2 * $rest < $whole;
+            $group = array_map(fn (int $amount): int => self::divided($amount, $parts, $whole, $isDown), $amounts);
+            $difference = self::divided(array_sum($amounts), $parts, $whole) - array_sum($group);
             uasort($group, fn (int $one, int $other): int => abs($other) <=> abs($one));
             $place = 0;
             foreach ($group as $id => $tax) {
                 $taxes[$id] = [[
                     'rate' => $rate,
                     'amount' => $tax + ($place++ < abs($difference) ? $difference <=> 0 : 0),
-                    'taxable' => $rate->is('inclusive') ? self::divided($amounts[$id] * self::PARTS, $whole) : $amounts[$id],
+                    'taxable' => $rate->is('inclusive') ? self::divided($amounts[$id], self::PARTS, $whole) : $amounts[$id],
                     'reason' => 'standard_rated',
                 ]];
             }
@@ -265,10 +362,12 @@ final readonly class Sums
         return $taxes;
     }
 
-    /** The nearest whole number. A half goes away from zero, or towards it. */
-    private static function divided(int $sum, int $by, bool $isHalfDown = false): int
+    /** $sum * $parts / $by as the nearest whole number. A half goes away from zero, or towards it. */
+    private static function divided(int $sum, int $parts, int $by, bool $isHalfDown = false): int
     {
-        return ($sum < 0 ? -1 : 1) * intdiv(2 * abs($sum) + $by - ($isHalfDown ? 1 : 0), 2 * $by);
+        [$whole, $rest] = self::shareOf(abs($sum), $parts, $by);
+
+        return ($sum < 0 ? -1 : 1) * ($whole + (2 * $rest > $by || (2 * $rest === $by && ! $isHalfDown) ? 1 : 0));
     }
 
     private static function parts(Record $rate): int

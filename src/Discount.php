@@ -93,6 +93,19 @@ final class Discount
     }
 
     /**
+     * What it takes off a part of a price: its percentage of what is left of it, or that part of its own amount.
+     *
+     * @param  int  $left  What earlier discounts leave of the part.
+     * @param  int  $off  What it takes off the whole price.
+     */
+    public function ofPart(int $left, int $off, int $part, int $whole): int
+    {
+        $percent = $this->coupon->values['percent_off'] ?? null;
+
+        return is_numeric($percent) ? Rounding::nearest($left * $percent / 100) : Periods::share($off, $part, $whole);
+    }
+
+    /**
      * What a coupon takes off in one currency, or null when it is not for that currency.
      *
      * @link https://docs.stripe.com/api/coupons/object#coupon_object-currency_options

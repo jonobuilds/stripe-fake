@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+
 /**
  * How much customers have used of what is billed by usage. Stripe bills that after the period in which it was used.
  *
@@ -107,9 +109,14 @@ final class Usage
         $period = ['start' => $start, 'end' => $end];
 
         // Even a tiered price costs nothing in a trial. Checked with test clocks on 2026-12-28.
+        $used = $this->total($item, $start, $isEnd ? $end + 1 : $end);
+        if (! $isFree && $item->price->isTooMuch($used)) {
+            throw new StripeFakeException("The usage of {$used} costs more than Stripe counts on one invoice. What Stripe does then is not documented, so stripe-fake does not support it.");
+        }
+
         return $isFree
             ? [InvoiceLine::ofNothing($subscription, $item->used(0), $product, $period, isTrial: true)]
-            : InvoiceLine::ofPeriod($subscription, $item->used($this->total($item, $start, $isEnd ? $end + 1 : $end)), $product, $period);
+            : InvoiceLine::ofPeriod($subscription, $item->used($used), $product, $period);
     }
 
     /**

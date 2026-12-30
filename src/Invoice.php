@@ -394,7 +394,7 @@ final class Invoice
     private function take(InvoiceLine $line): void
     {
         if ($line->item instanceof InvoiceItem) {
-            $line->item->invoice = $this;
+            $line->item->takenBy($this);
         }
     }
 
@@ -422,7 +422,7 @@ final class Invoice
     /** With the discounts and taxes of every line. */
     public function sums(): Sums
     {
-        return Sums::of($this->lines, $this->discounts, $this->taxRates, automatic: $this->automaticTax, shipping: $this->shippingRate === null ? null : ['rate' => $this->shippingRate, 'amount' => $this->shipping()], credit: $this->credits());
+        return Sums::of($this->lines, $this->discounts, $this->taxRates, automatic: $this->automaticTax, shipping: $this->shippingRate === null ? null : ['rate' => $this->shippingRate, 'amount' => $this->shipping()], credit: $this->credits(), isPreview: $this->isPreview && $this->subscription?->isClassic() === false);
     }
 
     /**
@@ -549,7 +549,7 @@ final class Invoice
         $this->credited = $this->customer->credits?->apply($this, $finalizedAt);
         $sum = $this->total() + $this->startingBalance();
         if (ChargeLimits::isTooLarge($sum)) {
-            throw new StripeFakeException("The invoice {$this->id} comes to {$sum}, which is more than Stripe charges. What Stripe does with it by itself is not documented, so stripe-fake does not support it.");
+            throw new StripeFakeException("The invoice {$this->id} comes to {$sum}, which is more than Stripe charges. What Stripe does with it here is not documented, so stripe-fake does not support it.");
         }
         $this->taxIdsThen = $this->taxIdsNow();
         $due = ChargeLimits::isTooSmall($sum, $this->currency) ? 0 : $sum;
@@ -815,12 +815,12 @@ final class Invoice
             'rendering' => null,
             'shipping_cost' => $this->shippingCost,
             'shipping_details' => $this->shippingDetails,
-            'starting_balance' => $total < 0 && $isDraft ? 0 : $this->startingBalance(),
+            'starting_balance' => $this->startingBalance(),
             'statement_descriptor' => $this->statementDescriptor,
             'status' => $this->status,
             'status_transitions' => ['finalized_at' => $this->finalizedAt, 'marked_uncollectible_at' => $this->givenUpAt, 'paid_at' => $this->paidAt, 'voided_at' => $this->voidedAt],
             'subtotal' => $sums->subtotal,
-            'subtotal_excluding_tax' => $sums->subtotal - $sums->inside(),
+            'subtotal_excluding_tax' => $sums->subtotal - $sums->itemized - $sums->inside(),
             'test_clock' => $this->customer->clock?->id,
             'total' => $total,
             'total_discount_amounts' => $discounts,

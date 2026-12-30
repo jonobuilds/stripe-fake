@@ -55,6 +55,12 @@ final class InvoiceItem
     /** @var list<string> Those that its amount counts already. */
     private array $countedDiscounts = [];
 
+    /** @var list<array{discount: Discount, amount: int}> What discounts take off its amount, when its subscription itemizes them. */
+    public array $itemized = [];
+
+    /** Whether the line of its invoice shows the discounts that it counts. */
+    public bool $listsDiscounts = false;
+
     /** Whether it was made with the flexible billing mode, which leaves less of it to change. Checked in Stripe test mode on 2026-12-29. */
     private bool $isFrozen = false;
 
@@ -88,14 +94,17 @@ final class InvoiceItem
      * What a change of a subscription costs or gives back for the rest of a period.
      *
      * @param  Debit|null  $credits  What it gives back. Null when it costs something.
+     * @param  list<array{discount: Discount, amount: int}>  $discounts  What is to come off the amount.
      */
-    public static function proration(Subscription $subscription, SubscriptionItem $item, Price $price, int $quantity, int $amount, string $description, int $start, int $end, ?Debit $credits): self
+    public static function proration(Subscription $subscription, SubscriptionItem $item, Price $price, int $quantity, int $amount, string $description, int $start, int $end, ?Debit $credits, array $discounts = []): self
     {
-        $proration = new self($subscription->customer, $price, $quantity, $amount, $subscription->account, $subscription->now());
+        $isItemized = $subscription->mode === BillingMode::Itemized;
+        $proration = new self($subscription->customer, $price, $quantity, $isItemized ? $amount : $amount - Periods::off($discounts), $subscription->account, $subscription->now());
         $proration->subscription = $subscription;
         $proration->clock = $subscription->clock;
         $proration->subscriptionItem = $item;
-        $proration->taxRates = $item->taxRates;
+        $proration->itemized = $isItemized ? $discounts : [];
+        $proration->taxRates = $subscription->isClassic() || $item->taxRates !== [] ? $item->taxRates : $credits?->taxRates() ?? [];
         $proration->isProration = true;
         $proration->isDiscountable = false;
         $proration->description = $description;
@@ -103,10 +112,27 @@ final class InvoiceItem
         $proration->metadata = [];
         $proration->credits = $credits;
         $proration->isFrozen = ! $subscription->isClassic();
-        $proration->countedDiscounts = $subscription->isClassic() ? [] : array_values(array_unique([...array_column([...$subscription->discounts, ...$item->discounts], 'id'), ...$credits?->countedDiscounts() ?? []]));
-        $proration->creditedItems = $credits?->creditedByItem();
+        $proration->countedDiscounts = $subscription->isClassic() ? [] : array_values(array_unique([...array_column([...$item->discounts, ...$subscription->discounts], 'id'), ...$credits?->countedDiscounts() ?? []]));
+        $proration->creditedItems = $credits?->creditedByItem($subscription->isClassic());
 
         return $proration;
+    }
+
+    /** What is left of its amount after the discounts that it itemizes. */
+    public function net(): int
+    {
+        return $this->amount - Periods::off($this->itemized);
+    }
+
+    /**
+     * An invoice takes it. The line then shows the discounts that it counts, unless one of them is over, or the subscription is.
+     * Checked in Stripe test mode on 2026-12-30.
+     */
+    public function takenBy(Invoice $invoice): void
+    {
+        $this->invoice = $invoice;
+        $own = $this->subscription === null || $this->subscription->hasEnded() ? [] : array_column($this->subscription->allDiscounts(), 'id');
+        $this->listsDiscounts = $this->countedDiscounts !== [] && array_diff($this->countedDiscounts, $own) === [];
     }
 
     /** @return list<string> */
@@ -187,7 +213,7 @@ final class InvoiceItem
             'customer_account' => null,
             'frozen_fields' => $this->isFrozen ? ['pricing', 'quantity', 'discounts'] : [],
             'invoicing_rules' => [],
-            ...($this->isProration ? ['net_amount' => $this->amount] : []),
+            ...($this->isProration ? ['net_amount' => $this->net()] : []),
             'parent' => $this->subscription === null || $this->isLast ? null : [
                 'subscription_details' => [
                     'subscription' => $this->subscription->id,
@@ -200,7 +226,9 @@ final class InvoiceItem
                 'type' => 'price_details',
                 'unit_amount_decimal' => $this->isProration ? null : $this->price->amount,
             ],
-            ...($this->isExplained() ? ['proration_details' => ['credited_items' => $this->creditedItems, 'discount_amounts' => array_map(fn (string $discount): array => ['amount' => 0, 'discount' => $discount], $this->countedDiscounts)]] : []),
+            ...($this->isExplained() ? ['proration_details' => ['credited_items' => $this->creditedItems, 'discount_amounts' => $this->itemized === []
+                ? array_map(fn (string $discount): array => ['amount' => 0, 'discount' => $discount], $this->countedDiscounts)
+                : array_map(fn (array $one): array => ['amount' => $one['amount'], 'discount' => $one['discount']->id], $this->itemized)]] : []),
             'quantity_decimal' => (string) $this->quantity,
         ], $version);
     }

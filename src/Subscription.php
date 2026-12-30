@@ -79,6 +79,9 @@ final class Subscription
     /** @var array{behavior: 'keep_as_draft'|'mark_uncollectible'|'void', resumes_at: int|null}|null What happens to its invoices while nothing is collected. */
     public ?array $pausedCollection = null;
 
+    /** @var array{failed_invoice_finalization: array{failed_at: int, invoice: string}, reason: string}|null An invoice of it that could not become final. */
+    public ?array $needsAttention = null;
+
     /** @var array<string, int|null>|null The day of the month on which it is billed, as the request gave it. */
     public ?array $anchorConfig = null;
 
@@ -540,8 +543,7 @@ final class Subscription
         }
         foreach ($billed as $item => $lines) {
             $period = $lines[0]->period();
-            $off = array_sum(array_map(fn (InvoiceLine $line): int => $sums->off($line->id), $lines));
-            $this->remember($item, new Debit($lines[0]->item->price, $lines[0]->item->quantity, $lines[0]->product, $period, $period['end'] - $period['start'], $lines, $invoice->id, $off));
+            $this->remember($item, new Debit($lines[0]->item->price, $lines[0]->item->quantity, $lines[0]->product, $period, $period['end'] - $period['start'], $lines, $invoice->id, $sums->discountsOf($lines), $invoice->taxRates));
         }
     }
 
@@ -677,7 +679,7 @@ final class Subscription
             'billing_cycle_anchor_config' => $this->anchorConfig,
             'billing_mode' => $this->mode->toArray($this->modeSince),
             'billing_schedules' => [],
-            'collection_details' => null,
+            'collection_details' => $this->needsAttention === null ? null : ['requires_attention' => $this->needsAttention],
             'customer_account' => null,
             'discounts' => array_column($this->discounts, 'id'),
             'invoice_settings' => ['account_tax_ids' => null, 'custom_fields' => null, 'description' => null, 'footer' => null, 'issuer' => $this->issuer],

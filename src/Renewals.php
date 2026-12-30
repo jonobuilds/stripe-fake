@@ -326,6 +326,13 @@ final readonly class Renewals
             $invoice->automaticTax = null;
             $invoice->taxStoppedFor = 'finalization_requires_location_inputs';
         }
+        try {
+            ChargeLimits::ensureInvoice($invoice->amountDue(), $invoice->currency, ! $this->subscription($invoice)->isClassic());
+        } catch (StripeError $error) {
+            $this->leaveAsDraft($invoice, $error);
+
+            return;
+        }
         $finalize($draft);
         if ($isLost) {
             $subscription = $this->subscription($invoice);
@@ -335,6 +342,26 @@ final readonly class Renewals
             $this->events->changed('customer.subscription.updated', $before, $subscription);
             $this->billing->tellSchedule($subscription);
         }
+    }
+
+    /**
+     * More than Stripe charges. The invoice stays a draft that says why, and nothing happens to it by itself any more. The subscription
+     * names it. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/invoicing/integration/workflow-transitions#finalization-failure
+     */
+    private function leaveAsDraft(Invoice $invoice, StripeError $error): void
+    {
+        $subscription = $this->subscription($invoice);
+        $subscription->moveTo($invoice->nextAttemptAt ?? $subscription->now());
+        $draft = clone $invoice;
+        $invoice->stopCollecting();
+        $invoice->finalizationError = array_filter(array_intersect_key($error->error, ['code' => 1, 'message' => 1, 'param' => 1, 'type' => 1]));
+        $this->events->changed('invoice.updated', $draft, $invoice);
+        $this->events->record('invoice.finalization_failed', $invoice);
+        $before = clone $subscription;
+        $subscription->needsAttention = ['failed_invoice_finalization' => ['failed_at' => $subscription->now(), 'invoice' => $invoice->id], 'reason' => 'failed_invoice_finalization'];
+        $this->events->changed('customer.subscription.updated', $before, $subscription);
     }
 
     private function collect(Subscription $subscription, Invoice $invoice, Customer $customer, ?PlannedOutcome $chosen): void

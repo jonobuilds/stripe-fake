@@ -18,7 +18,9 @@ final readonly class Debit
      * @param  int  $length  How long the period would be if it was billed whole.
      * @param  InvoiceItem|non-empty-list<InvoiceLine>  $source  A tiered price can have several lines.
      * @param  string|null  $invoice  The invoice of the line. An invoice item knows its own.
-     * @param  int  $off  What discounts took off the whole period, which nobody gets back.
+     * @param  list<array{discount: Discount, amount: int}>  $discounts  What each of them took off the whole period, which nobody gets back.
+     * @param  list<Record>  $taxRates  Of its invoice.
+     * @param  int|null  $span  That time before some of it was given back. Null when that is the period.
      */
     public function __construct(
         public Price $price,
@@ -28,12 +30,36 @@ final readonly class Debit
         public int $length,
         private InvoiceItem|array $source,
         private ?string $invoice = null,
-        public int $off = 0,
+        public array $discounts = [],
+        private array $taxRates = [],
+        private ?int $span = null,
     ) {}
+
+    /** How long the time was that it paid for at first. */
+    public function span(): int
+    {
+        return $this->span ?? $this->period['end'] - $this->period['start'];
+    }
+
+    /** What all discounts took off the whole period. */
+    public function off(): int
+    {
+        return array_sum(array_column($this->discounts, 'amount'));
+    }
+
+    /**
+     * What a credit for something that was invoiced takes over from it. Only the flexible billing mode does so. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @return list<Record>
+     */
+    public function taxRates(): array
+    {
+        return $this->source instanceof InvoiceItem ? $this->source->invoice->taxRates ?? [] : $this->taxRates;
+    }
 
     public function until(int $end): self
     {
-        return new self($this->price, $this->quantity, $this->product, ['start' => $this->period['start'], 'end' => min($end, $this->period['end'])], $this->length, $this->source, $this->invoice, $this->off);
+        return new self($this->price, $this->quantity, $this->product, ['start' => $this->period['start'], 'end' => min($end, $this->period['end'])], $this->length, $this->source, $this->invoice, $this->discounts, $this->taxRates, $this->span());
     }
 
     public function isFor(InvoiceItem $item): bool
@@ -44,19 +70,19 @@ final readonly class Debit
     /** @return list<string> The discounts in its amount, which can be used up by now. */
     public function countedDiscounts(): array
     {
-        return $this->source instanceof InvoiceItem ? $this->source->countedDiscounts() : [];
+        return $this->source instanceof InvoiceItem ? $this->source->countedDiscounts() : array_column(array_column($this->discounts, 'discount'), 'id');
     }
 
     /**
-     * How the invoice item of a credit names it.
+     * How the invoice item of a credit names it. The classic billing mode names an invoice item also when it is on an invoice. Checked in Stripe test mode on 2026-12-30.
      *
      * @return array<string, mixed>
      */
-    public function creditedByItem(): array
+    public function creditedByItem(bool $isClassic): array
     {
         $line = $this->line();
 
-        return $line === null && $this->source instanceof InvoiceItem
+        return ($line === null || $isClassic) && $this->source instanceof InvoiceItem
             ? ['invoice_item' => $this->source->id, 'type' => 'invoice_item']
             : ['invoice_line_item_details' => $line, 'type' => 'invoice_line_items'];
     }
