@@ -57,7 +57,7 @@ final readonly class ThreeDSecureAuthentications implements Endpoints
     /** @link https://docs.stripe.com/api/three_d_secure/authentications/create */
     private function create(RecordedRequest $request, ApiVersion $version): Response
     {
-        $given = Input::read($request, $version, 'POST '.self::PATH);
+        $given = Input::read($request->without('payment_method_data'), $version, 'POST '.self::PATH); // The card has two shapes, so card() reads it.
         $this->ensureComplete($given, $request->account());
         $card = $this->card($request, $version);
         $brand = TestCards::details($card->testCard)[0];
@@ -69,7 +69,7 @@ final readonly class ThreeDSecureAuthentications implements Endpoints
         $id = Id::make('tdsa');
         $submit = $given['submit'] ?? 'never';
         $reason = $given['reason'] ?? null;
-        unset($given['submit'], $given['payment_method_data']);
+        unset($given['submit']);
         $values = [
             ...$given,
             ...(is_string($reason) && isset(self::REASONS[$reason]) ? ['flow_preference' => self::REASONS[$reason]] : []),
@@ -208,7 +208,7 @@ final readonly class ThreeDSecureAuthentications implements Endpoints
             $data = Parameters::inside($request, 'payment_method_data');
             $token = $data->nested(PaymentTypes::CARD, null)->string('token');
 
-            return $token !== null ? $this->vault->makeCard(TestCards::fromToken($token), $request->account()) : $this->vault->makeFromDetails(PaymentTypes::CARD, $request->account(), $data, $version);
+            return $token !== null ? $this->vault->makeCard(TestCards::fromToken($token) ?? throw StripeError::noSuch(400, 'token', $token, 'payment_method_data[card][token]'), $request->account()) : $this->vault->makeFromDetails(PaymentTypes::CARD, $request->account(), $data, $version);
         }
         $isKnown = TestCards::isKnown((string) $id) || $this->vault->card($id)?->account === $request->account();
         $card = $isKnown && ($this->vault->card($id) !== null || TestCards::isKnown((string) $id)) ? $this->vault->find((string) $id, $request->account(), $params) : null;

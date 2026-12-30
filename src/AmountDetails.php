@@ -124,7 +124,7 @@ final readonly class AmountDetails
     private static function line(array $given, string $name, ?string $account): Record
     {
         if (self::whole($given['quantity'] ?? 0) < 1) {
-            throw StripeError::refusedValue("{$name}[quantity] is at least 1.", "{$name}[quantity]");
+            throw StripeError::notAnInteger("{$name}[quantity]");
         }
         foreach (['product_name' => 1024, 'product_code' => 12, 'unit_of_measure' => 12] as $part => $most) {
             if (is_string($given[$part] ?? null) && mb_strlen($given[$part]) > $most) {

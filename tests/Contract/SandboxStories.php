@@ -457,6 +457,16 @@ final class SandboxStories
                 $story->tell('long text', fn () => $of->create(['amount' => 100, 'currency' => 'usd', 'statement_descriptor' => str_repeat('A', 16)]));
                 $story->tell('unknown', fn () => $of->retrieve('tu_doesNotExist'));
             },
+            'top-up from a bank account that the application names' => function (Story $story): void {
+                $of = $story->stripe->topups;
+                foreach (['btok_us_verified', 'btok_us', 'btok_nope'] as $source) {
+                    $story->tell($source, function () use ($of, $source): array { // Without the event about the source, which the fake does not send.
+                        $made = $of->create(['amount' => 100, 'currency' => 'usd', 'source' => $source])->toArray();
+
+                        return ['payment_method' => $made['payment_method'] ?? null, 'status' => $made['status'], 'type' => $made['source']['type'], 'bank' => $made['source']['ach_debit']['last4'], 'usage' => $made['source']['usage']];
+                    });
+                }
+            },
             'review that nobody opened' => function (Story $story): void {
                 $story->tell('unknown', fn () => $story->stripe->reviews->retrieve('prv_doesNotExist'));
                 $story->tell('approved', fn () => $story->stripe->reviews->approve('prv_doesNotExist'));

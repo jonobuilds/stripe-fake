@@ -136,6 +136,11 @@ final class PaymentIntents implements Deadlines, Endpoints
         $payment->description = $params->string('description');
         $payment->metadata = $params->map('metadata');
         $payment->receiptEmail = $params->string('receipt_email');
+        foreach (['statement_descriptor', 'statement_descriptor_suffix'] as $name) {
+            if ($params->isEmpty($name)) { // There is nothing to take away yet. Checked in Stripe test mode on 2026-12-30.
+                throw StripeError::emptyParameter($name);
+            }
+        }
         $payment->statementDescriptor = StatementDescriptor::read($params, 'statement_descriptor');
         $payment->statementDescriptorSuffix = StatementDescriptor::read($params, 'statement_descriptor_suffix');
         $payment->details = $payment->details->with($params, $amount, $payment->account);
@@ -449,7 +454,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         }
         $name = 'payment_method_options[card]';
         if (isset($wanted['three_d_secure']) && $types->asksToAuthenticate()) {
-            throw StripeError::refusedValue('Either Stripe asks for 3D Secure with request_three_d_secure, or another provider did it already and you send three_d_secure.');
+            throw StripeError::refusedValue('Either Stripe asks for 3D Secure with request_three_d_secure, or another provider did it already and you send three_d_secure.', 'payment_method_options[card][request_three_d_secure]');
         }
         if (is_string($wanted['cvc_token'] ?? null)) {
             $token = $this->library->record('token', $wanted['cvc_token'], $payment->account);
