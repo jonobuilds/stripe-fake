@@ -225,7 +225,7 @@ The error code is `setup_intent_authentication_failure`. For a payment method th
 
 ### checkout() <Badge type="info" text="Since 0.5.0" /> {#checkout}
 
-The `checkout` method acts for a customer on the page of a Checkout Session. Pass it the ID of the session, and call one of the six methods below on what it returns:
+The `checkout` method acts for a customer on the page of a Checkout Session. Pass it the ID of the session or, from 0.14.0 on, the address that your application sends the customer to. Then call one of the six methods below on what it returns:
 
 ```php
 $stripe->checkout($session->id)->completes();
@@ -252,7 +252,7 @@ $client->checkout->sessions->retrieve($page->id)->payment_status; // paid
 public function openPaymentLink(string $link): CheckoutPage
 ```
 
-`$link` is the ID of the link. Each call makes a new Checkout Session, whose ID is in `$id` of the page.
+`$link` is the ID of the link, or its address from 0.14.0 on. Each call makes a new Checkout Session, whose ID is in `$id` of the page.
 
 ### checkout()->entersPromotionCode() <Badge type="info" text="Since 0.6.0" /> {#checkout-enters-promotion-code}
 

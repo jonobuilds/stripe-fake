@@ -142,3 +142,16 @@ it('uses its coupon once, however often it changes', function (Closure $price) {
 
     expect($used())->toBe(1);
 })->with(['for a subscription' => [fn () => monthly()], 'for one payment' => [fn () => forOnePayment(1000)]]);
+
+// https://docs.stripe.com/api/quotes/pdf
+it('gives the file for the customer', function () {
+    $quote = quoted(['header' => 'For your new shop']);
+    stripe()->quotes->finalizeQuote($quote->id);
+    $file = '';
+    stripe()->quotes->pdf($quote->id, function (string $chunk) use (&$file) {
+        $file .= $chunk;
+    });
+
+    expect($file)->toStartWith('%PDF-')->toContain('For your new shop')->toContain('20.00')
+        ->and(thrownBy(fn () => stripe()->quotes->pdf('qt_none', fn () => null))->getStripeCode())->toBe('resource_missing');
+});

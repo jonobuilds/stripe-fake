@@ -68,6 +68,9 @@ final class PaymentMethod
     /** The usage it was set up for: off_session, on_session, or null when it was not set up. */
     public ?string $setUpFor = null;
 
+    /** The end of the number that the bank gave to the renewed card. */
+    public ?string $renewedAs = null;
+
     public int $expiryMonth = 12;
 
     public int $expiryYear;
@@ -128,7 +131,7 @@ final class PaymentMethod
     /** The same card always has the same one. */
     public function fingerprint(): string
     {
-        return substr(hash('sha256', $this->testCard.$this->connected?->id), 0, 16);
+        return substr(hash('sha256', $this->testCard.$this->connected?->id.$this->renewedAs), 0, 16);
     }
 
     /**
@@ -148,7 +151,7 @@ final class PaymentMethod
             'exp_year' => $this->expiryYear,
             'fingerprint' => $this->fingerprint(),
             'funding' => $funding,
-            'last4' => $last4,
+            'last4' => $this->renewedAs ?? $last4,
             'network' => $brand,
         ];
     }
@@ -222,7 +225,7 @@ final class PaymentMethod
                 'payment_method_details' => ['card_present' => $this->generatedBy->charge($this, null, isSetup: true), 'type' => PaymentTypes::PRESENT],
                 'setup_attempt' => $this->generatedBy->setupAttempt,
             ],
-            'last4' => $last4,
+            'last4' => $this->renewedAs ?? $last4,
             'networks' => ['available' => [$brand], 'preferred' => null],
             'three_d_secure_usage' => ['supported' => true],
             'wallet' => null,

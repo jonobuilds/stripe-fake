@@ -79,31 +79,32 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 ### Connected accounts and payouts
 
-- Checking the balance of a connected account before a transfer to it is reversed.
-- Payouts below `/v2` that change the currency, go to a bank account outside the US and Great Britain, or go to an account of your own. `estimated_fees`, `expected_arrival_date` and `receipt_url` are null. Stripe's test numbers for a payout that fails do nothing, and the ones that it blocks or refuses at once fail the test: say what happens with `outboundPayment()` or `payoutIntent()`.
-- Two Stripe accounts by their secret keys. All secret keys share the same fake data within a test. Name a connected account with `stripe_account` to keep its data apart.
+- `reverse_transfer` on a refund for a connected account [without reserves](/reference/api/connect#has-no-reserves). Only reversing the transfer itself looks at the balance.
+- Payouts below `/v2` to an account of your own. Stripe's specification has no outbound transfer below `/v2` yet. Outbound payments from Great Britain to another country, which Stripe only makes from a payout intent.
+- Payouts to bank accounts in other countries that are not [Stripe's test accounts](https://docs.stripe.com/global-payouts/testing), in another currency than that of the country, or below its minimum. Stripe does not document what it checks there, or how it refuses them. Pix and crypto wallets are missing too.
+- `estimated_fees`, `expected_arrival_date` and `receipt_url` of those payouts are null. The fees depend on the contract of your account, and Stripe gives no exact date or address.
 
 ### Time and delays
 
-- Some things do not happen when [time passes](/guide/time): pending refunds, card payments that stay `processing`, anything below `/v2`, a hold of which a part was captured, and automatic payouts. Neither do purchases of an issued card, checks of Identity and orders of Climate. Settle those with their own method. Webhooks that failed are only sent again when your test asks for it.
-- Stripe's delays. Search, meters, entitlements, subscriptions and invoices are up to date at once.
+- Some things do not happen when [time passes](/guide/time), because a person, a bank or a supplier decides about them: card payments that stay `processing`, purchases of an issued card, checks of Identity and orders of Climate. Settle those with their own method.
+- Transfers into a financial account below `/v2`, imports, sandboxes and signals, for which Stripe gives no times.
+- Stripe's delays. Search, meters, entitlements, subscriptions and invoices are up to date at once. Stripe says that search takes less than a minute, and not how long the others take.
 
 ### Requests
 
-- **Retries.** stripe-php's own HTTP client makes them, and the fake replaces it. The fake makes one attempt and adds no automatic idempotency key. Each recorded request shows how many retries were configured.
-- The `Stripe-Context` header, except below `/v2/money_management` and `/v2/core/vault`.
-- `request_log_url` in the errors below `/v2`. Stripe sends it, and the fake has no log to link to.
-- Streaming requests, which are refused.
+- The wait between the retries of stripe-php. The fake makes them at once.
+- Streaming requests, except for the PDF of a quote. That PDF is a short one of the fake, and not the design of Stripe.
+- `request_log_url` has the address that Stripe uses, but there is no log behind it.
 
 ### Webhooks
 
-- Delivering webhooks in PHP. The [local server](/guide/local-server#receiving-webhooks) delivers them, in the API version of the request that caused them, also to an endpoint with another `api_version`.
-- The `refund.updated` events that Stripe sends when it adds a reference number to a refund.
-- The `context` of an event below `/v1`. The thin events below `/v2` have it. The `api_version` is that of stripe-php, while a real endpoint may be set to another.
+- The `context` of an event below `/v1`, for a connected account. Stripe has the field, and does not say what is in it. The thin events below `/v2` have it.
+- Events in an API version before 2023-08-16. An endpoint with such a version gets the version of the request.
+- The `refund.*` events of a request before API version 2024-10-28.acacia, for an endpoint with a later one. It gets `charge.refund.updated`.
 
 ### Details
 
-- Some details inside objects, such as the reference number in a refund's `destination_details`.
+- Some details inside objects.
 
 ## Never compared with Stripe
 

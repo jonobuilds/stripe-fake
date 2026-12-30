@@ -239,7 +239,7 @@ final readonly class PaymentMethods implements Endpoints
             }
         }
         $year = (int) $year < 100 ? 2000 + (int) $year : (int) $year;
-        [$thisYear, $thisMonth] = [(int) date('Y'), (int) date('n')];
+        [$thisYear, $thisMonth] = [(int) date('Y', Clock::now()), (int) date('n', Clock::now())];
         if ($year > $thisYear + 20) {
             throw $params->unsupported("the exp_year {$year}, which is so far away that Stripe may refuse it");
         }

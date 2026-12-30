@@ -16,10 +16,12 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
  *
  * @internal
  *
+ * @phpstan-type PayoutPlan array{value: int, currency: string, debited: array{value: int, currency: string}, credited: array{value: int, currency: string}, rate: string|null, source: Record, recipient: string, method: Record, options: array<array-key, mixed>|null}
+ *
  * @link https://docs.stripe.com/global-payouts/send-money
  * @link https://docs.stripe.com/api/v2/money-management/outbound-payments
  */
-final class OutboundPayments implements Endpoints
+final class OutboundPayments implements Deadlines, Endpoints
 {
     public const KIND = MoneyObjects::MONEY.'outbound_payment';
 
@@ -39,6 +41,14 @@ final class OutboundPayments implements Endpoints
     /** What each network needs, and the most it takes: https://docs.stripe.com/global-payouts/payout-methods */
     private const NETWORKS = ['US' => ['ach' => 100_000_000, 'rtp' => 100_000_000, 'fedwire' => 1_000_000_000], 'GB' => ['fps' => 100_000_000]];
 
+    private const DAY = 86400;
+
+    /** What the numbers of the documentation stand for: https://docs.stripe.com/global-payouts/testing#test-bank-account-numbers */
+    private const TEST_FAILURES = [
+        'failed' => 'unknown_failure', 'no_account' => 'payout_method_does_not_exist', 'invalid_currency' => 'payout_method_unsupported',
+        'account_closed' => 'unknown_failure', 'insufficient_funds' => 'unknown_failure', 'debit_not_authorized' => 'unknown_failure',
+    ];
+
     private const MOST_ON_A_CARD = 999_900;
 
     /** British test accounts whose bank cannot be asked: https://docs.stripe.com/global-payouts/testing#test-confirmation-of-payee */
@@ -47,7 +57,7 @@ final class OutboundPayments implements Endpoints
     /** @var Closure(Record, string, string|null): void|null What a payout intent does when its payout ends. */
     public ?Closure $afterChange = null;
 
-    public function __construct(private readonly MoneyObjects $objects, private readonly MoneyAccounts $money, private readonly PayoutMethods $methods, private readonly PayoutCapabilities $capabilities) {}
+    public function __construct(private readonly MoneyObjects $objects, private readonly MoneyAccounts $money, private readonly PayoutMethods $methods, private readonly PayoutCapabilities $capabilities, private readonly ExchangeRates $rates) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -82,7 +92,7 @@ final class OutboundPayments implements Endpoints
      * Where a payout comes from and goes to, checked in the same way for a payout and for a payout intent.
      *
      * @param  array<string, mixed>  $given
-     * @return array{value: int, currency: string, source: Record, recipient: string, method: Record, options: array<array-key, mixed>|null}
+     * @return PayoutPlan
      */
     public function plan(array $given, RecordedRequest $request): array
     {
@@ -97,7 +107,7 @@ final class OutboundPayments implements Endpoints
         }
         $recipient = Tree::get($given, 'to.recipient');
         if (! is_string($recipient)) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'a payout without to.recipient, to an account of your own');
+            throw UnsupportedRequest::detail($request->method, $request->path, 'a payout without to.recipient, to an account of your own, because Stripe\'s specification does not have the outbound transfer that it makes');
         }
         $account = $this->objects->library->onAnyAccount(CoreAccounts::KIND, $recipient);
         if ($account === null || $account->is('closed')) {
@@ -114,18 +124,74 @@ final class OutboundPayments implements Endpoints
         if (is_string($asked) && strtolower($asked) !== $method->text('currency')) {
             throw StripeError::documentedBelowV2('payout_method_unsupported_currency', 'Error returned when the payout method does not support the request\'s payout method currency.');
         }
-        if ($held !== $currency || $method->text('currency') !== $currency) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'a payout that changes the currency');
+        $isIntent = str_contains($request->path, 'payout_intents');
+        // "To send cross-border payouts from the UK, you must use the Payout Intents API"
+        if (! $isIntent && $source->text('country') === 'GB' && $method->text('country') !== 'GB' && $method->text('type') === 'bank_account') {
+            throw UnsupportedRequest::detail($request->method, $request->path, 'an outbound payment from Great Britain to another country. Create a payout intent');
+        }
+        $amounts = $this->amounts($value, $currency, $held, $method) ?? throw UnsupportedRequest::detail($request->method, $request->path, "a payout from {$held} to {$method->text('currency')} without an exchange rate. Give one with hasExchangeRate('{$held}', '{$method->text('currency')}', '1.2000')");
+        if (! in_array($currency, [$held, $method->text('currency')], true)) {
+            throw UnsupportedRequest::detail($request->method, $request->path, "an amount in {$currency} for a payout from {$held} to {$method->text('currency')}");
         }
         $options = Tree::map($given, 'to.payout_method_options');
-        $this->ensureReachable($account, $method, Tree::map($options, 'bank_account'), $value, $request);
+        $this->ensureReachable($account, $method, Tree::map($options, 'bank_account'), $amounts['debited']['value'], $request);
+        $this->ensureReceivable($method, $amounts['credited']['value'], $request);
+        if (! $isIntent) {
+            $this->ensureNotRefused($method);
+        }
         $descriptor = $given['statement_descriptor'] ?? null;
         // "Must be between 3 and 22 characters long for most payout methods"
         if (is_string($descriptor) && (mb_strlen($descriptor) < 3 || mb_strlen($descriptor) > 22)) {
             throw UnsupportedRequest::detail($request->method, $request->path, 'a statement_descriptor of less than 3 or more than 22 characters');
         }
 
-        return ['value' => $value, 'currency' => $currency, 'source' => $source, 'recipient' => $recipient, 'method' => $method, 'options' => $options === [] ? null : $options];
+        return ['value' => $value, 'currency' => $currency] + $amounts + ['source' => $source, 'recipient' => $recipient, 'method' => $method, 'options' => $options === [] ? null : $options];
+    }
+
+    /**
+     * What leaves the financial account and what arrives. Null without the exchange rate that it needs.
+     *
+     * @return array{debited: array{value: int, currency: string}, credited: array{value: int, currency: string}, rate: string|null}|null
+     */
+    public function amounts(int $value, string $currency, string $held, Record $method): ?array
+    {
+        $paid = (string) $method->text('currency');
+        if ($held === $paid) {
+            return ['debited' => MoneyObjects::amount($value, $held), 'credited' => MoneyObjects::amount($value, $paid), 'rate' => null];
+        }
+        $rate = $this->rates->find($held, $paid);
+        if ($rate === null) {
+            return null;
+        }
+        // A financial account holds usd, gbp or eur, which have two.
+        $digits = PayoutCountries::find((string) $method->text('country'))['digits'] ?? 2;
+
+        return [
+            'debited' => MoneyObjects::amount($currency === $held ? $value : ExchangeRates::reverse($value, $rate, 2, $digits), $held),
+            'credited' => MoneyObjects::amount($currency === $held ? ExchangeRates::exchange($value, $rate, 2, $digits) : $value, $paid), 'rate' => $rate,
+        ];
+    }
+
+    /** @link https://docs.stripe.com/global-payouts/payout-methods#maximum-receiving-amounts-by-recipient-currency */
+    private function ensureReceivable(Record $method, int $value, RecordedRequest $request): void
+    {
+        $country = PayoutCountries::find((string) $method->text('country'));
+        if ($country !== null && $country['most'] !== null && $value > $country['most']) {
+            throw StripeError::documentedBelowV2('amount_too_large_for_payout_method', 'Error returned when the specified amount exceeds the payout method\'s amount limits.');
+        }
+        if ($country !== null && $value < $country['least']) {
+            throw UnsupportedRequest::detail($request->method, $request->path, "a payout of {$value} {$country['currency']} to {$method->text('country')}, where Stripe pays out no less than {$country['least']}, because the documentation does not say how it refuses it");
+        }
+    }
+
+    /** "The API returns the `outbound_payment_cannot_be_processed` error code and doesn't create an OutboundPayment." */
+    private function ensureNotRefused(Record $method): void
+    {
+        match (PayoutCountries::outcome($method)) {
+            'rejected' => throw StripeError::documentedBelowV2('outbound_payment_cannot_be_processed', 'Error returned when the OutboundPayment cannot be processed due to a Stripe review rejection.'),
+            'blocked' => throw StripeError::documentedBelowV2('blocked_payout_method', 'Returned when a payout method is blocked by Stripe.'),
+            default => null,
+        };
     }
 
     /** @link https://docs.stripe.com/global-payouts/recipient-creation#set-a-default-payout-method-for-a-recipient */
@@ -138,9 +204,9 @@ final class OutboundPayments implements Endpoints
         $error = match (true) {
             $method->is('archived') => ['payout_method_archived', 'Error returned when the payout method in the OutboundPayment/OutboundTransfer request is archived and invalid.'],
             $method->text('type') === 'card' && ! $method->is('is_debit') => ['card_payout_method_not_supported', 'Error returned when the provided Card payout method is not eligible for outbound payment or outbound transfer.'],
-            $method->text('type') === 'card' && $method->number('exp_year') * 100 + $method->number('exp_month') < (int) gmdate('Ym') => ['payout_method_expired', 'Error returned when the provided payout method is expired.'],
+            $method->text('type') === 'card' && $method->number('exp_year') * 100 + $method->number('exp_month') < (int) gmdate('Ym', Clock::now()) => ['payout_method_expired', 'Error returned when the provided payout method is expired.'],
             self::isAbroad($account, $method) => ['invalid_payout_method_country', 'Error returned when the payout method country does not match the recipient account country.'],
-            $method->text('country') === 'US' && $method->text('payments') !== 'eligible' => ['payout_method_disabled', 'Error returned when the payout method in the OutboundPayment/OutboundTransfer request is disabled and needs to be enabled via OutboundSetupIntent.'],
+            $method->text('type') === 'bank_account' && $method->text('country') !== 'GB' && $method->text('payments') !== 'eligible' => ['payout_method_disabled', 'Error returned when the payout method in the OutboundPayment/OutboundTransfer request is disabled and needs to be enabled via OutboundSetupIntent.'],
             default => null,
         };
 
@@ -159,7 +225,7 @@ final class OutboundPayments implements Endpoints
         if ($method->text('type') === 'card' && $options !== []) {
             throw StripeError::documentedBelowV2('invalid_payout_method_options', 'Error returned when payout method options do not match the supplied payout method type.');
         }
-        if (array_diff($asked, array_keys(self::NETWORKS[(string) $method->text('country')] ?? [])) !== []) {
+        if (array_diff($asked, array_keys(self::reach($method))) !== []) {
             throw StripeError::documentedBelowV2('network_not_supported_for_payout_method', 'Error returned when the requested networks are not supported for the provided payout method.');
         }
         if (Tree::map($options, 'preferred_network_options') !== [] && ! in_array('ach', $asked, true)) {
@@ -167,6 +233,10 @@ final class OutboundPayments implements Endpoints
         }
         if ($asked === ['fedwire'] && ! self::takesWires($method)) {
             throw UnsupportedRequest::detail($request->method, $request->path, 'fedwire to a bank account that takes no wires. Stripe\'s test account 000123456789 with the routing number 110000000 does');
+        }
+        // "PayoutIntents with `preferred_networks: ["rtp"]` to this account fail with `preferred_networks_not_available`."
+        if ($asked === ['rtp'] && PayoutCountries::outcome($method) === 'has_no_rtp') {
+            throw StripeError::documentedBelowV2('preferred_networks_not_available', 'Error returned when the requested network is temporarily unavailable.');
         }
         $open = $this->networks($account, $method, $asked);
         if ($open === []) {
@@ -192,13 +262,30 @@ final class OutboundPayments implements Endpoints
             return in_array('cards', $active, true) ? ['cards' => self::MOST_ON_A_CARD] : [];
         }
         $open = [];
-        foreach (self::NETWORKS[(string) $method->text('country')] ?? [] as $name => $most) {
-            if (in_array("bank_accounts.{$name}", $active, true) && ($asked === [] || in_array($name, $asked, true)) && ($name !== 'fedwire' || self::takesWires($method))) {
+        foreach (self::reach($method) as $name => $most) {
+            if (in_array("bank_accounts.{$name}", $active, true) && ($asked === [] || in_array($name, $asked, true)) && ($name !== 'fedwire' || self::takesWires($method)) && ($name !== 'rtp' || PayoutCountries::outcome($method) !== 'has_no_rtp')) {
                 $open[$name] = $most;
             }
         }
 
-        return $open + (in_array('bank_accounts.local', $active, true) && $asked === [] ? ['local' => 100_000_000] : []);
+        $isLocal = in_array('local', PayoutCountries::find((string) $method->text('country'))['networks'] ?? [], true);
+
+        return $open + ($isLocal && in_array('bank_accounts.local', $active, true) && $asked === [] ? ['local' => 100_000_000] : []);
+    }
+
+    /**
+     * The networks that a request can name for a bank account, with the most that each takes.
+     *
+     * @link https://docs.stripe.com/global-payouts/send-money#select-a-payment-network
+     *
+     * @return array<string, int>
+     */
+    private static function reach(Record $method): array
+    {
+        $country = (string) $method->text('country');
+
+        return self::NETWORKS[$country] ?? (PayoutCapabilities::isInEurozone($country) ? ['sepa' => 100_000_000, 'sepa_instant' => 100_000_000] : [])
+            + (in_array('swift', PayoutCountries::find($country)['networks'] ?? [], true) ? ['swift' => 1_000_000_000] : []);
     }
 
     /** A wire needs a routing number for it, which the first of these test accounts has: https://docs.stripe.com/global-payouts/testing#test-bank-account-numbers */
@@ -220,6 +307,7 @@ final class OutboundPayments implements Endpoints
 
         return match (true) {
             $account === null || $account->is('closed') || ! PayoutCapabilities::isWanted($account) => 'account_not_configured_as_recipient',
+            PayoutCountries::outcome($method) === 'rejected' => 'review_rejected',
             $method->is('archived') => 'payout_method_invalid',
             $this->networks($account, $method, $asked) === [] => 'recipient_capability_not_active',
             default => null,
@@ -241,11 +329,11 @@ final class OutboundPayments implements Endpoints
     {
         $given = JsonInput::read($request, $version, 'POST '.self::PATH);
         $plan = $this->plan($given, $request);
-        if ($plan['source']->text('country') !== 'US' && ! $this->money->hasAddress($plan['source'], $plan['currency'])) {
+        if ($plan['source']->text('country') !== 'US' && ! $this->money->hasAddress($plan['source'], $plan['debited']['currency'])) {
             throw StripeError::documentedBelowV2('financial_address_creation_required', 'Error returned when there is no active financial address required for GB and EU OBPs or OBTs.');
         }
         $check = $this->checked($given, $plan, $request);
-        if ($this->money->available($plan['source'], $plan['currency']) < $plan['value']) {
+        if ($this->money->available($plan['source'], $plan['debited']['currency']) < $plan['debited']['value']) {
             throw StripeError::documentedBelowV2('insufficient_funds', 'Error returned when the balance of provided financial account and balance type in the OutboundPayment/OutboundTransfer request does not have enough funds.', ['type' => 'insufficient_funds']);
         }
 
@@ -256,7 +344,7 @@ final class OutboundPayments implements Endpoints
      * The check of the name that allows this payout.
      *
      * @param  array<string, mixed>  $given
-     * @param  array{value: int, currency: string, source: Record, recipient: string, method: Record, options: array<array-key, mixed>|null}  $plan
+     * @param  PayoutPlan  $plan
      */
     private function checked(array $given, array $plan, RecordedRequest $request): ?string
     {
@@ -288,26 +376,86 @@ final class OutboundPayments implements Endpoints
     /**
      * The money leaves the available balance at once, and stays pending until the payout is posted.
      *
-     * @param  array{value: int, currency: string, source: Record, recipient: string, method: Record, options: array<array-key, mixed>|null}  $plan
+     * @param  PayoutPlan  $plan
      * @param  array<string, mixed>  $given
      */
     public function send(array $plan, array $given, ?string $check, ?Record $intent): Record
     {
-        ['value' => $value, 'currency' => $currency, 'source' => $source, 'method' => $method] = $plan;
+        ['debited' => $debited, 'source' => $source, 'method' => $method] = $plan;
+        $isReviewed = in_array(PayoutCountries::outcome($method), ['approved', 'refused', 'approved_later', 'refused_later'], true);
         $payment = $this->objects->add(self::KIND, 'obp', $source->account, [
-            'amount' => MoneyObjects::amount($value, $currency), 'cancelable' => true, 'description' => $given['description'] ?? null,
-            'from' => ['debited' => MoneyObjects::amount($value, $currency), 'financial_account' => $source->id], 'metadata' => MoneyObjects::metadata($given), 'payout_intent' => $intent?->id,
+            'amount' => MoneyObjects::amount($plan['value'], $plan['currency']), 'cancelable' => true, 'description' => $given['description'] ?? null,
+            'from' => ['debited' => $debited, 'financial_account' => $source->id], 'metadata' => MoneyObjects::metadata($given), 'payout_intent' => $intent?->id,
             'recipient_notification' => is_array($given['recipient_notification'] ?? null) ? $given['recipient_notification'] : ['setting' => 'configured'], 'recipient_verification' => $check,
             // "Defaults to `STRIPE` if not configured in the account settings."
             'statement_descriptor' => $given['statement_descriptor'] ?? 'STRIPE', 'status' => 'processing', 'status_details' => null,
             'status_transitions' => ['canceled_at' => null, 'failed_at' => null, 'posted_at' => null, 'returned_at' => null],
-            'to' => ['credited' => MoneyObjects::amount($value, $currency), 'payout_method' => $method->id, 'payout_method_options' => $plan['options'], 'recipient' => $plan['recipient']],
+            'to' => ['credited' => $plan['credited'], 'payout_method' => $method->id, 'payout_method_options' => $plan['options'], 'recipient' => $plan['recipient']],
             'tracking_details' => ['status' => 'pending', 'type' => $method->text('type')],
+            'since' => Clock::now(), 'isQuick' => array_intersect(array_keys($this->networksTo($plan)), ['cards', 'rtp', 'fps', 'sepa_instant']) !== [],
         ]);
-        $this->money->move($payment, $source->id, 'outbound_payment', 'outbound_payment', -$value, $currency, ['available' => -$value, 'outbound_pending' => $value], $intent === null);
+        $this->money->move($payment, $source->id, 'outbound_payment', 'outbound_payment', -$debited['value'], $debited['currency'], ['available' => -$debited['value'], 'outbound_pending' => $debited['value']], $intent === null);
         $this->objects->tell($payment, 'created', self::PATH, isAsked: $intent === null);
+        if ($isReviewed) {
+            $this->review($payment);
+        }
 
         return $payment;
+    }
+
+    /**
+     * @param  PayoutPlan  $plan
+     * @return array<string, int>
+     */
+    private function networksTo(array $plan): array
+    {
+        $account = $this->objects->library->onAnyAccount(CoreAccounts::KIND, $plan['recipient']);
+
+        return $account === null ? [] : $this->networks($account, $plan['method'], Tree::words($plan['options'] ?? [], 'bank_account.preferred_networks'));
+    }
+
+    /**
+     * What happens to a payout when time passes, as the test number of its bank account or card says.
+     *
+     * The documentation gives no exact times. Here a payout by card or by an instant network is posted after a minute and any other after a day, and one that
+     * comes back does so a day later.
+     *
+     * @link https://docs.stripe.com/global-payouts/testing
+     * @link https://docs.stripe.com/global-payouts/payout-methods
+     */
+    public function deadlines(): array
+    {
+        $all = [];
+        foreach ($this->objects->library->everywhere(self::KIND) as $payment) {
+            $next = $this->next($payment);
+            if ($next !== null) {
+                $all[] = [$payment->number('since') + $next[0], $next[1]];
+            }
+        }
+
+        return $all;
+    }
+
+    /** @return array{int, Closure(): void}|null */
+    private function next(Record $payment): ?array
+    {
+        $id = $payment->map('to')['payout_method'] ?? null;
+        $method = $this->objects->library->onAnyAccount(PayoutMethods::KIND, is_string($id) ? $id : '');
+        $outcome = $method === null ? 'succeeds' : PayoutCountries::outcome($method);
+        $isHeld = $payment->map('status_details') !== [];
+        $wait = str_ends_with($outcome, '_later') ? self::DAY : 0;
+
+        return match (true) {
+            $payment->text('status') === 'posted' => $outcome === 'returned' ? [self::DAY, fn () => $this->return($payment, 'unknown_failure')] : null,
+            $payment->text('status') !== 'processing' || $outcome === 'stays_processing' => null,
+            $isHeld && str_starts_with($outcome, 'refused') => [$wait, fn () => $this->fail($payment, 'review_rejected')],
+            $isHeld && str_starts_with($outcome, 'approved') => [$wait, function () use ($payment): void {
+                $payment->values = ['status_details' => null, 'since' => Clock::now()] + $payment->values;
+            }],
+            // A review that your test started ends when your test says so.
+            $isHeld => null,
+            default => [$payment->is('isQuick') ? 60 : self::DAY, fn () => isset(self::TEST_FAILURES[$outcome]) ? $this->fail($payment, self::TEST_FAILURES[$outcome]) : $this->post($payment)],
+        };
     }
 
     private function cancelRequest(RecordedRequest $request, ApiVersion $version, string $id): Response
@@ -372,11 +520,12 @@ final class OutboundPayments implements Endpoints
      */
     private function end(Record $payment, string $status, ?string $reason = null, bool $isAsked = false): void
     {
-        ['value' => $value, 'currency' => $currency] = $payment->map('amount') + ['value' => 0, 'currency' => ''];
+        $value = Tree::get($payment->values, 'from.debited.value');
+        $currency = Tree::get($payment->values, 'from.debited.currency');
         $value = is_int($value) ? $value : 0;
         $source = $payment->map('from')['financial_account'] ?? '';
         $payment->values = [
-            'cancelable' => false, 'status' => $status, 'status_details' => $reason === null ? null : [$status => ['reason' => $reason]],
+            'cancelable' => false, 'since' => Clock::now(), 'status' => $status, 'status_details' => $reason === null ? null : [$status => ['reason' => $reason]],
             'status_transitions' => ["{$status}_at" => JsonInput::moment(Clock::now())] + $payment->map('status_transitions'),
         ] + $payment->values;
         match ($status) {

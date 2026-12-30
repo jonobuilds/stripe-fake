@@ -40,6 +40,19 @@ final readonly class ConnectedAccount
         $this->accounts->restrict($this->accounts->find($this->id), [$requirement, ...array_values($requirements)]);
     }
 
+    /**
+     * A platform has connected reserves unless Stripe set it up long ago, and may then reverse a transfer that the account has already paid out. Without
+     * them, reversing a transfer fails with balance_insufficient when the available balance of the account is too low.
+     *
+     * @link https://docs.stripe.com/connect/separate-charges-and-transfers#reverse-transfers
+     * @link https://docs.stripe.com/connect/account-balances#understanding-connected-reserve-balances
+     */
+    public function hasNoReserves(): void
+    {
+        $account = $this->accounts->find($this->id);
+        $account->values = ['has_no_reserves' => true] + $account->values;
+    }
+
     /** The owner disconnects the account from your platform, which cannot use it any more. */
     public function disconnects(): WebhookEvent
     {

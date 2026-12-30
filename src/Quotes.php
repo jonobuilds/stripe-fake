@@ -6,6 +6,7 @@ namespace JonoBuilds\StripeFake;
 
 use Closure;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
+use JonoBuilds\StripeFake\Pages\QuoteFile;
 
 /**
  * The quote endpoints. An accepted quote starts a subscription, or makes an invoice when it has no recurring price.
@@ -62,6 +63,7 @@ final class Quotes implements Deadlines, Endpoints
             'POST '.self::PATH.'/{id}/finalize' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->finalize($request, $version, $id),
             'POST '.self::PATH.'/{id}/accept' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->accept($request, $version, $id),
             'POST '.self::PATH.'/{id}/cancel' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->cancel($request, $version, $id),
+            'GET '.self::PATH.'/{id}/pdf' => $this->pdf(...),
             'GET '.self::PATH.'/{id}/line_items' => $lines('line_items', 'line_items'),
             'GET '.self::PATH.'/{id}/computed_upfront_line_items' => $lines('computed_upfront_line_items', '_upfront'),
         ];
@@ -443,6 +445,15 @@ final class Quotes implements Deadlines, Endpoints
         if ($quote->text('status') !== $status) {
             throw StripeError::billingRule("The quote {$quote->id} is {$quote->text('status')}. Only one that is {$status} can {$what}.");
         }
+    }
+
+    /** @link https://docs.stripe.com/api/quotes/pdf */
+    private function pdf(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        Input::read($request, $version, 'GET '.self::PATH.'/{id}/pdf');
+        $file = (new QuoteFile($this->find($id, $request)))->answer();
+
+        return new Response(200, [], headers: $file->headers, file: $file->body);
     }
 
     private function find(string $id, RecordedRequest $request): Record

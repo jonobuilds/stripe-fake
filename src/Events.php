@@ -30,7 +30,7 @@ final class Events
         'customer.subscription.paused', 'customer.subscription.trial_will_end', 'customer.subscription.updated', 'customer.updated', 'invoice.created', 'invoice.deleted', 'invoice.finalized',
         'invoice.marked_uncollectible', 'invoice.paid', 'invoice.payment_action_required', 'invoice.payment_failed', 'invoice.payment_succeeded', 'invoice.sent', 'invoice.upcoming', 'invoice.updated', 'invoice.voided', 'invoiceitem.created', 'invoiceitem.deleted',
         'payment_intent.amount_capturable_updated', 'payment_intent.canceled', 'payment_intent.created', 'payment_intent.partially_funded', 'payment_intent.payment_failed',
-        'payment_intent.processing', 'payment_intent.requires_action', 'payment_intent.succeeded', 'payment_method.attached',
+        'payment_intent.processing', 'payment_intent.requires_action', 'payment_intent.succeeded', 'payment_method.attached', 'payment_method.automatically_updated',
         'payment_method.detached', 'payment_method.updated', 'price.created', 'price.updated', 'product.created', 'product.deleted', 'product.updated',
         'refund.created', 'refund.failed', 'refund.updated', 'setup_intent.canceled', 'setup_intent.created', 'setup_intent.requires_action',
         'setup_intent.setup_failed', 'setup_intent.succeeded', 'shared_payment.granted_token.deactivated',
@@ -41,7 +41,7 @@ final class Events
         'account.application.deauthorized', 'account.external_account.created', 'account.external_account.deleted', 'account.external_account.updated', 'account.updated', 'capability.updated',
         'person.created', 'person.deleted', 'person.updated', 'application_fee.created', 'application_fee.refund.updated', 'application_fee.refunded', 'payment.created', 'transfer.created', 'transfer.reversed', 'transfer.updated',
         'charge.dispute.closed', 'charge.dispute.created', 'charge.dispute.funds_reinstated', 'charge.dispute.funds_withdrawn', 'charge.dispute.updated', 'radar.early_fraud_warning.created', 'radar.early_fraud_warning.updated', 'review.closed', 'review.opened',
-        'balance.available', 'payout.canceled', 'payout.created', 'payout.failed', 'payout.paid', 'payout.updated', 'topup.canceled', 'topup.created', 'topup.failed', 'topup.succeeded',
+        'balance.available', 'payout.canceled', 'payout.created', 'payout.failed', 'payout.paid', 'payout.reconciliation_completed', 'payout.updated', 'topup.canceled', 'topup.created', 'topup.failed', 'topup.succeeded',
         'climate.order.canceled', 'climate.order.created', 'climate.order.delayed', 'climate.order.delivered', 'climate.order.product_substituted',
         'financial_connections.account.created', 'financial_connections.account.deactivated', 'financial_connections.account.disconnected', 'financial_connections.account.reactivated',
         'financial_connections.account.refreshed_balance', 'financial_connections.account.refreshed_ownership', 'financial_connections.account.refreshed_transactions',
@@ -74,6 +74,15 @@ final class Events
     private array $following = [];
 
     private ?ApiVersion $version = null;
+
+    /** The version of the webhook endpoint of a test, when that is not the one of the requests. */
+    public ?ApiVersion $received = null;
+
+    /** @var (Closure(): list<ApiVersion>)|null The versions of all webhook endpoints that the server delivers to. */
+    public ?Closure $endpointVersions = null;
+
+    /** The version in which an event is being built for another endpoint. */
+    private ?ApiVersion $other = null;
 
     /** What a test moves ahead by itself, so that everything it causes is sent in its time. */
     private ?Subscription $moved = null;
@@ -230,10 +239,42 @@ final class Events
             $previous !== [] => 'charge.updated',
             default => null,
         };
+        $others = $this->inOtherVersions(fn (): array => $this->decoded($charge));
         if ($type !== null && ! $isSilent) {
-            $this->record($type, $charge, $isNews ? null : $previous);
+            $before = [$this->shown()->value => $charge->announced] + $charge->announcedElsewhere;
+            $this->record($type, $charge, $isNews ? null : fn (): array => isset($before[$this->shown()->value]) ? $this->difference($before[$this->shown()->value], $this->decoded($charge)) : $previous);
         }
-        $charge->announced = $shown;
+        [$charge->announced, $charge->announcedElsewhere] = [$shown, $others];
+    }
+
+    /**
+     * @template T
+     *
+     * @param  Closure(): T  $build
+     * @return array<string, T> By version, without the one that every event has.
+     */
+    private function inOtherVersions(Closure $build): array
+    {
+        $all = [];
+        foreach ($this->endpointVersions === null || $this->other !== null ? [] : ($this->endpointVersions)() as $version) {
+            if ($version === $this->shown()) {
+                continue;
+            }
+            $this->other = $version;
+            try {
+                $all[$version->value] = $build();
+            } finally {
+                $this->other = null;
+            }
+        }
+
+        return $all;
+    }
+
+    /** In which version an event shows its object. */
+    private function shown(): ApiVersion
+    {
+        return $this->other ?? $this->received ?? $this->version();
     }
 
     public function setup(SetupIntent $setup): void
@@ -255,10 +296,14 @@ final class Events
         if ($previous === []) {
             return null;
         }
+        $shown = fn (): array => $this->previous($before, $refund);
+        if ($refund instanceof Refund && $before instanceof Refund && ! $refund->isByCard() && $before->status !== $refund->status) {
+            $shown = new stdClass; // Stripe does not say what changed. Checked in Stripe test mode on 2026-12-30.
+        }
         $event = $this->sendsRefundEvents()
-            ? $this->record($refund instanceof Refund && $before instanceof Refund && $refund->status === 'failed' && $before->status !== 'failed' ? 'refund.failed' : 'refund.updated', $refund, $previous)
+            ? $this->record($refund instanceof Refund && $before instanceof Refund && $refund->status === 'failed' && $before->status !== 'failed' ? 'refund.failed' : 'refund.updated', $refund, $shown)
             : null;
-        $older = $this->record('charge.refund.updated', $refund, $previous);
+        $older = $this->record('charge.refund.updated', $refund, $shown);
 
         return $event ?? $older;
     }
@@ -302,35 +347,36 @@ final class Events
         }
         $previous = $this->previous($before, $after);
         if ($previous !== []) {
-            $this->record($type, $after, $previous);
+            $this->record($type, $after, fn (): array => $this->previous($before, $after));
         }
     }
 
     /**
      * As an object is now, for changedFrom(). A copy is not enough for an invoice, whose items can change by themselves.
      *
-     * @return array<array-key, mixed>
+     * @return array<string, array<array-key, mixed>> By version.
      */
     public function snapshot(Invoice $object): array
     {
-        return $this->decoded($object);
+        return [$this->shown()->value => $this->decoded($object)] + $this->inOtherVersions(fn (): array => $this->decoded($object));
     }
 
-    /** @param  array<array-key, mixed>  $snapshot */
+    /** @param  array<string, array<array-key, mixed>>  $snapshot */
     public function changedFrom(string $type, array $snapshot, Invoice $after): void
     {
-        $previous = $this->difference($snapshot, $this->decoded($after));
-        if ($previous !== []) {
+        $previous = fn (): array => $this->difference($snapshot[$this->shown()->value] ?? $this->decoded($after), $this->decoded($after));
+        if ($previous() !== []) {
             $this->record($type, $after, $previous);
         }
     }
 
-    /** @param  array<array-key, mixed>|stdClass|null  $previous */
-    public function record(string $type, PaymentIntent|SetupIntent|Refund|Customer|PaymentMethod|Product|Price|Subscription|Invoice|InvoiceItem|Charge|Discount|Record|ReceivedPayment|SharedPaymentToken $object, array|stdClass|null $previous = null): WebhookEvent
+    /** @param  array<array-key, mixed>|stdClass|(Closure(): array<array-key, mixed>)|null  $previous  A function when it depends on the version of the event. */
+    public function record(string $type, PaymentIntent|SetupIntent|Refund|Customer|PaymentMethod|Product|Price|Subscription|Invoice|InvoiceItem|Charge|Discount|Record|ReceivedPayment|SharedPaymentToken $object, array|stdClass|Closure|null $previous = null): WebhookEvent
     {
         // A recurring price is also a plan. Checked in Stripe test mode on 2026-12-28.
         if ($object instanceof Price && $object->recurring !== null) {
-            $before = is_array($previous) ? array_intersect_key($previous, ['active' => 1, 'metadata' => 1, 'nickname' => 1]) : null;
+            $changes = $previous instanceof Closure ? $previous() : $previous;
+            $before = is_array($changes) ? array_intersect_key($changes, ['active' => 1, 'metadata' => 1, 'nickname' => 1]) : null;
             if ($before !== []) {
                 $this->record(str_replace('price.', 'plan.', $type), Plans::of($object), $before);
             }
@@ -338,7 +384,7 @@ final class Events
 
         $event = $this->sent[] = $this->build(
             $type,
-            $object->toArray($this->version()),
+            fn (): array => $object->toArray($this->shown()),
             $previous,
             match (true) {
                 $object instanceof Refund, $object instanceof Charge => $object->payment->account,
@@ -382,23 +428,37 @@ final class Events
     /**
      * @link https://docs.stripe.com/api/events/object
      *
-     * @param  array<array-key, mixed>  $object
-     * @param  array<array-key, mixed>|stdClass|null  $previous
+     * @param  array<array-key, mixed>|(Closure(): array<array-key, mixed>)  $object
+     * @param  array<array-key, mixed>|stdClass|(Closure(): array<array-key, mixed>)|null  $previous
      */
-    private function build(string $type, array $object, array|stdClass|null $previous, ?string $account, ?int $created = null): WebhookEvent
+    private function build(string $type, array|Closure $object, array|stdClass|Closure|null $previous, ?string $account, ?int $created = null): WebhookEvent
     {
-        return new WebhookEvent($type, $this->pages->in(json_encode([
-            'id' => Id::make('evt'),
-            'object' => 'event',
-            ...($account === null ? [] : ['account' => $account]),
-            'api_version' => $this->version->value ?? StripePhpVersion::CURRENT,
-            'created' => $created ?? $this->time(null),
-            'data' => ['object' => $object, ...($previous === null ? [] : ['previous_attributes' => $previous])],
-            'livemode' => false,
-            'pending_webhooks' => 1, // The delivery to your application, which has not answered yet.
-            'request' => $this->request,
-            'type' => $type,
-        ], JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION)), $account);
+        [$id, $created] = [Id::make('evt'), $created ?? $this->time(null)];
+        $payload = function (string $version) use ($type, $object, $previous, $account, $id, $created): string {
+            $shown = $object instanceof Closure ? $object() : $object;
+            $before = $previous instanceof Closure ? $previous() : $previous;
+
+            return $this->pages->in(json_encode([
+                'id' => $id,
+                'object' => 'event',
+                ...($account === null ? [] : ['account' => $account]),
+                'api_version' => $version,
+                'created' => $created,
+                'data' => ['object' => $shown, ...($before === null ? [] : ['previous_attributes' => $before])],
+                'livemode' => false,
+                'pending_webhooks' => 1, // The delivery to your application, which has not answered yet.
+                'request' => $this->request,
+                'type' => $type,
+            ], JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
+        };
+        $isShown = $this->received !== null || $this->version !== null;
+
+        return new WebhookEvent(
+            $type,
+            $payload($isShown ? $this->shown()->value : StripePhpVersion::CURRENT),
+            $account,
+            $isShown ? $this->inOtherVersions(fn (): string => $payload($this->shown()->value)) : [],
+        );
     }
 
     /**
@@ -408,7 +468,7 @@ final class Events
      */
     private function sendsRefundEvents(): bool
     {
-        return ! $this->version()->isBefore(ApiVersion::October2024);
+        return ! $this->shown()->isBefore(ApiVersion::October2024);
     }
 
     /** Whether there has been a request, which decides the API version of the events. */
@@ -443,7 +503,7 @@ final class Events
     /** @return array<array-key, mixed> */
     private function decoded(Customer|Refund|PaymentMethod|Product|Price|Subscription|Invoice|Charge|Discount|Record $object): array
     {
-        $decoded = json_decode(json_encode($object->toArray($this->version()), JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION), true, flags: JSON_THROW_ON_ERROR);
+        $decoded = json_decode(json_encode($object->toArray($this->shown()), JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION), true, flags: JSON_THROW_ON_ERROR);
 
         return is_array($decoded) ? $decoded : [];
     }

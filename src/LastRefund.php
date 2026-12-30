@@ -20,7 +20,7 @@ final readonly class LastRefund
     ];
 
     /** @internal */
-    public function __construct(private Refunds $refunds, private Events $events) {}
+    public function __construct(private Refunds $refunds) {}
 
     /**
      * The bank sends the money back, even if the refund had succeeded. The customer has not been refunded.
@@ -48,15 +48,27 @@ final readonly class LastRefund
         });
     }
 
+    /**
+     * The bank gives the refund of a card its number, by which the customer can ask for the money. It is in "destination_details".
+     *
+     * @link https://docs.stripe.com/refunds#tracing-refunds
+     *
+     * @return WebhookEvent refund.updated, or charge.refund.updated before API version 2024-10-28.acacia.
+     */
+    public function getsReference(): WebhookEvent
+    {
+        $refund = $this->withStatus('succeeded');
+        if (! $refund->isByCard() || $refund->reference !== null) {
+            throw new StripeFakeException("The last refund, {$refund->id}, ".($refund->isByCard() ? 'has a reference already.' : 'is not to a card.'));
+        }
+
+        return $this->change($refund, fn (Refund $refund) => $refund->refer());
+    }
+
     /** @param  callable(Refund): void  $change */
     private function change(Refund $refund, callable $change): WebhookEvent
     {
-        $before = clone $refund;
-        $change($refund);
-
-        $this->refunds->returned($refund);
-
-        return $this->events->refundChanged($before, $refund) ?? throw new LogicException('The refund did not change.');
+        return $this->refunds->change($refund, $change) ?? throw new LogicException('The refund did not change.');
     }
 
     private function withStatus(string ...$expected): Refund

@@ -38,11 +38,9 @@ final readonly class PayoutMethods implements Endpoints
     /** The debit cards that take payouts, and two cards that do not: https://docs.stripe.com/global-payouts/testing#test-debit-cards */
     private const CARDS = [
         '4000056655665556' => ['usd', true], '5200828282828210' => ['usd', true], '6011981111111113' => ['usd', true], '4000058260000203' => ['gbp', true],
-        '5555058260000100' => ['gbp', true], '4242424242424242' => ['usd', false], '5105105105105100' => ['usd', false],
+        '5555058260000100' => ['gbp', true], '4000056655665572' => ['usd', true], '4000058400000279' => ['usd', true], '4000058400000006' => ['usd', true],
+        '4000058260000211' => ['gbp', true], '4000058260000229' => ['gbp', true], '4242424242424242' => ['usd', false], '5105105105105100' => ['usd', false],
     ];
-
-    /** Test accounts that Stripe blocks, or refuses for some payouts: https://docs.stripe.com/global-payouts/testing */
-    private const SPECIAL = ['000414141416', '000888888883', '006623456781', '00012330'];
 
     public function __construct(private MoneyObjects $objects) {}
 
@@ -164,8 +162,11 @@ final readonly class PayoutMethods implements Endpoints
         if (! $isValid) {
             throw UnsupportedRequest::detail($request->method, $request->path, $country === 'US' ? 'a bank account in the US without an account number of 4 to 17 digits and a routing number of 9' : 'a bank account in Great Britain without an account number of 8 digits and a sort code of 6');
         }
-        if (in_array($number, self::SPECIAL, true)) {
-            throw UnsupportedRequest::detail($request->method, $request->path, "the test account {$number}, which Stripe refuses for some payouts. Refuse the request in your test instead");
+        // "Creates a US bank account that fails with an error code `blocked_payout_method`."
+        if ($country === 'US' && $number === '000414141416') {
+            throw str_starts_with($request->path, self::VAULT)
+                ? StripeError::documentedBelowV2('blocked_us_bank_account', 'Returned in cases where the bank account cannot be used due to suspicious activity.')
+                : StripeError::documentedBelowV2('blocked_payout_method', 'Returned when a payout method is blocked by Stripe.');
         }
         if ($this->count($country, $request) >= self::MOST) {
             if (! str_starts_with($request->path, self::VAULT)) {
@@ -176,6 +177,38 @@ final readonly class PayoutMethods implements Endpoints
         $method = $this->objects->add(self::KIND, $name, $request->account(), [
             'type' => 'bank_account', 'archived' => false, 'country' => $country, 'currency' => $currency, 'last4' => substr($number, -4), 'number' => $number, 'routing_number' => $routing, 'fedwire_routing_number' => $wire,
             'bank_account_type' => $given['bank_account_type'] ?? 'checking', 'payments' => 'requires_action', 'transfers' => 'eligible', 'verification' => ['status' => 'unverified', 'microdeposit_verification_details' => null],
+        ]);
+        $this->objects->tell($method, 'created', self::PATH.'/payout_methods');
+
+        return $method;
+    }
+
+    /**
+     * One of Stripe's test accounts in another country. What else Stripe accepts there is not documented.
+     *
+     * @link https://docs.stripe.com/global-payouts/testing#test-bank-account-numbers
+     *
+     * @param  array<array-key, mixed>  $given
+     */
+    private function foreignAccount(string $country, #[SensitiveParameter] array $given, RecordedRequest $request): Record
+    {
+        $known = PayoutCountries::find($country) ?? throw UnsupportedRequest::detail($request->method, $request->path, "a bank account in {$country}, for which Stripe has no test accounts");
+        $number = is_string($given['account_number'] ?? null) ? $given['account_number'] : '';
+        $currency = is_string($given['currency'] ?? null) ? strtolower($given['currency']) : '';
+        if ($currency !== $known['currency']) {
+            throw UnsupportedRequest::detail($request->method, $request->path, "a bank account in {$country} with {$currency}. The fake pays out in {$known['currency']} there");
+        }
+        $parts = array_filter(array_intersect_key($given, ['routing_number' => 1, 'branch_number' => 1, 'swift_code' => 1]), is_string(...));
+        if (! isset($known['accounts'][$number]) || array_diff_assoc($known['with'], $parts) !== [] || array_diff_key($parts, $known['with']) !== []) {
+            $with = implode(' and ', array_map(fn (string $name, string $value): string => "the {$name} {$value}", array_keys($known['with']), $known['with']));
+            throw UnsupportedRequest::detail($request->method, $request->path, "a bank account in {$country} that is not one of Stripe's test accounts. The number ".array_key_first($known['accounts']).($with === '' ? '' : " with {$with}").' works');
+        }
+        if ($this->count($country, $request) >= self::MOST) {
+            throw UnsupportedRequest::detail($request->method, $request->path, 'more than '.self::MOST.' bank accounts of a country for one recipient, because the documentation does not say how many payout methods Stripe allows');
+        }
+        $method = $this->objects->add(self::KIND, 'ba', $request->account(), $known['with'] + [
+            'type' => 'bank_account', 'archived' => false, 'country' => $country, 'currency' => $currency, 'last4' => substr($number, -4), 'number' => $number,
+            'bank_account_type' => $given['bank_account_type'] ?? 'checking', 'payments' => 'requires_action', 'transfers' => 'eligible',
         ]);
         $this->objects->tell($method, 'created', self::PATH.'/payout_methods');
 
@@ -204,7 +237,7 @@ final readonly class PayoutMethods implements Endpoints
             throw UnsupportedRequest::detail($request->method, $request->path, "this test card with another currency than {$currency}");
         }
         $method = $this->objects->add(self::KIND, 'card', $request->account(), [
-            'type' => 'card', 'archived' => false, 'currency' => $currency, 'last4' => substr($number, -4), 'exp_month' => $data['exp_month'] ?? '', 'exp_year' => $data['exp_year'] ?? '',
+            'type' => 'card', 'archived' => false, 'currency' => $currency, 'number' => $number, 'last4' => substr($number, -4), 'exp_month' => $data['exp_month'] ?? '', 'exp_year' => $data['exp_year'] ?? '',
             'fingerprint' => substr(hash('sha256', $number), 0, 16), 'is_debit' => $isDebit, 'payments' => 'eligible', 'transfers' => 'eligible',
         ]);
         $this->objects->tell($method, 'created', self::PATH.'/payout_methods');
@@ -395,7 +428,7 @@ final readonly class PayoutMethods implements Endpoints
         $bank = is_array($data['bank_account'] ?? null) ? $data['bank_account'] : [];
         $country = is_string($bank['country'] ?? null) ? strtoupper($bank['country']) : '';
         if (! in_array($country, ['US', 'GB'], true)) {
-            throw UnsupportedRequest::detail($request->method, $request->path, "a bank account in {$country}");
+            return $this->foreignAccount($country, $bank, $request);
         }
         foreach (['branch_number', 'swift_code'] as $name) {
             if (isset($bank[$name])) {
