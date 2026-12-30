@@ -83,6 +83,16 @@ When the page asks for a shipping address and your test gives none, `completes` 
 $stripe->requiresShippingAddress();
 ```
 
+## Subscriptions with a trial
+
+Give the trial a length with `trial_period_days`, or a last day with `trial_end`:
+
+```php
+'subscription_data' => ['trial_end' => strtotime('+14 days')],
+```
+
+As at Stripe, `trial_end` must be at least two days and at most 730 days away. An earlier or later one is refused with a 400.
+
 ## Subscriptions with a billing date
 
 A subscription can be billed on a day of your choice. The customer pays for the time until then, or nothing when `proration_behavior` is `none`:

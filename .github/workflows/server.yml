@@ -13,6 +13,13 @@ on:
       - 'tools/build-static-php.*'
       - 'tests/EndToEnd/**'
       - 'tools/pack-server.php'
+  # From publish.yml, which publishes what this makes.
+  workflow_call:
+    inputs:
+      release:
+        description: Build everything from its source, and keep it while it waits for an approval.
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -36,6 +43,8 @@ jobs:
           - { target: linux-x64, runner: ubuntu-24.04 }
           - { target: linux-arm64, runner: ubuntu-24.04-arm }
           - { target: darwin-arm64, runner: macos-15 }
+          # On Apple Silicon as well, through Rosetta, because runners with an Intel processor hardly ever start.
+          - { target: darwin-x64, runner: macos-15, node: x64, processor: x86_64 }
           - { target: win32-x64, runner: windows-2022, script: tools/build-static-php.ps1 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -49,8 +58,10 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
+          architecture: ${{ matrix.node }}
       # PHP itself changes only with the script that builds it.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: ${{ !inputs.release }}
         id: php
         with:
           path: |
@@ -66,7 +77,7 @@ jobs:
           else
             sudo apt-get update -q && sudo apt-get install -y -q autoconf bison re2c
           fi
-          tools/build-static-php.sh "$RUNNER_TEMP/php"
+          tools/build-static-php.sh "$RUNNER_TEMP/php" ${{ matrix.processor }}
           cp "$RUNNER_TEMP/php/sapi/micro/micro.sfx" "$RUNNER_TEMP/php/NOTICES" .
       - name: Build a static PHP for Windows
         if: steps.php.outputs.cache-hit != 'true' && runner.os == 'Windows'
@@ -76,7 +87,7 @@ jobs:
           Copy-Item "$env:RUNNER_TEMP\php\micro.sfx", "$env:RUNNER_TEMP\php\NOTICES" .
       # At once, so that a test that fails does not cost another build.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        if: steps.php.outputs.cache-hit != 'true'
+        if: ${{ !inputs.release && steps.php.outputs.cache-hit != 'true' }}
         with:
           path: |
             micro.sfx
@@ -122,4 +133,4 @@ jobs:
         with:
           name: npm-${{ matrix.target }}
           path: packages/*.tgz
-          retention-days: 7
+          retention-days: ${{ inputs.release && 30 || 7 }}

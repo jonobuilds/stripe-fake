@@ -16,7 +16,7 @@ The command and the `/_fake` address can still change in any release.
 
 ## Starting the server
 
-Install the command with npm, on Linux, on Windows or on a Mac with Apple Silicon. It has everything it needs inside, so you don't need PHP:
+Install the command with npm, on Linux, macOS or Windows. It has everything it needs inside, so you don't need PHP:
 
 ```bash
 npm install --save-dev stripe-fake
@@ -24,7 +24,7 @@ npx stripe-fake
 ```
 
 ::: info Which computers
-Windows needs an x64 processor and version 0.3.0 or later of the npm package. Use the Composer package on a Mac with an Intel processor.
+Windows needs an x64 processor and version 0.3.0 or later of the npm package. A Mac needs macOS 13 or later, and one with an Intel processor needs version 0.4.0 or later of the npm package.
 :::
 
 It also comes with the Composer package, which needs PHP 8.3 or later:
@@ -179,6 +179,7 @@ The server has the pages that Stripe shows to customers. The addresses in its an
 | `url` of a customer portal session | Changes the plan, cards and details, or cancels, as far as its configuration allows. |
 | `hosted_invoice_url` and `invoice_pdf` of an invoice | Shows and pays the invoice, or downloads it. |
 | `receipt_url` of a charge, and `pdf` of a credit note | Shows the receipt or the credit note. |
+| `url` of an account link <Badge type="info" text="Since 0.13.0" /> | Takes a seller through [Connect onboarding](#connect-onboarding), then goes to your `return_url`. |
 | `next_action.redirect_to_url.url` of a payment or setup, and the other addresses in `next_action`, such as those of Alipay, Cash App and vouchers | Approves or refuses it, then goes to your `return_url` if there is one. |
 
 Create a session, and open the `url` in the answer:
@@ -198,6 +199,36 @@ They work in a browser test too, for example with Playwright, and cause the same
 
 A page opens without a key. It is gone once the test ends or the server stops. [What the fake does not support](/reference/limits#checkout-and-pages) lists what the pages leave out.
 
+### Connect onboarding <Badge type="info" text="Since 0.13.0" /> {#connect-onboarding}
+
+Send a seller to the `url` of an account link, and they can sign up as they would at Stripe:
+
+```bash
+curl http://127.0.0.1:12111/v1/accounts -u sk_test_anything: \
+    -d type=express -d country=GB -d "capabilities[transfers][requested]=true"
+
+curl http://127.0.0.1:12111/v1/account_links -u sk_test_anything: \
+    -d account=acct_123 -d type=account_onboarding \
+    -d refresh_url=http://localhost:3000/onboarding/refresh \
+    -d return_url=http://localhost:3000/onboarding/done
+```
+
+The page asks for what is in the `requirements` of the account, and shows what you filled in before. "Fill in test data" completes it with one click. It works for accounts made with `/v1/accounts` and with `/v2/core/accounts`.
+
+At the end you choose what Stripe finds:
+
+| Choice | What happens |
+| --- | --- |
+| Everything is fine | The capabilities that you asked for become active. |
+| It asks for an identity document | The document is in `currently_due`, and the account stays without payments. The next account link asks for it. |
+| It is still checking | `disabled_reason` is `requirements.pending_verification`. End that with `[["connectedAccount", "acct_123"], ["finishesOnboarding"]]`. |
+
+"Save for later" also goes to your `return_url`, so look at the account there before you treat the seller as ready. As at Stripe, a link opens once and within five minutes. After that, or when the seller reloads the page, it goes to your `refresh_url`, which should make a new link and redirect to it.
+
+::: tip Send no-store from your refresh address
+Answer there with `Cache-Control: no-store`. Otherwise the back button can make a browser repeat the old redirect until it gives up.
+:::
+
 ## Letting time run <Badge type="info" text="Since 0.12.0" /> {#letting-time-run}
 
 Subscriptions renew only when you say so, unless time runs. With `--speed` it does, for every key. The number is how many seconds pass in one:
@@ -208,7 +239,7 @@ npx stripe-fake --speed=86400 --forward-to=http://localhost:3000/stripe/webhook
 
 At `86400` a day passes every second, so a monthly subscription renews after half a minute and your application gets the webhooks. `--speed=1` is as fast as at Stripe. [Passing time](/guide/time#what-happens-by-itself) lists everything that happens.
 
-Everything else is faster too. At a day every second, a Checkout page expires after one second. When you click through your application by hand, leave `--speed` out and let time jump whenever you want it to:
+Everything else is faster too. At a day every second, a Checkout page expires after one second, and an account link before anybody can open it. When you click through your application by hand, leave `--speed` out and let time jump whenever you want it to:
 
 ```bash
 curl http://127.0.0.1:12111/_fake -u sk_test_anything: -d '[["timePasses", "1 month"]]'
@@ -275,4 +306,4 @@ For another language, start the server in the background before your tests:
 
 - Webhooks for events from `customEvent`. Sign those with `signedWith` and post them yourself.
 - What is in an uploaded file.
-- A program for Windows on ARM, and for Macs with an Intel processor.
+- A program for Windows on ARM.

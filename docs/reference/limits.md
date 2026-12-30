@@ -30,6 +30,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - Pages and files, such as Checkout, the customer portal, hosted invoices and PDFs, in a PHP test. Their addresses open on the [local server](/guide/local-server#pages-in-a-browser) only, and look different from Stripe's.
 - On the Checkout page of the local server: sessions with a `ui_mode` for a page of your own, which need Stripe.js, and changing quantities, optional items and tax IDs. Automatic tax is added when the customer pays, and not shown before. A direct debit uses a test account that pays.
 - In the customer portal of the local server: pausing a subscription, promotion codes, tax IDs, and changes that wait until the end of the period.
+- On the onboarding page of the local server: choosing a country, adding a bank account of your own, uploading a document, and the other owners and directors of a company. A document or number that Stripe asks for later is accepted and not kept. Embedded onboarding, which needs Stripe.js, and the dashboards of connected accounts, such as the `url` of a login link, have no page.
 - On the PDFs of the local server: letters outside Western European alphabets.
 - What is in an uploaded file. The fake keeps its name and size, so its address does not open.
 
@@ -42,6 +43,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - Billing credits on an invoice. A test that would need them stops.
 - Changing the items of a `paused` subscription, and charging at once for a change of an `unpaid` one.
 - In schedules: a trial right after another trial, a trial together with `add_invoice_items` in any phase but the first, and another trial for the phase that runs. Discounts on single lines of a quote.
+- `schedule_details` and `preview_mode=recurring` in a preview.
 - `invoice.upcoming` before a new phase of a schedule. Nothing says so when a test clock passes that day.
 - A trial that ends without a card and with `missing_payment_method=cancel`, while invoice items wait. The test stops.
 
@@ -108,7 +110,7 @@ Most of the fake was compared with Stripe test mode, on every [API version that 
 
 - card payments and setups that the customer completes in the browser
 - payments that stay `processing`, except direct debits
-- what the pages of the local server do, beyond the methods of the fake that they use: the customer portal, and what Checkout says after a refused authentication
+- what the pages of the local server do, beyond the methods of the fake that they use: the customer portal, Connect onboarding, and what Checkout says after a refused authentication
 - [payment methods that open a page](/guide/payment-methods#klarna-ideal-and-others-that-open-a-page) after the customer has gone there, for Klarna, Pay by Bank, WeChat Pay and [some others](/reference/unconfirmed#payment-methods-that-open-a-page)
 - `affirm`, `alma`, `boleto`, `cashapp`, `crypto`, `fpx`, `grabpay`, `konbini`, `mobilepay`, `oxxo`, `paynow`, `paypay`, `payto`, `promptpay`, `sequra`, `sunbit`, `swish` and `zip`, and direct debits in Australia and New Zealand
 - refunds that fail later

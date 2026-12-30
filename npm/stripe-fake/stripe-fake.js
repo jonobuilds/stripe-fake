@@ -5,15 +5,16 @@
 const { spawn } = require('node:child_process');
 
 const isWindows = process.platform === 'win32';
-// npm does not accept the name of the Windows package without a scope.
-const name = `${isWindows ? '@jonobuilds/' : ''}stripe-fake-${process.platform}-${process.arch}`;
+const target = `${process.platform}-${process.arch}`;
+// npm refused the first of these names without a scope, so newer packages have one.
+const name = `${['win32-x64', 'darwin-x64'].includes(target) ? '@jonobuilds/' : ''}stripe-fake-${target}`;
 let program;
 try {
   program = require.resolve(`${name}/stripe-fake${isWindows ? '.exe' : ''}`);
 } catch {
   console.error(
     `stripe-fake has no program for ${process.platform} on ${process.arch}, or npm left out ${name}.\n` +
-      'It runs on Linux, on Macs with Apple Silicon, and on Windows with an x64 processor. Install it again without --omit=optional, or use the Composer package.',
+      'It runs on Linux, on Macs, and on Windows with an x64 processor. Install it again without --omit=optional, or use the Composer package.',
   );
   process.exit(1);
 }

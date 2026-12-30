@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds a static PHP that runs what is appended to it: <directory>/sapi/micro/micro.sfx.
 # Needs a C compiler, make, perl, autoconf, bison and re2c. For Linux and macOS. build-static-php.ps1 is for Windows.
+# On a Mac with Apple Silicon, x86_64 as the second argument builds it for Macs with an Intel processor. That needs Rosetta.
 set -euo pipefail
 
 directory=${1:?Give the directory to build in.}
@@ -11,6 +12,11 @@ jobs=$(getconf _NPROCESSORS_ONLN)
 if [ "$(uname)" = Darwin ]; then
     # The oldest macOS that it has to run on.
     export MACOSX_DEPLOYMENT_TARGET=13.0
+    processor=${2:-$(uname -m)}
+    export CC="cc -arch $processor"
+    system=darwin64-$processor-cc
+    # Not --host, with which configure would guess what it can also try out.
+    build=--build=${processor/arm64/aarch64}-apple-darwin$(uname -r)
 fi
 
 # Downloads a source, and stops when it is not the one that this script was written for.
@@ -26,7 +32,7 @@ mkdir -p openssl
 download 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03 https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz openssl
 (
     cd openssl
-    ./config --prefix="$directory/libraries" --libdir=lib --openssldir=/nonexistent no-shared no-module no-dso no-engine no-tests no-apps no-docs no-legacy -Os
+    ./Configure ${system:-} --prefix="$directory/libraries" --libdir=lib --openssldir=/nonexistent no-shared no-module no-dso no-engine no-tests no-apps no-docs no-legacy -Os
     make -j"$jobs" > make.log 2>&1 || { tail -50 make.log; exit 1; }
     make install_dev > /dev/null
 )
@@ -41,7 +47,7 @@ for patch in cli_checks_84 cli_static_84; do
     patch -p1 < "sapi/micro/patches/$patch.patch"
 done
 ./buildconf --force
-./configure --disable-all --disable-cli --disable-cgi --disable-phpdbg --enable-micro=$kind --enable-phar --enable-mbstring --disable-mbregex --enable-ctype --enable-filter --with-openssl CFLAGS=-Os \
+./configure ${build:-} --disable-all --disable-cli --disable-cgi --disable-phpdbg --enable-micro=$kind --enable-phar --enable-mbstring --disable-mbregex --enable-ctype --enable-filter --with-openssl CFLAGS=-Os \
     OPENSSL_CFLAGS="-I$directory/libraries/include" OPENSSL_LIBS="-L$directory/libraries/lib -lssl -lcrypto"
 make -j"$jobs" micro
 if [ "$(uname)" = Darwin ]; then

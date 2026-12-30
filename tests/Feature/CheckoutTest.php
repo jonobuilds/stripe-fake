@@ -336,3 +336,25 @@ it('keeps the sessions of connected accounts apart', function (): void {
         ->and($this->fake->captured('gbp', 'acct_shop'))->toBe(900)
         ->and($this->fake->captured('gbp'))->toBe(0);
 });
+
+// Checked in Stripe test mode on 2026-12-30. https://docs.stripe.com/payments/checkout/free-trials
+it('refuses a trial that ends too soon or too late', function (array $trial, string $param): void {
+    $error = thrownBy(fn () => session(forPlan() + ['customer' => customer(), 'subscription_data' => $trial]));
+
+    expect($error)->toBeInstanceOf(InvalidRequestException::class)
+        ->and($error->getHttpStatus())->toBe(400)
+        ->and($error->getError()->param)->toBe($param);
+})->with([
+    'in the past' => [fn (): array => ['trial_end' => time() - 86400], 'subscription_data[trial_end]'],
+    'a day away' => [fn (): array => ['trial_end' => time() + 86400], 'subscription_data[trial_end]'],
+    'after more than two years' => [fn (): array => ['trial_end' => time() + 731 * 86400], 'subscription_data[trial_end]'],
+    'too many days' => [['trial_period_days' => 731], 'subscription_data[trial_period_days]'],
+    'both' => [fn (): array => ['trial_end' => time() + 5 * 86400, 'trial_period_days' => 5], 'subscription_data[trial_end]'],
+]);
+
+it('takes a trial of two days or two years', function (int $days): void {
+    $id = session(forPlan() + ['customer' => customer(), 'subscription_data' => ['trial_end' => time() + $days * 86400 + ($days === 2 ? 5 : -5)]])->id;
+    $this->fake->checkout($id)->completes();
+
+    expect(stripe()->checkout->sessions->retrieve($id, ['expand' => ['subscription']])->subscription->status)->toBe('trialing');
+})->with([2, 730]);

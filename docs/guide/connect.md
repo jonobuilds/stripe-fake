@@ -50,6 +50,8 @@ $stripe->connectedAccount($account->id)->needsInformation('external_account'); /
 $stripe->connectedAccount($account->id)->disconnects();                        // they leave your platform
 ```
 
+To click through the page yourself, or with a browser test, run the [local server](/guide/local-server#connect-onboarding). It has a page at the `url` of an account link.
+
 ## Fees and transfers
 
 Application fees, transfers, `transfer_data`, `on_behalf_of`, reversals and payouts move money between the balances. The account that receives a transfer needs the `transfers` capability.
