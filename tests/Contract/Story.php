@@ -523,7 +523,7 @@ final class Story
             $isMet = ($this->customer !== '' && ($object->customer ?? null) === $this->customer && $isNamed) || $object->id === $this->customer || isset($this->met[$object->id]);
             $isLeftOut = str_starts_with($event->type, 'charge.') && (! $this->followsCharges || ($event->request?->id === null && ! str_starts_with($event->type, 'charge.dispute.')));
             // The older version of the API has no events about refunds, and the newer one adds the reference later.
-            $isLeftOut = $isLeftOut || $event->type === 'refund.updated' || ($event->type === 'refund.created' && Version::isBefore('2024-10-28.acacia'));
+            $isLeftOut = $isLeftOut || $event->type === 'refund.updated' || (in_array($event->type, ['refund.created', 'refund.failed'], true) && Version::isBefore('2024-10-28.acacia'));
             if (! $isMet || $isLeftOut || in_array($event->type, self::EARLY, true)) {
                 continue;
             }
