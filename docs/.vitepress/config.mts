@@ -92,6 +92,7 @@ export default defineConfig({
           { text: 'Subscriptions', link: '/guide/subscriptions' },
           { text: 'Usage-based billing', link: '/guide/usage-billing' },
           { text: 'Invoices and tax', link: '/guide/invoices' },
+          { text: 'Payments made elsewhere', link: '/guide/payment-records' },
           { text: 'Products, lists and search', link: '/guide/products' },
         ],
       },

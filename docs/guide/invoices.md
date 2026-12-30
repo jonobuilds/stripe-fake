@@ -25,6 +25,8 @@ The customer needs a default card for the last step. An invoice below [Stripe's 
 
 Invoices of a subscription are made for you. [Subscriptions](/guide/subscriptions) shows how to renew one.
 
+A customer can also pay in several parts, or [without Stripe](/guide/payment-records).
+
 ## Quotes
 
 A quote becomes an invoice, a subscription or a schedule when it is accepted. Finalise and accept it through stripe-php:
