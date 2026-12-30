@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 
 /**
  * Money on its way in or out of a financial account: transfers, payments, what others send or take, and what goes back.
@@ -161,9 +160,6 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
             [$details, $result] = $data === null ? $this->method((string) $method, $request->account(), $network, 'destination_payment_method') : $this->bank($data, $network);
         }
         $this->treasury->ensureFeature($account, $target === null ? "{$flow}s.{$network}" : 'intra_stripe_flows', 'outbound_flows');
-        if ($target !== null && Treasury::isRestricted($target, 'inbound_flows')) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'a payment to a financial account whose platform_restrictions have inbound_flows restricted, for which Stripe documents no answer,');
-        }
         if ($amount > $this->treasury->cash($account)) {
             throw StripeError::rule("The financial account {$account->id} does not have this much money.", 'amount', 'insufficient_funds');
         }
@@ -195,7 +191,10 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
             $this->events->afterwards(function () use ($out, $target, $account, $flow): void {
                 $this->post($out);
                 $from = ['billing_details' => self::billing([]), 'financial_account' => ['id' => $account->id, 'network' => 'stripe'], 'type' => 'financial_account'];
-                $this->credit($target, $out->number('amount'), (string) $out->text('statement_descriptor'), 'stripe', $from, ['source_flow' => $out->id, 'source_flow_type' => $flow, 'source_flow_details' => ['type' => $flow, $flow => $out]]);
+                $credit = $this->credit($target, $out->number('amount'), (string) $out->text('statement_descriptor'), 'stripe', $from, ['source_flow' => $out->id, 'source_flow_type' => $flow, 'source_flow_details' => ['type' => $flow, $flow => $out]], Treasury::isRestricted($target, 'inbound_flows'));
+                if ($credit->text('status') === 'failed') {
+                    $this->giveBack($out, (string) $credit->text('failure_code'));
+                }
             });
         }
 
@@ -342,13 +341,14 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
     private function receive(RecordedRequest $request, ApiVersion $version, string $flow): Response
     {
         $given = Input::read($request, $version, 'POST '.self::HELPERS."/{$flow}s");
-        [$account, $amount] = $this->start($given, $request);
+        $amount = self::amount($given);
+        $account = $this->treasury->account(is_string($given['financial_account'] ?? null) ? $given['financial_account'] : '', $request->account());
         $network = is_string($given['network'] ?? null) ? $given['network'] : 'ach';
-        $direction = $flow === self::CREDIT ? 'inbound_flows' : 'outbound_flows';
-        if (Treasury::isRestricted($account, $direction) && $network !== 'us_domestic_wire') {
-            throw UnsupportedRequest::detail($request->method, $request->path, "money that others move while the platform_restrictions have {$direction} restricted, for which Stripe documents no answer,");
+        // "Restricting inbound flows for the financial_addresses.aba feature doesn't block inbound wires."
+        $isFrozen = $network !== 'us_domestic_wire' && Treasury::isRestricted($account, $flow === self::CREDIT ? 'inbound_flows' : 'outbound_flows');
+        if ($account->text('status') === 'open') {
+            $this->treasury->ensureFeature($account, 'financial_addresses.aba');
         }
-        $this->treasury->ensureFeature($account, 'financial_addresses.aba');
         $from = is_array($given['initiating_payment_method_details'] ?? null) && is_array($given['initiating_payment_method_details']['us_bank_account'] ?? null) ? $given['initiating_payment_method_details']['us_bank_account'] : [];
         $details = [
             'billing_details' => self::billing(['name' => $from['account_holder_name'] ?? 'Jenny Rosen']),
@@ -356,19 +356,29 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
             'us_bank_account' => ['bank_name' => 'STRIPE TEST BANK', 'last4' => substr(is_string($from['account_number'] ?? null) ? $from['account_number'] : '000123456789', -4), 'routing_number' => $from['routing_number'] ?? '110000000'],
         ];
         $description = is_string($given['description'] ?? null) ? $given['description'] : 'Stripe Test';
-        $record = $flow === self::CREDIT ? $this->credit($account, $amount, $description, $network, $details, []) : $this->debit($account, $amount, $description, $network, $details, []);
+        $record = $flow === self::CREDIT ? $this->credit($account, $amount, $description, $network, $details, [], $isFrozen) : $this->debit($account, $amount, $description, $network, $details, [], isFrozen: $isFrozen);
 
         return new Response(200, $record->toArray($version));
     }
 
     /**
+     * "A ReceivedCredit might fail because the receiving FinancialAccount is closed or frozen." A closed account sends it on when your application
+     * said where to. Stripe does not document what that looks like in its objects.
+     *
+     * @link https://docs.stripe.com/treasury/connect/legacy/v1/account-management/financial-accounts#handle-transactions-on-closed-accounts
+     *
      * @param  array<string, mixed>  $details
      * @param  array<string, mixed>  $linked
+     * @param  bool  $isFrozen  Whether the platform_restrictions of the account keep it out.
      */
-    public function credit(Record $account, int $amount, string $description, string $network, array $details, array $linked): Record
+    public function credit(Record $account, int $amount, string $description, string $network, array $details, array $linked, bool $isFrozen = false): Record
     {
+        $forwarding = $this->treasury->forwarding($account);
+        if ($forwarding instanceof Record) {
+            return $this->credit($forwarding, $amount, $description, $network, $details, $linked, $isFrozen);
+        }
         $id = Id::make(self::IDS[self::CREDIT]);
-        $isOpen = $account->text('status') === 'open';
+        $isOpen = ! $isFrozen && $this->treasury->isReachable($account);
         $transaction = $isOpen ? $this->treasury->begin($account, self::CREDIT, $id, $amount, $description, 'posted', ['cash' => $amount]) : null;
         $source = $linked['source_flow_type'] ?? null;
         $sourceDetails = $linked['source_flow_details'] ?? null;
@@ -377,7 +387,11 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
             'amount' => $amount,
             'currency' => 'usd',
             'description' => $description,
-            'failure_code' => $isOpen ? null : 'account_closed',
+            'failure_code' => match (true) {
+                $isOpen => null,
+                $isFrozen => 'account_frozen',
+                default => 'account_closed',
+            },
             'financial_account' => $account->id,
             'hosted_regulatory_receipt_url' => self::receipt($id),
             'initiating_payment_method_details' => $details,
@@ -398,26 +412,41 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
         }
         $this->events->record('treasury.received_credit.created', $credit);
         $this->events->record('treasury.received_credit.'.($isOpen ? 'succeeded' : 'failed'), $credit);
+        if ($isOpen && $forwarding !== null) {
+            $this->treasury->begin($account, 'other', $id, -$amount, "Forwarded to {$forwarding}", 'posted', ['cash' => -$amount]);
+        }
 
         return $credit;
     }
 
     /**
-     * It fails when there is not enough money, except for a transfer that goes back.
+     * It fails when there is not enough money, except for a transfer that goes back. A closed account takes it from where your application said.
      *
      * @param  array<string, mixed>  $details
      * @param  array<string, mixed>  $linked
      */
-    public function debit(Record $account, int $amount, string $description, string $network, array $details, array $linked, string $entry = self::DEBIT): Record
+    public function debit(Record $account, int $amount, string $description, string $network, array $details, array $linked, string $entry = self::DEBIT, bool $isFrozen = false): Record
     {
+        $forwarding = $this->treasury->forwarding($account);
+        if ($forwarding instanceof Record) {
+            return $this->debit($forwarding, $amount, $description, $network, $details, $linked, $entry, $isFrozen);
+        }
         $id = Id::make(self::IDS[self::DEBIT]);
-        $isPaid = $linked !== [] || $amount <= $this->treasury->cash($account);
+        $isPaid = $linked !== [] || (! $isFrozen && ($forwarding !== null || ($account->text('status') === 'open' && $amount <= $this->treasury->cash($account))));
+        if ($isPaid && $forwarding !== null) {
+            $this->treasury->begin($account, 'other', $id, $amount, "Taken from {$forwarding}", 'posted', ['cash' => $amount]);
+        }
         $transaction = $isPaid ? $this->treasury->begin($account, self::DEBIT, $id, -$amount, $description, 'posted', ['cash' => -$amount], $entry) : null;
         $debit = $this->library->add(new Record('treasury.received_debit', $id, $account->account, [
             'amount' => $amount,
             'currency' => 'usd',
             'description' => $description,
-            'failure_code' => $isPaid ? null : 'insufficient_funds',
+            'failure_code' => match (true) {
+                $isPaid => null,
+                $isFrozen => 'account_frozen',
+                $account->text('status') !== 'open' => 'account_closed',
+                default => 'insufficient_funds',
+            },
             'financial_account' => $account->id,
             'hosted_regulatory_receipt_url' => self::receipt($id),
             'initiating_payment_method_details' => $details,
@@ -441,6 +470,12 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
         $this->credit($account, $payout->number('amount'), $payout->text('statement_descriptor') ?? 'STRIPE PAYOUT', 'stripe', self::FROM_PAYMENTS, [
             'source_flow' => $payout->id, 'source_flow_type' => 'payout', 'source_flow_details' => ['type' => 'payout', 'payout' => $payout],
         ]);
+    }
+
+    /** A payout that is reversed takes its money back: "Set if the ReceivedDebit was created due to a Payout object." */
+    public function returnPayout(Record $account, Record $reversing): void
+    {
+        $this->debit($account, -$reversing->number('amount'), $reversing->text('statement_descriptor') ?? 'STRIPE PAYOUT', 'stripe', self::FROM_PAYMENTS, ['payout' => $reversing->id]);
     }
 
     /** A top-up takes its money. */
@@ -579,6 +614,14 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
      */
     private function start(array $given, RecordedRequest $request): array
     {
+        $amount = self::amount($given);
+
+        return [$this->treasury->openAccount($given['financial_account'] ?? null, $request->account()), $amount];
+    }
+
+    /** @param  array<string, mixed>  $given */
+    private static function amount(array $given): int
+    {
         $amount = is_int($given['amount'] ?? null) ? $given['amount'] : 0;
         if ($amount < 1) {
             throw StripeError::rule('The amount has to be more than zero.', 'amount', 'parameter_invalid_integer');
@@ -587,7 +630,7 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
             throw StripeError::rule('Treasury only moves usd.', 'currency');
         }
 
-        return [$this->treasury->openAccount($given['financial_account'] ?? null, $request->account()), $amount];
+        return $amount;
     }
 
     /**
