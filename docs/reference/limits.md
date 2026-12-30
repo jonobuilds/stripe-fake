@@ -29,6 +29,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - On the Checkout page of the local server: changing quantities, optional items and tax IDs. Automatic tax is added when the customer pays, and not shown before. A direct debit uses a test account that pays.
 - With the [stand-in for Stripe.js](/guide/card-forms#what-is-missing): Apple Pay, Google Pay, Link, and the other elements and methods listed there. The script stops with an `IntegrationError` that names what is missing.
 - In the customer portal of the local server: pausing a subscription, promotion codes, tax IDs, and changes that wait until the end of the period.
+- On the onboarding page of the local server: choosing a country, adding a bank account of your own, uploading a document, and the other owners and directors of a company. A document or number that Stripe asks for later is accepted and not kept. Embedded onboarding, which needs Stripe.js, and the dashboards of connected accounts, such as the `url` of a login link, have no page.
 - On the PDFs of the local server: letters outside Western European alphabets.
 - What is in an uploaded file. The fake keeps its name and size, so its address does not open.
 
@@ -41,6 +42,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - Billing credits on an invoice. A test that would need them stops.
 - Changing the items of a `paused` subscription, and charging at once for a change of an `unpaid` one.
 - In schedules: a trial right after another trial, a trial together with `add_invoice_items` in any phase but the first, and another trial for the phase that runs. Discounts on single lines of a quote.
+- `schedule_details` and `preview_mode=recurring` in a preview.
 - `invoice.upcoming` before a new phase of a schedule. Nothing says so when a test clock passes that day.
 - A trial that ends without a card and with `missing_payment_method=cancel`, while invoice items wait. The test stops.
 
@@ -107,7 +109,7 @@ Most of the fake was compared with Stripe test mode, on every [API version that 
 
 - card payments and setups that the customer completes in the browser, and the stand-in for Stripe.js, which follows Stripe's documentation and the types in its npm package
 - payments that stay `processing`, except direct debits
-- what the pages of the local server do, beyond the methods of the fake that they use: the customer portal, and what Checkout says after a refused authentication
+- what the pages of the local server do, beyond the methods of the fake that they use: the customer portal, Connect onboarding, and what Checkout says after a refused authentication
 - payments by Klarna, Pay by Bank and TWINT after the customer has gone to their page
 - refunds that fail later
 - connected accounts made with `/v1/accounts`, and the fees and transfers of subscriptions, invoices, Checkout and quotes. Those of payments, and accounts below `/v2`, were compared

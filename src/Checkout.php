@@ -142,7 +142,7 @@ final class Checkout implements Deadlines, Endpoints
         $this->sharedRevenue($given['subscription_data'] ?? null, $request->account());
         $billing = BillingMode::read(Parameters::inside($request, 'subscription_data'), $version); // Refuses what the fake cannot do.
         $plan = Library::named(is_array($given['subscription_data'] ?? null) ? $given['subscription_data'] : []);
-        $this->dates->ensureFit($plan);
+        $this->dates->ensureFit($plan, $known);
         $basket = $this->basket($given, $lines, $request, $known);
         $this->dates->ensurePossible($basket, $plan, $known?->now() ?? Clock::now());
         CheckoutDates::ensureFitsDiscounts($basket->discounts, $plan);

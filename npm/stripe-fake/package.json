@@ -10,6 +10,7 @@
   "files": ["stripe-fake.js"],
   "engines": { "node": ">=18" },
   "optionalDependencies": {
+    "@jonobuilds/stripe-fake-darwin-x64": "0.3.1",
     "@jonobuilds/stripe-fake-win32-x64": "0.3.1",
     "stripe-fake-darwin-arm64": "0.3.1",
     "stripe-fake-linux-arm64": "0.3.1",

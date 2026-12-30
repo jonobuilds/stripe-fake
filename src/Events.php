@@ -75,6 +75,9 @@ final class Events
 
     private ?ApiVersion $version = null;
 
+    /** What a test moves ahead by itself, so that everything it causes is sent in its time. */
+    private ?Subscription $moved = null;
+
     /** @var array{id: string|null, idempotency_key: string|null} */
     private array $request = ['id' => null, 'idempotency_key' => null];
 
@@ -98,6 +101,42 @@ final class Events
         } finally {
             $this->request = ['id' => null, 'idempotency_key' => null];
         }
+    }
+
+    /**
+     * What happens to a subscription that a test moves ahead of the other objects, such as a renewal.
+     *
+     * @template T
+     *
+     * @param  callable(): T  $happens
+     * @return T
+     */
+    public function inTimeOf(Subscription $subscription, callable $happens): mixed
+    {
+        [$before, $this->moved] = [$this->moved, $subscription];
+        try {
+            return $happens();
+        } finally {
+            $this->moved = $before;
+        }
+    }
+
+    /**
+     * When Stripe sends an event. That is the time of the subscription that it is about, which can be later than for the rest of the test. With a
+     * test clock it stays the real time. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/events/object#event_object-created
+     */
+    private function time(?object $object): int
+    {
+        $about = match (true) {
+            $object instanceof Subscription => $object,
+            $object instanceof Invoice => $object->subscription,
+            $object instanceof PaymentIntent => $object->invoice?->subscription,
+            default => null,
+        } ?? $this->moved;
+
+        return $about === null || $about->clock !== null ? Clock::now() : $about->now();
     }
 
     /** @return array{id: string|null, idempotency_key: string|null} The request that is being answered. */
@@ -305,6 +344,7 @@ final class Events
                 $object instanceof Record && $object->kind === 'account' => $object->id, // What happens to a connected account is its own event.
                 default => $object->account,
             },
+            $this->time($object),
         );
         if ($object instanceof Subscription && $this->afterSubscription !== null) {
             ($this->afterSubscription)($object);
@@ -344,14 +384,14 @@ final class Events
      * @param  array<array-key, mixed>  $object
      * @param  array<array-key, mixed>|stdClass|null  $previous
      */
-    private function build(string $type, array $object, array|stdClass|null $previous, ?string $account): WebhookEvent
+    private function build(string $type, array $object, array|stdClass|null $previous, ?string $account, ?int $created = null): WebhookEvent
     {
         return new WebhookEvent($type, $this->pages->in(json_encode([
             'id' => Id::make('evt'),
             'object' => 'event',
             ...($account === null ? [] : ['account' => $account]),
             'api_version' => $this->version->value ?? StripePhpVersion::CURRENT,
-            'created' => Clock::now(),
+            'created' => $created ?? $this->time(null),
             'data' => ['object' => $object, ...($previous === null ? [] : ['previous_attributes' => $previous])],
             'livemode' => false,
             'pending_webhooks' => 1, // The delivery to your application, which has not answered yet.

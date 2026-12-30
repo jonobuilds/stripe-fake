@@ -13,6 +13,7 @@ use JonoBuilds\StripeFake\Events;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Inside;
 use JonoBuilds\StripeFake\Library;
+use JonoBuilds\StripeFake\Onboarding;
 use JonoBuilds\StripeFake\PaymentIntent;
 use JonoBuilds\StripeFake\PaymentIntents;
 use JonoBuilds\StripeFake\PaymentLinks;
@@ -34,6 +35,8 @@ final readonly class Pages
 
     private InvoiceScreen $invoices;
 
+    private OnboardingScreen $onboarding;
+
     private PortalScreen $portal;
 
     public function __construct(
@@ -45,9 +48,11 @@ final readonly class Pages
         private SetupIntents $setups,
         private Events $events,
         Inside $inside,
+        Onboarding $onboarding,
     ) {
         $this->checkoutScreen = new CheckoutScreen($library, $checkout);
         $this->invoices = new InvoiceScreen($library, $payments);
+        $this->onboarding = new OnboardingScreen($onboarding);
         $this->portal = new PortalScreen($library, $inside, $setups);
     }
 
@@ -82,6 +87,11 @@ final readonly class Pages
             $payment = $this->payments->withChargeAnywhere($match[1]);
 
             return $payment === null ? null : fn (): Answer => $this->invoices->receipt($payment, $match[1]);
+        }
+        if (preg_match('#^/setup/c/([^/]+)/([^/]+)$#', $path, $match) === 1) {
+            $link = $this->library->onAnyAccount('account_link', $match[2]);
+
+            return $link === null || $link->text('account') !== $match[1] ? null : fn (string $method, array $query, array $form): Answer => $this->onboarding->answer($link, $method, $form);
         }
         if (preg_match('#^/authenticate/([^/]+)$#', $path, $match) === 1) {
             $one = $this->payments->onAnyAccount($match[1]) ?? $this->setups->onAnyAccount($match[1]);

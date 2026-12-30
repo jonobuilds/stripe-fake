@@ -119,6 +119,7 @@ final class StripeFake
         $library = new Library;
         $balance = new Balance($library, $events);
         $accounts = new Accounts($library, $events);
+        $coreAccounts = new CoreAccounts($library, $events, $thinEvents, $accounts);
         $fees = new ApplicationFees($library, $events, $balance);
         $transfers = new Transfers($library, $events, $balance, $accounts, $fees);
         $connect = new Connect($library, $events, $balance, $accounts, $transfers, $fees);
@@ -204,7 +205,7 @@ final class StripeFake
             new EventEndpoints($library, $events),
             $thinEvents,
             new EventDestinations($library, $thinEvents),
-            new CoreAccounts($library, $events, $thinEvents, $accounts),
+            $coreAccounts,
             $money,
             $payoutMethods,
             $outboundPayments,
@@ -252,7 +253,7 @@ final class StripeFake
             $tax,
             new TaxCodes,
             new Settings($library, $events),
-            new Previews($vault, $catalogue, $billing, $planReader, $planChanges, $periods, $discounts, $taxRates, $terms),
+            new Previews($vault, $catalogue, $billing, $planReader, $planChanges, $periods, $discounts, $taxRates, $terms, $library, $schedules, $subscriptions),
             new CustomerBalanceTransactions($vault, $events),
             $balance,
             $accounts,
@@ -319,7 +320,7 @@ final class StripeFake
             $connections,
             $reports,
             new Outbox($library, $events, $thinEvents),
-            new Pages($library, $billing, $checkout, $paymentLinks, $paymentIntents, $setupIntents, $events, $inside),
+            new Pages($library, $billing, $checkout, $paymentLinks, $paymentIntents, $setupIntents, $events, $inside, new Onboarding($library, $accounts, $coreAccounts)),
             new StripeJs($library, $vault, $paymentIntents, $setupIntents, $inside, new CheckoutElements($library, $checkout)),
             new Calendar(new Clock, [$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), $sharedTokens, $quotes, $disputes, $balance, $payouts, $topUps, $issuedPurchases, $reports, $flows]),
             $timePassing,

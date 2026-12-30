@@ -8,7 +8,7 @@ description: Test Stripe code in Go, Rust, JavaScript, Python, Ruby and other la
 
 stripe-fake is written in PHP, but your application doesn't have to be. Run the fake as a [local server](/guide/local-server), and point the official Stripe library of your language at it. Your code stays the same, and only the address and the key change.
 
-The program from npm needs no PHP. Start it before your tests, on Linux, on Windows or on a Mac with Apple Silicon:
+The program from npm needs no PHP. Start it before your tests, on Linux, macOS or Windows:
 
 ```bash
 npx stripe-fake

@@ -64,15 +64,17 @@ final class Html
         .first{position:absolute;width:1px;height:1px;min-height:0;padding:0;overflow:hidden;clip-path:inset(50%);border:0}
         .only{display:none}
         form:has([name=way][value=card]:checked) .for-card,form:not(:has([name=way][type=radio])) .for-card{display:block}
+        form:has([name=type]:checked):not(:has([name=type][value=individual]:checked)) .for-business{display:block}
         details{margin:0 0 1rem;font-size:.9375rem}
         summary{cursor:pointer;color:var(--brand);padding:.375rem 0}
         .cards{display:flex;flex-direction:column;gap:.5rem;padding:.25rem 0}
         .cards button{justify-content:space-between;gap:1rem;font-weight:400;text-align:left;font-variant-numeric:tabular-nums}
         CSS;
 
-    /** Puts a test card into the form, sends a choice on at once, and gives countries their names. The pages work without it. */
+    /** Puts a test card or test data into the form, sends a choice on at once, and gives countries their names. The pages work without it. */
     private const SCRIPT = <<<'JS'
         for(const b of document.querySelectorAll('[data-card]'))b.addEventListener('click',()=>{const f=b.closest('form');f.elements.number.value=b.dataset.card;f.elements.expiry.value='12/'+String(new Date().getFullYear()+3).slice(2);f.elements.cvc.value='123';});
+        for(const b of document.querySelectorAll('[data-fill]'))b.addEventListener('click',()=>{for(const i of b.closest('form').querySelectorAll('input,select')){if(i.type==='checkbox')i.checked=true;else if(!i.value&&i.dataset.test)i.value=i.dataset.test;else if(!i.value&&i.matches('select[required]'))i.selectedIndex=1;}});
         for(const i of document.querySelectorAll('[data-send]'))i.addEventListener('change',()=>i.form.requestSubmit(i.form.querySelector('[value='+i.dataset.send+']')));
         try{const n=new Intl.DisplayNames(['en'],{type:'region'});for(const s of document.querySelectorAll('select[data-countries]')){const o=[...s.options].filter(o=>o.value);for(const c of o)c.textContent=n.of(c.value);o.sort((a,b)=>a.textContent.localeCompare(b.textContent)).forEach(c=>s.append(c));}}catch{}
         if(parent!==window){const tell=()=>parent.postMessage({stripeFake:'height',height:document.body.offsetHeight},'*');new ResizeObserver(tell).observe(document.body);tell();const d=document.querySelector('[data-done]');if(d)parent.postMessage({stripeFake:'complete',go:d.dataset.done||null},'*');}
@@ -85,7 +87,7 @@ final class Html
     {
         $nonce = bin2hex(random_bytes(12));
         $html = '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>'.self::e($title).'</title><style>'.self::STYLE.'</style></head>'
-            .'<body><div class="strip">stripe-fake test page. No real money moves. Type test cards only.</div><main'.($isNarrow ? ' class="narrow"' : '').'>'.$body.'</main>'
+            .'<body><div class="strip">stripe-fake test page. No real money moves. Use test cards and made-up details only.</div><main'.($isNarrow ? ' class="narrow"' : '').'>'.$body.'</main>'
             ."<script nonce=\"{$nonce}\">".self::SCRIPT.'</script></body></html>';
 
         return new Answer($status, $html, [

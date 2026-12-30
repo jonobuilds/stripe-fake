@@ -8,6 +8,7 @@ use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Time;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
+use Stripe\Invoice;
 use Stripe\Subscription;
 use Stripe\SubscriptionSchedule;
 
@@ -429,4 +430,75 @@ it('shows the automatic tax of a phase that comes from a subscription', function
     $schedule = stripe()->subscriptionSchedules->create(['from_subscription' => $subscription->id]);
 
     expect($schedule->phases[0]->automatic_tax->enabled)->toBeFalse();
+});
+
+/** The next invoice, as the endpoint of the installed version tells it. */
+function nextInvoice(array $params): Invoice
+{
+    return Version::has('Invoice', 'createPreview') ? stripe()->invoices->createPreview($params) : stripe()->invoices->upcoming($params);
+}
+
+it('previews the change that a schedule makes, and then bills just that', function (array $more, int $total) {
+    $next = phase(monthly(3000), $more);
+    if (isset($more['fee'])) {
+        unset($next['fee']);
+        $next['add_invoice_items'] = [['price' => stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => $more['fee'], 'product_data' => ['name' => 'Setup']])->id]];
+    }
+    $schedule = scheduled([phase(monthly(1000)), $next]);
+    $events = count($this->fake->events());
+
+    $bySchedule = nextInvoice(['schedule' => $schedule->id]);
+    $bySubscription = nextInvoice(['subscription' => $schedule->subscription]);
+
+    expect([$bySchedule->total, $bySubscription->total])->toBe([$total, $total])
+        ->and($bySchedule->billing_reason)->toBe('upcoming')
+        ->and($this->fake->events())->toHaveCount($events)
+        ->and(under($schedule)->items->data[0]->price->unit_amount)->toBe(1000);
+
+    $this->fake->subscriptionSchedule($schedule->id)->phaseEnds();
+
+    expect(invoiceOf(under($schedule))->total)->toBe($total);
+})->with([
+    'another price' => [[], 3000],
+    'with a fee' => [['fee' => 500], 3500],
+]);
+
+it('previews the first invoice of a schedule that starts later', function () {
+    $schedule = scheduled([phase(monthly(1200))], ['start_date' => time() + 5 * DAY]);
+
+    expect(nextInvoice(['schedule' => $schedule->id])->total)->toBe(1200)
+        ->and(seen($schedule)->status)->toBe('not_started');
+});
+
+it('says when a schedule has no next invoice, or is not the only thing asked for', function () {
+    $schedule = scheduled([phase(monthly())], ['end_behavior' => 'cancel']);
+    $refused = fn (array $params): array => [($error = thrownBy(fn () => nextInvoice($params)))::class, $error->getError()->code, $error->getError()->param];
+
+    expect($refused(['schedule' => $schedule->id])[1])->toBe('invoice_upcoming_none')
+        ->and($refused(['schedule' => 'sub_sched_unknown']))->toBe([InvalidRequestException::class, 'resource_missing', 'schedule'])
+        ->and($refused(['schedule' => $schedule->id, 'subscription' => $schedule->subscription])[2])->toBe('schedule')
+        ->and($refused(['schedule' => $schedule->id, 'currency' => 'gbp'])[2])->toBe('currency');
+});
+
+it('keeps a trial that an update gives to the next phase', function () {
+    $schedule = scheduled([phase(monthly(1000)), phase(monthly(3000))]);
+    [$first, $second] = $schedule->phases;
+    $trialEnd = $second->start_date + 5 * DAY;
+
+    stripe()->subscriptionSchedules->update($schedule->id, ['phases' => [
+        ['items' => [['price' => $first->items[0]->price]], 'start_date' => $first->start_date, 'end_date' => $first->end_date],
+        ['items' => [['price' => $second->items[0]->price]], 'end_date' => $second->end_date, 'trial_end' => $trialEnd],
+    ]]);
+    $this->fake->subscriptionSchedule($schedule->id)->phaseEnds();
+
+    expect(under($schedule)->status)->toBe('trialing')
+        ->and(under($schedule)->trial_end)->toBe($trialEnd);
+});
+
+it('dates the events of a phase with its start', function () {
+    $schedule = scheduled([phase(monthly(1000)), phase(monthly(3000))]);
+
+    $this->fake->subscriptionSchedule($schedule->id)->phaseEnds();
+
+    expect(json_decode($this->fake->lastEvent('customer.subscription.updated')->payload, true)['created'])->toBeGreaterThanOrEqual($schedule->phases[1]->start_date);
 });
