@@ -39,7 +39,7 @@ $stripe->browser($payment->id)->pays('klarna'); // or by another method
 public function pays(?string $method = null): void
 ```
 
-`$method` is the name of a [test card](https://docs.stripe.com/testing#cards), or a type that opens another page: `amazon_pay`, `bancontact`, `eps`, `ideal`, `klarna`, `p24`, `pay_by_bank`, `paypal`, `revolut_pay` or `twint`. When null, the customer pays with what the payment has, or else with a Visa card.
+`$method` is the name of a [test card](https://docs.stripe.com/testing#cards), or a [type that opens another page](/guide/payment-methods#all-the-types), such as `klarna`. When null, the customer pays with what the payment has, or else with a Visa card.
 
 ### browser()->declines() {#browser-declines}
 
@@ -117,7 +117,7 @@ The payment goes back to `requires_payment_method`, with the error code `payment
 
 ### browserSetup() {#browser-setup}
 
-The `browserSetup` method acts for a customer who saves a card with Stripe.js. Pass it the ID of the SetupIntent, and call one of the six methods below on what it returns:
+The `browserSetup` method acts for a customer who saves a card with Stripe.js. Pass it the ID of the SetupIntent, and call one of the seven methods below on what it returns:
 
 ```php
 $stripe->browserSetup($setup->id)->savesCard();
@@ -153,6 +153,20 @@ public function savesBankAccount(string $account): void
 
 `$account` is one of Stripe's test accounts, such as `pm_bacsDebit_success`. For Bacs only a page of Stripe can do this, so your server cannot confirm such a setup itself.
 
+### browserSetup()->saves() <Badge type="info" text="Since 0.13.0" /> {#browser-setup-saves}
+
+The `saves` method makes the customer save another payment method, and approve that on its page:
+
+```php
+$stripe->browserSetup($setup->id)->saves('paypal');
+```
+
+```php [Signature]
+public function saves(string $method): void
+```
+
+`$method` is a [type that can be saved](/guide/payment-methods#saving-paypal-klarna-and-others), such as `paypal` or `klarna`. For `ideal` and `bancontact`, Stripe saves the bank account behind it.
+
 ### browserSetup()->declines() {#browser-setup-declines}
 
 The `declines` method makes the bank decline the card, and it is not saved:
@@ -176,8 +190,10 @@ $stripe->browserSetup($setup->id)->leaves();
 ```
 
 ```php [Signature]
-public function leaves(): void
+public function leaves(?string $method = null): void
 ```
+
+`$method` is new in 0.13.0, and the same as for [`saves`](#browser-setup-saves). When null, it is a card.
 
 ### browserSetup()->completesAuthentication() {#browser-setup-completes-authentication}
 

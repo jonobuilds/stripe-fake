@@ -206,6 +206,48 @@ it('asks the customer to approve a payment', function (string $answer, string $r
     'refused' => ['refuse', 'failed', 'requires_payment_method'],
 ]);
 
+it('has a page for payment methods without a return_url', function () {
+    $server = new Server;
+    $payment = stripeApi($server, 'POST', '/v1/payment_intents', [
+        'amount' => 5000, 'currency' => 'eur', 'confirm' => 'true', 'payment_method_data' => ['type' => 'multibanco', 'billing_details' => ['email' => 'ada@example.com']],
+    ] + methodTypes('multibanco'));
+    $address = $payment->next_action->multibanco_display_details->hosted_voucher_url;
+
+    expect(browse($server, $address)->body)->toContain('Pay with Multibanco')
+        ->and(browse($server, $address, ['do' => 'approve'])->body)->toContain('Approved')
+        ->and(stripeApi($server, 'GET', "/v1/payment_intents/{$payment->id}")->status)->toBe('succeeded');
+});
+
+it('asks the customer to approve saving PayPal', function (string $answer, string $redirect, string $status) {
+    $server = new Server;
+    $setup = stripeApi($server, 'POST', '/v1/setup_intents', [
+        'customer' => stripeApi($server, 'POST', '/v1/customers')->id, 'confirm' => 'true', 'return_url' => 'https://shop.example/back', 'payment_method_data' => ['type' => 'paypal'],
+        'mandate_data' => ['customer_acceptance' => ['type' => 'offline']],
+    ] + methodTypes('paypal'));
+    $address = $setup->next_action->redirect_to_url->url;
+
+    expect(browse($server, $address)->body)->toContain('Save PayPal for later payments')
+        ->and(browse($server, $address, ['do' => $answer])->headers['Location'])->toContain("setup_intent={$setup->id}")->toContain("redirect_status={$redirect}")
+        ->and(stripeApi($server, 'GET', "/v1/setup_intents/{$setup->id}")->status)->toBe($status);
+})->with([
+    'approved' => ['approve', 'succeeded', 'succeeded'],
+    'refused' => ['refuse', 'failed', 'requires_payment_method'],
+]);
+
+it('subscribes by PayPal on the page of Checkout', function () {
+    $server = new Server;
+    $session = sessionPage($server, [
+        'mode' => 'subscription', 'line_items' => [['quantity' => 1, 'price_data' => ['currency' => 'gbp', 'unit_amount' => 1200, 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => 'Tea']]]],
+    ] + methodTypes('card', 'paypal'));
+
+    $form = ['do' => 'pay', 'way' => 'paypal', 'name' => 'Ada'];
+    expect(browse($server, $session->url, $form)->body)->toContain('Pay with PayPal')
+        ->and(browse($server, $session->url, ['do' => 'approve', 'method' => 'paypal'] + $form)->headers['Location'])->toContain('https://shop.example/thanks');
+    $id = stripeApi($server, 'GET', "/v1/checkout/sessions/{$session->id}")->subscription;
+
+    expect(stripeApi($server, 'GET', "/v1/subscriptions/{$id}")->status)->toBe('active');
+});
+
 it('signs webhooks with the address of the page', function () {
     $server = new Server(address: 'http://127.0.0.1:9000');
     $invoice = openInvoice($server);

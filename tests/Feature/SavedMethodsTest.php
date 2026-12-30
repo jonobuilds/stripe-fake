@@ -15,7 +15,7 @@ const AGREED_LATER = ['mandate_data' => ['customer_acceptance' => ['type' => 'of
 /** A setup that waits for the customer on the page of the provider. */
 function savingBy(string $type, array $extra = AGREED_LATER): SetupIntent
 {
-    return stripe()->setupIntents->create($extra + ['customer' => customer(), 'confirm' => true, 'return_url' => 'https://example.com/back', 'payment_method_data' => ['type' => $type]] + methodTypes($type));
+    return stripe()->setupIntents->create($extra + ['customer' => customer(), 'confirm' => true, 'return_url' => 'https://example.com/back', 'payment_method_data' => ['type' => $type, 'billing_details' => ['name' => 'Ada', 'email' => 'ada@example.com']]] + ($type === 'klarna' ? ['payment_method_options' => ['klarna' => ['currency' => 'gbp', 'subscriptions' => [['interval' => 'month', 'reference' => 'plan']]]]] : []) + methodTypes($type));
 }
 
 /** @return array{string, string} A customer who has saved this type, which is their default, and the ID of the payment method. */
@@ -100,7 +100,9 @@ it('refuses to save what Stripe cannot save', function (Closure $call, array $re
 })->with([
     'nothing agreed' => [fn () => stripe()->paymentIntents->create(laterBy('paypal', customer(), stripe()->paymentMethods->create(['type' => 'paypal'])->id, ['setup_future_usage' => 'off_session', 'return_url' => 'https://example.com'])), [400, 'parameter_missing', null]],
     'nothing agreed in a setup' => [fn () => savingBy('paypal', []), [400, 'parameter_missing', 'mandate_data']],
-    'EPS' => [fn () => savingBy('eps'), [400, null, null]],
+    'iDEAL without a name' => [fn () => stripe()->paymentIntents->create(AGREED_LATER + ['amount' => 2000, 'currency' => 'eur', 'confirm' => true, 'return_url' => 'https://example.com', 'setup_future_usage' => 'off_session', 'payment_method_data' => ['type' => 'ideal']] + methodTypes('ideal')), [400, 'parameter_missing', null]],
+    'Klarna without a currency' => [fn () => savingBy('klarna', ['payment_method_options' => ['klarna' => ['preferred_locale' => 'en-GB']]]), [400, null, 'payment_method_options[klarna][currency]']],
+    'EPS' => [fn () => savingBy('eps'), [400, 'setup_intent_invalid_parameter', null]],
     'EPS in a payment' => [fn () => stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'eur', 'confirm' => true, 'return_url' => 'https://example.com', 'setup_future_usage' => 'off_session', 'payment_method_data' => ['type' => 'eps']] + methodTypes('eps')), [400, null, 'setup_future_usage']],
     'iDEAL for payments with the customer' => [fn () => stripe()->paymentIntents->create(['amount' => 2000, 'currency' => 'eur', 'confirm' => true, 'return_url' => 'https://example.com', 'setup_future_usage' => 'on_session', 'payment_method_data' => ['type' => 'ideal']] + methodTypes('ideal')), [400, 'payment_intent_invalid_parameter', null]],
     'Klarna before its page' => [fn () => stripe()->paymentMethods->attach(stripe()->paymentMethods->create(['type' => 'klarna'])->id, ['customer' => customer()]), [400, null, null]],

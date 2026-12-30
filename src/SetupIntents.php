@@ -76,7 +76,7 @@ final class SetupIntents implements Endpoints
         }
         $setup->types = $this->types(PaymentTypes::read($params, array_values(array_diff(PaymentTypes::known(), [PaymentTypes::CASH]))), $params);
         foreach ($setup->types->namedBy === null ? [] : $setup->types->types as $type) {
-            self::ensureSaves($type, $setup->usage, null, $params);
+            self::ensureSaves($type, $setup->usage, $params->boolean('confirm') ? 'setup_intent_invalid_parameter' : null, $params);
         }
 
         $confirm = $params->boolean('confirm');
@@ -514,12 +514,17 @@ final class SetupIntents implements Endpoints
             throw StripeError::refusedValue('Saving an account for acss_debit needs payment_method_options[acss_debit][mandate_options].');
         }
         $setup->start();
-        if (! $params->has('mandate_data') && (! $leaves || RedirectMethods::needsMandate($type))) {
-            $refused = StripeError::missingParameter('mandate_data');
+        $refused = match (true) {
+            ! $params->has('mandate_data') && (! $leaves || RedirectMethods::needsMandate($type)) => StripeError::missingParameter('mandate_data'),
+            RedirectMethods::accountOf($type) !== null && ! ($account->billingDetails->has('name') && $account->billingDetails->has('email')) => StripeError::missingOwner($type),
+            $type === 'klarna' && ! in_array($setup->types->wantedFor($type)['currency'] ?? null, RedirectMethods::currencies($type) ?? [], true) => StripeError::missingKlarnaCurrency(),
+            default => null,
+        };
+        if ($refused !== null) {
             if ($isNew) {
                 $this->events->record('setup_intent.created', $setup);
             }
-            $setup->fail(self::MISSING_MANDATE);
+            $setup->fail($refused->error);
             $this->announce($setup);
 
             throw $refused->about($setup, $version);
@@ -543,6 +548,11 @@ final class SetupIntents implements Endpoints
     /** Only the card and bank options of a payment have a meaning here that the fake knows. */
     private function types(PaymentTypes $types, Parameters $params): PaymentTypes
     {
+        $canadian = $types->wantedFor(PaymentTypes::ACSS);
+        if ($canadian !== [] && ! isset($canadian['currency'])) { // Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::missingParameter('payment_method_options[acss_debit][currency]');
+        }
+
         return $types->mayIncrease() ? throw $params->unsupported('request_incremental_authorization in a setup') : $types;
     }
 

@@ -20,7 +20,7 @@ final class SetupIntent
     /** Whether the card belonged to a customer before the last attempt. */
     public bool $hadSavedCard = false;
 
-    /** @var array<string, string>|null */
+    /** @var array<string, mixed>|null */
     public ?array $lastSetupError = null;
 
     /** @var array<string, mixed>|null */
@@ -99,7 +99,7 @@ final class SetupIntent
     /**
      * @link https://docs.stripe.com/payments/paymentintents/lifecycle Back to requires_payment_method.
      *
-     * @param  array<string, string>  $error
+     * @param  array<string, mixed>  $error
      */
     public function fail(array $error): void
     {

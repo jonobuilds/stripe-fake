@@ -15,7 +15,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 
 | Endpoint | What works | Notes |
 | --- | --- | --- |
-| `payment_intents` | Create, retrieve, update, list, search, `apply_customer_balance`, `cancel`, `capture`, `confirm`, `increment_authorization`, `verify_microdeposits` | Cards, direct debits (`bacs_debit`, `sepa_debit`, `us_bank_account`), bank transfers (`customer_balance`), and types that open another page, such as `klarna`. After an attempt, only `metadata` and `description` change. |
+| `payment_intents` | Create, retrieve, update, list, search, `apply_customer_balance`, `cancel`, `capture`, `confirm`, `increment_authorization`, `verify_microdeposits` | Cards, direct debits (such as `bacs_debit`, `sepa_debit`, `us_bank_account`), bank transfers (`customer_balance`), and [types that open another page](/guide/payment-methods#all-the-types), such as `klarna`. After an attempt, only `metadata` and `description` change. |
 | `charges` | Create, retrieve, update, list, search, `refunds`, `capture` | Payments make them. `create` is always an error, because Stripe no longer takes cards for it. |
 | `refunds` | Create, retrieve, update, list, `cancel` | `cancel` is always an error, because Stripe cancels card refunds only in the Dashboard. |
 | `disputes` | Retrieve, update, list, `close` |  |

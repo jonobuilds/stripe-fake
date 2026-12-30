@@ -126,7 +126,7 @@ final class RedirectMethods
     /** What payment_method_options takes for each. */
     private const OPTIONS = [
         'afterpay_clearpay' => ['reference'], 'billie' => ['reference'], 'blik' => ['code'], 'boleto' => ['expires_after_days'],
-        'konbini' => ['confirmation_number', 'expires_after_days', 'expires_at', 'product_description'], 'klarna' => ['preferred_locale'], 'oxxo' => ['expires_after_days'],
+        'konbini' => ['confirmation_number', 'expires_after_days', 'expires_at', 'product_description'], 'klarna' => ['currency', 'on_demand', 'preferred_locale', 'subscriptions'], 'oxxo' => ['expires_after_days'],
         'paypal' => ['preferred_locale', 'reference'], 'pix' => ['expires_after_seconds', 'expires_at'], 'swish' => ['reference'], 'wechat_pay' => ['app_id', 'client'],
     ];
 

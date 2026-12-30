@@ -546,11 +546,6 @@ final class StripeError extends Exception
             ->about($payment, $version)->stored(ErrorStorage::Saved);
     }
 
-    /**
-     * Stripe test mode sends no code with this, checked on 2026-12-28.
-     *
-     * @link https://docs.stripe.com/changelog/2023-08-16/automatic-payment-methods
-     */
     /** A payment without the customer, or one that saves a payment method, before the customer agreed to it. Checked in Stripe test mode on 2026-12-30. */
     public static function missingMandate(string $type, ?string $code = null): self
     {
@@ -563,6 +558,23 @@ final class StripeError extends Exception
         return self::invalidRequest(400, $code, "A payment method of type {$type} cannot be saved for {$usage}.", $param);
     }
 
+    /** What saving Klarna needs. Checked in Stripe test mode on 2026-12-30. */
+    public static function missingKlarnaCurrency(): self
+    {
+        return self::invalidRequest(400, null, 'Saving Klarna needs payment_method_options[klarna][currency], with a currency that Klarna takes.', 'payment_method_options[klarna][currency]');
+    }
+
+    /** The bank account behind iDEAL and Bancontact is saved with the name of its owner. Checked in Stripe test mode on 2026-12-30. */
+    public static function missingOwner(string $type): self
+    {
+        return self::invalidRequest(400, 'parameter_missing', "Saving a payment method of type {$type} needs its billing_details[name] and billing_details[email].");
+    }
+
+    /**
+     * Stripe test mode sends no code with this, checked on 2026-12-28.
+     *
+     * @link https://docs.stripe.com/changelog/2023-08-16/automatic-payment-methods
+     */
     public static function missingReturnUrl(): self
     {
         return self::invalidRequest(400, null, 'A return_url is required, because the payment methods may redirect the customer. '

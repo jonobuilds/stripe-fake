@@ -150,7 +150,7 @@ final readonly class PaymentTypes
         foreach (RedirectMethods::types() as $type) {
             if ($given->has($type)) {
                 $options = $given->nested($type, RedirectMethods::optionNames($type));
-                foreach (RedirectMethods::optionNames($type) as $name) {
+                foreach (array_diff(RedirectMethods::optionNames($type), ['on_demand', 'subscriptions']) as $name) { // Stripe does not show what these tell Klarna.
                     $value = $options->string($name);
                     $wanted[$type][$name] = $value !== null && in_array($name, ['expires_after_days', 'expires_after_seconds', 'expires_at'], true) ? (int) $value : $value;
                 }
@@ -249,7 +249,7 @@ final readonly class PaymentTypes
     {
         $shown = [];
         foreach ($this->types as $type) {
-            $wanted = array_diff_key($this->wanted[$type] ?? [], ['code' => 1]); // A code of blik is used up.
+            $wanted = array_diff_key($this->wanted[$type] ?? [], ['code' => 1] + ($isSetup || $type !== 'klarna' ? [] : ['currency' => 1])); // A code of blik is used up.
             $shown[$type] = $wanted + match ($type) {
                 self::BANK_ACCOUNT => ['mandate_options' => new stdClass, ...($isSetup ? [] : ['transaction_purpose' => 'unspecified']), 'verification_method' => 'automatic'],
                 self::BACS, self::SEPA => $isSetup ? ['mandate_options' => new stdClass] : [],

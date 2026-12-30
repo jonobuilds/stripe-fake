@@ -926,6 +926,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         $this->lastAttempted = $payment;
         $isAgreed = $method->setUpFor === 'off_session';
         if ($isByStripe && ! $isAgreed) { // Checked in Stripe test mode on 2026-12-30.
+            $payment->setupFutureUsage = null;
             if ($type === 'paypal') { // Only for PayPal does Stripe open the page without a return_url.
                 $payment->requireAction(null, NextAction::leave($type, $payment->id, null));
 
@@ -1089,8 +1090,9 @@ final class PaymentIntents implements Deadlines, Endpoints
 
             return;
         }
-        if ($payment->setupFutureUsage !== null && $card?->generatedAccount === null) {
-            $this->vault->save($payment->paymentMethod, $payment->setupFutureUsage, $payment->customer);
+        $usage = $payment->setupFutureUsage ?? ($payment->invoice !== null && RedirectMethods::paysSubscriptions($card?->type() ?? '') ? 'off_session' : null); // Whoever approves the first payment by PayPal agrees to the next.
+        if ($usage !== null && $card?->generatedAccount === null) {
+            $this->vault->save($payment->paymentMethod, $usage, $payment->customer);
         }
     }
 
@@ -1203,6 +1205,11 @@ final class PaymentIntents implements Deadlines, Endpoints
                 self::ensureSaves($type, $usage, $params);
                 if ($usage === 'off_session' && $method?->setUpFor !== 'off_session' && ! $params->has('mandate_data') && RedirectMethods::needsMandate($type)) {
                     throw StripeError::missingMandate($type, 'parameter_missing');
+                }
+                $owner = $params->has('payment_method_data') ? $params->nested('payment_method_data', null)->nested('billing_details', null) : null;
+                $isNamed = $owner === null ? $method?->billingDetails->has('name') && $method->billingDetails->has('email') : $owner->has('name') && $owner->has('email');
+                if (RedirectMethods::accountOf($type) !== null && ! $isNamed) {
+                    throw StripeError::missingOwner($type);
                 }
             }
         }

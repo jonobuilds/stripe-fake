@@ -24,7 +24,7 @@ final class DebitStories
     /** @return array<string, Closure(Story): void> */
     public static function all(): array
     {
-        return [...self::payments(), ...self::invoices(), ...self::subscriptions(), ...self::pages()];
+        return [...self::payments(), ...self::invoices(), ...self::subscriptions(), ...self::pages(), ...self::others()];
     }
 
     /** @return array<string, Closure(Story): void> */
@@ -75,6 +75,96 @@ final class DebitStories
                     }
                 }
                 $story->tell('manual capture', fn () => $stripe->paymentIntents->create(['amount' => 2000, 'currency' => 'eur', 'capture_method' => 'manual', 'confirm' => true, 'return_url' => 'https://example.com', 'payment_method_data' => ['type' => 'ideal']] + self::of('ideal')));
+            },
+        ];
+    }
+
+    /**
+     * What cannot be checked here is what comes after the customer approved something on the page.
+     *
+     * @return array<string, Closure(Story): void>
+     */
+    private static function others(): array
+    {
+        $since = ['amazon_pay' => '2024-04-10', 'kakao_pay' => '2025-02-24.acacia', 'mb_way' => '2025-09-30.clover', 'naver_pay' => '2025-02-24.acacia', 'payco' => '2025-02-24.acacia', 'revolut_pay' => '2023-10-16', 'samsung_pay' => '2025-02-24.acacia', 'satispay' => '2025-06-30.basil', 'twint' => '2024-04-10'];
+        $has = fn (string $type): bool => ! Version::isBefore($since[$type] ?? '2023-08-16');
+        $details = ['name' => 'Sam', 'email' => 'sam@example.com'];
+
+        return [
+            'more payments on another page' => function (Story $story) use ($has, $details): void {
+                $stripe = $story->stripe;
+                foreach (['alipay' => 'gbp', 'afterpay_clearpay' => 'gbp', 'kakao_pay' => 'krw', 'naver_pay' => 'krw', 'payco' => 'krw', 'samsung_pay' => 'krw', 'satispay' => 'eur', 'wechat_pay' => 'gbp'] as $type => $currency) {
+                    if (! $has($type)) {
+                        continue; // Not in the specification yet.
+                    }
+                    $id = $story->tell($type, fn () => $stripe->paymentIntents->create([
+                        'amount' => 2000, 'currency' => $currency, 'confirm' => true, 'return_url' => 'https://example.com', 'payment_method_data' => ['type' => $type, 'billing_details' => $details],
+                    ] + ($type === 'wechat_pay' ? ['payment_method_options' => ['wechat_pay' => ['client' => 'web']]] : []) + self::of($type)))?->id;
+                    if ($id !== null) {
+                        $story->tell("{$type} canceled", fn () => $stripe->paymentIntents->cancel($id));
+                    }
+                }
+            },
+            'payment methods that a customer has' => function (Story $story) use ($has): void {
+                $stripe = $story->stripe;
+                $customer = $story->customer(null);
+                foreach (['alipay', 'amazon_pay', 'eps', 'ideal', 'klarna', 'naver_pay', 'paypal', 'revolut_pay', 'satispay', 'twint'] as $type) {
+                    if ($has($type)) {
+                        $id = $story->tell($type, fn () => $stripe->paymentMethods->create(['type' => $type]))?->id;
+                        $story->tell("{$type} attached", fn () => $stripe->paymentMethods->attach($id, ['customer' => $customer]));
+                    }
+                }
+            },
+            'saving on another page' => function (Story $story) use ($has, $details): void {
+                $stripe = $story->stripe;
+                $customer = $story->customer(null);
+                foreach (['paypal' => 'gbp', 'klarna' => 'gbp', 'ideal' => 'eur', 'bancontact' => 'eur', 'eps' => 'eur', 'revolut_pay' => 'gbp', 'amazon_pay' => 'gbp', 'naver_pay' => 'krw', 'satispay' => 'eur'] as $type => $currency) {
+                    if (! $has($type)) {
+                        continue;
+                    }
+                    $data = ['customer' => $customer, 'confirm' => true, 'return_url' => 'https://example.com', 'payment_method_data' => ['type' => $type]] + self::of($type);
+                    $story->tell("{$type} without a mandate", fn () => $stripe->setupIntents->create($data));
+                    $options = $type === 'klarna' ? ['payment_method_options' => ['klarna' => ['currency' => 'gbp']]] : [];
+                    if ($type === 'ideal' || $type === 'bancontact') {
+                        $story->tell("{$type} without a name", fn () => $stripe->setupIntents->create($data + self::AGREED));
+                        $data['payment_method_data']['billing_details'] = $details;
+                    }
+                    $setup = $story->tell("{$type} setup", fn () => $stripe->setupIntents->create($data + $options + self::AGREED));
+                    if ($setup !== null) {
+                        $story->tell("{$type} setup canceled", fn () => $stripe->setupIntents->cancel($setup->id));
+                    }
+                    $payment = $story->tell("{$type} payment", fn () => $stripe->paymentIntents->create(['amount' => 2000, 'currency' => $currency, 'setup_future_usage' => 'off_session'] + $data + self::AGREED));
+                    if ($payment !== null) {
+                        $stripe->paymentIntents->cancel($payment->id);
+                    }
+                }
+            },
+            'subscription by PayPal that has to be approved' => function (Story $story): void {
+                $stripe = $story->stripe;
+                $customer = $story->customer(null);
+                $method = $stripe->paymentMethods->create(['type' => 'paypal'])->id;
+                $stripe->paymentMethods->attach($method, ['customer' => $customer]);
+                $data = ['customer' => $customer, 'default_payment_method' => $method, 'items' => [['price' => SubscriptionScenarios::price($stripe)]]];
+                $id = $story->tell('subscribed', fn () => $stripe->subscriptions->create($data + ['expand' => ['latest_invoice']]))?->id;
+                $story->tell('its payment', fn () => $stripe->paymentIntents->retrieve(self::payment($story, $customer)));
+                $story->tell('or not at all', fn () => $stripe->subscriptions->create($data + ['payment_behavior' => 'error_if_incomplete']));
+                $story->tell('canceled', fn () => $stripe->subscriptions->cancel($id));
+            },
+            'direct debit in Canada' => function (Story $story): void {
+                $stripe = $story->stripe;
+                $customer = $story->customer(null);
+                $options = ['payment_method_options' => ['acss_debit' => ['mandate_options' => ['payment_schedule' => 'sporadic', 'transaction_type' => 'personal']]]];
+                $agreed = ['mandate_data' => ['customer_acceptance' => ['type' => 'online', 'online' => ['ip_address' => '127.0.0.1', 'user_agent' => 'stripe-fake']]]];
+                foreach (['success' => true, 'insufficientFunds' => false] as $account => $pays) {
+                    $data = ['amount' => 2000, 'currency' => 'cad', 'customer' => $customer, 'confirm' => true, 'payment_method' => "pm_acssDebit_{$account}"] + self::of('acss_debit');
+                    $story->tell("{$account} without a mandate", fn () => $stripe->paymentIntents->create($data));
+                    $payment = $story->tell($account, fn () => $stripe->paymentIntents->create($data + $options + $agreed));
+                    if ($payment !== null) {
+                        $story->bankAnswers($payment->id, $pays);
+                        $story->tell("{$account} ended", fn () => $stripe->paymentIntents->retrieve($payment->id));
+                        $story->tell("{$account} charge", fn () => $stripe->charges->retrieve($stripe->paymentIntents->retrieve($payment->id)->latest_charge));
+                    }
+                }
             },
         ];
     }

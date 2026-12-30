@@ -52,7 +52,7 @@ final class NextAction
         $days = fn (int $days): int => $minutes($days * 24 * 60);
 
         [$name, $details] = match ($type) {
-            'alipay' => ['alipay_handle_redirect', ['native_data' => null, 'native_url' => null, 'return_url' => $returnUrl, 'url' => $page]],
+            'alipay' => ['alipay_handle_redirect', ['native_data' => $page, 'native_url' => $page, 'return_url' => $returnUrl, 'url' => $page]],
             'bizum' => ['await_authorization', null],
             'blik' => ['blik_authorize', new stdClass],
             'boleto' => ['boleto_display_details', ['expires_at' => $days(3), 'hosted_voucher_url' => $page, 'number' => '01010101010101010101010101010101010101010101010', 'pdf' => "{$page}.pdf"]],

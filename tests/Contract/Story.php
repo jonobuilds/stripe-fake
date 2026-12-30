@@ -33,6 +33,9 @@ final class Story
     /** What the fake says in its own words, or what only Stripe knows. */
     private const OWN_WORDS = ['bank_name', 'client_secret', 'fingerprint', 'hosted_instructions_url', 'hosted_verification_url', 'hosted_invoice_url', 'invoice_pdf', 'invoice_prefix', 'message', 'number', 'pdf', 'receipt_url', 'url'];
 
+    /** What a page or an app shows. */
+    private const SHOWN = ['data', 'image_data_url', 'image_url_png', 'image_url_svg', 'native_data', 'native_url'];
+
     /** What depends on the settings of the account, on the clock of the test or on when Stripe gets round to it. */
     private const LEFT_OUT = [
         'account_country', 'account_name', 'advice_code', 'authorization_code', 'available_on', 'balance_type', 'calculated_statement_descriptor', 'allowed_payment_method_types', 'amount_paid_off_stripe', 'doc_url', 'client_ip', 'size', 'exchange_rate', 'expected_debit_date', 'financial_addresses', 'fee', 'fee_details', 'managed_payments', 'adaptive_pricing', 'branding_settings', 'net', 'network_transaction_id', 'outcome', 'network_decline_code', 'next_payment_attempt', 'payment_details',
@@ -382,13 +385,14 @@ final class Story
             if (in_array($name, self::LEFT_OUT, true) || ($name === 'payment_method' && is_array($value))) {
                 continue;
             }
-            if (in_array($name, self::OWN_WORDS, true) || ($name === 'code' && ($values['object'] ?? null) === 'promotion_code')) {
+            if (in_array($name, self::OWN_WORDS, true) || (in_array($name, self::SHOWN, true) && is_string($value)) || ($name === 'code' && ($values['object'] ?? null) === 'promotion_code')) {
                 $seen[$name] = get_debug_type($value);
 
                 continue;
             }
             $seen[$name] = match (true) {
                 is_array($value) => $this->comparable($value),
+                is_string($value) && str_starts_with($value, 'https://pm-redirects.stripe.com/return/') => 'https://example.com', // Stripe goes there first, and then on to the return_url.
                 is_int($value) && $value > 1_000_000_000 => 'hour '.(int) round(($value - $this->start) / 3600),
                 $name === 'payment_reference' && is_string($value), $name === 'failure_message' && is_string($value) && isset($values['failure_balance_transaction']) => 'string',
                 $name === 'failure_message' && is_string($value) && is_string($values['type'] ?? null) && isset($values[$values['type']]) => 'string', // Of a reader.

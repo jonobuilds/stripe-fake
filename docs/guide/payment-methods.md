@@ -10,11 +10,9 @@ Besides cards, the fake supports three kinds of payment:
 
 | Kind | Payment methods | How a payment goes |
 | --- | --- | --- |
-| [Direct debits](#direct-debits) | `bacs_debit`, `sepa_debit`, `us_bank_account` | It is `processing` for days, then it succeeds or fails. |
-| [Methods that open a page](#klarna-ideal-and-others-that-open-a-page) | `klarna`, `ideal`, `paypal` and seven others | It waits at `requires_action` until the customer comes back. |
+| [Direct debits](#direct-debits) | `bacs_debit`, `sepa_debit`, `us_bank_account`, `acss_debit`, `au_becs_debit`, `nz_bank_account` | It is `processing` for days, then it succeeds or fails. |
+| [Methods that open a page](#klarna-ideal-and-others-that-open-a-page) | `klarna`, `paypal`, `link`, `cashapp`, `ideal`, `alipay` and [more than 40 others](#all-the-types) | It waits at `requires_action` until the customer comes back. |
 | [Bank transfers](#bank-transfers) | `customer_balance` | It waits until the customer sends the money. |
-
-For any other method, plan a payment that takes days with [`nextConfirmation()->staysProcessing()`](/guide/payments#payments-that-take-days).
 
 ::: info Older versions of stripe-php
 The examples use `allowed_payment_method_types`, the name since API version 2026-09-30.endive (stripe-php 22). Before that it is `payment_method_types`.
@@ -49,6 +47,32 @@ $stripe->lastPayment()->failsToSettle();
 ```
 
 When several payments are on their way, name the one you mean with `lastPayment($payment->id)`.
+
+### Canada, Australia and New Zealand <Badge type="info" text="Since 0.13.0" /> {#canada-australia-and-new-zealand}
+
+The test accounts of `acss_debit`, `au_becs_debit` and `nz_bank_account` work in the same way, such as `pm_acssDebit_success` and `pm_auBecsDebit_success`.
+
+In Canada the customer agrees to a mandate first. Send it with the payment, as you do to Stripe:
+
+```php
+$payment = $client->paymentIntents->create([
+    'amount' => 2000,
+    'currency' => 'cad',
+    'payment_method' => 'pm_acssDebit_success',
+    'allowed_payment_method_types' => ['acss_debit'],
+    'payment_method_options' => ['acss_debit' => ['mandate_options' => [
+        'payment_schedule' => 'sporadic',
+        'transaction_type' => 'personal',
+    ]]],
+    'mandate_data' => ['customer_acceptance' => [
+        'type' => 'online',
+        'online' => ['ip_address' => '127.0.0.1', 'user_agent' => 'Browser'],
+    ]],
+    'confirm' => true,
+]);
+```
+
+Accounts for `acss_debit` do not pay invoices or subscriptions in the fake.
 
 ### Direct debits in the browser
 
@@ -93,9 +117,9 @@ The payment is then `processing`, and you finish it with `lastPayment()->settles
 
 ## Klarna, iDEAL and others that open a page
 
-These methods send the customer to a page of the provider: `amazon_pay`, `bancontact`, `eps`, `ideal`, `klarna`, `p24`, `pay_by_bank`, `paypal`, `revolut_pay` and `twint`.
+These methods send the customer to a page or an app of the provider, or give them a code to pay with.
 
-The payment waits with the status `requires_action`, and `next_action` has the address of the page:
+The payment waits with the status `requires_action`, and `next_action` says where the customer goes:
 
 ```php
 $payment = $client->paymentIntents->create([
@@ -107,10 +131,11 @@ $payment = $client->paymentIntents->create([
     'return_url' => 'https://shop.example/thanks',
 ]);
 
-$payment->status; // requires_action
+$payment->status;            // requires_action
+$payment->next_action->type; // redirect_to_url
 ```
 
-Then act for the customer on that page:
+Then act for the customer:
 
 ```php
 $stripe->browser($payment->id)->completesAuthentication(); // they approve the payment
@@ -122,6 +147,106 @@ When a page of your own application confirms the payment, one call does all of i
 ```php
 $stripe->browser($payment->id)->pays('klarna');
 ```
+
+Link is only for such a page or [Checkout](/guide/checkout), because Stripe does not let a server choose it.
+
+### All the types
+
+| Where the customer goes | Types |
+| --- | --- |
+| A page or an app | `affirm`, `afterpay_clearpay`, `alipay`, `alma`, `amazon_pay`, `bancontact`, `billie`, `cashapp`, `crypto`, `eps`, `fpx`, `grabpay`, `ideal`, `kakao_pay`, `klarna`, `kr_card`, `link`, `mobilepay`, `naver_pay`, `p24`, `pay_by_bank`, `payco`, `paypal`, `paypay`, `revolut_pay`, `samsung_pay`, `satispay`, `scalapay`, `sequra`, `sunbit`, `twint`, `wero`, `zip` |
+| A code to scan or to type | `blik`, `paynow`, `pix`, `promptpay`, `swish`, `upi`, `wechat_pay` |
+| Their phone or bank, without a page | `bizum`, `mb_way`, `payto` |
+| A voucher to pay later | `boleto`, `konbini`, `multibanco`, `oxxo` |
+
+Before 0.13.0 only `amazon_pay`, `bancontact`, `eps`, `ideal`, `klarna`, `p24`, `pay_by_bank`, `paypal`, `revolut_pay` and `twint` work.
+
+The fake checks what Stripe checks: the currency, the details of the customer that a type needs, such as the `email` for Multibanco, and whether it takes `capture_method=manual`. It does not know which types are switched on in your account.
+
+### Vouchers that are never paid
+
+A voucher expires after some days, such as three for Boleto. [Let the time pass](/guide/time), or call `failsAuthentication`. The payment then goes back to `requires_payment_method`, with the code `payment_intent_payment_attempt_expired`:
+
+```php
+$stripe->timePasses('4 days');
+```
+
+## Saving PayPal, Klarna and others <Badge type="info" text="Since 0.13.0" /> {#saving-paypal-klarna-and-others}
+
+Some of these methods can be saved and charged later without the customer: `amazon_pay`, `cashapp`, `kakao_pay`, `klarna`, `kr_card`, `link`, `naver_pay`, `paypal`, `revolut_pay`, `satispay` and `twint`.
+
+Save one with a SetupIntent. The customer approves it on the page of the provider:
+
+```php
+$setup = $client->setupIntents->create([
+    'customer' => $customer->id,
+    'payment_method_data' => ['type' => 'paypal'],
+    'allowed_payment_method_types' => ['paypal'],
+    'mandate_data' => ['customer_acceptance' => ['type' => 'offline']],
+    'confirm' => true,
+    'return_url' => 'https://shop.example/account',
+]);
+
+$stripe->browserSetup($setup->id)->completesAuthentication();
+```
+
+When a page of your own application confirms the setup, use the `saves` method:
+
+```php
+$stripe->browserSetup($setup->id)->saves('paypal');
+```
+
+Then charge it, with `off_session`:
+
+```php
+$payment = $client->paymentIntents->create([
+    'amount' => 2000,
+    'currency' => 'gbp',
+    'customer' => $customer->id,
+    'payment_method' => $client->setupIntents->retrieve($setup->id)->payment_method,
+    'allowed_payment_method_types' => ['paypal'],
+    'off_session' => true,
+    'confirm' => true,
+]);
+
+$payment->status; // succeeded
+```
+
+To test a payment that the provider turns down, call [`nextConfirmation()->declines()`](/guide/payments#declined-cards) first.
+
+You can also save one during a payment with `setup_future_usage`, or on a page of [Checkout](/guide/checkout). Stripe needs `mandate_data` in every request that saves one, except for Klarna. Klarna needs `payment_method_options[klarna][currency]` in a setup. Without them the fake answers with the same error as Stripe.
+
+### Subscriptions by PayPal and others
+
+A saved payment method pays invoices and subscriptions like a card. Make it the default, and the subscription renews with it:
+
+```php
+$client->customers->update($customer->id, [
+    'invoice_settings' => ['default_payment_method' => $paypal->id],
+]);
+
+$subscription = $client->subscriptions->create([
+    'customer' => $customer->id,
+    'items' => [['price' => $price->id]],
+]);
+
+$stripe->subscription($subscription->id)->renews();
+$stripe->subscription($subscription->id)->failsToRenew(); // or PayPal turns it down
+```
+
+If the customer never agreed to later payments, the subscription is `incomplete` instead, and its first payment waits for them.
+
+### iDEAL and Bancontact
+
+Stripe does not save these two themselves. It saves the bank account behind them, for direct debits by SEPA:
+
+```php
+$setup = $client->setupIntents->retrieve($setup->id, ['expand' => ['latest_attempt']]);
+
+$setup->latest_attempt->payment_method_details->ideal->generated_sepa_debit; // pm_...
+```
+
+Stripe needs the customer's name and email address in `billing_details` to do so.
 
 ## Bank transfers
 

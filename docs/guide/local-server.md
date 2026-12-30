@@ -175,7 +175,7 @@ The server has the pages that Stripe shows to customers. The addresses in its an
 | `url` of a customer portal session | Changes the plan, cards and details, or cancels, as far as its configuration allows. |
 | `hosted_invoice_url` and `invoice_pdf` of an invoice | Shows and pays the invoice, or downloads it. |
 | `receipt_url` of a charge, and `pdf` of a credit note | Shows the receipt or the credit note. |
-| `next_action.redirect_to_url.url` of a payment or setup | Approves or refuses it, then goes to your `return_url`. |
+| `next_action.redirect_to_url.url` of a payment or setup, and the other addresses in `next_action`, such as those of Alipay, Cash App and vouchers | Approves or refuses it, then goes to your `return_url` if there is one. |
 
 Create a session, and open the `url` in the answer:
 
