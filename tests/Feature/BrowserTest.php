@@ -68,12 +68,12 @@ it('completes the authentication that a server confirmation asked for', function
 
 // https://docs.stripe.com/api/payment_intents/confirm With manual confirmation the server has to confirm again.
 it('goes back to the server after authentication when confirmation is manual', function () {
-    $id = stripe()->paymentIntents->create(confirmed('pm_card_authenticationRequired', ['confirmation_method' => 'manual']))->id;
+    $id = stripe()->paymentIntents->create(confirmed('pm_card_authenticationRequired', ['confirmation_method' => 'manual', 'return_url' => 'https://shop.test']))->id;
     $this->fake->browser($id)->completesAuthentication();
 
     expect(stripe()->paymentIntents->retrieve($id)->status)->toBe('requires_confirmation')
         ->and($this->fake->captures())->toBe([])
-        ->and(stripe()->paymentIntents->confirm($id)->status)->toBe('succeeded');
+        ->and(stripe()->paymentIntents->confirm($id, ['return_url' => 'https://shop.test'])->status)->toBe('succeeded');
 });
 
 // https://docs.stripe.com/payments/3d-secure/authentication-flow
@@ -109,11 +109,11 @@ it('explains an action that the customer could not take', function (callable $ac
 ]);
 
 it('asks for authentication again when the test plans it or the card changes', function (callable $prepare, array $params) {
-    $id = stripe()->paymentIntents->create(confirmed('pm_card_authenticationRequired', ['confirmation_method' => 'manual']))->id;
+    $id = stripe()->paymentIntents->create(confirmed('pm_card_authenticationRequired', ['confirmation_method' => 'manual', 'return_url' => 'https://shop.test']))->id;
     $this->fake->browser($id)->completesAuthentication();
     $prepare($this->fake);
 
-    expect(stripe()->paymentIntents->confirm($id, $params)->status)->toBe('requires_action');
+    expect(stripe()->paymentIntents->confirm($id, $params + ['return_url' => 'https://shop.test'])->status)->toBe('requires_action');
 })->with([
     'planned' => [fn ($fake) => $fake->nextConfirmation()->requiresAction(), []],
     'another card' => [fn ($fake) => null, ['payment_method' => 'pm_card_threeDSecure2Required']],

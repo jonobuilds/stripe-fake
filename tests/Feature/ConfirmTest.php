@@ -339,7 +339,7 @@ it('forgets the last error once the payment waits for the customer or is cancell
 ]);
 
 it('does not guess what another card does while a payment with manual confirmation waits', function () {
-    $id = stripe()->paymentIntents->create(confirmed('pm_card_authenticationRequired') + ['confirmation_method' => 'manual'])->id;
+    $id = stripe()->paymentIntents->create(confirmed('pm_card_authenticationRequired', ['confirmation_method' => 'manual', 'return_url' => 'https://shop.test']))->id;
 
     $error = thrownBy(fn () => stripe()->paymentIntents->confirm($id, ['payment_method' => 'pm_card_visa', 'return_url' => 'https://shop.test']));
 
@@ -357,3 +357,8 @@ it('tells which payment method was refused, so that the customer can use it agai
     expect([$error->payment_method->id, $payment->last_payment_error->payment_method->id, $payment->payment_method])->toBe([$card, $card, null])
         ->and($payment->last_payment_error->payment_method_type)->toBe('card');
 });
+
+it('refuses automatic payment methods together with a confirmation method', function (string $method) {
+    expect(fn () => stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'gbp', 'confirmation_method' => $method, 'automatic_payment_methods' => ['enabled' => true]]))
+        ->toThrow(InvalidRequestException::class, 'You may only specify one of these parameters: automatic_payment_methods, confirmation_method.');
+})->with(['automatic', 'manual']);

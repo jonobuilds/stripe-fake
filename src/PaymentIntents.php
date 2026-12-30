@@ -97,6 +97,9 @@ final class PaymentIntents implements Deadlines, Endpoints
         if ($shared !== null && ! $params->boolean('confirm')) {
             throw StripeError::rule('A shared payment token can only be given when a payment is created with confirm=true, or when it is confirmed.');
         }
+        if ($params->has('automatic_payment_methods') && $params->has('confirmation_method')) { // Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::rule('You may only specify one of these parameters: automatic_payment_methods, confirmation_method.', 'automatic_payment_methods');
+        }
         $amount = $params->required('amount');
         $amount = $amount === '0' ? throw StripeError::nothingToPay() : $params->amount('amount', $amount);
         $currency = $this->currency($params, $params->required('currency'));
