@@ -87,6 +87,87 @@ it('shows the customer portal in the language of its session', function () {
         ->and(browseIn($server, 'he', stripeApi($server, 'POST', '/v1/billing_portal/sessions', ['customer' => $subscription->customer, 'configuration' => $settings->id])->url)->body)->toContain('<html lang="en">');
 });
 
+/** @return list<string> What somebody can read on a page and still looks like an English sentence. */
+function inEnglish(Answer $page): array
+{
+    $text = (string) preg_replace(['#<(style|script)\b.*?</\1>#s', '#<option value="[A-Z]{2}">[A-Z]{2}</option>#', '# (?:aria-label|placeholder)="([^"]*)"[^>]*>#', '#<[^>]+>#'], ['', '', ">$1\n", "\n"], $page->body);
+
+    return array_values(array_unique(array_filter(array_map(trim(...), explode("\n", html_entity_decode($text, ENT_QUOTES))), fn (string $line): bool => preg_match('/[A-Za-z][a-z]+ [a-z]{2,}/', $line) === 1)));
+}
+
+it('leaves no English on the pages for customers', function () {
+    $server = new Server;
+    $open = fn (string $address, ?array $form = null): array => inEnglish(browseIn($server, 'ja', $address, $form));
+    $tea = ['line_items' => [['quantity' => 1, 'price_data' => ['currency' => 'usd', 'unit_amount' => 1200, 'product_data' => ['name' => 'Tea']]]]];
+    $session = sessionPage($server, $tea + ['allowed_payment_method_types' => ['card', 'us_bank_account']]);
+    $own = stripeApi($server, 'POST', '/v1/checkout/sessions', $tea + ['mode' => 'payment', 'ui_mode' => 'elements', 'return_url' => 'https://shop.example']);
+    $waiting = stripeApi($server, 'POST', '/v1/payment_intents', [
+        'amount' => 1200, 'currency' => 'usd', 'allowed_payment_method_types' => ['us_bank_account'], 'payment_method' => 'pm_usBankAccount_failMicrodeposits', 'confirm' => 'true',
+        'mandate_data' => ['customer_acceptance' => ['type' => 'offline']],
+    ]);
+    $secured = stripeApi($server, 'POST', '/v1/payment_intents', ['amount' => 1200, 'currency' => 'gbp', 'payment_method' => 'pm_card_threeDSecure2Required', 'confirm' => 'true', 'return_url' => 'https://shop.example/back']);
+    $draft = stripeApi($server, 'POST', '/v1/invoices', ['customer' => stripeApi($server, 'POST', '/v1/customers')->id]);
+
+    expect($open($session->url))->toBe([])
+        ->and($open($session->url, ['do' => 'pay'] + cardNumber('4000002500003155')))->toBe([])
+        ->and($open('/c/pay/'.$own->id))->toBe([])
+        ->and($open($waiting->next_action->verify_with_microdeposits->hosted_verification_url))->toBe([])
+        ->and($open($secured->next_action->redirect_to_url->url))->toBe([])
+        ->and($open(openInvoice($server)->hosted_invoice_url))->toBe([])
+        ->and($open("/i/{$draft->id}"))->toBe([])
+        ->and($open("/invoice/{$draft->id}/pdf"))->toBe([]);
+});
+
+it('leaves no English in the customer portal', function () {
+    $server = new Server;
+    $subscription = subscriber($server);
+    $price = $subscription->items->data[0]->price;
+    $settings = stripeApi($server, 'POST', '/v1/billing_portal/configurations', ['login_page' => ['enabled' => 'true'], 'features' => [
+        'subscription_cancel' => ['enabled' => 'true'], 'payment_method_update' => ['enabled' => 'true'], 'invoice_history' => ['enabled' => 'true'],
+        'subscription_update' => ['enabled' => 'true', 'default_allowed_updates' => ['price'], 'products' => [['product' => $price->product, 'prices' => [$price->id]]]],
+        'customer_update' => ['enabled' => 'true', 'allowed_updates' => ['email', 'address', 'tax_id']], 'subscription_pause' => ['enabled' => 'true', 'duration' => ['type' => 'interval_options', 'interval_options' => [['interval' => 'month']]]],
+    ]]);
+    $url = stripeApi($server, 'POST', '/v1/billing_portal/sessions', ['customer' => $subscription->customer, 'configuration' => $settings->id, 'locale' => 'ja'])->url;
+    $open = fn (string $address, ?array $form = null): array => inEnglish(browseIn($server, 'ja', $address, $form));
+    $own = ['subscription' => $subscription->id];
+
+    foreach (['', '?view=card', '?view=details', "?view=cancel&subscription={$subscription->id}", "?view=pause&subscription={$subscription->id}"] as $view) {
+        expect($open($url.$view))->toBe([], $view);
+    }
+    foreach (['use-default', 'keep', 'unpause', 'resume', 'default', 'pause', 'stay'] as $do) {
+        expect($open($url, ['do' => $do] + $own))->toBe([], $do);
+    }
+    expect($open($settings->login_page->url))->toBe([])
+        ->and($open($settings->login_page->url, ['email' => 'nobody@example.com']))->toBe([]);
+});
+
+it('leaves no English on the pages for sellers', function () {
+    $server = new Server;
+    $account = stripeApi($server, 'POST', '/v1/accounts', ['type' => 'express', 'country' => 'GB', 'capabilities' => ['transfers' => ['requested' => 'true']]]);
+    $address = stripeApi($server, 'POST', '/v1/account_links', ['account' => $account->id, 'type' => 'account_onboarding', 'return_url' => 'https://shop.test', 'refresh_url' => 'https://shop.test'])->url;
+    $components = array_fill_keys(['balances', 'documents', 'payouts', 'payments'], ['enabled' => 'true']);
+    $secret = stripeApi($server, 'POST', '/v1/account_sessions', ['account' => $account->id, 'components' => $components])->client_secret;
+
+    expect(inEnglish(browseIn($server, 'ja', $address)))->toBe([]);
+    foreach (array_keys($components) as $component) {
+        expect(inEnglish(browseIn($server, 'ja', "/connect/{$secret}/{$component}")))->toBe([], $component);
+    }
+});
+
+it('writes a quote and a credit note in the language of the customer', function () {
+    $server = new Server;
+    $subscription = subscriber($server);
+    stripeApi($server, 'POST', "/v1/customers/{$subscription->customer}", ['preferred_locales' => ['de']]);
+    $quote = stripeApi($server, 'POST', '/v1/quotes', ['customer' => $subscription->customer, 'line_items' => [['price' => $subscription->items->data[0]->price->id]]]);
+    $note = stripeApi($server, 'POST', '/v1/credit_notes', ['invoice' => $subscription->latest_invoice, 'amount' => 500, 'credit_amount' => 500]);
+
+    stripeApi($server, 'POST', "/v1/quotes/{$quote->id}/finalize");
+    $file = $server->answer(new Request('GET', "/v1/quotes/{$quote->id}/pdf", ['authorization' => 'Bearer sk_test_pages']));
+
+    expect($file?->body)->toContain('Angebot')->toContain('kein echtes Angebot')->toContain('Status: Offen')->not->toContain('no real')
+        ->and(browse($server, $note->pdf)->body)->toContain('keine echte Gutschrift')->toContain('Status: Ausgestellt')->not->toContain('no real');
+});
+
 it('gives the script for card forms its texts in every language', function () {
     preg_match('/const WORDS = (\{.*\});/', StripeJs::script('endive', 'http://127.0.0.1:12111'), $found);
     $words = json_decode($found[1], true, flags: JSON_THROW_ON_ERROR);

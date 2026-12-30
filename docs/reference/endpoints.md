@@ -101,7 +101,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 
 | Endpoint | What works | Notes |
 | --- | --- | --- |
-| `tax/calculations` | Create, retrieve, `line_items` | Needs `chargesTax()`. |
+| `tax/calculations` | Create, retrieve, `line_items` | Needs `chargesTax()`, or `chargesSalesTax()` for `tax_breakdown` of a line. |
 | `tax/transactions` | Retrieve, `line_items`, `create_from_calculation`, `create_reversal` |  |
 | `tax/registrations` | Create, retrieve, update, list |  |
 | `tax/settings` | Retrieve, update |  |
