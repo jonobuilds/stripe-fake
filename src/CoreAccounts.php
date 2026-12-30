@@ -31,12 +31,6 @@ final class CoreAccounts implements Endpoints
 
     private const SECTIONS = ['defaults', 'future_requirements', 'identity', 'requirements'];
 
-    /** What the fake would have to act on, or look into. */
-    private const UNSUPPORTED = [
-        'configuration.merchant.konbini_payments', 'configuration.merchant.paypay_payments',
-        'identity.business_details.documents', 'identity.individual.documents',
-    ];
-
     /** What the owner gives on the page of an account link, as /v1 names it, and where it belongs here. */
     private const GIVEN = [
         'business_profile.mcc' => 'configuration.merchant.mcc',
@@ -201,11 +195,6 @@ final class CoreAccounts implements Endpoints
     private function read(RecordedRequest $request, ApiVersion $version, string $endpoint): array
     {
         $given = $this->tokens->spend(JsonInput::read($request, $version, $endpoint), 'account_token', AccountTokens::OF_ACCOUNT, $request);
-        foreach (self::UNSUPPORTED as $path) {
-            if (Tree::get($given, $path) !== null) {
-                throw UnsupportedRequest::detail($request->method, $request->path, "the {$path} parameter");
-            }
-        }
         // Stripe never gives a number back.
         $numbers = Tree::map($given, 'identity.business_details.id_numbers');
 
@@ -247,6 +236,11 @@ final class CoreAccounts implements Endpoints
         $this->ensureValid($new, $given, $request);
         $this->ensureOwnMethods($account, $given);
         $this->customers?->ensureValid($account, $given);
+        JapanesePayments::ensureValid($given);
+        $documents = new AccountDocuments($this->library);
+        $isBusiness = array_intersect(['merchant', 'recipient'], Tree::words($new, 'applied_configurations')) !== [];
+        $documents->ensureValid(Tree::map($given, 'identity.business_details.documents'), 'identity.business_details.documents', $account, $isBusiness);
+        $documents->ensureValid(Tree::map($person, 'documents'), 'identity.individual.documents', $account, $isBusiness);
         $account->values = Library::named($new);
         if ($person !== []) {
             $this->persons->represent($account, $person);
@@ -855,6 +849,7 @@ final class CoreAccounts implements Endpoints
         if (($own['applied'] ?? null) !== true) {
             return ['applied' => false, 'capabilities' => null];
         }
+        $own = $name === 'merchant' ? JapanesePayments::shown($own) : $own;
         $capabilities = [];
         $wanted = Tree::words($account->values, "wanted.{$name}");
         // Stripe adds payouts to an account that has money.

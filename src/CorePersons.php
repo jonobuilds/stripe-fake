@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 
 /**
  * The people behind an account below /v2. The answers and errors come from Stripe test mode, checked on 2026-12-29.
@@ -158,10 +157,10 @@ final readonly class CorePersons
     private function read(RecordedRequest $request, ApiVersion $version, string $endpoint, string $account): array
     {
         $given = $this->tokens->spend(JsonInput::read($request, $version, $endpoint), 'person_token', AccountTokens::OF_PERSON, $request, $account);
-        if (isset($given['documents'])) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'the documents parameter');
-        }
         self::ensureEmail($given['email'] ?? null, 'email');
+        $known = $this->library->onAnyAccount(CoreAccounts::KIND, $account);
+        $isBusiness = $known !== null && array_intersect(['merchant', 'recipient'], CoreAccounts::applied($known)) !== [];
+        (new AccountDocuments($this->library))->ensureValid(Tree::map($given, 'documents'), 'documents', $known, $isBusiness);
 
         return $given;
     }

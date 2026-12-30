@@ -81,13 +81,13 @@ final class StripeError extends Exception
     }
 
     /**
-     * Every error below /v2. It has no type.
+     * Every error below /v2. It has no type, and a few have no code.
      *
      * @param  array<string, mixed>  $more
      */
-    public static function belowV2(int $status, string $code, string $message, array $more = []): self
+    public static function belowV2(int $status, ?string $code, string $message, array $more = []): self
     {
-        return new self($status, ['code' => $code, 'message' => $message] + $more);
+        return new self($status, ($code === null ? [] : ['code' => $code]) + ['message' => $message] + $more);
     }
 
     /** Below /v2. Checked in Stripe test mode on 2026-12-29. */
