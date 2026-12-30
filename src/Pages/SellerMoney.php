@@ -90,7 +90,7 @@ final readonly class SellerMoney
             }
         }
 
-        return Seller::call('OnInstantPayoutsPromotionLoaded', ['promotionShown' => $offers !== '']).($offers === '' ? Seller::tell(['event' => 'nothing']) : "<div class=\"box\"><h2>Get your money within minutes</h2>{$offers}</div>");
+        return Seller::call('OnInstantPayoutsPromotionLoaded', ['promotionShown' => $offers !== '']).($offers === '' ? Seller::tell(['event' => 'nothing']) : '<div class="box"><h2>'.Html::in('Get your money within minutes')."</h2>{$offers}</div>");
     }
 
     /**
@@ -115,17 +115,17 @@ final readonly class SellerMoney
         $isOpen = Html::text($account, 'status') === 'open';
         $rows = Html::row('Available', Html::money(Html::number($account, 'balance.cash.usd'), 'usd'), true).Html::row('On its way in', Html::money(Html::number($account, 'balance.inbound_pending.usd'), 'usd')).Html::row('On its way out', Html::money(Html::number($account, 'balance.outbound_pending.usd'), 'usd'));
         foreach (Tree::map($account, 'financial_addresses') as $address) {
-            $rows .= Html::row('Routing number', Html::text($address, 'aba.routing_number')).Html::row('Account number', 'ending in '.Html::text($address, 'aba.account_number_last4'));
+            $rows .= Html::row('Routing number', Html::text($address, 'aba.routing_number')).Html::row('Account number', '•••• '.Html::text($address, 'aba.account_number_last4'));
         }
-        $written = '<div class="box"><h2>'.Html::e(Html::text($account, 'nickname') ?: 'Financial account')."</h2><dl>{$rows}".Html::row('State', Seller::words(Html::text($account, 'status'))).'</dl></div>';
+        $written = '<div class="box"><h2>'.Html::e(Html::text($account, 'nickname') ?: Words::in('Financial account'))."</h2><dl>{$rows}".Html::row('Status', Seller::words(Html::text($account, 'status'))).'</dl></div>';
         $bank = Html::field('Account number', 'account_number', '', ['inputmode' => 'numeric', 'placeholder' => '000123456789']);
         if ($isOpen && $seller->may('send_money')) {
-            $written .= '<div class="box"><h2>Send money</h2><form method="post">'.Html::field('To whom', 'name').Html::field('Routing number', 'routing_number', '', ['inputmode' => 'numeric', 'placeholder' => '110000000']).$bank.Html::field('How much (USD)', 'amount', '', ['inputmode' => 'decimal'])
-                .Html::select('How', 'network', ['ach' => 'ACH, in a few days', 'us_domestic_wire' => 'Wire, the same day'], 'ach').'<button class="main" name="do" value="send">Send</button></form></div>';
+            $written .= '<div class="box"><h2>'.Html::in('Send money').'</h2><form method="post">'.Html::field('To whom', 'name').Html::field('Routing number', 'routing_number', '', ['inputmode' => 'numeric', 'placeholder' => '110000000']).$bank.Html::field(Words::in('How much ({currency})', ['currency' => 'USD']), 'amount', '', ['inputmode' => 'decimal'])
+                .Html::select('How', 'network', Words::each(['ach' => 'ACH, in a few days', 'us_domestic_wire' => 'Wire, the same day']), 'ach').'<button class="main" name="do" value="send">'.Html::in('Send').'</button></form></div>';
         }
         if ($isOpen && $seller->may('transfer_balance')) {
-            $written .= '<div class="box"><h2>Move money to your bank account</h2><form method="post">'.($seller->may('external_account_collection') ? str_replace('f-account-number', 'f-own-account-number', $bank) : '').str_replace('f-amount', 'f-own-amount', Html::field('How much (USD)', 'amount', '', ['inputmode' => 'decimal']))
-                .'<button class="main" name="do" value="transfer">Move</button></form></div>';
+            $written .= '<div class="box"><h2>'.Html::in('Move money to your bank account').'</h2><form method="post">'.($seller->may('external_account_collection') ? str_replace('f-account-number', 'f-own-account-number', $bank) : '').str_replace('f-amount', 'f-own-amount', Html::field(Words::in('How much ({currency})', ['currency' => 'USD']), 'amount', '', ['inputmode' => 'decimal']))
+                .'<button class="main" name="do" value="transfer">'.Html::in('Move').'</button></form></div>';
         }
 
         return $written;
@@ -188,13 +188,13 @@ final readonly class SellerMoney
     {
         $id = Html::text($purchase, 'id');
         if (Html::text($purchase, 'dispute') !== '') {
-            return '<p class="soft">You disputed this.</p>';
+            return '<p class="soft">'.Html::in('You disputed this.').'</p>';
         }
         if ($id === '' || Html::text($purchase, 'type') !== 'capture' || ! $seller->may('card_spend_dispute_management')) {
             return '';
         }
 
-        return '<details><summary>Dispute</summary><form method="post">'.Html::hidden(['id' => $id]).str_replace('f-reason', "f-reason-{$id}", Html::select('Why', 'reason', self::REASONS, '')).str_replace('f-explanation', "f-explanation-{$id}", Html::field('What happened', 'explanation')).'<button name="do" value="dispute">Dispute it</button></form></details>';
+        return '<details><summary>'.Html::in('Dispute').'</summary><form method="post">'.Html::hidden(['id' => $id]).str_replace('f-reason', "f-reason-{$id}", Html::select('Why', 'reason', Words::each(self::REASONS), '')).str_replace('f-explanation', "f-explanation-{$id}", Html::field('What happened', 'explanation')).'<button name="do" value="dispute">'.Html::in('Dispute it').'</button></form></details>';
     }
 
     /**
@@ -234,10 +234,10 @@ final readonly class SellerMoney
             foreach ($seller->all('GET '.self::HOLDERS) as $holder) {
                 $holders[Html::text($holder, 'id')] = Html::text($holder, 'name');
             }
-            $written .= '<div class="box"><h2>New card</h2>'.($holders === [] ? '<p>Add a cardholder first.</p>' : '<form method="post">'.Html::select('Who uses it', 'cardholder', $holders, '').Html::field('Currency', 'currency', Html::text($seller->account->values, 'default_currency') ?: 'usd', ['maxlength' => 3]).'<button class="main" name="do" value="issue">Create a virtual card</button></form>').'</div>';
+            $written .= '<div class="box"><h2>'.Html::in('New card').'</h2>'.($holders === [] ? '<p>'.Html::in('Add a cardholder first.').'</p>' : '<form method="post">'.Html::select('Who uses it', 'cardholder', $holders, '').Html::field('Currency', 'currency', Html::text($seller->account->values, 'default_currency') ?: 'usd', ['maxlength' => 3]).'<button class="main" name="do" value="issue">'.Html::in('Create a virtual card').'</button></form>').'</div>';
         }
 
-        return $written.($seller->may('cardholder_management') ? '<div class="box"><h2>New cardholder</h2><form method="post">'.Html::field('Name', 'name').Html::field('Email', 'email', '', ['type' => 'email'], false).Html::address('address', []).'<button name="do" value="holder">Add</button></form></div>' : '');
+        return $written.($seller->may('cardholder_management') ? '<div class="box"><h2>'.Html::in('New cardholder').'</h2><form method="post">'.Html::field('Name', 'name').Html::field('Email', 'email', '', ['type' => 'email'], false).Html::address('address', []).'<button name="do" value="holder">'.Html::in('Add').'</button></form></div>' : '');
     }
 
     private function oneCard(Seller $seller): string
@@ -252,19 +252,19 @@ final readonly class SellerMoney
             return Seller::list('Card', '', 'There are no cards yet.');
         }
 
-        return ($canSwitch && count($names) > 1 ? '<form method="get" class="filters">'.Html::hidden(array_diff_key($seller->query, ['card' => 1])).Html::select('Card', 'card', $names, $chosen).'<button>Show</button></form>' : '').$this->card($seller, $chosen);
+        return ($canSwitch && count($names) > 1 ? '<form method="get" class="filters">'.Html::hidden(array_diff_key($seller->query, ['card' => 1])).Html::select('Card', 'card', $names, $chosen).'<button>'.Html::in('Show').'</button></form>' : '').$this->card($seller, $chosen);
     }
 
     /** @param  array<array-key, mixed>  $card */
     private static function name(array $card): string
     {
-        return Html::text($card, 'brand').' ending in '.Html::text($card, 'last4');
+        return Words::in('{name} ending in {digits}', ['name' => Html::text($card, 'brand'), 'digits' => Html::text($card, 'last4')]);
     }
 
     /** @param  array<array-key, mixed>  $card */
     private static function status(array $card): string
     {
-        return ['active' => 'Active', 'inactive' => 'Frozen', 'canceled' => 'Canceled'][Html::text($card, 'status')] ?? Html::text($card, 'status');
+        return Words::in(['active' => 'Active', 'inactive' => 'Frozen', 'canceled' => 'Canceled'][Html::text($card, 'status')] ?? Html::text($card, 'status'));
     }
 
     private function card(Seller $seller, string $id): string
@@ -272,9 +272,9 @@ final readonly class SellerMoney
         $card = $seller->ask('GET '.self::CARDS.'/{id}', id: $id);
         $status = Html::text($card, 'status');
         $currency = Html::text($card, 'currency');
-        $rows = Html::row('Cardholder', Html::text($card, 'cardholder.name')).Html::row('Kind', Seller::words(Html::text($card, 'type'))).Html::row('Expires', sprintf('%02d/%d', Html::number($card, 'exp_month'), Html::number($card, 'exp_year'))).Html::row('State', self::status($card));
+        $rows = Html::row('Cardholder', Html::text($card, 'cardholder.name')).Html::row('Kind', Seller::words(Html::text($card, 'type'))).Html::row('Expires', sprintf('%02d/%d', Html::number($card, 'exp_month'), Html::number($card, 'exp_year'))).Html::row('Status', self::status($card));
         $written = Seller::tell(['event' => 'card', 'card' => $id]).'<div class="box"><h2>'.Html::e(self::name($card))."</h2><dl>{$rows}</dl>"
-            .'<form method="post" data-key="'.Html::e($id).'" hidden>'.Html::hidden(['id' => $id, 'secret' => '', 'nonce' => '']).'<button name="do" value="numbers">Show numbers</button></form>';
+            .'<form method="post" data-key="'.Html::e($id).'" hidden>'.Html::hidden(['id' => $id, 'secret' => '', 'nonce' => '']).'<button name="do" value="numbers">'.Html::in('Show numbers').'</button></form>';
         if ($status !== 'canceled' && $seller->may('card_management')) {
             $written .= '<div class="actions">'.($status === 'active' ? Html::button('Freeze', 'status', ['id' => $id, 'status' => 'inactive']) : Html::button('Activate', 'status', ['id' => $id, 'status' => 'active'])).Html::button('Cancel the card', 'status', ['id' => $id, 'status' => 'canceled']).'</div>';
         }
@@ -284,12 +284,12 @@ final readonly class SellerMoney
             foreach (Tree::map($card, 'spending_controls.spending_limits') as $limit) {
                 $limits .= Html::row(self::INTERVALS[Html::text($limit, 'interval')] ?? Html::text($limit, 'interval'), Html::money(Html::number($limit, 'amount'), $currency));
             }
-            $written .= '<div class="box"><h2>Spending limits</h2>'.($limits === '' ? '<p>There are none.</p>' : "<dl>{$limits}</dl>").($status !== 'canceled' && $seller->may('spend_control_management')
-                ? '<form method="post">'.Html::hidden(['id' => $id]).Html::field('At most ('.strtoupper($currency).')', 'amount', '', ['inputmode' => 'decimal']).Html::select('For', 'interval', self::INTERVALS, 'daily').'<button name="do" value="limit">Set this limit</button></form>' : '').'</div>';
+            $written .= '<div class="box"><h2>'.Html::in('Spending limits').'</h2>'.($limits === '' ? '<p>'.Html::in('There are none.').'</p>' : "<dl>{$limits}</dl>").($status !== 'canceled' && $seller->may('spend_control_management')
+                ? '<form method="post">'.Html::hidden(['id' => $id]).Html::field(Words::in('At most ({currency})', ['currency' => strtoupper($currency)]), 'amount', '', ['inputmode' => 'decimal']).Html::select('For', 'interval', Words::each(self::INTERVALS), 'daily').'<button name="do" value="limit">'.Html::in('Set this limit').'</button></form>' : '').'</div>';
         }
         $spent = '';
         foreach ($seller->all('GET /v1/issuing/transactions', params: ['card' => $id]) as $one) {
-            $spent .= Seller::line($one, Html::text($one, 'merchant_data.name') ?: 'Payment', Html::number($one, 'amount'), Html::text($one, 'currency'), Html::text($one, 'type') === 'refund' ? 'refund' : 'paid', $this->disputeForm($seller, $one));
+            $spent .= Seller::line($one, Html::text($one, 'merchant_data.name') ?: Words::in('Payment'), Html::number($one, 'amount'), Html::text($one, 'currency'), Html::text($one, 'type') === 'refund' ? 'refund' : 'paid', $this->disputeForm($seller, $one));
         }
 
         return $written.Seller::list('Transactions', $spent, 'There are no transactions yet.');
@@ -316,7 +316,7 @@ final readonly class SellerMoney
         $this->needs($form, ['cardholder', 'currency']);
         $card = $seller->ask('POST '.self::CARDS, ['cardholder' => Html::text($form, 'cardholder'), 'currency' => strtolower(Html::text($form, 'currency')), 'type' => 'virtual', 'status' => 'active']);
 
-        return ['The '.self::name($card).' is ready.', ''];
+        return [Words::in('{card} is ready.', ['card' => self::name($card)]), ''];
     }
 
     /**
@@ -332,7 +332,7 @@ final readonly class SellerMoney
         }
         $seller->ask('POST '.self::HOLDERS, array_filter(['type' => 'individual', 'name' => Html::text($form, 'name'), 'email' => Html::text($form, 'email'), 'billing' => ['address' => array_filter($address)]]));
 
-        return [Html::text($form, 'name').' can have cards now.', ''];
+        return [Words::in('{name} can have cards now.', ['name' => Html::text($form, 'name')]), ''];
     }
 
     /**

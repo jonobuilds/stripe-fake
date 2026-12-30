@@ -24,7 +24,7 @@ it('has every text in every language', function (string $language) {
 
         return $found[0];
     };
-    [$english, $own] = [$read('en'), $read($language)];
+    [$english, $own] = [$read(str_contains($language, '/') ? 'sellers/en' : 'en'), $read($language)];
 
     expect(array_map(count(...), $own))->toBe(array_map(count(...), $english));
     foreach ($english as $line => $texts) {
@@ -33,7 +33,7 @@ it('has every text in every language', function (string $language) {
                 ->and($placeholders($own[$line][$place]))->toBe($placeholders($text), "{$language}: {$text}");
         }
     }
-})->with(fn (): array => Words::languages());
+})->with(fn (): array => [...Words::languages(), ...array_map(fn (string $language): string => "sellers/{$language}", Words::languages('/sellers'))]);
 
 it('speaks the language of the Checkout session', function () {
     $server = new Server;
@@ -95,3 +95,54 @@ it('gives the script for card forms its texts in every language', function () {
         ->and($words['de'])->toHaveKeys(['Card number', 'Expiration date', 'Your card number is incomplete.', 'Your card was declined.', 'Pay {amount}'])
         ->and($words['de']['Card number'])->toBe('Kartennummer');
 });
+
+it('speaks to a seller in the language that the page of the platform names, or in that of the browser', function () {
+    $server = new Server;
+    $account = stripeApi($server, 'POST', '/v1/accounts', ['type' => 'express', 'country' => 'GB', 'capabilities' => ['transfers' => ['requested' => 'true']]]);
+    $components = array_fill_keys(['account_onboarding', 'notification_banner', 'payouts', 'tax_registrations'], ['enabled' => 'true']);
+    $secret = stripeApi($server, 'POST', '/v1/account_sessions', ['account' => $account->id, 'components' => $components])->client_secret;
+    $open = fn (string $component, string $query, string $browser = 'nl'): string => browseIn($server, $browser, "/connect/{$secret}/{$component}{$query}")->body;
+
+    expect($open('payouts', '?locale=de'))->toContain('<html lang="de">')->toContain('Es gibt noch keine Auszahlungen.')
+        ->and($open('payouts', '?locale=fr-BE'))->toContain('<html lang="fr">')
+        ->and($open('payouts', '?locale=zh-Hant-HK'))->toContain('<html lang="zh-TW">')
+        ->and($open('payouts', ''))->toContain('<html lang="nl">')
+        ->and($open('payouts', '', 'ar,fr;q=0.5'))->toContain('<html lang="fr">')
+        ->and($open('payouts', '?locale=he'))->toContain('<html lang="en">')->toContain('There are no payouts yet.')
+        ->and($open('tax-registrations', '?locale=ja'))->not->toContain('Add a registration')->not->toContain('One Stop Shop');
+
+    $form = browseIn($server, 'nl', "/connect/{$secret}/account-onboarding?locale=de")->headers['Location'];
+    $page = browseIn($server, 'nl', $form)->body;
+    preg_match('/name="visit" value="(\w+)"/', $page, $visit);
+
+    expect($page)->toContain('<html lang="de">')->toContain('Richten Sie Ihr Konto ein')->not->toContain('First name')
+        ->and(browseIn($server, 'nl', $form, ['do' => 'submit', 'visit' => $visit[1]])->body)->toContain('Vorname')->not->toContain('Fill in this field')
+        ->and(browseIn($server, 'nl', $form, ['do' => 'leave', 'visit' => $visit[1]])->headers['Location'])->toEndWith('/account-onboarding?locale=de&left=1');
+});
+
+it('speaks to the owner of an account behind a login link and an account link', function () {
+    $server = new Server;
+    $account = stripeApi($server, 'POST', '/v1/accounts', ['type' => 'express', 'country' => 'GB', 'capabilities' => ['transfers' => ['requested' => 'true']]]);
+    $link = stripeApi($server, 'POST', '/v1/account_links', ['account' => $account->id, 'type' => 'account_onboarding', 'return_url' => 'https://shop.test', 'refresh_url' => 'https://shop.test']);
+
+    expect(browseIn($server, 'sv', $link->url)->body)->toContain('<html lang="sv">')->toContain('Konfigurera ditt konto');
+});
+
+it('says in the language of the browser where a bank transfer goes', function () {
+    $server = new Server;
+    $customer = stripeApi($server, 'POST', '/v1/customers', []);
+    $payment = stripeApi($server, 'POST', '/v1/payment_intents', [
+        'amount' => 2550, 'currency' => 'eur', 'customer' => $customer->id, 'allowed_payment_method_types' => ['customer_balance'], 'payment_method_data' => ['type' => 'customer_balance'], 'confirm' => 'true',
+        'payment_method_options' => ['customer_balance' => ['funding_type' => 'bank_transfer', 'bank_transfer' => ['type' => 'eu_bank_transfer', 'eu_bank_transfer' => ['country' => 'DE']]]],
+    ]);
+
+    expect(browseIn($server, 'es', $payment->next_action->display_bank_transfer_instructions->hosted_instructions_url)->body)->toContain("Envía 25,50\u{a0}€ por transferencia bancaria")->not->toContain('Account holder name');
+});
+
+it('reads numbers as the language of the page writes them', function (string $language, string $typed, string $number) {
+    Words::speak($language);
+
+    expect(Words::typed($typed))->toBe($number);
+})->with([
+    ['en', '1,250.50', '1250.50'], ['de', '25,50', '25.50'], ['de', '1.250,50', '1250.50'], ['de', '1.250', '1250'], ['de', '25.50', '25.50'], ['fr', "1\u{a0}250,50", '1250.50'], ['fr', '25.50', '25.50'], ['ja', '1,250', '1250'],
+]);

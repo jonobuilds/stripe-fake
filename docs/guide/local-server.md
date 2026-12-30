@@ -201,7 +201,7 @@ On the Checkout page <Badge type="info" text="Since 0.14.0" /> the customer can 
 
 ### Languages <Badge type="info" text="Since 0.14.0" /> {#languages}
 
-The pages for customers are in the 38 languages of Stripe's Checkout, with dates and amounts as each language writes them. Arabic and Hebrew run from right to left.
+The pages for customers are in the 38 languages of Stripe's Checkout, and those for sellers in the languages of Connect, with dates and amounts as each language writes them. Arabic and Hebrew run from right to left.
 
 | Page | Its language |
 | --- | --- |
@@ -209,6 +209,9 @@ The pages for customers are in the 38 languages of Stripe's Checkout, with dates
 | Customer portal | The `locale` of the session. As at Stripe, there is no Arabic or Hebrew. |
 | Invoices and receipts | The first of the customer's `preferred_locales`. |
 | PDFs of invoices, credit notes and quotes | The first of the customer's `preferred_locales`, or English. |
+| Microdeposits, bank transfers and mandates | The browser's. |
+| Connect onboarding and the dashboard | The browser's. As at Stripe, there is no Arabic, Hebrew or Russian. |
+| [Embedded components of Connect](/guide/card-forms#connect-components) | The `locale` that your page gives, or the browser's. |
 
 Without one of these, or with `auto`, a page follows the browser. Names that you give, such as those of products and custom fields, stay as they are. The words are stripe-fake's own, so don't look for Stripe's exact texts in a test.
 

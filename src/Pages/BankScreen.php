@@ -29,6 +29,7 @@ final readonly class BankScreen
     /** @param  array<array-key, mixed>  $form */
     public function microdeposits(PaymentIntent|SetupIntent $of, string $method, array $form, ApiVersion $version): Answer
     {
+        Words::speak('auto');
         $isPayment = $of instanceof PaymentIntent;
         if (($of->nextAction['type'] ?? null) !== 'verify_with_microdeposits') {
             return Html::say('There is nothing to verify', "The status is {$of->status}.");
@@ -55,21 +56,22 @@ final readonly class BankScreen
             : Html::field('Code on your bank statement', 'code', Html::text($form, 'code'), ['placeholder' => 'SM11AA', 'autocomplete' => 'off']);
         $hint = $areAmounts ? '32 and 45 are right, 10 and 11 too many attempts, and 40 and 41 too late.' : 'SM11AA is right, SM33CC too many attempts, and SM44DD too late.';
 
-        return Html::page('Verify your bank account', '<div class="box"><h1>Verify your bank account</h1><p>'.($areAmounts ? 'We sent two small amounts to your account.' : 'We sent a small amount to your account. Its description has a code that begins with SM.').'</p>'
-            .Html::problem($problem)."<form method=\"post\">{$fields}<p class=\"soft\">{$hint}</p><button class=\"main wide\">Verify</button></form></div>", isNarrow: true);
+        return Html::page('Verify your bank account', '<div class="box"><h1>'.Html::in('Verify your bank account').'</h1><p>'.Html::in($areAmounts ? 'We sent two small amounts to your account.' : 'We sent a small amount to your account. Its description has a code that begins with SM.').'</p>'
+            .Html::problem($problem)."<form method=\"post\">{$fields}<p class=\"soft\" lang=\"en\" dir=\"ltr\">{$hint}</p><button class=\"main wide\">".Html::in('Verify').'</button></form></div>', isNarrow: true);
     }
 
     public function mandate(Record $mandate): Answer
     {
+        Words::speak('auto');
         $type = Html::text($mandate->values, 'payment_method_details.type');
         $details = Tree::map($mandate->values, "payment_method_details.{$type}");
         $rows = '';
-        foreach (['ID' => $mandate->id, 'Payment method' => CardForm::nameOf($type), 'Reference' => Html::text($details, 'reference'), 'Status' => Html::text($mandate->values, 'status')] as $name => $value) {
+        foreach (['ID' => $mandate->id, 'Payment method' => CardForm::nameOf($type), 'Reference' => Html::text($details, 'reference'), 'Status' => Words::in(Html::text($mandate->values, 'status'))] as $name => $value) {
             $rows .= $value === '' ? '' : Html::row($name, $value);
         }
         $accepted = Html::number($mandate->values, 'customer_acceptance.accepted_at');
 
-        return Html::page('Mandate', "<div class=\"box\"><h1>Mandate</h1><p>The customer allows the business to debit their account.</p><dl>{$rows}".($accepted === 0 ? '' : Html::row('Accepted on', Html::date($accepted))).'</dl></div>', isNarrow: true);
+        return Html::page('Mandate', '<div class="box"><h1>'.Html::in('Mandate').'</h1><p>'.Html::in('The customer allows the business to debit their account.')."</p><dl>{$rows}".($accepted === 0 ? '' : Html::row('Accepted on', Html::date($accepted))).'</dl></div>', isNarrow: true);
     }
 
     /**
@@ -81,6 +83,7 @@ final readonly class BankScreen
      */
     public function transfer(PaymentIntent $payment, string $method, array $form, ApiVersion $version): Answer
     {
+        Words::speak('auto');
         $told = $payment->nextAction['display_bank_transfer_instructions'] ?? null;
         if (! is_array($told) || $payment->customer === null) {
             return Html::say('There is nothing to transfer', "The status is {$payment->status}.");
@@ -102,7 +105,7 @@ final readonly class BankScreen
         }
         $left = Html::number($told, 'amount_remaining');
 
-        return Html::page('Bank transfer', '<div class="box"><h1>Send '.Html::e(Html::money($left, $payment->currency)).' by bank transfer</h1>'.Html::problem($problem)."<dl>{$rows}</dl><form method=\"post\">"
-            .Html::field('Amount to send, in the smallest unit', 'amount', (string) $left, ['inputmode' => 'numeric']).'<button class="main wide">Send the money now</button></form></div>', isNarrow: true);
+        return Html::page('Bank transfer', '<div class="box"><h1>'.Html::in('Send {amount} by bank transfer', ['amount' => Html::money($left, $payment->currency)]).'</h1>'.Html::problem($problem)."<dl>{$rows}</dl><form method=\"post\">"
+            .Html::field('Amount to send, in the smallest unit', 'amount', (string) $left, ['inputmode' => 'numeric']).'<button class="main wide">'.Html::in('Send the money now').'</button></form></div>', isNarrow: true);
     }
 }

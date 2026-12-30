@@ -179,11 +179,11 @@ final readonly class SellerReports
     private function categories(array $of, string $currency): string
     {
         if ($of === []) {
-            return '<p>There is nothing in this period.</p>';
+            return '<p>'.Html::in('There is nothing in this period.').'</p>';
         }
         $written = '';
         foreach (self::grouped($of) + ['Total' => $of] as $name => $some) {
-            $written .= Html::row($name.' ('.count($some).')', Html::money(self::sum($some, 'amount'), $currency).', fees '.Html::money(self::sum($some, 'fee'), $currency).', net '.Html::money(self::sum($some, 'net'), $currency), $name === 'Total');
+            $written .= Html::row(Words::in($name).' ('.count($some).')', Words::in('{amount}, fees {fees}, net {net}', array_combine(['amount', 'fees', 'net'], array_map(fn (string $what): string => Html::money(self::sum($some, $what), $currency), ['amount', 'fee', 'net']))), $name === 'Total');
         }
 
         return "<dl>{$written}</dl>";
@@ -225,12 +225,12 @@ final readonly class SellerReports
         return '<form method="get" class="filters">'.Html::hidden(array_diff_key($seller->query, array_flip(['from', 'until', 'currency', 'zone', 'file'])))
             .Html::field('From', 'from', $day($from), ['type' => 'date']).Html::field('Until', 'until', $day($until - 1), ['type' => 'date'])
             .Html::select('Currency', 'currency', array_combine($currencies, array_map(strtoupper(...), $currencies)), $currency)
-            .($hasZone ? Html::select('Time zone', 'zone', array_combine($zones, $zones), $zone) : '').'<button>Show</button></form>';
+            .($hasZone ? Html::select('Time zone', 'zone', array_combine($zones, $zones), $zone) : '').'<button>'.Html::in('Show').'</button></form>';
     }
 
     private static function table(Seller $seller, string $title, string $name, string $body): string
     {
-        return "<div class=\"box\"><h2>{$title}</h2>{$body}<p class=\"soft\">".$seller->link('Download the summary (CSV)', 'file', "{$name}-summary").' &middot; '.$seller->link('Download every transaction (CSV)', 'file', "{$name}-itemized").'</p></div>';
+        return '<div class="box"><h2>'.Html::in($title)."</h2>{$body}<p class=\"soft\">".$seller->link('Download the summary (CSV)', 'file', "{$name}-summary").' &middot; '.$seller->link('Download every transaction (CSV)', 'file', "{$name}-itemized").'</p></div>';
     }
 
     /**
@@ -322,7 +322,7 @@ final readonly class SellerReports
             $sums[self::begin($time, $type)] = ($sums[self::begin($time, $type)] ?? 0) + $amount;
         }
 
-        return "<div class=\"box\"><h2>{$title}</h2><p class=\"big\">".Html::e(Html::money(array_sum($sums), $currency)).'</p>'.self::bars($sums, $currency, $type, $title, max(200, (int) $seller->told('Height'))).'</div>';
+        return '<div class="box"><h2>'.Html::in($title).'</h2><p class="big">'.Html::e(Html::money(array_sum($sums), $currency)).'</p>'.self::bars($sums, $currency, $type, $title, max(200, (int) $seller->told('Height'))).'</div>';
     }
 
     /** The first moment of the day, week or month in UTC. */
@@ -349,7 +349,11 @@ final readonly class SellerReports
         $above = round($most / $all * 100, 2);
         $bars = $rows = '';
         foreach ($sums as $time => $sum) {
-            $name = $type === 'month' ? gmdate('F Y', $time) : ($type === 'week' ? 'Week of ' : '').gmdate('j F Y', $time);
+            $name = match ($type) {
+                'month' => Words::month($time),
+                'week' => Words::in('Week of {date}', ['date' => Words::day(gmdate('j F Y', $time))]),
+                default => Words::day(gmdate('j F Y', $time)),
+            };
             $size = round(abs($sum) / $all * 100, 2);
             $gap = $sum < 0 ? $above : $above - $size;
             $bars .= '<div title="'.Html::e("{$name}: ".Html::money($sum, $currency)).'">'."<b style=\"height:{$gap}%\"></b>".($sum === 0 ? '' : '<i class="'.($sum < 0 ? 'down' : 'up')."\" style=\"height:{$size}%\"></i>").'</div>';
@@ -357,8 +361,8 @@ final readonly class SellerReports
         }
         $room = max(80, $height - 180);
 
-        return '<div class="chart"><div><span>'.Html::e(Html::money($most, $currency)).'</span><span>'.Html::e(Html::money($least, $currency))."</span></div><div class=\"bars\" role=\"img\" aria-label=\"{$title}, bar chart. The numbers are in the list below.\" style=\"height:{$room}px\">{$bars}</div></div>"
-            .'<p class="soft">'.gmdate('j F Y', (int) array_key_first($sums)).' to '.gmdate('j F Y', (int) array_key_last($sums))."</p><details><summary>Numbers</summary><dl>{$rows}</dl></details>";
+        return '<div class="chart"><div><span>'.Html::e(Html::money($most, $currency)).'</span><span>'.Html::e(Html::money($least, $currency)).'</span></div><div class="bars" role="img" aria-label="'.Html::in($title).'. '.Html::in('Bar chart. The numbers are in the list below.')."\" style=\"height:{$room}px\">{$bars}</div></div>"
+            .'<p class="soft">'.Html::in('{start} to {end}', ['start' => Words::day(gmdate('j F Y', (int) array_key_first($sums))), 'end' => Words::day(gmdate('j F Y', (int) array_key_last($sums)))]).'</p><details><summary>'.Html::in('Numbers')."</summary><dl>{$rows}</dl></details>";
     }
 
     /** Stripe writes a bill for its fees once the month is over. */
@@ -378,17 +382,17 @@ final readonly class SellerReports
         krsort($months);
         $file = $seller->told('file');
         if (isset($months[$file])) {
-            $pdf = (new Pdf)->row('Tax invoice '.$file, size: 20, isBold: true)->row('Made by stripe-fake for a test. This is no real invoice.', size: 9)->space()
-                ->row('For: '.(Html::text($seller->account->values, 'business_profile.name') ?: $seller->account->id))->row('Period: '.gmdate('F Y', (int) strtotime("{$file}-01")))->space();
+            $pdf = (new Pdf)->row(Words::in('Tax invoice for {month}', ['month' => Words::month((int) strtotime("{$file}-01 UTC"))]), size: 20, isBold: true)->row('Made by stripe-fake for a test. This is no real invoice.', size: 9)->space()
+                ->row(Words::in('Business').': '.(Html::text($seller->account->values, 'business_profile.name') ?: $seller->account->id))->space();
             foreach ($months[$file] as $currency => $fee) {
-                $pdf->row('Stripe processing fees', Html::money($fee, $currency));
+                $pdf->row(Words::in('Stripe processing fees'), Html::money($fee, $currency));
             }
 
             return $pdf->answer("Tax-invoice-{$file}");
         }
         $written = '';
         foreach ($months as $month => $fees) {
-            $written .= '<li><div class="row"><span>'.$seller->link('Tax invoice for '.gmdate('F Y', (int) strtotime("{$month}-01")), 'file', $month).'</span><span>'.Html::e(implode(', ', array_map(fn (string $currency): string => Html::money($fees[$currency], $currency), array_keys($fees)))).'</span></div></li>';
+            $written .= '<li><div class="row"><span>'.$seller->link(Words::in('Tax invoice for {month}', ['month' => Words::month((int) strtotime("{$month}-01 UTC"))]), 'file', $month).'</span><span>'.Html::e(implode(', ', array_map(fn (string $currency): string => Html::money($fees[$currency], $currency), array_keys($fees)))).'</span></div></li>';
         }
 
         return Seller::list('Documents', $written, 'There are no documents yet. A tax invoice for the fees of Stripe comes when a month is over.');
