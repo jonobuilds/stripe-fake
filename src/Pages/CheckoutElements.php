@@ -11,6 +11,7 @@ use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\InvoiceItem;
 use JonoBuilds\StripeFake\Library;
 use JonoBuilds\StripeFake\Outcome;
+use JonoBuilds\StripeFake\PaymentMethod;
 use JonoBuilds\StripeFake\PaymentTypes;
 use JonoBuilds\StripeFake\Price;
 use JonoBuilds\StripeFake\Record;
@@ -49,6 +50,9 @@ final readonly class CheckoutElements
         if ($session === null || $session->account !== $account) {
             throw StripeError::rule('This client secret belongs to no Checkout Session that is still open.', 'client_secret', 'resource_missing');
         }
+        if ($session->text('status') === 'open') {
+            $this->checkout->see($session->id);
+        }
         try {
             switch (Html::text($asked, 'do')) {
                 case 'session_code':
@@ -60,10 +64,25 @@ final readonly class CheckoutElements
                 case 'session_shipping':
                     $this->checkout->chooseShipping($session->id, Html::text($asked, 'rate'));
                     break;
+                case 'session_quantity':
+                    $this->checkout->changeQuantity($session->id, Html::text($asked, 'line'), Html::number($asked, 'quantity'));
+                    break;
+                case 'session_optional':
+                    $this->choose($session, Html::text($asked, 'price'), ($asked['isAdded'] ?? false) === true);
+                    break;
+                case 'session_currency':
+                    $this->checkout->chooseCurrency($session->id, Html::text($asked, 'currency'));
+                    break;
+                case 'session_place':
+                    $this->checkout->locate($session->id, Library::named(Tree::map($asked, 'details')));
+                    break;
+                case 'session_tax_id':
+                    TaxIdForm::read(Html::text($asked, 'type'), Html::text($asked, 'value'));
+                    break;
                 case 'session_confirm':
                     return $this->confirm($session, $asked, $way);
             }
-        } catch (StripeFakeException $problem) { // The customer sees it, as on the page of Checkout, and it is no mistake of the test.
+        } catch (StripeFakeException|Refused $problem) { // The customer sees it, as on the page of Checkout, and it is no mistake of the test.
             return ['error' => ['type' => 'invalid_request_error', 'message' => $problem->getMessage()], 'session' => $this->show($session)];
         }
 
@@ -77,6 +96,12 @@ final readonly class CheckoutElements
     private function confirm(Record $session, array $asked, ?string $way): array
     {
         $details = Library::named(Tree::map($asked, 'details'));
+        if (! in_array($details['wallet'] ?? null, ['apple_pay', 'google_pay'], true)) {
+            unset($details['wallet']);
+        }
+        if (Html::text($session->map('saved_payment_method_options'), 'payment_method_save') !== 'enabled') {
+            unset($details['save']);
+        }
         $email = Html::text($session->map('customer_details'), 'email');
         if ($email !== '') {
             $details['email'] = $email;
@@ -96,7 +121,24 @@ final readonly class CheckoutElements
             throw new StripeFakeException('The session asks for a billing address. Use a Billing Address Element or updateBillingAddress().');
         }
         if (Html::text($session->map('consent_collection'), 'terms_of_service') === 'required') {
-            throw new StripeFakeException('stripe-fake does not support consent_collection[terms_of_service] with Checkout elements yet.');
+            if (Html::text($details, 'terms') === '') {
+                throw new StripeFakeException('The customer has to agree to the terms of service. Use a Terms Element.');
+            }
+            $details['consent'] = ['promotions' => null, 'terms_of_service' => 'accepted'];
+        }
+        $taxId = Tree::map($details, 'tax_id');
+        if ($taxId !== [] && Html::text($session->map('tax_id_collection'), 'enabled') !== '1') {
+            throw new StripeFakeException('The session does not ask for a tax ID. Create it with tax_id_collection[enabled].');
+        }
+        foreach (['business', 'individual'] as $kind) {
+            $asks = Tree::map($session->map('name_collection'), $kind);
+            if (($asks['enabled'] ?? false) === true && ($asks['optional'] ?? false) !== true && Html::text($details, "{$kind}_name") === '') {
+                throw new StripeFakeException("The session asks for the name of the {$kind}. Use update".ucfirst($kind).'Name().');
+            }
+        }
+        $name = Html::text($details, 'business_name') ?: Html::text($details, 'individual_name');
+        if ($name !== '') {
+            $details['name'] = $name;
         }
         if (! $this->checkout->asksForCard($session->id)) {
             return $this->complete($session, null, $details);
@@ -105,7 +147,8 @@ final readonly class CheckoutElements
             throw new StripeFakeException('The customer has not chosen how to pay yet.');
         }
         $takesMoney = $this->checkout->takesMoney($session->id);
-        $planned = TestCards::isKnown($way) ? TestCards::onPage($way, $takesMoney) : null;
+        $card = $this->checkout->testCardOf($session->id, $way);
+        $planned = TestCards::isKnown($card) ? TestCards::onPage($card, $takesMoney) : null;
         if ($planned?->outcome === Outcome::Declines) {
             $code = $planned->code ?? 'generic_decline';
             if ($takesMoney) {
@@ -115,9 +158,9 @@ final readonly class CheckoutElements
             return ['error' => CardDecline::error($code), 'session' => $this->show($session)];
         }
         $answer = Html::text($asked, 'answer');
-        if (CardForm::needsApproval($way, $takesMoney)) {
+        if (($asked['approved'] ?? false) !== true && CardForm::needsApproval($card, $takesMoney)) {
             if ($answer === '') {
-                return ['approve' => TestCards::isKnown($way) ? PaymentTypes::CARD : CardForm::nameOf($way), 'what' => $takesMoney ? 'To pay: '.Html::money($this->checkout->basketOf($session->id)->total(), $session->text('currency') ?? '') : 'To save it for later payments.'];
+                return ['approve' => TestCards::isKnown($card) ? PaymentTypes::CARD : CardForm::nameOf($way), 'what' => $takesMoney ? 'To pay: '.Html::money($this->checkout->basketOf($session->id)->total(), $session->text('currency') ?? '') : 'To save it for later payments.'];
             }
             if ($answer === 'refuse') {
                 if ($takesMoney) {
@@ -161,7 +204,7 @@ final readonly class CheckoutElements
         }
         $named = Tree::words($session->values, 'allowed_payment_method_types') ?: Tree::words($session->values, 'payment_method_types');
 
-        return array_values(array_intersect($this->checkout->waysToPay($session->id), $named === [] ? [PaymentTypes::CARD] : $named, StripeJs::WAYS));
+        return array_values(array_intersect($this->checkout->waysToPay($session->id), $named === [] ? [PaymentTypes::CARD] : $named, StripeJs::types()));
     }
 
     /**
@@ -206,16 +249,16 @@ final readonly class CheckoutElements
             'livemode' => false,
             'businessName' => null,
             'currency' => $currency,
-            'currencyOptions' => null,
+            'currencyOptions' => $this->currencies($session),
             'discountAmounts' => $discounts === [] ? null : $discounts,
             'email' => Html::text($session->map('customer_details'), 'email') ?: null,
             'lastPaymentError' => null,
             'lineItems' => array_map(fn (Record $line): array => $this->line($line, $money), array_values(array_filter(Tree::map($session->map('line_items'), 'data'), fn (mixed $line): bool => $line instanceof Record))),
             'minorUnitsAmountDivisor' => 10 ** ChargeLimits::places($currency),
-            'nameCollection' => null,
-            'optionalItems' => null,
+            'nameCollection' => $session->map('name_collection') === [] ? null : ['individualName' => null, 'businessName' => null],
+            'optionalItems' => $this->optional($session, $money),
             'recurring' => $session->text('mode') === 'subscription' ? $this->recurring($session, $money) : null,
-            'savedPaymentMethods' => null,
+            'savedPaymentMethods' => $this->saved($session),
             'shipping' => array_values(array_map(fn (array $one): array => ['shippingOption' => $one, 'taxAmounts' => null], array_filter($options, fn (array $one): bool => $one['id'] === $chosen)))[0] ?? null,
             'shippingOptions' => $options,
             'status' => $status === 'complete' ? ['type' => 'complete', 'paymentStatus' => $session->text('payment_status')] : ['type' => $status],
@@ -231,6 +274,13 @@ final readonly class CheckoutElements
             '_ways' => $this->ways($session),
             '_asksForCard' => $status === 'open' && $this->checkout->asksForCard($session->id),
             '_mode' => $session->text('mode'),
+            '_countries' => Tree::words($session->map('shipping_address_collection'), 'allowed_countries'),
+            '_asksForTerms' => Html::text($session->map('consent_collection'), 'terms_of_service') === 'required',
+            '_asksForTaxId' => Html::text($session->map('tax_id_collection'), 'enabled') === '1',
+            '_asksForAddress' => $session->text('billing_address_collection') === 'required' || ($this->checkout->needsPlace($session->id) && $session->map('shipping_address_collection') === []),
+            '_asksForPhone' => Html::text($session->map('phone_number_collection'), 'enabled') === '1',
+            '_takesCodes' => $session->is('allow_promotion_codes'),
+            '_maySave' => Html::text($session->map('saved_payment_method_options'), 'payment_method_save') === 'enabled',
         ];
     }
 
@@ -264,12 +314,93 @@ final readonly class CheckoutElements
             'discountAmounts' => null,
             'taxAmounts' => $this->shownTaxes($taxes, $money),
             'recurring' => $recurring === null ? null : ['interval' => $recurring['interval'], 'intervalCount' => $recurring['interval_count'], 'usageType' => $price->usageType],
-            'adjustableQuantity' => null,
+            'adjustableQuantity' => self::limits(['enabled' => true] + $line->map('adjustable_quantity'), $line->map('adjustable_quantity') !== []),
             'priceId' => $price instanceof Price ? $price->id : '',
-            'isRemovable' => false,
+            'isRemovable' => $line->map('adjustable_quantity') !== [] && Html::number($line->map('adjustable_quantity'), 'minimum') === 0,
             'pricing' => null,
             'transformQuantity' => null,
         ];
+    }
+
+    /** @return array{maximum: int, minimum: int}|null */
+    private static function limits(mixed $rules, bool $isAdjustable = true): ?array
+    {
+        return ! $isAdjustable || ! is_array($rules) || ($rules['enabled'] ?? false) !== true
+            ? null
+            : ['maximum' => isset($rules['maximum']) ? Html::number($rules, 'maximum') : 99, 'minimum' => Html::number($rules, 'minimum')];
+    }
+
+    private function choose(Record $session, string $price, bool $isAdded): void
+    {
+        if ($isAdded) {
+            $this->checkout->takeOptional($session->id, $price);
+
+            return;
+        }
+        $line = $this->checkout->optionalLines($session->id)[$price] ?? throw new StripeFakeException("The customer has not added {$price}.");
+        $this->checkout->changeQuantity($session->id, $line, 0);
+    }
+
+    /** @return list<array<string, mixed>>|null What every line costs in each currency. */
+    private function currencies(Record $session): ?array
+    {
+        $currencies = $session->text('status') === 'open' ? $this->checkout->currencies($session->id) : [];
+
+        return count($currencies) < 2 ? null : array_map(function (string $currency) use ($session): array {
+            $total = $this->checkout->basketOf($session->id)->soldIn($currency)->total();
+
+            return ['currency' => $currency, 'minorUnitsAmount' => $total, 'amount' => ChargeLimits::written($total, $currency)];
+        }, $currencies);
+    }
+
+    /**
+     * @param  callable(int): array<string, mixed>  $money
+     * @return list<array<string, mixed>>|null
+     */
+    private function optional(Record $session, callable $money): ?array
+    {
+        $added = $this->checkout->optionalLines($session->id);
+        $shown = [];
+        foreach ($session->map('optional_items') as $item) {
+            $price = $this->library->find('price', Html::text($item, 'price'), $session->account);
+            if (! $price instanceof Price) {
+                continue;
+            }
+            $price = $price->in($session->text('currency') ?? '') ?? $price;
+            $product = $this->library->find('product', $price->product, $session->account);
+            $shown[] = [
+                'priceId' => $price->id,
+                'name' => $product->name ?? '',
+                'description' => $product->description ?? null,
+                'unitAmount' => $money(Price::whole($price->amount) ?? $price->total(1)),
+                'unitAmountDecimal' => null,
+                'unitLabel' => null,
+                'quantity' => Html::number($item, 'quantity'),
+                'adjustableQuantity' => self::limits(is_array($item) ? $item['adjustable_quantity'] ?? null : null),
+                'recurring' => $price->recurring === null ? null : ['interval' => $price->recurring['interval'], 'intervalCount' => $price->recurring['interval_count']],
+                'images' => $product->images ?? [],
+                'isSelected' => isset($added[$price->id]),
+            ];
+        }
+
+        return $shown === [] ? null : $shown;
+    }
+
+    /** @return list<array<string, mixed>>|null */
+    private function saved(Record $session): ?array
+    {
+        $cards = $session->text('status') === 'open' ? $this->checkout->savedCards($session->id) : [];
+
+        return $cards === [] ? null : array_map(function (PaymentMethod $card) use ($session): array {
+            [$brand, $last4] = TestCards::details($card->testCard);
+
+            return [
+                'id' => $card->id,
+                'type' => PaymentTypes::CARD,
+                'card' => ['brand' => $brand, 'expMonth' => $card->expiryMonth, 'expYear' => $card->expiryYear, 'last4' => $last4],
+                'billingDetails' => array_diff_key($card->billingDetails->toArray($this->checkout->versionOf($session->id)), ['tax_id' => 1]),
+            ];
+        }, $cards);
     }
 
     /**

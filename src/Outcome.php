@@ -16,4 +16,6 @@ enum Outcome
     case IsRejected;
     case LosesConnection;
     case IsRateLimited;
+    case HasServerError;
+    case WorksButHasServerError;
 }

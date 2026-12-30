@@ -48,6 +48,19 @@ final readonly class PaymentLinks implements Endpoints
         ];
     }
 
+    /** The one whose address ends like this. The server has another address in front. */
+    private function at(string $url): ?Record
+    {
+        $end = (string) strrchr((string) strtok($url, '?'), '/');
+        foreach (strlen($end) < 2 ? [] : $this->library->everywhere('payment_link') as $link) {
+            if (str_ends_with((string) $link->text('url'), $end)) {
+                return $link;
+            }
+        }
+
+        return null;
+    }
+
     /**
      * A customer opens the link. Stripe sends no event about that.
      *
@@ -55,7 +68,7 @@ final readonly class PaymentLinks implements Endpoints
      */
     public function open(string $id, ApiVersion $version): string
     {
-        $link = $this->library->onAnyAccount('payment_link', $id)
+        $link = $this->library->onAnyAccount('payment_link', $id) ?? $this->at($id)
             ?? throw new StripeFakeException("There is no payment link '{$id}' in this test. Create it through stripe-php first.");
         if (! $link->is('active')) {
             throw new StripeFakeException("The payment link {$id} is not active, so a customer cannot open it.");

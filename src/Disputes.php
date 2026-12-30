@@ -143,6 +143,7 @@ final readonly class Disputes implements Deadlines, Endpoints
         $charge->isDisputed = true;
         if ($charge->announced !== null) {
             $charge->announced['disputed'] = true; // Stripe sends no charge.updated about it.
+            $charge->announcedElsewhere = array_map(fn (array $shown): array => ['disputed' => true] + $shown, $charge->announcedElsewhere);
         }
         if (! $isInquiry) {
             $this->move($dispute, -$amount, "Chargeback withdrawal for {$charge->id}", isAvailable: $charge->isAvailable, earlier: $charge->amountRefunded());

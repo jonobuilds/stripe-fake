@@ -12,13 +12,15 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
  *
  * @internal
  */
-final class Refunds implements Endpoints
+final class Refunds implements Deadlines, Endpoints
 {
     private const CREATE = 'POST /v1/refunds';
 
     private const UPDATE = 'POST /v1/refunds/{refund}';
 
     private const CANCEL = 'POST /v1/refunds/{refund}/cancel';
+
+    private const DAY = 24 * 60 * 60;
 
     /** @var array<string, Refund> */
     private array $refunds = [];
@@ -87,6 +89,8 @@ final class Refunds implements Endpoints
         if (! $refund->isByCard() || $planned?->outcome === Outcome::StaysPending || ($planned === null && $this->payments->cardOf($payment) === TestCards::PENDING_REFUND)) {
             $refund->status = $email === null ? 'pending' : 'requires_action';
             $refund->askedAt = $email;
+            $refund->wasPending = true;
+            $refund->isStuck = $planned !== null;
         }
         $refund->waitsForCharge = $payment->status === 'processing';
         $this->refunds[$refund->id] = $refund;
@@ -199,6 +203,60 @@ final class Refunds implements Endpoints
             $refund->fail('unknown');
             $this->events->refundChanged($before, $refund, isNamed: false);
         }
+    }
+
+    /** @param  callable(Refund): void  $change */
+    public function change(Refund $refund, callable $change): ?WebhookEvent
+    {
+        $before = clone $refund;
+        $change($refund);
+        if ($refund->failure !== $before->failure) {
+            $this->returned($refund);
+        }
+
+        return $this->events->refundChanged($before, $refund);
+    }
+
+    /**
+     * What the bank does later. The seconds and minutes are those of Stripe test mode on 2026-12-30. In live mode a reference takes up to
+     * seven business days.
+     *
+     * @link https://docs.stripe.com/refunds
+     */
+    public function deadlines(): array
+    {
+        $all = [];
+        foreach ($this->refunds as $refund) {
+            $next = $this->next($refund);
+            if ($next !== null) {
+                $all[] = [$refund->created + $next[0], fn () => $this->change($refund, $next[1])];
+            }
+        }
+
+        return $all;
+    }
+
+    /** @return array{int, Closure(Refund): void}|null After how many seconds what happens. */
+    private function next(Refund $refund): ?array
+    {
+        $succeeds = function (Refund $refund): void {
+            $refund->status = 'succeeded';
+        };
+        $refers = fn (Refund $refund) => $refund->refer();
+        $isLate = ! $refund->isRelease && $refund->isByCard() && $this->payments->cardOf($refund->payment) === TestCards::REFUND_FAILS;
+
+        return match (true) {
+            $refund->waitsForCharge => null, // debitEnded() tells how it goes on.
+            // "If your balance remains insufficient for 45 days, the refund fails"
+            $refund->isStuck && $refund->status === 'pending' => [45 * self::DAY, fn (Refund $refund) => $refund->fail('insufficient_funds')],
+            $refund->status === 'pending' => [$refund->isByCard() ? 120 : 5, $succeeds],
+            $refund->status !== 'succeeded' || $refund->reference !== null || ! $refund->isByCard() => null,
+            $isLate && $refund->hasNoReference => [127, fn (Refund $refund) => $refund->fail('expired_or_canceled_card')],
+            $isLate => [125, function (Refund $refund): void {
+                $refund->hasNoReference = true;
+            }],
+            default => [$refund->wasPending ? 245 : ($refund->isRelease ? 120 : 3), $refers],
+        };
     }
 
     /** @return array<string, Refund> By ID, oldest first. */

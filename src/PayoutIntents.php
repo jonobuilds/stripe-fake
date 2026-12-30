@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
+use DateTimeImmutable;
+use DateTimeZone;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 
@@ -13,10 +15,12 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
  *
  * @internal
  *
+ * @phpstan-import-type PayoutPlan from OutboundPayments
+ *
  * @link https://docs.stripe.com/global-payouts/send-money#submit-a-payout-with-payoutintents
  * @link https://docs.stripe.com/api/v2/money-management/payout-intents
  */
-final readonly class PayoutIntents implements Endpoints
+final readonly class PayoutIntents implements Deadlines, Endpoints
 {
     private const KIND = MoneyObjects::MONEY.'payout_intent';
 
@@ -38,15 +42,15 @@ final readonly class PayoutIntents implements Endpoints
             $intent = $this->objects->find(self::KIND, $id, $request->account());
             $do($intent, $request);
 
-            return new Response(200, $intent->toArray($version));
+            return new Response(200, $this->shown($intent, $version));
         }];
 
         return [
-            'GET '.self::PATH => fn (RecordedRequest $request, ApiVersion $version): Response => $this->objects->list(self::KIND, 'GET '.self::PATH, $request, $version),
+            'GET '.self::PATH => fn (RecordedRequest $request, ApiVersion $version): Response => $this->objects->list(self::KIND, 'GET '.self::PATH, $request, $version, null, fn (Record $one): array => $this->shown($one, $version)),
             'GET '.self::PATH.'/{id}' => function (RecordedRequest $request, ApiVersion $version, string $id): Response {
                 JsonInput::read($request, $version, 'GET '.self::PATH.'/{id}');
 
-                return new Response(200, $this->objects->find(self::KIND, $id, $request->account())->toArray($version));
+                return new Response(200, $this->shown($this->objects->find(self::KIND, $id, $request->account()), $version));
             },
             'POST '.self::PATH => $this->create(...),
             'POST '.self::PATH.'/{id}' => $this->update(...),
@@ -54,10 +58,66 @@ final readonly class PayoutIntents implements Endpoints
             ...$on('confirm', $this->confirm(...)),
             ...$on('refresh_fx_quote', function (Record $intent): void {
                 $this->ensureEditable($intent);
+                if ($intent->map('fx_quote') !== []) {
+                    $this->quoteAgain($intent);
+                    $this->objects->tell($intent, 'updated', self::PATH);
+
+                    return;
+                }
                 throw StripeError::documentedBelowV2('fx_quote_invalid_for_payout_intent_without_fx', 'Error returned attempting to create FX quote for a PayoutIntent without FX.');
             }),
             ...$on('refresh_recipient_verification', $this->checkAgain(...)),
         ];
+    }
+
+    /** @return array<string, mixed> With the lock of its exchange rate as it is now. */
+    private function shown(Record $intent, ApiVersion $version): array
+    {
+        if ($intent->map('fx_quote') !== []) {
+            $intent->values = ['fx_quote' => ExchangeRates::now($intent->map('fx_quote'))] + $intent->values;
+        }
+
+        return $intent->toArray($version);
+    }
+
+    /** The exchange rate that the test gives now, and what the payout costs with it. */
+    private function quoteAgain(Record $intent): void
+    {
+        $method = $this->objects->library->onAnyAccount(PayoutMethods::KIND, $this->text($intent, 'to.payout_method'));
+        $value = $intent->map('amount')['value'] ?? 0;
+        $held = $this->text($intent, 'from.currency');
+        $amounts = $method === null || ! is_int($value) ? null : $this->payments->amounts($value, $this->text($intent, 'amount.currency'), $held, $method);
+        if ($amounts !== null && $amounts['rate'] !== null) {
+            $intent->values = [
+                'from' => ['debited' => $amounts['debited']] + $intent->map('from'), 'to' => ['credited' => $amounts['credited']] + $intent->map('to'),
+                'fx_quote' => ExchangeRates::quote($held, $amounts['credited']['currency'], $amounts['rate']),
+            ] + $intent->values;
+        }
+    }
+
+    private function hasExpiredQuote(Record $intent): bool
+    {
+        return (ExchangeRates::now($intent->map('fx_quote'))['lock_status'] ?? null) === 'expired';
+    }
+
+    /**
+     * "Stripe starts sending the payout at 09:00 on that date in your country's local time zone", and "immediately" without a date.
+     *
+     * @link https://docs.stripe.com/global-payouts/send-money#schedule-a-payout-intent
+     */
+    public function deadlines(): array
+    {
+        $all = [];
+        foreach ($this->objects->library->everywhere(self::KIND) as $intent) {
+            if ($intent->text('status') === 'pending') {
+                $date = $this->text($intent, 'schedule_options.execute_on');
+                $source = $this->money->known($this->text($intent, 'from.financial_account'), $intent->account);
+                $zone = new DateTimeZone(['US' => 'America/New_York', 'GB' => 'Europe/London'][(string) $source?->text('country')] ?? 'UTC');
+                $all[] = [$date === '' ? $intent->number('since') : (new DateTimeImmutable("{$date} 09:00", $zone))->getTimestamp(), fn () => $this->start($intent)];
+            }
+        }
+
+        return $all;
     }
 
     /** @link https://docs.stripe.com/api/v2/money-management/payout-intents/create */
@@ -75,13 +135,13 @@ final readonly class PayoutIntents implements Endpoints
         $this->objects->tell($intent, 'created', self::PATH);
         $this->objects->tell($intent, (string) $intent->text('status'), self::PATH, isAsked: false);
 
-        return new Response(200, $intent->toArray($version));
+        return new Response(200, $this->shown($intent, $version));
     }
 
     /**
      * What the payout does, and whether it has to be confirmed first.
      *
-     * @param  array{value: int, currency: string, source: Record, recipient: string, method: Record, options: array<array-key, mixed>|null}  $plan
+     * @param  PayoutPlan  $plan
      */
     private function prepare(Record $intent, array $plan): void
     {
@@ -93,18 +153,26 @@ final readonly class PayoutIntents implements Endpoints
         }
         $isUnclear = $check?->text('status') === 'awaiting_acknowledgement';
         $isManual = $intent->text('confirmation_method') === 'manual';
-        $amount = MoneyObjects::amount($plan['value'], $plan['currency']);
+        // "Confirmation is required [...] for UK cross-border payouts"
+        $mustConfirm = $isManual || self::isFromBritainAbroad($plan);
+        $quote = $plan['rate'] === null ? null : ExchangeRates::quote($plan['debited']['currency'], $plan['credited']['currency'], $plan['rate']);
         $intent->values = [
-            'amount' => $amount, 'description' => $given['description'] ?? null,
-            'from' => ['currency' => $plan['currency'], 'debited' => $amount, 'financial_account' => $plan['source']->id],
+            'amount' => MoneyObjects::amount($plan['value'], $plan['currency']), 'description' => $given['description'] ?? null,
+            'fx_quote' => $quote, 'from' => ['currency' => $plan['debited']['currency'], 'debited' => $plan['debited'], 'financial_account' => $plan['source']->id],
             'recipient_notification' => $given['recipient_notification'] ?? null, 'schedule_options' => $given['schedule_options'] ?? null, 'statement_descriptor' => $given['statement_descriptor'] ?? null,
             'recipient_verification' => $check === null ? null : ['match_result' => $check->text('match_result'), 'match_result_details' => $check->map('match_result_details')],
-            'to' => ['credited' => $amount, 'currency' => $plan['currency'], 'payout_method' => $plan['method']->id, 'payout_method_options' => $plan['options'], 'recipient' => $plan['recipient']],
+            'to' => ['credited' => $plan['credited'], 'currency' => $plan['credited']['currency'], 'payout_method' => $plan['method']->id, 'payout_method_options' => $plan['options'], 'recipient' => $plan['recipient']],
             'check' => $check?->id,
         ] + $intent->values;
-        $isManual || $isUnclear
-            ? $this->askFor($intent, ['confirm' => ['fields_to_review' => [...($isManual ? ['estimated_fees'] : []), ...($check !== null ? ['recipient_verification'] : [])], 'reason' => $isManual ? 'manually_requested' : 'automatically_required'], 'type' => 'confirm'])
+        $mustConfirm || $isUnclear
+            ? $this->askFor($intent, ['confirm' => ['fields_to_review' => [...($mustConfirm ? ['estimated_fees'] : []), ...($quote !== null ? ['fx_quote'] : []), ...($check !== null ? ['recipient_verification'] : [])], 'reason' => $isManual ? 'manually_requested' : 'automatically_required'], 'type' => 'confirm'])
             : $this->turn($intent, 'pending');
+    }
+
+    /** @param  PayoutPlan  $plan */
+    private static function isFromBritainAbroad(array $plan): bool
+    {
+        return $plan['source']->text('country') === 'GB' && $plan['method']->text('type') === 'bank_account' && $plan['method']->text('country') !== 'GB';
     }
 
     /**
@@ -113,10 +181,13 @@ final readonly class PayoutIntents implements Endpoints
      * @link https://docs.stripe.com/global-payouts/send-money
      *
      * @param  array<string, mixed>  $given
-     * @param  array{value: int, currency: string, source: Record, recipient: string, method: Record, options: array<array-key, mixed>|null}  $plan
+     * @param  PayoutPlan  $plan
      */
     private function ensureSchedulable(array $given, array $plan, ?string $owner): void
     {
+        if (isset($given['schedule_options']) && self::isFromBritainAbroad($plan)) {
+            throw StripeError::documentedBelowV2('schedule_options_incompatible_with_confirmation_required', 'A payout that has to be confirmed cannot be scheduled.');
+        }
         if (! isset($given['schedule_options']) || ! OutboundPayments::needsCheck($plan['source'], $plan['method'])) {
             return;
         }
@@ -155,7 +226,7 @@ final readonly class PayoutIntents implements Endpoints
     private function turn(Record $intent, string $status): void
     {
         $times = array_key_exists("{$status}_at", $intent->map('status_transitions')) ? ["{$status}_at" => JsonInput::moment(Clock::now())] : [];
-        $intent->values = ['status' => $status, 'next_action' => null, 'status_transitions' => $times + $intent->map('status_transitions')] + $intent->values;
+        $intent->values = ['status' => $status, 'since' => Clock::now(), 'next_action' => null, 'status_transitions' => $times + $intent->map('status_transitions')] + $intent->values;
     }
 
     /** @param  array<string, mixed>  $given */
@@ -218,7 +289,7 @@ final readonly class PayoutIntents implements Endpoints
             $this->objects->tell($intent, (string) $intent->text('status'), self::PATH, isAsked: false);
         }
 
-        return new Response(200, $intent->toArray($version));
+        return new Response(200, $this->shown($intent, $version));
     }
 
     /** "Confirming moves the PayoutIntent to `pending`", and "also acknowledges the Confirmation of Payee result". */
@@ -228,6 +299,10 @@ final readonly class PayoutIntents implements Endpoints
             throw StripeError::documentedBelowV2('payout_intent_not_confirmable', 'Error returned when a payout intent is not confirmable. A payout intent is only confirmable when it has status=requires_action.');
         }
         $this->ensureNotScheduled($intent, $request);
+        // "If the exchange rate lock expired before you confirm, the request fails"
+        if ($this->hasExpiredQuote($intent)) {
+            throw StripeError::documentedBelowV2('payout_intent_fx_quote_expired', 'The exchange rate lock of the payout intent has expired. Refresh the FX quote, and confirm again.');
+        }
         $check = $this->payments->knownCheck($intent->text('check'), $intent->account);
         if ($check?->text('status') === 'expired') {
             throw UnsupportedRequest::detail($request->method, $request->path, 'a payout whose recipient has another name since the check. Call refresh_recipient_verification first');
@@ -296,9 +371,14 @@ final readonly class PayoutIntents implements Endpoints
         }
         $source = $this->money->known($this->text($intent, 'from.financial_account'), $intent->account);
         $method = $this->objects->library->onAnyAccount(PayoutMethods::KIND, $this->text($intent, 'to.payout_method'));
+        // A scheduled payout starts long after the lock of its rate ended, and Stripe then has another one.
+        if ($this->hasExpiredQuote($intent)) {
+            $this->quoteAgain($intent);
+        }
         $value = $intent->map('amount')['value'] ?? 0;
-        $currency = $this->text($intent, 'amount.currency');
-        if ($source === null || $method === null || ! is_int($value)) {
+        $debited = Tree::get($intent->values, 'from.debited.value');
+        $credited = Tree::get($intent->values, 'to.credited.value');
+        if ($source === null || $method === null || ! is_int($value) || ! is_int($debited) || ! is_int($credited)) {
             return;
         }
         // "you must complete a new check before your next payout", and what Stripe does with this one is not documented.
@@ -306,7 +386,7 @@ final readonly class PayoutIntents implements Endpoints
             throw new StripeFakeException("The recipient of the payout intent {$intent->id} has another name since Stripe checked it. Call refresh_recipient_verification first.");
         }
         $obstacle = $this->payments->obstacle($this->text($intent, 'to.recipient'), $method, Tree::words($intent->values, 'to.payout_method_options.bank_account.preferred_networks'))
-            ?? ($this->money->available($source, $currency) < $value ? 'insufficient_funds' : null);
+            ?? ($this->money->available($source, $this->text($intent, 'from.debited.currency')) < $debited ? 'insufficient_funds' : null);
         if ($obstacle !== null) {
             $this->askFor($intent, ['handle_failure' => ['failure_message' => null, 'failure_reason' => $obstacle], 'type' => 'handle_failure']);
             $this->objects->tell($intent, 'requires_action', self::PATH, isAsked: false);
@@ -315,7 +395,10 @@ final readonly class PayoutIntents implements Endpoints
         }
         $options = Tree::map($intent->values, 'to.payout_method_options');
         $payment = $this->payments->send(
-            ['value' => $value, 'currency' => $currency, 'source' => $source, 'recipient' => $this->text($intent, 'to.recipient'), 'method' => $method, 'options' => $options === [] ? null : $options],
+            [
+                'value' => $value, 'currency' => $this->text($intent, 'amount.currency'), 'debited' => MoneyObjects::amount($debited, $this->text($intent, 'from.debited.currency')),
+                'credited' => MoneyObjects::amount($credited, $this->text($intent, 'to.credited.currency')), 'rate' => null, 'source' => $source, 'recipient' => $this->text($intent, 'to.recipient'), 'method' => $method, 'options' => $options === [] ? null : $options,
+            ],
             Library::named($intent->map('given')), $intent->text('check'), $intent,
         );
         $this->turn($intent, 'processing');

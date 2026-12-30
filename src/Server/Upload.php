@@ -11,5 +11,5 @@ namespace JonoBuilds\StripeFake\Server;
  */
 final readonly class Upload
 {
-    public function __construct(public string $name, public int $size) {}
+    public function __construct(public string $name, public int $size, public string $content = '') {}
 }

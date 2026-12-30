@@ -515,7 +515,7 @@ final class SetupIntents implements Endpoints
         }
         $type = $account->type();
         $leaves = RedirectMethods::isKnown($type);
-        if ($leaves && RedirectMethods::needsReturnUrl($type) && ! $params->has('return_url')) {
+        if ($leaves && ! $account->isApprovedAhead && RedirectMethods::needsReturnUrl($type) && ! $params->has('return_url')) {
             throw StripeError::missingReturnUrl();
         }
         if ($type === PaymentTypes::ACSS && ! isset($setup->types->wantedFor($type)['mandate_options'])) {
@@ -538,7 +538,10 @@ final class SetupIntents implements Endpoints
             throw $refused->about($setup, $version);
         }
         $setup->mandate = RedirectMethods::accountOf($type) === null ? Id::make('mandate') : null;
-        if ($leaves) {
+        if ($leaves && $account->isApprovedAhead) {
+            $account->isApprovedAhead = false;
+            $this->succeed($setup);
+        } elseif ($leaves) {
             $setup->requireAction(null, NextAction::leave($type, $setup->id, $params->string('return_url')));
         } elseif ($account->isUnverified()) {
             $setup->waitForMicrodeposits();

@@ -240,7 +240,7 @@ public function succeedsButLosesResponse(): void
 
 ### nextRequest() {#next-request}
 
-The `nextRequest` method makes the next request of any kind fail before Stripe does anything, including one that only reads. Your code can send the same request again. Call one of the two methods below on what it returns:
+The `nextRequest` method makes the next request of any kind fail, including one that only reads. Call one of the three methods below on what it returns:
 
 ```php
 $stripe->nextRequest()->isRateLimited();
@@ -259,10 +259,12 @@ $stripe->nextRequest()->losesConnectionBeforeSending();
 ```
 
 ```php [Signature]
-public function losesConnectionBeforeSending(): void
+public function losesConnectionBeforeSending(int $times = 1): void
 ```
 
 It is the same exception as when only the response is lost, so your code cannot tell the two apart.
+
+`$times` is how many attempts fail in a row, from 0.14.0 on. stripe-php tries again by itself when your application sets `max_network_retries`.
 
 ### nextRequest()->isRateLimited() {#next-request-is-rate-limited}
 
@@ -275,6 +277,26 @@ $stripe->nextRequest()->isRateLimited();
 ```php [Signature]
 public function isRateLimited(): void
 ```
+
+### nextRequest()->hasServerError() <Badge type="info" text="Since 0.14.0" /> {#next-request-has-server-error}
+
+The `hasServerError` method makes something go wrong [at Stripe](https://docs.stripe.com/error-low-level#server-errors). stripe-php throws an `ApiErrorException`:
+
+```php
+$stripe->nextRequest()->hasServerError();
+$stripe->nextRequest()->hasServerError(503, afterTheWork: true);
+```
+
+```php [Signature]
+public function hasServerError(int $status = 500, bool $afterTheWork = false): void
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| `$status` | From 500 to 599. |
+| `$afterTheWork` | Stripe did what the request asks for, and failed after that. Your code cannot tell. |
+
+Stripe repeats the error for the same idempotency key.
 
 ## Decline codes
 

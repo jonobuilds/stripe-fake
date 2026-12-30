@@ -141,6 +141,26 @@ it('takes a file', function () {
         ->and($plain->error->param)->toBe('file');
 });
 
+it('opens a file and a link to it', function () {
+    $server = new Server;
+    $upload = fn (string $name, string $content): stdClass => askServer($server, 'POST', '/v1/files', multipart(['name="purpose"' => 'dispute_evidence', "name=\"file\"; filename=\"{$name}\"" => $content, 'name="file_link_data[create]"' => 'true']), type: 'multipart/form-data; boundary="x"')->body;
+    $open = fn (string $url, array $headers = []): object => $server->answer(new Request('GET', str_replace('http://127.0.0.1:12111', '', $url), $headers));
+
+    $picture = $upload('receipt.png', "\x89PNG");
+    $page = $upload('page.html', '<script>');
+    $link = $picture->links->data[0];
+    $public = $open($link->url);
+    askServer($server, 'POST', "/v1/file_links/{$link->id}", 'expires_at=now');
+
+    expect($picture->url)->toBe("http://127.0.0.1:12111/v1/files/{$picture->id}/contents")
+        ->and($open($picture->url)->status)->toBe(401)
+        ->and($open($picture->url, ['authorization' => 'Bearer sk_test_one'])->body)->toBe("\x89PNG")
+        ->and([$public->status, $public->body, $public->headers['Content-Type']])->toBe([200, "\x89PNG", 'image/png'])
+        // The server shares its address with the page, so nothing in it may run.
+        ->and($open($page->links->data[0]->url)->headers)->toMatchArray(['Content-Type' => 'application/octet-stream', 'X-Content-Type-Options' => 'nosniff'])
+        ->and($open($link->url)->status)->toBe(404);
+});
+
 it('tells a program to go on when it waits before it sends a file', function () {
     $head = "POST /v1/files HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 5\r\n";
 
@@ -260,4 +280,51 @@ it('wakes up for what happens by itself, for the keys whose time runs', function
 
     askServer($server, 'DELETE', '/_fake');
     expect($server->patience())->toBeNull();
+});
+
+// https://docs.stripe.com/webhooks/versioning
+it('sends an endpoint its events in its own API version', function () {
+    $server = new Server;
+    foreach (['old' => '2024-06-20', 'new' => '2025-04-30.basil'] as $name => $version) {
+        askServer($server, 'POST', '/v1/webhook_endpoints', "url=http://localhost/{$name}&enabled_events[]=payment_intent.succeeded&enabled_events[]=charge.updated&enabled_events[]=refund.created&api_version={$version}");
+    }
+    $payment = askServer($server, 'POST', '/v1/payment_intents', 'amount=500&currency=gbp&confirm=true&payment_method=pm_card_visa&automatic_payment_methods[enabled]=true&automatic_payment_methods[allow_redirects]=never')->body->id;
+    askServer($server, 'POST', '/v1/refunds', "payment_intent={$payment}");
+
+    $sent = [];
+    while (($due = $server->due()) !== []) {
+        foreach ($due as $delivery) {
+            $delivery->start();
+            $delivery->end(200);
+            $event = json_decode($delivery->event->payload);
+            $sent[basename($delivery->url)][] = [$event->type, $event->api_version, $event->id, property_exists($event->data->object, 'invoice')];
+        }
+    }
+
+    expect(array_column($sent['old'], 1))->toBe(['2024-06-20'])
+        ->and(array_column($sent['new'], 0))->toBe(['payment_intent.succeeded', 'refund.created'])
+        ->and(array_unique(array_column($sent['new'], 1)))->toBe(['2025-04-30.basil'])
+        ->and($sent['old'][0][2])->toBe($sent['new'][0][2])
+        ->and([$sent['old'][0][3], $sent['new'][0][3]])->toBe([true, false]);
+});
+
+// https://docs.stripe.com/webhooks#automatic-retries
+it('repeats a failed webhook while time passes, three times', function () {
+    $server = new Server(['http://localhost/hook' => 'whsec_test']);
+    askServer($server, 'POST', '/v1/customers');
+    $attempts = 0;
+    $fail = function () use ($server, &$attempts): void {
+        while (($due = $server->due()) !== []) {
+            $due[0]->start();
+            $due[0]->end(500);
+            $attempts++;
+        }
+    };
+    $fail();
+    expect($attempts)->toBe(1);
+    foreach (['20 minutes' => 1, '10 minutes' => 2, '1 hour' => 3, '2 hours' => 4, '30 days' => 4] as $time => $expected) {
+        callFake($server, [['timePasses', $time]]);
+        $fail();
+        expect($attempts)->toBe($expected);
+    }
 });

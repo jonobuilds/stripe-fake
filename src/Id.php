@@ -15,4 +15,11 @@ final class Id
     {
         return $prefix.'_'.bin2hex(random_bytes(12));
     }
+
+    public static function uuid(): string
+    {
+        $hex = bin2hex(random_bytes(16));
+
+        return substr($hex, 0, 8).'-'.substr($hex, 8, 4).'-4'.substr($hex, 13, 3).'-a'.substr($hex, 17, 3).'-'.substr($hex, 20);
+    }
 }

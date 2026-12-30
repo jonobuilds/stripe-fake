@@ -21,6 +21,9 @@ final class Delivery
     /** Whether the last attempt has ended, well or not. */
     public bool $isOver = false;
 
+    /** When Stripe tries again by itself after a failure, if time gets there. */
+    public ?int $retryAt = null;
+
     /** What the application answered. */
     private ?int $status = null;
 
@@ -48,6 +51,7 @@ final class Delivery
     public function again(): void
     {
         $this->isStarted = $this->isOver = false;
+        $this->retryAt = null;
     }
 
     /** Stripe takes a redirect for a failure too: https://docs.stripe.com/webhooks#fix-http-status-codes */

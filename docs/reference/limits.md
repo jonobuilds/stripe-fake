@@ -26,14 +26,15 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 ### Checkout and pages
 
-- Checkout choosing a currency by where the customer is. Name it with `currency`.
+- Checkout converting a price to a currency that it has no `currency_options` for, as Adaptive Pricing does. The rates are Stripe's own.
 - Pages and files, such as Checkout, the customer portal, hosted invoices and PDFs, in a PHP test. Their addresses open on the [local server](/guide/local-server#pages-in-a-browser) only, and look different from Stripe's.
-- On the Checkout page of the local server: changing quantities, optional items and tax IDs. Automatic tax is added when the customer pays, and not shown before. A direct debit uses a test account that pays.
-- With the [stand-in for Stripe.js](/guide/card-forms#what-is-missing): Apple Pay, Google Pay, Link, and the other elements and methods listed there. The script stops with an `IntegrationError` that names what is missing.
-- In the customer portal of the local server: pausing a subscription, promotion codes, tax IDs, and changes that wait until the end of the period.
-- On the onboarding page of the local server: choosing a country, adding a bank account of your own, uploading a document, and the other owners and directors of a company. A document or number that Stripe asks for later is accepted and not kept. Embedded onboarding, which needs Stripe.js, and the dashboards of connected accounts, such as the `url` of a login link, have no page.
-- On the PDFs of the local server: letters outside Western European alphabets.
-- What is in an uploaded file. The fake keeps its name and size, so its address does not open.
+- On the Checkout page of the local server: other languages, and verifying a US bank account by microdeposits. A bank account there is always verified at once.
+- With the [stand-in for Stripe.js](/guide/card-forms#what-is-missing): some elements and methods, which are listed there. The script stops with an `IntegrationError` that names what is missing.
+- In the customer portal of the local server: pausing a subscription. Stripe does it with the `pause_schedules` of a subscription schedule, which the fake does not have and refuses.
+- On the onboarding page of the local server: an account made with `/v2/core/accounts` does not keep every number that Stripe asks for later. The page takes it, and the account goes on.
+- Some [embedded components of Connect](/guide/card-forms#connect-components), which are listed there, and the full Stripe Dashboard. A dashboard link opens the smaller one that Express accounts have.
+- On the PDFs of the local server: alphabets that go from right to left or join their letters, such as Arabic, Hebrew, Hindi and Thai. The rules for that are too much for a test page, so they become question marks. The reader's own fonts show Chinese, Japanese and Korean.
+- What is in a file in a PHP test, and in one that Stripe makes. The local server keeps what your application uploads.
 
 ### Subscriptions and invoices
 
@@ -78,39 +79,40 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 ### Connected accounts and payouts
 
-- Checking the balance of a connected account before a transfer to it is reversed.
-- Payouts below `/v2` that change the currency, go to a bank account outside the US and Great Britain, or go to an account of your own. `estimated_fees`, `expected_arrival_date` and `receipt_url` are null. Stripe's test numbers for a payout that fails do nothing, and the ones that it blocks or refuses at once fail the test: say what happens with `outboundPayment()` or `payoutIntent()`.
-- Two Stripe accounts by their secret keys. All secret keys share the same fake data within a test. Name a connected account with `stripe_account` to keep its data apart.
+- `reverse_transfer` on a refund for a connected account [without reserves](/reference/api/connect#has-no-reserves). Only reversing the transfer itself looks at the balance.
+- Payouts below `/v2` to an account of your own. Stripe's specification has no outbound transfer below `/v2` yet. Outbound payments from Great Britain to another country, which Stripe only makes from a payout intent.
+- Payouts to bank accounts in other countries that are not [Stripe's test accounts](https://docs.stripe.com/global-payouts/testing), in another currency than that of the country, or below its minimum. Stripe does not document what it checks there, or how it refuses them. Pix and crypto wallets are missing too.
+- `estimated_fees`, `expected_arrival_date` and `receipt_url` of those payouts are null. The fees depend on the contract of your account, and Stripe gives no exact date or address.
 
 ### Time and delays
 
-- Some things do not happen when [time passes](/guide/time): pending refunds, card payments that stay `processing`, anything below `/v2`, a hold of which a part was captured, and automatic payouts. Neither do purchases of an issued card, checks of Identity and orders of Climate. Settle those with their own method. Webhooks that failed are only sent again when your test asks for it.
-- Stripe's delays. Search, meters, entitlements, subscriptions and invoices are up to date at once.
+- Some things do not happen when [time passes](/guide/time), because a person, a bank or a supplier decides about them: card payments that stay `processing`, purchases of an issued card, checks of Identity and orders of Climate. Settle those with their own method.
+- Transfers into a financial account below `/v2`, imports, sandboxes and signals, for which Stripe gives no times.
+- Stripe's delays. Search, meters, entitlements, subscriptions and invoices are up to date at once. Stripe says that search takes less than a minute, and not how long the others take.
 
 ### Requests
 
-- **Retries.** stripe-php's own HTTP client makes them, and the fake replaces it. The fake makes one attempt and adds no automatic idempotency key. Each recorded request shows how many retries were configured.
-- The `Stripe-Context` header, except below `/v2/money_management` and `/v2/core/vault`.
-- `request_log_url` in the errors below `/v2`. Stripe sends it, and the fake has no log to link to.
-- Streaming requests, which are refused.
+- The wait between the retries of stripe-php. The fake makes them at once.
+- Streaming requests, except for the PDF of a quote. That PDF is a short one of the fake, and not the design of Stripe.
+- `request_log_url` has the address that Stripe uses, but there is no log behind it.
 
 ### Webhooks
 
-- Delivering webhooks in PHP. The [local server](/guide/local-server#receiving-webhooks) delivers them, in the API version of the request that caused them, also to an endpoint with another `api_version`.
-- The `refund.updated` events that Stripe sends when it adds a reference number to a refund.
-- The `context` of an event below `/v1`. The thin events below `/v2` have it. The `api_version` is that of stripe-php, while a real endpoint may be set to another.
+- The `context` of an event below `/v1`, for a connected account. Stripe has the field, and does not say what is in it. The thin events below `/v2` have it.
+- Events in an API version before 2023-08-16. An endpoint with such a version gets the version of the request.
+- The `refund.*` events of a request before API version 2024-10-28.acacia, for an endpoint with a later one. It gets `charge.refund.updated`.
 
 ### Details
 
-- Some details inside objects, such as the reference number in a refund's `destination_details`.
+- Some details inside objects.
 
 ## Never compared with Stripe
 
 Most of the fake was compared with Stripe test mode, on every [API version that the full suite runs on](/reference/versions). These follow the documentation only:
 
-- card payments and setups that the customer completes in the browser, and the stand-in for Stripe.js, which follows Stripe's documentation and the types in its npm package
+- card payments and setups that the customer completes in the browser, and the stand-ins for Stripe.js and Connect's embedded components, which follow Stripe's documentation and the types in its npm packages
 - payments that stay `processing`, except direct debits
-- what the pages of the local server do, beyond the methods of the fake that they use: the customer portal, Connect onboarding, and what Checkout says after a refused authentication
+- what the pages of the local server do, beyond the methods of the fake that they use: the customer portal, Connect onboarding, the dashboard of a connected account, and what Checkout says after a refused authentication
 - [payment methods that open a page](/guide/payment-methods#klarna-ideal-and-others-that-open-a-page) after the customer has gone there, for Klarna, Pay by Bank, WeChat Pay and [some others](/reference/unconfirmed#payment-methods-that-open-a-page)
 - `affirm`, `alma`, `boleto`, `cashapp`, `crypto`, `fpx`, `grabpay`, `konbini`, `mobilepay`, `oxxo`, `paynow`, `paypay`, `payto`, `promptpay`, `sequra`, `sunbit`, `swish` and `zip`, and direct debits in Australia and New Zealand
 - refunds that fail later

@@ -22,8 +22,14 @@ final readonly class PageAddresses
         'https://pay.stripe.com/receipts/' => '/receipts/',
         'https://pay.stripe.com/credit_notes/' => '/credit_notes/',
         'https://connect.stripe.com/setup/c/' => '/setup/c/',
+        'https://connect.stripe.com/express/' => '/express/',
+        'https://stripe-fake.invalid/connect/' => '/connect/',
+        'https://files.stripe.com/links/' => '/links/',
         'https://stripe-fake.invalid/authenticate/' => '/authenticate/',
     ];
+
+    /** What opens with the secret key only, so it is no page. */
+    private const WITH_KEY = ['https://files.stripe.com/v1/files/' => '/v1/files/'];
 
     /** @var array<string, string> */
     private array $changes;
@@ -32,7 +38,7 @@ final readonly class PageAddresses
     public function __construct(?string $server = null)
     {
         $changes = [];
-        foreach ($server === null ? [] : self::PATHS as $stripe => $path) {
+        foreach ($server === null ? [] : self::PATHS + self::WITH_KEY as $stripe => $path) {
             $changes[self::inJson($stripe)] = self::inJson($server.$path);
         }
         $this->changes = $changes;

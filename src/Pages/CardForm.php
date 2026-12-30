@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake\Pages;
 
+use JonoBuilds\StripeFake\Clock;
 use JonoBuilds\StripeFake\Outcome;
 use JonoBuilds\StripeFake\RedirectMethods;
 use JonoBuilds\StripeFake\Server\Answer;
@@ -16,6 +17,18 @@ use JonoBuilds\StripeFake\TestCards;
  */
 final class CardForm
 {
+    /** What customers call each type of payment method. */
+    public const NAMES = [
+        'card' => 'Card', 'us_bank_account' => 'US bank account', 'bacs_debit' => 'Bacs Direct Debit', 'sepa_debit' => 'SEPA Direct Debit', 'acss_debit' => 'Canadian pre-authorized debit',
+        'au_becs_debit' => 'BECS Direct Debit', 'nz_bank_account' => 'New Zealand BECS Direct Debit', 'affirm' => 'Affirm', 'afterpay_clearpay' => 'Afterpay (Clearpay)', 'alipay' => 'Alipay',
+        'alma' => 'Alma', 'amazon_pay' => 'Amazon Pay', 'bancontact' => 'Bancontact', 'billie' => 'Billie', 'bizum' => 'Bizum', 'blik' => 'BLIK', 'boleto' => 'Boleto', 'cashapp' => 'Cash App Pay',
+        'crypto' => 'Stablecoins', 'eps' => 'EPS', 'fpx' => 'FPX', 'grabpay' => 'GrabPay', 'ideal' => 'iDEAL', 'kakao_pay' => 'Kakao Pay', 'klarna' => 'Klarna', 'konbini' => 'Konbini',
+        'kr_card' => 'Korean card', 'link' => 'Link', 'mb_way' => 'MB WAY', 'mobilepay' => 'MobilePay', 'multibanco' => 'Multibanco', 'naver_pay' => 'Naver Pay', 'oxxo' => 'OXXO',
+        'p24' => 'Przelewy24', 'pay_by_bank' => 'Pay by Bank', 'payco' => 'PAYCO', 'paynow' => 'PayNow', 'paypal' => 'PayPal', 'paypay' => 'PayPay', 'payto' => 'PayTo', 'pix' => 'Pix',
+        'promptpay' => 'PromptPay', 'revolut_pay' => 'Revolut Pay', 'samsung_pay' => 'Samsung Pay', 'satispay' => 'Satispay', 'scalapay' => 'Scalapay', 'sequra' => 'seQura', 'sunbit' => 'Sunbit',
+        'swish' => 'Swish', 'twint' => 'TWINT', 'upi' => 'UPI', 'wechat_pay' => 'WeChat Pay', 'wero' => 'Wero', 'zip' => 'Zip',
+    ];
+
     /**
      * @param  array<array-key, mixed>  $form
      * @return string The name of the test card, such as pm_card_visa.
@@ -31,7 +44,7 @@ final class CardForm
             throw new Refused('Type the month and year in which the card expires, such as 12/34.');
         }
         $year = (int) $date[2] < 100 ? 2000 + (int) $date[2] : (int) $date[2];
-        if ($year * 12 + (int) $date[1] < (int) date('Y') * 12 + (int) date('n')) {
+        if ($year * 12 + (int) $date[1] < (int) date('Y', Clock::now()) * 12 + (int) date('n', Clock::now())) {
             throw new Refused('This card has expired. Type a date in the future, such as 12/34.');
         }
         if (preg_match('/^\d{3,4}$/', Html::text($form, 'cvc')) !== 1) {
@@ -60,15 +73,6 @@ final class CardForm
 
     public static function nameOf(string $type): string
     {
-        return [
-            'card' => 'Card', 'us_bank_account' => 'US bank account', 'bacs_debit' => 'Bacs Direct Debit', 'sepa_debit' => 'SEPA Direct Debit', 'acss_debit' => 'Canadian pre-authorized debit',
-            'au_becs_debit' => 'BECS Direct Debit', 'nz_bank_account' => 'New Zealand BECS Direct Debit', 'affirm' => 'Affirm', 'afterpay_clearpay' => 'Afterpay (Clearpay)', 'alipay' => 'Alipay',
-            'alma' => 'Alma', 'amazon_pay' => 'Amazon Pay', 'bancontact' => 'Bancontact', 'billie' => 'Billie', 'bizum' => 'Bizum', 'blik' => 'BLIK', 'boleto' => 'Boleto', 'cashapp' => 'Cash App Pay',
-            'crypto' => 'Stablecoins', 'eps' => 'EPS', 'fpx' => 'FPX', 'grabpay' => 'GrabPay', 'ideal' => 'iDEAL', 'kakao_pay' => 'Kakao Pay', 'klarna' => 'Klarna', 'konbini' => 'Konbini',
-            'kr_card' => 'Korean card', 'link' => 'Link', 'mb_way' => 'MB WAY', 'mobilepay' => 'MobilePay', 'multibanco' => 'Multibanco', 'naver_pay' => 'Naver Pay', 'oxxo' => 'OXXO',
-            'p24' => 'Przelewy24', 'pay_by_bank' => 'Pay by Bank', 'payco' => 'PAYCO', 'paynow' => 'PayNow', 'paypal' => 'PayPal', 'paypay' => 'PayPay', 'payto' => 'PayTo', 'pix' => 'Pix',
-            'promptpay' => 'PromptPay', 'revolut_pay' => 'Revolut Pay', 'samsung_pay' => 'Samsung Pay', 'satispay' => 'Satispay', 'scalapay' => 'Scalapay', 'sequra' => 'seQura', 'sunbit' => 'Sunbit',
-            'swish' => 'Swish', 'twint' => 'TWINT', 'upi' => 'UPI', 'wechat_pay' => 'WeChat Pay', 'wero' => 'Wero', 'zip' => 'Zip',
-        ][$type] ?? $type;
+        return self::NAMES[$type] ?? $type;
     }
 }

@@ -19,8 +19,10 @@ final readonly class PayoutCapabilities
     /** Where each one works. Those with null work in every country that the fake knows. */
     private const COUNTRIES = [
         'bank_accounts.ach' => ['US'], 'bank_accounts.fedwire' => ['US'], 'bank_accounts.rtp' => ['US'], 'bank_accounts.fps' => ['GB'],
-        'bank_accounts.sepa' => ['DE', 'FR', 'ES', 'IT', 'NL', 'BE', 'AT', 'IE', 'PT', 'FI', 'GR', 'LU'], 'bank_accounts.local' => null, 'cards' => ['US', 'GB'],
+        'bank_accounts.sepa' => self::EUROZONE, 'bank_accounts.sepa_instant' => self::EUROZONE, 'bank_accounts.local' => null, 'bank_accounts.swift' => null, 'cards' => ['US', 'GB'],
     ];
+
+    private const EUROZONE = ['AT', 'BE', 'BG', 'CY', 'DE', 'EE', 'ES', 'FI', 'FR', 'GR', 'HR', 'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PT', 'SI', 'SK'];
 
     private const ADDRESS = ['city', 'line1', 'postal_code', 'state'];
 
@@ -35,6 +37,11 @@ final readonly class PayoutCapabilities
     public static function isOne(string $capability): bool
     {
         return str_starts_with($capability, 'bank_accounts.') || $capability === 'cards';
+    }
+
+    public static function isInEurozone(string $country): bool
+    {
+        return in_array($country, self::EUROZONE, true);
     }
 
     public static function isKnown(string $capability): bool

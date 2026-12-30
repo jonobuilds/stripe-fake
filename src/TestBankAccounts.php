@@ -34,6 +34,9 @@ final class TestBankAccounts
         PaymentTypes::BANK_ACCOUNT => '000123456789',
         PaymentTypes::BACS => '00012345',
         PaymentTypes::SEPA => 'DE89370400440532013000',
+        PaymentTypes::ACSS => '000123456789',
+        PaymentTypes::AU_BECS => '000123456',
+        PaymentTypes::NZ_BANK_ACCOUNT => '0000000',
     ];
 
     /** It waits for microdeposits. By itself it fails a few seconds later, but until then they can be confirmed. */
@@ -180,6 +183,16 @@ final class TestBankAccounts
         }
 
         return null;
+    }
+
+    /** @return array<string, string> The accounts that a customer can choose, with what comes of a debit. */
+    public static function choices(string $type): array
+    {
+        $names = $type === PaymentTypes::SEPA
+            ? ['pm_sepaDebit_success_de', 'pm_sepaDebit_failed_de', 'pm_sepaDebit_insufficientFunds_de', 'pm_sepaDebit_mandateRevoked_de']
+            : array_filter(array_keys(self::ACCOUNTS), fn (string $name): bool => self::type($name) === $type && ! self::isUnverified($name) && ! str_ends_with($name, 'Delayed'));
+
+        return array_map(fn (?string $problem): string => $problem === null ? 'Pays' : self::MESSAGES[$problem], array_combine($names, array_map(self::problem(...), $names)));
     }
 
     /** One of the types in PaymentTypes. */
