@@ -13,12 +13,16 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | Raising an authorisation | it follows the documentation. Only Visa, Mastercard and American Express | the account used for the comparison may not do it. What Stripe refuses before it asks the bank was checked |
 | Capturing after the authorisation expired | 400 `charge_expired_for_capture`. The payment has the `cancellation_reason` `expired`, or `automatic` before 2025-03-31.basil | test mode cannot let an authorisation expire. `capture_charge_authorization_expired` is also documented. The error message says it is unconfirmed |
 | Failed authentication, or a payment that fails to settle | `last_payment_error` has the documented code and the type `invalid_request_error` | the type is not documented |
-| Changing `transfer_data` after a payment attempt | the test fails | not documented. The other fields were compared |
+| Changing `transfer_data` after a payment attempt | allowed until the money is taken | not documented. The other fields were compared |
 | Confirming with a card that Stripe refuses | the error describes the payment | seen in test mode only for the card of another customer, one that has paid and one that was declined |
 | Expanding the charge of a card payment that is `processing` | the test fails | never seen in test mode |
 | The balance transaction of a charge | set as soon as the money is captured, or with `automatic_async` once it is refunded | Stripe adds it some time after an `automatic_async` payment |
 | The smallest amount of a charge | the documented minimum of the charge's own currency, and none for a currency without a figure. Once the test calls `settlesIn()`, the minimum of that currency | Stripe converts the amount to the currency in which your account is paid out, and checks it there. So without `settlesIn()` the fake can refuse 9 Mexican pesos that Stripe accepts. `acceptsSmallAmounts()` turns the minimum off |
 | Capturing a payment several times (`request_multicapture`), or for more than the hold (`request_overcapture`) | it follows the documentation, with one balance transaction for each capture. After an overcapture the payment and its charge show the higher amount | the account used for the comparison may not do it |
+| A connected account that gets a share of several captures | each capture has a transfer and a fee of its own, and the charge shows the first ones. An `application_fee_amount` that was agreed for the whole payment is taken once | Stripe documents that each capture can name them, and not what the charge shows |
+| Cancelling a payment after a part was captured, and a part below the smallest charge | the rest is released and the part is kept. The small part is refused with `amount_too_small` | not documented |
+| Several captures before API version 2025-03-31.basil | the last one adds a refund for what was not captured, as with a single capture | not documented |
+| A [conversion](/reference/api/setup#settles-in) together with a transfer to a connected account | without `on_behalf_of` the money is converted to your currency and then to the account's, and with it only to the account's. The fee is in the currency of the account | it follows the documentation. The account used for the comparison has no connected account in another currency |
 | How long a customer can answer when a refund asks for a bank account | `expires_at` is 45 days later | Stripe shows the time, and does not document how it chooses it |
 | The fee of a payment with [`chargesFees()`](/reference/api/setup#charges-fees) | one percentage and one fixed amount for every payment | your prices can differ by card, country and payment method. The rounding, conversions, refunds and disputes were compared in pounds |
 | Errors about card numbers, once the test calls `acceptsCardNumbers()` | the documented codes | the comparison may not send card numbers |
@@ -32,6 +36,7 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | --- | --- | --- |
 | Payments that the customer approved or turned down, except by Afterpay, Alipay, Amazon Pay, Bancontact, EPS, iDEAL, Kakao Pay, Naver Pay, PAYCO, PayPal, Przelewy24, Revolut Pay, Samsung Pay, Satispay and TWINT | they follow the documentation and those fifteen | the test pages of the others, such as Klarna, Pay by Bank and WeChat Pay, could not be completed for the comparison. What happens until the customer goes there was compared |
 | `affirm`, `alma`, `boleto`, `cashapp`, `crypto`, `fpx`, `grabpay`, `konbini`, `mobilepay`, `oxxo`, `paynow`, `paypay`, `payto`, `promptpay`, `sequra`, `sunbit`, `swish` and `zip` | they follow the documentation and Stripe's specification | the account used for the comparison does not have them |
+| Saving `boleto`, `crypto` and `payto`, and paying with them later | they follow the documentation. Boleto is saved at once and sends a new voucher for each period, while the subscription is `past_due`. A later payment by crypto succeeds at once. PayTo refuses a payment above the limit of the mandate | the account used for the comparison does not have them |
 | Saving Cash App, Klarna, Korean cards and Link, and paying with them later | they follow the documentation, and PayPal and the others that were compared | their test pages could not be completed, or the account does not have them |
 | A later payment by a saved BLIK, Pix or UPI that fails | it fails with a generic decline | Stripe gives no test values that were compared. Later payments that succeed were |
 | A later payment with a saved PayPal or similar method that the provider turns down | it fails with `payment_method_provider_decline` | Stripe has no test payment method for it. Later payments that succeed were compared |
@@ -41,10 +46,11 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 
 | Situation | What the fake answers | Why it is uncertain |
 | --- | --- | --- |
-| A default bank account that cannot pay in the currency of a renewal | the test fails | only creating a subscription and paying an invoice were compared |
-| Account numbers instead of the name of a test account | the same as the test account with that number. In the United States it waits for microdeposits | the comparison may not send account numbers |
+| Subscriptions by `acss_debit` after the first payment | they renew by themselves, once the first payment was confirmed for a subscription | documented like this. In Stripe test mode the first renewal failed and cancelled the subscription, because the account used for the comparison may not debit invoices this way |
+| Account numbers instead of the name of a test account | the same as the test account with that number. In the United States and Canada it waits for microdeposits | the comparison may not send account numbers |
 | Direct debits in Australia and New Zealand | they follow the documentation, and the debits in other countries | the account used for the comparison does not have them |
-| Bank transfers in other currencies than GBP, and bank holidays | they follow the documentation | not compared |
+| Bank transfers in other currencies than GBP, and bank holidays | they follow the documentation | not compared. That includes which payment gets the money when several wait |
+| Several open invoices and payments that one bank transfer can pay together | the fake looks for up to five that need the exact amount together. When several groups fit, it takes the smallest one, then the one with the most invoices, then the oldest | compared in 18 situations. Stripe documents the five, and not every choice between groups |
 
 ## Cards and setups
 

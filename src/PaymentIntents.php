@@ -174,11 +174,13 @@ final class PaymentIntents implements Deadlines, Endpoints
     {
         $sent = $request;
         $request = $this->tokens->replace($request, 'payment_intent');
-        $params = Parameters::read($request, $version, self::CONFIRM, ['capture_method', 'error_on_requires_action', 'mandate', 'mandate_data', 'payment_method_types', 'allowed_payment_method_types', 'receipt_email', 'off_session', 'payment_method', 'payment_method_data', 'payment_method_options', 'return_url', 'setup_future_usage', 'shipping', 'use_stripe_sdk'], undocumented: ['use_stripe_sdk']);
+        $readParams = fn (RecordedRequest $request): Parameters => Parameters::read($request, $version, self::CONFIRM, ['capture_method', 'error_on_requires_action', 'mandate', 'mandate_data', 'payment_method_types', 'allowed_payment_method_types', 'receipt_email', 'off_session', 'payment_method', 'payment_method_data', 'payment_method_options', 'return_url', 'setup_future_usage', 'shipping', 'use_stripe_sdk'], undocumented: ['use_stripe_sdk']);
+        $params = $readParams($request);
         $payment = $this->find($id, $request);
 
         $isWaiting = false;
         $startsAgain = false;
+        $keepsPage = false;
         // https://docs.stripe.com/payments/paymentintents/lifecycle
         if ($payment->status === 'requires_action') {
             $isCard = $this->cardFor($payment)->type() === PaymentTypes::CARD;
@@ -189,6 +191,10 @@ final class PaymentIntents implements Deadlines, Endpoints
             // Another card starts the payment again, also when the customer came back from Klarna. Any other type starts again whatever the request says. Checked in Stripe test mode on 2026-12-28 and 2026-12-30.
             $isWaiting = in_array($params->string('payment_method'), [null, $payment->paymentMethod], true) && ! $params->has('payment_method_data');
             $startsAgain = $isWaiting && ! $isCard;
+            $address = array_column(array_filter($payment->nextAction ?? [], is_array(...)), 'return_url')[0] ?? null;
+            // Until 2025-02-24.acacia the customer comes back to the page of the first request. Checked in Stripe test mode on 2026-12-30.
+            $keepsPage = $startsAgain && $version->isBefore(ApiVersion::March2025) && $address !== null && ! $params->has('return_url');
+            $params = $keepsPage ? $readParams($request->with(['return_url' => $address])) : $params;
         } elseif (! in_array($payment->status, ['requires_payment_method', 'requires_confirmation'], true)) {
             throw StripeError::unexpectedState($payment, $version, "This PaymentIntent cannot be confirmed because its status is {$payment->status}.");
         }
@@ -240,7 +246,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         $payment->shipping = $shipping;
         $this->tokens->wasUsed($sent, 'payment_intent', $payment->id);
 
-        return $this->attempt($payment, $params, $version, $isWaiting, isSilent: $isWaiting && ! $startsAgain && $isSame);
+        return $this->attempt($payment, $params, $version, $isWaiting, isSilent: $isWaiting && (! $startsAgain || $keepsPage) && $isSame);
     }
 
     /** @link https://docs.stripe.com/api/payment_intents/update */

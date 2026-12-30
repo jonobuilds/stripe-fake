@@ -33,6 +33,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | `payment_methods` | Create, retrieve, update, list, `attach`, `detach` | Cards from test tokens, Stripe's test accounts for direct debits, by name or by number, and types that open another page. |
 | `setup_intents` | Create, retrieve, update, list, `cancel`, `confirm`, `verify_microdeposits` |  |
 | `setup_attempts` | List |  |
+| `mandates` | Retrieve | What a customer agreed to for direct debits, PayPal and others. Since 0.14.0. |
 | `payment_method_configurations` | Create, retrieve, update, list |  |
 | `payment_method_domains` | Create, retrieve, update, list, `validate` | Always accepted. |
 | `apple_pay/domains` | Create, retrieve, delete, list | Always accepted. |
@@ -236,4 +237,4 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 
 ## Not supported
 
-These are not supported: forwarding, payment records, sources, mandates, country specifications, exchange rates and every path below `/v2` that is not listed above.
+These are not supported: forwarding, payment records, sources, country specifications, exchange rates and every path below `/v2` that is not listed above.

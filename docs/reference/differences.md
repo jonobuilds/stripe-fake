@@ -18,6 +18,7 @@ Stripe does not always do what its documentation says. These cases were found by
 | `amount_refunded` of a charge on 2023-08-16 | includes money that was authorised but never captured |
 | `description` and `metadata` of a charge | copied from the payment when the charge is made. Later changes do not reach it |
 | Another refund after one failed | 400 without a code, also for the rest of the money |
+| `error_on_requires_action` with the payment methods of your Dashboard | 400 without a code. It needs a payment that names its types |
 | Confirming a payment again while authentication waits | it keeps waiting, also with `off_session`. Stripe sends `payment_intent.requires_action` again only when `setup_future_usage` changed |
 | `last_payment_error` | gone once the payment waits for authentication or is cancelled |
 | Creating a charge without a payment | refused for every card, on every API version: 400 without a code for a token or a payment method, and 402 `missing` for a customer alone |
@@ -59,6 +60,10 @@ Stripe does not always do what its documentation says. These cases were found by
 | A direct debit that is refunded while it is `processing` | allowed. The refund is `pending`, and fails when the debit does |
 | The balance transaction of a dispute | in the currency of your account, without an `exchange_rate` |
 | A default bank account that cannot pay in the currency of a subscription or an invoice | 400 with the param `currency`. With `payment_behavior=default_incomplete` the subscription is made without it |
+| A renewal that the default bank account cannot pay in its currency | it counts as an attempt: the subscription is `past_due` and Stripe plans the next one. The payment has no charge and no error |
+| Paying an invoice with a type that its `payment_method_types` do not name | allowed for `invoices->pay()`, which adds the type |
+| A subscription by `acss_debit` that nobody has confirmed | `incomplete`, with `attempted` true and `attempt_count` 0. With `payment_behavior=error_if_incomplete`: 400 `billing_invalid_mandate` |
+| Any payment by `sofort` | 402 `payment_method_not_available`, because Stripe has discontinued it. A `giropay` payment method can still be made, and no payment takes it |
 | Paying an invoice by `acss_debit` without `mandate` | 400, after `invoice.payment_failed`, and the customer is `delinquent` |
 
 ## Customers

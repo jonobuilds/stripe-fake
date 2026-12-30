@@ -14,16 +14,12 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 ### Payments
 
-- With multicapture: API versions before 2025-03-31.basil, a part below the smallest charge, fees or transfers with several captures, and raising the hold or cancelling after a part was captured. Stripe does not say what happens then.
-- Multicapture together with overcapture. A transfer to a connected account together with a [conversion](/reference/api/setup#settles-in).
-- Bank accounts and cards other than [Stripe's test ones](https://docs.stripe.com/testing), so that no real number ends up in a test. Accounts in Canada work by the name of a test account only.
-- The payment methods `sofort` and `giropay`, which Stripe has discontinued.
-- Saving `boleto`, `crypto` and `payto` for later payments. The account used for the comparison does not have them, and Stripe describes their mandates only in part.
-- Paying subscriptions with `acss_debit`. In Stripe test mode the first renewal always failed and cancelled the subscription.
+- Raising the hold after a part of it was captured, and `request_incremental_authorization` or `request_overcapture` without `capture_method=manual`. Stripe does not say what happens then.
+- Multicapture or a raised hold for a [shared payment token](/guide/shared-payments) of an AI agent, for the same reason.
+- Bank accounts and cards other than [Stripe's test ones](https://docs.stripe.com/testing), so that no real number ends up in a test.
+- Saving `crypto` and `payto` with `usage=on_session`, and a later payment above the limit of a PayTo mandate at a renewal. Stripe does not document either.
 - What Klarna makes of `on_demand` and `subscriptions`. Stripe does not show it.
-- Several payments that wait for the same bank transfer. Stripe chooses one of them, and does not document how.
-- Changing `transfer_data` after a payment was tried.
-- Resolving a [shared payment token](/guide/shared-payments) of an AI agent for another payment processor, and Link Agent Wallet.
+- Resolving a shared payment token for another payment processor, which gets the number of a real card, and Link Agent Wallet.
 
 ### Checkout and pages
 

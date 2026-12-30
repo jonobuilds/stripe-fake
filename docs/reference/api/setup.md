@@ -171,7 +171,7 @@ public function settlesIn(string $currency, array $rates = [], float $conversion
 | `$rates` | The `exchange_rate` of every other currency that the test uses, for amounts in the smallest unit of both. So 100 yen that are 48 pence have the rate `0.48`. Null for a currency that your account keeps. |
 | `$conversionFee` | The percentage that Stripe takes for a conversion. |
 
-A payment in a currency without a rate fails the test. So does a conversion together with a transfer to a connected account.
+A payment in a currency without a rate fails the test. So does a transfer to a connected account whose currency has none. Stripe converts such a payment to your currency, and the transfer to the account's.
 
 ### allowsOvercapture() <Badge type="info" text="Since 0.14.0" /> {#allows-overcapture}
 

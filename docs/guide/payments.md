@@ -150,12 +150,14 @@ expect($stripe)->toHaveCaptured(10000, 'gbp');
 
 ### Capturing more, or several times
 
-With `request_multicapture` you capture a payment in parts, from API version 2025-03-31.basil on. The last part has `final_capture=true`, or none of the parts does and the hold expires:
+With `request_multicapture` you capture a payment in parts. The last part has `final_capture=true`, or none of the parts does and the hold expires:
 
 ```php
 $client->paymentIntents->capture($payment->id, ['amount_to_capture' => 7000, 'final_capture' => false]);
 $client->paymentIntents->capture($payment->id, ['amount_to_capture' => 1000]);
 ```
+
+Each part can pay a connected account, with its own `application_fee_amount` and `transfer_data[amount]`. Since 0.14.0.
 
 With `request_overcapture` you capture more than the card holds, such as for a tip. How much more is part of your agreement with Stripe, so the test names it. Since 0.14.0:
 

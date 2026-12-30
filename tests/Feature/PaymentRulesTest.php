@@ -114,7 +114,15 @@ it('confirms a payment again while it waits', function (): void {
     $again = stripe()->paymentIntents->confirm($first->id, ['return_url' => 'https://example.com/again']);
 
     expect([$again->status, $again->next_action->redirect_to_url->return_url])->toBe(['requires_action', 'https://example.com/again'])
-        ->and(refusal(fn () => stripe()->paymentIntents->confirm($first->id)))->toBe([400, null, null])
+        ->and(array_filter($this->fake->events(), fn ($event): bool => $event->type === 'payment_intent.requires_action'))->toHaveCount(2);
+
+    if (Version::isBefore('2025-03-31.basil')) { // It keeps the page of the first request.
+        expect(stripe()->paymentIntents->confirm($first->id)->next_action->redirect_to_url->return_url)->toBe('https://example.com/again')
+            ->and(array_filter($this->fake->events(), fn ($event): bool => $event->type === 'payment_intent.requires_action'))->toHaveCount(2);
+
+        return;
+    }
+    expect(refusal(fn () => stripe()->paymentIntents->confirm($first->id)))->toBe([400, null, null])
         ->and(stripe()->paymentIntents->retrieve($first->id)->status)->toBe('requires_confirmation');
 });
 

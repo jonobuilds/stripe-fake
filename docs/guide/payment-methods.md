@@ -60,7 +60,7 @@ $account = $client->paymentMethods->create([
 ]);
 ```
 
-Any other number fails the test, so that no real account ends up in one. An account in the United States has to be [verified](#microdeposits) first. For Canada, use a test account such as `pm_acssDebit_success`.
+Any other number fails the test, so that no real account ends up in one. An account in the United States or Canada has to be [verified](#microdeposits) first.
 
 ### Canada, Australia and New Zealand <Badge type="info" text="Since 0.13.0" /> {#canada-australia-and-new-zealand}
 
@@ -86,7 +86,30 @@ $payment = $client->paymentIntents->create([
 ]);
 ```
 
-An invoice needs the ID of the mandate. Send it as `mandate` when your code pays the invoice. Subscriptions cannot be paid this way in the fake, because Stripe test mode cancelled every one of them at its first renewal.
+An invoice needs the ID of the mandate. Send it as `mandate` when your code pays the invoice.
+
+A subscription needs a first payment that the customer confirms, and is `incomplete` until then. Save the account for it with `default_for`:
+
+```php
+$setup = $client->setupIntents->create([
+    'customer' => $customer->id,
+    'payment_method' => 'pm_acssDebit_success',
+    'allowed_payment_method_types' => ['acss_debit'],
+    'payment_method_options' => ['acss_debit' => ['currency' => 'cad', 'mandate_options' => [
+        'default_for' => ['invoice', 'subscription'],
+        'transaction_type' => 'personal',
+    ]]],
+    'mandate_data' => $mandate,
+    'confirm' => true,
+]);
+
+$client->paymentIntents->confirm($firstPayment, [
+    'payment_method' => $setup->payment_method,
+    'mandate' => $setup->mandate,
+]);
+```
+
+The subscription then renews by itself. Since 0.14.0.
 
 ### Direct debits in the browser
 
@@ -120,14 +143,14 @@ $stripe->lastPayment()->failsToSettle(); // past_due, and Stripe sends invoice.p
 
 ### Microdeposits
 
-Stripe can ask a customer to confirm two small amounts before it debits a US bank account. The test account `pm_usBankAccount_failMicrodeposits` does this. Confirm them through stripe-php, by the amounts or by the code on the bank statement:
+Stripe can ask a customer to confirm two small amounts before it debits a bank account in the United States or Canada. The test account `pm_usBankAccount_failMicrodeposits` does this. Confirm them through stripe-php, by the amounts or by the code on the bank statement:
 
 ```php
 $client->paymentIntents->verifyMicrodeposits($payment->id, ['amounts' => [32, 45]]);
 $client->paymentIntents->verifyMicrodeposits($payment->id, ['descriptor_code' => 'SM11AA']); // or this
 ```
 
-The payment is then `processing`, and you finish it with `lastPayment()->settles()`. An account that waits for microdeposits has to be verified before it can be attached to a customer or pay an invoice.
+In Canada there are only amounts, and the customer has three attempts. The payment is then `processing`, and you finish it with `lastPayment()->settles()`. An account that waits for microdeposits has to be verified before it can be attached to a customer or pay an invoice.
 
 ## Klarna, iDEAL and others that open a page
 
@@ -191,7 +214,7 @@ $stripe->timePasses('4 days');
 
 ## Saving PayPal, Klarna and others <Badge type="info" text="Since 0.13.0" /> {#saving-paypal-klarna-and-others}
 
-Some of these methods can be saved and charged later without the customer: `amazon_pay`, `cashapp`, `kakao_pay`, `klarna`, `kr_card`, `link`, `naver_pay`, `paypal`, `revolut_pay`, `satispay` and `twint`. From 0.14.0 also [`blik`, `pix` and `upi`](#blik-pix-and-upi).
+Some of these methods can be saved and charged later without the customer: `amazon_pay`, `cashapp`, `kakao_pay`, `klarna`, `kr_card`, `link`, `naver_pay`, `paypal`, `revolut_pay`, `satispay` and `twint`. From 0.14.0 also [`blik`, `pix` and `upi`](#blik-pix-and-upi), and `boleto`, `crypto` and `payto`.
 
 Save one with a SetupIntent. The customer approves it on the page of the provider:
 
@@ -319,4 +342,12 @@ $subscription = $client->subscriptions->create([
 
 Stripe pays the invoice as soon as the customer has sent enough. A [refund](/guide/refunds#refunds-that-need-the-customer) asks the customer for a bank account.
 
-When several payments wait for the same money, the fake does not choose one. The test stops.
+### Several payments that wait <Badge type="info" text="Since 0.14.0" /> {#several-payments-that-wait}
+
+One bank transfer can pay several invoices and payments of a customer. The fake chooses them [as Stripe does](https://docs.stripe.com/payments/customer-balance/reconciliation#automatic-cash-reconciliation):
+
+1. The one that the `reference` of the transfer names.
+2. The one that needs exactly this amount, or several that need it together. Invoices come first.
+3. The invoices in the order in which they are due, if the money covers all of one, and then the payments from the oldest on. A payment can also take a part.
+
+What is left stays in the balance of the customer.
