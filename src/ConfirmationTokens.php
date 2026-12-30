@@ -95,6 +95,22 @@ final readonly class ConfirmationTokens implements Endpoints
         ], fn (string|array|null $value): bool => $value !== null && $value !== []));
     }
 
+    /**
+     * Stripe wants the browser and the server to choose the ways to pay alike.
+     *
+     * Compared with Stripe.js in test mode on 2026-12-30 for allowed_payment_method_types. The other way round is not checked.
+     *
+     * @param  array{enabled: bool, allow_redirects: string}|null  $automatic
+     */
+    public function ensureFits(RecordedRequest $request, ?array $automatic): void
+    {
+        $id = $request->params['confirmation_token'] ?? null;
+        $named = is_string($id) ? $this->library->record('confirmation_token', $id, $request->account())?->text('types_named_by') : null;
+        if ($named !== null && ($automatic['enabled'] ?? false)) {
+            throw StripeError::rule("Stripe Elements collected payment details using {$named}, but the PaymentIntent or SetupIntent uses automatic payment methods. When creating the intent, set {$named} to include every payment method type specified in Elements.");
+        }
+    }
+
     /** @param  'payment_intent'|'setup_intent'  $kind */
     public function wasUsed(RecordedRequest $request, string $kind, string $id): void
     {

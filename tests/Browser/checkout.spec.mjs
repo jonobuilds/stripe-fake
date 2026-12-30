@@ -41,7 +41,7 @@ test('completes a Checkout Session with elements', async ({page, app, fake}) => 
     await page.goto(`${app.address}/react?kind=checkout&secret=${session.client_secret}`);
     await expect(page.getByRole('heading')).toHaveText('Tea: £24.00');
     await page.getByRole('button', {name: 'Wrong code'}).click();
-    await expect(page.locator('output')).toContainText('NOPE');
+    await expect(page.locator('output')).toHaveText('This promotion code is invalid.');
     await page.getByRole('button', {name: 'Right code'}).click();
     await expect(page.getByRole('heading')).toHaveText('Tea: £18.00');
 
@@ -49,7 +49,7 @@ test('completes a Checkout Session with elements', async ({page, app, fake}) => 
     await page.getByRole('button', {name: 'Email'}).click();
     await fillInCard(paymentFields(page), '4000000000000002');
     await page.getByRole('button', {name: 'Pay'}).click();
-    await expect(page.locator('output')).toHaveText('Your card was declined.');
+    await expect(page.locator('output')).toHaveText('Your card has been declined.');
     await paymentFields(page).getByLabel('Card number').fill('4000002760003184');
     await page.getByRole('button', {name: 'Pay'}).click();
     await bank(page).getByRole('button', {name: 'Complete'}).click();

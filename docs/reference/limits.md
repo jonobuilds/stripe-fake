@@ -110,7 +110,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 Most of the fake was compared with Stripe test mode, on every [API version that the full suite runs on](/reference/versions). These follow the documentation only:
 
-- card payments and setups that the customer completes in the browser, and the stand-ins for Stripe.js and Connect's embedded components, which follow Stripe's documentation and the types in its npm packages
+- the stand-in for Connect's embedded components, and the parts of the one for Stripe.js that are [not compared yet](/guide/card-forms#what-is-missing), such as wallets and Link
 - payments that stay `processing`, except direct debits
 - what the pages of the local server do, beyond the methods of the fake that they use: the customer portal, Connect onboarding, the dashboard of a connected account, and what Checkout says after a refused authentication
 - [payment methods that open a page](/guide/payment-methods#klarna-ideal-and-others-that-open-a-page) after the customer has gone there, for Klarna, Pay by Bank, WeChat Pay and [some others](/reference/unconfirmed#payment-methods-that-open-a-page)
