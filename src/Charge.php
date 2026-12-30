@@ -587,7 +587,12 @@ final class Charge
             'three_d_secure' => $this->authentication,
             'wallet' => $this->card->inWallet(),
             'authorization_code' => $this->failure === null ? '123456' : null,
-            'electronic_commerce_indicator' => $this->authentication === null ? ThreeDSecure::NOT_VOUCHED : ThreeDSecure::VOUCHED,
+            'electronic_commerce_indicator' => match (true) { // Without authentication each network has its own. Checked in Stripe test mode on 2026-12-30.
+                $this->authentication !== null => ThreeDSecure::VOUCHED,
+                $brand === 'visa' => ThreeDSecure::NOT_VOUCHED,
+                $brand === 'mastercard' => '00',
+                default => null,
+            },
             'network_transaction_id' => '123456789012345',
             'regulated_status' => 'unregulated',
             'transaction_link_id' => null,

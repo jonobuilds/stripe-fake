@@ -53,7 +53,12 @@ final readonly class DefaultLists
             return;
         }
         foreach (['block', 'allow'] as $side) {
-            foreach (array_reverse(self::LISTS) as $name => [$title, $type]) { // The newest is listed first.
+            $lists = self::LISTS;
+            if ($side === 'block') { // The countries come after the cards there.
+                unset($lists['card_country'], $lists['card_bin']);
+                $lists += self::LISTS;
+            }
+            foreach (array_reverse($lists) as $name => [$title, $type]) { // The newest is listed first.
                 $alias = "{$name}_{$side}list";
                 $id = self::id($alias, $account);
                 $this->library->add(new Record(self::KIND, $id, $account, [

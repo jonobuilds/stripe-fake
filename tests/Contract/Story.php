@@ -178,6 +178,14 @@ final class Story
         $this->customer = $customer;
     }
 
+    /** Until something that Stripe does later has happened, without telling when. The fake does it at once. */
+    public function waits(int $seconds): void
+    {
+        if ($this->fake === null) {
+            sleep($seconds);
+        }
+    }
+
     /** @param  Closure(): mixed  $remove */
     public function remove(Closure $remove): void
     {
