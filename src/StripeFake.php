@@ -358,7 +358,7 @@ final class StripeFake
             $connections,
             $reports,
             new Outbox($library, $events, $thinEvents),
-            new Pages($library, $billing, $checkout, $paymentLinks, $paymentIntents, $setupIntents, $events, $inside, new Onboarding($library, $accounts, $coreAccounts, $inside, $events), $accounts),
+            new Pages($library, $billing, $checkout, $paymentLinks, $paymentIntents, $setupIntents, $events, $inside, new Onboarding($library, $accounts, $coreAccounts, $inside, $events), $accounts, $exchangeRates),
             new StripeJs($library, $vault, $paymentIntents, $setupIntents, $inside, new CheckoutElements($library, $checkout), $connections, $identity, $events),
             $calendar,
             $delays,

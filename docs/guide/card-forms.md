@@ -209,8 +209,26 @@ Make an account session on your server, as at Stripe. Each component is then a f
 | `balances`, `payouts`, `payouts-list`, `payout-details` | Shows the balance and the payouts, and pays out. |
 | `payments`, `payment-details` | Lists the payments, refunds and captures them. |
 | `disputes-list`, `payment-disputes` | Lists the disputes, sends evidence and accepts them. |
+| `instant-payouts-promotion` | Offers an instant payout when there is money for it, and shows nothing otherwise. |
+| `balance-report`, `payout-reconciliation-report` | Adds up the balance transactions of a period, with the same numbers as CSV files. The second one needs automatic payouts. |
+| `reporting-chart` | Draws the gross or net volume by day, week or month. |
+| `documents` | Lists a tax invoice for each past month in which Stripe took fees. |
+| `payment-method-settings` | Switches payment methods on and off in a payment method configuration, and asks for the capabilities they need. |
+| `tax-settings`, `tax-registrations` | Saves the head office, the usual tax code and the registrations. |
+| `issuing-cards-list`, `issuing-card` | Creates, freezes and cancels cards, sets spending limits, disputes payments, and shows the number with `setFetchEphemeralKey`. |
+| `financial-account`, `financial-account-transactions` | Shows the money of a financial account, sends it, and disputes what its cards paid. |
+| `terminal-hardware-shop`, `terminal-hardware-orders` | Orders card readers, and follows the orders. |
 
-The `features` of the account session decide which buttons there are. `setOnExit`, `setOnLoadError` and `setOnNotificationsChange` call your page back.
+The `features` of the account session decide which buttons there are. The listeners call your page back, such as `setOnExit`, `setOnNotificationsChange`, `setOnAfterTaxRegistrationAdded` and `setOnCheckoutFinished`.
+
+Some of what the components show is the fake's own:
+
+- The products, prices and delivery days of the Terminal shop. An order is on its way after one day and delivered after four, so move the time to see it.
+- The ID that `setOnTaxSettingsUpdated` gives, because the API has none for tax settings.
+- The chart leaves out payments in another currency, unless your test gave a rate with `hasExchangeRate()`. Stripe converts them.
+- The fake takes no fees for payments, so there are few tax invoices. It has no US tax forms.
+- `setDefaultFilters` of `payments` takes amounts in the smallest unit, such as cents. Stripe does not say which it means.
+- `setIssuingProgram` is accepted and changes nothing, because the API shows no programs.
 
 ## What is missing
 
@@ -218,7 +236,6 @@ The `features` of the account session decide which buttons there are. `setOnExit
 - What Stripe has withdrawn or replaced: giropay and Sofort, sources, and orders. Also `initializePricing`, because the fake has no pricing policies.
 - Tokens of an account or a person with `createToken`. Send what is in them from your server.
 - Saving BLIK, Boleto, crypto, Pix, PayTo and UPI, which need an agreement of their own.
-- The other [components of Connect](#connect-components): those for issued cards, financial accounts, tax, reports, documents, payment method settings, instant payouts promotions and Terminal hardware.
 - Other languages, and the look of Stripe. The texts are in English, whatever the `locale`.
 - `dynamic_last4` of a wallet, which is null, and the number of a physical card that you issued.
 

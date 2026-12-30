@@ -328,7 +328,7 @@ it('shows a part of the dashboard in a frame', function () {
         ->and($payments->body)->toContain('Refund')
         ->and($frame('payments')->body)->toContain('refunded')
         ->and($frame('payouts')->body)->toContain('components[payouts][enabled]')
-        ->and($frame('tax-settings')->status)->toBe(404)
+        ->and($frame('sales-robot')->status)->toBe(404)
         ->and($script->body)->toContain('window.StripeConnect')->not->toContain('__COMPONENTS__');
 });
 

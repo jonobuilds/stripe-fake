@@ -32,6 +32,7 @@ final class Html
         .soft{color:var(--soft);font-size:.9375rem}
         .box{background:var(--card);border:1px solid var(--line);border-radius:.75rem;padding:1.25rem}
         .box h2:first-child{margin-top:0}
+        main>.box+.box,form>.box+.box,.filters+.box{margin-top:1rem}
         dl,.rows{margin:0;padding:0;list-style:none}
         .row{display:flex;justify-content:space-between;gap:1rem;padding:.625rem 0;border-bottom:1px solid var(--line)}
         .row:last-child{border-bottom:0}
@@ -60,6 +61,18 @@ final class Html
         .actions form{margin:0}
         nav.actions{margin-bottom:1rem}
         :focus-visible{outline:3px solid var(--brand);outline-offset:2px}
+        [hidden]{display:none}
+        .filters{display:flex;flex-wrap:wrap;gap:0 .75rem;align-items:flex-end}
+        .filters>button{margin-bottom:1rem}
+        .filters>.field{flex:1 1 9rem}
+        .chart{display:flex;gap:.5rem;font-size:.8125rem;color:var(--soft);font-variant-numeric:tabular-nums}
+        .chart>div:first-child{display:flex;flex-direction:column;justify-content:space-between;text-align:right}
+        .bars{flex:1;display:flex;gap:2px;min-width:0;border-bottom:1px solid var(--line)}
+        .bars>div{flex:1;max-width:24px;min-width:0;display:flex;flex-direction:column}
+        .bars>div:hover{background:var(--tint)}
+        .bars i{display:block;background:var(--brand)}
+        .bars .up{border-radius:4px 4px 0 0}
+        .bars .down{border-radius:0 0 4px 4px}
         .problem{border:1px solid var(--bad);color:var(--bad);background:var(--card);border-radius:.5rem;padding:.75rem 1rem;margin:0 0 1rem;overflow-wrap:anywhere}
         .notice{background:var(--tint);border-radius:.5rem;padding:.75rem 1rem;margin:0 0 1rem}
         .first{position:absolute;width:1px;height:1px;min-height:0;padding:0;overflow:hidden;clip-path:inset(50%);border:0}
@@ -79,7 +92,8 @@ final class Html
         for(const b of document.querySelectorAll('[data-fill]'))b.addEventListener('click',()=>{for(const i of b.closest('form').querySelectorAll('input,select')){if(i.type==='checkbox')i.checked=true;else if(!i.value&&i.dataset.test)i.value=i.dataset.test;else if(!i.value&&i.matches('select[required]'))i.selectedIndex=1;}});
         for(const i of document.querySelectorAll('[data-send]'))i.addEventListener('change',()=>i.form.requestSubmit(i.form.querySelector('[value='+i.dataset.send+']')));
         try{const n=new Intl.DisplayNames(['en'],{type:'region'});for(const s of document.querySelectorAll('select[data-countries]')){const o=[...s.options].filter(o=>o.value);for(const c of o)c.textContent=n.of(c.value);o.sort((a,b)=>a.textContent.localeCompare(b.textContent)).forEach(c=>s.append(c));}}catch{}
-        if(parent!==window){const tell=()=>parent.postMessage({stripeFake:'height',height:document.body.offsetHeight},'*');new ResizeObserver(tell).observe(document.body);tell();const t=document.querySelector('[data-tell]');if(t)parent.postMessage({stripeFake:'tell',...JSON.parse(t.dataset.tell)},'*');const d=document.querySelector('[data-done]');if(d)parent.postMessage({stripeFake:'complete',go:d.dataset.done||null},'*');}
+        if(parent!==window){const tell=()=>parent.postMessage({stripeFake:'height',height:document.body.offsetHeight},'*');new ResizeObserver(tell).observe(document.body);tell();for(const t of document.querySelectorAll('[data-tell]'))parent.postMessage({stripeFake:'tell',...JSON.parse(t.dataset.tell)},'*');const d=document.querySelector('[data-done]');if(d)parent.postMessage({stripeFake:'complete',go:d.dataset.done||null},'*');
+        addEventListener('message',e=>{if(e.source!==parent||!e.data||e.data.stripeFake!=='key')return;const f=document.querySelector('[data-key]');if(f&&f.dataset.key===e.data.card){f.elements.secret.value=e.data.secret;f.elements.nonce.value=e.data.nonce;f.hidden=false;}});}
         JS;
 
     public const COUNTRIES = 'AD AE AF AG AI AL AM AO AQ AR AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CD CF CG CH CI CK CL CM CN CO CR CV CW CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HN HR HT HU ID IE IL IM IN IO IQ IS IT JE JM JO JP KE KG KH KI KM KN KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MK ML MM MN MO MQ MR MS MT MU MV MW MX MY MZ NA NC NE NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PY QA RE RO RS RU RW SA SB SC SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SZ TA TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG US UY UZ VA VC VE VG VN VU WF WS XK YE YT ZA ZM ZW';

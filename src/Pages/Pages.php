@@ -13,6 +13,7 @@ use JonoBuilds\StripeFake\Checkout;
 use JonoBuilds\StripeFake\Clock;
 use JonoBuilds\StripeFake\Events;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\ExchangeRates;
 use JonoBuilds\StripeFake\Inside;
 use JonoBuilds\StripeFake\Library;
 use JonoBuilds\StripeFake\Onboarding;
@@ -56,8 +57,9 @@ final readonly class Pages
         Inside $inside,
         Onboarding $onboarding,
         Accounts $accounts,
+        ExchangeRates $rates,
     ) {
-        $this->dashboard = new DashboardScreen($library, $accounts, $inside, $events);
+        $this->dashboard = new DashboardScreen($library, $accounts, $inside, $events, $rates);
         $this->checkoutScreen = new CheckoutScreen($library, $checkout);
         $this->invoices = new InvoiceScreen($library, $payments);
         $this->onboarding = new OnboardingScreen($onboarding);
