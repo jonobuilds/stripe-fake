@@ -29,8 +29,47 @@ permissions:
   contents: read
 
 jobs:
+  # A pull request makes the programs that its change can break. A release makes all of them.
+  choose:
+    name: Choose the programs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      programs: ${{ steps.choose.outputs.programs }}
+    steps:
+      # The merge of the pull request, and the commit of main before it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: choose
+        env:
+          RELEASE: ${{ inputs.release }}
+          # The Macs are on Apple Silicon for Intel as well, through Rosetta, because runners with an Intel processor hardly ever start.
+          PROGRAMS: |
+            [
+              { "target": "linux-x64", "runner": "ubuntu-24.04", "for": "any change" },
+              { "target": "win32-x64", "runner": "windows-2022", "script": "tools/build-static-php.ps1", "for": "the server" },
+              { "target": "linux-arm64", "runner": "ubuntu-24.04-arm", "for": "the build" },
+              { "target": "darwin-arm64", "runner": "macos-15", "for": "the build" },
+              { "target": "darwin-x64", "runner": "macos-15", "node": "x64", "processor": "x86_64", "for": "the build" }
+            ]
+        run: |
+          files=$(git diff --name-only HEAD^1 HEAD)
+          changed() { grep -E "$1" <<< "$files"; }
+          reasons='["any change"]'
+          if [ "$RELEASE" = true ] || changed '^(\.github/workflows/server\.yml|tools/(build-npm|build-static-php|pack-server)\.|npm/stripe-fake/stripe-fake\.js)'; then
+            reasons='["any change", "the server", "the build"]'
+          elif changed '^(bin/|rust/|src/(Server|Pages)/|src/Browser|tests/EndToEnd/)'; then
+            reasons='["any change", "the server"]'
+          fi
+          programs=$(jq -c --argjson reasons "$reasons" 'map(select(.for | IN($reasons[])))' <<< "$PROGRAMS")
+          jq -r '.[].target' <<< "$programs"
+          echo "programs=$programs" >> "$GITHUB_OUTPUT"
+
   program:
     name: Program for ${{ matrix.target }}
+    needs: choose
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     defaults:
@@ -39,13 +78,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { target: linux-x64, runner: ubuntu-24.04 }
-          - { target: linux-arm64, runner: ubuntu-24.04-arm }
-          - { target: darwin-arm64, runner: macos-15 }
-          # On Apple Silicon as well, through Rosetta, because runners with an Intel processor hardly ever start.
-          - { target: darwin-x64, runner: macos-15, node: x64, processor: x86_64 }
-          - { target: win32-x64, runner: windows-2022, script: tools/build-static-php.ps1 }
+        include: ${{ fromJSON(needs.choose.outputs.programs) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
