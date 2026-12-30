@@ -63,6 +63,20 @@ $stripe->issuedCard($card->id)->timesOut();
 $stripe->issuedCard($card->id)->timesOut(isApproved: true); // if your settings at Stripe say so
 ```
 
+### Purchases that ask by themselves <Badge type="info" text="Since 0.14.0" />
+
+With `asksAboutPurchases`, every purchase asks your application, also those of Stripe's test helpers. Send the event to your route, and return its answer:
+
+```php
+$stripe->asksAboutPurchases(function ($event) {
+    $answer = $this->call('POST', '/stripe/webhook', server: $event->signedWith('whsec_test')->headers, content: $event->payload);
+
+    return $answer->json(); // ['approved' => true]
+});
+```
+
+Return null when your application would take longer than two seconds.
+
 ### Purchases that Stripe refuses
 
 Stripe does not ask your application when the card is inactive or a spending control says no. The `requests` method then returns `issuing_authorization.created`, with an authorisation that was declined:
@@ -77,11 +91,44 @@ $event = $stripe->issuedCard($card->id)->requests(500, ['merchant_data' => ['cat
 $event->type; // issuing_authorization.created
 ```
 
-For a refusal that the fake cannot work out, such as too little money, call `isDeclined`:
+For a refusal that the fake cannot work out, call `isDeclined`:
 
 ```php
 $stripe->issuedCard($card->id)->isDeclined(5000, 'insufficient_funds');
 ```
+
+### Cardholders whom Stripe asks for more <Badge type="info" text="Since 0.14.0" />
+
+Stripe can need more information about a cardholder. Until your application sends it, all their cards are declined:
+
+```php
+$stripe->issuedCardholder($cardholder->id)->needs('individual.verification.document');
+
+$client->issuing->cardholders->retrieve($cardholder->id)->requirements->past_due;
+```
+
+### Fraud challenges <Badge type="info" text="Since 0.14.0" />
+
+After `challengesFraud`, a purchase with a high risk is declined, and Stripe asks the cardholder in a text message. Give the risk with `risk_assessment` in the test helper, and answer for the cardholder with `testHelpers->issuing->authorizations->respond()`. A cardholder without a phone number in a country that Stripe can reach gets no message.
+
+```php
+$stripe->challengesFraud();
+```
+
+## The balance of Issuing <Badge type="info" text="Since 0.14.0" />
+
+Purchases use no money until your test puts some into the Issuing balance. From then on, a purchase that costs more is declined with `insufficient_funds`. Move money there with a top-up or a payout that names the balance, or with Stripe's test helper `test_helpers/issuing/fund_balance` in euros and pounds:
+
+```php
+$topUp = $client->topups->create([
+    'amount' => 50000, 'currency' => 'usd', 'description' => 'Cards', 'destination_balance' => 'issuing',
+]);
+$stripe->topUp($topUp->id)->succeeds();
+
+$client->balance->retrieve()->issuing->available[0]->amount; // 50000
+```
+
+A card with a `financial_account` spends the money of that [financial account](/guide/treasury) instead.
 
 ## Taking the money
 
@@ -97,6 +144,20 @@ $client->issuing->transactions->all(['card' => $card->id])->data[0]->amount; // 
 ```
 
 `increment()`, `reverse()`, `expire()` and refunds work in the same way. A purchase that nobody captures expires after seven days when [time passes](/guide/time).
+
+### Other currencies <Badge type="info" text="Since 0.14.0" />
+
+The fake knows no exchange rates. For a purchase in another currency, give both amounts, and the rest of its life uses that rate:
+
+```php
+$helpers->authorizations->create([
+    'card' => $card->id, 'amount' => 1100, 'merchant_amount' => 1000, 'merchant_currency' => 'eur',
+]);
+```
+
+### Cards that end by themselves <Badge type="info" text="Since 0.14.0" />
+
+A virtual card with `lifecycle_controls` is cancelled after the number of payments that you set.
 
 ## Disputes
 
@@ -119,6 +180,7 @@ $stripe->issuedCard($card->id)->isAddedTo('apple_pay');
 
 ## What is not supported
 
-- A balance for Issuing. Purchases do not use up any money, so say so with `isDeclined`.
-- Currency conversion, fraud challenges and `lifecycle_controls`, which are kept but not used.
-- Cards that spend from a [financial account](/guide/treasury). You can link one, but its balance does not change.
+- Exchange rates. A purchase in another currency needs both amounts.
+- A `pin`, which is accepted and never shown. Stripe's test mode uses 0000 for every card. The fake does not block a card after wrong PINs by itself.
+- Fraud challenges by email, which Stripe has in a private preview.
+- Which cardholders Stripe finds incomplete. Your test says so with `issuedCardholder()`.

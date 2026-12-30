@@ -76,6 +76,19 @@ $stripe->reader($reader->id)->declines('insufficient_funds');
 $client->terminal->readers->retrieve($reader->id)->action->failure_code; // card_declined
 ```
 
+Stripe's own amounts work as well: a payment that ends in 01, 05, 55, 65 or 75, such as 1001, is declined.
+
+### Interac in Canada <Badge type="info" text="Since 0.14.0" />
+
+A payment in Canadian dollars can allow `interac_present` next to `card_present`. The money is taken at once, and only the reader can refund it, while the customer holds their card against it:
+
+```php
+$stripe->reader($reader->id)->presentsCard('4506445006931933');
+
+$client->terminal->readers->refundPayment($reader->id, ['payment_intent' => $payment->id]);
+$stripe->reader($reader->id)->presentsCard(); // terminal.reader.action_succeeded
+```
+
 ### Customers who change their mind
 
 The reader shows a cancel button when your request had `enable_customer_cancellation`. The `cancels` method presses it:
@@ -104,6 +117,13 @@ A reader without power or internet refuses everything that your code asks of it,
 ```php
 $stripe->reader($reader->id)->goesOffline();
 $stripe->reader($reader->id)->comesOnline();
+```
+
+A reader that is in the middle of something, or that answers too late, refuses one request:
+
+```php
+$stripe->reader($reader->id)->isBusy();         // terminal_reader_busy
+$stripe->reader($reader->id)->answersTooLate(); // terminal_reader_timeout
 ```
 
 The `losesConnection` method breaks the connection while the reader asks the bank, so the payment fails:
@@ -147,9 +167,20 @@ A question that you leave out gets an answer of the reader's own. When nobody an
 $stripe->reader($reader->id)->timesOut();
 ```
 
+## Apps on your readers <Badge type="info" text="Since 0.14.0" />
+
+From stripe-php 24, your application can install its own app on a group of readers with device assets, their versions, deploy groups and deploy plans. Stripe reviews each version first, which the `appReview` method does in a test:
+
+```php
+$stripe->appReview($version->id)->approves(); // or rejects()
+```
+
+These endpoints follow the documentation only.
+
 ## What is not supported
 
-- Interac, and refunds on a reader, which only Interac needs. Refund other payments [as usual](/guide/refunds).
-- Test cards of eftpos, girocard and Cartes Bancaires, and the ones that ask for a PIN after a first try.
-- Files, groups and plans for updating readers, and addresses in Japan without their Latin form.
+- `terminal/refunds`, because Stripe does not document its fields. Saving a card of Interac, and the routing of eftpos.
+- An address in Japan in only one of kana and kanji. Stripe writes the other one, and the fake cannot.
+- Whether a postal code exists, and the provinces of Italy, Spain and Hong Kong. The format of a postal code is checked.
+- How many readers have installed an app, and the version numbers inside its file.
 - Readers that you connect with one of Stripe's SDKs. The fake makes the connection token, and the rest happens outside your PHP code.

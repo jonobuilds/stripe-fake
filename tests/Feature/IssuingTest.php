@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
@@ -275,3 +276,192 @@ it('lets a purchase expire that the seller did not finish', function () {
         ->and(stripe()->issuing->authorizations->retrieve($done->id)->status)->toBe('closed')
         ->and($this->fake->lastEvent('issuing_authorization.updated')->decoded()->data->previous_attributes->status)->toBe('pending');
 });
+
+/** @param  array<string, mixed>  $extra */
+function treasuryCard(int $money, array $extra = []): array
+{
+    $asked = ['requested' => true];
+    $account = stripe()->treasury->financialAccounts->create(['supported_currencies' => ['usd'], 'features' => ['card_issuing' => $asked, 'financial_addresses' => ['aba' => $asked]]])->id;
+    stripe()->request('post', '/v1/test_helpers/treasury/received_credits', ['amount' => $money, 'currency' => 'usd', 'financial_account' => $account, 'network' => 'ach'], []);
+
+    return [issued($extra + ['financial_account' => $account]), $account];
+}
+
+/** @return list<int> */
+function issuingBalance(): array
+{
+    return array_map(fn ($one) => $one->amount, stripe()->balance->retrieve()->issuing->available ?? []);
+}
+
+// https://docs.stripe.com/issuing/funding/balance
+it('spends the Issuing balance once it has money', function () {
+    $card = issued();
+    expect(spend($card, 5000)->approved)->toBeTrue()
+        ->and(issuingBalance())->toBe([]);
+
+    $topUp = stripe()->request('post', '/v1/topups', ['destination_balance' => 'issuing', 'amount' => 10000, 'currency' => 'usd', 'description' => 'Cards', 'statement_descriptor' => 'Cards'], []);
+    $this->fake->topUp($topUp->id)->succeeds();
+    expect(issuingBalance())->toBe([10000])
+        ->and(stripe()->balance->retrieve()->available[0]->amount)->toBe(0);
+
+    $held = spend($card, 6000);
+    expect(issuingBalance())->toBe([4000])
+        ->and($held->balance_transactions[0]->type)->toBe('issuing_authorization_hold')
+        ->and($held->balance_transactions[0]->amount)->toBe(-6000)
+        ->and(spend($card, 4001)->request_history[0]->reason)->toBe('insufficient_funds');
+
+    $captured = helper("authorizations/{$held->id}/capture", ['capture_amount' => 5000]);
+    expect(issuingBalance())->toBe([5000])
+        ->and(array_map(fn ($one) => $one->type, $captured->balance_transactions))->toBe(['issuing_authorization_hold', 'issuing_authorization_release'])
+        ->and(stripe()->balanceTransactions->retrieve($captured->transactions[0]->balance_transaction)->toArray())->toMatchArray(['type' => 'issuing_transaction', 'amount' => -5000]);
+
+    helper("transactions/{$captured->transactions[0]->id}/refund");
+    expect(issuingBalance())->toBe([10000]);
+
+    stripe()->request('post', '/v1/payouts', ['source_balance' => 'issuing', 'amount' => 4000, 'currency' => 'usd'], []);
+    expect(issuingBalance())->toBe([6000]);
+});
+
+it('takes bank transfers to the Issuing balance', function () {
+    $bank = stripe()->request('post', '/v1/issuing/funding_instructions', ['funding_type' => 'bank_transfer', 'bank_transfer' => ['type' => 'gb_bank_transfer'], 'currency' => 'gbp'], []);
+    expect($bank->object)->toBe('funding_instructions')
+        ->and($bank->bank_transfer->financial_addresses[0]->type)->toBe('sort_code');
+    helper('fund_balance', ['amount' => 700, 'currency' => 'eur']);
+    expect(issuingBalance())->toBe([700])
+        ->and(fn () => helper('fund_balance', ['amount' => 700, 'currency' => 'usd']))->toThrow(InvalidRequestException::class, 'eur and gbp')
+        ->and(fn () => stripe()->request('post', '/v1/topups', ['destination_balance' => 'payments', 'amount' => 1, 'currency' => 'usd'], []))->toThrow(InvalidRequestException::class, 'issuing');
+});
+
+// https://docs.stripe.com/treasury/connect/legacy/v1/account-management/issuing-cards
+it('spends the money of a financial account', function () {
+    [$card, $account] = treasuryCard(10000);
+    $money = fn () => stripe()->treasury->financialAccounts->retrieve($account)->balance;
+    $held = spend($card, 6000);
+    expect($money()->cash->usd)->toBe(4000)
+        ->and($money()->outbound_pending->usd)->toBe(6000)
+        ->and(spend($card, 4001)->request_history[0]->reason)->toBe('insufficient_funds')
+        ->and(stripe()->treasury->transactions->retrieve($held->treasury->transaction)->flow_type)->toBe('issuing_authorization');
+
+    $purchase = helper("authorizations/{$held->id}/capture", ['capture_amount' => 5000])->transactions[0];
+    $debit = stripe()->treasury->receivedDebits->retrieve($purchase->treasury->received_debit);
+    expect($money()->cash->usd)->toBe(5000)
+        ->and($money()->outbound_pending->usd)->toBe(0)
+        ->and($purchase->balance_transaction)->toBeNull()
+        ->and([$debit->amount, $debit->network, $debit->initiating_payment_method_details->issuing_card])->toBe([5000, 'card', $card])
+        ->and([$debit->linked_flows->issuing_authorization, $debit->linked_flows->issuing_transaction])->toBe([$held->id, $purchase->id])
+        ->and(stripe()->treasury->transactions->retrieve($held->treasury->transaction)->status)->toBe('void');
+
+    $refund = helper("transactions/{$purchase->id}/refund", ['refund_amount' => 1000]);
+    expect(stripe()->treasury->receivedCredits->retrieve($refund->treasury->received_credit)->amount)->toBe(1000)
+        ->and($money()->cash->usd)->toBe(6000);
+
+    $dispute = stripe()->issuing->disputes->create(['treasury' => ['received_debit' => $debit->id], 'evidence' => ['reason' => 'fraudulent', 'fraudulent' => ['explanation' => 'Stolen']]]);
+    expect($dispute->transaction)->toBe($purchase->id);
+    stripe()->issuing->disputes->submit($dispute->id);
+    $this->fake->issuedDispute($dispute->id)->isWon();
+    $reversal = stripe()->treasury->debitReversals->retrieve(stripe()->issuing->disputes->retrieve($dispute->id)->treasury->debit_reversal);
+    expect([$reversal->status, $reversal->amount, $reversal->linked_flows->issuing_dispute])->toBe(['succeeded', 4000, $dispute->id])
+        ->and($money()->cash->usd)->toBe(10000);
+
+    stripe()->treasury->financialAccounts->update($account, ['platform_restrictions' => ['outbound_flows' => 'restricted']]);
+    expect(spend($card, 100)->approved)->toBeFalse();
+});
+
+// https://docs.stripe.com/issuing/controls/real-time-authorizations
+it('asks the application about every purchase', function (mixed $answer, bool $isApproved, string $reason) {
+    $asked = [];
+    $this->fake->asksAboutPurchases(function ($event) use ($answer, &$asked) {
+        $asked[] = $event->decoded()->data->object->pending_request->amount;
+
+        return $answer;
+    });
+    $purchase = spend(issued(), 1200);
+
+    expect($asked)->toBe([1200])
+        ->and($purchase->approved)->toBe($isApproved)
+        ->and($purchase->request_history[0]->reason)->toBe($reason)
+        ->and(issuingEvents($this->fake))->toBe(['issuing_authorization.request', 'issuing_authorization.created']);
+    if ($isApproved) {
+        helper("authorizations/{$purchase->id}/increment", ['increment_amount' => 300]);
+        expect($asked)->toBe([1200, 300]);
+    }
+})->with([
+    [['approved' => true, 'metadata' => ['trip' => '6735']], true, 'webhook_approved'],
+    [['approved' => false], false, 'webhook_declined'],
+    [true, true, 'webhook_approved'],
+    [null, false, 'webhook_timeout'],
+    [['ok' => true], false, 'webhook_error'],
+]);
+
+it('lets the application answer with a request', function () {
+    $this->fake->asksAboutPurchases(function ($event) {
+        stripe()->issuing->authorizations->approve($event->decoded()->data->object->id);
+    });
+
+    expect(spend(issued(), 1200)->approved)->toBeTrue();
+});
+
+// https://docs.stripe.com/issuing/controls/fraud-challenges
+it('asks the cardholder about a risky purchase', function (?string $phone, string $status) {
+    $this->fake->challengesFraud();
+    $risk = ['risk_assessment' => ['fraud_risk' => ['level' => 'highest', 'score' => 95]]];
+    $card = issued(['cardholder' => employee($phone === null ? [] : ['phone_number' => $phone])]);
+    $purchase = spend($card, 2300, $risk);
+    expect($purchase->request_history[0]->reason)->toBe('suspected_fraud')
+        ->and($purchase->fraud_challenges[0]->status)->toBe($status);
+    if ($status !== 'pending') {
+        return;
+    }
+    expect(helper("authorizations/{$purchase->id}/fraud_challenges/respond", ['confirmed' => 'true'])->fraud_challenges[0]->status)->toBe('verified');
+    $again = spend($card, 2300, $risk);
+    expect($again->approved)->toBeTrue()
+        ->and($again->verified_by_fraud_challenge)->toBeTrue()
+        ->and(spend($card, 2300, $risk + ['merchant_data' => ['name' => 'Elsewhere', 'network_id' => '9']])->approved)->toBeFalse();
+})->with([['+18008675309', 'pending'], ['+33123456789', 'undeliverable'], [null, 'undeliverable']])
+    ->skip(Version::isBefore('2025-11-17'), 'This API version has no fraud risk for a test purchase.');
+
+// https://docs.stripe.com/issuing/controls/lifecycle-controls
+it('cancels a card after its payments', function (Closure $spends) {
+    $card = issued(['lifecycle_controls' => ['cancel_after' => ['payment_count' => 1]]]);
+    $spends($card);
+
+    expect(stripe()->issuing->cards->retrieve($card)->status)->toBe('canceled');
+})->with([
+    'a purchase' => [fn (string $card) => spend($card, 1000)],
+    'a look at the card first' => [function (string $card) {
+        expect(spend($card, 100)->approved)->toBeTrue()
+            ->and(spend($card, 100)->approved)->toBeFalse()
+            ->and(spend($card, 1500)->approved)->toBeTrue();
+    }],
+    'a small purchase' => [fn (string $card) => helper('authorizations/'.spend($card, 100)->id.'/capture')],
+    'without asking' => [fn (string $card) => helper('transactions/create_force_capture', ['card' => $card, 'amount' => 500])],
+])->skip(Version::isBefore('2026-03-25.dahlia'), 'Cards that end by themselves came later.');
+
+it('declines the cards of someone whom Stripe does not know well enough', function () {
+    $holder = employee();
+    $card = issued(['cardholder' => $holder]);
+    $times = $this->fake->issuedCardholder($holder);
+    expect($times->needs('individual.first_name', 'individual.last_name')->type)->toBe('issuing_cardholder.updated')
+        ->and(spend($card, 100)->request_history[0]->reason)->toBe('cardholder_verification_required');
+
+    stripe()->issuing->cardholders->update($holder, ['individual' => ['first_name' => 'Jenny', 'last_name' => 'Rosen']]);
+    expect(stripe()->issuing->cardholders->retrieve($holder)->requirements->disabled_reason)->toBeNull()
+        ->and(spend($card, 100)->approved)->toBeTrue();
+
+    $times->isUnderReview();
+    expect(spend($card, 100)->approved)->toBeFalse();
+    $times->isCleared();
+    expect(spend($card, 100)->approved)->toBeTrue()
+        ->and(fn () => $times->needs('individual.shoe_size'))->toThrow(StripeFakeException::class, 'never asks for');
+});
+
+it('buys in another currency at the rate that the test gives', function () {
+    $card = issued();
+    $purchase = spend($card, 400, ['merchant_amount' => 360, 'merchant_currency' => 'gbp']);
+    expect([$purchase->amount, $purchase->merchant_amount, $purchase->merchant_currency])->toBe([400, 360, 'gbp']);
+
+    $half = helper("authorizations/{$purchase->id}/capture", ['capture_amount' => 200])->transactions[0];
+    expect([$half->amount, $half->merchant_amount])->toBe([-200, -180])
+        ->and(fn () => spend($card, 400, ['merchant_currency' => 'gbp']))->toThrow(UnsupportedRequest::class, 'only the card network knows the rate');
+    StripeFake::finish();
+})->skip(Version::isBefore('2024-11-20'), 'This API version has no merchant_amount for a test purchase.');

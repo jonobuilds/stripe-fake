@@ -363,6 +363,19 @@ it('pays out by itself on the days of the schedule', function () {
         ->and(stripe()->balance->retrieve()->available[0]->amount)->toBe(0);
 });
 
+it('keeps the money for issued cards out of an automatic payout', function () {
+    $this->fake->paysOutAutomatically();
+    $topUp = stripe()->request('post', '/v1/topups', ['destination_balance' => 'issuing', 'amount' => 7000, 'currency' => 'gbp'], []);
+    $this->fake->topUp($topUp->id)->succeeds();
+    paid();
+    $this->fake->timePasses('12 days');
+
+    $payout = stripe()->payouts->all()->data[0];
+    expect($payout->amount)->toBe(10000)
+        ->and(stripe()->balanceTransactions->all(['payout' => $payout->id])->data)->toHaveCount(2)
+        ->and(stripe()->balance->retrieve()->issuing->available[0]->amount)->toBe(7000);
+});
+
 it('gives a payout its trace ID a while later', function () {
     onlySince('2024-11-20.acacia');
     $this->fake->paysOutAutomatically();

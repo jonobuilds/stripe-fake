@@ -143,7 +143,9 @@ final class Charge
             $this->group(); // Also when the bank declines it. Checked in Stripe test mode on 2026-12-29.
         }
         $this->shipping = $payment->shipping;
-        $this->mayIncrease = $payment->types->mayIncrease() && $payment->captureMethod === 'manual' && $failure === null && TestCards::mayIncrease($card);
+        $this->mayIncrease = $payment->captureFor($card->type()) === 'manual' && $failure === null && ($card->type() === PaymentTypes::PRESENT
+            ? $payment->types->mayIncreaseOnReader()
+            : $payment->types->mayIncrease() && TestCards::mayIncrease($card));
         $this->mayCaptureAgain = $payment->types->mayCaptureAgain() && $failure === null && $card->type() === PaymentTypes::CARD && $card->testCard !== TestCards::ONLY_ONE_CAPTURE;
         $this->isAvailable = $card->testCard === 'pm_card_bypassPending';
     }
@@ -209,6 +211,20 @@ final class Charge
     public function brand(): string
     {
         return TestCards::details($this->card->testCard)[0];
+    }
+
+    /** Whether the application has to capture it, or had to. */
+    private function isHeld(): bool
+    {
+        return $this->failure === null && $this->payment->captureFor($this->type()) === 'manual';
+    }
+
+    /** For a card on a reader it is less than for one that is typed in. Checked in Stripe test mode on 2026-12-30. */
+    public function capturesBefore(): int
+    {
+        $days = $this->brand() === 'visa' ? 5 : 2;
+
+        return $this->created + ($this->type() === PaymentTypes::PRESENT ? $days * 24 * 60 * 60 : self::TIME_TO_CAPTURE);
     }
 
     public function amountRefunded(): int
@@ -296,8 +312,8 @@ final class Charge
                     $this->card->presented !== null => $this->card->presented->charge(
                         $this->card,
                         $this->failure === null ? $this->amount : null,
-                        // Five days in Stripe test mode, checked on 2026-12-29.
-                        captureBefore: $this->payment->captureMethod === 'manual' && $this->failure === null ? $this->created + 5 * 24 * 60 * 60 : null,
+                        captureBefore: $this->isHeld() ? $this->capturesBefore() : null,
+                        mayIncrease: $this->mayIncrease,
                     ),
                     PaymentTypes::isDebit($this->type()) => TestBankAccounts::charge($this->card, $this->mandate, $this->created, $isCaptured || $this->failureBalanceTransaction !== null),
                     $this->type() === PaymentTypes::CASH => new stdClass,
@@ -352,7 +368,7 @@ final class Charge
      */
     private function waitsForBalance(): bool
     {
-        return ! PaymentTypes::isDebit($this->type()) && $this->payment->captureMethod === 'automatic_async' && $this->refunds === [];
+        return ! PaymentTypes::isDebit($this->type()) && $this->payment->captureFor($this->type()) === 'automatic_async' && $this->refunds === [];
     }
 
     /**
@@ -367,6 +383,7 @@ final class Charge
             $reason = 'generic_decline';
         }
         [$advice, $networkAdvice, $networkDecline] = match (true) {
+            $this->card->presented?->networkCode() !== null => ['try_again_later', null, $this->card->presented->networkCode()],
             PaymentTypes::isCard($this->type()) => self::ADVICE[$reason ?? ''] ?? [null, null, null],
             // Checked in Stripe test mode on 2026-12-29.
             RedirectMethods::isKnown($this->type()) => [null, null, $reason === null ? null : ''],
@@ -428,7 +445,7 @@ final class Charge
             // Only for invoices, and not for a payment that the application confirms itself. Checked in Stripe test mode on 2026-12-29.
             ...($this->credentialUsage === null ? [] : ['stored_credential_usage' => $this->credentialUsage]),
             // Seven days in Stripe test mode, checked on 2026-12-28.
-            ...($this->payment->captureMethod === 'manual' && $this->failure === null ? ['capture_before' => $this->created + self::TIME_TO_CAPTURE] : []),
+            ...($this->isHeld() ? ['capture_before' => $this->capturesBefore()] : []),
         ];
     }
 }

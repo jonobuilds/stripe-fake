@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
+use Stripe\Exception\InvalidRequestException;
 use Stripe\Reporting\ReportRun;
 
 /*
@@ -72,4 +73,26 @@ it('runs a scheduled query', function () {
 
     $this->fake->runScheduledQuery('Broken', 'select', error: 'Syntax error.');
     expect(stripe()->sigma->scheduledQueryRuns->all()->data[0]->error->message)->toBe('Syntax error.');
+});
+
+it('refuses a report that Stripe does not make', function (array $params, string $problem, string $type = 'balance.summary.1') {
+    $day = intdiv(time(), 86400) * 86400 - 2 * 86400;
+    $ask = fn () => stripe()->reporting->reportRuns->create(['report_type' => $type, 'parameters' => array_filter($params + ['interval_start' => $day, 'interval_end' => $day + 86400])]);
+
+    expect($ask)->toThrow(InvalidRequestException::class, $problem);
+})->with([
+    'an unknown column' => [['columns' => ['currency', 'nonsense']], '"nonsense"'],
+    'a parameter it does not take' => [['reporting_category' => 'charge'], 'do not take parameters[reporting_category]'],
+    'an end before the start' => [['interval_start' => 1600000000, 'interval_end' => 1600000000], 'before'],
+    'no payout' => [['interval_start' => null, 'interval_end' => null], 'parameters[payout]', 'payout_reconciliation.by_id.itemized.4'],
+]);
+
+it('says since when there is data', function () {
+    $day = intdiv(time(), 86400) * 86400;
+    $event = $this->fake->reportType('balance.summary.1')->hasData($day - 86400);
+
+    expect($event->type)->toBe('reporting.report_type.updated')
+        ->and(stripe()->reporting->reportTypes->retrieve('balance.summary.1')->data_available_start)->toBe($day - 86400)
+        ->and(fn () => report())->toThrow(InvalidRequestException::class, 'interval_start')
+        ->and(fn () => $this->fake->reportType('nope'))->toThrow(StripeFakeException::class, 'no report type');
 });

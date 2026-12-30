@@ -88,11 +88,17 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | Method | What it does |
 | --- | --- |
 | [`reader()`](./other-products#reader) | A customer holds their card against a reader of Terminal. |
-| [`verification()`](./other-products#verification) | A person proves who they are to Identity, or fails to. |
+| [`appReview()`](./other-products#app-review) | Stripe reviews an app for your readers. |
+| [`verification()`](./other-products#verification) and [`verificationFlow()`](./other-products#verification-flow) | A person proves who they are to Identity, or fails to. |
 | [`issuedCard()`](./other-products#issued-card) and [`issuedDispute()`](./other-products#issued-dispute) | Someone pays with a card of Issuing, and disputes are decided. |
+| [`asksAboutPurchases()`](./other-products#asks-about-purchases) and [`challengesFraud()`](./other-products#challenges-fraud) | Every purchase asks your application, or the cardholder. |
+| [`issuedCardholder()`](./other-products#issued-cardholder) | Stripe needs something from a person who has a card. |
+| [`banksWith()`](./other-products#banks-with) | Payouts go to a financial account of Treasury. |
 | [`connectBank()`](./other-products#connect-bank) and [`connectedBank()`](./other-products#connected-bank) | A customer connects a bank account, and the bank answers. |
 | [`reportRun()`](./other-products#report-run) and [`runScheduledQuery()`](./other-products#run-scheduled-query) | A financial report or a query of Sigma is ready. |
+| [`reportType()`](./other-products#report-type) | Stripe has data for a report, or not. |
 | [`climateOrder()`](./other-products#climate-order) | Carbon removal is delivered, delayed or cancelled. |
+| [`climateProduct()`](./other-products#climate-product) and [`addClimateProduct()`](./other-products#add-climate-product) | Carbon removal sells out, changes its price or is new. |
 
 ## Accounts and Stripe's v2 API
 

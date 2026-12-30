@@ -65,6 +65,20 @@ $bank->failsToRefresh('balance');
 
 After `accounts->subscribe()`, Stripe fetches transactions every day. In a test you call `refreshesTransactions`, without a request from your code. Give the `id` of an earlier transaction to change it, for example from `pending` to `posted`.
 
+## Paying with the account <Badge type="info" text="Since 0.14.0" />
+
+With the permission `payment_method`, the account can pay. Make a payment method from it:
+
+```php
+$method = $client->paymentMethods->create([
+    'type' => 'us_bank_account',
+    'us_bank_account' => ['financial_connections_account' => $bank->id],
+    'billing_details' => ['name' => 'Jenny Rosen'],
+]);
+```
+
+Its payments go like those of [Stripe's test account that succeeds](/guide/payment-methods#direct-debits).
+
 ## Accounts that are lost
 
 ```php
@@ -75,8 +89,30 @@ $bank->isDisconnected(); // the customer took it back
 
 Your application can disconnect an account too, with `accounts->disconnect()`. The fake then clears its balance and owners.
 
+### Warnings before the end <Badge type="info" text="Since 0.14.0" />
+
+Some banks end a connection after a while. Stripe knows the day, and warns your application 30 days before:
+
+```php
+$bank->willBeDeactivated(days: 40);
+
+$stripe->timePasses('10 days'); // financial_connections.account.upcoming_deactivation
+$stripe->timePasses('30 days'); // financial_connections.account.deactivated
+```
+
+### Account numbers that end <Badge type="info" text="Since 0.14.0" />
+
+Some banks give Stripe a [tokenized account number](https://docs.stripe.com/financial-connections/tokenized-account-numbers) instead of the real one. When the customer takes it back, payment methods made from the account are blocked, and a payment fails with `bank_account_unusable`:
+
+```php
+$bank->hasTokenizedNumber('deactivated');
+$bank->hasTokenizedNumber('transactable'); // the customer connected it again
+
+$bank->numberExpires(days: 60);
+```
+
 ## What is not supported
 
-- Paying with a connected account through `us_bank_account[financial_connections_account]`. Use [Stripe's test accounts](/guide/payment-methods#direct-debits) for payments.
-- Account numbers, and warnings that an account will be lost soon.
-- Checking the `return_url` of a session.
+- The account numbers themselves, which Stripe does not show either.
+- `us_bank_account[financial_connections_account]` inside `payment_method_data`. Make the payment method first.
+- What happens to an external account of a payout when its number ends.
