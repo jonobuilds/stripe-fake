@@ -407,6 +407,16 @@ final class SubscriptionSchedules implements Endpoints
         return $next === null ? null : max($next[1], $subscription->now());
     }
 
+    /** Whether it pauses before it renews, and nothing says when it goes on. Then no invoice is announced. Checked in Stripe test mode on 2026-12-30. */
+    public function stopsBeforeRenewal(Subscription $subscription): bool
+    {
+        $schedule = $subscription->schedule === null ? null : $this->library->record('subscription_schedule', $subscription->schedule, $subscription->account);
+        $entry = $schedule === null ? null : PauseSchedules::of($schedule->values);
+        $next = $schedule === null ? null : PauseSchedules::next($schedule, $subscription);
+
+        return $next !== null && $next[0] === 'pause' && $next[1] <= $subscription->periodEnd && ($entry['resume'] ?? null) === null;
+    }
+
     /** Whether a phase begins at a time. Stripe then changes the subscription before it goes on. Checked in Stripe test mode on 2026-12-30. */
     public function hasPhaseAt(Subscription $subscription, int $time): bool
     {
@@ -507,29 +517,30 @@ final class SubscriptionSchedules implements Endpoints
 
             return;
         }
+        $isOver = $isLast && self::isOver($schedule, $subscription);
+        if ($isOver) {
+            $this->announceEnd($schedule, $subscription);
+        }
         if ($isLast) {
             $this->planEnd($schedule, $subscription);
         }
-        $this->pauses->pause($subscription, $terms, isLater: true, before: $previous, tell: function () use ($schedule, $before): void {
+        $this->pauses->pause($subscription, $terms, isLater: true, before: $previous, tell: function () use ($schedule, $subscription, $before, $isOver): void {
             PauseSchedules::mark($schedule, 'pause', 'succeeded');
-            $this->events->changed('subscription_schedule.updated', $before, $schedule);
+            $this->tellOfStep($schedule, $subscription, $before, $isOver);
         });
+        if ($isOver) {
+            $this->events->record('subscription_schedule.released', $schedule);
+        }
     }
 
     /** @param  array<string, mixed>  $resume */
     private function resume(Record $schedule, Subscription $subscription, Record $before, array $resume, Subscription $previous): void
     {
-        $phases = self::phasesOf($schedule);
-        $isOver = self::endOf($phases[count($phases) - 1]) <= $subscription->now() && $schedule->text('end_behavior') !== 'cancel';
+        $isOver = self::isOver($schedule, $subscription);
         $this->planEnd($schedule, $subscription);
         $tell = function (string $status, ?string $code = null, ?string $message = null) use ($schedule, $subscription, $before, $isOver): void {
             PauseSchedules::mark($schedule, 'resume', $status, $code, $message);
-            if ($isOver) { // Its last phase ends then too, and a single event tells of both.
-                $before->values['current_phase'] = null; // Without an event of its own.
-                $this->letGo($subscription);
-                $schedule->values = self::released($schedule, $subscription->now());
-            }
-            $this->events->changed('subscription_schedule.updated', $before, $schedule);
+            $this->tellOfStep($schedule, $subscription, $before, $isOver);
         };
         try {
             $this->pauses->goOn($subscription, PauseSchedules::change($subscription, $resume), PauseSchedules::isOnPayment($resume), null, $this->events->version(), $tell, $previous);
@@ -540,6 +551,35 @@ final class SubscriptionSchedules implements Endpoints
         if ($isOver) {
             $this->events->record('subscription_schedule.released', $schedule);
         }
+    }
+
+    /** A week before the end of the last phase. Not when it ends within a period, checked with a test clock. */
+    private function announceEnd(Record $schedule, Subscription $subscription): void
+    {
+        $phases = self::phasesOf($schedule);
+        $last = $phases[count($phases) - 1];
+        if (($subscription->periodEnd === self::endOf($last) || $subscription->status === 'paused') && self::endOf($last) - self::WEEK >= self::startOf($last)) {
+            $this->events->record('subscription_schedule.expiring', $schedule);
+        }
+    }
+
+    /** Whether the last phase ends now too, which lets the subscription go. */
+    private static function isOver(Record $schedule, Subscription $subscription): bool
+    {
+        $phases = self::phasesOf($schedule);
+
+        return self::endOf($phases[count($phases) - 1]) <= $subscription->now() && $schedule->text('end_behavior') !== 'cancel';
+    }
+
+    /** A single event tells of the pause or resume and of the end of the schedule. Checked in Stripe test mode on 2026-12-30. */
+    private function tellOfStep(Record $schedule, Subscription $subscription, Record $before, bool $isOver): void
+    {
+        if ($isOver) {
+            $before->values['current_phase'] = null; // Without an event of its own.
+            $this->letGo($subscription);
+            $schedule->values = self::released($schedule, $subscription->now());
+        }
+        $this->events->changed('subscription_schedule.updated', $before, $schedule);
     }
 
     /** The last pause or resume is there, and the subscription ends with the schedule. */
@@ -684,9 +724,7 @@ final class SubscriptionSchedules implements Endpoints
 
             return;
         }
-        if (($subscription->periodEnd === $end || $subscription->status === 'paused') && $end - self::WEEK >= self::startOf($phases[$place])) { // Not when it ends within a period, checked with a test clock.
-            $this->events->record('subscription_schedule.expiring', $schedule);
-        }
+        $this->announceEnd($schedule, $subscription);
         if ($schedule->text('end_behavior') === 'cancel' && $subscription->status === 'paused') { // Checked in Stripe test mode on 2026-12-30.
             $this->renewals->end($subscription);
             $schedule->values['current_phase'] = null; // Without an event of its own.

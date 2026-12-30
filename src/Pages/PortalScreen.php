@@ -9,6 +9,7 @@ use JonoBuilds\StripeFake\BrowserSetup;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Inside;
 use JonoBuilds\StripeFake\Library;
+use JonoBuilds\StripeFake\Price;
 use JonoBuilds\StripeFake\Record;
 use JonoBuilds\StripeFake\Server\Answer;
 use JonoBuilds\StripeFake\SetupIntents;
@@ -44,7 +45,7 @@ final readonly class PortalScreen
             try {
                 return $this->show($session, $method === 'POST' ? $form : [], $problem->getMessage());
             } catch (Refused $again) {
-                return Html::say('This cannot be done here', $again->getMessage(), $this->path($session).'?view=home', 'To the start of the portal');
+                return Html::say('This cannot be done here', $method === 'POST' ? $problem->getMessage() : $again->getMessage(), $this->path($session).'?view=home', 'To the start of the portal');
             }
         }
     }
@@ -97,7 +98,7 @@ final readonly class PortalScreen
             'update' => $this->updatePage($session, $this->subscription($session, $query), $query, $problem),
             'confirm' => $this->confirmPage($session, $this->subscription($session, $query), Html::text($query, 'price'), Html::text($query, 'quantity'), $problem, Html::text($query, 'code')),
             'details' => $this->detailsPage($session, $query, $problem),
-            'pause' => throw new Refused('stripe-fake does not support pausing a subscription in the portal. Stripe does it with pause_schedules, which the fake does not have.'),
+            'pause' => $this->pausePage($session, $this->subscription($session, $query), $problem),
             default => $this->home($session, $problem),
         };
     }
@@ -153,6 +154,12 @@ final readonly class PortalScreen
                 $this->ask($session, 'POST /v1/subscription_schedules/{id}/release', [], $schedule);
 
                 return $this->home($session, notice: 'Your plan stays as it is.');
+            case 'pause':
+                return $this->pause($session, $this->subscription($session, $form), $form);
+            case 'unpause':
+                return $this->dropPause($session, $this->subscription($session, $form));
+            case 'resume':
+                return $this->resume($session, $this->subscription($session, $form));
             case 'review':
                 $this->ensureChanged($this->subscription($session, $form), $form);
 
@@ -216,6 +223,7 @@ final readonly class PortalScreen
             $isEnding => 'Ends on '.Html::date(Html::number($subscription, 'cancel_at') ?: $end),
             Html::text($subscription, 'status') === 'trialing' => 'Free until '.Html::date(Html::number($subscription, 'trial_end')),
             Html::text($subscription, 'status') === 'active' => 'Renews on '.Html::date($end),
+            Html::text($subscription, 'status') === 'paused' => 'Paused since '.Html::date(Html::number($subscription, 'status_details.paused.transitioned_at')),
             default => 'Status: '.str_replace('_', ' ', Html::text($subscription, 'status')),
         }).'</p>';
         $own = Html::text($subscription, 'default_payment_method');
@@ -231,10 +239,12 @@ final readonly class PortalScreen
         if ($coming !== null) {
             $written = str_replace('<div class="actions">', '<p>'.Html::e($coming).'</p><div class="actions">', $written).Html::button('Keep my current plan', 'keep', ['subscription' => $id]);
         }
-        if ($this->isEnabled($session, 'subscription_update') && $canChange && ! $isEnding && count(Tree::map($subscription, 'items.data')) === 1) {
+        $written = str_replace('<div class="actions">', $this->aboutPause($session, $subscription).'<div class="actions">', $written).$this->pauseButtons($session, $subscription);
+        $isPaused = Html::text($subscription, 'status') === 'paused';
+        if ($this->isEnabled($session, 'subscription_update') && $canChange && ! $isPaused && ! $isEnding && count(Tree::map($subscription, 'items.data')) === 1) {
             $written .= '<a class="button" href="?view=update&amp;subscription='.$id.'">Change plan</a>';
         }
-        if ($this->isEnabled($session, 'subscription_cancel') && $canChange) {
+        if ($this->isEnabled($session, 'subscription_cancel') && ($canChange || $isPaused)) {
             $written .= $isEnding ? Html::button('Do not cancel', 'renew', ['subscription' => $id]) : '<a class="button" href="?view=cancel&amp;subscription='.$id.'">Cancel subscription</a>';
         }
 
@@ -363,7 +373,7 @@ final readonly class PortalScreen
     {
         $this->ensureEnabled($session, 'subscription_cancel');
         $features = Tree::map($this->features($session), 'subscription_cancel');
-        $isAtEnd = Html::text($features, 'mode') !== 'immediately';
+        $isAtEnd = Html::text($features, 'mode') !== 'immediately' && Html::text($subscription, 'status') !== 'paused'; // A paused one has no period left.
         $written = Html::problem($problem).'<p>'.Html::e($this->namesOf($session, $subscription)).'</p><p>'.($isAtEnd ? 'You can use it until '.Html::e(Html::date(Html::number($subscription, 'items.data.0.current_period_end'))).'.' : 'It ends at once.').'</p>';
         if (Tree::get($features, 'cancellation_reason.enabled') === true) {
             $written .= '<fieldset><legend>Why are you cancelling? <span class="soft">(optional)</span></legend>';
@@ -376,6 +386,170 @@ final readonly class PortalScreen
 
         return $this->form($session, 'Cancel your subscription', 'cancel', Html::hidden(['subscription' => Html::text($subscription, 'id')]).$written
             .($offer === null ? '' : '<p class="notice">Stay, and get '.Html::e($offer).'. <button name="do" value="stay">Keep my subscription</button></p>'), 'Cancel subscription');
+    }
+
+    /**
+     * Who may pause follows the documentation, and so does what the portal makes of it.
+     *
+     * @link https://docs.stripe.com/customer-management/pause-subscriptions
+     *
+     * @param  array<array-key, mixed>  $subscription
+     * @return string|null Why this subscription cannot be paused here. Null when it can.
+     */
+    private static function whyNoPause(array $subscription): ?string
+    {
+        return match (true) {
+            Html::text($subscription, 'status') === 'paused' => 'This subscription is paused already.',
+            Html::text($subscription, 'billing_mode.type') !== 'flexible' => 'Only a subscription with billing_mode[type]=flexible can be paused.',
+            Html::text($subscription, 'collection_method') !== 'charge_automatically' => 'A subscription with collection_method=send_invoice cannot be paused.',
+            ! in_array(Html::text($subscription, 'status'), ['active', 'past_due'], true) => 'Only a subscription that is active or past due can be paused.',
+            Tree::get($subscription, 'cancel_at_period_end') === true || Html::number($subscription, 'cancel_at') > 0 => 'This subscription is set to end, so it cannot be paused.',
+            Html::text($subscription, 'schedule') !== '' => 'This subscription has a schedule, so it cannot be paused here.',
+            default => null,
+        };
+    }
+
+    /**
+     * The one entry in the pause_schedules of its schedule.
+     *
+     * @param  array<array-key, mixed>  $subscription
+     * @return array<array-key, mixed>
+     */
+    private function plannedPause(Record $session, array $subscription): array
+    {
+        $schedule = Html::text($subscription, 'schedule');
+
+        return $schedule === '' ? [] : Tree::map($this->ask($session, 'GET /v1/subscription_schedules/{id}', [], $schedule), 'pause_schedules.0');
+    }
+
+    /** @param  array<array-key, mixed>  $subscription */
+    private function aboutPause(Record $session, array $subscription): string
+    {
+        $entry = $this->plannedPause($session, $subscription);
+        $isPaused = Html::text($subscription, 'status') === 'paused';
+        if ($isPaused && Tree::map($subscription, 'pending_update') !== []) {
+            return '<p>It goes on once <a href="/i/'.Html::e(Html::text($subscription, 'latest_invoice')).'">this invoice</a> is paid.</p>';
+        }
+        $resumesAt = Html::text($entry, 'resume.status.type') === 'scheduled' ? 'Goes on again on '.Html::date(Html::number($entry, 'resume.resume_at')).'.' : '';
+        $pausesAt = Html::text($entry, 'pause.status.type') === 'scheduled' ? 'Pauses on '.Html::date(Html::number($entry, 'pause.pause_at')).'.' : '';
+
+        return $resumesAt.$pausesAt === '' ? '' : '<p>'.Html::e(trim("{$pausesAt} {$resumesAt}")).'</p>';
+    }
+
+    /** @param  array<array-key, mixed>  $subscription */
+    private function pauseButtons(Record $session, array $subscription): string
+    {
+        $id = Html::text($subscription, 'id');
+
+        return match (true) {
+            ! $this->isEnabled($session, 'subscription_pause') => '',
+            self::whyNoPause($subscription) === null => '<a class="button" href="?view=pause&amp;subscription='.$id.'">Pause subscription</a>',
+            self::canResume($subscription) => Html::button('Resume now', 'resume', ['subscription' => $id]),
+            Html::text($this->plannedPause($session, $subscription), 'pause.status.type') === 'scheduled' => Html::button('Remove upcoming pause', 'unpause', ['subscription' => $id]),
+            default => '',
+        };
+    }
+
+    /** @param  array<array-key, mixed>  $subscription */
+    private static function canResume(array $subscription): bool
+    {
+        return Html::text($subscription, 'status_details.paused.subscription.type') === 'pause_requested' && Tree::map($subscription, 'pending_update') === [];
+    }
+
+    /** @param  array<array-key, mixed>  $subscription */
+    private function pausePage(Record $session, array $subscription, ?string $problem): Answer
+    {
+        $this->ensureEnabled($session, 'subscription_pause');
+        $why = self::whyNoPause($subscription);
+        if ($why !== null) {
+            throw new Refused($why);
+        }
+        $end = Html::number($subscription, 'items.data.0.current_period_end');
+        $written = Html::problem($problem).'<p>'.Html::e($this->namesOf($session, $subscription)).'</p><p>It pauses on '.Html::e(Html::date($end)).', at the end of what you have paid for.</p>';
+        $durations = $this->durations($session);
+        if ($durations === null) {
+            $written .= '<p>It stays paused until you resume it.</p>';
+        } else {
+            $written .= '<fieldset><legend>For how long?</legend>';
+            foreach ($durations as $place => [$interval, $count]) {
+                $written .= '<label class="choice"><input type="radio" name="duration" value="'.$place.'"'.($place === 0 ? ' checked' : '').'><span>'.Html::e($count === 1 ? "1 {$interval}" : "{$count} {$interval}s").'</span><span>until '.Html::e(Html::date(Price::after($end, $interval, $count))).'</span></label>';
+            }
+            $written .= '</fieldset><p class="soft">On that day we charge your default payment method, and your subscription goes on.</p>';
+        }
+
+        return $this->form($session, 'Pause your subscription', 'pause', Html::hidden(['subscription' => Html::text($subscription, 'id')]).$written, 'Pause subscription');
+    }
+
+    /** @return list<array{string, int}>|null What the customer may choose. Null when a pause has no end. */
+    private function durations(Record $session): ?array
+    {
+        $duration = Tree::map($this->features($session), 'subscription_pause.duration');
+
+        return Html::text($duration, 'type') === 'indefinite' ? null : array_values(array_map(fn (mixed $one): array => [Html::text($one, 'interval'), max(1, Html::number($one, 'interval_count'))], Tree::map($duration, 'interval_options')));
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $subscription
+     * @param  array<array-key, mixed>  $form
+     */
+    private function pause(Record $session, array $subscription, array $form): Answer
+    {
+        $this->ensureEnabled($session, 'subscription_pause');
+        $why = self::whyNoPause($subscription);
+        if ($why !== null) {
+            throw new Refused($why);
+        }
+        $durations = $this->durations($session);
+        $resume = [];
+        if ($durations !== null) {
+            [$interval, $count] = $durations[Html::number($form, 'duration')] ?? throw new Refused('Choose how long it is to be paused.');
+            $resume = ['resume' => [
+                'resume_at' => ['type' => 'duration', 'duration' => ['interval' => $interval, 'interval_count' => $count]],
+                'settings' => ['billing_cycle_anchor' => 'resume_at', 'payment_behavior' => 'resume_on_payment_success', 'proration_behavior' => 'create_prorations'],
+            ]];
+        }
+        $this->ask($session, 'POST /v1/subscription_schedules', ['from_subscription' => Html::text($subscription, 'id'), 'pause_schedules' => [
+            ['pause' => ['pause_at' => ['type' => 'timestamp', 'timestamp' => Html::number($subscription, 'items.data.0.current_period_end')]]] + $resume,
+        ]]);
+
+        return $this->finish($session, 'subscription_pause', 'Your subscription will be paused.');
+    }
+
+    /** @param  array<array-key, mixed>  $subscription */
+    private function dropPause(Record $session, array $subscription): Answer
+    {
+        $this->ensureEnabled($session, 'subscription_pause');
+        if (Html::text($this->plannedPause($session, $subscription), 'pause.status.type') !== 'scheduled') {
+            throw new Refused('There is no pause to remove.');
+        }
+        $schedule = Html::text($subscription, 'schedule');
+        if (count(Tree::map($this->ask($session, 'GET /v1/subscription_schedules/{id}', [], $schedule), 'phases')) === 1) {
+            $this->ask($session, 'POST /v1/subscription_schedules/{id}/release', [], $schedule);
+        } else { // Your application planned more with it.
+            $this->ask($session, 'POST /v1/subscription_schedules/{id}', ['pause_schedules' => ''], $schedule);
+        }
+
+        return $this->home($session, notice: 'Your subscription will not be paused.');
+    }
+
+    /** @param  array<array-key, mixed>  $subscription */
+    private function resume(Record $session, array $subscription): Answer
+    {
+        $this->ensureEnabled($session, 'subscription_pause');
+        if (! self::canResume($subscription)) {
+            throw new Refused('This subscription cannot be resumed here.');
+        }
+        $id = Html::text($subscription, 'id');
+        $key = Html::text($this->plannedPause($session, $subscription), 'key');
+        if ($key === '') {
+            $this->ask($session, 'POST /v1/subscriptions/{id}/resume', ['payment_behavior' => 'resume_on_payment_success'], $id);
+        } else {
+            $this->ask($session, 'POST /v1/subscription_schedules/{id}', ['pause_schedules' => [['key' => $key, 'resume' => ['resume_at' => ['type' => 'now'], 'settings' => ['payment_behavior' => 'resume_on_payment_success']]]]], Html::text($subscription, 'schedule'));
+        }
+
+        return Html::text($this->subscription($session, ['subscription' => $id]), 'status') === 'paused'
+            ? $this->home($session, 'We could not charge your payment method, so your subscription stays paused.')
+            : $this->home($session, notice: 'Your subscription goes on.');
     }
 
     /** What a flow offers to a customer who wants to cancel. */
@@ -411,7 +585,9 @@ final readonly class PortalScreen
         $features = Tree::map($this->features($session), 'subscription_cancel');
         $said = array_filter(['feedback' => Html::text($form, 'feedback'), 'comment' => Html::text($form, 'comment')], fn (string $text): bool => $text !== '');
         $details = $said === [] ? [] : ['cancellation_details' => $said];
-        if (Html::text($features, 'mode') === 'immediately') {
+        if (Html::text($subscription, 'status') === 'paused') {
+            $this->ask($session, 'DELETE /v1/subscriptions/{id}', $details, Html::text($subscription, 'id'));
+        } elseif (Html::text($features, 'mode') === 'immediately') {
             $proration = Html::text($features, 'proration_behavior');
             $this->ask($session, 'DELETE /v1/subscriptions/{id}', $details + ($proration === 'none' ? [] : ['prorate' => 'true', 'invoice_now' => $proration === 'always_invoice' ? 'true' : 'false']), Html::text($subscription, 'id'));
         } else {

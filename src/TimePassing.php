@@ -162,7 +162,7 @@ final class TimePassing implements Deadlines
             ? ($time === $subscription->periodStart || $time >= max($subscription->periodStart, $subscription->now())) && $subscription->announcedEnd !== $subscription->periodEnd
             : $time > max($subscription->periodStart, $subscription->now());
 
-        return ! $renews || ! $isInTime ? null : [$time, function () use ($subscription, $time): void {
+        return ! $renews || ! $isInTime || $this->schedules->stopsBeforeRenewal($subscription) ? null : [$time, function () use ($subscription, $time): void {
             $this->renewals->pass($subscription, $time);
             $subscription->announcedEnd = $subscription->periodEnd;
             $this->renewals->announce($subscription);

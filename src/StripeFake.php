@@ -295,7 +295,7 @@ final class StripeFake
             $checkout,
             $paymentLinks,
             $shippingRates,
-            new CustomerPortal($library, $events, $vault),
+            new CustomerPortal($library, $events, $vault, $billing),
             $schedules,
             $quotes,
             new CreditNotes($library, $billing, $taxRates, $events, $inside),

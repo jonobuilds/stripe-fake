@@ -100,6 +100,15 @@ final class PausingStories
                 $story->timeReaches((int) $schedules->retrieve($id)->pause_schedules[0]->resume?->resume_at + 7200, $id, fn (ScheduleTimes $times) => $times->resumes());
                 ScheduleStories::look($story, 'goes on', $id);
             }),
+            'schedule a pause without an end' => self::story(function (Story $story, Subscription $subscription) {
+                $end = (int) $subscription->items->data[0]->current_period_end;
+                $id = self::schedule($story, $subscription, ['pause' => ['pause_at' => self::at($end)]])->id;
+                self::preview($story, 'before it', $id);
+                $story->timeReaches($end + 3600, $id, fn (ScheduleTimes $times) => $times->pauses());
+                ScheduleStories::look($story, 'paused', $id);
+                self::preview($story, 'in it', $id);
+                $story->tell('goes on', fn () => $story->stripe->subscriptions->resume($subscription->id, ['payment_behavior' => 'resume_on_payment_success']));
+            }),
             'schedule a pause within the month' => self::story(function (Story $story, Subscription $subscription) {
                 $schedules = $story->stripe->subscriptionSchedules;
                 $start = $story->isReal() ? $story->start : time();
