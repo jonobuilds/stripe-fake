@@ -142,6 +142,10 @@ curl http://127.0.0.1:12111/v1/payment_intents -u sk_test_shop: \
 
 The parameter is `payment_method_types` in versions of the API that have no `allowed_payment_method_types`.
 
+In the page, Stripe.js `endive` calls it `allowedPaymentMethodTypes`, and refuses the older `paymentMethodTypes`. The script does too, since 0.14.0. When you name types there and pay with a confirmation token, name them for the payment on your server as well. Stripe refuses the token otherwise.
+
+Without a card in front, the accordion starts closed, so a test clicks the payment method first.
+
 It has [every type that the fake knows](/guide/payment-methods), with the fields that each one needs. A voucher or a QR code opens in a window, where a button pays it at once.
 
 ### Wallets <Badge type="info" text="Since 0.14.0" /> {#wallets}
@@ -221,5 +225,7 @@ The `features` of the account session decide which buttons there are. `setOnExit
 The script never guesses. When your page uses something that it does not have, it throws an `IntegrationError` that names it, and you see it in the console of the browser.
 
 ::: info Compared with Stripe
-The script follows Stripe's documentation and the types of its npm package. It was not compared with the real script payment by payment, so try your form once in Stripe's test mode before you release it.
+Payments and setups by card, the older card elements, IBANs, saved cards, confirmation tokens and Checkout with elements were compared with Stripe.js `endive` in test mode, on 30 December 2026. The rest follows Stripe's documentation and the types of its npm packages: wallets, Link, bank connections, most other payment methods, and the components of Connect. Try your form once in Stripe's test mode before you release it.
+
+A token from the script keeps the name of Stripe's own test token, such as `tok_visa`, where Stripe makes a new ID.
 :::

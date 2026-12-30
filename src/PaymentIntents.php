@@ -96,6 +96,7 @@ final class PaymentIntents implements Deadlines, Endpoints
             automaticPaymentMethods: $shared !== null && ! $params->has('automatic_payment_methods') ? null : AutomaticPaymentMethods::from($params),
             account: $request->account(),
         );
+        $this->tokens->ensureFits($sent, $payment->automaticPaymentMethods);
         $payment->description = $params->string('description');
         $payment->metadata = $params->map('metadata');
         $payment->receiptEmail = $params->string('receipt_email');
@@ -166,6 +167,7 @@ final class PaymentIntents implements Deadlines, Endpoints
             throw StripeError::unexpectedState($payment, $version, 'This PaymentIntent cannot be confirmed because it has no payment method.');
         }
 
+        $this->tokens->ensureFits($sent, $payment->automaticPaymentMethods);
         $shared = $this->sharedTokens->named($params, $payment->account);
         $types = $payment->types->with($params);
         $this->ensureReady($payment, $types, $params);

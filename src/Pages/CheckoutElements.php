@@ -155,7 +155,7 @@ final readonly class CheckoutElements
                 $this->checkout->decline($session->id, $code, $details);
             }
 
-            return ['error' => CardDecline::error($code), 'session' => $this->show($session)];
+            return ['error' => ForBrowser::error(CardDecline::error($code)), 'session' => $this->show($session)];
         }
         $answer = Html::text($asked, 'answer');
         if (($asked['approved'] ?? false) !== true && CardForm::needsApproval($card, $takesMoney)) {
@@ -167,7 +167,7 @@ final readonly class CheckoutElements
                     $this->checkout->refuse($session->id, $way, $details);
                 }
 
-                return ['error' => ['type' => 'invalid_request_error', 'code' => 'payment_intent_authentication_failure', 'message' => 'The payment method failed authentication.'], 'session' => $this->show($session)];
+                return ['error' => ForBrowser::error(['type' => 'invalid_request_error', 'code' => 'payment_intent_authentication_failure']), 'session' => $this->show($session)];
             }
         }
 
@@ -247,29 +247,30 @@ final readonly class CheckoutElements
         return [
             'id' => $session->id,
             'livemode' => false,
-            'businessName' => null,
+            'businessName' => 'stripe-fake', // Stripe has the name of your account here.
             'currency' => $currency,
             'currencyOptions' => $this->currencies($session),
-            'discountAmounts' => $discounts === [] ? null : $discounts,
+            'discountAmounts' => $discounts,
             'email' => Html::text($session->map('customer_details'), 'email') ?: null,
             'lastPaymentError' => null,
             'lineItems' => array_map(fn (Record $line): array => $this->line($line, $money), array_values(array_filter(Tree::map($session->map('line_items'), 'data'), fn (mixed $line): bool => $line instanceof Record))),
             'minorUnitsAmountDivisor' => 10 ** ChargeLimits::places($currency),
+            'paymentMethodDetails' => null,
             'nameCollection' => $session->map('name_collection') === [] ? null : ['individualName' => null, 'businessName' => null],
-            'optionalItems' => $this->optional($session, $money),
             'recurring' => $session->text('mode') === 'subscription' ? $this->recurring($session, $money) : null,
             'savedPaymentMethods' => $this->saved($session),
             'shipping' => array_values(array_map(fn (array $one): array => ['shippingOption' => $one, 'taxAmounts' => null], array_filter($options, fn (array $one): bool => $one['id'] === $chosen)))[0] ?? null,
             'shippingOptions' => $options,
             'status' => $status === 'complete' ? ['type' => 'complete', 'paymentStatus' => $session->text('payment_status')] : ['type' => $status],
             'surcharge' => null,
-            'tax' => ['status' => $tax === 'requires_location_inputs' ? ($session->map('shipping_address_collection') === [] ? 'requires_billing_address' : 'requires_shipping_address') : 'ready'],
+            'tax' => ['automaticTax' => ['addressSource' => null, 'enabled' => $session->map('automatic_tax')['enabled'] ?? false, 'exempt' => null], 'status' => $tax === 'requires_location_inputs' ? ($session->map('shipping_address_collection') === [] ? 'requires_billing_address' : 'requires_shipping_address') : 'ready'],
             'taxAmounts' => $this->shownTaxes($basket->breakdown()['taxes'], $money),
             'taxIdInfo' => null,
             'total' => [
                 'appliedBalance' => $money(0), 'balanceAppliedToNextInvoice' => false, 'discount' => $money($details['amount_discount']), 'shippingRate' => $money($details['amount_shipping']), 'subtotal' => $money($basket->subtotal()),
                 'surcharge' => $money(0), 'taxExclusive' => $money($onTop), 'taxInclusive' => $money($inside), 'total' => $money($basket->total()),
             ],
+            ...array_filter(['optionalItems' => $this->optional($session, $money)]),
             // Only for stripe.js.
             '_ways' => $this->ways($session),
             '_asksForCard' => $status === 'open' && $this->checkout->asksForCard($session->id),
@@ -304,21 +305,19 @@ final readonly class CheckoutElements
             'images' => $product->images ?? [],
             'quantity' => $line->number('quantity'),
             'unitAmount' => $money($price instanceof Price ? (Price::whole($price->amount) ?? $price->total(1)) : 0),
-            'unitAmountDecimal' => null,
+            'unitAmountDecimal' => $price instanceof Price && Price::whole($price->amount) !== null ? $money(Price::whole($price->amount)) : null,
             'unitLabel' => null,
             'subtotal' => $money($line->number('amount_subtotal')),
             'discount' => $money($discount),
             'taxExclusive' => $money($onTop),
             'taxInclusive' => $money($inside),
             'total' => $money($line->number('amount_total')),
-            'discountAmounts' => null,
+            'discountAmounts' => [],
             'taxAmounts' => $this->shownTaxes($taxes, $money),
             'recurring' => $recurring === null ? null : ['interval' => $recurring['interval'], 'intervalCount' => $recurring['interval_count'], 'usageType' => $price->usageType],
             'adjustableQuantity' => self::limits(['enabled' => true] + $line->map('adjustable_quantity'), $line->map('adjustable_quantity') !== []),
             'priceId' => $price instanceof Price ? $price->id : '',
             'isRemovable' => $line->map('adjustable_quantity') !== [] && Html::number($line->map('adjustable_quantity'), 'minimum') === 0,
-            'pricing' => null,
-            'transformQuantity' => null,
         ];
     }
 
@@ -450,9 +449,9 @@ final readonly class CheckoutElements
 
     /**
      * @param  callable(int): array<string, mixed>  $money
-     * @return list<array<string, mixed>>|null
+     * @return list<array<string, mixed>>
      */
-    private function shownTaxes(mixed $taxes, callable $money): ?array
+    private function shownTaxes(mixed $taxes, callable $money): array
     {
         $shown = [];
         foreach (is_array($taxes) ? $taxes : [] as $tax) {
@@ -462,6 +461,6 @@ final readonly class CheckoutElements
             }
         }
 
-        return $shown === [] ? null : $shown;
+        return $shown;
     }
 }

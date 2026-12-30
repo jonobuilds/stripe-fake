@@ -1061,6 +1061,12 @@ final class StripeError extends Exception
         return new self($this->status, [...$this->error, $intent instanceof SetupIntent ? 'setup_intent' : 'payment_intent' => $intent->toArray($version)], $this->storage);
     }
 
+    /** @param  array<string, mixed>  $more */
+    public function with(array $more): self
+    {
+        return new self($this->status, $this->error + $more, $this->storage, $this->headers);
+    }
+
     private function stored(ErrorStorage $storage): self
     {
         return new self($this->status, $this->error, $storage);
