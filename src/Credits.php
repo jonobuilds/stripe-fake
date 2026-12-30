@@ -117,10 +117,11 @@ final readonly class Credits implements Deadlines, Endpoints
     public function apply(Invoice $invoice, int $now): array
     {
         $used = $invoice->sums()->credits;
+        $since = $invoice->subscription?->isClassic() === true ? $invoice->created : $now; // Checked with test clocks in both billing modes on 2026-12-30.
         foreach ($used as $line => $all) {
             foreach ($all as $place => $one) {
                 $this->grantIfDue($one['grant'], PHP_INT_MAX, $now);
-                $all[$place] = ['transaction' => $this->move($one['grant'], 'debit', 'credits_applied', $one['amount'], $now, ['invoice' => $invoice->id, 'invoice_line_item' => $line])->id] + $one;
+                $all[$place] = ['transaction' => $this->move($one['grant'], 'debit', 'credits_applied', $one['amount'], $now, ['invoice' => $invoice->id, 'invoice_line_item' => $line], $since)->id] + $one;
             }
             $used[$line] = $all;
         }

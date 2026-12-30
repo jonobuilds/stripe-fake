@@ -197,6 +197,18 @@ describe('credits', function () {
             ->and(movementsOf($customer))->toBe([['credits_granted', $credit], ['credits_applied', 100 - $total]]);
     })->with(['some of it' => [30, 70, 0], 'all of it' => [250, 0, 150]]);
 
+    it('uses them from the end of the period in the classic billing mode', function (string $mode, int $hours) {
+        $customer = member();
+        $price = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 10, 'recurring' => ['interval' => 'month', 'usage_type' => 'metered', 'meter' => meter()->id], 'product_data' => ['name' => 'Calls']])->id;
+        $id = stripe()->subscriptions->create(['customer' => $customer, 'items' => [['price' => $price]], 'billing_mode' => ['type' => $mode]])->id;
+        used($customer, 10);
+        credit($customer, 30);
+        $this->fake->subscription($id)->renews();
+        $movement = stripe()->billing->creditBalanceTransactions->all(['customer' => $customer])->data[0];
+
+        expect($movement->created - $movement->effective_at)->toBe($hours * HOUR);
+    })->with([['classic', 1], ['flexible', 0]])->skip(Version::isBefore('2025-06-30.basil'), 'It has no billing modes yet.');
+
     it('shows them on a preview without using them', function () {
         [$id, $customer] = calls();
         credit($customer, 30);
