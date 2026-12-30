@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use JonoBuilds\StripeFake\Clock;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
@@ -708,4 +709,15 @@ it('sends the events of a test clock in real time, as Stripe does', function () 
     stripe()->testHelpers->testClocks->advance($clock->id, ['frozen_time' => time() + 32 * DAY]);
 
     expect(json_decode($this->fake->lastEvent('invoice.paid')->payload, true)['created'])->toBeLessThan(time() + DAY);
+});
+
+it('happens at one moment, even when the real clock ticks meanwhile', function () {
+    [$before, $after] = Clock::atOnce(function (): array {
+        $before = Clock::now();
+        usleep(1_050_000);
+
+        return [$before, Clock::now()];
+    });
+
+    expect($after)->toBe($before)->and(Clock::now())->toBeGreaterThan($before);
 });

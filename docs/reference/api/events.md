@@ -105,7 +105,7 @@ $stripe->webhooksHaveVersion('2025-03-31.basil');
 public function webhooksHaveVersion(string $version): void
 ```
 
-Events have that version from now on. One that the fake does not support **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception).
+Events have that version from now on. It can go back to 2017-04-06, further than the versions that your application can make its requests with. One that the fake does not support **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception).
 
 ## WebhookEvent {#webhook-event}
 

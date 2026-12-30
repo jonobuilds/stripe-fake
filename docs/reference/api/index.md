@@ -68,6 +68,7 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | Method | What it does |
 | --- | --- |
 | [`timePasses()`](./later#time-passes) | Time goes by, and everything that is due happens. |
+| [`hasDelays()`](./later#has-delays) | Search, usage and payments are behind, as at Stripe. |
 | [`timeRuns()`](./later#time-runs) and [`timeStops()`](./later#time-stops) | Time passes by itself, also faster. |
 | [`timeStartsAt()`](./later#time-starts-at) and [`timeFollows()`](./later#time-follows) | The test takes place on a fixed day, or by the clock of your application. |
 | [`retriesPayments()`](./subscriptions#retries-payments) and [`retriesPaymentsAfter()`](./subscriptions#retries-payments-after) | How often your account retries a failed payment. |
@@ -110,6 +111,7 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | [`connectedAccount()`](./connect#connected-account) | The owner of an account finishes onboarding or disconnects. |
 | [`hasFinancialAccount()`](./v2#has-financial-account) | A financial account to pay other people from. |
 | [`hasExchangeRate()`](./v2#has-exchange-rate) | The rate for payouts that change the currency. |
+| [`hasPayoutFee()`](./v2#has-payout-fee) | What Stripe charges for a payout. |
 | [`payoutIntent()`](./v2#payout-intent), [`outboundPayment()`](./v2#outbound-payment) and [`inboundTransfer()`](./v2#inbound-transfer) | What the bank does with money in and out of it. |
 | [`catalogueImport()`](./v2#catalogue-import) | What Stripe finds in an import file. |
 | [`claimableSandbox()`](./v2#claimable-sandbox) | What a user does with a sandbox. |

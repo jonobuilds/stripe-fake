@@ -66,6 +66,30 @@ final class Clock
         $this->standsAt = max($this->read(), $time);
     }
 
+    /**
+     * Something happens at one moment, even when the real clock ticks meanwhile.
+     *
+     * @template T
+     *
+     * @param  Closure(): T  $what
+     * @return T
+     */
+    public static function atOnce(Closure $what): mixed
+    {
+        $clock = self::$current;
+        if ($clock === null || $clock->standsAt !== null) {
+            return $what();
+        }
+        $now = $clock->standsAt = $clock->read();
+        try {
+            return $what();
+        } finally {
+            if ($clock->standsAt === $now) {
+                $clock->standsAt = null;
+            }
+        }
+    }
+
     /** Time has passed, and goes on from here. */
     public function goOn(): void
     {
