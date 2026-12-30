@@ -90,8 +90,14 @@ final class Charge
 
     private ?string $transferGroup;
 
-    /** What your platform keeps of it. */
+    /** What your platform keeps of it, or of the first of several captures. */
     public ?Record $fee = null;
+
+    /** @var list<Record> What your platform keeps of each capture. */
+    public array $fees = [];
+
+    /** @var list<Record> What each capture passed on. */
+    public array $transfers = [];
 
     /** What passed its money on to a connected account. */
     public ?Record $transfer = null;
@@ -167,7 +173,7 @@ final class Charge
         $this->mayIncrease = $isHeld && ($card->type() === PaymentTypes::PRESENT
             ? $payment->types->mayIncreaseOnReader()
             : $payment->types->mayIncrease() && TestCards::mayIncrease($card));
-        $this->showsMulticapture = $payment->types->mayCaptureAgain() && $failure === null && $card->type() === PaymentTypes::CARD && $card->testCard !== TestCards::ONLY_ONE_CAPTURE;
+        $this->showsMulticapture = $payment->types->mayCaptureAgain() && $failure === null && $card->type() === PaymentTypes::CARD && $card->testCard !== TestCards::ONLY_ONE_CAPTURE && ! $payment->isCapturedOnce;
         $this->mayCaptureAgain = $this->showsMulticapture && $isHeld; // Otherwise "you can't perform multiple captures because the PaymentIntent is automatically captured in full"
         $this->mayTakeMore = $payment->types->mayOvercapture() && $isHeld && TestCards::mayOvercapture($card);
         $this->isAvailable = $card->testCard === 'pm_card_bypassPending' || $card->testCard === 'pm_card_bypassPendingInternational';

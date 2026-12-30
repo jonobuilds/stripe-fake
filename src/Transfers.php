@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 
 /**
  * Money that your platform sends to connected accounts, and takes back.
@@ -65,12 +64,17 @@ final readonly class Transfers implements Endpoints
                 fn (Record $transfer): int => $transfer->text('source_transaction') === $charge->id ? $transfer->number('amount') : 0,
                 $this->library->records('transfer', $request->account()),
             ));
-            if ($currency !== $charge->payment->currency) {
-                throw StripeError::rule("The currency of the transfer has to be the one of its charge, {$charge->payment->currency}.", 'source_transaction');
+            // What the balance got for it, which is in another currency when settlesIn() converts.
+            $received = $this->library->record('balance_transaction', $charge->balanceTransaction, $request->account());
+            $isConverted = ($received?->text('currency') ?? $charge->payment->currency) !== $charge->payment->currency;
+            $settled = $isConverted ? (string) $received?->text('currency') : $charge->payment->currency;
+            $all = $isConverted && $received !== null ? $received->number('amount') : $charge->payment->amountReceived;
+            if ($currency !== $settled) {
+                throw StripeError::rule("The currency of the transfer has to be the one of its charge, {$settled}.", 'source_transaction');
             }
-            $amount ??= $charge->payment->amountReceived - $sent;
-            if ($amount < 1 || $sent + $amount > $charge->payment->amountReceived) {
-                throw StripeError::rule("The transfers of a charge cannot be more than its amount. Of {$charge->id}, ".($charge->payment->amountReceived - $sent).' is left.', 'source_transaction');
+            $amount ??= $all - $sent;
+            if ($amount < 1 || $sent + $amount > $all) {
+                throw StripeError::rule("The transfers of a charge cannot be more than its amount. Of {$charge->id}, ".($all - $sent).' is left.', 'source_transaction');
             }
         }
         $transfer = $this->send($amount, $currency, $destination, $request->account(), $charge, $text('transfer_group'));
@@ -101,11 +105,14 @@ final readonly class Transfers implements Endpoints
      *
      * @link https://docs.stripe.com/connect/separate-charges-and-transfers#transfer-availability
      */
-    public function send(int $amount, string $currency, string $destination, ?string $account, ?Charge $charge, ?string $group = null, int $fee = 0): Record
+    public function send(int $amount, string $currency, string $destination, ?string $account, ?Charge $charge, ?string $group = null, int $fee = 0, ?string $settles = null): Record
     {
-        if ($account === null && Settlement::rate($currency) !== null) {
-            throw UnsupportedRequest::detail('POST', '/v1/transfers', "a transfer in {$currency}, which settlesIn() converts");
-        }
+        $theirs = $this->currencyOf($destination) ?? $currency;
+        $fee = Settlement::exchange($fee, $currency, $theirs);
+        // The money of a payment is converted before it is passed on. A transfer of your own is in a currency that the balance has.
+        $settles ??= $charge !== null && $account === null && $charge->payment->currency === $currency && Settlement::rate($currency) !== null ? Settlement::currency() : $currency;
+        $amount = Settlement::exchange($amount, $currency, $settles);
+        $currency = $settles;
         if ($charge !== null) {
             // Only a group that Stripe makes up is also that of the payment. Checked in Stripe test mode on 2026-12-29.
             if ($group === null) {
@@ -138,9 +145,16 @@ final readonly class Transfers implements Endpoints
         $this->library->add($transfer);
         $this->library->add(new Record('received_payment', $payment->id, $destination, ['payment' => $payment]));
         $this->balance->add((string) $transfer->text('balance_transaction'), 'transfer', $transfer->id, -$amount, $currency, null, $account, $isAvailable);
-        $this->balance->add($payment->balanceTransaction, 'payment', $payment->id, $amount, $currency, null, $destination, $isAvailable, $fee);
+        $this->balance->add($payment->balanceTransaction, 'payment', $payment->id, Settlement::exchange($amount, $currency, $theirs), $theirs, null, $destination, $isAvailable, $fee)
+            ->values['exchange_rate'] = Settlement::between($currency, $theirs);
 
         return $transfer;
+    }
+
+    /** The currency that settlesIn() converts the money of a connected account to. */
+    public function currencyOf(string $account): ?string
+    {
+        return Settlement::isOn() ? $this->library->onAnyAccount('account', $account)?->text('default_currency') : null;
     }
 
     /** The connected account hears of its payment as well. Checked in Stripe test mode on 2026-12-29. */
@@ -207,7 +221,7 @@ final readonly class Transfers implements Endpoints
         }
         $destination = $transfer->text('destination');
         $account = $destination === null ? null : $this->library->onAnyAccount('account', $destination);
-        if ($account?->is('has_no_reserves') === true && $this->balance->in((string) $transfer->text('currency'), 'available', $destination) < $amount) {
+        if ($account?->is('has_no_reserves') === true && $this->balance->in($this->currencyOf($account->id) ?? (string) $transfer->text('currency'), 'available', $destination) < Settlement::exchange($amount, (string) $transfer->text('currency'), $this->currencyOf($account->id) ?? (string) $transfer->text('currency'))) {
             throw StripeError::tooLittleBalance();
         }
         $reversal = $this->reverse($transfer, $amount, null, is_array($given['metadata'] ?? null) ? $given['metadata'] : []);
@@ -258,7 +272,9 @@ final readonly class Transfers implements Endpoints
             'status' => 'succeeded',
             'transfer_reversal' => $reversal->id,
         ]));
-        $this->balance->add((string) $returned->text('balance_transaction'), 'payment_refund', $returned->id, -$amount, $currency, 'REFUND FOR PAYMENT', $returned->account, true, reported: 'refund');
+        $theirs = $this->currencyOf((string) $returned->account) ?? $currency;
+        $this->balance->add((string) $returned->text('balance_transaction'), 'payment_refund', $returned->id, -Settlement::exchange($amount, $currency, $theirs), $theirs, 'REFUND FOR PAYMENT', $returned->account, true, reported: 'refund')
+            ->values['exchange_rate'] = Settlement::between($currency, $theirs);
         $list = is_array($before['reversals'] ?? null) ? $before['reversals'] : [];
         $previous = [
             'amount_reversed' => $before['amount_reversed'],

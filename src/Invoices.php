@@ -385,7 +385,7 @@ final readonly class Invoices implements Deadlines, Endpoints
         if ($mandate !== null && $mandate !== $card->mandate) {
             throw StripeError::refusedValue("The mandate {$mandate} does not belong to this payment method.", 'mandate');
         }
-        if ($card->type() === PaymentTypes::ACSS && $mandate === null) { // Checked in Stripe test mode on 2026-12-30.
+        if ($card->type() === PaymentTypes::ACSS && $mandate === null && ! $card->paysBills) { // Checked in Stripe test mode on 2026-12-30.
             $invoice->isAttempted = $invoice->missedMandate = true;
             $this->announceFailure($invoice, $before);
             $this->billing->markDelinquent($invoice, true);
@@ -398,6 +398,7 @@ final readonly class Invoices implements Deadlines, Endpoints
         if (! $isWaiting) {
             $payment->setupFutureUsage = $isOffSession ? null : $payment->setupFutureUsage;
             $card->isUsed = true;
+            $payment->types = $payment->types->adding($card->type());
             $this->payments->useForInvoice($payment, $card);
             $isLost = $this->payments->charge($payment, $isOffSession, null, $params, isByStripe: true);
             $this->events->payment($payment);
@@ -477,9 +478,7 @@ final readonly class Invoices implements Deadlines, Endpoints
             throw StripeError::billingRule("The payment method {$id} is not attached to the customer of this invoice.", 'payment_method');
         }
 
-        if ($card->type() !== PaymentTypes::ACSS) {
-            PaymentIntents::ensurePaysInvoices($card, $params);
-        }
+        PaymentIntents::ensurePaysInvoices($card, $params);
 
         return $card;
     }

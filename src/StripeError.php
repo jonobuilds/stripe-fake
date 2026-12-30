@@ -899,6 +899,13 @@ final class StripeError extends Exception
             ->stored(ErrorStorage::Undocumented);
     }
 
+    /** Checked in Stripe test mode on 2026-12-30. */
+    public static function notConfirmedForBilling(): self
+    {
+        return self::invalidRequest(400, 'billing_invalid_mandate', 'Stripe charges this acss_debit account for subscriptions only after a payment of a subscription was confirmed with its mandate. Use payment_behavior=default_incomplete, and confirm the first payment.')
+            ->stored(ErrorStorage::Undocumented);
+    }
+
     /** Neither a code nor a param. Checked in Stripe test mode on 2026-12-28. */
     public static function directChargesEnded(string $instead): self
     {

@@ -447,7 +447,8 @@ final readonly class Disputes implements Deadlines, Endpoints
         $id = Id::make('txn');
         $first = $dispute->map('balance_transactions')[0] ?? null;
         $isBack = $amount > 0 && $first instanceof Record;
-        $this->balance->move($isBack ? 'return' : 'dispute', $id, 'adjustment', $dispute->id, $amount, (string) $dispute->text('currency'), $description, $dispute->account, $isAvailable, reported: $amount < 0 ? 'dispute' : 'dispute_reversal', earlier: $earlier, undoes: $isBack ? $first->id : null);
+        $charge = $this->library->find('charge', (string) $dispute->text('charge'), $dispute->account);
+        $this->balance->move($isBack ? 'return' : 'dispute', $id, 'adjustment', $dispute->id, $amount, (string) $dispute->text('currency'), $description, $dispute->account, $isAvailable, reported: $amount < 0 ? 'dispute' : 'dispute_reversal', earlier: $earlier, undoes: $isBack ? $first->id : null, settles: $charge instanceof Charge ? $charge->payment->settlesIn : null);
         $transaction = $this->library->record('balance_transaction', $id, $dispute->account);
         $dispute->values['balance_transactions'] = [...$dispute->map('balance_transactions'), $transaction];
     }

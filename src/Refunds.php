@@ -222,7 +222,7 @@ final class Refunds implements Deadlines, Endpoints
             }
             $earlier += $other->payment === $refund->payment && $other->counts() ? $other->amount : 0;
         }
-        $this->balance->move('refund', $refund->balanceTransaction, 'refund', $refund->id, -$refund->amount, $refund->payment->currency, $refund->about(), $refund->payment->account, $charge->isAvailable, earlier: $earlier);
+        $this->balance->move('refund', $refund->balanceTransaction, 'refund', $refund->id, -$refund->amount, $refund->payment->currency, $refund->about(), $refund->payment->account, $charge->isAvailable, earlier: $earlier, settles: $refund->payment->settlesIn);
     }
 
     /**

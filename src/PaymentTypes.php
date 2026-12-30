@@ -243,6 +243,12 @@ final readonly class PaymentTypes
             : throw StripeError::refusedValue("The payment method is of type {$type}, but this takes ".implode(', ', $this->types).' only.'); // Checked in Stripe test mode on 2026-12-28.
     }
 
+    /** With a type that somebody who pays an invoice chose, whatever the invoice names. Checked in Stripe test mode on 2026-12-30. */
+    public function adding(string $type): self
+    {
+        return in_array($type, $this->types, true) ? $this : new self([...$this->types, $type], $this->namedBy, $this->wanted, $this->allowed);
+    }
+
     public static function isTaken(string $type, string $currency): bool
     {
         $currencies = self::currencies($type);
@@ -436,14 +442,34 @@ final readonly class PaymentTypes
         if (! $given->has('mandate_options')) {
             return $wanted;
         }
-        $mandate = $given->nested('mandate_options', ['interval_description', 'payment_schedule', 'transaction_type']);
+        $mandate = $given->nested('mandate_options', ['custom_mandate_url', 'default_for', 'interval_description', 'payment_schedule', 'transaction_type']);
+        $url = array_filter(['custom_mandate_url' => $mandate->string('custom_mandate_url')]);
+        if ($mandate->isEmpty('default_for')) {
+            throw StripeError::emptyParameter($mandate->name('default_for'));
+        }
+        if ($mandate->has('default_for')) {
+            $products = $mandate->strings('default_for');
+            foreach ($products as $place => $product) {
+                if (! in_array($product, ['invoice', 'subscription'], true)) {
+                    throw StripeError::refusedValue('default_for takes invoice and subscription.', $mandate->name('default_for')."[{$place}]");
+                }
+            }
+            if ($mandate->has('interval_description') || $mandate->has('payment_schedule')) {
+                throw StripeError::refusedValue('Stripe chooses the interval_description and the payment_schedule of a mandate with default_for.');
+            }
+            if (count(array_unique($products)) < 2) {
+                throw StripeError::refusedValue('default_for takes subscription and invoice only together.');
+            }
+
+            return [...$wanted, 'mandate_options' => $url + ['default_for' => $products, 'interval_description' => null, 'payment_schedule' => null, 'transaction_type' => $mandate->oneOf('transaction_type', ['business', 'personal'])]];
+        }
         $schedule = $mandate->oneOf('payment_schedule', ['combined', 'interval', 'sporadic']) ?? throw StripeError::refusedValue('A mandate for acss_debit needs a payment_schedule.');
         $interval = $mandate->string('interval_description');
         if ($interval === null && $schedule !== 'sporadic') {
             throw StripeError::refusedValue("A mandate with the payment_schedule {$schedule} needs an interval_description.");
         }
 
-        return [...$wanted, 'mandate_options' => ['interval_description' => $interval, 'payment_schedule' => $schedule, 'transaction_type' => $mandate->oneOf('transaction_type', ['business', 'personal'])]];
+        return [...$wanted, 'mandate_options' => $url + ['interval_description' => $interval, 'payment_schedule' => $schedule, 'transaction_type' => $mandate->oneOf('transaction_type', ['business', 'personal'])]];
     }
 
     /**

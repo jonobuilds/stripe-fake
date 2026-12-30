@@ -34,7 +34,7 @@ final readonly class Renewals
     /** The card that Stripe charges: that of the subscription, or else the default card of the customer. */
     public function card(Subscription $subscription): ?PaymentMethod
     {
-        return $this->vault->card($subscription->defaultPaymentMethod ?? $this->customer($subscription)->defaultPaymentMethod);
+        return $this->vault->payer($subscription->defaultPaymentMethod ?? $this->customer($subscription)->defaultPaymentMethod);
     }
 
     /** What the customer has to pay for the next period. */
@@ -181,7 +181,8 @@ final readonly class Renewals
             return;
         }
         $this->giveUpSetup($subscription);
-        $this->payments->forInvoice($invoice, $this->card($subscription), isOffSession: true);
+        $card = $this->card($subscription);
+        $this->payments->forInvoice($invoice, $card !== null && PaymentTypes::isTaken($card->type(), $invoice->currency) ? $card : null, isOffSession: true);
         $this->events->record('invoice.finalized', $invoice);
         if ($invoice->isSent()) {
             $this->events->changed('invoice.updated', $draft, $invoice);
@@ -376,7 +377,8 @@ final readonly class Renewals
     private function charge(Invoice $invoice, Invoice $before, ?PlannedOutcome $chosen): bool
     {
         $card = $this->card($this->subscription($invoice));
-        if ($card === null || $invoice->payment === null) {
+        // A bank account that does not take the currency counts as an attempt, which leaves no charge and no error. Checked in Stripe test mode on 2026-12-30.
+        if ($card === null || $invoice->payment === null || ! PaymentTypes::isTaken($card->type(), $invoice->currency)) {
             return false;
         }
         $hasReachedBank = $this->payments->collect($invoice->payment, $card, $chosen);

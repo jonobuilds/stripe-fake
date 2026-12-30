@@ -87,6 +87,33 @@ final class Settlement
             : throw new StripeFakeException("settlesIn('".self::$currency."') has no exchange rate for {$currency}. Add one, or null when your account keeps {$currency}.");
     }
 
+    /** Whether the test named a currency with settlesIn(). */
+    public static function isOn(): bool
+    {
+        return self::$currency !== null;
+    }
+
+    /**
+     * The rate between two currencies, through the one of your account. Null when nothing is converted.
+     *
+     * @link https://docs.stripe.com/connect/currencies/fx-quotes-api
+     */
+    public static function between(string $from, string $to): ?float
+    {
+        if (self::$currency === null || $from === $to) {
+            return null;
+        }
+        $worth = fn (string $currency): float => $currency === self::$currency ? 1.0 : self::rate($currency)
+            ?? throw new StripeFakeException("settlesIn('".self::$currency."') says that your account keeps {$currency}, so there is no exchange rate between {$from} and {$to}. Add one.");
+
+        return $worth($from) / $worth($to);
+    }
+
+    public static function exchange(int $amount, string $from, string $to): int
+    {
+        return (int) round($amount * (self::between($from, $to) ?? 1));
+    }
+
     public static function convert(int $amount, string $currency): int
     {
         $rate = self::rate($currency);

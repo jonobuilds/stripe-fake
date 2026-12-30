@@ -411,7 +411,7 @@ final readonly class PlanChanges
         if ($invoice->amountDue() === 0) {
             $invoice->pay();
         } else {
-            $card = $this->vault->card($subscription->defaultPaymentMethod ?? $customer->defaultPaymentMethod);
+            $card = $this->vault->payer($subscription->defaultPaymentMethod ?? $customer->defaultPaymentMethod);
             if ($card !== null && PaymentTypes::isDebit($card->type()) && $change->payment === 'pending_if_incomplete') {
                 $undo();
 
@@ -425,7 +425,7 @@ final readonly class PlanChanges
                 $this->events->payment($payment);
                 $undo();
 
-                throw StripeError::noCardToCharge();
+                throw $this->vault->card($subscription->defaultPaymentMethod ?? $customer->defaultPaymentMethod) === null ? StripeError::noCardToCharge() : StripeError::notConfirmedForBilling();
             }
             if ($card !== null && $change->payment !== 'default_incomplete') {
                 $isLost = $this->payments->charge($payment, $change->isOffSession, null, $params, isByStripe: true);

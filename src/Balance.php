@@ -73,8 +73,9 @@ final readonly class Balance implements Deadlines, Endpoints
      * @param  int  $earlier  What has moved of the same payment in this direction before, so that all parts together come to the whole.
      * @param  string|null  $undoes  The ID of the transaction that it takes back.
      * @param  int  $applicationFee  What your platform keeps on a connected account.
+     * @param  string|null  $settles  The currency that it is converted to, when that is not the one of your account.
      */
-    public function move(string $what, string $id, string $type, string $source, int $amount, string $currency, ?string $description, ?string $account, bool $isAvailable = false, ?string $reported = null, int $earlier = 0, ?string $undoes = null, int $applicationFee = 0): void
+    public function move(string $what, string $id, string $type, string $source, int $amount, string $currency, ?string $description, ?string $account, bool $isAvailable = false, ?string $reported = null, int $earlier = 0, ?string $undoes = null, int $applicationFee = 0, ?string $settles = null): void
     {
         if ($account !== null) { // Its currency and its fees are its own.
             $this->add($id, $type, $source, $amount, $currency, $description, $account, $isAvailable, $applicationFee, $reported);
@@ -82,10 +83,11 @@ final readonly class Balance implements Deadlines, Endpoints
             return;
         }
         $undone = $undoes === null ? null : $this->library->record('balance_transaction', $undoes, null);
-        $rate = $undone === null ? Settlement::rate($currency) : $undone->values['exchange_rate'] ?? null;
-        $into = $undone?->text('currency') ?? ($rate === null ? $currency : Settlement::currency());
+        $given = $settles === null ? Settlement::rate($currency) : Settlement::between($currency, $settles);
+        $rate = $undone === null ? $given : $undone->values['exchange_rate'] ?? null;
+        $into = $undone?->text('currency') ?? $settles ?? ($rate === null ? $currency : Settlement::currency());
         $converted = $undone === null
-            ? ($amount <=> 0) * (Settlement::convert($earlier + abs($amount), $currency) - Settlement::convert($earlier, $currency))
+            ? ($amount <=> 0) * ((int) round(($earlier + abs($amount)) * ($given ?? 1)) - (int) round($earlier * ($given ?? 1)))
             : -$undone->number('amount');
         $fees = match ($what) {
             'payment' => Settlement::ofPayment($converted, $rate !== null),

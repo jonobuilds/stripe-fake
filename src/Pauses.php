@@ -89,7 +89,7 @@ final readonly class Pauses
 
             return;
         }
-        $card = $this->vault->card($subscription->defaultPaymentMethod ?? $customer->defaultPaymentMethod);
+        $card = $this->vault->payer($subscription->defaultPaymentMethod ?? $customer->defaultPaymentMethod);
         $this->payments->forInvoice($invoice, $card, isOffSession: false);
     }
 }

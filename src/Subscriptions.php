@@ -604,6 +604,23 @@ final readonly class Subscriptions implements Endpoints
             $this->events->payment($payment);
             PaymentIntents::ensureCurrency($card, $invoice->currency);
         }
+        // Stripe takes debits in Canada by itself after your application has confirmed one for a subscription. Checked in Stripe test mode on 2026-12-30.
+        if ($card?->type() === PaymentTypes::ACSS && ! $card->paysBills) {
+            $isTried = $behaviour !== 'default_incomplete';
+            $payment = $this->payments->forInvoice($invoice, null, $isOffSession || $isTried);
+            $payment->types = $payment->types->including(PaymentTypes::ACSS);
+            if ($behaviour === 'error_if_incomplete') {
+                $payment->invoice = null;
+                $payment->cancel('failed_invoice');
+                $this->events->payment($payment);
+
+                throw StripeError::notConfirmedForBilling();
+            }
+            $invoice->isAttempted = $invoice->isCollecting = $isTried;
+            $this->announceStart($subscription, $invoice, $customer);
+
+            return new Response(200, $subscription->toArray($version));
+        }
         $payment = $this->payments->forInvoice($invoice, $card, $isOffSession);
         if ($behaviour === 'default_incomplete' || $card === null) {
             $this->announceStart($subscription, $invoice, $customer);
@@ -865,7 +882,7 @@ final readonly class Subscriptions implements Endpoints
     public static function ensureTypes(array $types, bool $isSent, Parameters $settings, Parameters $params): void
     {
         foreach ($types as $place => $type) {
-            if ($type === PaymentTypes::CARD || RedirectMethods::paysSubscriptions($type) || (PaymentTypes::isDebit($type) && $type !== PaymentTypes::ACSS) || ($isSent && ($type === PaymentTypes::CASH || RedirectMethods::paysOnlySent($type)))) {
+            if ($type === PaymentTypes::CARD || RedirectMethods::paysSubscriptions($type) || PaymentTypes::isDebit($type) || ($isSent && ($type === PaymentTypes::CASH || RedirectMethods::paysOnlySent($type)))) {
                 continue;
             }
             $name = $settings->name('payment_method_types');

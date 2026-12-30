@@ -178,10 +178,7 @@ final class Events
     public function payment(PaymentIntent $payment): void
     {
         $this->announcePayment($payment);
-        [$following, $this->following] = [$this->following, []];
-        foreach ($following as $announce) {
-            $announce();
-        }
+        $this->follow();
         if ($this->afterPayment !== null) {
             ($this->afterPayment)($payment);
         }
@@ -196,6 +193,15 @@ final class Events
     public function following(Closure $announce): void
     {
         $this->following[] = $announce;
+    }
+
+    /** Records what following() has kept. */
+    public function follow(): void
+    {
+        [$following, $this->following] = [$this->following, []];
+        foreach ($following as $announce) {
+            $announce();
+        }
     }
 
     private function announcePayment(PaymentIntent $payment): void

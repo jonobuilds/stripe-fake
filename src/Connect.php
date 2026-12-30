@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
-
 /**
  * What the payments of a platform do with the money of connected accounts.
  *
@@ -40,22 +38,24 @@ final readonly class Connect
     {
         $terms = $payment->terms;
         // "we cap the application fee at the captured amount"
-        $fee = $terms->fee === null ? 0 : min($terms->fee, $amount);
+        $fee = $terms->fee === null ? 0 : min(self::left($payment, $terms->fee, $charge->fees), $amount);
         $isDirect = $terms->destination === null && $payment->account !== null;
-        if ($payment->account === null && $terms->destination !== null && Settlement::rate($payment->currency) !== null) {
-            throw new UnsupportedRequest("stripe-fake does not support a payment with transfer_data in {$payment->currency}, which settlesIn() converts. Connected accounts have a currency of their own.");
-        }
-        $this->balance->move('payment', $isAnother ? Id::make('txn') : $charge->balanceTransaction, PaymentTypes::isCard($charge->type()) ? 'charge' : 'payment', $charge->id, $amount + ($release->amount ?? 0), $payment->currency, $charge->description, $payment->account, $charge->isAvailable, earlier: $isAnother ? $payment->amountReceived - $amount : 0, applicationFee: $isDirect ? $fee : 0);
+        // "Stripe converts the charge from the presentment currency to the connected account's settlement currency", or else to that of your platform.
+        $payment->settlesIn = $payment->account === null && $terms->onBehalfOf !== null ? $this->transfers->currencyOf($terms->onBehalfOf) : null;
+        $this->balance->move('payment', $isAnother ? Id::make('txn') : $charge->balanceTransaction, PaymentTypes::isCard($charge->type()) ? 'charge' : 'payment', $charge->id, $amount + ($release->amount ?? 0), $payment->currency, $charge->description, $payment->account, $charge->isAvailable, earlier: $isAnother ? $payment->amountReceived - $amount : 0, applicationFee: $isDirect ? $fee : 0, settles: $payment->settlesIn);
         if ($release !== null) {
-            $this->balance->move('release', $release->balanceTransaction, 'refund', $release->id, -$release->amount, $payment->currency, $release->about(), $payment->account, $charge->isAvailable, reported: 'partial_capture_reversal');
+            $this->balance->move('release', $release->balanceTransaction, 'refund', $release->id, -$release->amount, $payment->currency, $release->about(), $payment->account, $charge->isAvailable, reported: 'partial_capture_reversal', settles: $payment->settlesIn);
         }
         if ($isDirect && $fee > 0) {
-            $charge->fee = $this->fees->take($fee, $payment->currency, (string) $payment->account, $charge->id, null, $charge->isAvailable);
+            $charge->fees[] = $this->fees->take($fee, $payment->currency, (string) $payment->account, $charge->id, null, $charge->isAvailable);
+            $charge->fee ??= $charge->fees[0];
         }
-        if ($terms->destination === null) {
+        $passed = min($terms->amount === null ? $amount : self::left($payment, $terms->amount, $charge->transfers), $amount);
+        if ($terms->destination === null || ($passed === 0 && $charge->transfers !== [])) {
             return;
         }
-        $transfer = $charge->transfer = $this->transfers->send(min($terms->amount ?? $amount, $amount), $payment->currency, $terms->destination, $payment->account, $charge, fee: $fee);
+        $transfer = $charge->transfers[] = $this->transfers->send($passed, $payment->currency, $terms->destination, $payment->account, $charge, fee: $fee, settles: $payment->settlesIn);
+        $charge->transfer ??= $transfer;
         // Checked in Stripe test mode on 2026-12-29, for each capture method.
         if ($payment->captureFor($charge->type()) === 'automatic_async') {
             $this->events->following(fn () => $this->transfers->announce($transfer));
@@ -64,13 +64,24 @@ final readonly class Connect
         }
         if ($fee > 0) {
             $received = (string) $transfer->text('destination_payment');
-            $charge->fee = $this->fees->take($fee, $payment->currency, $terms->destination, $received, $charge->id, $charge->isAvailable);
+            $taken = $charge->fees[] = $this->fees->take($fee, $payment->currency, $terms->destination, $received, $charge->id, $charge->isAvailable);
+            $charge->fee ??= $taken;
             $shown = $this->library->record('received_payment', $received, $terms->destination)?->values['payment'] ?? null;
             if ($shown instanceof ReceivedPayment) {
-                $shown->fee = $charge->fee->id;
+                $shown->fee = $taken->id;
                 $shown->feeAmount = $fee;
             }
         }
+    }
+
+    /**
+     * What was agreed on before the first of several captures counts once, for all of them. What a capture names is its own.
+     *
+     * @param  list<Record>  $earlier
+     */
+    private static function left(PaymentIntent $payment, int $agreed, array $earlier): int
+    {
+        return $payment->sharesEachCapture !== null ? $agreed : max(0, $agreed - array_sum(array_map(fn (Record $record): int => $record->number('amount'), $earlier)));
     }
 
     /**
@@ -80,7 +91,7 @@ final readonly class Connect
      */
     public function takeBack(PaymentIntent $payment, Charge $charge): void
     {
-        $this->balance->move('payment', $charge->balanceTransaction, 'payment', $charge->id, $payment->amount, $payment->currency, $charge->description, $payment->account);
+        $this->balance->move('payment', $charge->balanceTransaction, 'payment', $charge->id, $payment->amount, $payment->currency, $charge->description, $payment->account, settles: $payment->settlesIn);
         $charge->failureBalanceTransaction = Id::make('txn');
         $this->balance->move('failure', $charge->failureBalanceTransaction, 'payment_failure_refund', $charge->id, -$payment->amount, $payment->currency, "Funds reversed due to payment {$charge->id} failed", $payment->account, reported: 'charge_failure', undoes: $charge->balanceTransaction);
     }
@@ -119,13 +130,26 @@ final readonly class Connect
         $problem = match (true) {
             $isPartial && $isRefundingFee => 'a partial refund with refund_application_fee',
             $isPartial && $isReversing => 'a partial refund with reverse_transfer',
-            $isRefundingFee && $charge->fee?->number('amount_refunded') > 0 => 'refund_application_fee after a part of the fee was refunded',
-            $isReversing && $charge->transfer?->number('amount_reversed') > 0 => 'reverse_transfer after a part of the transfer was reversed',
+            $isRefundingFee && self::hasGiven($charge->fees, 'amount_refunded') => 'refund_application_fee after a part of the fee was refunded',
+            $isReversing && self::hasGiven($charge->transfers, 'amount_reversed') => 'reverse_transfer after a part of the transfer was reversed',
             default => null,
         };
         if ($problem !== null) {
             throw StripeError::rule("Stripe does not support {$problem}, for a payment with multicapture.");
         }
+    }
+
+    /**
+     * Whether a part of these went back, and not only all of what came from earlier captures.
+     *
+     * @param  list<Record>  $records
+     */
+    private static function hasGiven(array $records, string $returned): bool
+    {
+        $isOver = fn (Record $record): bool => $record->number('amount') > 0 && $record->number($returned) === $record->number('amount');
+
+        return array_filter($records, fn (Record $record): bool => $record->number($returned) > 0 && ! $isOver($record)) !== []
+            || ($records !== [] && array_filter($records, $isOver) === $records);
     }
 
     /**
@@ -135,14 +159,15 @@ final readonly class Connect
      */
     public function giveBack(Refund $refund, Charge $charge, int $total, bool $isLast, bool $isReversing, bool $isRefundingFee): void
     {
-        if ($isReversing && $charge->transfer !== null) {
-            $amount = ApplicationFees::share($charge->transfer->number('amount'), $charge->transfer->number('amount_reversed'), $refund->amount, $total, $isLast);
+        foreach ($isReversing ? $charge->transfers : [] as $transfer) {
+            $amount = ApplicationFees::share($transfer->number('amount'), $transfer->number('amount_reversed'), $refund->amount, $total, $isLast);
             if ($amount > 0) {
-                $refund->transferReversal = $this->transfers->reverse($charge->transfer, $amount, $refund)->id;
+                $reversal = $this->transfers->reverse($transfer, $amount, $refund)->id;
+                $refund->transferReversal ??= $reversal;
             }
         }
-        if ($isRefundingFee && $charge->fee !== null) {
-            $this->fees->refundPart($charge->fee, $refund->amount, $total, $isLast);
+        foreach ($isRefundingFee ? $charge->fees : [] as $fee) {
+            $this->fees->refundPart($fee, $refund->amount, $total, $isLast);
         }
     }
 }

@@ -62,10 +62,24 @@ final readonly class ApplicationFees implements Endpoints
             ),
         ];
         $this->library->add($fee);
-        $this->balance->add((string) $fee->text('balance_transaction'), 'application_fee', $fee->id, $amount, $currency, null, null, $isAvailable, reported: 'platform_earning');
+        $theirs = $this->currencyOf($fee);
+        $this->balance->add((string) $fee->text('balance_transaction'), 'application_fee', $fee->id, Settlement::exchange($amount, $currency, $theirs), $theirs, null, null, $isAvailable, reported: 'platform_earning')
+            ->values['exchange_rate'] = Settlement::between($currency, $theirs);
         $this->events->following(fn () => $this->events->record('application_fee.created', $fee, new stdClass));
 
         return $fee;
+    }
+
+    /**
+     * "The platform receives the application fee in the connected account's settlement currency."
+     *
+     * @link https://docs.stripe.com/connect/currencies/fx-quotes-api#destination-charges-without-on-behalf-of
+     */
+    private function currencyOf(Record $fee): string
+    {
+        $isPassedOn = Settlement::isOn() && $fee->text('originating_transaction') !== null;
+
+        return ($isPassedOn ? $this->library->onAnyAccount('account', (string) $fee->text('account'))?->text('default_currency') : null) ?? (string) $fee->text('currency');
     }
 
     public function ofCharge(string $charge): ?Record
@@ -147,8 +161,10 @@ final readonly class ApplicationFees implements Endpoints
         if ($amount > 0) {
             // Checked in Stripe test mode on 2026-12-29, on both accounts.
             $charge = (string) $fee->text('charge');
-            $this->balance->add((string) $refund->text('balance_transaction'), 'application_fee_refund', $fee->id, -$amount, $currency, 'REFUND FOR APPLICATION FEE', null, true, reported: 'platform_earning_refund');
-            $this->balance->add(Id::make('txn'), 'adjustment', $charge, $amount, $currency, "Application fee refund for {$charge}", $fee->text('account'), true, reported: 'fee');
+            $theirs = $this->currencyOf($fee);
+            $part = Settlement::exchange($amount, $currency, $theirs);
+            $this->balance->add((string) $refund->text('balance_transaction'), 'application_fee_refund', $fee->id, -$part, $theirs, 'REFUND FOR APPLICATION FEE', null, true, reported: 'platform_earning_refund');
+            $this->balance->add(Id::make('txn'), 'adjustment', $charge, $part, $theirs, "Application fee refund for {$charge}", $fee->text('account'), true, reported: 'fee');
         }
         $this->events->record('application_fee.refunded', $fee); // Without previous_attributes, and also for a refund of nothing.
 

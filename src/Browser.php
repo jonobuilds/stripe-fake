@@ -173,9 +173,6 @@ final readonly class Browser
         if (RedirectMethods::isRefused($chosen)) {
             throw new StripeFakeException("Stripe has discontinued {$chosen}, so the customer cannot pay with it any more.");
         }
-        if ($payment->invoice !== null && TestBankAccounts::isKnown($chosen) && TestBankAccounts::type($chosen) === PaymentTypes::ACSS) {
-            throw new StripeFakeException('stripe-fake does not support paying an invoice by acss_debit.');
-        }
         try {
             $this->payments->useMethod($payment, $method);
         } catch (StripeError $error) {

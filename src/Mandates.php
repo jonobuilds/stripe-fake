@@ -93,7 +93,12 @@ final readonly class Mandates implements Endpoints
             PaymentTypes::SEPA => ['reference' => $isOfTestAccount ? "Test payment method from {$method->testCard}" : $reference, 'url' => $url],
             PaymentTypes::BACS => ['display_name' => null, 'network_status' => 'accepted', 'reference' => $reference, 'revocation_reason' => null, 'service_user_number' => null, 'url' => $url],
             PaymentTypes::AU_BECS => ['url' => $url],
-            PaymentTypes::ACSS => array_intersect_key($options, ['default_for' => 1]) + ['interval_description' => $options['interval_description'] ?? null, 'payment_schedule' => $options['payment_schedule'] ?? null, 'transaction_type' => $options['transaction_type'] ?? null],
+            PaymentTypes::ACSS => isset($options['default_for']) ? [
+                'default_for' => $options['default_for'],
+                'interval_description' => 'when issued invoices become due | quand les factures émises arrivent à échéance',
+                'payment_schedule' => 'combined',
+                'transaction_type' => $options['transaction_type'] ?? null,
+            ] : ['interval_description' => $options['interval_description'] ?? null, 'payment_schedule' => $options['payment_schedule'] ?? null, 'transaction_type' => $options['transaction_type'] ?? null],
             'paypal' => ['billing_agreement_id' => $method->isApproved ? 'B-'.$reference : null, 'payer_id' => null],
             'payto' => [
                 'amount' => $options['amount'] ?? null,

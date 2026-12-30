@@ -44,6 +44,9 @@ final class PaymentMethod
     /** What the customer agreed to when it was saved. */
     public ?string $mandate = null;
 
+    /** Whether the customer has agreed to the debits of later invoices too, so that Stripe takes them by itself. For Canada. */
+    public bool $paysBills = false;
+
     /** The most that a payment without the customer may take, when the mandate has a limit that Stripe keeps to. */
     public ?int $mandateLimit = null;
 

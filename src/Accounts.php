@@ -283,6 +283,12 @@ final class Accounts implements Endpoints
         return $this->library->onAnyAccount('platform', 'platform') ?? $this->library->add(new Record('platform', 'platform', null, ['account' => 'acct_'.substr(Id::make(''), 1, 16)]));
     }
 
+    /** Where an account is. Your own one is in the United States. */
+    public function countryOf(?string $account): string
+    {
+        return $account === null ? 'US' : $this->library->onAnyAccount('account', $account)?->text('country') ?? 'US';
+    }
+
     /** Your own account. It leaves out what only your platform sees of a connected one. Checked in Stripe test mode on 2026-12-28. */
     private function platform(): Record
     {

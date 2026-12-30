@@ -127,6 +127,7 @@ final class PaymentIntents implements Deadlines, Endpoints
 
         $payment->customer = $this->vault->customerFrom($params, $payment->account);
         $payment->setupFutureUsage = $this->futureUsage($params);
+        self::refuseSetupOptions($params);
         $payment->types = PaymentTypes::read($params, PaymentTypes::known());
         $payment->types->ensureFor($params, $currency, $payment->captureMethod, $payment->customer);
         $payment->types->ensureSaves($payment->setupFutureUsage);
@@ -330,8 +331,12 @@ final class PaymentIntents implements Deadlines, Endpoints
     /** With the types and options that a later request names. Checked in Stripe test mode on 2026-12-30. */
     private function typesNamed(PaymentIntent $payment, Parameters $params): PaymentTypes
     {
+        self::refuseSetupOptions($params);
         if (PaymentTypes::parameter($params) === null) {
             return $payment->types->with($params);
+        }
+        if ($payment->invoice !== null) {
+            throw StripeError::refusedValue('The payment of an invoice takes its types from the invoice, and not from '.PaymentTypes::parameter($params).'.');
         }
         $types = PaymentTypes::read($params, PaymentTypes::known())->remembering($payment->types)->with($params);
         $type = $this->typeIn($payment, $params);
@@ -340,6 +345,16 @@ final class PaymentIntents implements Deadlines, Endpoints
         }
 
         return $types;
+    }
+
+    /** Only a SetupIntent can ask for a mandate for later invoices. Checked in Stripe test mode on 2026-12-30. */
+    private static function refuseSetupOptions(Parameters $params): void
+    {
+        $canadian = $params->map('payment_method_options')[PaymentTypes::ACSS] ?? null;
+        $mandate = is_array($canadian) ? $canadian['mandate_options'] ?? null : null;
+        if (is_array($mandate) && isset($mandate['default_for'])) {
+            throw StripeError::unknownParameter('default_for');
+        }
     }
 
     /** What can still change depends on the status. Checked in Stripe test mode on 2026-12-30. */
@@ -379,9 +394,6 @@ final class PaymentIntents implements Deadlines, Endpoints
         }
         if (in_array($payment->status, ['succeeded', 'canceled'], true)) {
             throw StripeError::unexpectedState($payment, $version, "This PaymentIntent cannot be canceled because its status is {$payment->status}.");
-        }
-        if ($payment->amountReceived > 0) {
-            throw $params->unsupported('cancelling a payment after a part of it was captured');
         }
         $funded = $payment->amountFunded;
         if ($funded > 0) {
@@ -565,21 +577,15 @@ final class PaymentIntents implements Deadlines, Endpoints
                 ? 'with '.TestCards::details($card->testCard)[0].', which only some businesses can use.'
                 : 'without capture_method=manual.'));
         }
-        if ($card->type() === PaymentTypes::CARD && $payment->types->mayOvercapture() && ($payment->captureMethod !== 'manual' || $payment->types->mayCaptureAgain())) {
-            throw new UnsupportedRequest('stripe-fake does not support payment_method_options[card][request_overcapture] '.($payment->captureMethod === 'manual' ? 'together with request_multicapture.' : 'without capture_method=manual.'));
+        if ($card->type() === PaymentTypes::CARD && $payment->types->mayOvercapture() && $payment->captureMethod !== 'manual') {
+            throw new UnsupportedRequest('stripe-fake does not support payment_method_options[card][request_overcapture] without capture_method=manual.');
         }
         if ($payment->captureMethod !== 'manual' || ! $payment->types->mayCaptureAgain() || $card->type() !== PaymentTypes::CARD) {
             return;
         }
-        $brand = TestCards::details($card->testCard)[0];
-        $problem = match (true) {
-            in_array($brand, ['jcb', 'unionpay'], true) => "with {$brand}, which depends on your country",
-            $this->events->version()->isBefore(ApiVersion::March2025) => 'before API version 2025-03-31.basil, where Stripe also makes a refund for what is left',
-            default => null,
-        };
-        if ($problem !== null) {
-            throw new UnsupportedRequest("stripe-fake does not support payment_method_options[card][request_multicapture] {$problem}.");
-        }
+        // "CUP multicapture is only available in the United States. JCB multicapture is only available in the United States, Canada, Australia, and New Zealand."
+        $countries = ['jcb' => ['US', 'CA', 'AU', 'NZ'], 'unionpay' => ['US']][TestCards::details($card->testCard)[0]] ?? null;
+        $payment->isCapturedOnce = $countries !== null && ! in_array($this->connect->accounts->countryOf($payment->account), $countries, true);
     }
 
     /** The customer has confirmed, but the money takes days to arrive. */
@@ -617,17 +623,15 @@ final class PaymentIntents implements Deadlines, Endpoints
         }
         $isFinal = ! $params->has('final_capture') || $params->boolean('final_capture');
         // "If you performed at least one capture and want to release the remaining uncaptured funds, set the amount to 0"
-        $releasesTheRest = $given === '0' && $isFinal && $payment->amountReceived > 0;
+        $releasesTheRest = ($given === '0' || ($given === null && $payment->amountCapturable === 0)) && $isFinal && $payment->amountReceived > 0;
         if ($given !== null && ! $releasesTheRest && ! Parameters::isAmount($given)) {
             throw StripeError::badCaptureAmount($given, $payment, $version);
         }
         $amount = $given === null ? $payment->amountCapturable : (int) $given;
-        $most = $isOneOfSeveral ? $payment->amountCapturable : max($payment->amountCapturable, $payment->latestCharge?->mostCapturable() ?? 0);
+        $isPart = $isOneOfSeveral && (! $isFinal || $payment->amountReceived > 0); // Several take at most "the full amount of the PaymentIntent".
+        $most = $isPart ? $payment->amountCapturable : max($payment->amountCapturable, $payment->latestCharge?->mostCapturable() ?? 0);
         if ($amount > $most) {
             throw StripeError::captureTooLarge($amount, $most, $payment, $version);
-        }
-        if ($isOneOfSeveral && ! $releasesTheRest && (! $isFinal || $payment->amountReceived > 0) && ChargeLimits::isTooSmall($amount, $payment->currency)) {
-            throw $params->unsupported("a part of {$amount} {$payment->currency}, because Stripe does not document whether its smallest charge also limits each of several captures,");
         }
         if (! $releasesTheRest) {
             $this->ensureChargeable($amount, $payment->currency, $params, $payment->account, fn (StripeError $error): StripeError => $error->about($payment, $version));
@@ -637,9 +641,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         if (! $isFinal && $payment->captures >= self::CAPTURES) { // "Stripe allows up to 50 non-final captures for a single PaymentIntent."
             throw StripeError::refusedValue('A payment takes at most '.self::CAPTURES.' captures with final_capture=false, and then a last one.')->about($payment, $version);
         }
-        if ($isOneOfSeveral) {
-            $this->ensureCaptureAgain($payment, $amount, $isFinal, $terms, $params);
-        }
+        $share = $isOneOfSeveral && ! $releasesTheRest ? $this->shareOf($payment, $params, $version) : null;
 
         $planned = $this->captures->take();
         if ($planned?->outcome === Outcome::IsRejected) {
@@ -651,6 +653,10 @@ final class PaymentIntents implements Deadlines, Endpoints
 
         $payment->mergeMetadata($metadata);
         $payment->terms = $terms;
+        $payment->sharesEachCapture ??= $share;
+        if ($isOneOfSeveral && $amount > $payment->amount) {
+            $payment->overcapture($amount);
+        }
         if ($isOneOfSeveral) {
             $this->takePart($payment, $amount, $isFinal);
         } else {
@@ -687,17 +693,23 @@ final class PaymentIntents implements Deadlines, Endpoints
         $this->events->payment($payment);
     }
 
-    /** What the documentation of multicapture does not describe. */
-    private function ensureCaptureAgain(PaymentIntent $payment, int $amount, bool $isFinal, ConnectTerms $terms, Parameters $params): void
+    /**
+     * "Setting application_fee_amount or transfer_data[amount] on the first capture makes it required for all subsequent captures."
+     *
+     * @link https://docs.stripe.com/payments/multicapture#connect
+     */
+    private function shareOf(PaymentIntent $payment, Parameters $params, ApiVersion $version): ?string
     {
-        $problem = match (true) {
-            (! $isFinal || $payment->amountReceived > 0) && ($terms->fee !== null || $terms->destination !== null) => 'several captures of a payment with application_fee_amount or transfer_data',
-            ! $isFinal && $amount === $payment->amountCapturable => 'final_capture=false when nothing is left to capture',
+        $named = match (true) {
+            $params->has('application_fee_amount') => 'application_fee_amount',
+            isset($params->map('transfer_data')['amount']) => 'transfer_data[amount]',
             default => null,
         };
-        if ($problem !== null) {
-            throw $params->unsupported($problem);
+        if ($payment->sharesEachCapture !== null && $named !== $payment->sharesEachCapture) {
+            throw StripeError::missingParameter($payment->sharesEachCapture)->about($payment, $version);
         }
+
+        return $named;
     }
 
     /**
@@ -709,11 +721,21 @@ final class PaymentIntents implements Deadlines, Endpoints
     {
         $charge = $payment->latestCharge;
         $before = $payment->amountCapturable;
+        // In older versions Stripe also makes a refund for what is left, as after a single capture.
+        $isReleased = $isFinal && $this->events->version()->isBefore(ApiVersion::March2025);
         if ($amount > 0 && $charge !== null) {
             $payment->capturePart($amount);
             $charge->wasCaptured();
             $this->captured[] = new Capture($payment->id, $amount, $payment->currency, $payment->account);
-            $this->connect->pass($payment, $charge, $amount, isAnother: $payment->captures > 1);
+        }
+        if ($isReleased) {
+            $payment->capture($payment->amountReceived);
+        }
+        $release = $isReleased ? $this->release($payment) : null;
+        if (($amount > 0 || $release !== null) && $charge !== null) {
+            $this->connect->pass($payment, $charge, $amount, $release, isAnother: $payment->captures > 1);
+        }
+        if ($amount > 0) {
             $this->events->charge($payment); // "We send a charge.updated webhook each time you capture a payment."
         }
         if ($isFinal) {
@@ -722,6 +744,8 @@ final class PaymentIntents implements Deadlines, Endpoints
         $this->events->record('payment_intent.amount_capturable_updated', $payment, ['amount_capturable' => $before]); // "on every capture"
         if ($isFinal) {
             $this->events->payment($payment);
+        } else {
+            $this->events->follow();
         }
     }
 
@@ -863,10 +887,11 @@ final class PaymentIntents implements Deadlines, Endpoints
 
     public function useForInvoice(PaymentIntent $payment, PaymentMethod $card): void
     {
-        $this->ensureFits($payment, $card);
+        self::ensureCurrency($card, $payment->currency);
         $card->isUsed = true;
         $payment->types = $payment->types->including($card->type());
         $payment->paymentMethod = $card->id;
+        $payment->mandate = $card->type() === PaymentTypes::ACSS ? $card->mandate : null;
         $payment->status = 'requires_confirmation';
     }
 
@@ -879,16 +904,6 @@ final class PaymentIntents implements Deadlines, Endpoints
             } catch (StripeError $error) {
                 throw StripeError::refusedValue($error->getMessage(), 'currency');
             }
-        }
-    }
-
-    /** What Stripe does with such a bank account when it renews a subscription by itself was not compared. */
-    private function ensureFits(PaymentIntent $payment, PaymentMethod $card): void
-    {
-        try {
-            PaymentTypes::ensureTakes($card->type(), $payment->currency, $payment->captureMethod);
-        } catch (StripeError $error) {
-            throw new UnsupportedRequest("stripe-fake does not support an invoice in {$payment->currency} for the payment method {$card->id}. {$error->getMessage()}");
         }
     }
 
@@ -1335,6 +1350,11 @@ final class PaymentIntents implements Deadlines, Endpoints
         $usage = $payment->setupFutureUsage ?? ($payment->invoice !== null && RedirectMethods::paysSubscriptions($card?->type() ?? '') ? 'off_session' : null); // Whoever approves the first payment by PayPal agrees to the next.
         if ($usage !== null && $card?->generatedAccount === null) {
             $this->vault->save($payment->paymentMethod, $usage, $payment->customer);
+            if ($card?->type() === PaymentTypes::ACSS && $payment->invoice?->subscription !== null) {
+                // "The customer only needs to acknowledge the mandate terms once": https://docs.stripe.com/billing/subscriptions/acss-debit
+                $card->mandate ??= $payment->mandate ?? $payment->latestCharge?->mandate;
+                $card->paysBills = true;
+            }
             if ($card !== null && $usage === 'off_session') {
                 $card->mandateLimit = RedirectMethods::limit($card->type(), $payment->types->wantedFor($card->type()));
                 $card->isMandateFixed = RedirectMethods::isFixed($card->type(), $payment->types->wantedFor($card->type()));
@@ -1398,9 +1418,6 @@ final class PaymentIntents implements Deadlines, Endpoints
                 if (! RedirectMethods::isKnown($method->type()) || $payment->setupFutureUsage !== null) { // An invoice that was sent can be paid in more ways.
                     self::ensurePaysInvoices($method, $params);
                 }
-                if ($method->isUnverified()) {
-                    throw $params->unsupported('paying an invoice from a bank account that waits for microdeposits');
-                }
             }
             $types = $payment->types->including($method->type());
             PaymentTypes::ensureTakes($method->type(), $payment->currency, $payment->captureMethod);
@@ -1427,7 +1444,7 @@ final class PaymentIntents implements Deadlines, Endpoints
     public static function ensurePaysInvoices(PaymentMethod $method, Parameters $params): void
     {
         $type = $method->type();
-        if ($type !== PaymentTypes::CARD && ! RedirectMethods::paysSubscriptions($type) && (! PaymentTypes::isDebit($type) || $type === PaymentTypes::ACSS)) {
+        if ($type !== PaymentTypes::CARD && ! RedirectMethods::paysSubscriptions($type) && ! PaymentTypes::isDebit($type)) {
             throw $params->unsupported("paying an invoice with a payment method of type {$method->type()}");
         }
     }

@@ -66,6 +66,18 @@ final class Vault
         return $id === null ? null : $this->cards[$id] ?? null;
     }
 
+    /**
+     * What Stripe charges by itself for a subscription. A debit in Canada needs a mandate that was made for that.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/acss-debit
+     */
+    public function payer(?string $id): ?PaymentMethod
+    {
+        $method = $this->card($id);
+
+        return $method?->type() === PaymentTypes::ACSS && ! $method->paysBills ? null : $method;
+    }
+
     /** @return array<string, PaymentMethod> By ID, oldest first. */
     public function cards(?string $account): array
     {

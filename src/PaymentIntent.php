@@ -44,6 +44,15 @@ final class PaymentIntent
     /** The mandate that a request named. */
     public ?string $mandate = null;
 
+    /** Whether the network of its card has no multicapture where your account is. */
+    public bool $isCapturedOnce = false;
+
+    /** Whether each capture names its own application_fee_amount or transfer_data[amount]. */
+    public ?string $sharesEachCapture = null;
+
+    /** The currency of the connected account that it is made for with on_behalf_of, when settlesIn() converts. */
+    public ?string $settlesIn = null;
+
     /** Since when it waits for a bank transfer. */
     public ?int $waitsSince = null;
 
