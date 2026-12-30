@@ -72,7 +72,7 @@ final class OpenApi
             }
         }
         $object = self::withoutLinked($object, $kind, $faults);
-        $object = self::withoutChaps($object);
+        $object = self::withoutUnlistedTransfers($object);
         $schema = ($object['deleted'] ?? false) === true ? "deleted_{$kind}" : $kind;
         if ($schema === 'financial_connections.session' && Version::isBefore('2023-10-16')) { // Stripe takes and shows transactions here too. Checked in Stripe test mode on 2026-12-29.
             $object['prefetch'] = array_values(array_diff($object['prefetch'] ?? [], ['transactions']));
@@ -88,18 +88,22 @@ final class OpenApi
 
     /**
      * Stripe names this network in every API version, but the specifications before 2026-07-29.dahlia do not list it. Checked in Stripe test
-     * mode on 2026-12-28.
+     * mode on 2026-12-28. The first specification also lacks the ways to send euros and dollars, which Stripe names there too. Checked on
+     * 2026-12-30.
      *
      * @param  array<array-key, mixed>  $values
      * @return array<array-key, mixed>
      */
-    private static function withoutChaps(array $values): array
+    private static function withoutUnlistedTransfers(array $values): array
     {
+        $isFirst = Version::isBefore('2023-10-16');
+        $unlisted = ['chaps', ...($isFirst ? ['ach', 'domestic_wire_us', 'swift'] : [])];
         foreach ($values as $name => $value) {
             $values[$name] = match (true) {
                 ! is_array($value) => $value,
-                $name === 'supported_networks' && Version::isBefore('2026-07-29.dahlia') => array_values(array_diff($value, ['chaps'])),
-                default => self::withoutChaps($value),
+                $name === 'supported_networks' && Version::isBefore('2026-07-29.dahlia') => array_values(array_diff($value, $unlisted)),
+                $name === 'financial_addresses' && $isFirst => self::withoutUnlistedTransfers(array_values(array_filter($value, fn (mixed $address): bool => ! in_array($address['type'] ?? null, ['aba', 'swift'], true)))),
+                default => self::withoutUnlistedTransfers($value),
             };
         }
 
