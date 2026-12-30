@@ -42,14 +42,8 @@ final class Accounts implements Endpoints
         'errors' => [], 'eventually_due' => [], 'past_due' => [], 'pending_verification' => [],
     ];
 
-    /** The currency of each country that does not use the euro. */
-    private const CURRENCIES = [
-        'AE' => 'aed', 'AU' => 'aud', 'BG' => 'bgn', 'BR' => 'brl', 'CA' => 'cad', 'CH' => 'chf', 'CZ' => 'czk', 'DK' => 'dkk', 'GB' => 'gbp',
-        'GI' => 'gbp', 'HK' => 'hkd', 'HU' => 'huf', 'IN' => 'inr', 'JP' => 'jpy', 'LI' => 'chf', 'MX' => 'mxn', 'MY' => 'myr', 'NO' => 'nok',
-        'NZ' => 'nzd', 'PL' => 'pln', 'RO' => 'ron', 'SE' => 'sek', 'SG' => 'sgd', 'TH' => 'thb', 'US' => 'usd',
-    ];
-
-    private const EURO = ['AT', 'BE', 'CY', 'DE', 'EE', 'ES', 'FI', 'FR', 'GR', 'HR', 'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PT', 'SI', 'SK'];
+    /** @var array<string, string>|null */
+    private static ?array $currencies = null;
 
     /** @var (Closure(Record, Closure(): void): void)|null */
     private ?Closure $around = null;
@@ -372,7 +366,7 @@ final class Accounts implements Endpoints
             'charges_enabled' => false,
             'controller' => ['type' => 'account'],
             'country' => $country,
-            'default_currency' => self::CURRENCIES[$country] ?? (in_array($country, self::EURO, true) ? 'eur' : throw StripeError::refusedValue("The fake does not know the currency of an account in {$country}. Send default_currency.", 'country')),
+            'default_currency' => self::currencyOf($country) ?? throw StripeError::unsupportedCountry($country),
             'details_submitted' => false,
             'email' => null,
             'future_requirements' => self::NOTHING_NEEDED,
@@ -698,7 +692,7 @@ final class Accounts implements Endpoints
     /** @return list<string> Those whose currency the fake knows. */
     public static function countries(): array
     {
-        $countries = [...array_keys(self::CURRENCIES), ...self::EURO];
+        $countries = array_keys(self::currencies());
         sort($countries);
 
         return $countries;
@@ -753,14 +747,26 @@ final class Accounts implements Endpoints
         $this->refresh($account);
     }
 
+    /** @return array<string, string> */
+    private static function currencies(): array
+    {
+        if (self::$currencies === null) {
+            /** @var array<string, string> $currencies */
+            $currencies = require __DIR__.'/account-countries.php';
+            self::$currencies = $currencies;
+        }
+
+        return self::$currencies;
+    }
+
     public static function currencyOf(string $country): ?string
     {
-        return self::CURRENCIES[$country] ?? (in_array($country, self::EURO, true) ? 'eur' : null);
+        return self::currencies()[$country] ?? null;
     }
 
     public static function knowsCountry(string $country): bool
     {
-        return isset(self::CURRENCIES[$country]) || in_array($country, self::EURO, true);
+        return isset(self::currencies()[$country]);
     }
 
     /** @link https://docs.stripe.com/api/accounts/unreject */

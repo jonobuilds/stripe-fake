@@ -594,4 +594,17 @@ describe('one account in v1 and v2', function () {
             ->and(array_column(belowV2('get', '/v2/core/accounts', options: $as)['data'], 'id'))->toBe([$own])
             ->and(array_column(belowV2('get', '/v2/core/accounts')['data'], 'id'))->toBe([$id]);
     });
+
+    // Checked in Stripe test mode on 2026-12-30.
+    it('knows the countries that an account can be in', function () {
+        $make = fn (string $country, array $configuration = ['merchant' => ['capabilities' => ['card_payments' => ['requested' => true]]]]): array => belowV2('post', '/v2/core/accounts', ['identity' => ['country' => $country], 'configuration' => $configuration, 'include' => ['defaults']] + businessBelowV2(['defaults' => ['responsibilities' => ['losses_collector' => 'application']]]));
+
+        expect($make('KR')['defaults']['currency'])->toBe('krw')
+            ->and($make('KE')['defaults']['currency'])->toBe('usdc')
+            ->and(errorBelowV2(fn () => $make('RU')))->toBe([400, null, 'Error: v2 Account creation with configuration.merchant is currently unavailable in RU for your platform.'])
+            ->and(errorBelowV2(fn () => $make('RU', ['recipient' => ['capabilities' => ['stripe_balance' => ['stripe_transfers' => ['requested' => true]]]]]))[2])->toContain('stripe_transfers is currently unavailable in RU')
+            ->and(errorBelowV2(fn () => $make('MD'))[1])->toBe('cross_border_connected_account_creation_not_allowed')
+            ->and(errorBelowV2(fn () => $make('xx'))[2])->toContain('identity.country: Country must be a valid ISO 3166-1 alpha-2 country code.')
+            ->and(thrownBy(fn () => stripe()->accounts->create(['type' => 'custom', 'country' => 'RU']))->getStripeCode())->toBe('country_unsupported');
+    });
 });

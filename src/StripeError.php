@@ -160,6 +160,19 @@ final class StripeError extends Exception
     }
 
     /** An account below /v2 that only is a customer, on /v1. Checked in Stripe test mode on 2026-12-29. */
+    public static function crossBorder(string $country): self
+    {
+        $message = "Connected accounts in {$country} cannot be created by platforms in US. Please contact us via https://support.stripe.com/contact if you need further assistance.";
+
+        return self::belowV2(400, 'cross_border_connected_account_creation_not_allowed', $message, ['doc_url' => 'https://support.stripe.com/contact', 'user_message' => $message]);
+    }
+
+    /** Checked in Stripe test mode on 2026-12-30. */
+    public static function unsupportedCountry(string $country): self
+    {
+        return self::invalidRequest(400, 'country_unsupported', "{$country} is not currently supported by Stripe.", 'country');
+    }
+
     public static function onlyClosedBelowV2(): self
     {
         return self::invalidRequest(400, null, 'This Merchant is linked to a v2 Account with additional Configurations, and must be closed by the v2/core/accounts/:id/close endpoint.');

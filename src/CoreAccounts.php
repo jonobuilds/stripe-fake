@@ -437,7 +437,7 @@ final class CoreAccounts implements Endpoints
         }
         $isOnlyPaidOut = $applied === ['recipient'] && ! $isPaid && PayoutCountries::find((string) (is_string($country) ? $country : '')) !== null;
         if (is_string($country) && ! Accounts::knowsCountry($country) && ! $isOnlyPaidOut) {
-            throw UnsupportedRequest::detail($request->method, $request->path, "an account in {$country}");
+            throw self::unavailable($country, $isMerchant ? 'v2 Account creation with configuration.merchant' : 'configuration.recipient.capabilities.stripe_balance.stripe_transfers');
         }
         if ($isPaid && ! $isMerchant && Tree::get($account, 'defaults.responsibilities.losses_collector') === 'stripe') {
             throw StripeError::invalidFields(['defaults.responsibilities.losses_collector' => 'Losses collector can only be "application" for the set of configurations this account has.']);
@@ -452,6 +452,16 @@ final class CoreAccounts implements Endpoints
         if (Tree::get($request->params, 'identity.attestations.terms_of_service.account') !== null && ($isMerchant || $isPaid) && self::collector($account) === 'stripe') {
             throw StripeError::belowV2(400, 'tos_acceptance_on_behalf_not_allowed', 'You cannot accept the Terms of Service on behalf of accounts where requirement collection is owned by Stripe.');
         }
+    }
+
+    /** Checked in Stripe test mode on 2026-12-30 for every country, with a platform in the United States. */
+    private static function unavailable(string $country, string $what): StripeError
+    {
+        return match (true) {
+            preg_match('/^[A-Z]{2}$/', $country) !== 1, in_array($country, ['XX', 'QZ'], true) => StripeError::invalidFields(['identity.country' => 'Country must be a valid ISO 3166-1 alpha-2 country code.']),
+            $country === 'MD' => StripeError::crossBorder($country),
+            default => StripeError::belowV2(400, null, "Error: {$what} is currently unavailable in {$country} for your platform."),
+        };
     }
 
     /**
