@@ -50,6 +50,7 @@ final class StripeFake
         private readonly Payouts $payouts,
         private readonly AutomaticPayouts $automaticPayouts,
         private readonly TopUps $topUps,
+        private readonly ThreeDSecureAuthentications $authentications,
         private readonly SharedPaymentTokens $sharedTokens,
         private readonly Disputes $disputes,
         private readonly Tax $tax,
@@ -156,6 +157,7 @@ final class StripeFake
         $flows = new TreasuryFlows($library, $events, $treasury);
         $payouts = new Payouts($library, $events, $balance, $treasury, $flows);
         $automaticPayouts = new AutomaticPayouts($library, $balance, $payouts);
+        $authentications = new ThreeDSecureAuthentications($library, $events, $vault);
         $topUps = new TopUps($library, $events, $balance, $treasury, $flows);
         $issuedMoney = new IssuedMoney($library, $balance, $treasury, $flows);
         $tokens = new ConfirmationTokens($library, $vault);
@@ -313,6 +315,7 @@ final class StripeFake
             $fees,
             $payouts,
             $topUps,
+            $authentications,
             $disputes,
             new Charges($library, $events),
             new InvoicePayments($library),
@@ -355,6 +358,7 @@ final class StripeFake
             $payouts,
             $automaticPayouts,
             $topUps,
+            $authentications,
             $sharedTokens,
             $disputes,
             $tax,
@@ -380,7 +384,7 @@ final class StripeFake
             $reports,
             $files,
             new Outbox($library, $events, $thinEvents),
-            new Pages($library, $billing, $checkout, $paymentLinks, $paymentIntents, $setupIntents, $events, $inside, new Onboarding($library, $accounts, $coreAccounts, $inside, $events), $accounts, $exchangeRates, $mandates),
+            new Pages($library, $billing, $checkout, $paymentLinks, $paymentIntents, $setupIntents, $events, $inside, new Onboarding($library, $accounts, $coreAccounts, $inside, $events), $accounts, $exchangeRates, $mandates, $authentications),
             new StripeJs($library, $vault, $paymentIntents, $setupIntents, $inside, new CheckoutElements($library, $checkout), $connections, $identity, $events),
             $calendar,
             $delays,
@@ -748,6 +752,12 @@ final class StripeFake
     public function browserSetup(string $setupIntent): BrowserSetup
     {
         return new BrowserSetup($this->setupIntents, $setupIntent);
+    }
+
+    /** What the customer does on the page of their bank, for 3D Secure without a payment. */
+    public function browserAuthentication(string $authentication): BrowserAuthentication
+    {
+        return new BrowserAuthentication($this->authentications, $authentication);
     }
 
     /**
