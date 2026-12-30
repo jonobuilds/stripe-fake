@@ -74,6 +74,7 @@ final class StripeFake
         private readonly FinancialConnections $connections,
         private readonly Reports $reports,
         private readonly Files $files,
+        private readonly PaymentRecords $paymentRecords,
         private readonly Outbox $outbox,
         private readonly Pages $pages,
         private readonly StripeJs $stripeJs,
@@ -164,7 +165,10 @@ final class StripeFake
         $paymentIntents = new PaymentIntents($vault, $events, $billing, $connect, $tokens, $cash, $sharedTokens, $delays);
         $setupIntents = new SetupIntents($vault, $events, $billing, $library, $tokens, $accounts);
         $disputes = new Disputes($library, $events, $balance, $paymentIntents);
-        $events->afterPayment = $disputes->follow(...);
+        $events->afterPayment = function (PaymentIntent $payment) use ($disputes, $billing): void {
+            $disputes->follow($payment);
+            $billing->attachedPaymentChanged($payment);
+        };
         $refunds = new Refunds($paymentIntents, $events, $balance, $connect, $disputes, $library);
         $credits = new Credits($library, $events, $vault);
         $usage = new Usage($events, $delays);
@@ -237,7 +241,10 @@ final class StripeFake
         $terminalUpdates = new TerminalUpdates($library, $events);
         $readerActions = new ReaderActions($library, $events, $paymentIntents, $setupIntents, $refunds);
         $timePassing = new TimePassing($library, $vault, $billing, $renewals, $schedules, $events);
-        $invoices = new Invoices($vault, $billing, $paymentIntents, $planReader, $events, $discounts, $taxRates, $accounts);
+        $paymentRecords = new PaymentRecords($library, $paymentIntents, $billing);
+        $library->shelve(PaymentRecords::RECORD, $paymentRecords->records(...));
+        $library->shelve(PaymentRecords::ATTEMPT, $paymentRecords->allAttempts(...));
+        $invoices = new Invoices($vault, $billing, $paymentIntents, $planReader, $events, $discounts, $taxRates, $accounts, $paymentRecords);
         $quotes = new Quotes($library, $vault, $billing, $subscriptions, $schedules, $basketReader, $discounts, $events, $accounts, $taxRates);
         $endpoints = [
             $paymentIntents,
@@ -283,7 +290,7 @@ final class StripeFake
             new SubscriptionItems($billing, $planReader, $planChanges, $discounts),
             $invoices,
             $invoiceItems,
-            new InvoiceLineChanges($billing, $invoiceItems, $paymentIntents, $events),
+            new InvoiceLineChanges($billing, $invoiceItems, $library, $events),
             $credits,
             $entitlements,
             $cash,
@@ -297,6 +304,8 @@ final class StripeFake
             $sharedTokens,
             $tax,
             new TaxCodes,
+            new CountrySpecs,
+            $paymentRecords,
             new Settings($library, $events),
             new Previews($vault, $catalogue, $billing, $planReader, $planChanges, $periods, $discounts, $taxRates, $terms, $library, $schedules, $subscriptions, $pauses, $delays, $events),
             new CustomerBalanceTransactions($vault, $events),
@@ -372,6 +381,7 @@ final class StripeFake
             $connections,
             $reports,
             $files,
+            $paymentRecords,
             new Outbox($library, $events, $thinEvents),
             new Pages($library, $billing, $checkout, $paymentLinks, $paymentIntents, $setupIntents, $events, $inside, new Onboarding($library, $accounts, $coreAccounts, $inside, $events), $accounts, $exchangeRates, $mandates),
             new StripeJs($library, $vault, $paymentIntents, $setupIntents, $inside, new CheckoutElements($library, $checkout), $connections, $identity, $events),
@@ -824,6 +834,19 @@ final class StripeFake
     public function hasExchangeRate(string $from, string $to, string $rate): void
     {
         $this->exchangeRates->set($from, $to, $rate);
+    }
+
+    /**
+     * A custom payment method that you made in the Dashboard, such as cheques, so that payment records can name it.
+     *
+     * @link https://docs.stripe.com/payments/payment-methods/custom-payment-methods
+     *
+     * @param  string  $id  Such as 'cpmt_123'.
+     * @param  string  $name  What customers see, such as 'Cheque'.
+     */
+    public function hasCustomPaymentMethod(string $id, string $name): void
+    {
+        $this->paymentRecords->name($id, $name);
     }
 
     /**

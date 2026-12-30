@@ -6,6 +6,7 @@ namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\PaymentIntent;
 use Stripe\StripeObject;
 
@@ -135,7 +136,40 @@ final class SharedPaymentStories
                 $story->tell('at the end, as a preview', fn () => $story->stripe->request('get', self::GRANTED."/{$token}", [], self::PREVIEW));
                 $story->tell('revoked', fn () => self::revoke($story, $token)->deactivated_reason);
             },
-        ];
+        ] + (Version::has('PaymentRecord') ? ['records of a shared payment token' => self::records(...)] : []);
+    }
+
+    /** Stripe reports every payment with a token by itself. */
+    private static function records(Story $story): void
+    {
+        $record = function (string $step, string $payment) use ($story): string {
+            if ($story->isReal()) {
+                sleep(2); // Until it has followed.
+            }
+            $id = (string) $story->stripe->paymentIntents->retrieve($payment, [], ['stripe_version' => '2026-09-30.endive'])->payment_record;
+            $story->tell("{$step}: record", fn () => $story->stripe->paymentRecords->retrieve($id));
+            $story->tell("{$step}: attempts", fn () => $story->stripe->paymentAttemptRecords->all(['payment_record' => $id]));
+
+            return $id;
+        };
+        $customer = $story->stripe->customers->create(['description' => 'stripe-fake contract test', 'name' => 'Sam'])->id;
+        $hold = self::pay($story, 'on hold', self::token($story), ['capture_method' => 'manual', 'customer' => $customer, 'description' => 'Mug', 'metadata' => ['a' => 'b'], 'shipping' => ['name' => 'Sam', 'address' => ['line1' => '1 High Street', 'country' => 'GB']]])->id;
+        $record('on hold', $hold);
+        $story->stripe->paymentIntents->capture($hold, ['amount_to_capture' => 300]);
+        $id = $record('captured in part', $hold);
+        $story->stripe->refunds->create(['payment_intent' => $hold, 'amount' => 100]);
+        $record('refunded in part', $hold);
+        $story->tell('reported by somebody else', fn () => $story->stripe->paymentRecords->reportPaymentAttemptFailed($id, ['failed_at' => $story->start]));
+        $payment = $story->stripe->paymentIntents->create(['amount' => 500, 'currency' => 'gbp', 'automatic_payment_methods' => ['enabled' => true, 'allow_redirects' => 'never']])->id;
+        $token = self::token($story, ['payment_method' => 'pm_card_visa_chargeDeclined']);
+        foreach (['declined', 'declined again'] as $step) {
+            $story->tell($step, fn () => $story->stripe->paymentIntents->confirm($payment, self::with($token)));
+        }
+        $record('declined', $payment);
+        $waiting = self::pay($story, 'waits', self::token($story, ['payment_method' => 'pm_card_threeDSecure2Required']))->id;
+        $record('waits', $waiting);
+        $story->stripe->paymentIntents->cancel($waiting);
+        $record('canceled', $waiting);
     }
 
     /**

@@ -260,6 +260,11 @@ final class Charge
         };
     }
 
+    public function amount(): int
+    {
+        return $this->amount;
+    }
+
     public function raise(int $amount): void
     {
         $this->amount = $amount;

@@ -23,7 +23,7 @@ final readonly class InvoiceLineChanges implements Endpoints
 
     private const UNSUPPORTED = ['quantity_decimal', 'tax_amounts'];
 
-    public function __construct(private Billing $billing, private InvoiceItems $items, private PaymentIntents $payments, private Events $events) {}
+    public function __construct(private Billing $billing, private InvoiceItems $items, private Library $library, private Events $events) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -159,23 +159,52 @@ final readonly class InvoiceLineChanges implements Endpoints
     {
         $given = Input::read($request, $version, 'POST '.self::PATH.'/attach_payment');
         $invoice = $this->find($id, $request);
-        if (isset($given['payment_record'])) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'the payment_record parameter');
+        $kinds = array_keys(array_intersect_key($given, ['payment_intent' => 1, 'payment_record' => 1]));
+        if ($kinds === []) {
+            throw StripeError::rule('An invoice takes a payment_intent or a payment_record.'); // Without a code and a param.
         }
-        $name = is_string($given['payment_intent'] ?? null) ? $given['payment_intent'] : throw StripeError::missingParameter('payment_intent');
-        $payment = $this->payments->named($name, $request->account()) ?? throw StripeError::noSuch(400, 'payment_intent', $name, 'payment_intent');
+        if (count($kinds) > 1) {
+            throw StripeError::refusedValue('An invoice takes a payment_intent or a payment_record, and not both.', 'payment_record');
+        }
+        [$kind] = $kinds;
+        $name = is_string($given[$kind]) ? $given[$kind] : '';
+        $payment = $this->library->find($kind, $name, $request->account());
+        if (! $payment instanceof PaymentIntent && ! $payment instanceof Record) {
+            throw $kind === 'payment_record' ? StripeError::noSuch(404, 'payment record', $name, null) : StripeError::noSuch(400, $kind, $name, $kind);
+        }
         if ($invoice->status !== 'open') {
             throw StripeError::rule("Only an open invoice takes a payment. This one is {$invoice->status}.");
         }
         if ($invoice->isAwaited) {
             throw UnsupportedRequest::detail($request->method, $request->path, 'an invoice whose own payment is still processing');
         }
-        if ($payment->status !== 'succeeded' || $payment->amount !== $invoice->amountDue() || $payment->currency !== $invoice->currency) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'a payment that has not succeeded, or that is not for the whole amount');
-        }
-        $this->billing->payWith($invoice, $payment);
+        $this->ensureFits($invoice, $payment);
+        $this->billing->attach($invoice, $payment);
 
         return new Response(200, $invoice->toArray($version));
+    }
+
+    /** Checked in Stripe test mode on 2026-12-30. */
+    private function ensureFits(Invoice $invoice, PaymentIntent|Record $payment): void
+    {
+        $details = $payment instanceof Record ? $payment->map('customer_details') : [];
+        $customer = $payment instanceof PaymentIntent ? $payment->customer : $details['customer'] ?? null;
+        $amount = $payment instanceof PaymentIntent ? ['currency' => $payment->currency, 'value' => $payment->amount] : $payment->map('amount_requested');
+        if ($customer !== $invoice->customer->id) {
+            throw StripeError::rule('The payment has to be of the same customer as the invoice.');
+        }
+        if ($amount['currency'] !== $invoice->currency) {
+            throw StripeError::rule("The payment is not in {$invoice->currency}, as the invoice is.");
+        }
+        if ($this->billing->attachedTo($payment->id) !== [] || ($payment instanceof PaymentIntent && $payment->invoice !== null)) {
+            throw StripeError::rule('The payment is attached to an invoice already.');
+        }
+        if ($amount['value'] > $invoice->rest()) {
+            throw StripeError::rule("The payment is for more than the {$invoice->rest()} that is left of the invoice.", code: 'amount_too_large');
+        }
+        if ($amount['value'] < $invoice->rest() && $invoice->subscription !== null && $invoice->reason !== 'manual' && ! $invoice->isSent()) {
+            throw StripeError::rule('An invoice of a subscription that is charged by itself takes no payment for a part of it.');
+        }
     }
 
     private function itemOf(Invoice $invoice, mixed $line, RecordedRequest $request): InvoiceItem

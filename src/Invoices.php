@@ -44,6 +44,7 @@ final readonly class Invoices implements Deadlines, Endpoints
         private Discounts $discounts,
         private TaxRates $taxRates,
         private Accounts $accounts,
+        private PaymentRecords $records,
     ) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -210,6 +211,9 @@ final readonly class Invoices implements Deadlines, Endpoints
         $invoice = $this->real($id, $request, null);
         if ($invoice->status === 'paid') {
             throw StripeError::billingRule('This invoice is paid, so it cannot become void.');
+        }
+        if ($invoice->paidApart() > 0) { // Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::billingRule('A part of this invoice is paid, so it cannot become void.');
         }
         if (! in_array($invoice->status, ['open', 'uncollectible'], true)) {
             throw StripeError::billingRule("Only an open invoice can become void. This one is {$invoice->status}.");
@@ -465,6 +469,9 @@ final readonly class Invoices implements Deadlines, Endpoints
             $this->billing->applyBalance($invoice);
         }
         $invoice->isPaidElsewhere = true;
+        $rest = $invoice->rest();
+        $record = $this->records->outOfBand($invoice, $rest);
+        $invoice->attach(InvoiceAttachment::of($record, $rest, $record->created)->paid($rest, $invoice->now()));
         $invoice->pay();
         $this->billing->settled($invoice, $before);
 

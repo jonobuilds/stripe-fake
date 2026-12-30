@@ -227,6 +227,12 @@ final class StripeError extends Exception
         return self::invalidRequest($status, 'resource_missing', "No such {$kind}: '{$id}'.", $param)->stored(ErrorStorage::Undocumented);
     }
 
+    /** Stripe gives no code here. Checked in Stripe test mode on 2026-12-30. */
+    public static function unknownCountry(string $code): self
+    {
+        return self::invalidRequest(404, null, "'{$code}' is not the code of a country.", 'country');
+    }
+
     /** Checked in Stripe test mode on 2026-12-28. */
     public static function quoteIsOver(string $id, string $status): self
     {
