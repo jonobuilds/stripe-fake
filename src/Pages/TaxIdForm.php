@@ -33,6 +33,13 @@ final class TaxIdForm
             .Html::field('Tax ID', 'tax_id[value]', $value, ['autocomplete' => 'off'], $isRequired).'</div>';
     }
 
+    /** Whether a country has a kind. The European Union has one for all of its countries. */
+    public static function isAskedIn(string $country): bool
+    {
+        return in_array($country, ['at', 'be', 'bg', 'cy', 'cz', 'de', 'dk', 'ee', 'es', 'fi', 'fr', 'gr', 'hr', 'hu', 'ie', 'it', 'lt', 'lu', 'lv', 'mt', 'nl', 'pl', 'pt', 'ro', 'se', 'si', 'sk'], true)
+            || array_filter(self::TYPES, fn (string $type): bool => str_starts_with($type, "{$country}_")) !== [];
+    }
+
     /** Such as "GB VAT". */
     public static function nameOf(string $type): string
     {

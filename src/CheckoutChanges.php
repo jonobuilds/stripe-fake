@@ -199,6 +199,14 @@ trait CheckoutChanges
         return $this->savedCard($way, $this->open($id))->testCard ?? $way;
     }
 
+    /** Whether automatic tax waits for an address. */
+    public function needsPlace(string $id): bool
+    {
+        $tax = $this->carts[$id]->tax;
+
+        return $tax !== null && ! $tax->isLocated();
+    }
+
     /** @return array<string, string> The lines of the optional items that the customer added, by price. */
     public function optionalLines(string $id): array
     {

@@ -385,7 +385,7 @@ final class Checkout implements Deadlines, Endpoints
             'status' => 'open',
             'url' => $isInside ? null : "https://checkout.stripe.com/c/pay/{$id}",
             ...($isInside ? ['redirect_on_completion' => $given['redirect_on_completion'] ?? 'always'] : []),
-            ...($mode !== 'setup' && ($customer !== null || $creation === 'always') ? ['saved_payment_method_options' => ['allow_redisplay_filters' => ['always'], 'payment_method_remove' => 'disabled']] : []),
+            ...($mode !== 'setup' && ($customer !== null || $creation === 'always') ? ['saved_payment_method_options' => (is_array($given['saved_payment_method_options'] ?? null) ? $given['saved_payment_method_options'] : []) + ['allow_redisplay_filters' => ['always'], 'payment_method_remove' => 'disabled']] : []),
             ...(is_array($given['tax_id_collection'] ?? null) ? ['tax_id_collection' => $given['tax_id_collection'] + ['required' => 'never']] : []),
             ...(is_array($given['after_expiration'] ?? null) && is_array($given['after_expiration']['recovery'] ?? null)
                 ? ['after_expiration' => ['recovery' => $given['after_expiration']['recovery'] + ['allow_promotion_codes' => false]]]

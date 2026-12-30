@@ -311,3 +311,148 @@ it('keeps the addresses of Stripe in a PHP test', function () {
 
     expect($session->url)->toStartWith('https://checkout.stripe.com/c/pay/');
 });
+
+it('changes the order on the Checkout page', function () {
+    $server = new Server;
+    $extra = stripeApi($server, 'POST', '/v1/prices', ['currency' => 'gbp', 'unit_amount' => 300, 'product_data' => ['name' => 'Mug']]);
+    $session = sessionPage($server, [
+        'line_items' => [['quantity' => 1, 'adjustable_quantity' => ['enabled' => 'true', 'minimum' => 1, 'maximum' => 5], 'price_data' => ['currency' => 'gbp', 'unit_amount' => 1000, 'product_data' => ['name' => 'Tea']]]],
+        'optional_items' => [['price' => $extra->id, 'quantity' => 1]],
+    ]);
+    $line = stripeApi($server, 'GET', "/v1/checkout/sessions/{$session->id}/line_items")->data[0]->id;
+    $total = fn (): int => stripeApi($server, 'GET', "/v1/checkout/sessions/{$session->id}")->amount_total;
+
+    $more = browse($server, $session->url, ['do' => 'quantity', 'quantity' => [$line => '3']]);
+    $tooMany = browse($server, $session->url, ['do' => 'quantity', 'quantity' => [$line => '9']]);
+    $threes = $total();
+    $with = browse($server, $session->url, ['do' => "add:{$extra->id}"]);
+    $withMug = $total();
+    browse($server, $session->url, ['do' => "drop:{$extra->id}"]);
+    $without = $total();
+    browse($server, $session->url, ['do' => 'pay', 'quantity' => [$line => '2']] + cardNumber('4242424242424242'));
+
+    expect([$threes, $withMug, $without, $total()])->toBe([3000, 3300, 3000, 2000])
+        ->and($more->body)->toContain('value="3"')
+        ->and($tooMany->body)->toContain('class="problem')
+        ->and($with->body)->toContain('Remove Mug')
+        ->and(stripeApi($server, 'GET', "/v1/checkout/sessions/{$session->id}")->payment_status)->toBe('paid');
+});
+
+it('lets the customer choose the currency on the Checkout page', function () {
+    $server = new Server;
+    $price = stripeApi($server, 'POST', '/v1/prices', ['currency' => 'usd', 'unit_amount' => 1000, 'currency_options' => ['eur' => ['unit_amount' => 900]], 'product_data' => ['name' => 'Tea']]);
+    $session = sessionPage($server, ['line_items' => [['price' => $price->id, 'quantity' => 2]], 'customer_email' => 'ada+location_FR@example.com']);
+
+    $page = browse($server, $session->url);
+    $there = stripeApi($server, 'GET', "/v1/checkout/sessions/{$session->id}");
+    browse($server, $session->url, ['do' => 'currency', 'currency' => 'usd']);
+
+    expect($page->body)->toContain('Pay in this currency')->toContain('€18.00')
+        ->and([$there->currency, $there->amount_total])->toBe(['eur', 1800])
+        ->and(stripeApi($server, 'GET', "/v1/checkout/sessions/{$session->id}")->currency)->toBe('usd');
+});
+
+it('takes a tax ID and pays with a saved card on the Checkout page', function () {
+    $server = new Server;
+    $customer = stripeApi($server, 'POST', '/v1/customers', ['email' => 'ada@example.com']);
+    $card = stripeApi($server, 'POST', '/v1/payment_methods/pm_card_mastercard/attach', ['customer' => $customer->id]);
+    stripeApi($server, 'POST', "/v1/payment_methods/{$card->id}", ['allow_redisplay' => 'always']);
+    $session = sessionPage($server, ['customer' => $customer->id, 'customer_email' => null, 'tax_id_collection' => ['enabled' => 'true'], 'customer_update' => ['name' => 'auto'],
+        'saved_payment_method_options' => ['payment_method_save' => 'enabled', 'payment_method_remove' => 'enabled']]);
+    $form = ['do' => 'pay', 'way' => $card->id, 'business_name' => 'Tea Ltd'];
+
+    $page = browse($server, $session->url);
+    $wrong = browse($server, $session->url, $form + ['tax_id' => ['type' => 'gb_vat', 'value' => 'x']]);
+    browse($server, $session->url, $form + ['tax_id' => ['type' => 'gb_vat', 'value' => 'GB123456789']]);
+    $paid = stripeApi($server, 'GET', "/v1/checkout/sessions/{$session->id}");
+
+    expect($page->body)->toContain('Mastercard ending in 4444')->toContain('Save this card')->toContain('GB VAT')
+        ->and($wrong->body)->toContain('class="problem')
+        ->and($paid->payment_status)->toBe('paid')
+        ->and($paid->customer_details->tax_ids[0]->value)->toBe('GB123456789')
+        ->and(stripeApi($server, 'GET', "/v1/customers/{$customer->id}/tax_ids")->data)->toHaveCount(1);
+});
+
+it('removes a saved card on the Checkout page', function () {
+    $server = new Server;
+    $customer = stripeApi($server, 'POST', '/v1/customers', ['email' => 'ada@example.com']);
+    $card = stripeApi($server, 'POST', '/v1/payment_methods/pm_card_visa/attach', ['customer' => $customer->id]);
+    stripeApi($server, 'POST', "/v1/payment_methods/{$card->id}", ['allow_redisplay' => 'always']);
+    $session = sessionPage($server, ['customer' => $customer->id, 'customer_email' => null, 'saved_payment_method_options' => ['payment_method_remove' => 'enabled']]);
+
+    browse($server, $session->url, ['do' => "forget:{$card->id}"]);
+
+    expect(stripeApi($server, 'GET', "/v1/customers/{$customer->id}/payment_methods")->data)->toBe([]);
+});
+
+it('pays by a bank account that fails on the Checkout page', function () {
+    $server = new Server;
+    $session = sessionPage($server, ['allowed_payment_method_types' => ['bacs_debit']]);
+    $page = browse($server, $session->url);
+    preg_match('/<select[^>]*account\[bacs_debit\].*?<\/select>/s', $page->body, $select);
+
+    expect($select[0] ?? '')->toContain('<option')->toContain('pm_bacsDebit');
+});
+
+it('changes tax IDs in the customer portal', function () {
+    $server = new Server;
+    $customer = stripeApi($server, 'POST', '/v1/customers', ['email' => 'ada@example.com']);
+    $settings = stripeApi($server, 'POST', '/v1/billing_portal/configurations', ['features' => ['customer_update' => ['enabled' => 'true', 'allowed_updates' => ['tax_id']]]]);
+    $portal = stripeApi($server, 'POST', '/v1/billing_portal/sessions', ['customer' => $customer->id, 'configuration' => $settings->id]);
+    $ids = fn (): array => stripeApi($server, 'GET', "/v1/customers/{$customer->id}/tax_ids")->data;
+
+    browse($server, $portal->url, ['do' => 'details', 'view' => 'details', 'tax_id' => ['type' => 'eu_vat', 'value' => 'DE123456789']]);
+    $added = $ids();
+    browse($server, $portal->url, ['do' => 'details', 'view' => 'details', 'remove_tax' => [$added[0]->id ?? '']]);
+
+    expect($added)->toHaveCount(1)->and($ids())->toBe([]);
+});
+
+function changingPortal(Server $server, stdClass $subscription, array $products, array $update): string
+{
+    $settings = stripeApi($server, 'POST', '/v1/billing_portal/configurations', ['features' => ['subscription_update' => $update + ['enabled' => 'true', 'default_allowed_updates' => ['price', 'promotion_code'], 'products' => $products, 'proration_behavior' => 'none']]]);
+
+    return stripeApi($server, 'POST', '/v1/billing_portal/sessions', ['customer' => $subscription->customer, 'configuration' => $settings->id])->url;
+}
+
+it('makes a downgrade at the end of the period in the customer portal', function () {
+    $server = new Server;
+    $subscription = subscriber($server);
+    $old = $subscription->items->data[0]->price;
+    $cheap = stripeApi($server, 'POST', '/v1/prices', ['currency' => 'usd', 'unit_amount' => 500, 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => 'Basic']]);
+    $url = changingPortal($server, $subscription, [['product' => $cheap->product, 'prices' => [$cheap->id]], ['product' => $old->product, 'prices' => [$old->id]]], ['schedule_at_period_end' => ['conditions' => [['type' => 'decreasing_item_amount']]]]);
+    $form = ['subscription' => $subscription->id, 'price' => $cheap->id];
+    $now = fn (): stdClass => stripeApi($server, 'GET', "/v1/subscriptions/{$subscription->id}");
+
+    $review = browse($server, $url, ['do' => 'review', 'view' => 'update'] + $form);
+    browse($server, $url, ['do' => 'confirm', 'view' => 'confirm'] + $form);
+    $scheduled = $now();
+    $home = browse($server, $url);
+    $schedule = stripeApi($server, 'GET', "/v1/subscription_schedules/{$scheduled->schedule}");
+    browse($server, $url, ['do' => 'keep', 'subscription' => $subscription->id]);
+
+    expect($review->body)->toMatch('~To pay now.*?\$0\.00~s')
+        ->and($scheduled->items->data[0]->price->id)->toBe($old->id)
+        ->and($schedule->phases[1]->items[0]->price)->toBe($cheap->id)
+        ->and($home->body)->toContain('Changes to Basic')
+        ->and($now()->schedule)->toBeNull();
+});
+
+it('takes a promotion code in the customer portal', function () {
+    $server = new Server;
+    $subscription = subscriber($server);
+    $old = $subscription->items->data[0]->price;
+    $big = stripeApi($server, 'POST', '/v1/prices', ['currency' => 'usd', 'unit_amount' => 5000, 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => 'Big']]);
+    $coupon = stripeApi($server, 'POST', '/v1/coupons', ['percent_off' => 10, 'duration' => 'forever']);
+    stripeApi($server, 'POST', '/v1/promotion_codes', ['promotion' => ['type' => 'coupon', 'coupon' => $coupon->id], 'code' => 'TEA10']);
+    $url = changingPortal($server, $subscription, [['product' => $big->product, 'prices' => [$big->id]], ['product' => $old->product, 'prices' => [$old->id]]], []);
+    $form = ['subscription' => $subscription->id, 'price' => $big->id];
+
+    $wrong = browse($server, $url, ['do' => 'review', 'view' => 'update', 'code' => 'NOPE'] + $form);
+    browse($server, $url, ['do' => 'confirm', 'view' => 'confirm', 'code' => 'TEA10'] + $form);
+    $changed = stripeApi($server, 'GET', "/v1/subscriptions/{$subscription->id}");
+
+    expect($wrong->body)->toContain('NOPE does not exist')
+        ->and($changed->items->data[0]->price->id)->toBe($big->id)
+        ->and($changed->discounts)->toHaveCount(1);
+});

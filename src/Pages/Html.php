@@ -64,6 +64,7 @@ final class Html
         .first{position:absolute;width:1px;height:1px;min-height:0;padding:0;overflow:hidden;clip-path:inset(50%);border:0}
         .only{display:none}
         form:has([name=way][value=card]:checked) .for-card,form:not(:has([name=way][type=radio])) .for-card{display:block}
+        form:has([name=way][value$=_debit]:checked,[name=way][value$=_account]:checked) .for-debit{display:block}
         form:has([name=type]:checked):not(:has([name=type][value=individual]:checked)) .for-business{display:block}
         details{margin:0 0 1rem;font-size:.9375rem}
         summary{cursor:pointer;color:var(--brand);padding:.375rem 0}

@@ -277,7 +277,7 @@ final readonly class CheckoutElements
             '_countries' => Tree::words($session->map('shipping_address_collection'), 'allowed_countries'),
             '_asksForTerms' => Html::text($session->map('consent_collection'), 'terms_of_service') === 'required',
             '_asksForTaxId' => Html::text($session->map('tax_id_collection'), 'enabled') === '1',
-            '_asksForAddress' => $session->text('billing_address_collection') === 'required' || (Html::text($session->map('automatic_tax'), 'enabled') === '1' && $session->map('shipping_address_collection') === []),
+            '_asksForAddress' => $session->text('billing_address_collection') === 'required' || ($this->checkout->needsPlace($session->id) && $session->map('shipping_address_collection') === []),
             '_asksForPhone' => Html::text($session->map('phone_number_collection'), 'enabled') === '1',
             '_takesCodes' => $session->is('allow_promotion_codes'),
             '_maySave' => Html::text($session->map('saved_payment_method_options'), 'payment_method_save') === 'enabled',
