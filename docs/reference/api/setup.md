@@ -130,3 +130,23 @@ Call it once for each country in which you collect tax. Customers in other count
 | `$country` | Where it is charged, such as `'GB'`. Everywhere without it. Since 0.9.0. |
 
 **Throws** [`StripeFakeException`](./exceptions#stripe-fake-exception) for any other percentage.
+
+## Several Stripe accounts
+
+### accountWithKey() <Badge type="info" text="Since 0.14.0" /> {#account-with-key}
+
+The `accountWithKey` method adds another Stripe account of your own, for an application that uses two secret keys. Requests with this key go there, and all others to the first account. It returns a fake with the same methods:
+
+```php
+$second = $stripe->accountWithKey('sk_test_second');
+
+expect($second)->toHaveCaptured(2000, 'eur');
+```
+
+```php [Signature]
+public function accountWithKey(string $secretKey): StripeFake
+```
+
+Each account has its own customers, money, events and planned outcomes. The accounts share the time.
+
+A live key **throws** [`LiveKeyRefused`](./exceptions#live-key-refused).

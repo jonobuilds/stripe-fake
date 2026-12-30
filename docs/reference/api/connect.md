@@ -77,6 +77,20 @@ public function needsInformation(string $requirement, string ...$requirements): 
 
 Give one or more names. Call `finishesOnboarding` for the moment when the owner has given it.
 
+### connectedAccount()->hasNoReserves() <Badge type="info" text="Since 0.14.0" /> {#has-no-reserves}
+
+The `hasNoReserves` method is for a platform without [connected reserves](https://docs.stripe.com/connect/account-balances#understanding-connected-reserve-balances), as some platforms from before 2017 are. Reversing a transfer then fails with `balance_insufficient` when the account has too little available:
+
+```php
+$stripe->connectedAccount($account->id)->hasNoReserves();
+```
+
+```php [Signature]
+public function hasNoReserves(): void
+```
+
+Without this call the reversal works, and the balance of the account goes below zero.
+
 ### connectedAccount()->disconnects() <Badge type="info" text="Since 0.5.0" /> {#disconnects}
 
 The `disconnects` method makes the owner disconnect the account from your platform, which cannot use it any more:

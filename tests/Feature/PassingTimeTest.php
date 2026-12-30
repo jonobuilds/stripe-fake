@@ -359,9 +359,17 @@ it('pays out by itself on the days of the schedule', function () {
         ->and(sentAt('payout.created'))->toBe('2026-01-22 00:30')
         ->and(sentAt('payout.reconciliation_completed'))->toBe('2026-01-22 00:30')
         ->and(sentAt('payout.paid'))->toBe('2026-01-22 00:36')
-        ->and(array_keys((array) $this->fake->lastEvent('payout.updated')->decoded()->data->previous_attributes))->toBe(['trace_id'])
         ->and(stripe()->balanceTransactions->all(['payout' => $payout->id])->data)->toHaveCount(2)
         ->and(stripe()->balance->retrieve()->available[0]->amount)->toBe(0);
+});
+
+it('gives a payout its trace ID a while later', function () {
+    onlySince('2024-11-20.acacia');
+    $this->fake->paysOutAutomatically();
+    paid();
+    $this->fake->timePasses('12 days');
+
+    expect(array_keys((array) $this->fake->lastEvent('payout.updated')->decoded()->data->previous_attributes))->toBe(['trace_id']);
 });
 
 it('leaves the balance alone without that', function () {

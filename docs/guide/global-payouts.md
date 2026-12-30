@@ -92,6 +92,40 @@ To test a payout that never leaves, call `fails` instead of `posts`.
 
 A payout in pounds from an account in Great Britain needs a check of the recipient's name first. Stripe's test numbers for that check work.
 
+### Letting time pass <Badge type="info" text="Since 0.14.0" /> {#letting-time-pass}
+
+[`timePasses`](/guide/time) does the same by itself, as [Stripe's test accounts](https://docs.stripe.com/global-payouts/testing) say. A payout to `000123456789` arrives, one to `000111111113` comes back, and one to `006923456784` is reviewed for a day first:
+
+```php
+$stripe->timePasses('2 days');
+
+$client->v2->moneyManagement->payoutIntents->retrieve($payout->id)->status; // posted
+```
+
+A payout with `schedule_options` starts at nine in the morning on its day.
+
+## Paying people in other countries <Badge type="info" text="Since 0.14.0" /> {#other-countries}
+
+A payout can go to 112 countries. Use the test account that Stripe has for each of them, such as this one in Germany:
+
+```php
+'bank_account' => [
+    'country' => 'DE',
+    'currency' => 'eur',
+    'account_number' => 'DE89370400440532013000',
+],
+```
+
+The recipient needs the capability `bank_accounts.local`, or `bank_accounts.swift` for a country that Stripe reaches by wire.
+
+Stripe's exchange rates change all the time, so give the one for your test:
+
+```php
+$stripe->hasExchangeRate('usd', 'eur', '0.9200');
+```
+
+The payout intent then shows it in `fx_quote` for five minutes, and what the recipient gets in `to.credited`. A payout from Great Britain to another country waits until your application confirms it.
+
 ## Outbound payments and inbound transfers
 
 If your code creates outbound payments itself, use `outboundPayment`. For money that comes into the financial account, use `inboundTransfer`:
