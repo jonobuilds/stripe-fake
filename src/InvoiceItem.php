@@ -143,6 +143,12 @@ final class InvoiceItem
         return (string) ($this->quantity === 0 ? 0 : Rounding::nearest($this->amount / $this->quantity));
     }
 
+    /** @return list<Discount> Those that are not for one invoice only. */
+    public function lastingDiscounts(): array
+    {
+        return array_values(array_filter($this->discounts, fn (Discount $discount): bool => ! $discount->isOnce()));
+    }
+
     /**
      * @link https://docs.stripe.com/api/invoiceitems/object
      *

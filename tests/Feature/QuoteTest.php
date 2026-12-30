@@ -142,3 +142,22 @@ it('uses its coupon once, however often it changes', function (Closure $price) {
 
     expect($used())->toBe(1);
 })->with(['for a subscription' => [fn () => monthly()], 'for one payment' => [fn () => forOnePayment(1000)]]);
+
+it('takes discounts off single lines', function () {
+    $once = stripe()->coupons->create(['amount_off' => 300, 'currency' => 'gbp', 'duration' => 'once'])->id;
+    $lasting = stripe()->coupons->create(['percent_off' => 25, 'duration' => 'forever'])->id;
+    $fee = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 500, 'product_data' => ['name' => 'Setup']])->id;
+    $quote = quoted(['line_items' => [
+        ['price' => monthly(4000), 'discounts' => [['coupon' => $once]]],
+        ['price' => $fee, 'discounts' => [['coupon' => $lasting]]],
+        ['price' => monthly(1000), 'discounts' => [['coupon' => $lasting]]],
+    ]]);
+    expect([$quote->amount_subtotal, $quote->computed->recurring->amount_total])->toBe([4825, 4750]);
+
+    stripe()->quotes->finalizeQuote($quote->id);
+    $subscription = stripe()->subscriptions->retrieve(stripe()->quotes->accept($quote->id)->subscription);
+
+    // Stripe drops the discount for one invoice from the plan.
+    expect(invoiceOf($subscription)->total)->toBe(5125)
+        ->and(array_map(fn ($item) => count($item->discounts), $subscription->items->data))->toBe([0, 1]);
+})->skip(Version::isBefore('2024-06-20'), 'Not in this API version.');

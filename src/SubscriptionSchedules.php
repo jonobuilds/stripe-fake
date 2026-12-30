@@ -581,7 +581,7 @@ final class SubscriptionSchedules implements Endpoints
     private function fees(array $phase): array
     {
         return array_map(
-            fn (mixed $fee): mixed => is_array($fee) ? array_filter(array_intersect_key(['tax_rates' => self::ids($fee['tax_rates'] ?? null)] + $fee, ['price' => 1, 'quantity' => 1, 'tax_rates' => 1, 'metadata' => 1]), fn (mixed $value): bool => $value !== null && $value !== []) : $fee,
+            fn (mixed $fee): mixed => is_array($fee) ? array_filter(array_intersect_key(['tax_rates' => self::ids($fee['tax_rates'] ?? null), 'discounts' => self::sent($fee['discounts'] ?? null)] + $fee, ['price' => 1, 'discounts' => 1, 'quantity' => 1, 'tax_rates' => 1, 'metadata' => 1]), fn (mixed $value): bool => $value !== null && $value !== []) : $fee,
             array_values(is_array($phase['add_invoice_items'] ?? null) ? $phase['add_invoice_items'] : []),
         );
     }
@@ -986,7 +986,7 @@ final class SubscriptionSchedules implements Endpoints
         ], BillingMode::shown($data) ?? BillingMode::usual($version));
         $items = $fees = [];
         foreach ($basket->items() as $item) {
-            $line = ['price' => $item->price->id, ...($item->price->isMetered() ? [] : ['quantity' => $item->quantity]), 'tax_rates' => array_column($item->taxRates, 'id')];
+            $line = ['price' => $item->price->id, ...($item->price->isMetered() ? [] : ['quantity' => $item->quantity]), 'tax_rates' => array_column($item->taxRates, 'id'), 'discounts' => array_map(fn (Discount $discount): array => ['coupon' => $discount->coupon->id], $item->discounts)];
             if ($item->price->recurring === null) {
                 $fees[] = $line;
             } else {

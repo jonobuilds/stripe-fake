@@ -125,6 +125,7 @@ final readonly class PlanChanges
             return $this->bill($subscription, $before, $change, $lines, [...$fees, ...$prorations], $params, $version);
         }
         foreach ([...$fees, ...$prorations] as $item) {
+            $this->discounts->replace([], $item->discounts, $subscription->now());
             $this->billing->addItem($item);
         }
         $this->events->changed('customer.subscription.updated', $before, $subscription);
@@ -600,6 +601,7 @@ final readonly class PlanChanges
 
         $this->billing->applyBalance($invoice);
         foreach ($new as $item) {
+            $this->discounts->replace([], $item->discounts, $subscription->now());
             $this->billing->addItem($item);
         }
         if ($endsTrial) {

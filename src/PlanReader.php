@@ -56,7 +56,7 @@ final readonly class PlanReader
     public function fees(Parameters $params, Subscription $subscription): array
     {
         $fees = [];
-        foreach ($params->each('add_invoice_items', ['metadata', 'price', 'price_data', 'quantity', 'tax_rates']) as $given) {
+        foreach ($params->each('add_invoice_items', ['discounts', 'metadata', 'price', 'price_data', 'quantity', 'tax_rates']) as $given) {
             $id = $given->string('price');
             $price = $given->has('price_data')
                 ? $this->catalogue->priceFromData($given->nested('price_data', ['currency', 'product', 'tax_behavior', 'unit_amount', 'unit_amount_decimal']), $subscription->account)
@@ -73,6 +73,8 @@ final readonly class PlanReader
             $fee->description = $this->catalogue->nameOf($price);
             $fee->metadata = Metadata::merge([], $given->metadata());
             $fee->taxRates = $this->taxRates->read($given, 'tax_rates', $subscription->account);
+            $fee->discounts = $this->discounts->read($given, new Purchase($subscription->customer, $subscription->account, $price->currency, $fee->amount, $subscription->now()));
+            array_map(fn (Discount $discount): string => $discount->invoiceItem = $fee->id, $fee->discounts);
         }
 
         return $fees;

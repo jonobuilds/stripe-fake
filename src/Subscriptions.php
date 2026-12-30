@@ -276,21 +276,31 @@ final readonly class Subscriptions implements Endpoints
      * What a phase bills once when it begins together with a period.
      *
      * @param  list<mixed>  $fees  Its add_invoice_items.
+     * @param  list<SubscriptionItem>  $old  Those before the phase.
      * @param  non-empty-list<SubscriptionItem>  $items  Those of the phase.
      * @return list<InvoiceItem>
      */
-    public function feesWithPeriod(Subscription $subscription, array $fees, array $items, ApiVersion $version): array
+    public function feesWithPeriod(Subscription $subscription, array $fees, array $old, array $items, ApiVersion $version): array
     {
         $read = $this->feesOf($subscription, $fees, $version);
         foreach ($read as $fee) {
             $fee->subscription = $subscription;
-            // The classic billing mode gives them the period that is over. Checked in Stripe test mode on 2026-12-28.
-            $fee->period = $subscription->isClassic()
+            // The classic billing mode gives them the period that is over, and so does the flexible one when the phase has the same items. Checked in Stripe test mode on 2026-12-30.
+            $fee->period = $subscription->isClassic() || (! $subscription->isTrialPeriod() && self::bill($old) === self::bill($items))
                 ? ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd]
                 : ['start' => $subscription->periodEnd, 'end' => $items[0]->price->periodEnd($subscription->periodEnd)];
         }
 
         return $read;
+    }
+
+    /**
+     * @param  list<SubscriptionItem>  $items
+     * @return list<array{string, int}>
+     */
+    private static function bill(array $items): array
+    {
+        return array_map(fn (SubscriptionItem $item): array => [$item->price->id, $item->quantity], $items);
     }
 
     /**
@@ -445,7 +455,8 @@ final readonly class Subscriptions implements Endpoints
         $subscription->items = $plan->items;
         $subscription->ownDiscounts();
         $this->discounts->replace($subscription->isClassic() ? $before->allDiscounts() : [], $subscription->allDiscounts(), $subscription->now(), isSwapped: isset($given['coupon']));
-        foreach ($this->feesWithPeriod($subscription, $fees, $plan->items, $version) as $fee) {
+        foreach ($this->feesWithPeriod($subscription, $fees, $before->items, $plan->items, $version) as $fee) {
+            $this->discounts->replace([], $fee->discounts, $subscription->now());
             $this->billing->addItem($fee);
         }
     }
@@ -720,6 +731,7 @@ final readonly class Subscriptions implements Endpoints
         $this->billing->applyBalance($invoice);
         foreach ($invoice->lines() as $line) {
             if ($line->item instanceof InvoiceItem && $this->billing->item($line->item->id, $subscription->account) === null) {
+                $this->discounts->replace([], $line->item->discounts, $subscription->now());
                 $this->billing->addItem($line->item);
             }
         }

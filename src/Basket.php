@@ -86,7 +86,54 @@ final readonly class Basket
                 $free = new InvoiceItem($line->item->customer, $line->item->price, $line->item->quantity, 0, $line->item->account);
                 $free->description = $line->item->description;
                 $free->taxRates = $line->item->taxRates;
+                $free->discounts = $line->item->discounts;
                 $lines[] = InvoiceLine::ofItem($free);
+            }
+        }
+
+        return new self($lines, $this->discounts, $this->rates, $this->extras, automaticTax: $this->automaticTax);
+    }
+
+    /** The lines that are paid again and again come first in what a quote takes at once. Checked in Stripe test mode on 2026-12-30. */
+    public function plansFirst(): self
+    {
+        $isFee = fn (InvoiceLine $line): bool => $line->item->price->recurring === null;
+        $lines = $this->lines;
+        usort($lines, fn (InvoiceLine $one, InvoiceLine $other): int => $isFee($one) <=> $isFee($other));
+
+        return new self($lines, $this->discounts, $this->rates, $this->extras, automaticTax: $this->automaticTax);
+    }
+
+    /** @return list<Discount> Those of the lines, and then those of everything. */
+    public function allDiscounts(): array
+    {
+        return [...array_merge(...array_map(fn (InvoiceItem $item): array => $item->discounts, $this->items())), ...$this->discounts];
+    }
+
+    /** The same for another quote, whose discounts are new ones. */
+    public function copy(string $customer): self
+    {
+        $fresh = fn (Discount $discount): Discount => $discount->for($customer);
+        $lines = array_map(function (InvoiceLine $line) use ($fresh): InvoiceLine {
+            $item = clone $line->item;
+            assert($item instanceof InvoiceItem);
+            $item->discounts = array_map($fresh, $item->discounts);
+
+            return InvoiceLine::ofItem($item, $line->id);
+        }, $this->lines);
+
+        return new self($lines, array_map($fresh, $this->discounts), $this->rates, $this->extras, $this->shipping, automaticTax: $this->automaticTax);
+    }
+
+    /** What is paid again and again. A discount for one invoice on a line is not part of it. Checked in Stripe test mode on 2026-12-30. */
+    public function recurring(): self
+    {
+        $lines = [];
+        foreach ($this->lines as $line) {
+            if ($line->item instanceof InvoiceItem && $line->item->price->recurring !== null) {
+                $item = clone $line->item;
+                $item->discounts = $item->lastingDiscounts();
+                $lines[] = InvoiceLine::ofItem($item, $line->id);
             }
         }
 
@@ -161,7 +208,7 @@ final readonly class Basket
 
     public function subtotal(): int
     {
-        return array_sum(array_map(fn (InvoiceLine $line): int => $line->amount(), $this->lines));
+        return $this->sums->subtotal; // After the discounts of the lines.
     }
 
     public function total(): int

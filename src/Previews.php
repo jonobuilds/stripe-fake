@@ -323,9 +323,10 @@ final readonly class Previews implements Endpoints
             if ($subscription->discounts === $asked) {
                 $subscription->discounts = $real->discounts;
             }
+            $old = $subscription->items;
             [$subscription, $change, $isPeriod] = $this->enter($subscription, $phase, $version);
             if ($isPeriod) {
-                $waiting = [...$waiting, ...$this->subscriptions->feesWithPeriod($subscription, $phase['fees'], $change->items, $version)];
+                $waiting = [...$waiting, ...$this->subscriptions->feesWithPeriod($subscription, $phase['fees'], $old, $change->items, $version)];
                 break;
             }
             $change = $change->later($this->subscriptions->feesOf($subscription, $phase['fees'], $version));
