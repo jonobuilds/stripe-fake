@@ -215,7 +215,7 @@ final readonly class Pages
         $back = Html::text($shown, 'next_action.redirect_to_url.return_url');
         $back = $back === '' ? Html::text($shown, 'next_action.alipay_handle_redirect.return_url') : $back;
         if ($of->status !== 'requires_action' || ($back === '' && ! RedirectMethods::isKnown($type))) {
-            return Html::say('There is nothing to approve', 'The status is '.$of->status.'.');
+            return Html::say('There is nothing to approve', Words::in('The status is {status}.', ['status' => $of->status]));
         }
         if ($method !== 'POST') {
             return CardForm::approve(RedirectMethods::isKnown($type) ? $type : 'card', $of instanceof PaymentIntent ? Words::in('To pay: {amount}', ['amount' => Html::money($of->amount, $of->currency)]) : Words::in('To save it for later payments.'), takesMoney: $of instanceof PaymentIntent);
