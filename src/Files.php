@@ -72,6 +72,7 @@ final readonly class Files implements Endpoints
             'size' => $upload['size'],
             'title' => null,
             'type' => self::TYPES[$ending] ?? ($ending === '' ? null : $ending),
+            ...(isset($request->contents['file']) ? ['_content' => $request->contents['file']] : []),
         ]);
         $link = is_array($given['file_link_data'] ?? null) ? $given['file_link_data'] : [];
         if (($link['create'] ?? null) === true) {

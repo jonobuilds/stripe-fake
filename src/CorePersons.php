@@ -16,7 +16,7 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
  */
 final readonly class CorePersons
 {
-    private const KIND = 'v2.core.account_person';
+    public const KIND = 'v2.core.account_person';
 
     private const PATH = '/v2/core/accounts/{id}/persons';
 

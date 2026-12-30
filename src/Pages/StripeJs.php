@@ -104,6 +104,15 @@ final readonly class StripeJs
         ]);
     }
 
+    /** The script for the parts of a dashboard, which Stripe has at connect-js.stripe.com. */
+    public static function connect(string $address): string
+    {
+        return strtr((string) file_get_contents(__DIR__.'/connect.js'), [
+            "'__COMPONENTS__'" => json_encode(DashboardScreen::COMPONENTS, JSON_THROW_ON_ERROR),
+            "'__SERVER__'" => json_encode($address, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
+        ]);
+    }
+
     /** Whether a client secret belongs to something of this fake. */
     public function knows(#[SensitiveParameter] string $secret): bool
     {

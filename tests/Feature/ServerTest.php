@@ -141,6 +141,26 @@ it('takes a file', function () {
         ->and($plain->error->param)->toBe('file');
 });
 
+it('opens a file and a link to it', function () {
+    $server = new Server;
+    $upload = fn (string $name, string $content): stdClass => askServer($server, 'POST', '/v1/files', multipart(['name="purpose"' => 'dispute_evidence', "name=\"file\"; filename=\"{$name}\"" => $content, 'name="file_link_data[create]"' => 'true']), type: 'multipart/form-data; boundary="x"')->body;
+    $open = fn (string $url, array $headers = []): object => $server->answer(new Request('GET', str_replace('http://127.0.0.1:12111', '', $url), $headers));
+
+    $picture = $upload('receipt.png', "\x89PNG");
+    $page = $upload('page.html', '<script>');
+    $link = $picture->links->data[0];
+    $public = $open($link->url);
+    askServer($server, 'POST', "/v1/file_links/{$link->id}", 'expires_at=now');
+
+    expect($picture->url)->toBe("http://127.0.0.1:12111/v1/files/{$picture->id}/contents")
+        ->and($open($picture->url)->status)->toBe(401)
+        ->and($open($picture->url, ['authorization' => 'Bearer sk_test_one'])->body)->toBe("\x89PNG")
+        ->and([$public->status, $public->body, $public->headers['Content-Type']])->toBe([200, "\x89PNG", 'image/png'])
+        // The server shares its address with the page, so nothing in it may run.
+        ->and($open($page->links->data[0]->url)->headers)->toMatchArray(['Content-Type' => 'application/octet-stream', 'X-Content-Type-Options' => 'nosniff'])
+        ->and($open($link->url)->status)->toBe(404);
+});
+
 it('tells a program to go on when it waits before it sends a file', function () {
     $head = "POST /v1/files HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 5\r\n";
 

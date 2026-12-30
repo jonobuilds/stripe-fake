@@ -30,6 +30,14 @@ final readonly class RecordedRequest
         /** True when the real client would have added an idempotency key of its own. The fake does not. */
         public bool $wouldHaveAutomaticIdempotencyKey,
         public array $uploads = [],
+        /**
+         * What is in the files that the local server got, by parameter.
+         *
+         * @internal
+         *
+         * @var array<string, string>
+         */
+        public array $contents = [],
     ) {}
 
     /**
@@ -58,6 +66,7 @@ final readonly class RecordedRequest
         // Before 22.1.0, stripe-php only looked at the setting for every client: https://github.com/stripe/stripe-php/blob/master/CHANGELOG.md
         $looksAtClient = version_compare(Stripe::VERSION, '22.1.0', '>=');
 
+        $contents = array_map(fn (Upload $upload): string => $upload->content, array_filter($params, fn (mixed $value): bool => $value instanceof Upload));
         [$params, $uploads] = self::uploads($params);
 
         // stripe-php's own encoder decides what reaches the wire, so 10.5 arrives here as "10.5" and is judged as Stripe would judge it.
@@ -81,6 +90,7 @@ final readonly class RecordedRequest
             configuredRetries: $retries,
             wouldHaveAutomaticIdempotencyKey: $key === null && (str_starts_with($path, '/v2/') ? $method !== 'GET' : $method === 'POST' && ($looksAtClient ? /** @phpstan-ignore ternary.alwaysTrue */ $retries : Stripe::getMaxNetworkRetries()) > 0),
             uploads: $uploads,
+            contents: array_combine(array_map(strval(...), array_keys($contents)), $contents),
         );
     }
 
@@ -126,7 +136,7 @@ final readonly class RecordedRequest
     /** @internal */
     public function without(string $param): self
     {
-        return new self($this->method, $this->path, array_diff_key($this->params, [$param => true]), $this->headers, $this->idempotencyKey, $this->configuredRetries, $this->wouldHaveAutomaticIdempotencyKey, $this->uploads);
+        return new self($this->method, $this->path, array_diff_key($this->params, [$param => true]), $this->headers, $this->idempotencyKey, $this->configuredRetries, $this->wouldHaveAutomaticIdempotencyKey, $this->uploads, $this->contents);
     }
 
     /**
@@ -148,7 +158,7 @@ final readonly class RecordedRequest
      */
     public function with(array $params): self
     {
-        return new self($this->method, $this->path, $this->params + $params, $this->headers, $this->idempotencyKey, $this->configuredRetries, $this->wouldHaveAutomaticIdempotencyKey, $this->uploads);
+        return new self($this->method, $this->path, $this->params + $params, $this->headers, $this->idempotencyKey, $this->configuredRetries, $this->wouldHaveAutomaticIdempotencyKey, $this->uploads, $this->contents);
     }
 
     public function header(string $name): ?string
