@@ -57,7 +57,7 @@ final readonly class BankScreen
         $hint = $areAmounts ? '32 and 45 are right, 10 and 11 are too many attempts, and 40 and 41 are too late.' : 'SM11AA is right, SM33CC is too many attempts, and SM44DD is too late.';
 
         return Html::page('Verify your bank account', '<div class="box"><h1>'.Html::in('Verify your bank account').'</h1><p>'.Html::in($areAmounts ? 'We sent two small amounts to your account.' : 'We sent a small amount to your account. Its description has a code that begins with SM.').'</p>'
-            .Html::problem($problem)."<form method=\"post\">{$fields}<p class=\"soft\">".Html::in($hint)."</p><button class=\"main wide\">".Html::in('Verify').'</button></form></div>', isNarrow: true);
+            .Html::problem($problem)."<form method=\"post\">{$fields}<p class=\"soft\">".Html::in($hint).'</p><button class="main wide">'.Html::in('Verify').'</button></form></div>', isNarrow: true);
     }
 
     public function mandate(Record $mandate): Answer
