@@ -22,6 +22,8 @@ The [API reference](https://jonobuilds.github.io/stripe-fake/reference/api/) is 
 
 With every release, set `version` in `docs/.vitepress/config.mts`, which the site shows in its menu, and add the release notes to the top of `docs/reference/changelog.md`. The version in the menu links to them there.
 
+The Docs workflow publishes the site, and runs by hand from `main`. When `main` already describes work that is not released, give it the commit or branch whose pages to build.
+
 A page about a topic goes in `docs/guide`. Write it for somebody who reads that page only: begin with an introduction, then show a short example before the details.
 
 ## Local server
