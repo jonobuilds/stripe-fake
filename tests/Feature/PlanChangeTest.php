@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\CardException;
@@ -409,13 +408,17 @@ it('refuses what an upgrade cannot wait with', function (array $more) {
     expect(thrownBy(fn () => stripe()->subscriptions->update($subscription->id, UNTIL_PAID + $more))->getStripeParam())->toBe('payment_behavior');
 })->with([[['description' => 'Pro']], [['default_payment_method' => '']]]);
 
-it('stops the test when something else would have to wait too', function () {
+// Checked in Stripe test mode on 2026-12-30.
+it('lets metadata wait for the payment too', function () {
     $subscription = weekPlan();
     changeCard($subscription, BROKEN);
 
-    expect(fn () => stripe()->subscriptions->update($subscription->id, UNTIL_PAID + ['metadata' => ['a' => 'b'], 'items' => [['id' => $subscription->items->data[0]->id, 'quantity' => 2]]]))
-        ->toThrow(UnsupportedRequest::class, 'waits for its payment')
-        ->and(StripeFake::finish())->toHaveCount(1);
+    $changed = stripe()->subscriptions->update($subscription->id, UNTIL_PAID + ['metadata' => ['a' => 'b'], 'items' => [['id' => $subscription->items->data[0]->id, 'quantity' => 2]]]);
+    expect([$changed->metadata->toArray(), $changed->pending_update->toArray()['metadata'] ?? null])->toBe([[], Version::isBefore('2026-06-24.dahlia') ? null : ['a' => 'b']]);
+
+    changeCard($subscription, 'pm_card_visa');
+    stripe()->invoices->pay($changed->latest_invoice);
+    expect(again($subscription)->metadata->toArray())->toBe(['a' => 'b']);
 });
 
 // https://docs.stripe.com/billing/subscriptions/prorations#credit-prorations and https://docs.stripe.com/billing/subscriptions/pending-updates

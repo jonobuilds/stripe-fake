@@ -48,15 +48,16 @@ final class Catalogue
 
     /**
      * @param  array{start: int, end: int}|null  $period  The current one when null.
+     * @param  list<SubscriptionItem>|null  $items  Those whose period begins with that of the subscription when null.
      * @return list<InvoiceLine> What a subscription costs for a period.
      */
-    public function invoiceLines(Subscription $subscription, ?array $period = null): array
+    public function invoiceLines(Subscription $subscription, ?array $period = null, ?array $items = null): array
     {
         return array_merge(...array_map(
             fn (SubscriptionItem $item): array => $item->isMetered()
                 ? $this->usageLines($subscription, $item)
                 : InvoiceLine::ofPeriod($subscription, $item, $this->nameOf($item->price), $period),
-            $subscription->items,
+            $items ?? $subscription->startingItems(),
         ));
     }
 

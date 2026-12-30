@@ -263,8 +263,7 @@ it('previews no subscription in a currency of its own', function (): void {
 });
 
 it('adds no price to a first invoice whose amount the customer chooses', function (): void {
-    expect(fn () => subscribe(extra: ['add_invoice_items' => [['price' => chosenPrice()]]]))->toThrow(UnsupportedRequest::class, 'whose amount the customer chooses');
-    StripeFake::finish();
+    expect(fn () => subscribe(extra: ['add_invoice_items' => [['price' => chosenPrice()]]]))->toThrow(InvalidRequestException::class, 'is for a customer to choose');
 });
 
 it('refuses other currencies of a promotion code without a minimum amount', function (): void {

@@ -620,7 +620,7 @@ final class SubscriptionSchedules implements Endpoints
             if ($start > $after && $start <= $until) {
                 $trial = is_int($phase['trial_end'] ?? null) ? ['trial_end' => (string) $phase['trial_end']] : [];
 
-                return ['start' => $start, 'changes' => $this->changes($schedule, $phase, $subscription, $place) + ['proration_behavior' => $phase['proration_behavior']] + $trial, 'fees' => $this->fees($phase)];
+                return ['start' => $start, 'changes' => $this->changes($schedule, $phase, $subscription, $place) + ['proration_behavior' => $phase['proration_behavior']] + $trial + $this->restart($schedule, $phase, $this->events->version()), 'fees' => $this->fees($phase)];
             }
         }
 
@@ -776,7 +776,8 @@ final class SubscriptionSchedules implements Endpoints
         $version = $this->events->version();
         $start = self::startOf($phase);
         $trial = is_int($phase['trial_end'] ?? null) ? ['trial_end' => (string) $phase['trial_end']] : [];
-        $params = $this->changes($schedule, $phase, $subscription, $place) + ['proration_behavior' => $phase['proration_behavior']] + $trial;
+        $restart = $this->restart($schedule, $phase, $version);
+        $params = $this->changes($schedule, $phase, $subscription, $place) + ['proration_behavior' => $phase['proration_behavior']] + $trial + $restart;
         $schedule->values['current_phase'] = ['end_date' => $phase['end_date'], 'start_date' => $start];
         $subscription->phaseEnd = self::endOf($phase);
         $price = $this->catalogue->price($this->priceOf($phase), $schedule->account);
@@ -795,13 +796,30 @@ final class SubscriptionSchedules implements Endpoints
 
             return;
         }
-        if ($trial === [] && $subscription->periodEnd === $start && $price?->recurring === $subscription->items[0]->price->recurring) {
+        if ($trial === [] && $restart === [] && $subscription->periodEnd === $start && $price?->recurring === $subscription->items[0]->price->recurring) {
             $this->renewals->renew($subscription, atItsStart: fn () => $this->subscriptions->changeWithPeriod($subscription, $params, $this->fees($phase), $version));
         } else {
             $this->renewals->pass($subscription, $start);
             $this->subscriptions->changeInSchedule($subscription, $params, $version, $this->fees($phase));
             $this->renewals->pass($subscription, max($start, $subscription->now()) + self::HOUR);
         }
+    }
+
+    /**
+     * What a phase that starts a new billing period says about it, as an update of a subscription takes it.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/subscription-schedules/use-cases#resetting-the-billing-cycle-anchor
+     *
+     * @param  Phase  $phase
+     * @return array<string, mixed>
+     */
+    private function restart(Record $schedule, array $phase, ApiVersion $version): array
+    {
+        if (($phase['billing_cycle_anchor'] ?? $schedule->map('default_settings')['billing_cycle_anchor'] ?? null) !== 'phase_start') {
+            return [];
+        }
+
+        return ['billing_cycle_anchor' => $version->isBefore(ApiVersion::September2026) ? 'now' : ['type' => 'now']];
     }
 
     /** What an update of the schedule means for the subscription at this moment. */
@@ -1142,7 +1160,7 @@ final class SubscriptionSchedules implements Endpoints
         foreach ($given as $place => $phase) {
             $refuse = fn (string $what): UnsupportedRequest => UnsupportedRequest::detail($request->method, $request->path, "phases[{$place}][{$what}]");
             foreach (array_keys($phase) as $name) {
-                if (! in_array($name, self::IN_PHASE, true) || ($name === 'billing_cycle_anchor' && $phase[$name] !== 'automatic')) {
+                if (! in_array($name, self::IN_PHASE, true)) {
                     throw $refuse((string) $name);
                 }
             }
@@ -1164,13 +1182,16 @@ final class SubscriptionSchedules implements Endpoints
             if ($trial !== null && ($trial <= $start || $trial > $end)) {
                 throw StripeError::billingRule('The trial_end of a phase has to be within that phase.'); // Checked in Stripe test mode on 2026-12-29.
             }
+            if ($trial !== null && ($phase['billing_cycle_anchor'] ?? $schedule->map('default_settings')['billing_cycle_anchor'] ?? null) === 'phase_start') { // Checked in Stripe test mode on 2026-12-30.
+                throw StripeError::billingRule('A phase with a trial takes no billing_cycle_anchor=phase_start.');
+            }
             $fees = [];
             foreach (self::entries($phase['add_invoice_items'] ?? null) as $number => $fee) {
                 $fees[] = $this->item($fee, "phases[{$place}][add_invoice_items][{$number}]", $schedule->account, $request, isRecurring: false)
                     + ['discountable' => true, 'period' => ['end' => ['type' => 'min_item_period_end'], 'start' => ['type' => 'max_item_period_start']]];
             }
             if (isset($phase['coupon'], $phase['discounts'])) {
-                throw $refuse('coupon] with phases['.$place.'][discounts');
+                throw StripeError::refusedValue('A phase takes a coupon or discounts, not both.', "phases[{$place}][coupon]"); // Checked in Stripe test mode on 2026-12-30.
             }
             // Stripe shows a coupon in both ways. Checked in Stripe test mode with 2023-10-16 on 2026-12-28.
             $discounts = isset($phase['coupon']) ? [['coupon' => $phase['coupon']]] : $phase['discounts'] ?? null;
@@ -1292,7 +1313,7 @@ final class SubscriptionSchedules implements Endpoints
             }
         }
         foreach (self::named($given['default_settings'] ?? null) as $name => $value) {
-            if (! in_array($name, self::SETTINGS, true) || ($name === 'billing_cycle_anchor' && $value !== 'automatic')) {
+            if (! in_array($name, self::SETTINGS, true)) {
                 throw $refuse("default_settings[{$name}]");
             }
         }

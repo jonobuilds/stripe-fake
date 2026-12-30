@@ -331,6 +331,9 @@ final class Checkout implements Deadlines, Endpoints
         if ($isPlan && ! $basket->isRecurring()) {
             throw StripeError::refusedValue('mode=subscription needs a recurring price.');
         }
+        if ($basket->hasOtherIntervals()) { // Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::refusedValue('Checkout takes recurring prices with the same interval and interval_count only.');
+        }
         foreach ($basket->custom() === null ? [] : ['discounts', 'allow_promotion_codes'] as $name) {
             if (isset($given[$name]) && $given[$name] !== false && $given[$name] !== []) { // Checked in Stripe test mode on 2026-12-29.
                 throw StripeError::refusedValue("A price whose amount the customer chooses takes no {$name}.", $name);

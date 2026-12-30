@@ -94,7 +94,20 @@ final class PauseStories
             };
         }
 
-        return $stories + ['change a paused subscription' => function (Story $story): void {
+        return $stories + ['resume from a day' => function (Story $story): void {
+            $stripe = $story->stripe;
+            $customer = $story->customer(null, hasClock: true);
+            $subscription = $stripe->subscriptions->create(['customer' => $customer, 'items' => [['price' => SubscriptionScenarios::price($stripe)], ['price' => SubscriptionScenarios::price($stripe, ['unit_amount' => 3000])]], 'trial_period_days' => 7, 'trial_settings' => ['end_behavior' => ['missing_payment_method' => 'pause']]]);
+            $story->periodEnds($subscription->id, fn (SubscriptionTimes $times) => $times->trialEnds(), hoursLater: 0);
+            $story->daysPass(6, $subscription->id);
+            $story->chooseCard('pm_card_visa');
+            $anchor = fn (string $type): array => ['billing_cycle_anchor' => Version::isBefore('2026-09-30.endive') ? $type : ['type' => $type]];
+            foreach (['from now' => [9, 'now'], 'before the pause' => [6, 'unchanged'], 'after the period' => [50, 'unchanged']] as $name => [$day, $type]) {
+                $story->tell($name, fn () => $stripe->subscriptions->resume($subscription->id, $anchor($type) + ['proration_date' => $subscription->start_date + $day * 86400]));
+            }
+            $story->tell('resumed', fn () => $stripe->subscriptions->resume($subscription->id, $anchor('unchanged') + ['proration_date' => $subscription->start_date + 9 * 86400]));
+            PlanStories::look($story, 'after that', $subscription->id);
+        }, 'change a paused subscription' => function (Story $story): void {
             $stripe = $story->stripe;
             $customer = $story->customer(null, hasClock: true);
             $price = SubscriptionScenarios::price($stripe);

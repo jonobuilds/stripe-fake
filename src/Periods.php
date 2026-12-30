@@ -17,12 +17,42 @@ final readonly class Periods
 {
     public function __construct(private Catalogue $catalogue) {}
 
-    /** @return list<InvoiceLine> The current period. One that is cut short is an invoice item, which is not kept yet. */
+    /** @return list<InvoiceLine> The current period of each item for which one begins. One that is cut short is an invoice item, which is not kept yet, and comes first. */
     public function lines(Subscription $subscription, ApiVersion $version): array
     {
-        return $subscription->isPartial()
-            ? [...$this->parts($subscription, $subscription->periodStart, $subscription->periodEnd, $version), ...$this->usage($subscription)]
-            : $this->catalogue->invoiceLines($subscription);
+        [$parts, $whole] = $this->starting($subscription);
+
+        return [...$this->parts($subscription, $parts, $version), ...($whole === [] ? [] : $this->catalogue->invoiceLines($subscription, items: $whole))];
+    }
+
+    /**
+     * A part of a period is an invoice item too, and the newest one, so it comes before what waited. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @param  list<InvoiceLine>  $waiting
+     * @param  list<InvoiceLine>  $period
+     * @return list<InvoiceLine>
+     */
+    public static function withPartsFirst(array $waiting, array $period): array
+    {
+        $isPart = fn (InvoiceLine $line): bool => $line->item instanceof InvoiceItem;
+
+        return [...array_values(array_filter($period, $isPart)), ...$waiting, ...array_values(array_filter($period, fn (InvoiceLine $line): bool => ! $isPart($line)))];
+    }
+
+    /** @return array{array<string, array{int, int}>, list<SubscriptionItem>} The items that begin now: the times of those that are cut short, and those that have a whole period or are billed by usage. */
+    private function starting(Subscription $subscription): array
+    {
+        [$parts, $whole] = [[], []];
+        foreach ($subscription->startingItems() as $item) {
+            ['start' => $start, 'end' => $end, 'length' => $length] = $subscription->periodOf($item);
+            if ($item->isMetered() || $subscription->isTrialPeriod() || $end - $start >= $length) {
+                $whole[] = $item;
+            } else {
+                $parts[$item->id] = [$start, $end];
+            }
+        }
+
+        return [$parts, $whole];
     }
 
     /**
@@ -35,14 +65,19 @@ final readonly class Periods
     public function firstLines(Subscription $subscription, bool $isProrated, ApiVersion $version): array
     {
         $isBackdated = $subscription->startDate < $subscription->created;
+        if ($subscription->isTrialPeriod()) {
+            return $this->lines($subscription, $version);
+        }
         if ($subscription->isClassic() && $isBackdated && ! $subscription->isPartial()) {
             return [
-                ...($isProrated ? $this->parts($subscription, $subscription->startDate, $subscription->created, $version) : []),
+                ...($isProrated ? $this->parts($subscription, self::times($subscription, $subscription->startDate, $subscription->created), $version) : []),
                 ...$this->catalogue->invoiceLines($subscription),
             ];
         }
-        if (! $isBackdated && ! $subscription->isPartial()) {
-            return $this->catalogue->invoiceLines($subscription);
+        if (! $isBackdated && (! $subscription->isClassic() || ! $subscription->isPartial())) {
+            $whole = array_values(array_filter($this->starting($subscription)[1], fn (SubscriptionItem $item): bool => ! $item->isMetered()));
+
+            return $isProrated || ! $subscription->isPartial() ? $this->lines($subscription, $version) : ($whole === [] ? [] : $this->catalogue->invoiceLines($subscription, items: $whole));
         }
 
         if (! $isProrated && $subscription->isClassic() && $subscription->cancelAt === $subscription->periodEnd) {
@@ -57,7 +92,7 @@ final readonly class Periods
             }
         }
 
-        return $isProrated ? [...$this->parts($subscription, $subscription->startDate, $subscription->periodEnd, $version), ...$this->usage($subscription)] : [];
+        return $isProrated ? [...$this->parts($subscription, self::times($subscription, $subscription->startDate), $version), ...$this->usage($subscription)] : [];
     }
 
     /**
@@ -78,19 +113,20 @@ final readonly class Periods
     /**
      * Each item that is not billed by usage, for a time that is not one full period. The flexible billing mode bills every period in it apart.
      *
+     * @param  array<string, array{int, int}>  $times  When it starts and ends, by the ID of the item. The others are left out.
      * @param  bool  $isMore  Whether the time before it was billed already.
-     * @param  string|null  $only  The ID of a single item.
      * @return list<InvoiceLine>
      */
-    public function parts(Subscription $subscription, int $start, int $end, ApiVersion $version, bool $isMore = false, ?string $only = null): array
+    public function parts(Subscription $subscription, array $times, ApiVersion $version, bool $isMore = false): array
     {
-        $off = $this->discountsOf($subscription);
+        $off = $times === [] ? [] : $this->discountsOf($subscription);
         $lines = [];
         foreach ($subscription->items as $item) {
-            if ($item->isMetered() || ($only !== null && $item->id !== $only)) {
+            if ($item->isMetered() || ! isset($times[$item->id])) {
                 continue;
             }
-            $parts = $subscription->partsOf($start, $end);
+            [$start, $end] = $times[$item->id];
+            $parts = $subscription->partsOf($start, $end, $item->price);
             if ($subscription->isClassic()) {
                 $amount = array_sum(array_map(fn (array $part): int => $subscription->isFromPage
                     ? self::share($item->costs(), $part['end'] - $part['start'], $part['length']) - self::share(self::off($off[$item->id]), $part['end'] - $part['start'], $part['length'])
@@ -106,6 +142,16 @@ final readonly class Periods
         }
 
         return $lines;
+    }
+
+    /**
+     * From a time until the period of each item ends.
+     *
+     * @return array<string, array{int, int}>
+     */
+    public static function times(Subscription $subscription, int $start, ?int $end = null): array
+    {
+        return array_map(fn (int $itsEnd): array => [$start, $end ?? $itsEnd], $subscription->ends());
     }
 
     /**
@@ -142,7 +188,7 @@ final readonly class Periods
     /** @return array<string, list<array{discount: Discount, amount: int}>> What each discount takes off each item in a whole period. */
     public function discountsOf(Subscription $subscription): array
     {
-        $lines = $this->catalogue->invoiceLines($subscription);
+        $lines = $this->catalogue->invoiceLines($subscription, items: $subscription->items);
         $sums = Sums::of($lines, $subscription->discounts, []);
         $ofItem = [];
         foreach ($lines as $line) {

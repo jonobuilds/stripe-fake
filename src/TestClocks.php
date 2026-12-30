@@ -55,7 +55,7 @@ final readonly class TestClocks implements Endpoints
         $customers = $this->customers($clock);
         foreach ($customers as $customer) {
             foreach ($this->billing->running($customer->id) as $subscription) {
-                $price = $subscription->items[0]->price;
+                $price = Subscription::shortestOf($subscription->items)->price;
                 if ($until > $price->periodEnd($clock->number('frozen_time'), self::MOST_INTERVALS)) {
                     throw StripeError::rule('A test clock can go forward by at most two intervals of its shortest subscription at a time.', 'frozen_time');
                 }

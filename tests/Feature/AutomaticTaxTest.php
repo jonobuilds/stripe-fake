@@ -321,7 +321,7 @@ it('taxes a product by its tax code', function () {
         ->and($of('txcd_37060001'))->toBe([[50, 1000, 'reduced_rated']]);
 });
 
-// https://docs.stripe.com/tax/calculating#tax-breakdowns Not compared with Stripe.
+// https://docs.stripe.com/tax/calculating#tax-breakdowns
 it('taxes a state and its city as one', function () {
     $this->fake->chargesTax(6.5, 'sales_tax', 'US', 'WA');
     $this->fake->chargesTax(10.35, 'sales_tax', 'US', 'WA', 'Seattle');
@@ -334,6 +334,26 @@ it('taxes a state and its city as one', function () {
         ->and($total(['city' => 'Portland', 'state' => 'OR', 'postal_code' => '97201']))->toBe(10_000)
         ->and($calculation->tax_amount_exclusive)->toBe(1035);
 });
+
+// Checked in Stripe test mode on 2026-12-30, on 2026-12-16.endive.
+it('names the state for all taxes of a place in the United States', function (string $state, string $exempt, array $expected) {
+    $this->fake->chargesTax(9.875, 'sales_tax', 'US', 'CA');
+    $this->fake->chargesTax(0, 'sales_tax', 'US', 'CA', taxCode: 'txcd_10103000');
+    $customer = livingAt(['country' => 'US', 'state' => $state, 'city' => 'Springfield', 'postal_code' => '90001'], ['tax_exempt' => $exempt]);
+    $subscription = stripe()->subscriptions->create(['customer' => $customer, 'items' => array_map(fn (string $code): array => ['price' => taxedPrice(10_000, product: ['tax_code' => $code])], ['txcd_99999999', 'txcd_10103000']), 'payment_behavior' => 'default_incomplete'] + AUTOMATIC);
+    $taxes = stripe()->invoices->retrieve($subscription->latest_invoice)->total_taxes;
+    $shown = array_map(function ($tax): array {
+        $rate = stripe()->taxRates->retrieve($tax->tax_rate_details->tax_rate);
+
+        return [$tax->amount, $tax->taxable_amount, $tax->taxability_reason, $rate->jurisdiction, $rate->jurisdiction_level, $rate->state, $rate->display_name, $rate->percentage, $rate->effective_percentage];
+    }, $taxes);
+
+    expect($shown)->toBe($expected);
+})->with([
+    'where you collect it' => ['CA', 'none', [[988, 10_000, 'standard_rated', 'California', 'multiple', 'CA', 'Sales Tax', 9.875, 9.875], [0, 0, 'product_exempt', 'California', 'multiple', 'CA', 'Sales Tax', 9.875, 0.0]]],
+    'an exempt customer' => ['CA', 'exempt', [[0, 0, 'customer_exempt', 'California', 'multiple', 'CA', 'Sales Tax', 9.875, 0.0]]],
+    'where you do not' => ['TX', 'none', [[0, 0, 'not_collecting', 'Texas', 'multiple', 'TX', 'Sales Tax', 0.0, 0.0]]],
+])->skip(fn () => Version::isBefore('2025-03-31.basil'), 'This API version shows taxes in another way.');
 
 it('stops when it cannot know a tax', function (Closure $says, array $address, string $message) {
     $says($this->fake);

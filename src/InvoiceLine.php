@@ -39,12 +39,13 @@ final class InvoiceLine
     public static function ofPeriod(Subscription $subscription, SubscriptionItem $item, string $product, ?array $period = null): array
     {
         // With the classic billing mode, the line of a later trial goes back to the first one. Checked in Stripe test mode on 2026-12-29.
-        $start = $subscription->isTrialPeriod() && $subscription->isClassic() ? $subscription->trialStart ?? $subscription->periodStart : $subscription->periodStart;
+        ['start' => $start, 'end' => $end] = $subscription->periodOf($item);
+        $start = $subscription->isTrialPeriod() && $subscription->isClassic() ? $subscription->trialStart ?? $start : $start;
         // One that ends before its trial still shows the whole trial, unless an update made that shorter. Checked in Stripe test mode on 2026-12-29.
-        $end = $subscription->isTrialPeriod() && $subscription->isClassic() ? $subscription->trialEnd ?? $subscription->periodEnd : $subscription->periodEnd;
+        $end = $subscription->isTrialPeriod() && $subscription->isClassic() ? $subscription->trialEnd ?? $end : $end;
         $period ??= ['start' => $start, 'end' => $end];
 
-        return $subscription->isTrialPeriod()
+        return $subscription->isTrialPeriod() && ! $item->isMetered() // Usage says itself whether it was free.
             ? [self::ofNothing($subscription, $item, $product, $period, isTrial: true)]
             : array_map(fn (PricePart $part): self => new self($item, $subscription, $product, $period, $part, self::describe($part, $product)), $item->price->parts($item->quantity));
     }

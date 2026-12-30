@@ -70,7 +70,7 @@ final readonly class Renewals
     /** @return list<InvoiceLine> The current period, and what waited for this invoice. */
     public function lines(Subscription $subscription): array
     {
-        return [...PlanChanges::newestFirst($this->billing->waitingFor($subscription), $subscription->isClassic()), ...$this->periods->lines($subscription, $this->events->version())];
+        return Periods::withPartsFirst(PlanChanges::newestFirst($this->billing->waitingFor($subscription), $subscription->isClassic()), $this->periods->lines($subscription, $this->events->version()));
     }
 
     /**
