@@ -23,7 +23,7 @@ it('verifies a person', function (): void {
     $verified = $sessions->retrieve($session->id, ['expand' => ['verified_outputs', 'last_verification_report']]);
     expect($event->type)->toBe('identity.verification_session.verified')
         ->and($event->decoded()->data->object)->not->toHaveProperty('verified_outputs')
-        ->and(array_map(fn ($sent) => $sent->type, $fake->events()))->toBe(['identity.verification_session.created', 'identity.verification_session.processing', 'identity.verification_session.verified'])
+        ->and(array_map(fn ($sent) => $sent->type, $fake->events()))->toBe(['identity.verification_session.created', 'identity.verification_session.processing', 'file.created', 'file.created', 'identity.verification_session.verified'])
         ->and($verified->status)->toBe('verified')
         ->and($verified->url)->toBeNull()
         ->and($verified->verified_outputs->first_name)->toBe('Ada')

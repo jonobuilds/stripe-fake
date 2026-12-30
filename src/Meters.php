@@ -34,7 +34,7 @@ final class Meters implements Endpoints
     /** @var array<string, true> Identifiers of events that were taken back, which Stripe goes on knowing. */
     private array $takenBack = [];
 
-    public function __construct(private readonly Library $library, private readonly Events $events, private readonly Billing $billing, private readonly Usage $usage, private readonly Delays $delays) {}
+    public function __construct(private readonly Library $library, private readonly Events $events, private readonly Billing $billing, private readonly Usage $usage, private readonly Delays $delays, private readonly UsageAlerts $alerts) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -141,6 +141,12 @@ final class Meters implements Endpoints
                 }
             }
         }
+        $all = array_column(array_filter($this->reported, fn (array $one): bool => $one['meter'] === $meter->id && $one['customer'] === $customer && $one['account'] === $account), 'value');
+        $this->alerts->check($meter, $customer, Rounding::nearest(match ($meter->map('default_aggregation')['formula'] ?? null) {
+            'count' => count($all),
+            'last' => $value,
+            default => array_sum($all),
+        }));
     }
 
     public function isReported(?string $account, string $identifier): bool

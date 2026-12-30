@@ -307,7 +307,7 @@ final readonly class Settings implements Endpoints
     }
 
     /**
-     * Stripe says when a customer has used a certain amount. The fake keeps the alerts, and does not send that event.
+     * UsageAlerts says when a customer has used that much.
      *
      * @link https://docs.stripe.com/billing/subscriptions/usage-based/alerts
      *

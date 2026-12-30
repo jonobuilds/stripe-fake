@@ -108,7 +108,7 @@ final readonly class Files implements Endpoints
     /** A CSV file that Stripe made. */
     public function make(?string $account, string $purpose, string $filename, string $title, string $content, ?int $expiresAt): Record
     {
-        return $this->keep(Id::make('file'), $account, ['expires_at' => $expiresAt, 'filename' => $filename, 'purpose' => $purpose, 'size' => strlen($content), 'title' => $title, 'type' => 'csv', '_content' => $content]);
+        return $this->tell(Id::make('file'), $account, ['expires_at' => $expiresAt, 'filename' => $filename, 'purpose' => $purpose, 'size' => strlen($content), 'title' => $title, 'type' => 'csv', '_content' => $content]);
     }
 
     /** What is in a file, whichever account it belongs to. */
@@ -126,7 +126,20 @@ final readonly class Files implements Endpoints
         $id = Id::make('file');
         $content = (string) base64_decode(self::PICTURE, true);
 
-        return $this->keep($id, $account, ['expires_at' => null, 'filename' => "{$id}.png", 'purpose' => $purpose, 'size' => strlen($content), 'title' => null, 'type' => 'png', '_content' => $content, '_report' => $report]);
+        return $this->tell($id, $account, ['expires_at' => null, 'filename' => "{$id}.png", 'purpose' => $purpose, 'size' => strlen($content), 'title' => null, 'type' => 'png', '_content' => $content, '_report' => $report]);
+    }
+
+    /**
+     * A file that your application did not upload, which Stripe tells you about. An upload has no event. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @param  array<string, mixed>  $values
+     */
+    private function tell(string $id, ?string $account, array $values): Record
+    {
+        $file = $this->keep($id, $account, $values);
+        $this->events->record('file.created', $file);
+
+        return $file;
     }
 
     /** @param  array<string, mixed>  $values */

@@ -168,7 +168,7 @@ final class StripeFake
         $refunds = new Refunds($paymentIntents, $events, $balance, $connect, $disputes, $library);
         $credits = new Credits($library, $events, $vault);
         $usage = new Usage($events, $delays);
-        $meters = new Meters($library, $events, $billing, $usage, $delays);
+        $meters = new Meters($library, $events, $billing, $usage, $delays, new UsageAlerts($library, $events));
         $catalogue = new Catalogue($library, $usage);
         $entitlements = new Entitlements($library, $events, $catalogue, $billing);
         $revenue = new RecurringRevenue;
@@ -909,6 +909,18 @@ final class StripeFake
         $reason ??= PaymentTypes::isDebit($charge->type()) ? TestBankAccounts::disputedFor($charge->type()) : 'fraudulent';
 
         return new DisputeTimes($this->disputes, $this->disputes->open($charge, $reason, $isInquiry)->id);
+    }
+
+    /**
+     * When Stripe tells you about an invoice, such as that it is overdue. The settings of your account choose that time, so your test does.
+     *
+     * @link https://docs.stripe.com/invoicing/automations
+     */
+    public function invoice(string $id): InvoiceTimes
+    {
+        $this->catchUp();
+
+        return new InvoiceTimes($this->billing, $this->events, $this->billing->allInvoices()[$id] ?? throw new StripeFakeException("There is no invoice '{$id}' in this test. Create it through stripe-php first."));
     }
 
     /** What the bank decides about a dispute. */

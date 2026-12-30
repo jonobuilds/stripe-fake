@@ -61,7 +61,7 @@ it('renews a subscription and takes the payment', function () {
         ->and([$invoice->status_transitions->finalized_at, $invoice->effective_at, $invoice->status_transitions->paid_at])->toBe([$end + HOUR, $end + HOUR, $end + HOUR])
         ->and([$invoice->lines->data[0]->period->start, $invoice->lines->data[0]->period->end])->toBe(periodOf($renewed))
         ->and([$payment->status, $payment->amount, $payment->description, $payment->setup_future_usage])->toBe(['succeeded', 1000, 'Subscription update', null])
-        ->and($events)->toBe([...RENEWED, 'charge.succeeded', 'payment_intent.succeeded', 'invoice.updated', 'invoice.paid', 'invoice.payment_succeeded'])
+        ->and($events)->toBe([...RENEWED, 'charge.succeeded', 'payment_intent.succeeded', 'invoice.updated', ...PAID])
         ->and($this->fake)->toHaveCapturedTimes(2)->toHaveCaptured(2000, 'gbp');
 });
 
@@ -175,7 +175,7 @@ it('is active again once the customer pays', function () {
     expect(again($subscription)->status)->toBe('active')
         ->and(progress(invoiceOf($subscription)))->toBe(['paid', true, 1, false, false])
         ->and(isDelinquent($subscription))->toBeFalse()
-        ->and($events)->toBe(['charge.succeeded', 'payment_intent.succeeded', 'invoice.updated', 'invoice.paid', 'invoice.payment_succeeded', 'customer.subscription.updated', 'customer.updated']);
+        ->and($events)->toBe(['charge.succeeded', 'payment_intent.succeeded', 'invoice.updated', ...PAID, 'customer.subscription.updated', 'customer.updated']);
 });
 
 it('lets the customer use another card while the first one waits for authentication', function () {
@@ -197,7 +197,7 @@ it('tries again with the card that the customer has now', function () {
     expect(again($subscription)->status)->toBe('active')
         ->and(progress($invoice = invoiceOf($subscription)))->toBe(['paid', true, 2, false, false])
         ->and($invoice->status_transitions->paid_at)->toBe($next)
-        ->and($events)->toBe(['charge.succeeded', 'payment_intent.succeeded', 'invoice.updated', 'invoice.paid', 'invoice.payment_succeeded', 'customer.subscription.updated', 'customer.updated']);
+        ->and($events)->toBe(['charge.succeeded', 'payment_intent.succeeded', 'invoice.updated', ...PAID, 'customer.subscription.updated', 'customer.updated']);
 });
 
 it('waits for the customer when a retry needs authentication', function (string $card, int $attempts) {
@@ -349,7 +349,7 @@ it('does not start again when the invoice of a cancelled subscription is paid', 
 
     expect(again($subscription)->status)->toBe('canceled')
         ->and(isDelinquent($subscription))->toBeFalse()
-        ->and($events)->toBe(['charge.succeeded', 'payment_intent.succeeded', 'invoice.updated', 'invoice.paid', 'invoice.payment_succeeded', 'customer.updated']);
+        ->and($events)->toBe(['charge.succeeded', 'payment_intent.succeeded', 'invoice.updated', ...PAID, 'customer.updated']);
 });
 
 it('stops collecting when a past due subscription reaches its end', function () {
@@ -386,7 +386,7 @@ it('charges for the first period when a trial ends', function () {
         ->and(progress($invoice = invoiceOf($started)))->toBe(['paid', true, 1, false, false])
         ->and([$invoice->billing_reason, $invoice->amount_paid, $invoice->period_start, $invoice->period_end])->toBe(['subscription_cycle', 1000, $subscription->created, $end])
         ->and($invoice->lines->data[0]->amount)->toBe(1000)
-        ->and($events)->toBe([...RENEWED, 'charge.succeeded', 'payment_intent.succeeded', 'invoice.updated', 'invoice.paid', 'invoice.payment_succeeded']);
+        ->and($events)->toBe([...RENEWED, 'charge.succeeded', 'payment_intent.succeeded', 'invoice.updated', ...PAID]);
 });
 
 it('is past due when the first payment after a trial fails', function (Closure $end) {

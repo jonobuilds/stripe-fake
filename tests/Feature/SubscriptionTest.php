@@ -37,7 +37,7 @@ it('starts a subscription and takes the first payment', function () {
         ->and([$invoice->attempted, $invoice->attempt_count, $invoice->auto_advance])->toBe([true, 1, false])
         ->and([$payment->status, $payment->amount, $payment->customer, $payment->setup_future_usage, $payment->description])->toBe(['succeeded', 1000, $subscription->customer, 'off_session', 'Subscription creation'])
         ->and($this->fake)->toHaveCaptured(1000, 'gbp')
-        ->and($events)->toBe(['payment_intent.created', 'charge.succeeded', 'payment_intent.succeeded', ...CREATED, 'invoice.paid', 'invoice.payment_succeeded', 'customer.subscription.created']);
+        ->and($events)->toBe(['payment_intent.created', 'charge.succeeded', 'payment_intent.succeeded', ...CREATED, ...PAID, 'customer.subscription.created']);
 });
 
 it('leaves the subscription incomplete when the first payment is declined', function () {
@@ -75,7 +75,7 @@ it('waits for authentication', function () {
     expect(stripe()->subscriptions->retrieve($subscription->id)->status)->toBe('active')
         ->and(invoiceOf($subscription)->status)->toBe('paid')
         ->and($this->fake)->toHaveCaptured(1000, 'gbp')
-        ->and(sentAfter($before))->toBe(['charge.succeeded', 'payment_intent.succeeded', 'invoice.updated', 'invoice.paid', 'invoice.payment_succeeded', 'customer.subscription.updated']);
+        ->and(sentAfter($before))->toBe(['charge.succeeded', 'payment_intent.succeeded', 'invoice.updated', ...PAID, 'customer.subscription.updated']);
 });
 
 it('waits for the customer to pay when the first payment is left to them', function () {
@@ -97,7 +97,7 @@ it('starts the subscription when the customer pays in the browser', function () 
     $paid = stripe()->subscriptions->retrieve($subscription->id);
     expect($paid->status)->toBe('active')
         ->and($paid->default_payment_method)->toBe(paymentOf($subscription)->payment_method)
-        ->and(sentAfter($before))->toBe(['payment_method.attached', 'charge.succeeded', 'payment_intent.succeeded', 'invoice.updated', 'invoice.paid', 'invoice.payment_succeeded', 'customer.subscription.updated'])
+        ->and(sentAfter($before))->toBe(['payment_method.attached', 'charge.succeeded', 'payment_intent.succeeded', 'invoice.updated', ...PAID, 'customer.subscription.updated'])
         ->and(json_decode($this->fake->lastEvent('customer.subscription.updated')->payload, true)['data']['previous_attributes'])->toBe(['default_payment_method' => null, 'status' => 'incomplete'])
         ->and(json_decode($this->fake->lastEvent('invoice.updated')->payload, true)['data']['previous_attributes'])
         ->toBe(['amount_paid' => 0, 'amount_remaining' => 1000, 'attempt_count' => 0, 'attempted' => false, 'status' => 'open', 'status_transitions' => ['paid_at' => null]] + (Version::isBefore('2025-03-31.basil') ? ['paid' => false] : []));

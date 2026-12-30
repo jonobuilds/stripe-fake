@@ -57,6 +57,9 @@ final class Invoice
     /** @var array{type: string, account?: string} */
     public array $issuer = ['type' => 'self'];
 
+    /** What a customer paid too much, which is in the balance of the customer then. */
+    public int $overpaid = 0;
+
     /** When a request wants it to become final, instead of after an hour. */
     public ?int $finalizesAt = null;
 
@@ -831,6 +834,14 @@ final class Invoice
         ], $this->finalizedAt);
     }
 
+    /** The payment of its own that paid for it, for the event about that. */
+    public function ownPaid(): ?Record
+    {
+        $payment = $this->ownPayment();
+
+        return $payment?->text('status') === 'paid' ? $payment : null;
+    }
+
     /**
      * What the browser needs to pay. Shown only when a request asks for it with expand.
      *
@@ -969,7 +980,7 @@ final class Invoice
             'tax' => $taxes === [] ? null : $sums->tax(),
             'total_tax_amounts' => InvoiceLine::taxAmounts($taxes),
             'transfer_data' => $terms->destination === null ? null : ['amount' => $terms->amount, 'destination' => $terms->destination],
-            'amount_overpaid' => 0,
+            'amount_overpaid' => $this->overpaid,
             ...($this->givenUpFor === null || $this->status !== 'uncollectible' ? [] : ['status_details' => ['uncollectible' => ['reason' => $this->givenUpFor]]]),
             'automatically_finalizes_at' => $this->isPreview ? null : $this->finalizesAt(),
             'customer_account' => null,
