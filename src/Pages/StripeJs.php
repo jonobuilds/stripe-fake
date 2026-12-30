@@ -9,6 +9,7 @@ use JonoBuilds\StripeFake\BillingDetails;
 use JonoBuilds\StripeFake\Browser;
 use JonoBuilds\StripeFake\BrowserSetup;
 use JonoBuilds\StripeFake\Clock;
+use JonoBuilds\StripeFake\DetailTokens;
 use JonoBuilds\StripeFake\Events;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\FinancialConnections;
@@ -72,7 +73,7 @@ final readonly class StripeJs
     /** @return list<string> The types that the script knows. */
     public static function types(): array
     {
-        return [PaymentTypes::CARD, ...PaymentTypes::debits(), ...RedirectMethods::types()];
+        return [PaymentTypes::CARD, ...PaymentTypes::debits(), ...array_values(array_filter(RedirectMethods::types(), fn (string $type): bool => ! RedirectMethods::isGone($type) && ! RedirectMethods::isRefused($type)))];
     }
 
     /**
@@ -83,7 +84,12 @@ final readonly class StripeJs
      */
     public static function script(string $release, string $address): string
     {
-        return strtr((string) file_get_contents(__DIR__.'/stripe.js'), [
+        $script = (string) file_get_contents(__DIR__.'/stripe.js');
+        $texts = array_values(array_filter(Words::texts(), fn (string $text): bool => str_contains($script, "'{$text}'") || str_contains($script, "\"{$text}\"")));
+
+        return strtr($script, [
+            "'__WORDS__'" => json_encode(Words::everywhere($texts), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
+            "'__SHARED__'" => json_encode(Words::shared(), JSON_THROW_ON_ERROR),
             "'__RELEASE__'" => $release === 'v3' ? '3' : json_encode($release, JSON_THROW_ON_ERROR),
             '__COUNTRIES__' => Html::COUNTRIES,
             "'__NAMES__'" => json_encode(CardForm::NAMES, JSON_THROW_ON_ERROR),
@@ -128,6 +134,8 @@ final readonly class StripeJs
     {
         $account = Html::text($asked, 'account');
         $account = $account === '' ? null : $account;
+        $locale = Html::text($asked, 'locale');
+        Words::speak($locale === '' ? 'en' : $locale);
 
         return match (Html::text($asked, 'do')) {
             'open' => $this->open($asked, $account, $version),
@@ -649,6 +657,22 @@ final readonly class StripeJs
     }
 
     /**
+     * As stripe-php sends it.
+     *
+     * @param  array<array-key, mixed>  $data
+     * @return array<array-key, mixed>
+     */
+    private static function written(array $data): array
+    {
+        return array_map(fn (mixed $value): mixed => match (true) {
+            is_array($value) => self::written($value),
+            is_bool($value) => $value ? 'true' : 'false',
+            is_int($value) => (string) $value,
+            default => $value,
+        }, $data);
+    }
+
+    /**
      * @param  array<string, mixed>  $own
      * @return array<string, mixed>
      */
@@ -676,8 +700,8 @@ final readonly class StripeJs
 
             return self::bankToken($id, ['last4' => substr($number, -4)] + array_intersect_key($data, array_flip(['account_holder_name', 'account_holder_type', 'country', 'currency', 'routing_number'])));
         }
-        if ($kind === 'pii' || $kind === 'cvc_update') {
-            return $this->inside->call('POST /v1/tokens', [$kind => $data], $account, $version);
+        if (in_array($kind, ['pii', 'cvc_update', ...array_keys(DetailTokens::KINDS)], true)) {
+            return $this->inside->call('POST /v1/tokens', [$kind => self::written($data)], $account, $version);
         }
         $card = Tree::map($asked, 'card');
         $name = TestCards::fromNumber((string) preg_replace('/\D+/', '', Html::text($card, 'number'))) ?? throw StripeError::notATestCard();

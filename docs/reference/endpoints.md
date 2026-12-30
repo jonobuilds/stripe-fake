@@ -37,7 +37,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | `payment_method_configurations` | Create, retrieve, update, list |  |
 | `payment_method_domains` | Create, retrieve, update, list, `validate` | Always accepted. |
 | `apple_pay/domains` | Create, retrieve, delete, list | Always accepted. |
-| `tokens` | Create, retrieve | Not from card numbers. |
+| `tokens` | Create, retrieve | For `account`, `person`, `pii` and `cvc_update`. Not from card numbers. |
 | `confirmation_tokens` | Retrieve |  |
 | `shared_payment/granted_tokens` | Retrieve | A preview of Stripe. See [Payments from AI agents](/guide/shared-payments). |
 | `customer_sessions` | Create |  |
@@ -66,7 +66,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 
 | Endpoint | What works | Notes |
 | --- | --- | --- |
-| `subscriptions` | Create, retrieve, update, delete, list, search, `discount`, `migrate`, `resume` | `delete` cancels it. |
+| `subscriptions` | Create, retrieve, update, delete, list, search, `discount`, `migrate`, `pause`, `resume` | `delete` cancels it. |
 | `subscription_items` | Create, retrieve, update, delete, list, `usage_record_summaries`, `usage_records` | Usage is reported before stripe-php 17. |
 | `subscription_schedules` | Create, retrieve, update, list, `cancel`, `release` |  |
 | `invoices` | Create, retrieve, update, delete, list, search, `upcoming`, `lines`, `create_preview`, `add_lines`, `attach_payment`, `finalize`, `mark_uncollectible`, `pay`, `remove_lines`, `send`, `update_lines`, `void` |  |

@@ -712,7 +712,7 @@ final class Checkout implements Deadlines, Endpoints
             throw new StripeFakeException("The page of the Checkout Session {$session->id} does not have the payment method type {$type}, because it cannot be saved for later payments ".($mode === 'subscription' ? 'by subscriptions.' : "with {$usage}."));
         }
         $problem = match (true) {
-            $isAccount && TestBankAccounts::isUnverified($name) => 'an account that waits for microdeposits',
+            $isAccount && $mode === 'subscription' && TestBankAccounts::isUnverified($name) => 'an account that waits for microdeposits',
             $type === PaymentTypes::ACSS => 'payment_method_options for its mandate',
             ! $isAccount && $usage !== null && RedirectMethods::isUnknown($type, $usage) => 'setup_future_usage=on_session, which Stripe does not document,',
             RedirectMethods::isRefused($type) => 'a payment method that Stripe has discontinued',

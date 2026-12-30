@@ -216,16 +216,17 @@ final readonly class Renewals
         $this->pass($subscription, $subscription->periodEnd - 1);
         $customer = $this->customer($subscription);
         $wasTrial = $subscription->status === 'trialing';
+        $wasPaused = $subscription->status === 'paused';
         // As for a renewal, see renew(). Checked in Stripe test mode on 2026-12-29 for each way to pause the collection.
         $isCollected = $subscription->status !== 'unpaid' && ($subscription->pausedCollection['behavior'] ?? null) !== 'keep_as_draft';
         $event = $this->billing->endWithPeriod($subscription);
         $waiting = $this->billing->waitingFor($subscription);
         foreach ($waiting as $item) {
             $item->isLast = true;
-            $item->isLeftOver = true;
+            $item->isLeftOver = ! $wasPaused; // Checked in Stripe test mode on 2026-12-30.
         }
         // What was used in a trial costs nothing, and Stripe makes no invoice for it. Checked in Stripe test mode on 2026-12-29.
-        $usage = $wasTrial ? [] : $this->catalogue->lastUsage($subscription, $subscription->periodEnd);
+        $usage = $wasTrial || $wasPaused ? [] : $this->catalogue->lastUsage($subscription, $subscription->periodEnd);
         $lines = [...PlanChanges::newestFirst($waiting, $subscription->isClassic()), ...$usage];
         if ($lines === []) {
             return $event;

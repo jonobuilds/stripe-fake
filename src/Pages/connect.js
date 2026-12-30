@@ -11,18 +11,25 @@
     // A test can also answer the requests to connect-js.stripe.com with this script, and then only the server knows where it is.
     const SERVER = loadedFrom && /^https?:$/.test(loadedFrom.protocol) && !/(^|\.)stripe\.com$/.test(loadedFrom.hostname) ? loadedFrom.origin : '__SERVER__';
     const COMPONENTS = '__COMPONENTS__';
-    const MISSING = 'balance-report documents financial-account financial-account-transactions instant-payouts-promotion issuing-card issuing-cards-list payment-method-settings payout-reconciliation-report reporting-chart tax-registrations tax-settings terminal-hardware-orders terminal-hardware-shop'.split(' ');
     /** What a component is told. The page of the server does nothing with those that only change texts or filters. */
     const LISTENERS = {
         'account-onboarding': ['OnExit', 'OnStepChange'], 'account-management': ['OnSectionOpen'], 'notification-banner': ['OnNotificationsChange'],
         'payment-details': ['OnClose'], 'payout-details': ['OnClose'], 'payment-disputes': ['OnDisputesLoaded'],
+        'payout-reconciliation-report': ['OnReportAvailabilityLoaded'], 'instant-payouts-promotion': ['OnInstantPayoutsPromotionLoaded', 'OnInstantPayoutCreated'],
+        'tax-settings': ['OnTaxSettingsUpdated'], 'tax-registrations': ['OnAfterTaxRegistrationAdded', 'OnAfterTaxRegistrationExpired'], 'terminal-hardware-shop': ['OnCheckoutFinished'],
     };
     const SETTINGS = {
         'account-onboarding': ['FullTermsOfServiceUrl', 'RecipientTermsOfServiceUrl', 'PrivacyPolicyUrl', 'SkipTermsOfServiceCollection', 'CollectionOptions'],
         'account-management': ['CollectionOptions'], 'notification-banner': ['CollectionOptions'],
         payments: ['DefaultFilters'], 'payment-details': ['Payment'], 'payment-disputes': ['Payment'], 'payout-details': ['Payout'],
+        'issuing-card': ['DefaultCard', 'CardSwitching', 'FetchEphemeralKey', 'ShowSpendControls'], 'issuing-cards-list': ['FetchEphemeralKey', 'ShowSpendControls', 'IssuingProgram'],
+        'financial-account': ['FinancialAccount'], 'financial-account-transactions': ['FinancialAccount'], 'payment-method-settings': ['PaymentMethodConfiguration'],
+        'tax-settings': ['HideProductTaxCodeSelector', 'DisplayHeadOfficeCountries'], 'tax-registrations': ['DisplayCountries'],
+        'reporting-chart': ['ReportName', 'IntervalStart', 'IntervalEnd', 'IntervalType', 'Height'],
     };
-    const ID_OF = {'payment-details': 'Payment', 'payment-disputes': 'Payment', 'payout-details': 'Payout'};
+    /** The settings that the page of the server needs to know. Changing one shows the component again. */
+    const SENT = ['DefaultCard', 'CardSwitching', 'ShowSpendControls', 'FinancialAccount', 'PaymentMethodConfiguration', 'HideProductTaxCodeSelector', 'DisplayHeadOfficeCountries', 'DisplayCountries', 'ReportName', 'IntervalStart', 'IntervalEnd', 'IntervalType', 'Height', 'DefaultFilters'];
+    const ID_OF = {'payment-details': 'Payment', 'payment-disputes': 'Payment', 'payout-details': 'Payout', 'financial-account': 'FinancialAccount', 'financial-account-transactions': 'FinancialAccount', 'reporting-chart': 'ReportName'};
 
     class IntegrationError extends Error {
         constructor(message) {
@@ -35,6 +42,7 @@
         #connector = null;
         #frame = null;
         #told = {};
+        #turn = 0;
 
         constructor() {
             super();
@@ -42,7 +50,7 @@
             for (const what of ['OnLoadError', 'OnLoaderStart', ...(LISTENERS[name] || []), ...(SETTINGS[name] || [])]) {
                 const set = (value) => {
                     this.#told[what] = value;
-                    if (what === ID_OF[name]) {
+                    if (what === ID_OF[name] || SENT.includes(what)) {
                         this.#show();
                     }
                 };
@@ -80,6 +88,7 @@
             if (!connector || !this.isConnected || (ID_OF[this.component] && !id)) {
                 return;
             }
+            const turn = ++this.#turn;
             let secret;
             try {
                 secret = await connector.secret();
@@ -91,13 +100,22 @@
 
                 return;
             }
-            if (!this.isConnected || this.#connector !== connector) {
+            // Several settings in a row load the page once.
+            if (!this.isConnected || this.#connector !== connector || turn !== this.#turn) {
                 return;
+            }
+            const settings = new URLSearchParams();
+            if (id && !SENT.includes(ID_OF[this.component])) {
+                settings.set('id', id);
+            }
+            for (const name of (SETTINGS[this.component] || []).filter((name) => SENT.includes(name) && this.#told[name] !== undefined && this.#told[name] !== null)) {
+                const value = this.#told[name];
+                settings.set(name, value instanceof Date ? value.toISOString() : (typeof value === 'object' && !Array.isArray(value) ? JSON.stringify(value) : String(value)));
             }
             const frame = document.createElement('iframe');
             frame.title = `stripe-fake: ${this.component.replace(/-/g, ' ')}`;
             frame.style.cssText = 'display:block;border:0;width:100%;height:200px';
-            frame.src = `${SERVER}/connect/${secret}/${this.component}${id ? `?id=${encodeURIComponent(id)}` : ''}`;
+            frame.src = `${SERVER}/connect/${secret}/${this.component}${settings.size ? `?${settings}` : ''}`;
             if (this.#frame) {
                 this.#frame.remove();
             }
@@ -115,6 +133,12 @@
                 this.#frame.style.height = `${Math.ceil(Number(data.height) || 0)}px`;
             } else if (data.stripeFake === 'tell' && data.error) {
                 this.#fail(data.error, 'api_error');
+            } else if (data.stripeFake === 'tell' && (LISTENERS[this.component] || []).includes(data.event)) {
+                data.value ? this.#tell(data.event, data.value) : this.#tell(data.event);
+            } else if (data.stripeFake === 'tell' && data.event === 'nothing') {
+                this.#frame.style.display = 'none';
+            } else if (data.stripeFake === 'tell' && data.event === 'card') {
+                this.#fetchKey(data.card);
             } else if (data.stripeFake === 'tell' && data.event === 'exit') {
                 this.#tell('OnExit');
             } else if (data.stripeFake === 'tell' && data.event === 'notifications') {
@@ -123,6 +147,27 @@
                 this.#tell('OnDisputesLoaded', {total: data.total});
             }
         };
+
+        /** With a key for the card from the platform, the page can show its number. */
+        async #fetchKey(card) {
+            const fetchKey = this.#told.FetchEphemeralKey;
+            const frame = this.#frame;
+            if (typeof fetchKey !== 'function') {
+                return;
+            }
+            const nonce = `ephkn_${crypto.getRandomValues(new Uint32Array(4)).join('')}`;
+            try {
+                const answer = await fetchKey({issuingCard: card, nonce});
+                if (!answer || answer.issuingCard !== card || answer.nonce !== nonce || typeof answer.ephemeralKeySecret !== 'string') {
+                    throw new IntegrationError('fetchEphemeralKey has to give issuingCard, nonce and ephemeralKeySecret.');
+                }
+                if (this.#frame === frame && frame) {
+                    frame.contentWindow.postMessage({stripeFake: 'key', card, nonce, secret: answer.ephemeralKeySecret}, SERVER);
+                }
+            } catch (error) {
+                this.#fail(error instanceof Error ? error.message : String(error), 'authentication_error');
+            }
+        }
 
         #tell(what, value) {
             if (typeof this.#told[what] === 'function') {
@@ -141,17 +186,6 @@
             customElements.define(`stripe-connect-${name}`, class extends Component {});
         }
     }
-    // A name that fails with a reason is better than an empty place in the page.
-    for (const name of MISSING) {
-        if (!customElements.get(`stripe-connect-${name}`)) {
-            customElements.define(`stripe-connect-${name}`, class extends HTMLElement {
-                setConnector() {
-                    throw new IntegrationError(`stripe-fake does not have the component ${name}.`);
-                }
-            });
-        }
-    }
-
     const init = (options) => {
         if (!options || typeof options.publishableKey !== 'string' || typeof options.fetchClientSecret !== 'function') {
             throw new IntegrationError('init() takes a publishableKey and a function fetchClientSecret.');
@@ -178,7 +212,7 @@
             connect,
             create: (name) => {
                 if (!COMPONENTS.includes(name)) {
-                    throw new IntegrationError(MISSING.includes(name) ? `stripe-fake does not have the component ${name}.` : `There is no component ${name}.`);
+                    throw new IntegrationError(`There is no component ${name}.`);
                 }
                 const element = document.createElement(`stripe-connect-${name}`);
                 element.setConnector(connect);

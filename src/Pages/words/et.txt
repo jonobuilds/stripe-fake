@@ -1,0 +1,19 @@
+jaanuar | veebruar | märts | aprill | mai | juuni | juuli | august | september | oktoober | november | detsember
+{day}. {month} {year}
+E-post | Telefon | Telefoninumber | Nimi | Täisnimi | Eesnimi | Perekonnanimi | Ettevõtte nimi | Aadress | Aadressi 2. rida | Linn | Maakond või piirkond | Postiindeks | Riik | Vali | valikuline
+Kaardi number | Aegumiskuupäev | Turvakood | Nimi kaardil | Maksunumbri liik | Maksunumber | Pank | Kontonumber | Makse | Makseviis | Kaart | {name} lõpuga {digits}
+Tarne | Tarneviis | Tarneaadress | Arveldusaadress | Arveldusandmed | Kogus | Valuuta | Vahesumma | Allahindlus | Maks | Kokku | Tasuda kohe | Tasuda | Sooduskood
+Salvesta | Eemalda | Lisa | Uuenda | Rakenda | Jätka | Tagasi | Kinnita | Kiida heaks | Keeldu | Maksa selles valuutas | Näita maksu | Jätka
+Esimene päev on tasuta. | Esimesed {count} päeva on tasuta. | Tasuta kuni {date} | päevas | nädalas | kuus | aastas | iga {count} päeva järel | iga {count} nädala järel | iga {count} kuu järel | iga {count} aasta järel | kasutuse järgi | {price}, kogus {count}
+Salvesta see kaart minu järgmiseks makseks siin | Nõustun teenusetingimustega | Saatke mulle uudiseid ja pakkumisi | Salvesta makseandmed tulevaste ostude jaoks | Lisa oma tellimusele | Vali makstav summa
+Alusta | Maksa {amount} | Telli ja maksa {amount} | Broneeri hinnaga {amount} | Anneta {amount} | Vormista tellimus
+Salvesta makseviis | Telli {name} | Sinu tellimus | Praegu raha ei võeta. | Maks sõltub sinu aadressist. | Aitäh | Sinu tellimus on vormistatud. | Oled juba maksnud | See leht on aegunud
+Täida see väli: {name} | See e-posti aadress ei sobi. | Sinu kaart lükati tagasi. | Kaardil pole piisavalt raha. | Sinu kaart on aegunud. | Kaardi number on vigane. | Kaardi number on poolik. | Aegumiskuupäev on poolik. | Aegumiskuupäev on möödas. | Turvakood on poolik. | See väli on poolik. | Vali pank. | Täida oma makseandmed. | Me ei saanud sinu kaarti autentida. Proovi uuesti või kasuta teist. | Sa ei kiitnud makset heaks. Proovi uuesti või vali teine makseviis.
+Autendi oma kaart | Maksa: {name} | Salvesta {name} hilisemate maksete jaoks | Tasuda: {amount} | Salvestamiseks hilisemate maksete jaoks. | Pärast saatmist palutakse sul makse heaks kiita: {name}.
+Arve {number} | Arve PDF-ina | Kviitung | Kreeditarve {number} | Maksa see arve | Makstud | Veel maksmata | Tühistatud | Raha on teel | Tähtaeg {date} | Kuupäev | Tähtaeg | Kellele | Sisu | Kreeditarved | Kliendi saldo | Makstud | Makseviis | Tagastatud | Olek | {start} – {end}
+Sinu arveldus | Tellimused | Tellimusi ei ole. | Makseviisid | Ühtegi pole salvestatud. | Vaikimisi | Määra vaikimisi | Lisa makseviis | Muuda andmeid | Arved | Neid veel ei ole.
+Lõpeb {date} | Uueneb {date} | Peatatud alates {date} | Vaheta paketti | Vaheta oma paketti | Vali pakett | praegune | Kinnita muudatus | Praegu | Nüüdsest | Alates {date} | Sinu järgmine arve
+Lõpeta tellimus | Lõpeta oma tellimus | Ära lõpeta | Saad seda kasutada kuni {date}. | See lõpeb kohe. | Miks sa lõpetad? | Veel midagi? | Jäta tellimus alles
+See on liiga kallis | Vajan rohkem funktsioone | Leidsin teise teenuse | Ma ei kasuta seda piisavalt | Klienditeenindus ei olnud piisavalt hea | Seda on liiga raske kasutada | Kvaliteet ei olnud piisavalt hea | Muu põhjus
+Peata tellimus | Peata oma tellimus | Kui kauaks? | kuni {date} | See on peatatud, kuni sa seda jätkad. | Jätka kohe | Jätkub {date}. | Peatub {date}.
+Sinu makseviis on salvestatud. | Makseviis on eemaldatud. | Sinu andmed on salvestatud. | Sinu tellimus jätkub. | Sinu tellimus on lõpetatud. | Sinu tellimus on muudetud. | Sinu tellimus peatatakse.

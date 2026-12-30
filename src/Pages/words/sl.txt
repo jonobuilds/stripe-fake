@@ -1,0 +1,19 @@
+januar | februar | marec | april | maj | junij | julij | avgust | september | oktober | november | december
+{day}. {month} {year}
+E-pošta | Telefon | Telefonska številka | Ime | Ime in priimek | Ime | Priimek | Ime podjetja | Naslov | Druga vrstica naslova | Kraj | Zvezna država ali regija | Poštna številka | Država | Izberite | neobvezno
+Številka kartice | Datum poteka | Varnostna koda | Ime na kartici | Vrsta davčne številke | Davčna številka | Banka | Številka računa | Plačilo | Način plačila | Kartica | {name} s končnico {digits}
+Dostava | Način dostave | Naslov za dostavo | Naslov za račun | Podatki za račun | Količina | Valuta | Vmesna vsota | Popust | Davek | Skupaj | Za plačilo zdaj | Za plačilo | Promocijska koda
+Shrani | Odstrani | Dodaj | Posodobi | Uporabi | Nadaljuj | Nazaj | Potrdi | Odobri | Zavrni | Plačaj v tej valuti | Prikaži davek | Nadaljuj
+Prvi dan je brezplačen. | Prvih {count} dni je brezplačnih. | Brezplačno do {date} | na dan | na teden | na mesec | na leto | vsakih {count} dni | vsakih {count} tednov | vsakih {count} mesecev | vsakih {count} let | glede na porabo | {price} za {count}
+Shrani to kartico za moje naslednje plačilo tukaj | Strinjam se s pogoji storitve | Pošiljajte mi novice in ponudbe | Shrani podatke za plačilo za prihodnje nakupe | Dodajte k naročilu | Izberite znesek
+Začni | Plačaj {amount} | Naroči se in plačaj {amount} | Rezerviraj za {amount} | Doniraj {amount} | Zaključi naročilo
+Shranite način plačila | Naročite se na {name} | Vaše naročilo | Zdaj se nič ne zaračuna. | Davek je odvisen od vašega naslova. | Hvala | Vaše naročilo je zaključeno. | Že ste plačali | Ta stran je potekla
+Izpolnite to polje: {name} | Ta e-poštni naslov ni veljaven. | Vaša kartica je bila zavrnjena. | Na kartici ni dovolj sredstev. | Vaša kartica je potekla. | Številka kartice ni veljavna. | Številka kartice ni popolna. | Datum poteka ni popoln. | Datum poteka je že minil. | Varnostna koda ni popolna. | To polje ni popolno. | Izberite banko. | Dopolnite podatke za plačilo. | Vaše kartice ni bilo mogoče preveriti. Poskusite znova ali uporabite drugo. | Plačila niste odobrili. Poskusite znova ali izberite drug način plačila.
+Preverite svojo kartico | Plačaj z/s {name} | Shrani {name} za poznejša plačila | Za plačilo: {amount} | Za shranjevanje za poznejša plačila. | Po oddaji boste morali odobriti plačilo z/s {name}.
+Račun {number} | Račun v PDF | Potrdilo | Dobropis {number} | Plačajte ta račun | Plačano | Še ni plačano | Razveljavljeno | Denar je na poti | Rok plačila {date} | Datum | Rok plačila | Za | Postavke | Dobropisi | Stanje stranke | Plačano dne | Način plačila | Vrnjeno | Stanje | {start} do {end}
+Vaši računi | Naročnine | Ni nobene naročnine. | Načini plačila | Nobeden ni shranjen. | Privzeto | Nastavi kot privzeto | Dodaj način plačila | Spremeni podatke | Računi | Ni še nobenega.
+Konča se {date} | Obnovi se {date} | Začasno ustavljeno od {date} | Spremeni paket | Spremenite svoj paket | Izberite paket | trenutni | Potrdite spremembo | Zdaj | Od zdaj naprej | Od {date} | Vaš naslednji račun
+Prekliči naročnino | Prekličite svojo naročnino | Ne prekliči | Uporabljate jo lahko do {date}. | Konča se takoj. | Zakaj preklicujete? | Še kaj? | Obdrži mojo naročnino
+Je predraga | Potrebujem več funkcij | Našel sem drugo storitev | Premalo jo uporabljam | Podpora strankam ni bila dovolj dobra | Je prezahtevna za uporabo | Kakovost ni bila dovolj dobra | Drug razlog
+Začasno ustavi naročnino | Začasno ustavite svojo naročnino | Za koliko časa? | do {date} | Ustavljena ostane, dokler je ne nadaljujete. | Nadaljuj zdaj | Nadaljuje se {date}. | Ustavi se {date}.
+Vaš način plačila je shranjen. | Način plačila je odstranjen. | Vaši podatki so shranjeni. | Vaša naročnina se nadaljuje. | Vaša naročnina je preklicana. | Vaša naročnina je spremenjena. | Vaša naročnina bo začasno ustavljena.

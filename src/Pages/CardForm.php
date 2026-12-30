@@ -38,17 +38,17 @@ final class CardForm
         $number = (string) preg_replace('/[\s-]+/', '', Html::text($form, 'number'));
         $name = TestCards::fromNumber($number);
         if ($name === null) {
-            throw new Refused($number === '' ? 'Type a card number, such as 4242 4242 4242 4242.' : 'This is not a test card that stripe-fake knows. Use a number from docs.stripe.com/testing, such as 4242 4242 4242 4242.');
+            throw new Refused(Words::language() !== 'en' ? Words::in($number === '' ? 'Your card number is incomplete.' : 'Your card number is invalid.') : ($number === '' ? 'Type a card number, such as 4242 4242 4242 4242.' : 'This is not a test card that stripe-fake knows. Use a number from docs.stripe.com/testing, such as 4242 4242 4242 4242.'));
         }
         if (preg_match('#^(\d{1,2})\s*/?\s*(\d{2}|\d{4})$#', Html::text($form, 'expiry'), $date) !== 1 || (int) $date[1] < 1 || (int) $date[1] > 12) {
-            throw new Refused('Type the month and year in which the card expires, such as 12/34.');
+            throw new Refused(Words::language() !== 'en' ? Words::in('The expiry date is incomplete.') : 'Type the month and year in which the card expires, such as 12/34.');
         }
         $year = (int) $date[2] < 100 ? 2000 + (int) $date[2] : (int) $date[2];
         if ($year * 12 + (int) $date[1] < (int) date('Y', Clock::now()) * 12 + (int) date('n', Clock::now())) {
-            throw new Refused('This card has expired. Type a date in the future, such as 12/34.');
+            throw new Refused(Words::language() !== 'en' ? Words::in('The expiry date is in the past.') : 'This card has expired. Type a date in the future, such as 12/34.');
         }
         if (preg_match('/^\d{3,4}$/', Html::text($form, 'cvc')) !== 1) {
-            throw new Refused('Type the security code of the card, which can be any 3 digits.');
+            throw new Refused(Words::language() !== 'en' ? Words::in('The security code is incomplete.') : 'Type the security code of the card, which can be any 3 digits.');
         }
 
         return $name;
@@ -66,13 +66,13 @@ final class CardForm
         $isCard = ! RedirectMethods::isKnown($method);
         $by = $isCard ? 'the bank' : self::nameOf($method);
 
-        return Html::page('Approve', '<div class="box"><h1>'.Html::e($isCard ? 'Authenticate your card' : ($takesMoney ? "Pay with {$by}" : "Save {$by} for later payments")).'</h1><p>'.Html::e($what).'</p>'
+        return Html::page('Approve', '<div class="box"><h1>'.Html::e($isCard ? Words::in('Authenticate your card') : Words::in($takesMoney ? 'Pay with {name}' : 'Save {name} for later payments', ['name' => $by])).'</h1><p>'.Html::e($what).'</p>'
             .'<p class="soft">Here the page of '.Html::e($by).' would open. Choose what the customer does there.</p>'
-            ."<form method=\"post\">{$hidden}<div class=\"actions\"><button class=\"main\" name=\"do\" value=\"approve\">Approve</button><button name=\"do\" value=\"refuse\">Refuse</button></div></form></div>", isNarrow: true);
+            ."<form method=\"post\">{$hidden}<div class=\"actions\"><button class=\"main\" name=\"do\" value=\"approve\">".Html::e(Words::in('Approve')).'</button><button name="do" value="refuse">'.Html::e(Words::in('Refuse')).'</button></div></form></div>', isNarrow: true);
     }
 
     public static function nameOf(string $type): string
     {
-        return self::NAMES[$type] ?? $type;
+        return Words::in(self::NAMES[$type] ?? $type);
     }
 }

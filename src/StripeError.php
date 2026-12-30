@@ -908,6 +908,13 @@ final class StripeError extends Exception
     }
 
     /** Checked in Stripe test mode on 2026-12-30. */
+    public static function noCardToResume(): self
+    {
+        return self::invalidRequest(400, 'resource_missing', 'This customer has no default payment method, so the subscription cannot go on. Attach a card and make it the default.')
+            ->stored(ErrorStorage::Undocumented);
+    }
+
+    /** Checked in Stripe test mode on 2026-12-30. */
     public static function notConfirmedForBilling(): self
     {
         return self::invalidRequest(400, 'billing_invalid_mandate', 'Stripe charges this acss_debit account for subscriptions only after a payment of a subscription was confirmed with its mandate. Use payment_behavior=default_incomplete, and confirm the first payment.')

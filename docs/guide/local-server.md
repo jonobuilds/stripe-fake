@@ -176,12 +176,13 @@ The server has the pages that Stripe shows to customers. The addresses in its an
 | Address | Page |
 | --- | --- |
 | `url` of a Checkout session or payment link | Pays, subscribes or saves a card, then goes to your `success_url`. |
-| `url` of a customer portal session | Changes the plan, cards and details, or cancels, as far as its configuration allows. |
+| `url` of a customer portal session | Changes the plan, cards and details, pauses, or cancels, as far as its configuration allows. |
 | `hosted_invoice_url` and `invoice_pdf` of an invoice | Shows and pays the invoice, or downloads it. |
 | `receipt_url` of a charge, and `pdf` of a credit note | Shows the receipt or the credit note. |
 | `url` of an account link <Badge type="info" text="Since 0.13.0" /> | Takes a seller through [Connect onboarding](#connect-onboarding), then goes to your `return_url`. |
 | `url` of a login link, or of a dashboard link below `/v2` <Badge type="info" text="Since 0.14.0" /> | Shows a connected account its balance, payments and payouts. |
 | `next_action.redirect_to_url.url` of a payment or setup, and the other addresses in `next_action`, such as those of Alipay, Cash App and vouchers | Approves or refuses it, then goes to your `return_url` if there is one. |
+| `hosted_verification_url`, `hosted_instructions_url` of a bank transfer, and `url` of a mandate <Badge type="info" text="Since 0.14.0" /> | Verifies a bank account with [microdeposits](/guide/payment-methods#microdeposits), sends the money of a bank transfer, or shows the mandate. |
 
 Create a session, and open the `url` in the answer:
 
@@ -196,7 +197,22 @@ curl http://127.0.0.1:12111/v1/checkout/sessions -u sk_test_anything: \
 
 The pages take Stripe's [test cards](https://docs.stripe.com/testing#cards) with any future date and security code, and refuse every other number. `4242 4242 4242 4242` pays, `4000 0000 0000 9995` has insufficient funds, and `4000 0025 0000 3155` asks the customer to approve the payment. Under "Fill in a test card" you can choose one.
 
-On the Checkout page <Badge type="info" text="Since 0.14.0" /> the customer can change quantities, add optional items, choose a currency, give a tax ID, see the tax for their address, and pay with a saved card or save a new one. For a direct debit they choose whether the test account pays. In the portal they can change their tax IDs and use a promotion code, and a change waits until the end of the period when `schedule_at_period_end` says so.
+On the Checkout page <Badge type="info" text="Since 0.14.0" /> the customer can change quantities, add optional items, choose a currency, give a tax ID, see the tax for their address, and pay with a saved card or save a new one. For a direct debit they choose whether the test account pays, or waits until they verify it with microdeposits. BLIK, Boleto, crypto, Pix, PayTo and UPI can be saved too. In the portal they can change their tax IDs and use a promotion code, and a change waits until the end of the period when `schedule_at_period_end` says so. With `subscription_pause` they can pause a subscription at the end of its period, take that back, and resume it early.
+
+### Languages <Badge type="info" text="Since 0.14.0" /> {#languages}
+
+The pages for customers are in the 38 languages of Stripe's Checkout, with dates and amounts as each language writes them. Arabic and Hebrew run from right to left.
+
+| Page | Its language |
+| --- | --- |
+| Checkout and payment links | The `locale` of the session. |
+| Customer portal | The `locale` of the session. As at Stripe, there is no Arabic or Hebrew. |
+| Invoices and receipts | The first of the customer's `preferred_locales`. |
+| PDFs of invoices, credit notes and quotes | The first of the customer's `preferred_locales`, or English. |
+
+Without one of these, or with `auto`, a page follows the browser. Names that you give, such as those of products and custom fields, stay as they are. The words are stripe-fake's own, so don't look for Stripe's exact texts in a test.
+
+### In a browser test {#in-a-browser-test}
 
 They work in a browser test too, for example with Playwright, and cause the same events as at Stripe. They are plain pages of stripe-fake, with other fields and texts than Stripe's, so a test that clicks through them does not work on Stripe's own pages.
 

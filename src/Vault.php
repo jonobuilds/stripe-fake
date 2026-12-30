@@ -84,6 +84,12 @@ final class Vault
         return array_filter($this->cards, fn (PaymentMethod $card): bool => $card->account === $account);
     }
 
+    /** @return list<string|null> The accounts that have a payment method. */
+    public function accounts(): array
+    {
+        return array_values(array_unique(array_map(fn (PaymentMethod $card): ?string => $card->account, array_values($this->cards)), SORT_REGULAR));
+    }
+
     public function makeCard(string $testCard, ?string $account, ?PresentedCard $presented = null): PaymentMethod
     {
         $testCard = TestCards::named($testCard);

@@ -308,3 +308,39 @@ test('opens no way to pay by itself without a card, and asks iDEAL customers for
     page.evaluate(() => stripe.confirmPayment({elements, confirmParams: {return_url: `${location.origin}/thanks`}})).catch(() => {});
     await page.waitForURL(/authenticate/);
 });
+
+test('speaks the language that the application names', async ({page, app, fake}) => {
+    const payment = await fake.post('payment_intents', {amount: 5000, currency: 'eur'});
+    await page.goto(app.address);
+    await mountPayment(page, {clientSecret: payment.client_secret, locale: 'de'});
+    const fields = paymentFields(page);
+    await expect(fields.getByLabel('Kartennummer')).toBeVisible();
+    await expect(fields.locator('html')).toHaveAttribute('lang', 'de');
+    await expect(fields.locator('select[name="country"] option[value="AT"]')).toHaveText('Österreich');
+    const {error} = await confirm(page);
+    expect(error).toMatchObject({code: 'incomplete_number'});
+    expect(error.message).not.toBe('Your card number is incomplete.');
+
+    await page.evaluate(() => elements.getElement('payment').destroy());
+    await mountPayment(page, {clientSecret: payment.client_secret, locale: 'ar'});
+    await expect(paymentFields(page).locator('html')).toHaveAttribute('dir', 'rtl');
+});
+
+test.describe('in a French browser', () => {
+    test.use({locale: 'fr-CA'});
+
+    test('follows the browser, and says in its language that a card is declined', async ({page, app, fake}) => {
+        const payment = await fake.post('payment_intents', {amount: 5000, currency: 'eur'});
+        await page.goto(app.address);
+        await mountPayment(page, {clientSecret: payment.client_secret});
+        const fields = paymentFields(page);
+        await expect(fields.locator('html')).toHaveAttribute('lang', 'fr');
+        await fields.locator('input[name="number"]').fill('4000000000000002');
+        await fields.locator('input[name="expiry"]').fill('12 / 34');
+        await fields.locator('input[name="cvc"]').fill('123');
+        await fields.locator('select[name="country"]').selectOption('FR');
+        const {error} = await confirm(page);
+        expect(error.code).toBe('card_declined');
+        expect(error.message).toMatch(/refusée/);
+    });
+});

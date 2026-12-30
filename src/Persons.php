@@ -137,13 +137,13 @@ final readonly class Persons implements Endpoints
     private function read(RecordedRequest $request, ApiVersion $version, string $endpoint): array
     {
         $given = Input::read($request, $version, $endpoint);
-        foreach (['documents', 'person_token', 'verification'] as $name) {
+        foreach (['documents', 'verification'] as $name) {
             if (isset($given[$name])) {
                 throw UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter");
             }
         }
 
-        return $given;
+        return DetailTokens::spend($this->library, 'person', $given, $request);
     }
 
     /**
