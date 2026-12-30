@@ -60,7 +60,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | `prices` | Create, retrieve, update, list, search | `currency_options` can be added, and their amounts cannot change. |
 | `plans`, `coupons` | Create, retrieve, update, delete, list |  |
 | `promotion_codes`, `shipping_rates`, `tax_rates` | Create, retrieve, update, list |  |
-| `tax_codes` | Retrieve, list | Only the codes that are used most. |
+| `tax_codes` | Retrieve, list | The descriptions are the fake's own words. |
 
 ## Subscriptions and invoices
 

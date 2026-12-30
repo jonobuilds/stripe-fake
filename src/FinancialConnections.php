@@ -138,6 +138,14 @@ final readonly class FinancialConnections implements Deadlines, Endpoints
         $field = self::REFRESHES[$feature];
         $refresh = [...$account->map($field), 'status' => $values === null ? 'failed' : 'succeeded', 'next_refresh_available_at' => Clock::now()];
         $account->values = [...$account->values, ...$values ?? [], $field => $refresh];
+        $history = $account->map('_history');
+        foreach (array_reverse(array_keys($history)) as $place) {
+            if (is_array($history[$place]) && $history[$place]['type'] === ($feature === 'balance' ? 'balances' : $feature)) {
+                $history[$place] = ['status' => $refresh['status'], 'completed_at' => Clock::now(), 'next_refresh_available_at' => Clock::now()] + $history[$place];
+                break;
+            }
+        }
+        $account->values['_history'] = $history;
         $this->events->afterwards(fn () => $this->events->changed(self::ACCOUNT.".refreshed_{$feature}", $before, $account));
     }
 
@@ -366,6 +374,7 @@ final readonly class FinancialConnections implements Deadlines, Endpoints
             $account->values['_refreshes'] = [...$before, $new['id']]; // In their order, for lists of what came after one.
         }
         $account->values[$field] = $new;
+        $account->values['_history'] = [...$account->map('_history'), ['id' => $new['id'] ?? Id::make('fcref'), 'type' => $feature === 'balance' ? 'balances' : $feature, 'created' => Clock::now(), 'status' => 'pending'] + $new];
     }
 
     /** @param  list<'balance'|'ownership'|'transactions'>  $features */
