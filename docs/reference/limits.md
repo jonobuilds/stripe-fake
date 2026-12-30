@@ -53,28 +53,29 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 ### Payments in person
 
-- Interac, refunds on a reader, and the test cards of eftpos, girocard and Cartes Bancaires. `payment_method_options[card_present]` too.
-- Files, groups and plans for updating readers, `terminal/refunds`, and an address in kana or kanji alone.
-- The codes `terminal_reader_busy` and `terminal_reader_timeout`. A new action takes the place of one that waits, as in test mode.
-- The format of a postal code, which is not checked, and the configuration that Stripe makes for each account.
+- `terminal/refunds`, because Stripe does not document its fields. Saving a card of Interac, the routing of eftpos, and typing a card number into a reader.
+- An address in Japan in only one of kana and kanji, because Stripe writes the other one. Whether a postal code exists, and the provinces of Italy, Spain and Hong Kong.
+- How many readers installed an app, and the version numbers inside its file.
+- Readers that you connect with one of Stripe's SDKs, which happens outside your code.
 
 ### Issuing
 
-- The balance of Issuing. A purchase never fails for lack of money unless your test says so, and the `requirements` of a cardholder are always empty.
-- Currency conversion, fraud challenges, and `lifecycle_controls`, which are kept and not used. A `pin` is accepted and not kept.
-- Purchases that ask your application by themselves. Only `issuedCard()->requests()` makes that event.
+- Exchange rates. A purchase in another currency needs both amounts, and without them the test stops.
+- Blocking a card after wrong PINs. A `pin` is accepted and never shown, as at Stripe, whose test mode uses 0000 for every card.
+- Finding out by itself which cardholders are incomplete or a risk. Your test says so with `issuedCardholder()`, or with `risk_assessment`.
+- Fraud challenges by email, which are a private preview. `asksAboutPurchases()` on the local server, which cannot take a function.
 
 ### Treasury
 
-- `forwarding_settings`, `platform_restrictions` and `order_by`, `attach_to_self` when a bank account is saved, and paying the same day by ACH.
-- Issued cards, payouts and top-ups that move the money of a financial account.
+- ACH on the same day, which is a private preview. Stripe refuses its parameters without access.
+- Money that arrives after an account was closed, which `forwarding_settings` would send on. The settings are checked and not used.
+- What becomes of money that others send to an account with `platform_restrictions`, and reversing a payout that went to a financial account.
 
 ### Identity, bank connections, reports and Climate
 
-- Verification flows, `related_person`, the images of documents and faces, and checks of email addresses and phone numbers. A redacted session stays `processing`.
-- `us_bank_account[financial_connections_account]`, the account numbers of a connected account, and a wrong `return_url`, which is not refused.
-- The content of a report, and the names of its `columns`, which are not checked. Saved queries of Sigma, and running SQL.
-- Climate products that sell out, and events about products.
+- The pictures of documents and faces. Their files have an ID and a link, and nothing to download. `options` together with `verification_flow`.
+- `us_bank_account[financial_connections_account]` inside `payment_method_data`, and external accounts whose tokenized number ends.
+- The content of a report, which your test gives. Saved queries of Sigma, for which stripe-php has no method, and running SQL.
 
 ### Connected accounts and payouts
 

@@ -114,7 +114,7 @@ $stripe->accountEvaluation($evaluationId)->finds('user_multi_accounting', 'highe
 $stripe->hasAccountSignal($accountId, 'fraudulent_merchant', 'elevated');
 $stripe->sharedPaymentToken($tokenId)->expires();            // a shared payment token of an AI agent. A preview of Stripe
 $stripe->reader($readerId)->presentsCard();                  // Terminal, after processPaymentIntent(). Or declines(), cancels(), losesConnection(), entersInputs()
-$stripe->verification($sessionId)->verifies(['first_name' => 'Ada']); // Identity. Or submits() or fails('document_expired')
+$stripe->verification($sessionId)->verifies(['first_name' => 'Ada']); // Identity. Or submits(), fails('document_expired') or isAbandoned()
 $stripe->issuedCard($cardId)->requests(5000);                // Issuing. Returns issuing_authorization.request. Then answers(true) or timesOut()
 $stripe->issuedDispute($disputeId)->isWon();                 // or isLost()
 $bank = $stripe->connectBank($connectionsSessionId);         // Financial Connections. Then $bank->refreshesBalance(6000) and others

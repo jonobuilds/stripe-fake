@@ -277,7 +277,7 @@ it('moves money between the payments balance and a financial account', function 
     $this->fake->topUp($paid = $topUp(2000))->succeeds();
     $debit = stripe()->treasury->receivedDebits->all(['financial_account' => $account])->data[0];
     expect(moneyIn($account)[0])->toBe(1000)
-        ->and($debit->linked_flows->topup)->toBe($paid)
+        ->and($debit->linked_flows->topup ?? null)->toBe(Version::isBefore('2026-01-28') ? null : $paid)
         ->and($debit->initiating_payment_method_details->balance)->toBe('payments');
 
     $payout = stripe()->payouts->create(['amount' => 500, 'currency' => 'usd'])->id;

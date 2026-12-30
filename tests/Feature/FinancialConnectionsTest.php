@@ -136,7 +136,7 @@ it('pays with the connected account', function () {
 
     $bank->hasTokenizedNumber();
     expect($pay($new()->id)->status)->toBe('processing');
-});
+})->skip(Version::isBefore('2025-11-17'), 'This API version has no account numbers.');
 
 it('says that an account number will expire', function () {
     $bank = bank($this->fake);

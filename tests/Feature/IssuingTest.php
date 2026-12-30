@@ -418,7 +418,7 @@ it('asks the cardholder about a risky purchase', function (?string $phone, strin
         ->and($again->verified_by_fraud_challenge)->toBeTrue()
         ->and(spend($card, 2300, $risk + ['merchant_data' => ['name' => 'Elsewhere', 'network_id' => '9']])->approved)->toBeFalse();
 })->with([['+18008675309', 'pending'], ['+33123456789', 'undeliverable'], [null, 'undeliverable']])
-    ->skip(! Version::has('TestHelpers\Issuing\Authorization', 'respond'), 'This version of stripe-php has no fraud challenges.');
+    ->skip(Version::isBefore('2025-11-17'), 'This API version has no fraud risk for a test purchase.');
 
 // https://docs.stripe.com/issuing/controls/lifecycle-controls
 it('cancels a card after its payments', function (Closure $spends) {
@@ -435,7 +435,7 @@ it('cancels a card after its payments', function (Closure $spends) {
     }],
     'a small purchase' => [fn (string $card) => helper('authorizations/'.spend($card, 100)->id.'/capture')],
     'without asking' => [fn (string $card) => helper('transactions/create_force_capture', ['card' => $card, 'amount' => 500])],
-])->skip(Version::isBefore('2026-02-25.clover'), 'Cards that end by themselves came later.');
+])->skip(Version::isBefore('2026-03-25.dahlia'), 'Cards that end by themselves came later.');
 
 it('declines the cards of someone whom Stripe does not know well enough', function () {
     $holder = employee();
@@ -464,4 +464,4 @@ it('buys in another currency at the rate that the test gives', function () {
     expect([$half->amount, $half->merchant_amount])->toBe([-200, -180])
         ->and(fn () => spend($card, 400, ['merchant_currency' => 'gbp']))->toThrow(UnsupportedRequest::class, 'only the card network knows the rate');
     StripeFake::finish();
-});
+})->skip(Version::isBefore('2024-11-20'), 'This API version has no merchant_amount for a test purchase.');
