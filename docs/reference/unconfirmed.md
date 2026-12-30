@@ -33,7 +33,7 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 
 | Situation | What the fake answers | Why it is uncertain |
 | --- | --- | --- |
-| Payments that the customer approved or turned down by `affirm`, `alma`, `billie`, `boleto`, `crypto`, `grabpay`, `konbini`, `link`, `mobilepay`, `paynow`, `paypay`, `payto`, `pix`, `promptpay`, `sequra` and `swish` | they follow the documentation and the others, which were compared | the accounts used for the comparison do not have them, or their test pages could not be completed |
+| Payments that the customer approved or turned down by `alma`, `billie`, `boleto`, `crypto`, `grabpay`, `konbini`, `link`, `mobilepay`, `paynow`, `paypay`, `payto`, `pix`, `promptpay`, `sequra` and `swish` | they follow the documentation and the others, which were compared | the accounts used for the comparison do not have them, or their test pages could not be completed. The page of `crypto` needs a wallet with test coins |
 | `alma`, `boleto`, `grabpay`, `konbini`, `mobilepay`, `paynow`, `paypay`, `payto`, `promptpay`, `sequra` and `swish` | they follow the documentation and Stripe's specification | the accounts used for the comparison do not have them |
 | `payment_intent.amount_capturable_updated` for a payment by Cash App | sent once | Stripe test mode sends it once or twice |
 | When a voucher of Boleto or Konbini expires | at the end of a day in Brazil or Japan | it follows the documentation. OXXO was compared |
