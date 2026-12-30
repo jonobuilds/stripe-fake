@@ -20,6 +20,9 @@ final readonly class CheckoutMethods
     /** What only the page of Checkout knows. */
     private const OF_PAGE = ['restrictions'];
 
+    /** What only makes sense for a payment that is captured later. */
+    private const OF_HOLDS = ['request_extended_authorization' => 1, 'request_incremental_authorization' => 1, 'request_multicapture' => 1, 'request_overcapture' => 1];
+
     /** The brands of cards that restrictions[brands_blocked] calls something else. */
     private const BRANDS = ['amex' => 'american_express', 'diners' => 'discover_global_network', 'discover' => 'discover_global_network', 'jcb' => 'discover_global_network', 'unionpay' => 'discover_global_network'];
 
@@ -41,8 +44,13 @@ final readonly class CheckoutMethods
             }
         }
         $data = is_array($given['payment_intent_data'] ?? null) ? $given['payment_intent_data'] : [];
-        if (($options[PaymentTypes::CARD]['request_multicapture'] ?? null) === 'if_available' && ($data['capture_method'] ?? null) !== 'manual' && ! isset($options[PaymentTypes::CARD]['capture_method'])) {
-            throw StripeError::refusedValue('payment_method_options[card][request_multicapture] needs payment_intent_data[capture_method]=manual.');
+        $card = $options[PaymentTypes::CARD] ?? [];
+        if (array_intersect_key($card, self::OF_HOLDS) !== [] && ($data['capture_method'] ?? null) !== 'manual' && ($card['capture_method'] ?? null) !== 'manual') {
+            throw StripeError::refusedValue('What a card can do between the hold and the capture needs payment_intent_data[capture_method]=manual.');
+        }
+        $brands = is_array($card['restrictions'] ?? null) ? $card['restrictions']['brands_blocked'] ?? null : null;
+        if (is_array($brands) && count(array_unique($brands, SORT_REGULAR)) < count($brands)) {
+            throw StripeError::refusedValue('restrictions[brands_blocked] names a brand twice.');
         }
         $wanted = array_map(fn (array $one): array => array_diff_key($one, array_flip(self::OF_PAGE)), $options);
         $namedBy = PaymentTypes::parameter($params);
@@ -67,7 +75,18 @@ final readonly class CheckoutMethods
             $shown = [PaymentTypes::CARD => ($shown[PaymentTypes::CARD] ?? []) + ['request_three_d_secure' => 'automatic']] + $shown;
         }
         if (isset($shown['paypal'])) {
-            $shown['paypal'] += ['reference' => null];
+            $shown['paypal'] += ['preferred_locale' => null, 'reference' => null];
+        }
+        if (isset($shown['acss_debit'])) {
+            $debit = $shown['acss_debit'] + ['verification_method' => 'automatic'];
+            if (is_array($debit['mandate_options'] ?? null)) {
+                $debit['mandate_options'] += ['interval_description' => null];
+                ksort($debit['mandate_options']);
+            }
+            $shown['acss_debit'] = $debit;
+        }
+        if (is_array($shown['customer_balance']['bank_transfer'] ?? null)) {
+            $shown['customer_balance']['bank_transfer'] = ['type' => $shown['customer_balance']['bank_transfer']['type'] ?? null];
         }
         if (isset($shown[PaymentTypes::BANK_ACCOUNT])) {
             $bank = $shown[PaymentTypes::BANK_ACCOUNT] + ['verification_method' => 'automatic'];
@@ -80,7 +99,13 @@ final readonly class CheckoutMethods
             $shown['wechat_pay'] = ($shown['wechat_pay'] ?? []) + ['app_id' => null, 'client' => 'web'];
         }
 
-        return $shown === [] ? new stdClass : array_map(fn (array $one): array|stdClass => $one === [] ? new stdClass : $one, $shown);
+        ksort($shown);
+
+        return $shown === [] ? new stdClass : array_map(function (array $one): array|stdClass {
+            ksort($one);
+
+            return $one === [] ? new stdClass : $one;
+        }, $shown);
     }
 
     /** Whether the page offers a type. Without named types, your settings in the Dashboard decide, and the fake takes it that they allow what the test uses. */

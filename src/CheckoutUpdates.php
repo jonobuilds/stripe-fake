@@ -51,7 +51,7 @@ trait CheckoutUpdates
         $rates = null;
         if (array_key_exists('shipping_options', $given)) {
             if ($session->text('mode') !== 'payment') {
-                throw StripeError::refusedValue('shipping_options belong to mode=payment.');
+                throw StripeError::refusedValue('shipping_options belong to mode=payment.', 'shipping_options');
             }
             $rates = $this->shipping->read($given['shipping_options'], $session->account, $basket->currency());
             $basket = $rates === [] ? $basket->unsent() : $basket->sentWith($rates[0]);
@@ -61,7 +61,7 @@ trait CheckoutUpdates
         $data = $cart->data('payment_intent_data');
         if (is_array($given['payment_intent_data'] ?? null)) {
             if ($session->text('mode') !== 'payment') {
-                throw StripeError::refusedValue('payment_intent_data belongs to mode=payment.');
+                throw StripeError::refusedValue('payment_intent_data belongs to mode=payment.', 'payment_intent_data');
             }
             $data = array_filter(Input::merge($data, Library::named($given['payment_intent_data'])), fn (mixed $value): bool => $value !== null);
             self::ensureDescriptors($request);
@@ -116,7 +116,7 @@ trait CheckoutUpdates
             }
             $seen[] = (string) $id;
             if (($one['quantity'] ?? 1) === 0) {
-                throw StripeError::notAnInteger("line_items[{$place}][quantity]");
+                throw StripeError::refusedValue('A line needs a quantity of at least 1. Leave the line out of line_items to remove it.', "line_items[{$place}][quantity]");
             }
             if ($known !== null && ! isset($one['price']) && ! isset($one['price_data'])) {
                 $basket = $basket->including($known->changed(is_int($one['quantity'] ?? null) ? $one['quantity'] : null, $one, isset($one['tax_rates']) ? $this->reader->rates($one['tax_rates'], $session->account, "line_items[{$place}][tax_rates]") : null));
@@ -155,11 +155,8 @@ trait CheckoutUpdates
             throw StripeError::refusedValue('Your server can only change the shipping details of a session that was created with permissions[update_shipping_details]=server_only.', 'permissions');
         }
         $countries = $session->map('shipping_address_collection')['allowed_countries'] ?? null;
-        if (! is_array($countries)) {
-            throw StripeError::refusedValue('This Checkout Session does not ask for a shipping address. Create it with shipping_address_collection.');
-        }
         $address = array_filter(Library::named(is_array($shipping['address'] ?? null) ? $shipping['address'] : []), is_string(...));
-        if (! in_array($address['country'] ?? null, $countries, true)) {
+        if (! in_array($address['country'] ?? null, is_array($countries) ? $countries : [], true)) {
             throw StripeError::refusedValue('The shipping_address_collection of this session does not allow this country.', 'collected_information[shipping_details][address][country]');
         }
 

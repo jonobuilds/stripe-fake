@@ -60,7 +60,7 @@ final readonly class MethodConfigurations
             return $types;
         }
         if ($id !== null) {
-            $configuration = $this->library->record(self::KIND, $id, $account) ?? throw StripeError::noSuch(400, 'payment_method_configuration', $id, null);
+            $configuration = $this->library->record(self::KIND, $id, $account) ?? throw StripeError::noSuch(400, 'payment_method_configuration', $id, $kind === 'session' ? 'payment_method_configuration' : null);
             $types = $types->offered($id, $configuration->is('is_default') ? null : self::offeredBy($configuration, $currency, $usage));
         } elseif ($types->configuration === null) {
             $types = $types->offered($this->default($account)->id, null);

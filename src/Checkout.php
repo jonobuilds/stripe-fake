@@ -288,8 +288,19 @@ final class Checkout implements Deadlines, Endpoints
         if (! $isInside && ! isset($given['success_url'])) {
             throw StripeError::missingParameter('success_url');
         }
-        if (str_starts_with(is_string($given['ui_mode'] ?? null) ? $given['ui_mode'] : '', 'embedded') && is_array($given['permissions'] ?? null) && isset($given['permissions']['update_shipping_details'])) { // Checked in Stripe test mode on 2026-12-30.
-            throw StripeError::refusedValue('permissions[update_shipping_details] is only for ui_mode=elements.', 'permissions[update_shipping_details]');
+        if (is_array($given['permissions'] ?? null)) { // Checked in Stripe test mode on 2026-12-30.
+            $page = is_string($given['ui_mode'] ?? null) ? $given['ui_mode'] : 'hosted';
+            if (str_starts_with($page, 'hosted')) {
+                throw StripeError::refusedValue("permissions are for a page of your own, not for Stripe's.");
+            }
+            if (isset($given['permissions']['update_shipping_details'])) {
+                if (str_starts_with($page, 'embedded')) {
+                    throw StripeError::refusedValue('Stripe no longer takes permissions[update_shipping_details] for embedded Checkout.', 'permissions[update_shipping_details]');
+                }
+                if ($given['permissions']['update_shipping_details'] === 'server_only' && ! isset($given['shipping_address_collection'])) {
+                    throw StripeError::refusedValue('permissions[update_shipping_details]=server_only needs shipping_address_collection.');
+                }
+            }
         }
         if (isset($given['customer'], $given['customer_email'])) {
             throw StripeError::refusedValue('A Checkout Session takes a customer or a customer_email, not both.', 'customer');
@@ -395,7 +406,7 @@ final class Checkout implements Deadlines, Endpoints
             'invoice_creation' => $mode !== 'payment' ? null : self::invoiceCreation($cart),
             'metadata' => $given['metadata'] ?? [],
             'payment_method_collection' => $given['payment_method_collection'] ?? ($mode === 'payment' ? 'if_required' : 'always'),
-            ...($cart->methods->types->excluded === null ? [] : ['excluded_payment_method_types' => $cart->methods->types->excluded]),
+            ...($cart->methods->types->excluded === null ? [] : ['excluded_payment_method_types' => $given['excluded_payment_method_types'] ?? []]),
             'payment_method_configuration_details' => $cart->methods->types->configurationDetails(),
             'payment_method_options' => $cart->methods->shown(),
             'payment_method_types' => $cart->methods->types->types,
