@@ -206,7 +206,7 @@ final readonly class CashBalances implements Endpoints
             // Checked in Stripe test mode on 2026-12-30, like the dollars.
             'eu_bank_transfer' => ['bic' => 'COBADEFFXXX', 'iban_last4' => '3000', 'sender_name' => 'Test Sender'],
             'gb_bank_transfer' => ['account_number_last4' => '2345', 'sender_name' => 'Test Sender', 'sort_code' => '108800'],
-            'jp_bank_transfer' => ['sender_bank' => 'Test Bank', 'sender_branch' => 'Test', 'sender_name' => 'Test Sender'],
+            'jp_bank_transfer' => ['sender_bank' => '', 'sender_branch' => '', 'sender_name' => 'Test Sender'],
             'us_bank_transfer' => ['network' => 'ach', 'sender_name' => ''],
             default => null, // The specification has no details for Mexico.
         };

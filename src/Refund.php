@@ -84,7 +84,9 @@ final class Refund
 
     public function isByCard(): bool
     {
-        return PaymentTypes::isCard($this->payment->latestCharge?->type() ?? PaymentTypes::CARD);
+        $type = $this->payment->latestCharge?->type() ?? PaymentTypes::CARD;
+
+        return PaymentTypes::isCard($type) || $type === 'mobilepay'; // Which is a card in an app. Checked in Stripe test mode on 2026-12-30.
     }
 
     /** What the balance of the account says about it. */
@@ -194,7 +196,7 @@ final class Refund
             'payment_method' => match (true) {
                 ! $this->isByCard() => null,
                 // Stripe names a card that is no payment method. Checked in Stripe test mode on 2026-12-29.
-                PaymentTypes::isPresent($this->payment->latestCharge?->type() ?? '') => 'card_'.substr(hash('sha256', $this->payment->id), 0, 24),
+                PaymentTypes::isPresent($this->payment->latestCharge?->type() ?? ''), $this->payment->latestCharge?->type() === 'mobilepay' => 'card_'.substr(hash('sha256', $this->payment->id), 0, 24),
                 default => $this->payment->paymentMethod,
             },
         ], $version);
@@ -202,8 +204,8 @@ final class Refund
 
     /**
      * Stripe adds the reference later, which a refund that was pending does not say. Checked in Stripe test mode on 2026-12-29 and 2026-12-30 for the money that it releases, and for refunds of payments that
-     * are not by card. Those of iDEAL and Pay by Bank have none, and that of TWINT was not compared. Bizum, MB WAY,
-     * Multibanco and Pix were checked on 2026-12-30, and the other newer types follow the specification.
+     * are not by card. Those of iDEAL, Pay by Bank and PayTo have none, and that of TWINT was not compared. Bizum, MB WAY,
+     * Multibanco, Pix, GrabPay, PayNow, PayPay, Alma, Billie, MobilePay and debits in Australia were checked on 2026-12-30, and the other newer types follow the specification.
      *
      * @return array<string, mixed>|null
      */
@@ -220,6 +222,7 @@ final class Refund
             $type === 'upi' && $this->status !== 'succeeded' => ['type' => 'upi', 'upi' => new stdClass],
             $this->status !== 'succeeded' => null,
             $type === 'blik' => ['blik' => ['network_decline_code' => null, ...$sent], 'type' => 'blik'],
+            $type === PaymentTypes::AU_BECS => ['au_bank_transfer' => new stdClass, 'type' => 'au_bank_transfer'],
             isset(self::DESTINATIONS[$type]) => [self::DESTINATIONS[$type] => $sent, 'type' => self::DESTINATIONS[$type]],
             in_array($type, self::WITHOUT_REFERENCE, true) => [$type => new stdClass, 'type' => $type],
             $type === 'revolut_pay' => ['revolut' => new stdClass, 'type' => 'revolut'],
