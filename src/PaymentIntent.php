@@ -33,6 +33,9 @@ final class PaymentIntent
     /** The payment method that Stripe does not try again by itself, because the bank refused it for good. */
     public ?string $refusedForGood = null;
 
+    /** What the last attempt was made with, for the page of the customer. */
+    public ?string $refusedMethod = null;
+
     /** @var array<string, mixed>|null */
     public ?array $nextAction = null;
 
@@ -233,6 +236,7 @@ final class PaymentIntent
     public function fail(array $error): void
     {
         $this->status = 'requires_payment_method';
+        $this->refusedMethod = $this->paymentMethod;
         $this->paymentMethod = null;
         $this->nextAction = null;
         $this->isAuthenticated = false;
