@@ -119,3 +119,13 @@ it('changes a saved query', function () {
         ->and(fn () => $change('qry_1', ['name' => 'Refunds']))->toThrow(InvalidRequestException::class, "No such reportingqueryfile: 'qry_1'")
         ->and(fn () => $change($id, ['nonsense' => 1]))->toThrow(InvalidRequestException::class, 'Received unknown parameter: nonsense');
 })->skip(! method_exists(StripeClient::class, 'rawRequest'), 'This release of stripe-php has no rawRequest().');
+
+it('writes a number in the same way with other settings of PHP', function () {
+    $before = ini_set('serialize_precision', '17');
+    try {
+        expect(askSigma($this->fake, 'select 0.1 as a, cast(5.0 as varchar) as b'))->toBe([['a' => '0.1', 'b' => '5.0E0']])
+            ->and(ini_get('serialize_precision'))->toBe('17');
+    } finally {
+        ini_set('serialize_precision', (string) $before);
+    }
+});

@@ -29,10 +29,13 @@ final readonly class Sigma
         if (! class_exists(SQLite3::class)) {
             throw new StripeFakeException('To run a query for Sigma, the fake needs the PHP extension sqlite3. Install it, or say what the query gives in the csv argument.');
         }
+        $precision = ini_set('serialize_precision', '-1'); // So that 0.1 is not written as 0.10000000000000001.
         try {
             return $this->answer($sql, $account);
         } catch (Throwable $error) {
             throw new StripeFakeException("stripe-fake cannot run this query for Sigma: {$error->getMessage()}. When the query is right, say what it gives in the csv argument.", previous: $error);
+        } finally {
+            ini_set('serialize_precision', (string) $precision);
         }
     }
 

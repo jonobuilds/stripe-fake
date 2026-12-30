@@ -332,10 +332,10 @@ final class SigmaFunctions
         if ($value === 0.0) {
             return '0.0E0';
         }
-        $power = (int) floor(log10(abs($value)));
-        $digits = (string) json_encode(round($value / 10 ** $power, 15));
+        for ($places = 1; $places < 16 && (float) sprintf("%.{$places}e", $value) !== (float) $value; $places++); // The shortest text that means the same number.
+        [$digits, $power] = explode('e', sprintf("%.{$places}e", $value));
 
-        return (str_contains($digits, '.') ? $digits : "{$digits}.0")."E{$power}";
+        return (rtrim($digits, '0').(str_ends_with(rtrim($digits, '0'), '.') ? '0' : '')).'E'.(int) $power;
     }
 
     /** @return list<mixed> */
