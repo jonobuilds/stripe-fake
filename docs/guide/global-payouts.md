@@ -116,6 +116,8 @@ A payout can go to 112 countries. Use the test account that Stripe has for each 
 ],
 ```
 
+To find out which fields a country needs, your application can ask `/v2/money_management/payout_methods_bank_account_spec`. <Badge type="info" text="Since 0.15.0" />
+
 The recipient needs the capability `bank_accounts.local`, or `bank_accounts.swift` for a country that Stripe reaches by wire.
 
 Stripe's exchange rates change all the time, so give the one for your test:
@@ -148,13 +150,37 @@ $stripe->inboundTransfer($transfer->id)->succeeds();     // or fails() or isRetu
 
 An inbound transfer also arrives by itself, five days later, when [time passes](/guide/time).
 
-## Other v2 endpoints
+## Product catalogue files <Badge type="info" text="Since 0.15.0" /> {#product-catalogue-files}
 
-The fake also covers catalogue imports, claimable sandboxes and account signals:
+Stripe takes products, prices, stock and promotions for AI agents as [files with comma-separated values](https://docs.stripe.com/agentic-commerce/product-catalog). Your code creates an import and uploads the file to the address that Stripe gives. Your test hands the same file to the fake:
 
 ```php
-$stripe->catalogueImport($import->id)->succeeds(records: 200);
+$stripe->catalogueImport($import->id)->uploads($csv);
+```
 
+The fake reads each row as Stripe does. A good file makes the import `succeeded`. When some rows are wrong, it is `succeeded_with_errors`, with the same messages as at Stripe:
+
+```php
+$errors = $stripe->catalogueImport($import->id)->errorFile();
+// row,stripe_error_message,id,price
+// 3,"price: price must be 'amount CCC', e.g. '15.00 USD'",mug,12
+```
+
+To see which products your files left behind, use `catalogueProducts`:
+
+```php
+expect($stripe->catalogueProducts()['mug']['price'])->toBe('12.00 USD');
+```
+
+With the [local server](/guide/local-server), your code uploads the file and downloads the errors itself, because the addresses in the answers lead to the server.
+
+Two things are different from Stripe. An import ends at once, where Stripe takes a minute or so. In the file with errors, the columns keep the order of your file.
+
+## Other v2 endpoints
+
+The fake also covers claimable sandboxes and account signals:
+
+```php
 $stripe->claimableSandbox($sandbox->id)->isClaimed();
 $stripe->claimableSandbox($sandbox->id)->finishesOnboarding();
 $stripe->claimableSandbox($sandbox->id)->installsApp();

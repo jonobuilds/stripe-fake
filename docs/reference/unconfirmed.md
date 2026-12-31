@@ -113,7 +113,7 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | What Stripe asks for on an account below `/v2` | the list of an account in Great Britain | the list depends on the country and the capabilities |
 | The capabilities of an account below `/v2` that Stripe checks or has rejected, and what an account takes from an account token | they follow the documentation | not possible in the account used for the comparison |
 | An account that is only a recipient, and one whose losses are yours | the same as others | the account used for the comparison may not make them |
-| `account.updated` and `capability.updated` for an account below `/v2` | sent only for `finishesOnboarding()` and `needsInformation()`, next to the events of `/v2` | not compared |
+| `capability.updated` for a new account below `/v2` | not sent. Later changes send it, and `account.updated` | Stripe sends one for each capability, some seconds after the account was made |
 
 ## Payouts and other money
 
@@ -160,12 +160,14 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | Situation | What the fake answers | Why it is uncertain |
 | --- | --- | --- |
 | Events of browser payments and setups | their `request` is empty | Stripe.js makes a request of its own, which the fake does not have |
-| Event destinations, and the thin events of objects that were not compared, such as payouts and connected accounts | they follow the documentation | an event destination changes the settings of the account |
+| The thin events of objects that were not compared, such as payouts and connected accounts | they follow the documentation | the accounts used for the comparison cannot make all of them |
+| Event destinations at Amazon EventBridge and Azure Event Grid that work | they follow the documentation | creating one makes something in an account at Amazon or Azure. The errors were compared |
+| The name of the event source or topic there, in test mode | the ID of the destination without `test_` | Stripe documents it for Azure only |
 | `payment_method.automatically_updated` | the card with its new date and last four digits, and what was there before in `previous_attributes` | only a bank can cause it |
 | Events in an API version from before 2023-08-16 | built from the differences between the same objects in every version | Stripe only sends events in the version of an endpoint, and the comparison made none. Connected accounts, disputes and refunds look as they do in 2023-08-16. `start` of a subscription is its `start_date`, where Stripe gives the time of its last change |
 | When a failed webhook is sent again | after 30 minutes, one hour and two hours | Stripe says three times over a few hours in a sandbox, without the exact times. In live mode it tries for up to three days |
 | Webhooks from the local server | which endpoint gets an event follows the documentation. `*` stands for every type | an endpoint changes the settings of the account. Stripe leaves out types that have to be named, and does not say which |
-| Thin events that only `/v2` has, such as `v1.price.deactivated` and `v1.customer.subscription.active` | they are not made. Every event of `/v1` has its thin event | when Stripe sends them is not documented |
+| Thin events that say what changed, about accounts, capabilities, persons, credit grants, tax IDs, refunds, payouts, mandates and Issuing | they follow the descriptions of their types | only those of prices, products, tax rates, payment links, promotion codes, customers, subscriptions, invoices, schedules, disputes and the portal were compared |
 
 ## Everything else
 
@@ -174,7 +176,8 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | The API versions of the releases that GitHub Actions does not test | they follow Stripe's changelog and specifications | they were not compared with Stripe |
 | Expanding an unknown name below an object that is null, such as `customer.nonsense` | 400 | Stripe reports it only when the object is there |
 | The `type` of a rate limit error | `invalid_request_error` | the code and the header are documented, the type is not |
-| Catalogue imports, claimable sandboxes and account signals | they follow the documentation | only the errors for unknown IDs were compared |
+| Claimable sandboxes | they follow the documentation | they need an application of the Stripe App Marketplace |
+| What Stripe finds for an account signal | what your test says, and pending until then | in test mode Stripe answers by itself, always with a normal risk |
 | Reviews | they follow the documentation | no test card of Stripe opens one. Only the errors for an unknown ID were compared |
 | A webhook endpoint with a local address, such as `http://localhost` | allowed | Stripe refuses it. The [local server](/guide/local-server) needs it to send events to your computer |
 | A purchase that an endpoint for `issuing_authorization.request` answers | it follows the documentation | the accounts used for the comparison do not have Issuing |

@@ -289,7 +289,7 @@ final class Specification
             }
         }
 
-        return $known;
+        return CustomerAccounts::named($known, $of);
     }
 
     /**
@@ -320,7 +320,7 @@ final class Specification
             $filled[$name] = self::shown($values[$name], $inside, $version, "{$of}.{$name}");
         }
 
-        return $filled;
+        return CustomerAccounts::named($filled, $of);
     }
 
     /** What a field is that was not given. */

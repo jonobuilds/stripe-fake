@@ -67,11 +67,17 @@ final class Events
     /** @var (Closure(PaymentIntent): void)|null What follows from a payment, such as the dispute of a test card. */
     public ?Closure $afterPayment = null;
 
+    /** @var (Closure(string, array<array-key, mixed>, string|null): void)|null Hears of what only has a thin event. */
+    public ?Closure $afterThin = null;
+
     /** @var (Closure(string): (Record|null))|null Finds a mandate on any account. */
     public ?Closure $findMandate = null;
 
     /** @var (Closure(Subscription): void)|null What else happens when a subscription begins, changes or ends. */
     public ?Closure $afterSubscription = null;
+
+    /** @var (Closure(string, Customer): void)|null What a change of a customer does to the account below /v2 that it is. */
+    public ?Closure $afterCustomer = null;
 
     /** @var list<Closure(): mixed> What happens to the money of a payment, once its own events were sent. */
     private array $following = [];
@@ -427,8 +433,19 @@ final class Events
         if ($object instanceof Subscription && $this->afterSubscription !== null) {
             ($this->afterSubscription)($object);
         }
+        if ($object instanceof Customer && $this->afterCustomer !== null) {
+            ($this->afterCustomer)($type, $object);
+        }
 
         return $event;
+    }
+
+    /** What only /v2 has an event for, such as payment_method.created. */
+    public function thin(string $type, PaymentMethod|InvoiceItem|Record $object): void
+    {
+        if ($this->afterThin !== null && $this->isListening()) {
+            ($this->afterThin)($type, $object->toArray($this->shown()), $object->account);
+        }
     }
 
     /**
