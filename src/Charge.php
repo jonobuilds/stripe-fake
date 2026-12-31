@@ -124,6 +124,9 @@ final class Charge
     /** Why the saved card was used without the customer. Null for every other payment. */
     private readonly ?string $credentialUsage;
 
+    /** How the application will use the card that it saves. */
+    private readonly mixed $setupUsage;
+
     /** @var array<string, mixed>|null What the bank of the customer said about them, when it asked. */
     private readonly ?array $authentication;
 
@@ -172,7 +175,10 @@ final class Charge
         $this->card = clone $card;
         $this->customer = $payment->customer;
         $this->invoice = $payment->invoice?->id;
+        $options = $payment->types->wantedFor(PaymentTypes::CARD);
+        $this->setupUsage = $payment->types->usage($card->type(), $payment->setupFutureUsage) === null ? null : $options['setup_credential_usage'] ?? null;
         $this->credentialUsage = match (true) {
+            is_string($options['stored_credential_usage'] ?? null) => $options['stored_credential_usage'],
             ! $payment->isUnattended => null,
             $payment->invoice?->subscription === null => 'unscheduled',
             default => 'recurring',
@@ -586,7 +592,7 @@ final class Charge
             'incremental_authorization' => ['status' => $this->mayIncrease ? 'available' : 'unavailable'],
             'installments' => is_array($this->options['installments'] ?? null) && isset($this->options['installments']['plan']) ? ['plan' => $this->options['installments']['plan']] : null,
             'last4' => $this->card->renewedAs ?? $last4,
-            'mandate' => null,
+            'mandate' => $this->payment->setupFutureUsage !== null && isset($this->payment->types->wantedFor(PaymentTypes::CARD)['mandate_options']) ? $this->card->mandate : null,
             'multicapture' => ['status' => $this->showsMulticapture ? 'available' : 'unavailable'],
             'network' => $this->network(),
             'network_token' => ['used' => false],
@@ -598,8 +604,9 @@ final class Charge
             'network_transaction_id' => '123456789012345',
             'regulated_status' => 'unregulated',
             'transaction_link_id' => null,
-            // Only for invoices, and not for a payment that the application confirms itself. Checked in Stripe test mode on 2026-12-29.
+            // Only for invoices, and for a payment that the application confirms itself when it says so. Checked in Stripe test mode on 2026-12-30.
             ...($this->credentialUsage === null ? [] : ['stored_credential_usage' => $this->credentialUsage]),
+            ...($this->setupUsage === null ? [] : ['setup_credential_usage' => $this->setupUsage]),
             // Seven days in Stripe test mode, checked on 2026-12-28.
             ...($this->isHeld() ? ['capture_before' => $this->capturesBefore()] : []),
         ];

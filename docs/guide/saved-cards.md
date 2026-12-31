@@ -51,8 +51,8 @@ These `payment_method_options[card]` say how your application saves and uses a c
 | --- | --- |
 | `request_three_d_secure` | With `any` or `challenge`, a payment or setup asks for [authentication](/guide/payments#authentication) although the bank does not. Without the customer it fails with `authentication_required`. |
 | `setup_future_usage` | It goes before the `setup_future_usage` of the payment. `none` does not save the card. |
-| `setup_credential_usage` | How you will use the card once it is saved. |
-| `stored_credential_usage` | How you use a saved card now. It needs `off_session=true` and a payment that is confirmed. |
+| `setup_credential_usage` | How you will use the card once it is saved. The charge shows it. |
+| `stored_credential_usage` | How you use a saved card now. It needs `off_session=true` and a payment that is confirmed. The charge shows it. |
 | `network` | The network that is charged, for a card that has two. |
 
 Subscriptions and invoices take `request_three_d_secure` in `payment_settings`, and Checkout takes it with `setup_future_usage`. A subscription that always asks cannot renew by itself, because the customer is not there.
@@ -65,7 +65,32 @@ A saved card can still be charged after its expiry date. Stripe leaves that to t
 $stripe->nextConfirmation()->declines('expired_card');
 ```
 
-Use [`renews(false)`](/guide/subscriptions) for the renewal of a subscription, or [`renewCard`](#cards-that-the-bank-replaces) for a bank that sends a new card.
+Use [`failsToRenew('expired_card')`](/guide/subscriptions#every-step) for the renewal of a subscription, or [`renewCard`](#cards-that-the-bank-replaces) for a bank that sends a new card.
+
+### Cards from India {#cards-from-india}
+
+India has [rules of its own](https://docs.stripe.com/india-recurring-payments) for charging a card without the customer. `pm_card_in` follows them as in Stripe's test mode:
+
+- Every payment with the customer, and every setup, asks for authentication.
+- With `off_session` set to `true` or `recurring`, Stripe refuses the payment with an `InvalidRequestException`, because it names no mandate. With `one_off` the card is declined with `authentication_required`.
+- A subscription starts as `incomplete` until the customer authenticates. Every renewal waits for them again: the subscription is `past_due`, and its payment is at `requires_action`.
+
+You can ask for a mandate with `payment_method_options[card][mandate_options]` on a payment that saves the card, or on a setup. Subscriptions fill it in by themselves. The mandate of a test card stays `pending`, so a payment that names it fails with `payment_intent_mandate_invalid`.
+
+```php
+$payment = $client->paymentIntents->create([
+    'amount' => 2000,
+    'currency' => 'inr',
+    'customer' => $customer->id,
+    'payment_method' => 'pm_card_in',
+    'setup_future_usage' => 'off_session',
+    'confirm' => true,
+    'return_url' => 'https://example.com',
+]);
+
+$payment->status; // requires_action
+$stripe->browser($payment->id)->completesAuthentication();
+```
 
 ### Cards that cannot be charged
 
@@ -138,6 +163,7 @@ These test cards behave differently once they are saved:
 | Test card | What it does |
 | --- | --- |
 | `pm_card_chargeCustomerFail` | It can be attached, but every charge is declined. |
+| `pm_card_in` | It was issued in [India](#cards-from-india). It asks for authentication, and cannot be charged without the customer. |
 | `pm_card_authenticationRequired` | It always asks for authentication, so off-session charges fail with `authentication_required`. |
 | `pm_card_authenticationRequiredOnSetup` | The same, until it has been set up for off-session use. On-session charges still ask for authentication. |
 | `pm_card_authenticationRequiredSetupForOffSession` | Off-session charges succeed, and on-session ones ask for authentication. |

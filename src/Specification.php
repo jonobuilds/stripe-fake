@@ -63,8 +63,8 @@ final class Specification
         'treasury.transaction_entry' => ['flow_details'],
     ];
 
-    /** Parts of which Stripe shows more than the specification of an older API version lists. Checked in Stripe test mode on 2026-12-28 with 2023-08-16. */
-    private const ALWAYS_WHOLE = ['payment_intent.amount_details'];
+    /** Parts of which Stripe shows more than the specification of an older API version lists. Checked in Stripe test mode on 2026-12-28 with 2023-08-16, and on 2026-12-30. */
+    private const ALWAYS_WHOLE = ['mandate.payment_method_details.card', 'payment_intent.amount_details'];
 
     /** Whether an object has a field in an API version. */
     public static function has(string $kind, string $field, ApiVersion $version): bool
@@ -328,7 +328,7 @@ final class Specification
 
                 continue;
             }
-            $filled[$name] = self::shown($values[$name], $inside, $version, "{$of}.{$name}");
+            $filled[$name] = self::shown($values[$name], in_array("{$of}.{$name}", self::ALWAYS_WHOLE, true) ? null : $inside, $version, "{$of}.{$name}");
         }
 
         return $filled;

@@ -334,6 +334,9 @@ final readonly class Subscriptions implements Endpoints
      */
     private function firstInvoice(Subscription $subscription, Customer $customer, array $fees, bool $isProrated, ApiVersion $version, array $waiting = []): ?Invoice
     {
+        if (IndianMandate::isNeededFor($this->vault->card($subscription->defaultPaymentMethod ?? $customer->defaultPaymentMethod))) {
+            IndianMandate::complete($subscription, $this->catalogue->nameOf($subscription->items[0]->price));
+        }
         $lines = $this->periods->firstLines($subscription, $isProrated, $version);
         $first = [];
         foreach ($fees as $fee) {
@@ -939,7 +942,12 @@ final readonly class Subscriptions implements Endpoints
         }
         $subscription->bankTransfer = PaymentTypes::transferOfInvoice($settings, $subscription->bankTransfer);
         $subscription->cardOptions = PaymentTypes::cardOfInvoice($settings, $subscription->cardOptions, isSubscription: true);
-        $type = $this->vault->card($subscription->defaultPaymentMethod)?->type();
+        $card = $this->vault->card($subscription->defaultPaymentMethod);
+        $type = $card?->type();
+        if ($settings->has('payment_method_options') && $type === PaymentTypes::CARD) {
+            $network = $subscription->cardOptions['network'] ?? null;
+            TestCards::ensureHasNetwork($card->testCard, is_string($network) ? $network : null);
+        }
         if ($type !== null && $subscription->paymentMethodTypes !== null && ! in_array($type, $subscription->paymentMethodTypes, true)) {
             throw StripeError::refusedValue("The default payment method is of type {$type}, which payment_settings[payment_method_types] does not have.", 'default_payment_method'); // Checked in Stripe test mode on 2026-12-29.
         }

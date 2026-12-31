@@ -18,9 +18,9 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - Multicapture or a raised hold for a [shared payment token](/guide/shared-payments) of an AI agent, for the same reason.
 - Bank accounts and cards other than [Stripe's test ones](https://docs.stripe.com/testing), so that no real number ends up in a test.
 - `payment_method_options[card][moto]` for payments by phone or post, and a card saved with `usage=single_use`. Stripe refuses both unless it has allowed them for your account.
-- `mandate_options` for cards from India, whose rules depend on the bank.
 - 3D Secure without a payment that ends as `abandoned` or `informational`. Stripe does not document when that happens, and no test card does it.
 - The event `source.chargeable` that Stripe sends when a top-up names a bank account in `source`.
+- An active mandate for a [card from India](/guide/saved-cards#cards-from-india), which lets your application charge the card without the customer. Stripe's test card for India only gets a mandate that stays `pending`, so nothing shows what an active one does.
 - Saving `crypto` with `usage=on_session`. Stripe does not document it.
 - What Klarna makes of `on_demand` and `subscriptions`. Stripe does not show it.
 - Resolving a shared payment token for another payment processor, which gets the number of a real card, and Link Agent Wallet.

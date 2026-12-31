@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
+use Stripe\Mandate;
 use Stripe\PaymentIntent;
 use Stripe\StripeObject;
 
@@ -178,16 +179,140 @@ final class SavedCardStories
                     }
                 }
             },
+            'charge a card from India without the customer' => function (Story $story): void {
+                $story->customer(null);
+                $story->followCharges();
+                $card = $story->stripe->paymentMethods->attach('pm_card_in', ['customer' => $story->customerId()])->id;
+                foreach (['true', 'one_off', 'recurring'] as $kind) {
+                    self::pay($story, "'{$kind}' at once", ['payment_method' => $card, 'off_session' => $kind]);
+                    $payment = self::pay($story, "before '{$kind}'", ['payment_method' => $card, 'confirm' => null]);
+                    $story->tell("'{$kind}' later", fn () => $story->stripe->paymentIntents->confirm($payment->id, ['off_session' => $kind]));
+                    $story->tell("after '{$kind}'", fn () => $story->stripe->paymentIntents->retrieve($payment->id));
+                }
+                self::pay($story, 'new card', ['payment_method' => 'pm_card_in', 'off_session' => 'true']);
+                self::pay($story, 'in dollars', ['payment_method' => $card, 'off_session' => 'true', 'currency' => 'usd']);
+            },
+            'save a card from India and charge it again' => function (Story $story): void {
+                $story->customer(null);
+                $payments = $story->stripe->paymentIntents;
+                $payment = self::pay($story, 'waits', ['payment_method' => 'pm_card_in', 'setup_future_usage' => 'off_session', 'capture_method' => 'automatic'] + self::BACK);
+                $story->authenticates($payment);
+                $paid = $story->tell('paid', fn () => $payments->retrieve($payment->id, ['expand' => ['latest_charge']]));
+                self::pay($story, 'again without the customer', ['payment_method' => (string) $paid->payment_method, 'off_session' => 'true']);
+                self::pay($story, 'again with the customer', ['payment_method' => (string) $paid->payment_method] + self::BACK);
+                $setup = $story->tell('setup waits', fn () => $story->stripe->setupIntents->create(self::BACK + self::PAGE + ['customer' => $story->customerId(), 'payment_method' => 'pm_card_in', 'confirm' => true]));
+                $story->authenticates($setup);
+                $story->tell('set up', fn () => $story->stripe->setupIntents->retrieve($setup->id));
+            },
+            'agree to a mandate for a card from India' => function (Story $story): void {
+                $story->customer(null);
+                $stripe = $story->stripe;
+                $mandate = self::mandate();
+                $payment = self::pay($story, 'waits', ['payment_method' => 'pm_card_in', 'setup_future_usage' => 'off_session', 'capture_method' => 'automatic'] + self::BACK + self::card(['mandate_options' => $mandate]));
+                $story->authenticates($payment);
+                $paid = $story->tell('paid', fn () => $stripe->paymentIntents->retrieve($payment->id, ['expand' => ['latest_charge']]));
+                $story->tell('mandate of the payment', fn () => self::agreement($stripe->mandates->retrieve((string) $paid->latest_charge->payment_method_details->card->mandate)));
+                $setup = self::told($story, 'setup waits', fn () => $stripe->setupIntents->create(self::BACK + self::PAGE + ['customer' => $story->customerId(), 'payment_method' => 'pm_card_in', 'confirm' => true] + self::card(['mandate_options' => self::mandate() + ['currency' => 'inr']])));
+                $story->authenticates($setup);
+                $done = $story->tell('set up', fn () => $stripe->setupIntents->retrieve($setup->id));
+                $story->tell('mandate of the setup', fn () => self::agreement($stripe->mandates->retrieve((string) $done->mandate)));
+                self::pay($story, 'not active', ['payment_method' => (string) $done->payment_method, 'mandate' => (string) $done->mandate, 'off_session' => 'true']);
+                self::pay($story, 'other card', ['payment_method' => 'pm_card_visa'] + self::card(['mandate_options' => self::mandate()]));
+                self::pay($story, 'same reference', ['payment_method' => 'pm_card_visa', 'confirm' => null] + self::card(['mandate_options' => $mandate]));
+                self::pay($story, 'not saved', ['payment_method' => 'pm_card_in'] + self::BACK + self::card(['mandate_options' => self::mandate()]));
+            },
+            'mandates for a card that Stripe refuses' => function (Story $story): void {
+                $story->customer(null);
+                $card = $story->chooseCard('pm_card_in');
+                $all = self::mandate();
+                foreach (array_keys($all) as $name) {
+                    self::pay($story, "without {$name}", ['payment_method' => $card, 'confirm' => null] + self::card(['mandate_options' => array_diff_key($all, [$name => 1])]));
+                }
+                $wrong = [
+                    ['amount' => 0], ['amount' => 'much'], ['amount_type' => 'most'], ['interval' => 'hour'], ['interval_count' => 0], ['interval' => 'sporadic', 'interval_count' => null], ['reference' => str_repeat('a', 81)],
+                    ['supported_types' => ['france']], ['currency' => 'gbp'], ['colour' => 'red'], ['end_date' => $all['start_date'] - 86400], ['start_date' => $all['start_date'] - 5 * 86400], ['description' => 'Tea', 'end_date' => $all['start_date'] + 86400 * 90],
+                ];
+                foreach ($wrong as $place => $change) {
+                    self::pay($story, "changed {$place}", ['payment_method' => $card, 'confirm' => null] + self::card(['mandate_options' => array_filter($change + $all, fn (mixed $value): bool => $value !== null)]));
+                }
+                self::told($story, 'setup without currency', fn () => $story->stripe->setupIntents->create(self::PAGE + self::card(['mandate_options' => $all])));
+                self::told($story, 'empty', fn () => $story->stripe->setupIntents->create(self::PAGE + self::card(['mandate_options' => ''])));
+            },
+            'subscribe with a card from India' => function (Story $story) use ($plan): void {
+                $stripe = $story->stripe;
+                $customer = $story->customer('pm_card_in');
+                $price = $stripe->prices->create($plan['price_data'])->id;
+                $given = ['payment_settings' => self::card(['mandate_options' => ['amount' => 5000, 'amount_type' => 'fixed', 'description' => 'Tea club']])];
+                foreach (['' => [], ' without the customer' => ['off_session' => true], ' or not at all' => ['payment_behavior' => 'error_if_incomplete'], ' to confirm' => ['payment_behavior' => 'default_incomplete'], ' after a trial' => ['trial_period_days' => 5], ' as told' => $given] as $step => $params) {
+                    $subscription = $story->tell("subscribed{$step}", fn () => $stripe->subscriptions->create($params + ['customer' => $customer, 'items' => [['price' => $price]], 'expand' => ['latest_invoice', 'pending_setup_intent']]));
+                    if ($subscription !== null) {
+                        $story->tell("card{$step}", fn () => [$subscription->payment_settings?->payment_method_options?->toArray()['card'], $subscription->latest_invoice->payment_settings->payment_method_options?->toArray()['card']]);
+                        $story->tell("agreed{$step}", fn () => self::agreed($subscription->pending_setup_intent ?? $stripe->paymentIntents->all(['customer' => $customer, 'limit' => 1])->data[0]));
+                    }
+                }
+            },
+            'renew a subscription with a card from India' => function (Story $story) use ($plan): void {
+                $stripe = $story->stripe;
+                $customer = $story->customer('pm_card_in', hasClock: true);
+                $price = $stripe->prices->create($plan['price_data'])->id;
+                $subscription = $stripe->subscriptions->create(['customer' => $customer, 'items' => [['price' => $price]]])->id;
+                $payment = $stripe->paymentIntents->all(['customer' => $customer])->data[0];
+                $story->authenticates($stripe->paymentIntents->confirm($payment->id, self::BACK));
+                $story->tell('first charge', fn () => $stripe->paymentIntents->retrieve($payment->id, ['expand' => ['latest_charge']]));
+                $story->tell('subscribed', fn () => $stripe->subscriptions->retrieve($subscription, ['expand' => ['latest_invoice']]));
+                $story->periodEnds($subscription, fn ($simulator) => $simulator->renews());
+                $story->tell('renewed', fn () => $stripe->subscriptions->retrieve($subscription, ['expand' => ['latest_invoice']]));
+                $story->tell('agreed', fn () => self::agreed($stripe->paymentIntents->all(['customer' => $customer, 'limit' => 1])->data[0]));
+                $story->tell('payments', fn () => $stripe->paymentIntents->all(['customer' => $customer]));
+            },
+            'show on the charge how a saved card is used' => function (Story $story): void {
+                $card = self::save($story);
+                foreach (['stored_credential_usage' => 'off_session', 'setup_credential_usage' => 'setup_future_usage'] as $name => $param) {
+                    foreach ([$param, 'off_session'] as $with) {
+                        $payment = self::pay($story, "{$name} with {$with}", ['payment_method' => $card, 'capture_method' => 'automatic', $with => $with === 'off_session' ? 'true' : 'off_session'] + self::card([$name => 'recurring']));
+                        $story->tell("{$name} with {$with}: charge", fn () => $story->stripe->charges->retrieve((string) $payment->latest_charge));
+                    }
+                }
+            },
         ];
     }
 
     /**
-     * @param  array<string, string>  $options
+     * @param  array<string, mixed>  $options
      * @return array<string, mixed>
      */
     private static function card(array $options): array
     {
         return ['payment_method_options' => ['card' => $options]];
+    }
+
+    /**
+     * Without the browser of the customer.
+     *
+     * @return array<string, mixed>
+     */
+    private static function agreement(Mandate $mandate): array
+    {
+        return array_intersect_key($mandate->toArray(), ['payment_method_details' => 1, 'status' => 1, 'type' => 1]);
+    }
+
+    /** @return array<string, mixed> */
+    private static function mandate(): array
+    {
+        return ['amount' => 5000, 'amount_type' => 'maximum', 'interval' => 'month', 'interval_count' => 1, 'reference' => uniqid('tea-'), 'start_date' => time(), 'supported_types' => ['india']];
+    }
+
+    /**
+     * What a subscription filled in, without its id and the time.
+     *
+     * @return array<string, mixed>
+     */
+    private static function agreed(StripeObject $of): array
+    {
+        $agreed = $of->payment_method_options?->toArray()['card']['mandate_options'] ?? [];
+        ksort($agreed);
+
+        return ['reference' => preg_replace('/^sub_\w+ - \d+$/', 'the subscription', (string) ($agreed['reference'] ?? '')), 'start_date' => is_int($agreed['start_date'] ?? null)] + $agreed;
     }
 
     private static function save(Story $story): string
@@ -221,6 +346,9 @@ final class SavedCardStories
     {
         $card = $of->payment_method_options?->toArray()['card'] ?? null;
         is_array($card) && ksort($card);
+        if (is_array($card['mandate_options'] ?? null)) { // Made up for each run, or the time of it.
+            unset($card['mandate_options']['reference'], $card['mandate_options']['start_date'], $card['mandate_options']['end_date']);
+        }
 
         return $card;
     }

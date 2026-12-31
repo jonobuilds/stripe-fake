@@ -77,7 +77,7 @@ final class SetupIntents implements Endpoints
                 throw StripeError::rule('A direction is inbound or outbound.', "flow_directions[{$place}]"); // Checked in Stripe test mode on 2026-12-29.
             }
         }
-        $setup->types = $this->types(PaymentTypes::read($params, array_values(array_diff(PaymentTypes::known(), [PaymentTypes::CASH])), 'setup'), $params);
+        $setup->types = $this->types(PaymentTypes::read($params, array_values(array_diff(PaymentTypes::known(), [PaymentTypes::CASH])), 'setup'), $params, $setup->account);
         $setup->types = $this->offers->choose($setup->types, $params, 'setup', $setup->account, null, $setup->usage);
         foreach ($setup->types->namedBy === null ? [] : $setup->types->types as $type) {
             self::ensureSaves($type, $setup->usage, $params, $setup->types->namedBy);
@@ -155,7 +155,7 @@ final class SetupIntents implements Endpoints
         }
         $this->tokens->ensureFits($sent, $setup->automaticPaymentMethods);
         AutomaticPaymentMethods::ensureReturnUrl($setup->automaticPaymentMethods, $params);
-        $types = $this->types($setup->types->with($params, 'setup'), $params);
+        $types = $this->types($setup->types->with($params, 'setup'), $params, $setup->account);
         $setup->types = $types;
         $this->usePaymentMethod($setup, $params, $version);
         try {
@@ -181,7 +181,7 @@ final class SetupIntents implements Endpoints
         // Everything is read before anything changes, so that a refused update leaves the setup as it was.
         try {
             self::ensureCardOptions($params, null, isConfirmed: false);
-            $types = $this->types($setup->types->with($params), $params);
+            $types = $this->types($setup->types->with($params), $params, $setup->account);
         } catch (StripeError $error) {
             throw $error->about($setup, $version);
         }
@@ -199,7 +199,7 @@ final class SetupIntents implements Endpoints
             if ($params->has('attach_to_self') && $setup->isForSelf === null && ! $params->has('payment_method')) {
                 throw StripeError::rule('Send the payment_method together with attach_to_self.', 'attach_to_self');
             }
-            $types = $this->offers->choose($this->types($setup->types->with($params, 'setup'), $params), $params, 'setup', $setup->account, null, $setup->usage);
+            $types = $this->offers->choose($this->types($setup->types->with($params, 'setup'), $params, $setup->account), $params, 'setup', $setup->account, null, $setup->usage);
             $attached = $this->methodOf($setup);
             $types = $attached === null ? $types : $types->including($attached->type(), 'setup');
             $before = $setup->types;
@@ -277,7 +277,7 @@ final class SetupIntents implements Endpoints
     {
         $setup = new SetupIntent('off_session', $subscription->customer, null, $subscription->account);
         $setup->subscription = $subscription;
-        $setup->types = $setup->types->withCardOfInvoice($subscription->cardOptions);
+        $setup->types = $setup->types->withCardOfInvoice(IndianMandate::options($subscription->cardOptions ?? [], $subscription, $card, isSetup: true));
         $this->setups[$setup->id] = $setup;
         // Stripe asks for no setup of a SEPA account that is attached. For the others it waits for a mandate, although such an account can
         // pay already. Checked in Stripe test mode on 2026-12-29.
@@ -559,6 +559,9 @@ final class SetupIntents implements Endpoints
             return;
         }
         if ($method !== null) {
+            if ($this->vault->agree($method, $setup->types)) {
+                $setup->mandate = Id::make('mandate');
+            }
             $method->isApproved = true;
             $method->mandate = $setup->mandate;
             $method->mandateSince = Clock::now();
@@ -708,13 +711,18 @@ final class SetupIntents implements Endpoints
     }
 
     /** Only the card and bank options of a payment have a meaning here that the fake knows. */
-    private function types(PaymentTypes $types, Parameters $params): PaymentTypes
+    private function types(PaymentTypes $types, Parameters $params, ?string $account): PaymentTypes
     {
         foreach (['setup_future_usage', 'stored_credential_usage'] as $name) { // These belong to a payment. Checked in Stripe test mode on 2026-12-30.
             if (isset($types->wantedFor(PaymentTypes::CARD)[$name])) {
                 throw StripeError::unknownParameter("payment_method_options[card][{$name}]");
             }
         }
+        $mandate = $types->wantedFor(PaymentTypes::CARD)['mandate_options'] ?? null;
+        if (is_array($mandate) && ! isset($mandate['currency'])) {
+            throw StripeError::missingParameter('payment_method_options[card][mandate_options][currency]');
+        }
+        $this->vault->ensureNewMandate($params, $account);
         $canadian = $types->wantedFor(PaymentTypes::ACSS);
         if ($canadian !== [] && ! isset($canadian['currency'])) { // Checked in Stripe test mode on 2026-12-30.
             throw StripeError::missingParameter('payment_method_options[acss_debit][currency]');

@@ -121,10 +121,12 @@ final class OpenApi
     {
         $links = Specification::links($path, FakeVersion::from(ApiVersion::CURRENT)) ?? [];
         foreach ($values as $name => $value) {
-            if (! is_array($value) || (isset($value['object'], $value['id']) && ! is_string($links[$name] ?? null))) {
+            if (! is_array($value)) {
                 continue;
             }
-            if (isset($value['object'], $value['id'])) {
+            if (isset($value['object'], $value['id']) && ! is_string($links[$name] ?? null)) { // A part of the answer, which can have links of its own.
+                $values[$name] = self::withoutLinked($value, (string) $value['object'], $faults);
+            } elseif (isset($value['object'], $value['id'])) {
                 $faults = [...$faults, ...self::faults($value)];
                 $values[$name] = $value['id'];
             } else {

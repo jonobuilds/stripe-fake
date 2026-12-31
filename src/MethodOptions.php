@@ -49,6 +49,7 @@ final class MethodOptions
      */
     public static function read(Parameters $params, string $kind, array $before): array
     {
+        $mandate = self::mandateOfCard($params, $kind); // Its own rules come first.
         $given = $params->typed('payment_method_options', Specification::options($kind === 'setup' ? 'POST /v1/setup_intents' : 'POST /v1/payment_intents', $params->version())) ?? [];
         $isNew = $params->isCreating();
         $all = $before;
@@ -65,6 +66,9 @@ final class MethodOptions
             }
             $options = Library::named($options);
             self::ensure($type, $options, $name, $kind, $params->isConfirming());
+            if ($type === PaymentTypes::CARD && $mandate !== null) {
+                $options['mandate_options'] = $mandate;
+            }
             if ($type === PaymentTypes::CARD && is_array($options['installments'] ?? null) && is_array($before[$type]['installments'] ?? null)) {
                 $options['installments'] = array_replace($before[$type]['installments'], $options['installments']);
             }
@@ -124,6 +128,15 @@ final class MethodOptions
         }
 
         return $wanted;
+    }
+
+    /** @return array<string, mixed>|null */
+    private static function mandateOfCard(Parameters $params, string $kind): ?array
+    {
+        $options = $params->has('payment_method_options') ? $params->nested('payment_method_options', null) : null;
+        $mandate = $options !== null && $options->has(PaymentTypes::CARD) && ! $options->isEmpty(PaymentTypes::CARD) ? IndianMandate::read($options->nested(PaymentTypes::CARD, null)) : null;
+
+        return $kind === 'payment' && isset($mandate['currency']) ? throw StripeError::unknownParameter('currency') : $mandate; // Only a setup names it.
     }
 
     /** @param  array<string, mixed>  $options */

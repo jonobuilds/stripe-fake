@@ -587,6 +587,10 @@ final readonly class PaymentTypes
             ? $secure + ['mandate_options' => ['amount' => 'i', 'amount_type' => 'e:fixed|maximum', 'description' => 's'], 'network' => $networks]
             : $secure + ['installments' => ['enabled' => 'b', 'plan' => ['?' => true, '!' => ['type'], 'count' => 'i', 'interval' => 'e:month', 'type' => 'e:bonus|fixed_count|revolving']]]);
 
+        if ($isSubscription) {
+            $given = array_filter(['mandate_options' => IndianMandate::ofSubscription($options->nested(self::CARD, null))]) + ($given ?? []);
+        }
+
         return ($given ?? []) + ($before ?? []) + ['request_three_d_secure' => 'automatic'];
     }
 
@@ -599,7 +603,7 @@ final readonly class PaymentTypes
     {
         $types = $this;
         foreach ($card ?? [] as $option => $value) {
-            $types = $types->wanting(self::CARD, $option, $option === 'mandate_options' && is_array($value) ? $value + ['description' => null, 'end_date' => null] : $value);
+            $types = $types->wanting(self::CARD, $option, $value);
         }
 
         return $types;
