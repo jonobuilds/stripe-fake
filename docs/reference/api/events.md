@@ -107,6 +107,31 @@ public function webhooksHaveVersion(string $version): void
 
 Events have that version from now on. It can go back to 2017-04-06, further than the versions that your application can make its requests with. One that the fake does not support **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception).
 
+### webhookUpgrade() <Badge type="info" text="Since 0.16.0" /> {#webhook-upgrade}
+
+The `webhookUpgrade` method compares your webhooks with what Stripe would have sent in another API version:
+
+```php
+$upgrade = $stripe->webhookUpgrade('2025-03-31.basil');
+
+// Your application does its work...
+
+echo $upgrade->report();
+```
+
+```php [Signature]
+public function webhookUpgrade(string $version, array $types = ['*']): WebhookUpgrade
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| `$version` | The API version to compare with. It takes the same versions as [`webhooksHaveVersion`](#webhooks-have-version). |
+| `$types` | The types that your endpoint listens to, such as `['invoice.paid']`. All of them by default. |
+
+The first call for a version begins to compare, so make it before your application does anything. Later calls for the same version continue with the same events. What your application receives stays the same.
+
+**Returns** a [`WebhookUpgrade`](#webhook-upgrade-result).
+
 ## WebhookEvent {#webhook-event}
 
 An event as Stripe would send it. It never changes, whatever happens to its object later. Read-only.
@@ -144,3 +169,79 @@ A webhook request, ready to send to your application. Read-only.
 | --- | --- | --- |
 | `$payload` | `string` | The request body. Send it exactly as it is, because any change breaks the signature. |
 | `$signature` | `string` | The `Stripe-Signature` header. |
+
+## WebhookUpgrade <Badge type="info" text="Since 0.16.0" /> {#webhook-upgrade-result}
+
+What your webhooks lose in another API version. [Upgrading the version of your endpoint](/guide/webhooks#upgrading-the-version-of-your-endpoint) explains how to use it. Each method **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception) when there was no event to compare.
+
+### report() {#webhook-upgrade-report}
+
+The `report` method returns everything as text:
+
+```php
+file_put_contents('webhook-upgrade.txt', $upgrade->report());
+```
+
+```php [Signature]
+public function report(): string
+```
+
+### lostFields() {#lost-fields}
+
+The `lostFields` method returns the fields that are gone, those with a value first:
+
+```php
+foreach ($upgrade->lostFields() as $field) {
+    $field->path;  // data.object.current_period_end
+    $field->nowIn; // data.object.items.data[].current_period_end
+}
+```
+
+```php [Signature]
+public function lostFields(): array
+```
+
+**Returns** a `list<LostField>`. Each is read-only:
+
+| Property | Type | Meaning |
+| --- | --- | --- |
+| `$path` | `string` | Where it was in the event. Every entry of a list is `[]`. |
+| `$events` | `array` | The types of the events that had it. |
+| `$value` | `mixed` | What it was in one of these events. Null when it was empty in all of them. |
+| `$nowIn` | `?string` | Where the other version has the same value, or the ID of the same object. Null when it is nowhere else. |
+| `$since` | `?string` | The API version that took it away. Null when Stripe's specification does not say. |
+
+### changedFields() {#changed-fields}
+
+The `changedFields` method returns the fields that are still there, but say something else:
+
+```php
+foreach ($upgrade->changedFields() as $field) {
+    echo "{$field->path} was {$field->before} and is {$field->after}";
+}
+```
+
+```php [Signature]
+public function changedFields(): array
+```
+
+**Returns** a `list<ChangedField>`. Each is read-only:
+
+| Property | Type | Meaning |
+| --- | --- | --- |
+| `$path` | `string` | Where it is in the event. |
+| `$events` | `array` | The types of the events in which it differs. |
+| `$before` | `mixed` | What it is in one of these events now. |
+| `$after` | `mixed` | What it is in the same event in the other version. |
+
+### lostEvents() {#lost-events}
+
+The `lostEvents` method returns the types that your endpoint no longer gets, each with its new name, or null when Stripe does not send it:
+
+```php
+$upgrade->lostEvents(); // ['app.install.created' => 'apps.install.created']
+```
+
+```php [Signature]
+public function lostEvents(): array
+```
