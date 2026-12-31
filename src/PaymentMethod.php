@@ -209,7 +209,7 @@ final class PaymentMethod
     public function sharedWith(string $account): self
     {
         $shared = new self($this->testCard, $account, $this->billingDetails);
-        foreach (['bank', 'connected', 'expiryMonth', 'expiryYear', 'holder', 'isChecked', 'isVerified', 'renewedAs', 'wallet'] as $name) {
+        foreach (['bank', 'connected', 'expiryMonth', 'expiryYear', 'holder', 'isChecked', 'isVerified', 'preferredNetwork', 'renewedAs', 'wallet'] as $name) {
             $shared->{$name} = $this->{$name};
         }
         $shared->setUpBefore = $this->setUpFor ?? $this->setUpBefore; // "The cloned PaymentMethod inherits the setup performed on your platform account."
