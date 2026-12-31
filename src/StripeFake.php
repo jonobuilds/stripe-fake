@@ -1659,10 +1659,38 @@ final class StripeFake
      */
     public function webhooksHaveVersion(string $version): void
     {
-        $isOlder = OlderVersions::has($version);
-        $this->events->received = ApiVersion::tryFrom($version)
-            ?? ($isOlder ? ApiVersion::August2023 : throw new StripeFakeException(sprintf("stripe-fake can send events in the API versions from %s to %s, and not in '%s'.", OlderVersions::oldest(), ApiVersion::newest()->value, $version)));
-        $this->events->receivedOlder = $isOlder ? $version : null;
+        self::ensureEventsHave($version);
+        $this->events->received = ApiVersion::tryFrom($version) ?? ApiVersion::August2023;
+        $this->events->receivedOlder = OlderVersions::has($version) ? $version : null;
+    }
+
+    /**
+     * What your webhooks lose in another API version, such as a newer one. The first call for a version begins to compare, so call it before your
+     * application does anything. What your application receives stays the same.
+     *
+     * @link https://docs.stripe.com/webhooks/versioning
+     *
+     * @param  string  $version  Such as '2025-03-31.basil'.
+     * @param  list<string>  $types  Those that your endpoint listens to, such as 'invoice.paid'. All of them when it is ['*'].
+     */
+    public function webhookUpgrade(string $version, array $types = ['*']): WebhookUpgrade
+    {
+        self::ensureEventsHave($version);
+        $this->catchUp();
+        $before = $this->events->compared[$version] ??= count($this->events->sent);
+
+        return new WebhookUpgrade($version, $types, $before, function () use ($before): array {
+            $this->catchUp();
+
+            return array_slice($this->events->sent, $before);
+        });
+    }
+
+    private static function ensureEventsHave(string $version): void
+    {
+        if (ApiVersion::tryFrom($version) === null && ! OlderVersions::has($version)) {
+            throw new StripeFakeException(sprintf("stripe-fake can send events in the API versions from %s to %s, and not in '%s'.", OlderVersions::oldest(), ApiVersion::newest()->value, $version));
+        }
     }
 
     /**

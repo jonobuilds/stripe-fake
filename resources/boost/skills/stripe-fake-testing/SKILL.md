@@ -159,6 +159,8 @@ If the application takes thin events, put `v1.` before the type: `$stripe->lastE
 
 Send the same event twice as well, because Stripe can. For an event that the fake does not build, use `$stripe->customEvent('topup.reversed', ['id' => 'tu_123', 'object' => 'topup'])`.
 
+Before the webhook endpoint moves to a newer API version, call `$upgrade = $stripe->webhookUpgrade('2025-03-31.basil')` at the start of a test, and read `$upgrade->report()` at the end. It lists the fields that the events lose and where each value is now. Then run the tests with `$stripe->webhooksHaveVersion('2025-03-31.basil')`.
+
 ## Test that a retry is safe
 
 ```php

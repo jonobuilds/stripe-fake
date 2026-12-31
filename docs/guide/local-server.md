@@ -125,6 +125,23 @@ Stripe sends a webhook again when your application does not answer with a 2xx st
 curl -X POST http://127.0.0.1:12111/_fake/webhooks/retry -u sk_test_anything:
 ```
 
+### What your webhooks lose in a newer version
+
+A newer API version can move or remove fields that your webhook handler reads. Name that version before your application does anything:
+
+```bash
+curl http://127.0.0.1:12111/_fake -u sk_test_anything: -d '[["webhookUpgrade", "2025-03-31.basil"]]'
+```
+
+Let your application do its work, and ask for the report. This prints it with [jq](https://jqlang.org):
+
+```bash
+curl -s http://127.0.0.1:12111/_fake -u sk_test_anything: \
+    -d '[["webhookUpgrade", "2025-03-31.basil"], ["report"]]' | jq -r .result
+```
+
+It compares with the version that your application sends in `Stripe-Version`, or with that of [`webhooksHaveVersion`](/reference/api/events#webhooks-have-version). Without `["report"]`, the answer has the same as JSON, in `lostFields`, `changedFields` and `lostEvents`. [Upgrading the version of your endpoint](/guide/webhooks#upgrading-the-version-of-your-endpoint) shows what the report looks like.
+
 ### Registering an endpoint as in Stripe
 
 An application can also register itself through `/v1/webhook_endpoints` or `/v2/core/event_destinations`. It then gets only the events that it asked for, signed with the secret in the answer:

@@ -52,6 +52,7 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | [`lastEvent()`](./events#last-event) and [`events()`](./events#events) | The webhook events that Stripe would have sent. |
 | [`deliverWebhooks()`](./events#deliver-webhooks) | Hands every new event to your webhook route. |
 | [`webhooksHaveVersion()`](./events#webhooks-have-version) | The API version of your webhook endpoint. |
+| [`webhookUpgrade()`](./events#webhook-upgrade) | What your webhooks lose in a newer API version. |
 | [`customEvent()`](./events#custom-event) | An event that you describe yourself. |
 
 ## Before your code calls Stripe
