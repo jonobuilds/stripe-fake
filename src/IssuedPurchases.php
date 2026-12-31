@@ -1057,7 +1057,8 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
         if ($dispute->text('status') !== 'unsubmitted') {
             throw StripeError::rule('The dispute has already been submitted.');
         }
-        $reason = (string) $dispute->text('evidence.reason');
+        $reason = $dispute->map('evidence')['reason'] ?? null;
+        $reason = is_string($reason) ? $reason : '';
         $evidence = $dispute->map('evidence')[$reason] ?? [];
         $evidence = is_array($evidence) ? array_filter($evidence, fn (mixed $value): bool => $value !== null && $value !== '') : [];
         $missing = array_diff(self::EVIDENCE[$reason] ?? [], array_keys($evidence));

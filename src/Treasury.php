@@ -341,16 +341,12 @@ final readonly class Treasury implements Endpoints
             }
         }
         $before = clone $account;
-        $forwards = $account->map('_forwards');
         $this->show($account, []);
         $account->values = [
             ...$account->values,
             'restricted_features' => [...$before->map('active_features'), ...$before->map('restricted_features')],
             'status' => 'closed',
-            'status_details' => ['closed' => [
-                'forwarding_settings' => $forwards === [] ? null : $forwards + ['financial_account' => null, 'payment_method' => null, 'type' => array_key_first($forwards)],
-                'reasons' => ['closed_by_platform'],
-            ]],
+            'status_details' => ['closed' => ['reasons' => ['closed_by_platform']]],
         ];
         $this->events->record(self::ACCOUNT.'.closed', $account);
         $this->tellFeatures($before, $account);

@@ -713,7 +713,7 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
         if ($bank === null) {
             throw $method === null ? StripeError::noSuchPaymentMethod($id, param: $param) : StripeError::rule('Treasury moves money to and from US bank accounts only.', $param);
         }
-        $billing = $method instanceof PaymentMethod ? (array) $method->billingDetails->toArray($this->events->version()) : ['address' => ['city' => 'city', 'country' => 'US', 'line1' => 'Test line1', 'postal_code' => '12345', 'state' => 'CA'], 'email' => (isset($match[1]) && $match[1] !== '' ? $match[1] : 'success').'@example.com', 'name' => "Created from {$id}"];
+        $billing = $method instanceof PaymentMethod ? (array) $method->billingDetails->toArray($this->events->version()) : ['address' => ['city' => 'city', 'country' => 'US', 'line1' => 'Test line1', 'postal_code' => '12345', 'state' => 'CA'], 'email' => ($match[1] ?? 'success').'@example.com', 'name' => "Created from {$id}"];
 
         return [self::details($bank[0], '110000000', self::billing($billing), $network), $bank[1]];
     }
