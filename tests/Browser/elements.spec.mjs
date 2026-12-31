@@ -277,7 +277,7 @@ test('says what an application does wrong', async ({page, app, fake}) => {
     expect(await thrown(`await stripe.confirmPayment({clientSecret: '${payment.client_secret}'})`)).toContain('return_url');
     expect(await thrown(`await stripe.handleCardAction('${payment.client_secret}')`)).toContain('does not require manual server-side confirmation');
     expect(await thrown("stripe.elements({mode: 'payment', amount: 100, currency: 'usd', paymentMethodTypes: ['card']})")).toContain('allowedPaymentMethodTypes');
-    expect(await thrown("stripe.elements({mode: 'payment', currency: 'usd'})")).toContain('amount should be a number');
+    expect(await thrown("stripe.elements({mode: 'payment', currency: 'usd'})")).toContain('Missing value for options: amount should be a number.');
     expect(await thrown('await stripe.createSource()')).toBe('VersionError: Unsupported on version [endive]: stripe.createSource');
     expect(await page.evaluate(() => Stripe('pk_test_shop').retrievePaymentIntent('pi_1_secret_2'))).toMatchObject({error: {type: 'invalid_request_error', code: 'resource_missing'}});
 });
@@ -343,4 +343,28 @@ test.describe('in a French browser', () => {
         expect(error.code).toBe('card_declined');
         expect(error.message).toMatch(/refusée/);
     });
+});
+
+test('refuses a payment that is not like the elements that the page made', async ({page, app, fake}) => {
+    await page.goto(app.address);
+    const thrown = (options) => page.evaluate((options) => { try { Stripe('pk_test_shop').elements(options); return 'nothing'; } catch (error) { return error.message; } }, options);
+    expect(await thrown({mode: 'payment', amount: 0, currency: 'usd'})).toBe('Invalid value for elements(): `amount` must be greater than 0');
+    expect(await thrown({mode: 'payment', amount: 10.5, currency: 'usd'})).toContain('You specified: 10.5.');
+    expect(await thrown({mode: 'payment', amount: 100, currency: 'USD'})).toContain('currency should be one of the following strings: aed, afn');
+    expect(await thrown({amount: 100, currency: 'usd'})).toContain('only applicable when a `mode` is set');
+    expect(await thrown({mode: 'subscription', amount: 0, currency: 'usd'})).toBe('nothing');
+
+    await mountPayment(page, {mode: 'payment', amount: 5000, currency: 'usd'});
+    await fillInCard(paymentFields(page), '4242424242424242');
+    const pay = async (params) => {
+        const {client_secret: clientSecret} = await fake.post('payment_intents', {amount: 6000, currency: 'usd', automatic_payment_methods: {enabled: 'true'}, ...params});
+
+        return page.evaluate(async (clientSecret) => {
+            await elements.submit();
+
+            return stripe.confirmPayment({elements, clientSecret, confirmParams: {return_url: `${location.origin}/thanks`}, redirect: 'if_required'});
+        }, clientSecret);
+    };
+    expect((await pay({currency: 'eur'})).error).toMatchObject({type: 'invalid_request_error', param: 'currency', payment_intent: {status: 'requires_payment_method'}});
+    expect((await pay({})).paymentIntent).toMatchObject({status: 'succeeded', amount: 6000});
 });

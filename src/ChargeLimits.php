@@ -188,6 +188,15 @@ final class ChargeLimits
         return in_array($currency, self::WHOLE, true) ? 0 : 2;
     }
 
+    /** @return list<string> */
+    public static function currencies(): array
+    {
+        $all = [...array_keys(self::WRITTEN), ...self::WITHOUT_SIGN];
+        sort($all);
+
+        return $all;
+    }
+
     /** Checked in Stripe test mode on 2026-12-30. */
     public static function isCurrency(string $code): bool
     {

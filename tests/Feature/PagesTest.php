@@ -7,6 +7,7 @@ use JonoBuilds\StripeFake\Server\Request;
 use JonoBuilds\StripeFake\Server\Server;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
+use Stripe\Exception\InvalidRequestException;
 use Stripe\StripeClient;
 use Stripe\Webhook;
 
@@ -463,6 +464,8 @@ it('pauses a subscription in the customer portal, and lets it go on', function (
 
     $do('pause', ['duration' => '1']);
     aMonthPasses($server);
+    $url = pausingPortal($server, $subscription);
+    $do = fn (string $what): Answer => browse($server, $url, ['do' => $what, 'subscription' => $subscription->id]);
     $paused = browse($server, $url);
     expect($now()->status)->toBe('paused')
         ->and($paused->body)->toContain('Paused since')->toContain('Resume now')->toContain('Cancel subscription');
@@ -481,6 +484,7 @@ it('keeps a subscription paused in the customer portal until its invoice is paid
     $page = browse($server, $url);
     $done = browse($server, $url, ['do' => 'pause'] + $form);
     aMonthPasses($server);
+    $url = pausingPortal($server, $subscription);
     $card = stripeApi($server, 'POST', '/v1/payment_methods/pm_card_chargeCustomerFail/attach', ['customer' => $subscription->customer]);
     stripeApi($server, 'POST', "/v1/customers/{$subscription->customer}", ['invoice_settings' => ['default_payment_method' => $card->id]]);
     $waits = browse($server, $url, ['do' => 'resume'] + $form);
@@ -526,3 +530,127 @@ it('writes a PDF in most alphabets', function () {
         // Only a file that needs the font carries it.
         ->and(strlen($plain))->toBeLessThan(5000);
 });
+
+// The tests below: compared with Stripe's portal and Stripe.js on 2026-12-31, unless they say where it is documented.
+it('refuses a portal session that cannot do what it is for', function (Closure $flow, string $message) {
+    $this->fake = StripeFake::install();
+    [$mine, $other] = [subscribe(), subscribe()];
+    $price = $mine->items->data[0]->price;
+    $metered = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 5, 'recurring' => ['interval' => 'month', 'usage_type' => 'metered', 'meter' => stripe()->billing->meters->create(['display_name' => 'Calls', 'event_name' => 'calls', 'default_aggregation' => ['formula' => 'sum']])->id], 'product_data' => ['name' => 'Calls']]);
+    $settings = stripe()->billingPortal->configurations->create(['features' => ['payment_method_update' => ['enabled' => true], 'subscription_cancel' => ['enabled' => true], 'subscription_update' => [
+        'enabled' => true, 'default_allowed_updates' => ['price', 'quantity'], 'products' => [['product' => $price->product, 'prices' => [$price->id]]],
+    ]]]);
+    $ask = fn () => stripe()->billingPortal->sessions->create(['customer' => $mine->customer, 'configuration' => $settings->id, 'flow_data' => $flow($mine, $other, $metered->id)]);
+
+    expect($ask)->toThrow(InvalidRequestException::class, $message);
+})->with([
+    'no subscription' => [fn () => ['type' => 'subscription_cancel'], 'Missing required param: flow_data[subscription_cancel]'],
+    'one of somebody else' => [fn ($mine, $other) => ['type' => 'subscription_cancel', 'subscription_cancel' => ['subscription' => $other->id]], "session's customer does not match"],
+    'one that has ended' => [fn ($mine) => ['type' => 'subscription_cancel', 'subscription_cancel' => ['subscription' => stripe()->subscriptions->cancel($mine->id)->id]], 'with status `canceled`'],
+    'one that ends already' => [fn ($mine) => ['type' => 'subscription_cancel', 'subscription_cancel' => ['subscription' => stripe()->subscriptions->update($mine->id, ['cancel_at_period_end' => true])->id]], 'already set to be canceled'],
+    'one that is paid by invoice' => [fn ($mine) => ['type' => 'subscription_update', 'subscription_update' => ['subscription' => stripe()->subscriptions->update($mine->id, ['collection_method' => 'send_invoice', 'days_until_due' => 7])->id]], '`collection_method` is not'],
+    'one with several products' => [fn ($mine, $other, $metered) => ['type' => 'subscription_update', 'subscription_update' => ['subscription' => stripe()->subscriptions->update($mine->id, ['items' => [['price' => $metered]]])->id]], 'multiple `items`'],
+    'a feature that is off' => [fn () => ['type' => 'customer_update'], '`customer_update` feature is disabled'],
+    'no change' => [fn ($mine) => ['type' => 'subscription_update_confirm', 'subscription_update_confirm' => ['subscription' => $mine->id, 'items' => [['id' => $mine->items->data[0]->id, 'quantity' => 1]]]], 'no changes to confirm'],
+    'a price that is not offered' => [fn ($mine, $other, $metered) => ['type' => 'subscription_update_confirm', 'subscription_update_confirm' => ['subscription' => $mine->id, 'items' => [['id' => $mine->items->data[0]->id, 'price' => $metered]]]], 'does not include the price'],
+    'an unknown coupon' => [fn ($mine) => ['type' => 'subscription_cancel', 'subscription_cancel' => ['subscription' => $mine->id, 'retention' => ['type' => 'coupon_offer', 'coupon_offer' => ['coupon' => 'NOPE']]]], "No such coupon: 'NOPE'"],
+]);
+
+/** A portal in which a customer may choose from 2 to 5 seats. */
+function seatPortal(Server $server, stdClass $subscription, array $rule = ['enabled' => 'true', 'minimum' => 2, 'maximum' => 5]): string
+{
+    $price = $subscription->items->data[0]->price;
+
+    return changingPortal($server, $subscription, [['product' => $price->product, 'prices' => [$price->id], 'adjustable_quantity' => $rule]], ['default_allowed_updates' => ['price', 'quantity']]);
+}
+
+it('keeps to the quantities of the portal', function () {
+    $server = new Server;
+    $subscription = subscriber($server);
+    $url = seatPortal($server, $subscription);
+    $choose = fn (string $url, int $quantity): Answer => browse($server, $url, ['do' => 'confirm', 'view' => 'confirm', 'subscription' => $subscription->id, 'quantity' => $quantity]);
+    $quantity = fn (): int => stripeApi($server, 'GET', "/v1/subscriptions/{$subscription->id}")->items->data[0]->quantity;
+
+    expect($choose($url, 500)->body)->toContain('Enter a quantity between 2 and 5.')
+        ->and($quantity())->toBe(1);
+    $choose($url, 5);
+    expect($quantity())->toBe(5)
+        ->and($choose(seatPortal($server, $subscription, ['enabled' => 'false']), 3)->body)->toContain('does not let customers change the quantity')
+        ->and($quantity())->toBe(5);
+})->skip(fn () => Version::isBefore('2025-07-30.basil'), 'The portal had no limits for the quantity yet.');
+
+it('offers no other plan to a customer who pays by invoice', function () {
+    $server = new Server;
+    $subscription = subscriber($server);
+    stripeApi($server, 'POST', "/v1/subscriptions/{$subscription->id}", ['collection_method' => 'send_invoice', 'days_until_due' => 7]);
+    $url = seatPortal($server, $subscription, ['enabled' => 'true']);
+
+    expect(browse($server, $url)->body)->not->toContain('Change plan')
+        ->and(browse($server, $url, ['do' => 'confirm', 'view' => 'confirm', 'subscription' => $subscription->id, 'quantity' => 3])->body)->toContain('paid by invoice');
+})->skip(fn () => Version::isBefore('2025-07-30.basil'), 'The portal had no limits for the quantity yet.');
+
+it('keeps the discount and the tax after a downgrade in the portal', function () {
+    $server = new Server;
+    $subscription = subscriber($server);
+    $old = $subscription->items->data[0]->price;
+    $cheap = stripeApi($server, 'POST', '/v1/prices', ['currency' => 'usd', 'unit_amount' => 500, 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => 'Basic']]);
+    $coupon = stripeApi($server, 'POST', '/v1/coupons', ['percent_off' => 50, 'duration' => 'forever']);
+    [$vat, $gst] = array_map(fn (int $percent): string => stripeApi($server, 'POST', '/v1/tax_rates', ['display_name' => 'Tax', 'percentage' => $percent, 'inclusive' => 'false'])->id, [20, 5]);
+    stripeApi($server, 'POST', "/v1/subscriptions/{$subscription->id}", ['discounts' => [['coupon' => $coupon->id]], 'default_tax_rates' => [$vat], 'items' => [['id' => $subscription->items->data[0]->id, 'tax_rates' => [$gst]]]]);
+    $url = changingPortal($server, $subscription, [['product' => $cheap->product, 'prices' => [$cheap->id]], ['product' => $old->product, 'prices' => [$old->id]]], ['schedule_at_period_end' => ['conditions' => [['type' => 'decreasing_item_amount']]]]);
+    browse($server, $url, ['do' => 'confirm', 'view' => 'confirm', 'subscription' => $subscription->id, 'price' => $cheap->id]);
+    $phases = stripeApi($server, 'GET', '/v1/subscription_schedules/'.stripeApi($server, 'GET', "/v1/subscriptions/{$subscription->id}")->schedule)->phases;
+
+    foreach ($phases as $phase) {
+        expect($phase->discounts)->toHaveCount(1)
+            ->and($phase->default_tax_rates[0]->id)->toBe($vat)
+            ->and($phase->items[0]->tax_rates[0]->id)->toBe($gst);
+    }
+})->skip(fn () => Version::isBefore('2024-10-28.acacia'), 'The portal could not wait for the end of the period yet.');
+
+it('offers a coupon once to a customer who wants to cancel', function () {
+    $server = new Server;
+    $subscription = subscriber($server);
+    $other = stripeApi($server, 'POST', '/v1/subscriptions', ['customer' => $subscription->customer, 'items' => [['price' => $subscription->items->data[0]->price->id]]]);
+    $coupon = stripeApi($server, 'POST', '/v1/coupons', ['percent_off' => 10, 'duration' => 'forever']);
+    $url = pausingPortal($server, $subscription, [], ['flow_data' => ['type' => 'subscription_cancel', 'subscription_cancel' => ['subscription' => $subscription->id, 'retention' => ['type' => 'coupon_offer', 'coupon_offer' => ['coupon' => $coupon->id]]]]]);
+    $stay = fn (stdClass $one): Answer => browse($server, $url, ['do' => 'stay', 'view' => 'cancel', 'subscription' => $one->id]);
+    $discounts = fn (stdClass $one): int => count(stripeApi($server, 'GET', "/v1/subscriptions/{$one->id}")->discounts);
+
+    expect($stay($other)->body)->toContain('There is no offer.')
+        ->and(browse($server, $url)->body)->toContain('10%');
+    $stay($subscription);
+    expect([$discounts($subscription), $discounts($other)])->toBe([1, 0])
+        ->and(browse($server, $url)->body)->not->toContain('10%')
+        ->and($stay($subscription)->body)->toContain('There is no offer.');
+});
+
+// https://docs.stripe.com/customer-management
+it('closes a portal session that nobody uses', function () {
+    $server = new Server;
+    $subscription = subscriber($server);
+    $passes = fn (string $time) => $server->answer(new Request('POST', '/_fake', ['authorization' => 'Bearer sk_test_pages'], json_encode([['timePasses', $time]])));
+    [$unused, $used] = [pausingPortal($server, $subscription), pausingPortal($server, $subscription)];
+    browse($server, $used);
+    $passes('50 minutes');
+
+    expect(browse($server, $unused))->status->toBe(410)->body->toContain('This link has expired')
+        ->and(browse($server, $used)->status)->toBe(200);
+    $passes('50 minutes');
+    expect(browse($server, $used)->status)->toBe(200);
+    $passes('61 minutes');
+    expect(browse($server, $used)->status)->toBe(410);
+});
+
+it('asks for what is missing before the bank does, and takes no unknown way to pay', function (string $do) {
+    $server = new Server;
+    $session = stripeApi($server, 'POST', '/v1/checkout/sessions', ['mode' => 'payment', 'success_url' => 'https://shop.example/thanks', 'phone_number_collection' => ['enabled' => 'true'], 'line_items' => [['quantity' => 1, 'price_data' => ['currency' => 'usd', 'unit_amount' => 1200, 'product_data' => ['name' => 'Tea']]]]]);
+
+    $missing = browse($server, $session->url, ['do' => 'approve', 'method' => 'pm_card_authenticationRequired']);
+    $unknown = browse($server, $session->url, ['do' => $do, 'method' => 'nope', 'email' => 'ada@example.com', 'phone' => '+14155550100']);
+
+    expect($missing->status)->toBeLessThan(300)
+        ->and($unknown->status)->toBeLessThan(500)
+        ->and($unknown->body)->toContain('Choose how to pay first.')
+        ->and(stripeApi($server, 'GET', "/v1/checkout/sessions/{$session->id}")->status)->toBe('open');
+})->with(['approve', 'refuse']);

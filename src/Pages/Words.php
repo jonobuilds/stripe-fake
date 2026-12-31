@@ -182,7 +182,8 @@ final class Words
         [$point, $between] = self::NUMBERS[self::$language] ?? ['.', ','];
         $number = str_replace([' ', "\u{a0}", "\u{202f}"], '', $number);
         if ($point === '.') {
-            return str_replace(',', '', $number);
+            // A comma before three digits stands between thousands. Any other is the point of somebody who writes numbers as in most of Europe.
+            return str_replace(',', '.', (string) preg_replace('/,(?=\d{3}(?!\d))/', '', $number));
         }
 
         // A full stop before three digits stands between thousands. Any other is the point of somebody who writes numbers as in English.

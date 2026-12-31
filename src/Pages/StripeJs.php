@@ -8,6 +8,7 @@ use JonoBuilds\StripeFake\ApiVersion;
 use JonoBuilds\StripeFake\BillingDetails;
 use JonoBuilds\StripeFake\Browser;
 use JonoBuilds\StripeFake\BrowserSetup;
+use JonoBuilds\StripeFake\ChargeLimits;
 use JonoBuilds\StripeFake\Clock;
 use JonoBuilds\StripeFake\DetailTokens;
 use JonoBuilds\StripeFake\Events;
@@ -91,6 +92,7 @@ final readonly class StripeJs
             "'__WORDS__'" => json_encode(Words::everywhere($texts), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
             "'__SHARED__'" => json_encode(Words::shared(), JSON_THROW_ON_ERROR),
             "'__RELEASE__'" => $release === 'v3' ? '3' : json_encode($release, JSON_THROW_ON_ERROR),
+            "'__CURRENCIES__'" => json_encode(ChargeLimits::currencies(), JSON_THROW_ON_ERROR),
             '__COUNTRIES__' => Html::COUNTRIES,
             "'__NAMES__'" => json_encode(CardForm::NAMES, JSON_THROW_ON_ERROR),
             "'__TAX_IDS__'" => json_encode(TaxIdForm::TYPES, JSON_THROW_ON_ERROR),
@@ -203,6 +205,9 @@ final readonly class StripeJs
         if ($secret !== '') {
             $one = $this->named($asked, $account);
             $isPayment = $one instanceof PaymentIntent;
+            if (! in_array(Html::text($asked, 'release'), ['acacia', 'basil'], true)) {
+                self::ensureIsOpen($one);
+            }
             $about = [
                 'mode' => $isPayment ? 'payment' : 'setup',
                 'amount' => $isPayment ? $one->amount : null,
@@ -223,9 +228,13 @@ final readonly class StripeJs
             $currency = strtolower(Html::text($asked, 'currency'));
             $usage = Html::text($asked, 'setupFutureUsage');
             $usage = $usage === '' && $mode !== 'payment' ? 'off_session' : $usage;
+            $amount = Html::number($asked, 'amount');
+            if ($amount > 0 && ChargeLimits::isTooSmall($amount, $currency)) {
+                return ['error' => ['type' => 'validation_error', 'message' => "No valid payment method types for this configuration. Please ensure that you have activated payment methods compatible with your chosen currency in your dashboard (https://dashboard.stripe.com/settings/payment_methods) and that the `amount` ({$amount}) is not lower than the `currency` ({$currency}) minimum: https://stripe.com/docs/currencies#minimum-and-maximum-charge-amounts."]];
+            }
             $about = [
                 'mode' => $mode,
-                'amount' => Html::number($asked, 'amount'),
+                'amount' => $amount,
                 'currency' => $currency,
                 'status' => 'requires_payment_method',
                 'saves' => $usage !== '',
@@ -319,6 +328,10 @@ final readonly class StripeJs
         if ($isPayment && $one->confirmationMethod === 'manual') {
             throw StripeError::rule('This payment has confirmation_method=manual, so only your server can confirm it, with your secret key.')->about($one, $version);
         }
+        $expected = Tree::map($asked, 'elements');
+        if ($expected !== []) {
+            self::ensureFits($one, $expected, $version);
+        }
         $params = ['use_stripe_sdk' => 'true'] + $this->paying($asked, $account, $version);
         if (is_string($params['payment_method'] ?? null)) {
             $method = $this->vault->find($params['payment_method'], $account, Parameters::ofPage(self::request('/v1/payment_methods', [], $account)));
@@ -368,6 +381,63 @@ final readonly class StripeJs
         }
 
         return $this->show($one, $version);
+    }
+
+    /** Newer releases of Stripe.js show no form for what is over. Compared on 2026-12-31. */
+    private static function ensureIsOpen(PaymentIntent|SetupIntent $one): void
+    {
+        $name = $one instanceof PaymentIntent ? 'PaymentIntent' : 'SetupIntent';
+        $why = match ($one->status) {
+            'succeeded', 'canceled' => "This {$name} is in a terminal state and cannot be used to initialize Elements. Avoid rendering Elements in this state, or create a new {$name} if intending to collect new payment details.",
+            'requires_capture' => 'This PaymentIntent has been authorized and is awaiting capture. Avoid rendering Elements in this state, or create a new PaymentIntent if intending to collect new payment details, or capture the existing PaymentIntent.',
+            default => null,
+        };
+        if ($why !== null) {
+            throw StripeError::rule($why);
+        }
+    }
+
+    /**
+     * A page that made its elements without a client secret says what the payment will be like, and the payment has to be like that. Only another
+     * amount goes through. Compared with Stripe.js on 2026-12-31.
+     *
+     * @link https://docs.stripe.com/payments/accept-a-payment-deferred
+     *
+     * @param  array<array-key, mixed>  $expected
+     */
+    private static function ensureFits(PaymentIntent|SetupIntent $one, array $expected, ApiVersion $version): void
+    {
+        $isPayment = $one instanceof PaymentIntent;
+        [$name, $mode] = [$isPayment ? 'Payment Intent' : 'Setup Intent', Html::text($expected, 'mode')];
+        if ($mode === ($isPayment ? 'setup' : 'payment')) {
+            throw StripeError::rule("Payment details were collected through Stripe Elements in `{$mode}` mode and cannot be confirmed with a {$name}.")->about($one, $version);
+        }
+        $named = Html::text($expected, 'named');
+        $has = $one->types->allowed !== null ? 'allowed_payment_method_types' : (($one->automaticPaymentMethods['enabled'] ?? false) ? '' : 'payment_method_types');
+        if ($named !== $has) {
+            throw StripeError::rule(match (true) {
+                $named === '' => 'Payment details were collected through Stripe Elements using automatic payment methods and cannot be confirmed through the API configured with payment_method_types or allowed_payment_method_types.',
+                $named === 'allowed_payment_method_types' && $has === '' => 'Stripe Elements collected payment details using allowed_payment_method_types, but the PaymentIntent or SetupIntent uses automatic payment methods. When creating the intent, set allowed_payment_method_types to include every payment method type specified in Elements.',
+                default => 'Payment details were collected through Stripe Elements using '.$named.' and cannot be confirmed through the API configured with '.($named === 'payment_method_types' ? 'automatic payment methods or allowed_payment_method_types.' : 'payment_method_types.'),
+            })->about($one, $version);
+        }
+        $usage = Html::text($expected, 'usage');
+        $capture = Html::text($expected, 'captureMethod');
+        foreach ($isPayment ? [
+            'currency' => [$one->currency, Html::text($expected, 'currency')],
+            'setup_future_usage' => [$one->setupFutureUsage ?? '', $usage],
+            'capture_method' => [$capture === '' && $one->captureMethod === 'automatic_async' ? 'automatic' : $one->captureMethod, $capture === '' ? 'automatic' : $capture],
+        ] : ($mode === 'setup' && $usage !== '' ? ['usage' => [$one->usage, $usage]] : []) as $param => [$given, $wanted]) {
+            if ($given !== $wanted) {
+                [$given, $wanted] = [$given === '' ? 'null' : $given, $wanted === '' ? 'null' : $wanted];
+                throw StripeError::rule("The provided {$param} ({$given}) does not match the expected ".($param === 'usage' ? 'setup_future_usage' : $param)." ({$wanted}). Try confirming with a {$name} that is configured to use the same parameters as Stripe Elements.", $param)->about($one, $version);
+            }
+        }
+        $types = Tree::words($expected, 'types');
+        if ($named !== '' && array_diff($types, $one->types->types) !== []) {
+            $list = fn (string ...$all): string => '["'.implode('", "', $all).'"]';
+            throw StripeError::rule("The provided {$named} ({$list(...$one->types->types)}) does not match the expected {$named} ({$list(...$types)}). Try confirming with the same parameters in both the API and Stripe Elements.")->about($one, $version);
+        }
     }
 
     /** Compared with Stripe.js on 2026-12-30 for a payment: with confirmCardPayment(), which expects a card, and with confirmPayment(). */

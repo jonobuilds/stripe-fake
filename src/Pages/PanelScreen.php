@@ -614,6 +614,11 @@ final readonly class PanelScreen
             return null;
         }
 
+        $cancelAt = Html::number($subscription, 'cancel_at');
+        if ($cancelAt > Clock::now() && $cancelAt <= $end) {
+            return [$cancelAt, 'end', ''];
+        }
+
         return [$end, ($subscription['cancel_at_period_end'] ?? null) === true ? 'end' : ($status === 'trialing' ? 'trial' : 'renewal'), ''];
     }
 

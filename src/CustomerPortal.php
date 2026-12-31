@@ -37,8 +37,11 @@ final readonly class CustomerPortal implements Endpoints
 
     private Resource $sessions;
 
-    public function __construct(private Library $library, Events $events, private Vault $vault, private Billing $billing)
+    private PortalFlows $flows;
+
+    public function __construct(private Library $library, Events $events, private Vault $vault, Billing $billing)
     {
+        $this->flows = new PortalFlows($library, $billing);
         $this->configurations = new Resource(
             $library, $events, 'billing_portal.configuration', '/v1/billing_portal/configurations', 'bpc', 'configuration',
             create: $this->configuration(...),
@@ -108,6 +111,9 @@ final readonly class CustomerPortal implements Endpoints
             $options = Tree::map($features, 'subscription_pause.duration.interval_options');
             $features['subscription_pause']['duration']['interval_options'] = array_map(fn (mixed $one): array => (is_array($one) ? $one : []) + ['interval_count' => 1], $options);
         }
+        if (is_array($features['subscription_update'] ?? null) && is_array($features['subscription_update']['products'] ?? null)) {
+            $features['subscription_update']['products'] = self::products($features['subscription_update']['products']);
+        }
         $new['features'] = $features;
         $new['features.subscription_update.products'] = is_array($features['subscription_update'] ?? null) ? $features['subscription_update']['products'] ?? null : null; // Only shown when expanded.
         if (is_array($given['login_page'] ?? null)) {
@@ -116,6 +122,32 @@ final readonly class CustomerPortal implements Endpoints
         }
 
         return $new;
+    }
+
+    /**
+     * Without a rule, a customer may choose any quantity. Checked in Stripe test mode on 2026-12-31.
+     *
+     * @param  array<array-key, mixed>  $products
+     * @return list<array<array-key, mixed>>
+     */
+    private static function products(array $products): array
+    {
+        $all = [];
+        foreach (array_values(array_filter($products, is_array(...))) as $place => $product) {
+            $rule = (is_array($product['adjustable_quantity'] ?? null) ? $product['adjustable_quantity'] : ['enabled' => true]) + ['maximum' => null, 'minimum' => 1];
+            $param = "features[subscription_update][products][{$place}][adjustable_quantity]";
+            foreach (['minimum', 'maximum'] as $limit) {
+                if ($rule[$limit] !== null && (! is_int($rule[$limit]) || $rule[$limit] < 1)) {
+                    throw StripeError::rule('This value must be greater than or equal to 1.', "{$param}[{$limit}]", 'parameter_invalid_integer');
+                }
+            }
+            if ($rule['maximum'] !== null && $rule['maximum'] <= $rule['minimum']) {
+                throw StripeError::billingRule("A product's maximum quantity ({$rule['maximum']}) must be greater than its minimum ({$rule['minimum']}). If a minimum quantity is unspecified, the maximum must be greater than 1.", $param);
+            }
+            $all[] = ['adjustable_quantity' => $rule] + $product;
+        }
+
+        return $all;
     }
 
     /**
@@ -173,9 +205,7 @@ final readonly class CustomerPortal implements Endpoints
         }
 
         $configuration = is_string($configuration) ? $configuration : $this->usual($request);
-        if (Tree::get($given, 'flow_data.type') === 'subscription_pause') {
-            $this->ensureCanPause($given, $configuration, $request);
-        }
+        $this->flows->ensure($given, $configuration, $request);
 
         return [
             ...array_diff_key($given, ['flow_data' => 1]),
@@ -183,32 +213,6 @@ final readonly class CustomerPortal implements Endpoints
             'flow' => self::flow($given['flow_data'] ?? null),
             'url' => 'https://billing.stripe.com/p/session/test_'.bin2hex(random_bytes(24)),
         ];
-    }
-
-    /**
-     * Only these are looked at here. The page says what else is in the way. Checked in Stripe test mode on 2026-12-30.
-     *
-     * @link https://docs.stripe.com/customer-management/portal-deep-links
-     *
-     * @param  array<string, mixed>  $given
-     */
-    private function ensureCanPause(array $given, string $configuration, RecordedRequest $request): void
-    {
-        $id = Tree::get($given, 'flow_data.subscription_pause.subscription');
-        if (! is_string($id)) {
-            throw StripeError::missingParameter('flow_data[subscription_pause]');
-        }
-        $features = $this->library->record('billing_portal.configuration', $configuration, $request->account())?->map('features') ?? [];
-        if (Tree::get($features, 'subscription_pause.enabled') !== true) {
-            throw StripeError::rule('The subscription_pause feature of this configuration is off.');
-        }
-        $subscription = $this->billing->subscription($id, $request->account());
-        if ($subscription === null || $subscription->customer !== ($given['customer'] ?? null)) {
-            throw StripeError::noSuch(400, 'subscription', $id, 'flow_data[subscription_pause][subscription]');
-        }
-        if ($subscription->isClassic()) {
-            throw StripeError::billingRule("The subscription {$id} has the classic billing mode, so it cannot be paused in the portal. Migrate it first.");
-        }
     }
 
     /** The settings from the Dashboard, which a session uses when it names none. */

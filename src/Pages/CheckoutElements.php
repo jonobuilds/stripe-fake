@@ -7,6 +7,7 @@ namespace JonoBuilds\StripeFake\Pages;
 use JonoBuilds\StripeFake\CardDecline;
 use JonoBuilds\StripeFake\ChargeLimits;
 use JonoBuilds\StripeFake\Checkout;
+use JonoBuilds\StripeFake\Discount;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\InvoiceItem;
 use JonoBuilds\StripeFake\Library;
@@ -427,7 +428,9 @@ final readonly class CheckoutElements
         foreach ($basket->discounts as $discount) {
             $off += $discount->isOnce() ? 0 : $discount->of($subtotal, $basket->currency());
         }
-        [$onTop, $inside] = self::taxes($basket->breakdown()['taxes']);
+        // Without what is sold once, and what is taken off once.
+        $later = $basket->recurring()->with(array_values(array_filter($basket->discounts, fn (Discount $discount): bool => ! $discount->isOnce())), $basket->rates, 0);
+        [$onTop, $inside] = self::taxes($later->breakdown()['taxes']);
         $wanted = $this->checkout->subscriptionDataOf($session->id);
         $days = Html::number($wanted, 'trial_period_days');
         $end = Html::number($wanted, 'trial_end');

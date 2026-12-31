@@ -128,6 +128,8 @@ These elements work, in every way that Stripe has for loading them:
 
 You can pass a `clientSecret`, or a `mode`, `amount` and `currency` when you create the payment later. `confirmPayment`, `confirmSetup`, `confirmCardPayment`, `createPaymentMethod`, `createConfirmationToken`, `createToken` and `handleNextAction` answer as Stripe's do, and your server gets the same webhooks.
 
+When you create the payment later, it has to be like the elements: the same `currency`, `captureMethod`, `setupFutureUsage` and payment methods. Otherwise the confirmation fails with Stripe's message, such as "The provided currency (eur) does not match the expected currency (usd)." Stripe lets another `amount` through, and so does the fake.
+
 The colours, fonts and rules in `appearance` are applied, but the elements are plain and don't look like Stripe's. Don't compare screenshots of them with the real ones.
 
 ### Languages <Badge type="info" text="Since 0.14.0" /> {#languages}

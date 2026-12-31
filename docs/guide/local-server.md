@@ -273,6 +273,8 @@ In the customer portal, as far as its configuration allows, they can:
 - change their plan, at once or at the end of the period with `schedule_at_period_end`
 - pause a subscription at the end of its period with `subscription_pause`, take that back, and resume it early
 
+As at Stripe, a portal session closes after 5 minutes if nobody opens it, and an hour after it was last used. Make a new session each time a customer asks for the portal, and don't keep its `url`.
+
 ### Languages <Badge type="info" text="Since 0.14.0" /> {#languages}
 
 The pages for customers are in the 38 languages of Stripe's Checkout, and those for sellers in the languages of Connect, with dates and amounts as each language writes them. Arabic and Hebrew run from right to left.

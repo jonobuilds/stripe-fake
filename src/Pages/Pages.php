@@ -74,7 +74,7 @@ final readonly class Pages
         $this->checkoutScreen = new CheckoutScreen($library, $checkout);
         $this->invoices = new InvoiceScreen($library, $payments);
         $this->onboarding = new OnboardingScreen($onboarding);
-        $this->portal = new PortalScreen($library, $inside, $setups);
+        $this->portal = new PortalScreen($library, $inside, $setups, $billing);
     }
 
     /**
@@ -166,7 +166,17 @@ final readonly class Pages
         }
         $portal = $this->withAddress('billing_portal.session', 'url', "https://billing.stripe.com{$path}");
         if ($portal !== null) {
-            return fn (string $method, array $query, array $form): Answer => $this->portal->answer($portal, $method, $query, $form);
+            return function (string $method, array $query, array $form) use ($portal): Answer {
+                // "New portal sessions expire after a 5 minute period. If a customer uses it within that time period, the session expires within 1
+                // hour of the most recent activity." https://docs.stripe.com/customer-management
+                $used = is_int($portal->values['_used'] ?? null) ? $portal->values['_used'] : null;
+                if (Clock::now() > ($used === null ? $portal->created + 300 : $used + 3600)) {
+                    return Html::say('This link has expired', 'A session of the customer portal ends after 5 minutes if nobody opens it, and an hour after it was last used. Ask for a new one.', $portal->text('return_url'), 'Go back', status: 410);
+                }
+                $portal->values = ['_used' => Clock::now()] + $portal->values;
+
+                return $this->portal->answer($portal, $method, $query, $form);
+            };
         }
         $login = $this->withAddress('billing_portal.configuration', 'login_page.url', "https://billing.stripe.com{$path}");
 
