@@ -994,7 +994,7 @@ final class Invoice
             'total_discount_amounts' => $discounts,
             'total_excluding_tax' => $total - $sums->tax(),
             'webhooks_delivered_at' => $this->isPreview ? null : $this->created,
-            'application_fee_amount' => $terms->fee,
+            'application_fee_amount' => $isDraft && ! $this->isPreview ? $this->terms->fee : $terms->fee, // A percentage counts once the invoice is final. Checked in Stripe test mode on 2026-12-31.
             'charge' => $this->isPaidElsewhere ? null : $this->payment?->latestCharge?->id,
             'discount' => count($this->discounts) === 1 ? $this->discounts[0]->toArray($version) : null, // Null with several. Checked in Stripe test mode on 2026-12-29.
             // https://docs.stripe.com/api/invoices/object?api-version=2024-06-20#invoice_object-subscription_proration_date
@@ -1007,7 +1007,7 @@ final class Invoice
             'subscription_details' => ['metadata' => $this->subscription === null || $this->isApart ? null : (object) $this->subscriptionMetadata],
             'tax' => $taxes === [] ? null : $sums->tax(),
             'total_tax_amounts' => InvoiceLine::taxAmounts($taxes),
-            'transfer_data' => $terms->destination === null ? null : ['amount' => $terms->amount, 'destination' => $terms->destination],
+            'transfer_data' => $terms->destination === null ? null : ['amount' => $isDraft && ! $this->isPreview ? $this->terms->amount : $terms->amount, 'destination' => $terms->destination],
             'amount_overpaid' => $this->overpaid,
             ...($this->givenUpFor === null || $this->status !== 'uncollectible' ? [] : ['status_details' => ['uncollectible' => ['reason' => $this->givenUpFor]]]),
             'automatically_finalizes_at' => $this->isPreview ? null : $this->finalizesAt(),

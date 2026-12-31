@@ -95,12 +95,13 @@ final class PhaseShareStories
 
             return $id;
         }
+        $oldest = null; // Other stories make accounts and delete them again.
         foreach ($story->stripe->accounts->all(['limit' => 100])->autoPagingIterator() as $account) {
             if ($account->country === 'US' && ($account->capabilities->transfers ?? null) === 'active' && ($account->capabilities->card_payments ?? null) === 'active') {
-                return $account->id;
+                $oldest = $account->id;
             }
         }
 
-        throw new RuntimeException('The sandbox has no connected account that takes payments and transfers.');
+        return $oldest ?? throw new RuntimeException('The sandbox has no connected account that takes payments and transfers.');
     }
 }

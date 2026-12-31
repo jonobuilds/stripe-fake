@@ -52,7 +52,7 @@ final class Story
     ];
 
     /** Stripe writes its events in the version of the account, which names these in another way. */
-    private const NAMED_OTHERWISE = ['amount_paid', 'amount_remaining', 'automatically_finalizes_at', 'charge', 'coupon', 'current_period_end', 'current_period_start', 'discount', 'discounts', 'features', 'items', 'marketing_features', 'paid_out_of_band', 'payment_intent', 'source', 'starting_balance', 'status_details', 'tax', 'total_pretax_credit_amounts', 'total_tax_amounts', 'total_taxes'];
+    private const NAMED_OTHERWISE = ['amount_paid', 'application_fee_amount', 'amount_remaining', 'automatically_finalizes_at', 'charge', 'coupon', 'current_period_end', 'current_period_start', 'discount', 'discounts', 'items', 'paid_out_of_band', 'payment_intent', 'source', 'starting_balance', 'status_details', 'tax', 'total_pretax_credit_amounts', 'total_tax_amounts', 'total_taxes'];
 
     /** Stripe sends these by itself some days before, which the fake only does with a test clock of its own. */
     private const EARLY = ['customer.subscription.trial_will_end', 'invoice.upcoming'];
@@ -665,6 +665,12 @@ final class Story
             }
             $seen = Scenarios::event($event);
             $seen[2] = array_values(array_diff($seen[2], ['amount_paid_off_stripe', 'plan', 'quantity', 'receipt_url', 'rendering', 'starting_balance'], Version::isBefore('2026-12-16.endive') ? self::NAMED_OTHERWISE : []));
+            if ($object->object === 'subscription' && Version::isBefore('2024-04-10')) { // Which these versions don't have yet.
+                $seen[2] = array_values(array_diff($seen[2], ['invoice_settings']));
+            }
+            if ($object->object === 'product' && Version::isBefore('2026-12-16.endive')) { // Another name of the same list.
+                $seen[2] = array_values(array_diff($seen[2], ['features', 'marketing_features']));
+            }
             // Stripe is sometimes so quick that the invoice is paid already when it says that it is finalised.
             $found[] = in_array($event->type, ['invoice.created', 'invoice.finalized'], true) ? [$event->type, null, $seen[2]] : $seen;
         }
