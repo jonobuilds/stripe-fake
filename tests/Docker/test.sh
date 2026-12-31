@@ -5,7 +5,7 @@ set -euo pipefail
 
 export IMAGE=${1:?Give the image to test.}
 cd "$(dirname "$0")"
-server=http://localhost:12111
+server=http://localhost:12112
 folder=$(mktemp -d)
 # Shows what the containers said when a step fails.
 trap 'code=$?; [ $code = 0 ] || docker compose logs; docker compose down --timeout 5 > /dev/null 2>&1; rm -rf "$folder"; exit $code' EXIT
