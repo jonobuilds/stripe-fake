@@ -23,7 +23,7 @@ This page follows the order of Laravel's own page about Cashier. For a whole app
 
 ## Setting up your tests
 
-Give the tests keys of their own in `phpunit.xml`. Cashier only checks the signature of a webhook when it has a secret, so set that as well:
+You need no real Stripe keys. Make some up in `phpunit.xml`. Cashier only checks the signature of a webhook when it has a secret, so set that as well:
 
 ```xml
 <env name="STRIPE_KEY" value="pk_test_example"/>

@@ -8,7 +8,7 @@ description: Install stripe-fake, write a first test that takes a payment, and m
 
 stripe-fake lets you test code that talks to Stripe, without talking to Stripe. Your application keeps using the official `stripe/stripe-php` library and its real `StripeClient`. During a test, the fake answers every request in place of the network, and remembers what happened so that you can check it.
 
-You don't need a Stripe account, an internet connection or an extra server.
+You don't need a Stripe account, real API keys, an internet connection or an extra server.
 
 This page is about PHP. For Go, Rust, JavaScript, Python, Ruby and the rest, read [Other languages](/guide/other-languages).
 
@@ -24,6 +24,30 @@ composer require --dev jonobuilds/stripe-fake
 
 If you use Pest, that is all. Pest finds the plugin by itself, and Laravel needs no setup either. If you use PHPUnit, [add one trait](#phpunit) to your test case.
 
+## You don't need real keys {#keys}
+
+stripe-php wants a key before it sends anything, so your tests need one. It does not have to exist at Stripe. Make one up that begins with `sk_test_`:
+
+```php
+$client = new StripeClient('sk_test_example');
+```
+
+If your application reads its keys from the environment, set made-up ones for your tests in `phpunit.xml`. Use the names that your application uses:
+
+```xml
+<php>
+    <env name="STRIPE_KEY" value="pk_test_example"/>
+    <env name="STRIPE_SECRET" value="sk_test_example"/>
+    <env name="STRIPE_WEBHOOK_SECRET" value="whsec_example"/>
+</php>
+```
+
+These are safe to commit, because they open nothing. Your CI needs no Stripe secrets either.
+
+::: warning Live keys are refused
+A key that begins with `sk_live_` stops the test, and nothing is sent to Stripe. A real key can therefore never be used by mistake.
+:::
+
 ## Your first test
 
 Every test follows the same three steps: install the fake, run your code, then check the money.
@@ -33,10 +57,6 @@ Every test follows the same three steps: install the fake, run your code, then c
 `StripeFake::install()` replaces the network until the test ends. After that, everything is reset for you.
 
 The `toHaveCaptured` expectation passes when exactly this much money was taken. Amounts are in the smallest unit of the currency, as they are at Stripe, so `10000` is £100.00. You will find the other expectations in [Expectations](/reference/expectations).
-
-::: tip Which key should I use?
-Any test key will do, such as `sk_test_example`. The fake refuses live keys, so a real one can never be used by mistake.
-:::
 
 ## Making a payment fail
 

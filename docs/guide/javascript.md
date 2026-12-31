@@ -6,7 +6,7 @@ description: Test Stripe code in Node.js with the npm package, from a Vitest set
 
 ## Introduction
 
-The npm package `stripe-fake` is a [local server](/guide/local-server) that behaves like Stripe. Your application keeps using [stripe-node](https://github.com/stripe/stripe-node), and only the address and the key change. You need no Stripe account, no network and no PHP.
+The npm package `stripe-fake` is a [local server](/guide/local-server) that behaves like Stripe. Your application keeps using [stripe-node](https://github.com/stripe/stripe-node), and only the address and the key change. You need no Stripe account, no real keys, no network and no PHP. Any key that begins with `sk_test_` works, so the examples make them up.
 
 This page sets it up with [Vitest](https://vitest.dev), and then tests an Express application. The same helper works with Jest, Mocha or `node:test`.
 

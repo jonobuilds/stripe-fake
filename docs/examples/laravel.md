@@ -36,7 +36,7 @@ Add the keys to `config/services.php`:
 ],
 ```
 
-Give the tests keys of their own in `phpunit.xml`. The fake refuses live keys, so a real one in `.env` can never be used by mistake.
+Give the tests made-up keys in `phpunit.xml`. They don't have to exist at Stripe. The fake refuses live keys, so a real one in `.env` can never be used by mistake.
 
 ```xml
 <env name="STRIPE_SECRET" value="sk_test_example"/>

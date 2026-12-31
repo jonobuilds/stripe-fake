@@ -9,7 +9,7 @@
 [![Downloads](https://img.shields.io/packagist/dt/jonobuilds/stripe-fake)](https://packagist.org/packages/jonobuilds/stripe-fake)
 [![Licence](https://img.shields.io/packagist/l/jonobuilds/stripe-fake)](LICENSE)
 
-Test your Stripe code in Pest or PHPUnit, with no network and no Stripe account.
+Test your Stripe code in Pest or PHPUnit, with no network, no Stripe account and no real API keys.
 
 Your application keeps using the official `stripe/stripe-php` library and its real `StripeClient`. During a test, stripe-fake answers every request in place of the network, and remembers what happened so that you can check it:
 
@@ -40,7 +40,9 @@ You need PHP 8.3 or later, and any stripe-php release from 12.8.1 to 24.0.0.
 composer require --dev jonobuilds/stripe-fake
 ```
 
-It works with Pest 3, 4 and 5. Pest finds the plugin by itself, and Laravel needs no setup. In PHPUnit, add the `JonoBuilds\StripeFake\PHPUnit\CleansUpStripeFake` trait to your test case.
+It works with Pest 3, 4 and 5. Pest finds the plugin by itself, and Laravel needs no setup. You need no Stripe keys. Make one up that begins with `sk_test_`, such as `sk_test_example`. Live keys are refused.
+
+In PHPUnit, add the `JonoBuilds\StripeFake\PHPUnit\CleansUpStripeFake` trait to your test case.
 
 Tests in [Go, Python, Ruby and other languages](https://jonobuilds.github.io/stripe-fake/guide/other-languages) can use the fake too, through a [local server](https://jonobuilds.github.io/stripe-fake/guide/local-server) from npm (`npx stripe-fake`). [JavaScript](https://jonobuilds.github.io/stripe-fake/guide/javascript) and [Rust](https://jonobuilds.github.io/stripe-fake/guide/rust), which has [a crate](https://crates.io/crates/stripe-fake), have guides of their own. That is experimental.
 

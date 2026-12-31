@@ -38,7 +38,7 @@ vendor/bin/stripe-fake
 
 The server listens on `http://127.0.0.1:12111`, which only your own computer can reach. `--port=8080` chooses another port, and `--port=0` any that is free. The first line of the output has the address.
 
-Now give your Stripe library that address and any test key:
+Now give your Stripe library that address and a key. It doesn't have to be a real one: anything that begins with `sk_test_` works.
 
 ```bash
 curl http://127.0.0.1:12111/v1/customers -u sk_test_anything: -d email=ada@example.com
