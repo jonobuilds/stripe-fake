@@ -220,6 +220,7 @@ final class Invoice
         ?int $created = null,
     ) {
         $this->terms = $subscription === null ? new ConnectTerms : $subscription->shared->terms();
+        $this->issuer = $subscription->issuer ?? ['type' => 'self'];
         $this->id = Id::make('in');
         $this->paymentId = Id::make('inpay');
         $this->created = $created ?? $subscription?->now() ?? $customer->now();
@@ -338,13 +339,14 @@ final class Invoice
     }
 
     /**
-     * What it says about the payment. The percentages of a subscription count for its periods only, and a fee of the invoice itself comes first.
+     * What it says about the payment. The percentages of a subscription count for each of its invoices, also for one that the application
+     * makes, and what the invoice itself says comes first. Checked in Stripe test mode on 2026-12-30.
      *
      * @link https://docs.stripe.com/connect/subscriptions#calculate-fee-percent
      */
     public function connectTerms(): ConnectTerms
     {
-        $shared = in_array($this->reason, ['subscription_create', 'subscription_cycle', 'upcoming'], true) ? $this->subscription?->shared : null;
+        $shared = $this->subscription?->shared;
         $due = max(0, $this->amountDue());
         $fee = $this->terms->fee ?? SharedRevenue::part($due, $shared?->feePercent);
 
@@ -352,7 +354,7 @@ final class Invoice
             $fee === null ? null : min($fee, $due),
             $this->terms->onBehalfOf,
             $this->terms->destination,
-            $this->terms->amount ?? SharedRevenue::part($due, $shared?->amountPercent),
+            $this->terms->amount ?? ($this->terms->fee === null ? SharedRevenue::part($due, $shared?->amountPercent) : null),
         );
     }
 
@@ -366,9 +368,12 @@ final class Invoice
      *
      * @param  list<InvoiceLine>  $lines
      */
-    public static function manual(Customer $customer, string $currency, array $lines, ?Subscription $subscription): self
+    public static function manual(Customer $customer, string $currency, array $lines, ?Subscription $subscription, ?Subscription $next = null): self
     {
         $invoice = new self($subscription, $customer, 'manual', $currency, $lines, $subscription?->periodStart);
+        if ($subscription === null && $next !== null) {
+            $invoice->period = ['start' => $next->periodStart, 'end' => $next->periodEnd];
+        }
         // Items of a subscription bring its period with them.
         foreach ($lines as $line) {
             $of = $line->item instanceof InvoiceItem ? $line->item->subscription : null;
@@ -1007,7 +1012,8 @@ final class Invoice
             'total_discount_amounts' => $discounts,
             'total_excluding_tax' => $total - $sums->tax(),
             'webhooks_delivered_at' => $this->isPreview ? null : $this->created,
-            'application_fee_amount' => $isDraft && ! $this->isPreview ? $this->terms->fee : $terms->fee, // A percentage counts once the invoice is final. Checked in Stripe test mode on 2026-12-31.
+            // A percentage counts once the invoice is final, and what was asked for also when it is more than the total. Checked in Stripe test mode on 2026-12-31.
+            'application_fee_amount' => $this->terms->fee ?? ($isDraft && ! $this->isPreview ? null : $terms->fee),
             'charge' => $this->isPaidElsewhere ? null : $this->payment?->latestCharge?->id,
             'discount' => count($this->discounts) === 1 ? $this->discounts[0]->toArray($version) : null, // Null with several. Checked in Stripe test mode on 2026-12-29.
             // https://docs.stripe.com/api/invoices/object?api-version=2024-06-20#invoice_object-subscription_proration_date

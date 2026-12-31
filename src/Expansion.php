@@ -252,6 +252,9 @@ final readonly class Expansion
     /** Whether a record does not have a field that a request names, which is no mistake. */
     private function isAbsent(string $kind, string $field, mixed $id, ?string $account, ApiVersion $version): bool
     {
+        if ($kind === 'charge' && $field === 'transfer') { // Checked in Stripe test mode on 2026-12-30.
+            return true;
+        }
         if ($field === 'tiers') {
             return $this->tiers($id, $account) === [];
         }
@@ -383,7 +386,7 @@ final readonly class Expansion
                 return $found;
             }
         }
-        $object = $this->library->find($kind, $id, $account);
+        $object = $this->library->find($kind, $id, $kind === 'application_fee' ? null : $account); // A fee belongs to the platform.
         if ($object === null && ($kind === Source::BANK_ACCOUNT || $kind === Source::CARD)) {
             $object = $this->library->find('payment_source', $id, $account);
         }

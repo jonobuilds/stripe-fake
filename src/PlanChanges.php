@@ -37,8 +37,7 @@ final readonly class PlanChanges
     /**
      * Refuses a change that a subscription without a payment cannot have, before anything happens.
      *
-     * An incomplete one takes what makes no invoice and no invoice item. An unpaid one "continues to generate invoices each billing period,
-     * which remain in draft status", so an invoice for a change stays a draft too.
+     * An incomplete one takes what makes no invoice and no invoice item.
      *
      * @link https://docs.stripe.com/billing/subscriptions/overview#subscription-statuses
      *
@@ -51,16 +50,12 @@ final readonly class PlanChanges
         if ($changed->status === 'paused') {
             $this->ensureFitsPause($change, $params);
         }
-        if (! in_array($changed->status, ['incomplete', 'unpaid'], true)) {
+        if ($changed->status !== 'incomplete') {
             return;
         }
         [$items, $lines] = $this->prorate($changed, $oldEnds, $change, $version);
-        if ($changed->status === 'incomplete' && ($items !== [] || $lines !== [])) {
+        if ($items !== [] || $lines !== []) {
             throw StripeError::firstPaymentIsOpen();
-        }
-        $isBilled = $lines !== [] || ($change->proration === 'always_invoice' && $items !== []);
-        if ($isBilled && in_array($change->payment, ['error_if_incomplete', 'pending_if_incomplete'], true)) {
-            throw $params->unsupported("payment_behavior={$change->payment} for a subscription that is unpaid, whose invoices nobody pays at once,");
         }
     }
 
@@ -572,10 +567,8 @@ final readonly class PlanChanges
 
             throw StripeError::unknownTaxLocation();
         }
-        if ($invoice->isSent() || $change->isLater || $subscription->status === 'unpaid') {
-            if ($subscription->status !== 'unpaid') {
-                $invoice->collectLater();
-            }
+        if ($invoice->isSent() || $change->isLater) {
+            $invoice->collectLater();
             $this->settle($subscription, $before, $invoice, $change, $new, $endsTrial);
 
             return false;
@@ -691,11 +684,13 @@ final readonly class PlanChanges
         $status = $invoice->payment?->status;
         $needsCustomer = $change->payment !== 'default_incomplete' && $status === 'requires_action';
         $isDeclined = $change->payment !== 'default_incomplete' && $status === 'requires_payment_method';
+        $isGivenUp = $isDeclined && $subscription->status === 'unpaid' && $change->restarts; // Checked in Stripe test mode on 2026-12-30.
         if ($status === 'succeeded') {
             $invoice->pay();
         }
         if ($invoice->status === 'paid' || $invoice->isDraft()) {
-            $subscription->status = $subscription->status === 'past_due' && ! $invoice->isDraft() ? 'active' : $subscription->status;
+            // Also one that is unpaid, whose older invoice is still open. Checked in Stripe test mode on 2026-12-30.
+            $subscription->status = in_array($subscription->status, ['past_due', 'unpaid'], true) && ! $invoice->isDraft() ? 'active' : $subscription->status;
         } elseif ($status !== 'processing' || $change->payment !== 'error_if_incomplete') { // Checked in Stripe test mode on 2026-12-29.
             $subscription->status = 'past_due';
         }
@@ -710,11 +705,13 @@ final readonly class PlanChanges
             $this->events->changed('customer.subscription.updated', $before, $subscription);
             $this->billing->markDelinquent($invoice, true);
         } elseif ($isDeclined) {
-            $invoice->isCollecting = true;
+            $invoice->isCollecting = ! $isGivenUp;
             $invoice->fail();
         }
 
-        $this->billing->applyBalance($invoice);
+        // The classic billing mode tells of the credit and of the end of the debt in one event. Checked in Stripe test mode on 2026-12-31.
+        $endsDebt = $invoice->status === 'paid' && $invoice->payment === null && $subscription->isClassic();
+        $this->billing->applyBalance($invoice, $endsDebt);
         foreach ($new as $item) {
             $this->discounts->replace([], $item->discounts, $subscription->now());
             $this->billing->addItem($item);

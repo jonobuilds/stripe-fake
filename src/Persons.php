@@ -9,7 +9,7 @@ use Closure;
 /**
  * The people behind a connected account, such as its owners and the one who represents it.
  *
- * Follows Stripe's documentation. It was not compared with Stripe test mode, which needs an account that is signed up for Connect.
+ * Compared with Stripe test mode on 2026-12-30, for the owners of accounts in the United States and Great Britain.
  *
  * @internal
  *
@@ -60,11 +60,13 @@ final readonly class Persons implements Endpoints
     {
         $person = $this->library->add(new Record('person', Id::make('person'), $account->id, $this->changed([
             'account' => $account->id,
+            'additional_tos_acceptances' => ['account' => ['date' => null, 'ip' => null, 'user_agent' => null]],
+            'address' => AccountDefaults::address((string) $account->text('country')),
             'dob' => ['day' => null, 'month' => null, 'year' => null],
             'future_requirements' => self::NOTHING_NEEDED,
             'id_number_provided' => false,
             'metadata' => [],
-            'relationship' => ['director' => false, 'executive' => false, 'owner' => false, 'percent_ownership' => null, 'representative' => false, 'title' => null],
+            'relationship' => ['authorizer' => false, 'director' => false, 'executive' => false, 'legal_guardian' => false, 'owner' => false, 'percent_ownership' => null, 'representative' => false, 'title' => null],
             'requirements' => self::NOTHING_NEEDED,
             'ssn_last_4_provided' => false,
             'verification' => ['additional_document' => ['back' => null], 'details' => null, 'details_code' => null, 'document' => ['back' => null], 'status' => 'unverified'],
@@ -89,6 +91,29 @@ final readonly class Persons implements Endpoints
         $this->change($person, $given);
 
         return $person;
+    }
+
+    /**
+     * What Stripe needs to know of each of them, out of what it needs for the account.
+     *
+     * @param  array<string, mixed>  $requirements
+     * @param  bool|null  $isChecked  Whether Stripe has looked at them, or null when a test says it.
+     */
+    public function ask(Record $account, array $requirements, ?bool $isChecked): void
+    {
+        foreach ($this->library->records('person', $account->id) as $person) {
+            $isAlone = $account->text('business_type') === 'individual' && ($person->map('relationship')['representative'] ?? null) === true;
+            $start = ($isAlone ? 'individual' : $person->id).'.';
+            $own = fn (string $list): array => array_values(array_map(
+                fn (string $name): string => substr($name, strlen($start)),
+                array_filter(Tree::words($requirements, $list), fn (string $name): bool => str_starts_with($name, $start)),
+            ));
+            $person->values['requirements'] = array_map($own, array_combine($lists = ['currently_due', 'eventually_due', 'past_due', 'pending_verification'], $lists)) + self::NOTHING_NEEDED;
+            if ($isChecked !== null && $person->values['requirements']['eventually_due'] === [] && Tree::get($person->values, 'verification.status') !== 'verified') {
+                $person->values = Library::named(Tree::set($person->values, 'verification.status', $isChecked ? 'verified' : 'pending'));
+                $person->values['id_number_provided'] = $person->is('id_number_provided') || ($isChecked && $person->is('ssn_last_4_provided')); // Stripe finds the whole number.
+            }
+        }
     }
 
     /** @param  array<array-key, mixed>  $given */
@@ -192,6 +217,9 @@ final readonly class Persons implements Endpoints
      */
     private function changed(array $values, array $given): array
     {
+        if (isset($given['phone'])) {
+            $given['phone'] = AccountDefaults::phone($given['phone']);
+        }
         foreach (self::SECRET as $name => $shown) {
             if (isset($given[$name])) {
                 $values[$shown] = true;

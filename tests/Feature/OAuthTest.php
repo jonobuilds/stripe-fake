@@ -159,7 +159,7 @@ it('answers wrong requests to disconnect as Stripe does', function (array $param
 
 // Checked in Stripe test mode on 2026-12-30.
 it('says of every account that a platform makes that it may use it', function (string $type) {
-    $id = stripe()->accounts->create(['type' => $type, 'country' => 'US'])->id;
+    $id = stripe()->accounts->create(['type' => $type, 'country' => 'US', 'capabilities' => ['card_payments' => ['requested' => true], 'transfers' => ['requested' => true]]])->id;
 
     expect($this->fake->lastEvent('account.application.authorized')->account)->toBe($id);
 })->with(['standard', 'express', 'custom']);

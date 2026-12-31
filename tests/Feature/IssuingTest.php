@@ -519,8 +519,10 @@ it('hears of a wrong PIN that a terminal checks only the third time', function (
 it('checks whether a cardholder is complete', function () {
     $this->fake->checksCardholders();
     $holder = employee(['individual' => ['first_name' => 'Jenny', 'last_name' => 'Rosen']]);
+    expect(stripe()->issuing->cardholders->retrieve($holder)->requirements->disabled_reason)->toBe('under_review');
+    $this->fake->timePasses('10 seconds');
     expect(stripe()->issuing->cardholders->retrieve($holder)->requirements->toArray())->toBe([
-        'disabled_reason' => 'requirements.past_due', 'past_due' => ['individual.card_issuing.user_terms_acceptance.date', 'individual.card_issuing.user_terms_acceptance.ip'],
+        'disabled_reason' => 'requirements.past_due', 'past_due' => ['individual.card_issuing.user_terms_acceptance.ip', 'individual.card_issuing.user_terms_acceptance.date'],
     ])->and(fn () => issued(['cardholder' => $holder]))->toThrow(InvalidRequestException::class, 'Stripe still needs');
 
     $card = issued(['cardholder' => $holder, 'status' => 'inactive']);

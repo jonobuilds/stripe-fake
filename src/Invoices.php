@@ -87,14 +87,14 @@ final readonly class Invoices implements Deadlines, Endpoints
         $known = $params->string('currency') ?? $subscription->currency ?? $customer->currency;
         $currency = $known ?? Settlement::currency();
         $waiting = $isIncluding || $subscription !== null ? $this->billing->waitingOf($customer, $subscription, $currency) : [];
-        $invoice = Invoice::manual($customer, $currency, [], $subscription);
+        $invoice = Invoice::manual($customer, $currency, [], $subscription, $this->billing->nextToRenew($customer));
         $this->change($invoice, $params, $request, isNew: true);
         if ($invoice->collectionMethod === 'send_invoice' && $invoice->dueDate === null) {
             throw StripeError::billingRule('An invoice that is sent needs a due_date or days_until_due.');
         }
 
         // Everything was right, so the items now move to the invoice.
-        $final = Invoice::manual($customer, $currency, PlanChanges::newestFirst($waiting), $subscription);
+        $final = Invoice::manual($customer, $currency, PlanChanges::newestFirst($waiting), $subscription, $this->billing->nextToRenew($customer));
         $this->change($final, $params, $request, isNew: true);
         if ($known !== null) {
             $this->billing->useCurrency($customer, $currency);
@@ -594,7 +594,10 @@ final readonly class Invoices implements Deadlines, Endpoints
                 };
             }
         }
-        $invoice->terms = ConnectTerms::read($params, $this->accounts, $request->account(), $invoice->terms);
+        $invoice->terms = ConnectTerms::ofInvoice($params, $this->accounts, $request->account(), $invoice->terms);
+        if ($params->has('on_behalf_of')) {
+            $invoice->issuer = ConnectTerms::issuer($invoice->terms->onBehalfOf);
+        }
         $invoice->metadata = Metadata::merge($invoice->metadata, $params->metadata());
         $invoice->collectionMethod = match ($params->oneOf('collection_method', self::COLLECTION_METHODS)) {
             'send_invoice' => 'send_invoice',
@@ -628,6 +631,9 @@ final readonly class Invoices implements Deadlines, Endpoints
         $invoice->cardOptions = PaymentTypes::cardOfInvoice($settings, ['request_three_d_secure'], $invoice->cardOptions);
         $invoice->taxRates = $this->taxRates->read($params, 'default_tax_rates', $request->account(), $invoice->taxRates);
         $invoice->automaticTax = $this->taxRates->automatic($params, $invoice->automaticTax);
+        if ($params->has('on_behalf_of') || $params->has('automatic_tax')) {
+            ConnectTerms::ensureOwesTax($invoice->issuer, $invoice->automaticTax);
+        }
         $invoice->taxStoppedFor = $params->has('automatic_tax') ? null : $invoice->taxStoppedFor;
         $invoice->automaticTax?->ensureFits(array_column($invoice->lines(), 'item'), $invoice->taxRates);
         if ($invoice->isDraft()) {

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
+use Stripe\Charge;
 use Stripe\Mandate;
 use Stripe\PaymentIntent;
 use Stripe\StripeObject;
@@ -270,7 +271,12 @@ final class SavedCardStories
                 foreach (['stored_credential_usage' => 'off_session', 'setup_credential_usage' => 'setup_future_usage'] as $name => $param) {
                     foreach ([$param, 'off_session'] as $with) {
                         $payment = self::pay($story, "{$name} with {$with}", ['payment_method' => $card, 'capture_method' => 'automatic', $with => $with === 'off_session' ? 'true' : 'off_session'] + self::card([$name => 'recurring']));
-                        $story->tell("{$name} with {$with}: charge", fn () => $story->stripe->charges->retrieve((string) $payment->latest_charge));
+                        $story->tell("{$name} with {$with}: charge", function () use ($story, $payment): Charge {
+                            $charge = $story->stripe->charges->retrieve((string) $payment->latest_charge);
+                            unset($charge->payment_method_details->card->electronic_commerce_indicator); // It depends on the country of the account.
+
+                            return $charge;
+                        });
                     }
                 }
             },

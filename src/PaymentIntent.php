@@ -145,6 +145,9 @@ final class PaymentIntent
     /** Whether the request said that the customer is not there, or Stripe itself charges a saved card. */
     public bool $isOffSession = false;
 
+    /** Whether the account that takes it is in Europe, where banks ask more often who pays. */
+    public bool $isInEurope = false;
+
     /** Whether it was made by a Checkout Session. */
     public bool $isFromCheckout = false;
 

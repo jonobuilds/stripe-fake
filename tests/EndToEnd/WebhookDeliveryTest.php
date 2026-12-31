@@ -236,7 +236,7 @@ it('asks an application about a purchase with an issued card, and waits for its 
         askRunning('POST', "{$stripe}/_fake/webhooks", json_encode(['url' => $this->app['url'].$path]));
     }
     askRunning('POST', "{$stripe}/_fake", json_encode([['asksAboutPurchases', true]]));
-    $holder = askRunning('POST', "{$stripe}/v1/issuing/cardholders", 'name=Jenny&billing[address][line1]=1+Main+Street&billing[address][city]=Boston&billing[address][postal_code]=02110&billing[address][country]=US')->id;
+    $holder = askRunning('POST', "{$stripe}/v1/issuing/cardholders", 'name=Jenny&billing[address][line1]=1+Main+Street&billing[address][city]=Boston&billing[address][state]=MA&billing[address][postal_code]=02110&billing[address][country]=US')->id;
     $card = askRunning('POST', "{$stripe}/v1/issuing/cards", "cardholder={$holder}&currency=usd&type=virtual&status=active")->id;
 
     foreach ([1000, 9000] as $i => $amount) {

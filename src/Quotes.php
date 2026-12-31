@@ -136,6 +136,7 @@ final class Quotes implements Deadlines, Endpoints
             throw StripeError::billingRule('A quote needs line_items before it becomes final.');
         }
         $this->change($quote, $given, $request, $version);
+        $this->ensureSharesFit($quote);
         if ($this->baskets[$id]->automaticTax?->isLocated() === false) { // Checked in Stripe test mode on 2026-12-29.
             throw StripeError::billingRule('A quote with automatic tax needs a customer whose address Stripe Tax knows before it becomes final.');
         }
@@ -187,7 +188,7 @@ final class Quotes implements Deadlines, Endpoints
     private function invoice(Record $quote, Customer $customer): Invoice
     {
         $basket = $this->baskets[$quote->id];
-        $invoice = Invoice::manual($customer, $basket->currency(), array_map(InvoiceLine::ofItem(...), $this->itemsFor($basket, $customer)), null);
+        $invoice = Invoice::manual($customer, $basket->currency(), array_map(InvoiceLine::ofItem(...), $this->itemsFor($basket, $customer)), null, $this->billing->nextToRenew($customer));
         $invoice->reason = 'quote_accept';
         $invoice->quote = $quote->id;
         $invoice->terms = new ConnectTerms(
@@ -196,6 +197,7 @@ final class Quotes implements Deadlines, Endpoints
             is_string($quote->map('transfer_data')['destination'] ?? null) ? $quote->map('transfer_data')['destination'] : null,
             is_int($quote->map('transfer_data')['amount'] ?? null) ? $quote->map('transfer_data')['amount'] : null,
         );
+        $invoice->issuer = ConnectTerms::issuer($invoice->terms->onBehalfOf);
         $invoice->taxRates = $basket->rates;
         $invoice->discounts = $basket->discounts;
         $invoice->automaticTax = $basket->automaticTax;
@@ -237,6 +239,7 @@ final class Quotes implements Deadlines, Endpoints
         $subscription->description = is_string($data['description'] ?? null) ? $data['description'] : null;
         $subscription->metadata = is_array($data['metadata'] ?? null) ? $data['metadata'] : [];
         $subscription->shared = $this->shared($quote);
+        $subscription->issuer = ConnectTerms::issuer($subscription->shared->onBehalfOf);
         $subscription->taxRates = $basket->rates;
         $subscription->automaticTax = $basket->automaticTax;
         $subscription->discounts = $basket->discounts;
@@ -257,7 +260,13 @@ final class Quotes implements Deadlines, Endpoints
 
     private function shared(Record $quote): SharedRevenue
     {
-        return SharedRevenue::read(array_intersect_key($quote->values, ['application_fee_percent' => 1, 'on_behalf_of' => 1, 'transfer_data' => 1]), $this->accounts, $quote->account);
+        return $this->sharedIn($quote->values, $quote->account);
+    }
+
+    /** @param  array<array-key, mixed>  $values */
+    private function sharedIn(array $values, ?string $account): SharedRevenue
+    {
+        return SharedRevenue::read(array_intersect_key($values, ['application_fee_percent' => 1, 'on_behalf_of' => 1, 'transfer_data' => 1]), $this->accounts, $account);
     }
 
     /** @return list<InvoiceItem> */
@@ -349,16 +358,52 @@ final class Quotes implements Deadlines, Endpoints
         if ($values['collection_method'] === 'send_invoice' && $days === null) {
             throw StripeError::billingRule('collection_method=send_invoice needs invoice_settings[days_until_due].');
         }
-        if (($values['application_fee_amount'] ?? null) !== null && $basket->isRecurring()) {
-            throw StripeError::rule('A quote for a subscription takes application_fee_percent instead of application_fee_amount.', 'application_fee_amount');
+        $this->ensureShares($values, $quote->account);
+        if (array_key_exists('on_behalf_of', $given)) {
+            $values['invoice_settings'] = ['issuer' => ConnectTerms::issuer(is_string($values['on_behalf_of'] ?? null) ? $values['on_behalf_of'] : null)] + (is_array($values['invoice_settings']) ? $values['invoice_settings'] : []);
         }
+        ConnectTerms::ensureOwesTax(ConnectTerms::issuer(is_string($values['on_behalf_of'] ?? null) ? $values['on_behalf_of'] : null), $basket->automaticTax);
         $quote->values = ['automatic_tax' => AutomaticTax::show($basket->automaticTax)] + $values + ['application_fee_amount' => null];
-        $this->shared($quote);
         $this->discounts->replace($this->baskets[$quote->id]->allDiscounts(), $basket->allDiscounts(), $this->now($quote)); // Checked in Stripe test mode on 2026-12-30.
         $this->baskets[$quote->id] = $basket;
         $this->showBasket($quote, $basket);
         if ($owner !== null && $basket->lines !== []) {
             $this->billing->useCurrency($owner, $basket->currency());
+        }
+    }
+
+    /**
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/quotes/create#create_quote-application_fee_amount
+     *
+     * @param  array<array-key, mixed>  $values
+     */
+    private function ensureShares(array $values, ?string $account): void
+    {
+        $passedOn = is_array($values['transfer_data'] ?? null) ? $values['transfer_data'] : [];
+        $fees = array_values(array_filter(['application_fee_amount', 'application_fee_percent'], fn (string $name): bool => isset($values[$name])));
+        if (count($fees) === 2) {
+            throw StripeError::refusedValue('A quote takes application_fee_amount or application_fee_percent, not both.', 'application_fee_amount');
+        }
+        if (count($fees) + (isset($passedOn['amount']) ? 1 : 0) + (isset($passedOn['amount_percent']) ? 1 : 0) > 1) {
+            throw StripeError::refusedValue('A quote takes a fee, transfer_data[amount] or transfer_data[amount_percent], and only one of them.');
+        }
+        if (isset($values['application_fee_amount']) && $account === null && ! isset($passedOn['destination'])) {
+            throw StripeError::rule('application_fee_amount needs a connected account: send transfer_data[destination], or make the request for the account with Stripe-Account.', 'application_fee_amount');
+        }
+        $this->sharedIn($values, $account);
+    }
+
+    /** A draft takes shares that do not fit what it sells. Checked in Stripe test mode on 2026-12-30. */
+    private function ensureSharesFit(Record $quote): void
+    {
+        $isPlan = $this->baskets[$quote->id]->isRecurring();
+        $passedOn = $quote->map('transfer_data');
+        [$fee, $part] = $isPlan ? ['application_fee_amount', 'amount'] : ['application_fee_percent', 'amount_percent'];
+        $wrong = isset($quote->values[$fee]) ? $fee : (isset($passedOn[$part]) ? "transfer_data[{$part}]" : null);
+        if ($wrong !== null) {
+            throw StripeError::billingRule($isPlan ? "A quote with recurring prices does not take {$wrong}. Send a percentage." : "A quote without recurring prices does not take {$wrong}. Send an amount.");
         }
     }
 

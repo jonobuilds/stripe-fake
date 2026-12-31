@@ -152,6 +152,9 @@ final class Checkout implements Deadlines, Endpoints
         $basket = $this->dates->shorten($basket, $plan, $known?->now() ?? Clock::now(), $request->account(), $billing, $version);
         $shipping = $this->shipping->read($given['shipping_options'] ?? null, $request->account(), $basket->currency());
         $tax = $this->automaticTax($given, $request, $basket, $shipping, $known);
+        if ($mode === 'subscription') {
+            ConnectTerms::ensureOwesTax(CheckoutDates::issuer($plan), $tax);
+        }
         $cart = new Cart($given, ($shipping === [] ? $basket : $basket->sentWith($shipping[0]))->taxed($tax), $version, $wanted);
         if ($cart->basket->custom() === null || $cart->basket->subtotal() > 0) { // The customer still has to choose what to pay.
             ChargeLimits::ensureTotal($cart->basket->total(), $cart->basket->currency(), $mode === 'subscription');
@@ -187,7 +190,7 @@ final class Checkout implements Deadlines, Endpoints
     /** @link https://docs.stripe.com/connect/subscriptions */
     private function sharedRevenue(mixed $data, ?string $account): SharedRevenue
     {
-        return SharedRevenue::read(array_intersect_key(is_array($data) ? $data : [], ['application_fee_percent' => 1, 'on_behalf_of' => 1, 'transfer_data' => 1]), $this->accounts, $account);
+        return SharedRevenue::read(array_intersect_key(is_array($data) ? $data : [], ['application_fee_percent' => 1, 'on_behalf_of' => 1, 'transfer_data' => 1]), $this->accounts, $account, isCheckout: true);
     }
 
     /** @param  array<string, mixed>  $given */
@@ -422,7 +425,14 @@ final class Checkout implements Deadlines, Endpoints
         $isOn = ($given['enabled'] ?? false) === true;
         $data = is_array($given['invoice_data'] ?? null) ? $given['invoice_data'] : [];
 
-        return ['enabled' => $isOn, 'invoice_data' => $data + ['metadata' => []] + ($isOn ? ['issuer' => ['type' => 'self']] : [])];
+        return ['enabled' => $isOn, 'invoice_data' => $data + ['metadata' => []] + ($isOn ? ['issuer' => ConnectTerms::issuer(self::merchant($cart))] : [])];
+    }
+
+    private static function merchant(Cart $cart): ?string
+    {
+        $id = $cart->data('payment_intent_data')['on_behalf_of'] ?? null;
+
+        return is_string($id) ? $id : null;
     }
 
     private function showBasket(Record $session, Cart $cart): void
@@ -1117,11 +1127,20 @@ final class Checkout implements Deadlines, Endpoints
         $data = $cart->data('invoice_creation')['invoice_data'] ?? null;
         $data = is_array($data) ? $data : [];
         $lines = array_map(fn (InvoiceItem $item): InvoiceLine => InvoiceLine::ofItem($item), $this->itemsFor($cart, $customer));
-        $invoice = Invoice::manual($customer, $cart->basket->currency(), $lines, null);
+        $invoice = Invoice::manual($customer, $cart->basket->currency(), $lines, null, $this->billing->nextToRenew($customer));
         $invoice->discounts = $cart->basket->discounts;
         $invoice->description = is_string($data['description'] ?? null) ? $data['description'] : null;
         $invoice->footer = is_string($data['footer'] ?? null) ? $data['footer'] : null;
         $invoice->metadata = is_array($data['metadata'] ?? null) ? $data['metadata'] : [];
+        $shared = $cart->data('payment_intent_data'); // Shown before 2025-03-31.basil. Checked in Stripe test mode on 2026-12-31.
+        $to = is_array($shared['transfer_data'] ?? null) ? $shared['transfer_data'] : [];
+        $invoice->terms = new ConnectTerms(
+            is_int($shared['application_fee_amount'] ?? null) ? $shared['application_fee_amount'] : null,
+            self::merchant($cart),
+            is_string($to['destination'] ?? null) ? $to['destination'] : null,
+            is_int($to['amount'] ?? null) ? $to['amount'] : null,
+        );
+        $invoice->issuer = ConnectTerms::issuer(self::merchant($cart));
         $invoice->collectionMethod = 'send_invoice';
         $invoice->dueDate = Clock::now();
         $cost = $session->map('shipping_cost');

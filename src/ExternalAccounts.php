@@ -10,7 +10,7 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 /**
  * The bank accounts and debit cards that connected accounts are paid out to.
  *
- * Follows Stripe's documentation. It was not compared with Stripe test mode, which needs an account that is signed up for Connect.
+ * Bank accounts were compared with Stripe test mode on 2026-12-30.
  *
  * @internal
  *
@@ -221,9 +221,14 @@ final readonly class ExternalAccounts implements Endpoints
     /** @return array<string, mixed> */
     public static function ofTestToken(string $token): array
     {
-        // Checked in Stripe test mode on 2026-12-29.
-        return match (true) {
-            $token === 'btok_gb' => ['last4' => '5432', 'routing_number' => '10-88-00', 'status' => 'new'] + self::testBank('GB', 'gbp'),
+        // Checked in Stripe test mode on 2026-12-29, and what a payout to it comes back with on 2026-12-30.
+        $failure = [
+            'noAccount' => ['no_account', '1116'], 'accountClosed' => ['account_closed', '1113'], 'insufficientFunds' => ['insufficient_funds', '2227'],
+            'debitNotAuthorized' => ['debit_not_authorized', '3335'], 'invalidCurrency' => ['invalid_currency', '4440'],
+        ][substr($token, strlen('btok_us_verified_'))] ?? null;
+
+        return ($failure === null ? [] : ['_failure' => $failure[0], 'last4' => $failure[1]]) + match (true) {
+            $token === 'btok_gb' => ['available_payout_methods' => ['standard', 'instant'], 'last4' => '5432', 'routing_number' => '10-88-00', 'status' => 'new'] + self::testBank('GB', 'gbp'),
             str_starts_with($token, 'btok_us_verified') => ['available_payout_methods' => ['standard', 'instant']] + self::testBank(), // On 2026-12-30.
             default => self::testBank(),
         };

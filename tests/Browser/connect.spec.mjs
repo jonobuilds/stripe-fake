@@ -8,7 +8,7 @@ const open = async (page, app, fake) => {
 const session = async (fake, account, components) => (await fake.post('account_sessions', {account, components: Object.fromEntries(components.map((name) => [name, {enabled: true}]))})).client_secret;
 
 test('takes a seller through onboarding inside the page', async ({page, app, fake}) => {
-    const account = await fake.post('accounts', {type: 'express', country: 'GB', capabilities: {transfers: {requested: true}}});
+    const account = await fake.post('accounts', {type: 'express', country: 'GB', capabilities: {card_payments: {requested: true}, transfers: {requested: true}}});
     const secret = await session(fake, account.id, ['account_onboarding', 'notification_banner']);
     await open(page, app, fake);
     await page.evaluate((secret) => {
@@ -30,7 +30,7 @@ test('takes a seller through onboarding inside the page', async ({page, app, fak
 });
 
 test('speaks the language that the page names, and changes it', async ({page, app, fake}) => {
-    const account = await fake.post('accounts', {type: 'express', country: 'GB', capabilities: {transfers: {requested: true}}});
+    const account = await fake.post('accounts', {type: 'express', country: 'GB', capabilities: {card_payments: {requested: true}, transfers: {requested: true}}});
     const secret = await session(fake, account.id, ['account_onboarding', 'payouts']);
     await open(page, app, fake);
     await page.evaluate((secret) => {

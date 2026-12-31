@@ -72,12 +72,12 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | --- | --- | --- |
 | Subscribing in another currency right after a cancelled subscription was changed | allowed | newer API versions sometimes refuse it |
 | `next_payment_attempt` after a failed renewal | 42 hours later | Stripe chooses the time of every retry. In test mode it was 41 to 45 hours later |
+| `cvc_check` of the charge for a renewal | `pass` | Stripe test mode said `pass`, and some hours later `null` for the same steps |
+| `electronic_commerce_indicator` of a Visa card without the customer, on an account in Europe | `07`, and `02` elsewhere | Stripe test mode said `07` for accounts in Great Britain and France, and `02` in the United States, Japan, Australia and Singapore. Other countries in Europe follow the first two |
 | A retry after a hard decline, such as a lost card | the attempt is counted, and the card is charged again only when there is a new one | it follows the documentation. No test card of Stripe can be saved and then be refused that way |
 | The order of several billing credits on one line of a final invoice | the order in which they are used | Stripe shows them in another order each time |
-| `stopsRetrying('unpaid')` and `stopsRetrying('past_due')`, and changes, renewals, payments and the end of an unpaid subscription | they follow the documentation | the account used for the comparison cancels the subscription instead |
 | `invoice.upcoming` with a test clock | seven days before the renewal, unless you call [`announcesRenewals()`](/reference/api/subscriptions#announces-renewals) | the number of days is a setting of your account. The one used for the comparison has seven |
 | `customer.discount.updated` when a subscription with several lasting discounts renews in the billing mode `classic` | nothing is sent | Stripe test mode sends it once or twice, as if one discount had become another, although none changed |
-| An invoice for a change of an unpaid subscription | it stays a draft | it follows the documentation, because the account used for the comparison cancels the subscription instead |
 | When things happen while [time passes](/guide/time) | retries every 42 hours and eight at most, debits after five days, holds for seven days | Stripe chooses the time of each retry. Debits depend on the bank, and holds on the card |
 | An invoice of its own with `auto_advance`, when time passes | charged after an hour, and tried again like a renewal | it follows the documentation |
 | `invoice.will_be_due`, `invoice.overdue` and `invoice.overpaid` | they follow the documentation, and your test says when they are sent | Stripe sends them at a time that the settings of an account choose. What is too much goes to the customer's balance |
@@ -112,7 +112,6 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | `taxability_reason` of a state, county, city or district that charges less for a product | `reduced_rated`, as a tax of its own on an invoice | only places that charge everything or nothing were compared, in California and New York |
 | `sourcing` of a tax in the United States | `origin` in Illinois, Mississippi, Missouri and Texas for a seller in the same state, and for the state and county in California. `destination` elsewhere | outside California and New York it was compared for places without a registration only |
 | A tax registration that ends in the second in which it began | allowed, because a test takes no time | Stripe refuses it |
-| Automatic tax that a connected account owes | the tax that `chargesTax()` says, like for your own account | the account used for the comparison has no connected account that is ready for it |
 | Automatic tax without a tax code on the product | it is taxed | Stripe refuses it when the tax settings have no default tax code either |
 
 ## Connect
@@ -124,8 +123,8 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | The words of `requirements.errors` after `refusesDocument()` | our own | the codes are documented |
 | Payouts to debit cards of accounts outside the US | the countries and currencies in the documentation | cards were compared on a US account |
 | [Installing Stripe Apps](/guide/connect#stripe-apps) | it follows the documentation. An install is `installed` right after the answer that says `installing`, and an uninstalled one is gone. Before 2026-09-30.endive the events have the same object under their older name | an app has to be uploaded and published by a person. Only the errors for unknown IDs were compared |
-| Accounts made with `/v1/accounts` | they follow the documentation, and a new account needs what the example in the API reference needs | the account used for the comparison can only make accounts below `/v2` |
-| Application fees and transfers of subscriptions, invoices, Checkout, payment links and quotes, and of several captures | they follow the documentation | only payments, transfers, reversals and refunds were compared |
+| What an account made with `/v1/accounts` needs | the lists of 11 kinds of account were compared. Accounts in Brazil and India need the same as one in Austria | the sandbox used for the comparison may not make them |
+| How long Stripe looks at a new account | a minute after it has everything | test mode took from some seconds to a minute |
 | `transfer` and `application_fee` of an `automatic_async` charge | set as soon as the money is captured. With [`hasDelays()`](/reference/api/later#has-delays), they and the balance transaction come a minute later | Stripe adds them some time later. It promises the `charge.updated` event within an hour |
 | The `description` of an application fee in the balance | null | Stripe names your application and the connected account there |
 | What Stripe asks for on an account below `/v2` | the list of an account in Great Britain | the list depends on the country and the capabilities |
@@ -147,14 +146,18 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | Reversing a transfer from an account [without reserves](/reference/api/connect#has-no-reserves), also with a refund | `balance_insufficient` | Stripe documents that it fails, and not the code. The account used for the comparison has reserves |
 | The time of an automatic payout from a connected account, and of a weekly or monthly one | 00:30 UTC, as for a daily payout of the account used for the comparison | only a daily payout was seen |
 | Payouts by card, RTP and Fedwire to the US | allowed | Stripe allows them for a sender in the US, and the account used for the comparison is in Great Britain |
-| Cancelling, reversing or failing a payout, and a top-up that fails | they follow the documentation | not possible in the accounts used for the comparison. Top-ups that arrive or are cancelled were compared |
+| Cancelling a payout, and a top-up that fails | they follow the documentation | Stripe's test mode pays or refuses a payout within seconds, and has no top-up that fails |
+| A payout that is reversed | `pending` until time passes | in Stripe's test mode it is `paid` at once. The documentation says that it takes some days |
 | A question of a bank that becomes a chargeback | a new status of the same dispute | not possible in test mode |
 
 ## Other products
 
 | Situation | What the fake answers | Why it is uncertain |
 | --- | --- | --- |
-| [Issuing](/guide/issuing), [Treasury](/guide/treasury) and scheduled queries of Sigma | they follow the documentation. The codes and words of many errors are guesses | the account used for the comparison does not have these products |
+| The cards of [Issuing](/guide/issuing), their designs, purchases and disputes | they follow the documentation. The codes and words of many errors are guesses | Stripe made no cards for the account used for the comparison. Cardholders were compared |
+| A [cardholder](/guide/issuing#cardholders-whom-stripe-asks-for-more) who is a company | allowed | Stripe refused companies for the account in the United States that was used for the comparison |
+| What a cardholder has to give | nothing, until your test calls [`checksCardholders()`](/guide/issuing#cardholders-whom-stripe-asks-for-more). Cards are only refused when Stripe has looked at the cardholder and something is missing | it depends on the program. The account used for the comparison needs the name and the terms |
+| [Treasury](/guide/treasury) and scheduled queries of Sigma | they follow the documentation. The codes and words of many errors are guesses | the accounts used for the comparison do not have these products |
 | A reader that is offline or loses its connection, and a customer who cancels at the reader | the documented code | a simulated reader cannot do it |
 | The results of an [identity check](/guide/identity) | they follow the documentation | a person has to send in a document |
 | The address of a Terminal location | the fields and the format of the postal code that a country needs | compared for Great Britain, Ireland, Hong Kong, France, the Netherlands, Spain, the United States and Japan. The others follow the documentation |
@@ -201,7 +204,7 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | What Stripe finds for an account signal | what your test says, and pending until then | in test mode Stripe answers by itself, always with a normal risk |
 | Reviews | they follow the documentation | no test card of Stripe opens one. Only the errors for an unknown ID were compared |
 | A webhook endpoint with a local address, such as `http://localhost` | allowed | Stripe refuses it. The [local server](/guide/local-server) needs it to send events to your computer |
-| A purchase that an endpoint for `issuing_authorization.request` answers | it follows the documentation | the accounts used for the comparison do not have Issuing |
+| A purchase that an endpoint for `issuing_authorization.request` answers | it follows the documentation | the accounts used for the comparison have no cards of Issuing |
 | `/v2/billing` on the API versions before 2026-01-28.clover | the same as on that version | Stripe's specification leaves `/v2` out before it |
 
 ## Error messages
