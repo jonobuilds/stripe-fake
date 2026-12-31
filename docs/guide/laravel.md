@@ -1,5 +1,5 @@
 ---
-description: Use stripe-fake in a Laravel application, with Laravel Cashier and with Laravel Boost.
+description: Use stripe-fake in a Laravel application, with webhooks, queues, time travel, Cashier, local development and Boost.
 ---
 
 # Laravel
@@ -27,15 +27,86 @@ it('pays for an order', function () {
 stripe-php does not use Laravel's HTTP client, so `Http::fake()` has no effect on it.
 :::
 
+## Installing the fake for every test
+
+When most of your tests touch Stripe, install the fake once in `tests/Pest.php`. Each test still gets an empty Stripe of its own:
+
+```php [tests/Pest.php]
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use JonoBuilds\StripeFake\StripeFake;
+use Tests\TestCase;
+
+uses(TestCase::class, RefreshDatabase::class)
+    ->beforeEach(fn () => $this->stripe = StripeFake::install())
+    ->in('Feature');
+```
+
+A test then uses `$this->stripe`:
+
+```php
+it('asks for another card when the first is declined', function () {
+    $this->stripe->nextConfirmation()->declines('insufficient_funds');
+
+    $this->post('/orders/1001/pay', ['payment_method' => 'pm_card_visa'])
+        ->assertSessionHasErrors('card');
+});
+```
+
+With PHPUnit, call `StripeFake::install()` in `setUp()`, and add [the trait](/guide/getting-started#phpunit) to your test case.
+
+## Webhooks
+
+Add a helper that sends your application everything that happened at Stripe since the last call. It goes through your real route, middleware and signature check:
+
+```php [tests/Pest.php]
+function deliverStripeWebhooks(): void
+{
+    test()->stripe->deliverWebhooks(fn ($webhook) => test()->call('POST', '/stripe/webhook', server: [
+        'HTTP_STRIPE_SIGNATURE' => $webhook->signature,
+        'CONTENT_TYPE' => 'application/json',
+    ], content: $webhook->payload)->assertOk(), config('services.stripe.webhook_secret'));
+}
+```
+
+Use `assertSuccessful()` there if your route answers with `noContent()`. With Cashier, the secret is in `config('cashier.webhook.secret')`.
+
+## Queues, mail and notifications
+
+Laravel's own fakes work next to this one. Use `Notification::fake()`, `Mail::fake()` or `Event::fake()` for what your application does, and stripe-fake for what Stripe does:
+
+```php
+it('writes to the customer when a renewal fails', function () {
+    Notification::fake();
+
+    $this->stripe->subscription($subscription->stripe_id)->failsToRenew();
+    deliverStripeWebhooks();
+
+    Notification::assertSentTo($user, PaymentFailed::class);
+});
+```
+
+Don't fake the queue when the job is what talks to Stripe. Run it with `dispatchSync`, as in [Charge a saved card in a queued job](/examples/laravel-ideas#charge-a-saved-card-in-a-queued-job).
+
+## Travelling in time
+
+The fake has a clock of its own. Let it follow Laravel's, and `travel` moves both: <Badge type="info" text="Since 0.14.0" />
+
+```php
+$this->stripe->timeFollows(now(...));
+
+$this->travel(32)->days(); // subscriptions renew, trials end, Checkout pages expire
+```
+
+[Passing time](/guide/time#what-happens-by-itself) lists everything that Stripe then does.
+
 ## Laravel Cashier
 
-[Cashier](https://laravel.com/docs/billing) makes its own `StripeClient`, so there is nothing to set up here either. Install the fake at the start of the test, create a price, and use Cashier as your application does:
+[Cashier](https://laravel.com/docs/billing) makes its own `StripeClient`, so there is nothing to set up here either:
 
 ```php
 use Laravel\Cashier\Cashier;
 
 it('subscribes a customer', function () {
-    $stripe = StripeFake::install();
     $user = User::factory()->create();
 
     $price = Cashier::stripe()->prices->create([
@@ -51,33 +122,74 @@ it('subscribes a customer', function () {
 });
 ```
 
-To test a renewal that fails, use the [`subscription` method](/guide/subscriptions#moving-through-time) with the Stripe ID of the subscription:
+[Laravel Cashier](/guide/cashier) has trials, plan changes, renewals, Checkout, invoices, usage and tax, and the versions that work.
 
-```php
-$stripe->subscription($user->subscription()->stripe_id)->failsToRenew();
+## Developing without a Stripe account
+
+The [local server](/guide/local-server) lets you click through your application in a browser, with pages for Checkout and the customer portal. Give the `StripeClient` and Cashier an address from your settings:
+
+```php [config/services.php]
+'stripe' => [
+    'secret' => env('STRIPE_SECRET'),
+    'base' => env('STRIPE_BASE', 'https://api.stripe.com'),
+],
 ```
 
-Cashier learns of a renewal by webhook. [Sign the event](/guide/webhooks) with `signedWith` and send it to `/stripe/webhook`.
+```php [app/Providers/AppServiceProvider.php]
+<?php
 
-### Supported versions
+namespace App\Providers;
 
-Cashier 15 and 16 work with the fake. Their subscriptions, single charges, invoices, Checkout sessions, billing portal and webhooks were tried with these versions:
+use Illuminate\Support\ServiceProvider;
+use Laravel\Cashier\Cashier;
+use Stripe\StripeClient;
 
-| Cashier | with stripe-php |
+class AppServiceProvider extends ServiceProvider
+{
+    public function register(): void
+    {
+        $this->app->singleton(StripeClient::class, fn () => new StripeClient([
+            'api_key' => config('services.stripe.secret'),
+            'api_base' => config('services.stripe.base'),
+        ]));
+    }
+
+    public function boot(): void
+    {
+        Cashier::$apiBaseUrl = config('services.stripe.base');
+    }
+}
+```
+
+Leave out the `boot` method if you don't use Cashier. In your local `.env`, use the address of the server:
+
+```ini
+STRIPE_BASE=http://127.0.0.1:12111
+STRIPE_SECRET=sk_test_local
+STRIPE_WEBHOOK_SECRET=whsec_test
+```
+
+Then start the server next to `php artisan serve`. It sends its webhooks to your application by itself:
+
+```bash
+vendor/bin/stripe-fake --forward-to=http://127.0.0.1:8000/stripe/webhook
+```
+
+To let a month go by, or do anything else that a test can:
+
+```bash
+curl http://127.0.0.1:12111/_fake -u sk_test_local: -d '[["timePasses", "32 days"]]'
+```
+
+Never set `STRIPE_BASE` in production.
+
+## Ideas to build on
+
+| Page | What it has |
 | --- | --- |
-| 16.12 | 21.3.3 |
-| 15.8 | 16.6.1 |
-| 15.5 | 16.2.0 |
-| 15.4 | 13.18.1 |
-| 15.0 | 13.0.0 |
-
-Composer cannot install Cashier 14 or older next to the fake, because they need an older stripe-php.
-
-### Usage and billing dates
-
-`reportMeterEvent`, which came with a later release of Cashier 15, works. So does `reportUsage` of Cashier 15. The next `renews` bills what was reported.
-
-`anchorBillingCycleOn` works too, also in Checkout.
+| [A Laravel checkout and webhook](/examples/laravel) | A card payment through a controller, a service class and a webhook, without Cashier. |
+| [A membership with Laravel Cashier](/examples/cashier) | Sign-up, bank checks, failed renewals, cancelling, and a middleware for access. |
+| [Ideas for Laravel applications](/examples/laravel-ideas) | Queued charges, Checkout, refunds from the Dashboard, repeated webhooks and trial reminders. |
 
 ## Laravel Boost
 

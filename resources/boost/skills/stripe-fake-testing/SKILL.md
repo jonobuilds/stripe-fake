@@ -61,6 +61,7 @@ $stripe->browser($paymentIntentId)->pays();
 $stripe->browser($paymentIntentId)->completesAuthentication();
 $stripe->browser($paymentIntentId)->failsAuthentication();
 $stripe->browser($paymentIntentId)->pays('klarna');               // or another type that opens a page: ideal, paypal, bancontact
+$stripe->browserAuthentication($authenticationId)->completes();   // 3D Secure without a payment. Or fails()
 $stripe->browser($paymentIntentId)->staysProcessing('pm_bacsDebit_success');
 $stripe->browserSetup($setupIntentId)->savesCard();
 $stripe->browserSetup($setupIntentId)->savesBankAccount('pm_bacsDebit_success');
@@ -70,7 +71,7 @@ $stripe->lastRefund()->fails('lost_or_stolen_card');
 $stripe->renewCard($paymentMethodId, 4, 2031, '1881');            // the bank replaced the card: payment_method.automatically_updated
 ```
 
-Time does not pass in a test either, until `$stripe->timePasses('1 month')`. With `$stripe->timeFollows(now(...))`, the fake follows the clock of Laravel instead, so `$this->travel(1)->month()` is enough. `$stripe->timeStartsAt('2027-01-31')` chooses the first day. `subscription()` moves one subscription on:
+Time does not pass in a test either, until `$stripe->timePasses('32 days')`. The card for a renewal is charged an hour after the period ends, so exactly one month is not enough. With `$stripe->timeFollows(now(...))`, the fake follows the clock of Laravel instead, so `$this->travel(1)->month()` is enough. `$stripe->timeStartsAt('2027-01-31')` chooses the first day. `subscription()` moves one subscription on:
 
 ```php
 $subscription = $stripe->subscription($subscriptionId);
@@ -98,6 +99,7 @@ $stripe->checkout($sessionId)->completes('pm_bacsDebit_success'); // or 'klarna'
 $stripe->checkout($sessionId)->entersPromotionCode('SPRING25'); // before completes(), with allow_promotion_codes
 $stripe->checkout($sessionId)->choosesShipping('Courier');   // the name or ID of a shipping option
 $stripe->checkout($sessionId)->choosesAmount(2500);          // for a price with custom_unit_amount
+$stripe->checkout($sessionId)->choosesQuantity($lineItemId, 3); // also addsOptionalItem($priceId) and choosesCurrency('eur')
 $stripe->openPaymentLink($linkId)->completes();
 $stripe->requiresShippingAddress();                          // completes() then fails without a shipping address that the page asks for
 $stripe->disputePayment($paymentId, 'product_not_received')->isLost(); // or isWon()
@@ -106,6 +108,7 @@ $stripe->subscriptionSchedule($scheduleId)->phaseEnds();
 $stripe->invoice($invoiceId)->becomesOverdue();               // or willBeDue() or isOverpaid(500). They return the event
 $stripe->connectedAccount($accountId)->finishesOnboarding(); // or needsInformation() or disconnects(). Also for accounts of /v2/core/accounts
 // Until then, payments on the account and transfers to it are refused, as at Stripe. connectAccount() makes one that is ready.
+$stripe->agreeToConnect($authorizeUrl, 'acct_host');          // OAuth: the owner says yes. Returns the address with the code. Or refuseToConnect()
 // Stripe adds transfer and application_fee to a charge a moment after the payment. Read them in the webhook, not right after confirming.
 $from = $stripe->hasFinancialAccount(['usd' => 50000]);      // for payouts of /v2/money_management. Returns its ID
 $stripe->payoutIntent($payoutIntentId)->posts();             // or starts(), fails() or isReturned()
@@ -154,7 +157,7 @@ $this->call('POST', '/stripe/webhook', server: [
 
 If the application takes thin events, put `v1.` before the type: `$stripe->lastEvent('v1.payment_intent.succeeded')`.
 
-Send the same event twice as well, because Stripe can. For an event that the fake does not build, use `$stripe->customEvent('mandate.updated', ['id' => 'mandate_123', 'object' => 'mandate'])`.
+Send the same event twice as well, because Stripe can. For an event that the fake does not build, use `$stripe->customEvent('topup.reversed', ['id' => 'tu_123', 'object' => 'topup'])`.
 
 ## Test that a retry is safe
 
@@ -209,6 +212,19 @@ Shared payment tokens are a preview of Stripe, and stable stripe-php has no clas
 
 Cashier 15 and 16 work without any setup. Cashier 14 and older cannot be installed next to the fake. Install the fake first, and create prices with `Cashier::stripe()`. `reportMeterEvent()` works, and the next `renews()` bills what was reported. `anchorBillingCycleOn()` works too, also in Checkout.
 
+## Settings of the Stripe account
+
+The fake cannot know these, so tell it when a test depends on them:
+
+```php
+$stripe->hasRadarRule("Block if :card_country: = 'FR'");  // a rule from the Dashboard. radarSees(['risk_score' => 80]) says what Radar knows
+$stripe->acceptsCardTokens();                             // an older account that saves cards from tok_visa for customers
+$stripe->hasDelays();                                     // search and some events lag behind, until timePasses('1 minute')
+$second = $stripe->accountWithKey('sk_test_second');      // another Stripe account. Without this, all secret keys share the same data
+```
+
 ## Not supported
 
-Sources, forwarding, payment methods other than cards, direct debits (`bacs_debit`, `sepa_debit`, `us_bank_account`), bank transfers (`customer_balance`) and `amazon_pay`, `bancontact`, `eps`, `ideal`, `klarna`, `p24`, `pay_by_bank`, `paypal`, `revolut_pay` and `twint`, and automatic tax in subscription schedules. `POST /v1/charges` refuses every source, as Stripe test mode does: create a PaymentIntent instead. Invoices and subscriptions are paid by card or direct debit. A direct debit is `processing` until `lastPayment()->settles()`, and a subscription is `active` meanwhile. Every stripe-php release from 12.8.1 to 24.0.0 works. All secret keys share the same fake data within a test. Check https://jonobuilds.github.io/stripe-fake/reference/endpoints before planning a test.
+Forwarding, `/v1/sources` and creating charges directly: `POST /v1/charges` refuses every source, as Stripe test mode does, so create a PaymentIntent instead. A direct debit is `processing` until `lastPayment()->settles()`, and a subscription is `active` meanwhile. Every stripe-php release from 12.8.1 to 24.0.0 works.
+
+Before planning a test, check https://jonobuilds.github.io/stripe-fake/reference/endpoints for what works and https://jonobuilds.github.io/stripe-fake/reference/limits for what does not. The payment methods are in https://jonobuilds.github.io/stripe-fake/guide/payment-methods.

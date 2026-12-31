@@ -68,7 +68,7 @@ The answer has what the last method returned, as `result`:
 | Steps | What it does |
 | --- | --- |
 | `[["subscription", "sub_123"], ["renews"]]` | Begins the next period, and charges for it. |
-| `[["timePasses", "1 month"]]` | Lets a month go by, with everything that is due in it. |
+| `[["timePasses", "32 days"]]` | Lets a month go by, with everything that is due in it. |
 | `[["checkout", "cs_123"], ["completes"]]` | Pays on the page of a Checkout session. |
 | `[["captured", "gbp"]]` | Answers with the money taken so far. |
 | `[["lastEvent", "invoice.paid"], ["signedWith", "whsec_test"]]` | Answers with the `payload` and `signature` of a webhook. |
@@ -169,7 +169,7 @@ Stripe has a separate address for uploads, `https://files.stripe.com`, so most l
 | Java | `setFilesBase` |
 | .NET | `FilesBase` |
 
-From 0.14.0 on, the `url` of a file opens with your secret key, and the `url` of a file link without one. The server keeps files in memory until the test ends.
+The `url` of a file opens with your secret key, and the `url` of a file link without one. <Badge type="info" text="Since 0.14.0" /> The server keeps files in memory until the test ends.
 
 ## Pages in a browser <Badge type="info" text="Since 0.12.0" /> {#pages-in-a-browser}
 
@@ -200,7 +200,21 @@ curl http://127.0.0.1:12111/v1/checkout/sessions -u sk_test_anything: \
 
 The pages take Stripe's [test cards](https://docs.stripe.com/testing#cards) with any future date and security code, and refuse every other number. `4242 4242 4242 4242` pays, `4000 0000 0000 9995` has insufficient funds, and `4000 0025 0000 3155` asks the customer to approve the payment. Under "Fill in a test card" you can choose one.
 
-On the Checkout page <Badge type="info" text="Since 0.14.0" /> the customer can change quantities, add optional items, choose a currency, give a tax ID, see the tax for their address, and pay with a saved card or save a new one. For a direct debit they choose whether the test account pays, or waits until they verify it with microdeposits. BLIK, Boleto, crypto, Pix, PayTo and UPI can be saved too. In the portal they can change their tax IDs and use a promotion code, and a change waits until the end of the period when `schedule_at_period_end` says so. With `subscription_pause` they can pause a subscription at the end of its period, take that back, and resume it early.
+### What customers can do there <Badge type="info" text="Since 0.14.0" /> {#what-customers-can-do-there}
+
+On the Checkout page, the customer can:
+
+- change quantities, add optional items and choose a currency
+- give a tax ID, and see the tax for their address
+- pay with a saved card, or save a new one
+- pay by direct debit, from a test account that pays at once or one that they verify with microdeposits
+- save BLIK, Boleto, crypto, Pix, PayTo and UPI
+
+In the customer portal, as far as its configuration allows, they can:
+
+- change their tax IDs, and use a promotion code
+- change their plan, at once or at the end of the period with `schedule_at_period_end`
+- pause a subscription at the end of its period with `subscription_pause`, take that back, and resume it early
 
 ### Languages <Badge type="info" text="Since 0.14.0" /> {#languages}
 
@@ -222,7 +236,9 @@ What stripe-fake says about itself, such as the line at the top and the list of 
 
 #### Alphabets on PDFs {#alphabets}
 
-A PDF can have names and descriptions in Latin, Greek, Cyrillic, Armenian, Georgian, Arabic, Hebrew, Thai and the alphabet of Hindi. Since 0.15.0 it can also have them in Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada, Malayalam, Sinhala, Khmer, Lao, Burmese, Ethiopic, Tibetan and Thaana. The fonts for these are in the file. Chinese, Japanese and Korean use the fonts of whoever reads it.
+A PDF can have names and descriptions in Latin, Greek, Cyrillic, Armenian, Georgian, Arabic, Hebrew, Thai and the alphabet of Hindi. It can also have them in Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada, Malayalam, Sinhala, Khmer, Lao, Burmese, Ethiopic, Tibetan and Thaana. <Badge type="info" text="Since 0.15.0" />
+
+The fonts for these are in the file. Chinese, Japanese and Korean use the fonts of whoever reads it.
 
 ### In a browser test {#in-a-browser-test}
 
@@ -248,7 +264,7 @@ curl http://127.0.0.1:12111/v1/account_links -u sk_test_anything: \
 
 The page asks for what is in the `requirements` of the account, and shows what you filled in before. "Fill in test data" completes it with one click. It works for accounts made with `/v1/accounts` and with `/v2/core/accounts`.
 
-From 0.14.0 on, the page also asks for:
+The page also asks for these: <Badge type="info" text="Since 0.14.0" />
 
 - the country, when you made the account without one
 - a bank account, in place of the test account that it adds by itself
@@ -282,10 +298,10 @@ At `86400` a day passes every second, so a monthly subscription renews after hal
 Everything else is faster too. At a day every second, a Checkout page expires after one second, and an account link before anybody can open it. When you click through your application by hand, leave `--speed` out and let time jump whenever you want it to:
 
 ```bash
-curl http://127.0.0.1:12111/_fake -u sk_test_anything: -d '[["timePasses", "1 month"]]'
+curl http://127.0.0.1:12111/_fake -u sk_test_anything: -d '[["timePasses", "32 days"]]'
 ```
 
-A test can change the speed of its own key with `[["timeRuns", 3600]]`, and stop it with `[["timeStops"]]`. In Rust, use `stripe.call(json!([["timePasses", "1 month"]]))`.
+A test can change the speed of its own key with `[["timeRuns", 3600]]`, and stop it with `[["timeStops"]]`. In Rust, use `stripe.call(json!([["timePasses", "32 days"]]))`.
 
 ## Ending a test
 
@@ -293,37 +309,7 @@ Send a `DELETE` to `/_fake` with the key of the test. The server forgets that St
 
 ## Rust
 
-The [`stripe-fake` crate](https://crates.io/crates/stripe-fake) starts the server for your tests, gives each a key, and checks for problems at the end. It uses the command from npm or Composer, so install that as well:
-
-```bash
-npm install --save-dev stripe-fake
-cargo add --dev stripe-fake
-```
-
-```rust
-use stripe_fake::StripeFake;
-
-let stripe = StripeFake::start();
-// Give your application stripe.url() and stripe.key().
-
-stripe.subscription(&id).fails_to_renew("insufficient_funds");
-let webhook = stripe.last_event("customer.subscription.updated").signed_with("whsec_test");
-
-assert_eq!(stripe.captured("gbp"), 1000);
-```
-
-When your application listens on a port, the server can send it every webhook:
-
-```rust
-stripe.send_webhooks_to("http://127.0.0.1:3000/stripe/webhook", "whsec_test");
-
-stripe.subscription(&id).renews();
-assert!(stripe.webhooks().iter().all(|webhook| webhook.delivered));
-```
-
-`webhooks` waits until your application has answered them all, so call it where it does not block the thread that your application runs on. `retry_webhooks` sends those that failed again.
-
-In a Laravel Rust application with the community package [laravel-cashier](https://crates.io/crates/laravel-cashier), set `STRIPE_API_BASE` to the address and `STRIPE_SECRET` to the key. The repository has [an application with its tests](https://github.com/jonobuilds/stripe-fake/tree/main/rust/example-app).
+The [`stripe-fake` crate](https://crates.io/crates/stripe-fake) starts the server for your tests, gives each a key, and checks for problems at the end. [Rust](/guide/rust) shows how to use it.
 
 ## GitHub Actions
 

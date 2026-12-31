@@ -70,7 +70,19 @@ $event = $stripe->invoice($invoice->id)->isOverpaid(500); // invoice.overpaid
 
 ## Credit notes
 
-A credit note takes back lines, an amount, or what sending the goods cost: <Badge type="info" text="Since 0.15.0" />
+A credit note takes back lines or an amount. For an invoice that is paid, say what becomes of the money:
+
+```php
+$client->creditNotes->create([
+    'invoice' => $invoice->id,
+    'amount' => 2000,
+    'refund_amount' => 2000,
+]);
+
+expect($stripe)->toHaveRefunded(2000, 'gbp');
+```
+
+It can also take back what sending the goods cost: <Badge type="info" text="Since 0.15.0" />
 
 ```php
 $client->creditNotes->create([
@@ -81,9 +93,14 @@ $client->creditNotes->create([
 
 ## Quotes
 
-A quote becomes an invoice, a subscription or a schedule when it is accepted. Finalise and accept it through stripe-php:
+A quote becomes an invoice, a subscription or a schedule when it is accepted. Create, finalise and accept it through stripe-php:
 
 ```php
+$quote = $client->quotes->create([
+    'customer' => $customer->id,
+    'line_items' => [['price' => $price->id, 'quantity' => 1]],
+]);
+
 $client->quotes->finalizeQuote($quote->id);
 $client->quotes->accept($quote->id);
 ```

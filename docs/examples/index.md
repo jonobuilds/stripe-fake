@@ -4,7 +4,7 @@ description: Whole features with their tests, from a warehouse that charges on d
 
 # Real-world examples
 
-Each page has a small but complete piece of an application, the ways it can go wrong, and the tests that prove it copes. The code on the thirteen plain PHP pages is part of the package's own test suite, so it runs on every supported version of stripe-php. The Laravel page was run in a new Laravel 13 application.
+Each page has a small but complete piece of an application, the ways it can go wrong, and the tests that prove it copes. The code on the thirteen plain PHP pages is part of the package's own test suite, so it runs on every supported version of stripe-php. The Laravel pages were run in a new Laravel 13 application, two of them with Cashier 16.
 
 | If you | Read |
 | --- | --- |
@@ -22,6 +22,10 @@ Each page has a small but complete piece of an application, the ways it can go w
 | take payments for other businesses | [Take a booking for a host](/examples/marketplace) |
 | lose money to chargebacks | [Answer a chargeback](/examples/disputes) |
 | use Laravel | [A Laravel checkout and webhook](/examples/laravel) |
+| sell a membership with Laravel Cashier | [A membership with Laravel Cashier](/examples/cashier) |
+| need queued charges, Checkout, refunds or trial reminders in Laravel | [Ideas for Laravel applications](/examples/laravel-ideas) |
+| write JavaScript | [An Express application, Next.js and Playwright](/guide/javascript) |
+| write Rust | [An axum application with webhooks](/guide/rust) |
 
 `Order` stands in for the model in your own application:
 

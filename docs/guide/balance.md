@@ -30,7 +30,15 @@ The fake then rounds as Stripe does. See [`chargesFees`](/reference/api/setup#ch
 
 ### Reading exchange rates <Badge type="info" text="Since 0.15.0" /> {#reading-exchange-rates}
 
-`exchangeRates->all()` lists the rates of your test, those of `settlesIn()` and of [`hasExchangeRate()`](/reference/api/v2#has-exchange-rate). Without any, the test stops. Stripe no longer opens this list to new accounts, and recommends another way to read rates.
+`exchangeRates` has the rates of your test, those of `settlesIn()` and of [`hasExchangeRate()`](/reference/api/v2#has-exchange-rate):
+
+```php
+$stripe->settlesIn('gbp', ['usd' => 0.79]);
+
+$client->exchangeRates->retrieve('usd')->rates['gbp']; // 0.79
+```
+
+Without any, the test stops. Stripe no longer opens this list to new accounts, and recommends another way to read rates.
 
 `countrySpecs->retrieve('GB')` answers what Stripe supports in a country, with Stripe's own data.
 
@@ -59,9 +67,15 @@ To pay other people from a financial account, see [Global Payouts](/guide/global
 
 ## Top-ups
 
-A top-up adds money to your Stripe balance:
+A top-up adds money to your Stripe balance. Create it through stripe-php, then say how it ends:
 
 ```php
+$topUp = $client->topups->create([
+    'amount' => 50000,
+    'currency' => 'gbp',
+    'description' => 'Money for refunds',
+]);
+
 $stripe->topUp($topUp->id)->succeeds();
 $stripe->topUp($topUp->id)->fails(); // or this
 ```

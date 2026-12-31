@@ -5,6 +5,10 @@
   </picture>
 </h1>
 
+[![Latest version](https://img.shields.io/packagist/v/jonobuilds/stripe-fake)](https://packagist.org/packages/jonobuilds/stripe-fake)
+[![Downloads](https://img.shields.io/packagist/dt/jonobuilds/stripe-fake)](https://packagist.org/packages/jonobuilds/stripe-fake)
+[![Licence](https://img.shields.io/packagist/l/jonobuilds/stripe-fake)](LICENSE)
+
 Test your Stripe code in Pest or PHPUnit, with no network and no Stripe account.
 
 Your application keeps using the official `stripe/stripe-php` library and its real `StripeClient`. During a test, stripe-fake answers every request in place of the network, and remembers what happened so that you can check it:
@@ -23,7 +27,7 @@ it('does not ship the order when the card is declined', function () {
 });
 ```
 
-**[Read the documentation](https://jonobuilds.github.io/stripe-fake/)**
+**[Read the documentation](https://jonobuilds.github.io/stripe-fake/guide/getting-started)** · [Examples](https://jonobuilds.github.io/stripe-fake/examples/) · [Cheat sheet](https://jonobuilds.github.io/stripe-fake/reference/outcomes) · [API reference](https://jonobuilds.github.io/stripe-fake/reference/api/) · [Changelog](https://jonobuilds.github.io/stripe-fake/reference/changelog)
 
 > [!NOTE]
 > This is an unofficial package. It is not affiliated with or endorsed by Stripe or Pest. Names and behaviour may still change before version 1.0.
@@ -38,7 +42,7 @@ composer require --dev jonobuilds/stripe-fake
 
 It works with Pest 3, 4 and 5. Pest finds the plugin by itself, and Laravel needs no setup. In PHPUnit, add the `JonoBuilds\StripeFake\PHPUnit\CleansUpStripeFake` trait to your test case.
 
-Tests in [Go, Rust, JavaScript, Python, Ruby and other languages](https://jonobuilds.github.io/stripe-fake/guide/other-languages) can use the fake too, through a [local server](https://jonobuilds.github.io/stripe-fake/guide/local-server) from npm (`npx stripe-fake`), with a [crate for Rust](https://crates.io/crates/stripe-fake). That is experimental.
+Tests in [Go, Python, Ruby and other languages](https://jonobuilds.github.io/stripe-fake/guide/other-languages) can use the fake too, through a [local server](https://jonobuilds.github.io/stripe-fake/guide/local-server) from npm (`npx stripe-fake`). [JavaScript](https://jonobuilds.github.io/stripe-fake/guide/javascript) and [Rust](https://jonobuilds.github.io/stripe-fake/guide/rust), which has [a crate](https://crates.io/crates/stripe-fake), have guides of their own. That is experimental.
 
 ## Usage
 
@@ -80,17 +84,24 @@ $stripe->checkout($session->id)->completes();
 Renewals, late refunds and disputes happen days or weeks later. In a test they happen when you say so:
 
 ```php
+$stripe->timePasses('32 days'); // renewals, retries and everything else that is due
+
 $stripe->subscription($subscription->id)->failsToRenew();
 $stripe->lastRefund()->fails('lost_or_stolen_card');
 ```
 
 ### Sending webhooks
 
-The fake records the events that Stripe would have sent. Sign one, and send it to your own route:
+The fake records the events that Stripe would have sent. Send them all to your own route, signed and in order. In Laravel:
 
 ```php
-$webhook = $stripe->lastEvent('payment_intent.succeeded')->signedWith('whsec_test');
+$stripe->deliverWebhooks(fn ($webhook) => $this->call('POST', '/stripe/webhook', server: [
+    'HTTP_STRIPE_SIGNATURE' => $webhook->signature,
+    'CONTENT_TYPE' => 'application/json',
+], content: $webhook->payload)->assertOk());
 ```
+
+Or pick a single one with `$stripe->lastEvent('payment_intent.succeeded')->signedWith('whsec_test')`.
 
 ## Documentation
 
@@ -101,16 +112,29 @@ $webhook = $stripe->lastEvent('payment_intent.succeeded')->signedWith('whsec_tes
 | Refunds | [Refunds](https://jonobuilds.github.io/stripe-fake/guide/refunds) |
 | Saved cards | [Saved cards](https://jonobuilds.github.io/stripe-fake/guide/saved-cards) |
 | Direct debits, Klarna, iDEAL and bank transfers | [Other payment methods](https://jonobuilds.github.io/stripe-fake/guide/payment-methods) |
-| Checkout and payment links | [Checkout](https://jonobuilds.github.io/stripe-fake/guide/checkout) |
-| Payments in person, with Terminal | [Payments in person](https://jonobuilds.github.io/stripe-fake/guide/terminal) |
-| Subscriptions, trials and renewals | [Subscriptions](https://jonobuilds.github.io/stripe-fake/guide/subscriptions) |
+| Checkout, payment links and the customer portal | [Checkout](https://jonobuilds.github.io/stripe-fake/guide/checkout) |
 | Card forms with Stripe Elements, in a browser | [Card forms in a browser](https://jonobuilds.github.io/stripe-fake/guide/card-forms) |
+| Payments in person, with Terminal | [Payments in person](https://jonobuilds.github.io/stripe-fake/guide/terminal) |
+| Payments by an AI agent | [Payments from AI agents](https://jonobuilds.github.io/stripe-fake/guide/shared-payments) |
+| Chargebacks and rules of Radar | [Disputes and fraud](https://jonobuilds.github.io/stripe-fake/guide/disputes) |
+| Subscriptions, trials and renewals | [Subscriptions](https://jonobuilds.github.io/stripe-fake/guide/subscriptions) |
+| Meters, credits and tiered prices | [Usage-based billing](https://jonobuilds.github.io/stripe-fake/guide/usage-billing) |
+| Invoices, credit notes, quotes and tax | [Invoices and tax](https://jonobuilds.github.io/stripe-fake/guide/invoices) |
+| Cash, cheques and other payments outside Stripe | [Payments made elsewhere](https://jonobuilds.github.io/stripe-fake/guide/payment-records) |
+| Your catalogue, lists and search | [Products, lists and search](https://jonobuilds.github.io/stripe-fake/guide/products) |
 | Webhooks | [Webhooks](https://jonobuilds.github.io/stripe-fake/guide/webhooks) |
+| What happens days or months later | [Passing time](https://jonobuilds.github.io/stripe-fake/guide/time) |
 | Retries and lost connections | [Connection problems](https://jonobuilds.github.io/stripe-fake/guide/connection-problems) |
+| Payouts, fees and exchange rates | [Balance and payouts](https://jonobuilds.github.io/stripe-fake/guide/balance) |
 | Connected accounts | [Connect](https://jonobuilds.github.io/stripe-fake/guide/connect) |
+| Payouts to other people | [Global Payouts](https://jonobuilds.github.io/stripe-fake/guide/global-payouts) |
 | Cards that you issue, and accounts that hold money | [Issued cards](https://jonobuilds.github.io/stripe-fake/guide/issuing) and [Financial accounts](https://jonobuilds.github.io/stripe-fake/guide/treasury) |
 | Identity checks and connected bank accounts | [Identity checks](https://jonobuilds.github.io/stripe-fake/guide/identity) and [Bank connections](https://jonobuilds.github.io/stripe-fake/guide/bank-connections) |
-| A Laravel application, or Laravel Cashier | [Laravel](https://jonobuilds.github.io/stripe-fake/guide/laravel) |
+| Financial reports, and carbon removal | [Reports and Sigma](https://jonobuilds.github.io/stripe-fake/guide/reports) and [Climate orders](https://jonobuilds.github.io/stripe-fake/guide/climate) |
+| A Laravel application, or Laravel Cashier | [Laravel](https://jonobuilds.github.io/stripe-fake/guide/laravel) and [Laravel Cashier](https://jonobuilds.github.io/stripe-fake/guide/cashier) |
+| JavaScript, TypeScript and Next.js | [JavaScript and TypeScript](https://jonobuilds.github.io/stripe-fake/guide/javascript) |
+| Rust | [Rust](https://jonobuilds.github.io/stripe-fake/guide/rust) |
+| Go, Python, Ruby and others | [Other languages](https://jonobuilds.github.io/stripe-fake/guide/other-languages) and [Local server](https://jonobuilds.github.io/stripe-fake/guide/local-server) |
 
 You will also find [real-world examples](https://jonobuilds.github.io/stripe-fake/examples/), a [cheat sheet](https://jonobuilds.github.io/stripe-fake/reference/outcomes) of every outcome, and the [API reference](https://jonobuilds.github.io/stripe-fake/reference/api/).
 
@@ -125,6 +149,10 @@ It is still not Stripe, so **check your code in Stripe test mode before you rele
 - [Supported endpoints](https://jonobuilds.github.io/stripe-fake/reference/endpoints) and [versions](https://jonobuilds.github.io/stripe-fake/reference/versions)
 
 The fake never guesses. A request that it does not support fails the test and is named in the message.
+
+## Updating
+
+The [changelog](https://jonobuilds.github.io/stripe-fake/reference/changelog) lists what each release changed, and the [upgrade guide](https://jonobuilds.github.io/stripe-fake/guide/upgrade) shows which tests can need a change. Until 1.0, Composer only moves to the next minor version when you ask for it, such as with `composer require --dev jonobuilds/stripe-fake:^0.15`.
 
 ## Contributing
 

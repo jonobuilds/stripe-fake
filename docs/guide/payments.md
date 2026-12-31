@@ -86,7 +86,24 @@ With `off_session` set to `true`, `one_off` or `recurring`, nobody can approve t
 
 ### Asking for 3D Secure <Badge type="info" text="Since 0.15.0" /> {#asking-for-3d-secure}
 
-Your application can ask for authentication itself, with `payment_method_options[card][request_three_d_secure]` set to `any` or `challenge`. It works on payments, setups, subscriptions, invoices and Checkout Sessions. The payment then waits with `requires_action` for every card that can be authenticated, `pm_card_visa` too.
+Your application can ask for authentication itself, with `request_three_d_secure` set to `any` or `challenge`:
+
+```php
+$payment = $client->paymentIntents->create([
+    'amount' => 2000,
+    'currency' => 'gbp',
+    'payment_method' => 'pm_card_visa',
+    'payment_method_options' => ['card' => ['request_three_d_secure' => 'any']],
+    'confirm' => true,
+    'return_url' => 'https://shop.example/thanks',
+]);
+
+$payment->status; // requires_action
+
+$stripe->browser($payment->id)->completesAuthentication(); // succeeded
+```
+
+The payment waits for every card that can be authenticated, `pm_card_visa` too. The option also works on setups, subscriptions, invoices and Checkout Sessions.
 
 When another provider authenticated the customer, send the result in `payment_method_options[card][three_d_secure]`. The payment then asks nobody.
 
@@ -100,7 +117,13 @@ $authentication = $client->threeDSecure->authentications->create([
     'currency' => 'eur',
     'message_category' => 'payment_authentication',
     'payment_method' => 'pm_card_threeDSecure2Required',
-    'channel' => ['type' => 'browser', 'browser' => $browser],
+    'channel' => ['type' => 'browser', 'browser' => [
+        'accept_header' => 'text/html',
+        'ip_address' => '192.0.2.1',
+        'javascript_enabled' => false,
+        'language' => 'en',
+        'user_agent' => 'Mozilla/5.0',
+    ]],
 ]);
 $client->threeDSecure->authentications->submit($authentication->id); // requires_challenge
 
@@ -176,16 +199,28 @@ expect($stripe)->toHaveCaptured(10000, 'gbp');
 
 ### Capturing more, or several times
 
-With `request_multicapture` you capture a payment in parts. The last part has `final_capture=true`, or none of the parts does and the hold expires:
+With `request_multicapture` you capture a payment in parts:
 
 ```php
+$payment = $client->paymentIntents->create([
+    'amount' => 10000,
+    'currency' => 'gbp',
+    'payment_method' => 'pm_card_visa',
+    'payment_method_options' => ['card' => ['request_multicapture' => 'if_available']],
+    'capture_method' => 'manual',
+    'confirm' => true,
+    'return_url' => 'https://shop.example/thanks',
+]);
+
 $client->paymentIntents->capture($payment->id, ['amount_to_capture' => 7000, 'final_capture' => false]);
 $client->paymentIntents->capture($payment->id, ['amount_to_capture' => 1000]);
 ```
 
-Each part can pay a connected account, with its own `application_fee_amount` and `transfer_data[amount]`. Since 0.14.0.
+The last part has `final_capture=true`, which is the default. If no part does, the rest of the hold expires.
 
-With `request_overcapture` you capture more than the card holds, such as for a tip. How much more is part of your agreement with Stripe, so the test names it. Since 0.14.0:
+Each part can pay a connected account, with its own `application_fee_amount` and `transfer_data[amount]`. <Badge type="info" text="Since 0.14.0" />
+
+With `request_overcapture` you capture more than the card holds, such as for a tip. How much more is part of your agreement with Stripe, so the test names it: <Badge type="info" text="Since 0.14.0" />
 
 ```php
 $stripe->allowsOvercapture(15); // 15% more
@@ -203,9 +238,25 @@ stripe-php throws an `InvalidRequestException` and no money is taken. The paymen
 
 ## Order details <Badge type="info" text="Since 0.15.0" /> {#order-details}
 
-Card networks charge some businesses less when they know what was sold. The fake takes the line items, tax and shipping in `amount_details` and the references in `payment_details`, on a payment and on its capture. As at Stripe, a payment is refused when the parts do not add up to its amount.
+Card networks charge some businesses less when they know what was sold. Send the lines, tax and shipping in `amount_details`, and your references in `payment_details`:
 
-`amount_details_line_items` lists the lines again.
+```php
+$payment = $client->paymentIntents->create([
+    'amount' => 2400,
+    'currency' => 'gbp',
+    'payment_method' => 'pm_card_visa',
+    'amount_details' => ['line_items' => [
+        ['product_name' => 'Mug', 'quantity' => 2, 'unit_cost' => 1000, 'tax' => ['total_tax_amount' => 400]],
+    ]],
+    'payment_details' => ['order_reference' => 'order-1001'],
+    'confirm' => true,
+    'return_url' => 'https://shop.example/thanks',
+]);
+
+$client->paymentIntents->allAmountDetailsLineItems($payment->id)->data[0]->product_name; // Mug
+```
+
+A capture takes them too. As at Stripe, a payment is refused when the parts do not add up to its amount.
 
 ## Tax of a payment <Badge type="info" text="Since 0.15.0" /> {#tax-of-a-payment}
 

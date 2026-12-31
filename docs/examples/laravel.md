@@ -258,4 +258,4 @@ The fake works with all of them, even when Laravel made the object before the te
 
 ## Cashier and Boost
 
-[Laravel](/guide/laravel) in the documentation covers Laravel Cashier and Laravel Boost.
+[Laravel Cashier](/guide/cashier) sells subscriptions, and [Laravel](/guide/laravel) covers webhooks, time travel, local development and Laravel Boost. [Ideas for Laravel applications](/examples/laravel-ideas) has more to copy.

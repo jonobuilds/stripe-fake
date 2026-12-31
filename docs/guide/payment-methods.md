@@ -109,7 +109,7 @@ $client->paymentIntents->confirm($firstPayment, [
 ]);
 ```
 
-The subscription then renews by itself. Since 0.14.0.
+The subscription then renews by itself. <Badge type="info" text="Since 0.14.0" />
 
 ### Direct debits in the browser
 
@@ -221,7 +221,7 @@ Some methods have rules of their own, which the fake follows:
 
 ## Saving PayPal, Klarna and others <Badge type="info" text="Since 0.13.0" /> {#saving-paypal-klarna-and-others}
 
-Some of these methods can be saved and charged later without the customer: `amazon_pay`, `cashapp`, `kakao_pay`, `klarna`, `kr_card`, `link`, `naver_pay`, `paypal`, `revolut_pay`, `satispay` and `twint`. From 0.14.0 also [`blik`, `pix` and `upi`](#blik-pix-and-upi), and `boleto`, `crypto` and `payto`.
+Some of these methods can be saved and charged later without the customer: `amazon_pay`, `cashapp`, `kakao_pay`, `klarna`, `kr_card`, `link`, `naver_pay`, `paypal`, `revolut_pay`, `satispay` and `twint`. So can [`blik`, `pix` and `upi`](#blik-pix-and-upi), and `boleto`, `crypto` and `payto`. <Badge type="info" text="Since 0.14.0" />
 
 Save one with a SetupIntent. The customer approves it on the page of the provider:
 

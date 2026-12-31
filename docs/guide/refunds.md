@@ -91,7 +91,18 @@ Stripe asks for the bank account here too. The money leaves the cash balance at 
 
 ## Refunds of direct debits
 
-Your code can refund a direct debit while it is still `processing`. The refund is `pending`. It goes on once the money arrives, and fails when the bank refuses the debit.
+Your code can refund a direct debit while it is still `processing`. The refund waits until the money has arrived:
+
+```php
+$refund = $client->refunds->create(['payment_intent' => $payment->id]);
+
+$refund->status; // pending
+
+$stripe->lastPayment()->settles();
+$stripe->lastRefund()->succeeds();
+```
+
+When the bank refuses the debit, call `lastPayment()->failsToSettle()` instead. The refund then fails too.
 
 ## Reference numbers <Badge type="info" text="Since 0.14.0" /> {#reference-numbers}
 

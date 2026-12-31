@@ -72,7 +72,7 @@ Rules of [Stripe Radar](https://docs.stripe.com/radar/rules) can block a payment
 ```php
 $rule = $stripe->hasRadarRule("Block if :card_country: = 'FR' and :amount_in_gbp: > 500");
 
-$client->paymentIntents->create([...]); // throws CardException for such a payment
+$client->paymentIntents->create([/* ... */]); // throws CardException for such a payment
 
 $charge->outcome->type; // blocked
 $charge->outcome->rule; // $rule

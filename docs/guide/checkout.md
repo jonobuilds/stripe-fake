@@ -66,12 +66,22 @@ $stripe->checkout($session->id)->expires();
 
 ## Filling in the page
 
-Before the customer pays, they can enter a promotion code, choose how the order is shipped, or choose how much to pay:
+Before the customer pays, they can enter a promotion code and make the choices that the page offers:
 
 ```php
 $stripe->checkout($session->id)->entersPromotionCode('SPRING25'); // needs allow_promotion_codes
 $stripe->checkout($session->id)->choosesShipping('Courier');      // the name or ID of a shipping option
 $stripe->checkout($session->id)->choosesAmount(2500);             // for a price with custom_unit_amount
+```
+
+They can also change what they buy, or pay in another currency: <Badge type="info" text="Since 0.14.0" />
+
+```php
+$line = $client->checkout->sessions->allLineItems($session->id)->data[0];
+
+$stripe->checkout($session->id)->choosesQuantity($line->id, 3);  // needs adjustable_quantity
+$stripe->checkout($session->id)->addsOptionalItem($sticker->id); // the price of one of the optional_items
+$stripe->checkout($session->id)->choosesCurrency('eur');         // needs currency_options on every price
 ```
 
 Pass everything else that they type to `completes`:
@@ -166,6 +176,15 @@ A link with a limit in `restrictions` counts the sessions that customers complet
 
 ## The customer portal
 
-You can create sessions and configurations of the customer portal. In a PHP test there is no page behind them. To test what happens after a customer uses the portal, make their change through stripe-php.
+Your code creates a session of the customer portal, and sends the customer to its `url`:
+
+```php
+$session = $client->billingPortal->sessions->create([
+    'customer' => $customer->id,
+    'return_url' => 'https://shop.example/account',
+]);
+```
+
+In a PHP test there is no page behind it. To test what happens after a customer uses the portal, make their change through stripe-php.
 
 The [local server](/guide/local-server#pages-in-a-browser) does have the page, so there you can open the session's `url` and use the portal as a customer.

@@ -9,12 +9,16 @@ description: Let days, months or a whole year go by in a test, so that renewals,
 Stripe does a lot when nobody asks it to. It renews subscriptions, tries failed payments again, ends trials and lets Checkout pages expire. The `timePasses` method lets that time go by:
 
 ```php
-$stripe->timePasses('1 month');
+$stripe->timePasses('32 days');
 
 expect($stripe)->toHaveCapturedTimes(2); // the first payment, and the renewal
 ```
 
-Everything that is due happens in order, each at its own time, with the events that Stripe would send. Objects that your code makes afterwards are a month younger.
+Everything that is due happens in order, each at its own time, with the events that Stripe would send. Objects that your code makes afterwards are 32 days younger.
+
+::: tip Go a little past the renewal
+Stripe charges the card an hour after a period ends. After exactly `'1 month'` the subscription has renewed, but its invoice is still a draft.
+:::
 
 Without this, no time passes in the fake and nothing happens by itself. To choose what happens to a single subscription, use the [`subscription` method](/guide/subscriptions#moving-through-time) instead.
 
@@ -43,10 +47,10 @@ $client->subscriptions->retrieve($subscription->id)->status; // past_due
 
 ### The clock of your test
 
-With `timePasses`, only the fake moves on. The clock of your application stays where it is. When your code compares dates, let the fake follow that clock instead, and move it as you always do. In Laravel:
+With `timePasses`, only the fake moves on. The clock of your application stays where it is. When your code compares dates, let the fake follow that clock instead, and move it as you always do. In Laravel, with [`timeFollows`](/reference/api/later#time-follows) <Badge type="info" text="Since 0.14.0" />:
 
 ```php
-$stripe->timeFollows(now(...)); // since 0.14.0
+$stripe->timeFollows(now(...));
 
 $this->travel(31)->days(); // Stripe does everything that is due by then
 ```

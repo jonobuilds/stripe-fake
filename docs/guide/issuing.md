@@ -65,9 +65,12 @@ With `asksAboutPurchases`, every purchase asks your application, also those of S
 
 ```php
 $stripe->asksAboutPurchases(function ($event) {
-    $answer = $this->call('POST', '/stripe/webhook', server: $event->signedWith('whsec_test')->headers, content: $event->payload);
+    $webhook = $event->signedWith('whsec_test');
 
-    return $answer->json(); // ['approved' => true]
+    return $this->call('POST', '/stripe/webhook', server: [
+        'HTTP_STRIPE_SIGNATURE' => $webhook->signature,
+        'CONTENT_TYPE' => 'application/json',
+    ], content: $webhook->payload)->json(); // ['approved' => true]
 });
 ```
 
@@ -179,7 +182,17 @@ $purchase->answers(approved: true);
 
 ### Cards that end by themselves <Badge type="info" text="Since 0.14.0" />
 
-A virtual card with `lifecycle_controls` is cancelled after the number of payments that you set.
+A virtual card with `lifecycle_controls` is cancelled after the number of payments that you set:
+
+```php
+$card = $client->issuing->cards->create([
+    'cardholder' => $cardholder->id,
+    'currency' => 'usd',
+    'type' => 'virtual',
+    'status' => 'active',
+    'lifecycle_controls' => ['cancel_after' => ['payment_count' => 1]],
+]);
+```
 
 ## Disputes
 

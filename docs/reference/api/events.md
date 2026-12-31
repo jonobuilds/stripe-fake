@@ -47,10 +47,10 @@ Stripe does not promise to deliver them in order. Events that only `/v2` has are
 The `customEvent` method describes an event that the fake does not build:
 
 ```php
-$event = $stripe->customEvent('mandate.updated', [
-    'id' => 'mandate_123',
-    'object' => 'mandate',
-    'status' => 'active',
+$event = $stripe->customEvent('topup.reversed', [
+    'id' => 'tu_123',
+    'object' => 'topup',
+    'status' => 'reversed',
 ]);
 ```
 
@@ -62,7 +62,7 @@ The event is not kept, so `events` and `lastEvent` do not return it.
 
 | Parameter | Meaning |
 | --- | --- |
-| `$type` | Such as `'mandate.updated'`. |
+| `$type` | Such as `'topup.reversed'`. |
 | `$object` | What goes into `data.object`. It needs an `object` entry that names its type. |
 | `$account` | A connected account. Your own when null. |
 

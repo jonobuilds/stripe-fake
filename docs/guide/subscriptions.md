@@ -272,7 +272,23 @@ This needs API version 2026-05-27.dahlia or later, and the billing mode `flexibl
 
 ## Schedules
 
-A subscription schedule changes a subscription in phases. Use the `subscriptionSchedule` method to start one, and to end its current phase:
+A subscription schedule changes a subscription in phases. This one moves the customer to a dearer price when the current period ends:
+
+```php
+$schedule = $client->subscriptionSchedules->create(['from_subscription' => $subscription->id]);
+$current = $schedule->phases[0];
+
+$client->subscriptionSchedules->update($schedule->id, [
+    'phases' => [
+        ['items' => [['price' => $price->id]], 'start_date' => $current->start_date, 'end_date' => $current->end_date],
+        ['items' => [['price' => $dearer->id]]],
+    ],
+]);
+
+$stripe->subscriptionSchedule($schedule->id)->phaseEnds(); // charges the new price
+```
+
+Use the `subscriptionSchedule` method to end the current phase, or to start a schedule whose `start_date` is in the future:
 
 ```php
 $stripe->subscriptionSchedule($schedule->id)->starts();
@@ -295,7 +311,14 @@ A preview of the subscription itself gives the same answer. A schedule that has 
 
 ## Pausing
 
-`subscriptions->pause()` pauses a subscription at once, and `resume()` brings it back. To plan both, give the schedule of the subscription `pause_schedules`:
+Your application can pause a subscription at once, and bring it back:
+
+```php
+$client->subscriptions->pause($subscription->id, ['type' => 'subscription'])->status; // paused
+$client->subscriptions->resume($subscription->id)->status;                            // active
+```
+
+To plan both, give the schedule of the subscription `pause_schedules`:
 
 ```php
 $schedule = $client->subscriptionSchedules->create([
