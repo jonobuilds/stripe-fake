@@ -8,6 +8,145 @@ The newest release is at the top. Before you update, read what each release sinc
 
 The local server has its own version on npm. From 0.11.0 on, it is next to the date.
 
+## 0.15.0 {#v0-15-0}
+
+31 December 2026 · npm 0.6.0 · [All changes on GitHub](https://github.com/jonobuilds/stripe-fake/compare/v0.14.0...v0.15.0)
+
+stripe-fake 0.15.0 fills gaps in payments, billing and Connect, and adds payment records and rules of Radar. Issuing, Treasury and accounts made with `/v1/accounts` were compared with Stripe test mode for the first time, and so were payment methods of Japan, Singapore, Australia and France.
+
+Some tests that pass on 0.14.0 can need a change. Read "Answers that are different" below before you update, above all if you test refunds for fraud, connected accounts that your application makes, cards from India, PayTo, Issuing or Treasury, or if you count events.
+
+### New
+
+**Payments**
+
+- **Payments made elsewhere**, such as cash and cheques, and **invoices paid in parts**. [Read the guide](/guide/payment-records).
+- **Rules of Radar** in Stripe's own language with `hasRadarRule()`, and Stripe's allow and block lists. [Read the guide](/guide/disputes#rules).
+- **Charging a saved card without the customer**: `off_session` takes `one_off` and `recurring`, and the options of a card do what they do at Stripe. [Read the guide](/guide/saved-cards#payments-without-the-customer).
+- **3D Secure when your application asks for it**, from another provider, or without a payment. [Read the guide](/guide/payments#asking-for-3d-secure).
+- **Options for every payment method**, order details, statement descriptors and the tax of a payment. [Read the guide](/guide/payments#order-details).
+- **Cards and bank accounts from before payment methods**, with `default_source`. [Read the guide](/guide/saved-cards#older-cards-and-bank-accounts).
+- **Refunds of money that a customer left with you**. [Read the guide](/guide/refunds#money-left-with-you).
+
+**Checkout, subscriptions and invoices**
+
+- **Changes to an open Checkout Session**, such as its lines and shipping options. [Read the guide](/guide/checkout#changing-an-open-session).
+- **Trial offers** and **several periods on one invoice**. [Read the guide](/guide/subscriptions#trial-offers).
+- **Invoices before the period is over**, with `billing_thresholds`, and alerts about usage. [Read the guide](/guide/usage-billing#billing-before-the-period-is-over).
+- **More on invoices**, such as your own numbers, custom fields and corrections, and events for invoices that are late. [Read the guide](/guide/invoices#what-an-invoice-shows).
+- **Many more filters** in the lists of invoices, invoice items, products, prices and subscriptions.
+- **Sales tax in the United States by state, county, city and district**, with `chargesSalesTax()`. [See the method](/reference/api/setup#charges-sales-tax).
+
+**Connect and `/v2`**
+
+- **Accounts that exist already** can connect through OAuth, with `agreeToConnect()`. [Read the guide](/guide/connect#oauth).
+- **Identity documents, payouts to debit cards, and cards shared with a connected account**. [Read the guide](/guide/connect#identity-documents).
+- **Stripe Apps** that an account installs. [Read the guide](/guide/connect#stripe-apps).
+- **One account in `/v1` and `/v2`**, which can also be a customer. [Read the guide](/guide/connect#one-account-in-both-apis).
+- **Events to Amazon EventBridge and Azure Event Grid**, and thin events that say what changed. [Read the guide](/guide/webhooks#amazon-eventbridge-and-azure-event-grid).
+- **Product catalogue files** that the fake reads and checks. [Read the guide](/guide/global-payouts#product-catalogue-files).
+
+**Local server**
+
+- **PDFs in 15 more alphabets**, such as Bengali, Tamil and Khmer. [Read the guide](/guide/local-server#alphabets).
+- **No English left** on translated pages. No native speaker has read the translations yet.
+
+**Reports**
+
+- **15 more tables of Sigma**, so 202 of Stripe's 256 have rows. [Read the guide](/guide/reports#what-the-query-reads).
+
+Several requests that gave only a part of a setting, such as a colour in `branding_settings`, stopped the test. They work now ([#70](https://github.com/jonobuilds/stripe-fake/pull/70)).
+
+For the local server, all of this needs version 0.6.0 or later of the npm package. The Rust crate has not changed.
+
+### Answers that are different
+
+These are the changes that most tests can meet. Each heading links the pull requests with the full lists.
+
+**Events and lists** ([#68](https://github.com/jonobuilds/stripe-fake/pull/68), [#75](https://github.com/jonobuilds/stripe-fake/pull/75))
+
+- There are more events: `invoice_payment.paid` for every paid invoice, `file.created` for every file, and thin events that say what changed. A test that counts all events sees them.
+- Lists of invoices, subscriptions and the like leave out what belongs to a customer with a test clock, unless you filter by the clock or the customer.
+
+**Payments and refunds** ([#62](https://github.com/jonobuilds/stripe-fake/pull/62), [#69](https://github.com/jonobuilds/stripe-fake/pull/69), [#71](https://github.com/jonobuilds/stripe-fake/pull/71), [#74](https://github.com/jonobuilds/stripe-fake/pull/74))
+
+- **A refund with the reason `fraudulent` blocks the customer.** A later payment with the same test card in the same test is declined.
+- Options and statement descriptors that Stripe refuses are refused, such as an empty `statement_descriptor`.
+- A card with two networks is charged by Cartes Bancaires in euros, and by the other network in any other currency.
+- Boleto needs its tax ID in `boleto[tax_id]`.
+- `source=tok_…` on a customer is refused with Stripe's 400, unless the test calls `acceptsCardTokens()`. It stopped the test before.
+- When a customer turns down Affirm, the error has Stripe's codes.
+
+**Saved cards** ([#73](https://github.com/jonobuilds/stripe-fake/pull/73), [#76](https://github.com/jonobuilds/stripe-fake/pull/76))
+
+- `pm_card_in` follows India's rules. Every payment with the customer asks for authentication, and one without the customer fails. Subscriptions start as `incomplete`, and are `past_due` after each renewal until the customer authenticates.
+- `request_three_d_secure` set to `any` or `challenge` asks for authentication, also with a card whose bank does not.
+- `electronic_commerce_indicator` follows the network of the card. It was always `07`.
+- Cards that customers enter in Checkout have `allow_redisplay` set to `limited`, or `always` in setup mode.
+
+**Payment methods of four countries** ([#66](https://github.com/jonobuilds/stripe-fake/pull/66))
+
+- PayTo needs the customer's name and one of Stripe's test PayIDs or accounts. A payment is `processing` before it succeeds, and a renewal above the limit of the mandate cancels the subscription.
+- Konbini takes 120 to 300,000 yen.
+- GrabPay, PayNow and MobilePay have their own error codes, and MobilePay charges have an ID that starts with `ch_`.
+- Alma has two instalments, not three.
+
+**Checkout and payment links** ([#70](https://github.com/jonobuilds/stripe-fake/pull/70), [#74](https://github.com/jonobuilds/stripe-fake/pull/74), [#76](https://github.com/jonobuilds/stripe-fake/pull/76))
+
+- Sessions always show `branding_settings`, and show their payment method types and options as Stripe does.
+- An update of a payment link or of a schedule's `default_settings` keeps the parts that it does not name.
+- A payment link with a limit in `restrictions` stops after its last session.
+- An archived shipping rate is refused, and so is `redirect_on_completion` for a session that is not embedded.
+
+**Subscriptions, invoices and tax** ([#63](https://github.com/jonobuilds/stripe-fake/pull/63), [#69](https://github.com/jonobuilds/stripe-fake/pull/69), [#75](https://github.com/jonobuilds/stripe-fake/pull/75), [#76](https://github.com/jonobuilds/stripe-fake/pull/76))
+
+- A change to an unpaid subscription that is billed at once is collected at once, and makes the subscription active again when it is paid.
+- When retries end with `unpaid` or `past_due`, the older invoices stay as they are.
+- An invoice of which a part was paid cannot be voided, and `attach_payment` needs a payment of the same customer.
+- A draft invoice of a subscription with a percentage as its fee shows the amounts once it is final.
+- The account in `on_behalf_of` is the issuer of the invoice, and has to be the one that owes the tax.
+- A tax calculation rounds over all lines and the shipping cost together, so its total can differ by a cent or more.
+
+**Connected accounts and payouts** ([#68](https://github.com/jonobuilds/stripe-fake/pull/68), [#72](https://github.com/jonobuilds/stripe-fake/pull/72), [#76](https://github.com/jonobuilds/stripe-fake/pull/76))
+
+- A new account has the `requirements` of its country, type and capabilities. When your application has filled in everything, `charges_enabled` is true a minute later, so a test can need `timePasses('1 minute')` or `finishesOnboarding()`.
+- An account without a dashboard has to ask for a capability, and one made without a `type` is a standard one.
+- A person with a new identity document is `pending`, not `unverified`.
+- `account.application.authorized` is sent for every account that a platform makes.
+- The IDs of capabilities are `transfers` and not `acct_…/transfers`.
+- A login link is refused before onboarding, and `account_update` links are only for custom accounts.
+- A payout to a test bank account that fails does so after ten seconds.
+- An account below `/v2` with the `customer` configuration creates a customer and sends `customer.created`.
+- An event destination with snapshots is a webhook endpoint (`we_…`) in both APIs.
+
+**Issuing** ([#76](https://github.com/jonobuilds/stripe-fake/pull/76), [#77](https://github.com/jonobuilds/stripe-fake/pull/77))
+
+- A purchase that a spending control stops has the reason `authorization_controls`, not `spending_controls`.
+- The test helper declines a purchase in another currency. Use `issuedCard()->requests()` for both amounts.
+- A dispute needs `evidence[reason]`, and `submit()` names what is missing for that reason.
+- With an open financial account, a new card has to name it.
+- With `checksCardholders()`, a new cardholder is `under_review` for a few seconds. Names, phone numbers and addresses of cardholders are always checked.
+
+**Treasury** ([#77](https://github.com/jonobuilds/stripe-fake/pull/77))
+
+- Test money moves within seconds and not days.
+- `pm_usBankAccount` needs a `customer` for outbound payments. Payments go to other owners, and transfers to accounts of the same owner.
+- An account that was used in the last 75 days closes only with `forwarding_settings`.
+- There are no `received_credit.succeeded` and `received_credit.failed` events, only `created`.
+
+**Pages and PDFs** ([#65](https://github.com/jonobuilds/stripe-fake/pull/65))
+
+- Pages in another language no longer have the English line "stripe-fake test page" at the top.
+- The sign-in page of the customer portal follows the language of the browser.
+
+### Not compared with Stripe
+
+- Rules of Radar that you write yourself, accounts that connect through OAuth, installed apps, and working destinations at Amazon and Azure. They follow Stripe's documentation.
+- Paying with a card from before payment methods, because Stripe refused such cards in every account that was tried.
+- The Issuing balance, settlements, PINs and cards in phone wallets.
+
+The [documentation](/reference/unconfirmed) names the rest.
+
 ## 0.14.0 {#v0-14-0}
 
 30 December 2026 · npm 0.5.0 · [All changes on GitHub](https://github.com/jonobuilds/stripe-fake/compare/v0.13.0...v0.14.0)
