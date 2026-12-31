@@ -14,7 +14,7 @@ namespace JonoBuilds\StripeFake\Pages;
  */
 final class Direction
 {
-    private const RIGHT = '\x{0590}-\x{05ff}\x{0600}-\x{065f}\x{066a}-\x{06ef}\x{06fa}-\x{077f}\x{200f}';
+    private const RIGHT = '\x{0590}-\x{05ff}\x{0600}-\x{065f}\x{066a}-\x{06ef}\x{06fa}-\x{07bf}\x{200f}';
 
     private const MIRRORED = ['(' => ')', ')' => '(', '[' => ']', ']' => '[', '{' => '}', '}' => '{', '<' => '>', '>' => '<', '«' => '»', '»' => '«', '‹' => '›', '›' => '‹'];
 
@@ -111,7 +111,7 @@ final class Direction
                 preg_match('/[+-]/', $letter) === 1 => 'S',
                 preg_match('/[,.:\/\x{00a0}\x{060c}]/u', $letter) === 1 => 'C',
                 preg_match('/[#%\x{00b0}\x{0609}\x{060a}\x{066a}]|\p{Sc}/u', $letter) === 1 => 'T',
-                preg_match('/[\x{0600}-\x{077f}]/u', $letter) === 1 => 'A',
+                preg_match('/[\x{0600}-\x{07bf}]/u', $letter) === 1 => 'A',
                 preg_match('/['.self::RIGHT.']/u', $letter) === 1 => 'R',
                 preg_match('/[\p{L}\p{N}]/u', $letter) === 1 => 'L',
                 default => 'N',

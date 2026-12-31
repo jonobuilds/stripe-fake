@@ -159,7 +159,7 @@ final readonly class InvoiceDetails
         }
         $fields = $params->each('custom_fields', ['name', 'value']);
         if (count($fields) > self::MOST_FIELDS) {
-            throw StripeError::refusedValue('An invoice has at most '.self::MOST_FIELDS.' custom_fields.', $params->name('custom_fields'));
+            throw StripeError::refusedValue("Array {$params->name('custom_fields')} exceeded maximum ".self::MOST_FIELDS.' allowed elements.', $params->name('custom_fields'));
         }
 
         return array_map(function (Parameters $field): array {
@@ -174,7 +174,7 @@ final readonly class InvoiceDetails
     {
         $text = (string) $params->notEmpty($name);
 
-        return mb_strlen($text) > $longest ? throw StripeError::refusedValue("{$params->name($name)} takes at most {$longest} characters.", $params->name($name)) : $text;
+        return mb_strlen($text) > $longest ? throw StripeError::refusedValue("{$params->name($name)} must be at most {$longest} characters.", $params->name($name)) : $text;
     }
 
     private function number(Invoice $invoice, Parameters $params, bool $isNew): ?string

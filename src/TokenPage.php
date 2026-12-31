@@ -15,7 +15,18 @@ final class TokenPage
 {
     private const DEFAULT_LIMIT = 10;
 
-    private const LARGEST_LIMIT = 100;
+    /** The largest limit of a list, and what Stripe says about a larger one. The others have none. Checked in Stripe test mode on 2026-12-30. */
+    private const LARGEST = [
+        '#/v2/core/accounts$#' => [20, 'Limit cannot be greater than 20'],
+        '#/v2/core/accounts/[^/]+/persons$#' => [20, 'Limit must be greater than 0, and cannot be greater than 20'],
+        '#/financial_accounts$#' => [20, 'limit must be between 1 and 20'],
+        '#/financial_addresses$#' => [50, 'Limit must be between 1 and 50'],
+        '#/(transactions|transaction_entries)$#' => [100, 'limit must be between 1 and 100'],
+        '#/(received_credits|inbound_transfers)$#' => [100, 'Limit must be between 1 and 100'],
+        '#/(outbound_payments|payout_intents)$#' => [100, 'limit must be less than or equal to 100'],
+        '#/product_catalog/imports$#' => [100, 'Value must be less than or equal to 100'],
+        '#/(payout_methods|us_bank_accounts|gb_bank_accounts)$#' => [1000, 'Value must be less than or equal to 1000'],
+    ];
 
     /**
      * @param  array<string, array<string, mixed>>  $all  By ID, in the order of the list.
@@ -27,7 +38,11 @@ final class TokenPage
         if ($limit < 1) {
             throw StripeError::invalidFields(['limit' => 'Value must be greater than 0']);
         }
-        $limit = min($limit, self::LARGEST_LIMIT);
+        foreach (self::LARGEST as $path => [$most, $why]) {
+            if ($limit > $most && preg_match($path, $request->path) === 1) {
+                throw StripeError::invalidFields(['limit' => $why]);
+            }
+        }
         $filters = array_diff_key($request->params, ['limit' => 1, 'page' => 1]);
         $ids = array_keys($all);
         $start = 0;

@@ -124,6 +124,7 @@ final readonly class InvoiceItems implements Endpoints
 
         $invoice = $item->invoice;
         $before = $invoice === null ? null : $this->events->snapshot($invoice);
+        [$amount, $discounts] = [$item->amount, $item->discounts];
         if ($costs !== null) {
             [$item->price, $item->quantity, $item->amount, $item->decimal] = $costs;
         }
@@ -138,6 +139,14 @@ final readonly class InvoiceItems implements Endpoints
         $invoice?->locate();
         if ($before !== null) {
             $this->events->changedFrom('invoice.updated', $before, $invoice);
+        }
+        // Checked in Stripe test mode on 2026-12-30.
+        foreach (array_keys(array_filter([
+            'invoiceitem.amount_changed' => $item->amount !== $amount,
+            'invoiceitem.discount_added' => array_filter($item->discounts, fn (Discount $one): bool => ! in_array($one, $discounts, true)) !== [],
+            'invoiceitem.discount_removed' => array_filter($discounts, fn (Discount $one): bool => ! in_array($one, $item->discounts, true)) !== [],
+        ])) as $type) {
+            $this->events->thin($type, $item);
         }
 
         return new Response(200, $item->toArray($version));

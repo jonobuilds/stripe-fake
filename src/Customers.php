@@ -39,14 +39,21 @@ final readonly class Customers implements Endpoints
         ];
     }
 
+    public function make(?string $account, ?Record $clock): Customer
+    {
+        $customer = new Customer($account, $clock);
+        $customer->taxIds = fn (): array => $this->taxIds->of($customer->id, $customer->account);
+        $customer->tax = $this->tax->of(...);
+        $customer->credits = $this->credits;
+
+        return $customer;
+    }
+
     /** @link https://docs.stripe.com/api/customers/create */
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
         $params = Parameters::read($request, $version, self::CREATE, [...self::MODELLED, 'cash_balance', 'payment_method', 'tax_id_data', 'test_clock']);
-        $customer = new Customer($request->account(), TestClocks::named($params->string('test_clock'), $this->library, $params, $request->account()));
-        $customer->taxIds = fn (): array => $this->taxIds->of($customer->id, $customer->account);
-        $customer->tax = $this->tax->of(...);
-        $customer->credits = $this->credits;
+        $customer = $this->make($request->account(), TestClocks::named($params->string('test_clock'), $this->library, $params, $request->account()));
         $given = $params->string('payment_method');
         $attached = [];
         if ($given !== null) {
@@ -104,11 +111,16 @@ final readonly class Customers implements Endpoints
         if ($this->cash->hasMoney($id, $customer->account)) {
             throw StripeError::refusedValue('This customer still has cash with Stripe, so it cannot be deleted. Refund it or use it first.'); // Checked in Stripe test mode on 2026-12-28.
         }
+        $this->remove($customer);
+
+        return new Response(200, $customer->toArray($version));
+    }
+
+    public function remove(Customer $customer): void
+    {
         $this->events->record('customer.deleted', $customer); // Stripe describes it as it was.
         $this->vault->delete($customer);
         $this->billing->customerDeleted($customer);
-
-        return new Response(200, $customer->toArray($version));
     }
 
     /** @link https://docs.stripe.com/api/customers/create#create_customer-cash_balance */
@@ -147,7 +159,7 @@ final readonly class Customers implements Endpoints
         [$businessName, $individualName] = [self::ownName($params, 'business_name', $customer->businessName), self::ownName($params, 'individual_name', $customer->individualName)];
         $settings = $this->details->ofCustomer($customer, $params);
         $prefix = $this->invoicePrefix($customer, $params);
-        $invoices = self::invoicesBefore($customer, $params);
+        $invoices = $this->invoicesBefore($customer, $params);
         if (! $isKnown && ! $params->has('name')) { // Only a new customer gets their name from it. Checked in Stripe test mode on 2026-12-30.
             $text['name'] = $businessName ?? $individualName;
         }
@@ -186,11 +198,11 @@ final readonly class Customers implements Endpoints
             return $customer->invoicePrefix;
         }
         if (preg_match('/^[A-Z0-9]{1,12}$/', $prefix) !== 1) {
-            throw StripeError::refusedValue('An invoice_prefix has 1 to 12 uppercase letters or digits.');
+            throw StripeError::refusedValue('Invoice number prefix must be 1–12 uppercase letters or numbers.');
         }
         foreach ($this->vault->customers($customer->account) as $other) {
             if ($other->id !== $customer->id && ! $other->isDeleted && $other->invoicePrefix() === $prefix) {
-                throw StripeError::refusedValue("Another customer has the invoice_prefix {$prefix} already.", 'invoice_prefix');
+                throw StripeError::refusedValue("This invoice number prefix is taken by customer: {$other->id}. Please enter a different prefix.", 'invoice_prefix');
             }
         }
 
@@ -202,17 +214,26 @@ final readonly class Customers implements Endpoints
      *
      * @link https://docs.stripe.com/api/customers/update#update_customer-next_invoice_sequence
      */
-    private static function invoicesBefore(Customer $customer, Parameters $params): int
+    private function invoicesBefore(Customer $customer, Parameters $params): int
     {
         if (! $params->has('next_invoice_sequence')) {
             return $customer->invoices;
         }
         $next = $params->string('next_invoice_sequence') ?? '';
-        if (preg_match('/^[0-9]{1,12}$/', $next) !== 1 || (int) $next < 1 || (int) $next > self::LARGEST_SEQUENCE) {
+        if ($next === '0') {
+            throw StripeError::rule('This value must be greater than or equal to 1.', 'next_invoice_sequence', 'parameter_invalid_integer');
+        }
+        if (preg_match('/^[0-9]{1,12}$/', $next) !== 1 || (int) $next > self::LARGEST_SEQUENCE) {
             throw StripeError::notAnInteger('next_invoice_sequence');
         }
+        $last = 0;
+        foreach ($this->billing->invoices($customer->account) as $invoice) {
+            if ($invoice->customer->id === $customer->id && $invoice->number !== null && str_starts_with($invoice->number, "{$customer->invoicePrefix()}-")) {
+                $last = max($last, (int) substr($invoice->number, strlen($customer->invoicePrefix()) + 1));
+            }
+        }
 
-        return (int) $next > $customer->invoices ? (int) $next - 1 : throw StripeError::refusedValue("The last invoice of this customer has the number {$customer->invoices}, so the next one needs a higher one.", 'next_invoice_sequence');
+        return (int) $next > $last ? (int) $next - 1 : throw StripeError::refusedValue("The last invoice of this customer has the number {$last}, so the next one needs a higher one.", 'next_invoice_sequence');
     }
 
     /**

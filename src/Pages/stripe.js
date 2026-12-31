@@ -753,7 +753,7 @@
     const NEEDED = {
         card: ['country', 'postal_code'], us_bank_account: ['name', 'email'], sepa_debit: ['name', 'email'], bacs_debit: ['name', 'email', 'line1', 'city', 'postal_code'], klarna: ['email', 'country'], p24: ['name', 'email'], eps: ['name'], bancontact: ['name'], ideal: ['name'],
         acss_debit: ['name', 'email'], au_becs_debit: ['name', 'email'], nz_bank_account: ['name', 'email'], afterpay_clearpay: ['name', 'email'], bizum: ['phone'], boleto: ['name', 'email', 'line1', 'city', 'state', 'postal_code', 'country'], kakao_pay: ['email'],
-        konbini: ['name', 'email'], mb_way: ['phone'], multibanco: ['email'], oxxo: ['name', 'email'], pix: ['name', 'email'], upi: ['name', 'line1', 'city', 'state', 'postal_code', 'country'],
+        konbini: ['name', 'email'], mb_way: ['phone'], multibanco: ['email'], oxxo: ['name', 'email'], payto: ['name'], pix: ['name', 'email'], upi: ['name', 'line1', 'city', 'state', 'postal_code', 'country'],
     };
     /** Where the customers of some of them live. */
     const HOMES = {bacs_debit: 'GB', boleto: 'BR', upi: 'IN'};
@@ -777,7 +777,7 @@
     const TEST_CARDS = [['4242 4242 4242 4242', 'Pays'], ['4000 0025 0000 3155', 'Asks to authenticate'], ['4000 0000 0000 0002', 'Is declined'], ['4000 0000 0000 9995', 'Has too little money']];
     const TEST_ACCOUNTS = {
         us_bank_account: {account: '000123456789', routing: '110000000'}, bacs_debit: {account: '00012345', routing: '108800'}, sepa_debit: {iban: 'DE89 3704 0044 0532 0130 00'}, acss_debit: {account: '000123456789', transit: '11000', institution: '000'},
-        au_becs_debit: {account: '000123456', bsb: '000000'}, nz_bank_account: {bank: '11', branch: '0000', account: '0000000', suffix: '010'},
+        au_becs_debit: {account: '000123456', bsb: '000000'}, nz_bank_account: {bank: '11', branch: '0000', account: '0000000', suffix: '010'}, payto: {pay_id: 'ada+succeed@example.com'},
     };
 
     class PaymentElement extends Element {
@@ -886,7 +886,7 @@
                 this._choose(this._active);
             }}), h('span', {}, text));
 
-            return [h('div', {role: 'radiogroup', 'aria-label': 'Saved payment methods', 'data-testid': 'saved-payment-methods'}, this._saved.map((method) => option(method.id, `${method.card.brand} •••• ${method.card.last4}, ${String(method.card.exp_month).padStart(2, '0')} / ${String(method.card.exp_year).slice(-2)}`)), option('', 'New payment method'))];
+            return [h('div', {role: 'radiogroup', 'aria-label': t('Saved payment methods'), 'data-testid': 'saved-payment-methods'}, this._saved.map((method) => option(method.id, `${method.card.brand} •••• ${method.card.last4}, ${String(method.card.exp_month).padStart(2, '0')} / ${String(method.card.exp_year).slice(-2)}`)), option('', t('New payment method')))];
         }
 
         _saveBox(about) {
@@ -951,6 +951,10 @@
                 fields.code = new Field({name: 'blikCode', id: 'payment-blikCodeInput', label: 'BLIK code', placeholder: '123456', inputmode: 'numeric', format: (text) => digits(text).slice(0, 6), check: (text) => (text.length < 6 ? validation('incomplete_blik_code', 'Your BLIK code is incomplete.') : null)});
                 nodes.push(fields.code.node);
             }
+            if (type === 'payto') {
+                fields.pay_id = new Field({name: 'payId', id: 'payment-payIdInput', label: 'PayID', placeholder: 'ada+succeed@example.com', check: (text) => (text.trim() === '' ? validation('incomplete_pay_id', 'Your PayID is incomplete.') : null)});
+                nodes.push(fields.pay_id.node);
+            }
             if (type === 'boleto' || type === 'pix') {
                 fields.tax_id = new Field({name: 'taxId', id: 'payment-taxIdInput', label: 'CPF or CNPJ', placeholder: '000.000.000-00', check: (text) => (digits(text).length < 11 ? validation('incomplete_tax_id', 'Your tax ID is incomplete.') : null)});
                 nodes.push(fields.tax_id.node);
@@ -1010,14 +1014,14 @@
             };
             const year = String(new Date().getFullYear() + 3).slice(2);
             if (type === 'card') {
-                return h('details', {}, h('summary', {}, 'Fill in a test card'), h('div', {class: 'cards'}, TEST_CARDS.map(([number, what]) => h('button', {type: 'button', onclick: fill({number, expiry: `12${year}`, cvc: '123', ...(fields.postal_code?.isShown && !fields.postal_code.value ? {postal_code: '12345'} : {})})}, h('span', {}, what), h('span', {}, number)))));
+                return h('details', {}, h('summary', {}, t('Fill in a test card')), h('div', {class: 'cards'}, TEST_CARDS.map(([number, what]) => h('button', {type: 'button', onclick: fill({number, expiry: `12${year}`, cvc: '123', ...(fields.postal_code?.isShown && !fields.postal_code.value ? {postal_code: '12345'} : {})})}, h('span', {}, t(what)), h('span', {dir: 'ltr'}, number)))));
             }
             if (!TEST_ACCOUNTS[type]) {
                 return null;
             }
-            const {account, iban} = TEST_ACCOUNTS[type];
+            const {account, iban, pay_id: payId} = TEST_ACCOUNTS[type];
 
-            return h('details', {}, h('summary', {}, 'Fill in a test account'), h('div', {class: 'cards'}, h('button', {type: 'button', onclick: fill(TEST_ACCOUNTS[type])}, h('span', {}, 'Its money comes later'), h('span', {}, iban ?? account))));
+            return h('details', {}, h('summary', {}, t('Fill in a test account')), h('div', {class: 'cards'}, h('button', {type: 'button', onclick: fill(TEST_ACCOUNTS[type])}, h('span', {}, t('Its money comes later')), h('span', {dir: 'ltr'}, iban ?? payId ?? account))));
         }
 
         _state() {
@@ -1080,6 +1084,7 @@
                 au_becs_debit: () => ({bsb_number: map.bsb.value, account_number: map.account.value}),
                 nz_bank_account: () => ({bank_code: map.bank.value, branch_code: map.branch.value, account_number: map.account.value, suffix: map.suffix.value}),
                 fpx: () => ({bank: map.bank.value}),
+                payto: () => ({pay_id: map.pay_id.value.trim()}),
                 boleto: () => ({tax_id: map.tax_id.value}),
                 pix: () => ({tax_id: map.tax_id.value}),
             }[this._active]?.() ?? {};
@@ -2518,7 +2523,7 @@
 
     /** Whose code, voucher or app each next_action is for. */
     const ACTIONS = {
-        blik: 'blik', boleto: 'boleto', cashapp: 'cashapp', konbini: 'konbini', mb_way: 'mb_way', multibanco: 'multibanco', oxxo: 'oxxo', paynow: 'paynow', pix: 'pix', promptpay: 'promptpay', swish: 'swish', upi: 'upi', wechat_pay: 'wechat_pay',
+        blik: 'blik', boleto: 'boleto', cashapp: 'cashapp', konbini: 'konbini', mb_way: 'mb_way', multibanco: 'multibanco', oxxo: 'oxxo', paynow: 'paynow', payto: 'payto', pix: 'pix', promptpay: 'promptpay', swish: 'swish', upi: 'upi', wechat_pay: 'wechat_pay',
     };
 
     /** The functions for one way to pay, such as confirmIdealPayment, and what Stripe calls it. */

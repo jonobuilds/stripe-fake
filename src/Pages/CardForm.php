@@ -74,10 +74,10 @@ final class CardForm
     public static function approve(string $method, string $what, string $hidden = '', bool $takesMoney = true): Answer
     {
         $isCard = ! RedirectMethods::isKnown($method);
-        $by = $isCard ? 'the bank' : self::nameOf($method);
+        $by = self::nameOf($method);
 
         return Html::page('Approve', '<div class="box"><h1>'.Html::e($isCard ? Words::in('Authenticate your card') : Words::in($takesMoney ? 'Pay with {name}' : 'Save {name} for later payments', ['name' => $by])).'</h1><p>'.Html::e($what).'</p>'
-            .'<p class="soft">Here the page of '.Html::e($by).' would open. Choose what the customer does there.</p>'
+            .'<p class="soft">'.($isCard ? Html::in('Here the page of the bank would open.') : Html::in('Here the page of {name} would open.', ['name' => $by])).' '.Html::in('Choose what the customer does there.').'</p>'
             ."<form method=\"post\">{$hidden}<div class=\"actions\"><button class=\"main\" name=\"do\" value=\"approve\">".Html::e(Words::in('Approve')).'</button><button name="do" value="refuse">'.Html::e(Words::in('Refuse')).'</button></div></form></div>', isNarrow: true);
     }
 

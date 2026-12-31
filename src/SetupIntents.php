@@ -237,6 +237,7 @@ final class SetupIntents implements Endpoints
         $method = $this->vault->card($setup->paymentMethod);
         $setup->fail($error, $method);
         $this->note($setup, 'failed', $method);
+        $this->agreed($setup, $method);
         $this->events->setup($setup);
         $this->billing->setupChanged($setup);
     }
@@ -299,11 +300,16 @@ final class SetupIntents implements Endpoints
         $setup->types = $setup->types->including($method->type());
         $setup->paymentMethod = $method->id;
         $setup->status = 'requires_confirmation';
+        if ($method->type() === 'payto') { // Its event is earlier than the attempt. Checked in Stripe test mode on 2026-12-30.
+            $this->events->record('setup_intent.created', $setup);
+        }
         if ($method->type() !== 'paypal') {
             $setup->start();
             $setup->fail(self::MISSING_MANDATE, $method);
         }
-        $this->events->record('setup_intent.created', $setup);
+        if ($method->type() !== 'payto') {
+            $this->events->record('setup_intent.created', $setup);
+        }
         if ($method->type() !== 'paypal') {
             $this->note($setup, 'failed', $method);
             $this->events->setup($setup);
@@ -486,7 +492,15 @@ final class SetupIntents implements Endpoints
         } else {
             $this->succeed($setup);
         }
+        $this->agreed($setup, $card);
         $this->announce($setup);
+    }
+
+    private function agreed(SetupIntent $setup, ?PaymentMethod $method): void
+    {
+        if ($method?->type() === 'payto' && $setup->mandate !== null) {
+            $this->events->mandateChanged($setup->mandate, 'pending');
+        }
     }
 
     /** "The SetupIntent's payment method will be attached to the Customer on successful setup." */
@@ -505,6 +519,7 @@ final class SetupIntents implements Endpoints
         if ($method !== null) {
             $method->isApproved = true;
             $method->mandate = $setup->mandate;
+            $method->mandateSince = Clock::now();
             $method->mandateLimit = RedirectMethods::limit($method->type(), $setup->types->wantedFor($method->type()));
             $method->isMandateFixed = RedirectMethods::isFixed($method->type(), $setup->types->wantedFor($method->type()));
         }
