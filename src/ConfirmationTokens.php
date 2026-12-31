@@ -93,6 +93,9 @@ final readonly class ConfirmationTokens implements Endpoints
             throw StripeError::rule("The confirmation token {$id} was used already.", code: "{$kind}_confirmation_token_invalid");
         }
 
+        if (Clock::now() >= $token->number('expires_at')) { // https://docs.stripe.com/api/confirmation_tokens/object#confirmation_token_object-expires_at
+            throw StripeError::rule("The confirmation token {$id} has expired. It can be used for ".self::HOURS.' hours.', code: "{$kind}_confirmation_token_invalid");
+        }
         if ($kind === 'setup_intent' && ($token->text('setup_future_usage') ?? '') !== $usage) {
             // The customer has to agree to it in the browser. Checked in Stripe test mode on 2026-12-30.
             throw StripeError::rule("The confirmation token {$id} was made without the setup_future_usage of the SetupIntent.", 'setup_future_usage');

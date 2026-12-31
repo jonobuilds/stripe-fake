@@ -91,13 +91,13 @@ final class NextAction
     }
 
     /**
-     * When a voucher can no longer be paid, or null when the customer has none.
+     * When a voucher or a QR code of Pix can no longer be paid, or null when the customer has none.
      *
      * @param  array<string, mixed>|null  $action
      */
     public static function voucherEnds(?array $action): ?int
     {
-        foreach (['boleto_display_details' => 'expires_at', 'konbini_display_details' => 'expires_at', 'multibanco_display_details' => 'expires_at', 'oxxo_display_details' => 'expires_after'] as $type => $name) {
+        foreach (['boleto_display_details' => 'expires_at', 'konbini_display_details' => 'expires_at', 'multibanco_display_details' => 'expires_at', 'oxxo_display_details' => 'expires_after', 'pix_display_qr_code' => 'expires_at'] as $type => $name) {
             $details = $action[$type] ?? null;
             if (is_array($details) && is_int($details[$name] ?? null)) {
                 return $details[$name];

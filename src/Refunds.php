@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 
 /**
@@ -138,6 +139,9 @@ final class Refunds implements Deadlines, Endpoints
     /** The customer held the card that paid against the reader. */
     public function giveOnReader(PendingRefund $pending): Refund
     {
+        if ($pending->amount > $this->taken($pending->payment) - $this->total($pending->payment)) { // Another reader gave it back in the meantime.
+            throw new StripeFakeException("The payment {$pending->payment->id} was refunded in the meantime, so this reader cannot give {$pending->amount} back. Cancel the action of the reader.");
+        }
         $refund = new Refund($pending->payment, $pending->amount, null, $pending->metadata);
         $this->give($refund, $pending->isReversing, $pending->isRefundingFee);
 
@@ -422,9 +426,20 @@ final class Refunds implements Deadlines, Endpoints
         return match (true) {
             $id !== null && $charge !== null => throw StripeError::twoRefundTargets(),
             $id !== null => $this->payments->named($id, $request->account()) ?? throw StripeError::noSuchRefundTarget('payment_intent', $id),
-            $charge !== null => $this->payments->withCharge($charge, $request->account()) ?? throw StripeError::noSuchRefundTarget('charge', $charge),
+            $charge !== null => $this->paidBy($charge, $request->account()),
             default => throw StripeError::missingRefundTarget(),
         };
+    }
+
+    /** The payment of a charge that took money. One that was declined before it has nothing to refund. Checked in Stripe test mode on 2026-12-31. */
+    private function paidBy(string $charge, ?string $account): PaymentIntent
+    {
+        $payment = $this->payments->withCharge($charge, $account) ?? throw StripeError::noSuchRefundTarget('charge', $charge);
+        if ($payment->latestCharge?->id !== $charge && $payment->charges[$charge]->status() === 'failed') {
+            throw StripeError::rule("This PaymentIntent ({$payment->id}) does not have a successful charge to refund.");
+        }
+
+        return $payment;
     }
 
     /**
@@ -449,6 +464,10 @@ final class Refunds implements Deadlines, Endpoints
 
         if (! RedirectMethods::isRefundable($payment->latestCharge?->type() ?? PaymentTypes::CARD)) {
             throw StripeError::rule("A payment by {$payment->latestCharge?->type()} cannot be refunded.");
+        }
+        $days = RedirectMethods::refundableFor($payment->latestCharge?->type() ?? PaymentTypes::CARD);
+        if ($days !== null && $payment->latestCharge !== null && Clock::now() > $payment->latestCharge->created + $days * 86400) {
+            throw StripeError::rule("A payment by {$payment->latestCharge->type()} can only be refunded within {$days} days.");
         }
         // Also for money that was never refunded. Checked in Stripe test mode on 2026-12-30.
         foreach ($this->made() as $refund) {

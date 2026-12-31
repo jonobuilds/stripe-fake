@@ -65,6 +65,12 @@ final readonly class Basket
         ];
     }
 
+    /** @return array<string, mixed> What else a line shows, such as its metadata. */
+    public function extrasOf(InvoiceLine $line): array
+    {
+        return $this->extras[$line->id] ?? [];
+    }
+
     /** @return list<array<string, mixed>> */
     public function shippingTaxes(): array
     {
@@ -84,6 +90,7 @@ final readonly class Basket
                 $lines[] = $line;
             } elseif ($keepsFree) {
                 $free = new InvoiceItem($line->item->customer, $line->item->price, $line->item->quantity, 0, $line->item->account);
+                $free->isInTrial = true;
                 $free->description = $line->item->description;
                 $free->taxRates = $line->item->taxRates;
                 $free->discounts = $line->item->discounts;
@@ -163,9 +170,8 @@ final readonly class Basket
                 $lines[] = $line;
             } elseif ($quantity > 0 && $line->item instanceof InvoiceItem) {
                 $item = clone $line->item;
-                $isFree = $item->amount === 0 && $item->price->total($item->quantity) !== 0; // In a trial.
                 $item->quantity = $quantity;
-                $item->amount = $isFree ? 0 : $item->price->total($quantity);
+                $item->amount = $item->isInTrial ? 0 : $item->price->total($quantity);
                 $lines[] = InvoiceLine::ofItem($item, $line->id);
             }
         }
@@ -238,9 +244,8 @@ final readonly class Basket
         $lines = array_map(function (InvoiceLine $line) use ($currency): InvoiceLine {
             $item = clone $line->item;
             assert($item instanceof InvoiceItem);
-            $isFree = $item->amount === 0 && $item->price->total($item->quantity) !== 0;
             $item->price = $item->price->in($currency) ?? $item->price;
-            $item->amount = $isFree ? 0 : $item->price->custom['preset'] ?? $item->price->total($item->quantity);
+            $item->amount = $item->isInTrial ? 0 : $item->price->custom['preset'] ?? $item->price->total($item->quantity);
 
             return InvoiceLine::ofItem($item, $line->id);
         }, $this->lines);

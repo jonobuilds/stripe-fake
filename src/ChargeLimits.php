@@ -55,6 +55,9 @@ final class ChargeLimits
     /** Those with a thousand of the smaller unit. */
     private const THOUSANDS = ['bhd', 'jod', 'kwd', 'omr', 'tnd'];
 
+    /** Those that lost their smaller unit, which Stripe still counts in hundredths. Checked in Stripe test mode on 2026-12-31. */
+    private const ROUND = ['isk', 'ugx'];
+
     /** How many decimals an amount in this currency can have, or null when Stripe does not take the currency. */
     public static function decimals(string $currency): ?int
     {
@@ -92,6 +95,9 @@ final class ChargeLimits
     /** Refuses what Stripe does not charge. */
     public static function ensure(int $amount, string $currency, ?string $param = null): void
     {
+        if (in_array($currency, self::ROUND, true) && $amount % 100 !== 0) {
+            throw StripeError::refusedValue('Invalid amount. Currency '.strtoupper($currency).' has become effectively zero-decimal and charged amounts must be evenly divisible by 100. See https://stripe.com/docs/currencies#zero-decimal for more information.');
+        }
         if (self::isTooSmall($amount, $currency) && AccountSettings::current()->settlement->rate($currency) !== null) { // Checked in Stripe test mode on 2026-12-30.
             $into = AccountSettings::current()->settlement->currency();
 

@@ -551,7 +551,7 @@ final class StripeError extends Exception
     /** @link https://docs.stripe.com/error-codes#email-invalid */
     public static function invalidEmail(string $email, string $param): self
     {
-        return self::invalidRequest(400, 'email_invalid', "Invalid email address: {$email}.", $param);
+        return self::invalidRequest(400, 'email_invalid', "Invalid email address: {$email}", $param);
     }
 
     /** Identity takes http too, and Financial Connections only https. Checked in Stripe test mode on 2026-12-30. */

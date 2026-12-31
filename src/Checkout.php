@@ -153,6 +153,7 @@ final class Checkout implements Deadlines, Endpoints
         $cart = new Cart($given, ($shipping === [] ? $basket : $basket->sentWith($shipping[0]))->taxed($tax), $version, CheckoutMethods::read($given, $request, $version, $this->offers, is_string($mode) ? $mode : '', $mode === 'setup' ? null : $basket->currency()));
         if ($cart->basket->custom() === null || $cart->basket->subtotal() > 0) { // The customer still has to choose what to pay.
             ChargeLimits::ensureTotal($cart->basket->total(), $cart->basket->currency(), $mode === 'subscription');
+            $cart->methods = $mode === 'payment' && $cart->basket->total() > 0 ? $cart->methods->forAmount($cart->basket->total(), $cart->basket->currency()) : $cart->methods;
             if ($terms->amount !== null && $terms->amount > $cart->basket->total()) {
                 throw StripeError::rule('The transfer_data[amount] of a Checkout Session cannot be more than its total.'); // Checked in Stripe test mode on 2026-12-29.
             }
@@ -775,6 +776,10 @@ final class Checkout implements Deadlines, Endpoints
         if (PaymentTypes::isSwitchedOff($type)) {
             throw new StripeFakeException("The page of the Checkout Session {$session->id} does not have the payment method type {$type}, because the test switched it off.");
         }
+        $limit = $session->text('mode') === 'payment' ? RedirectMethods::outsideLimits($type, $cart->basket->total(), $cart->basket->currency()) : null;
+        if ($limit !== null) {
+            throw new StripeFakeException("The page of the Checkout Session {$session->id} does not offer {$type}: {$limit->getMessage()}");
+        }
         if (! $cart->methods->offer($type)) {
             throw new StripeFakeException("The page of the Checkout Session {$session->id} does not have the payment method type {$type}. It has ".implode(', ', $cart->methods->types->types).'.');
         }
@@ -1090,6 +1095,7 @@ final class Checkout implements Deadlines, Endpoints
         }
         $payment->paymentMethod = $card->id;
         $payment->types = $payment->types->including($card->type());
+        $this->payments->lastAttempted = $payment;
         $this->charge($payment, $card, $session);
         if ($invoice !== null) {
             $payment->invoice = $invoice;

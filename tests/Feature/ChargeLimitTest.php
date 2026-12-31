@@ -111,7 +111,7 @@ it('refuses a payment that is too large', function () {
 });
 
 it('knows no smallest payment in a currency for which Stripe gives none', function () {
-    expect(stripe()->paymentIntents->create(['amount' => 1, 'currency' => 'isk'])->amount)->toBe(1);
+    expect(stripe()->paymentIntents->create(['amount' => 100, 'currency' => 'isk'])->amount)->toBe(100);
 });
 
 it('says what Stripe says about a payment of nothing', function () {

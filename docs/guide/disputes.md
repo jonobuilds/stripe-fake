@@ -84,7 +84,7 @@ Stripe's two rules about scores are always on, so `pm_card_radarBlock` is blocke
 
 ### What Radar knows
 
-The fake knows the card, the customer, the amounts and the metadata. It cannot know a risk score, or where an IP address is. If a rule asks for that, the test stops and says so. Give it before the payment:
+The fake knows the card, the customer, the amounts and the metadata. A payment has a risk score of 20, or of 70 or 80 with a test card such as `pm_card_riskLevelElevated` or `pm_card_riskLevelHighest`. It cannot know where an IP address is, or a score such as `:fraudulent_dispute_score:`. If a rule asks for that, the test stops and says so. Give it before the payment:
 
 ```php
 $stripe->radarSees(['risk_score' => 80, 'ip_country' => 'BR']);

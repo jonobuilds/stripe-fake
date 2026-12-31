@@ -395,10 +395,13 @@ final readonly class Disputes implements Deadlines, Endpoints
     {
         $given = Input::read($request, $version, 'POST '.self::PATH.'/{id}');
         $dispute = $this->find('dispute', $id, $request, 'dispute');
-        if (in_array($dispute->text('status'), ['won', 'lost', 'warning_closed'], true) && isset($given['evidence'])) {
-            throw StripeError::rule("The dispute {$id} is closed, so it takes no more evidence.");
-        }
+        $isClosed = in_array($dispute->text('status'), ['won', 'lost', 'warning_closed'], true);
         $isSubmitted = ($given['submit'] ?? isset($given['evidence'])) === true;
+        // Without any evidence, it leaves a closed one as it is. Checked in Stripe test mode on 2026-12-31.
+        if ($isClosed && (isset($given['evidence']) || ($isSubmitted && ($dispute->map('evidence_details')['has_evidence'] ?? false) === true))) {
+            throw StripeError::rule('This dispute is already closed');
+        }
+        $isSubmitted = $isSubmitted && ! $isClosed;
         $before = clone $dispute;
         $dispute->values = Input::merge($dispute->values, array_diff_key($given, ['submit' => 1]));
         $evidence = $dispute->map('evidence');

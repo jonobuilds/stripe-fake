@@ -105,6 +105,28 @@ final readonly class PaymentTypes
         return new self(array_values(array_diff($types, $gone)), $this->namedBy, $this->wanted, $this->allowed, $excluded, $this->configuration);
     }
 
+    /**
+     * Without those that do not take the amount, when the request leaves the choice to Stripe. Checked in Stripe test mode on 2026-12-31.
+     *
+     * @param  bool  $isPage  Whether they are for a page, which leaves them out whatever the request says.
+     */
+    public function forAmount(int $amount, string $currency, bool $isPage = false): self
+    {
+        $isChoice = $this->namedBy === 'allowed_payment_method_types';
+        $all = $isChoice && $this->allowed !== null ? array_values(array_filter($this->allowed, fn (string $type): bool => ! self::isSwitchedOff($type))) : $this->types;
+        $left = array_values(array_filter($all, fn (string $type): bool => RedirectMethods::outsideLimits($type, $amount, $currency) === null));
+        if ($this->namedBy !== null && ($left === [] || ($this->namedBy === 'payment_method_types' && ! $isPage))) {
+            foreach ($all as $type) {
+                $error = RedirectMethods::outsideLimits($type, $amount, $currency);
+                if ($error !== null) {
+                    throw $isPage && $isChoice ? StripeError::allTypesSwitchedOff($this->namedBy) : $error;
+                }
+            }
+        }
+
+        return new self($left === [] ? $this->types : $left, $this->namedBy, $this->wanted, $this->allowed, $this->excluded, $this->configuration);
+    }
+
     /** With one more thing that a request wants from a type. */
     public function wanting(string $type, string $option, mixed $value): self
     {

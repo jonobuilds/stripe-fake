@@ -177,6 +177,13 @@ final readonly class Browser
         if (RedirectMethods::isRefused($chosen)) {
             throw new StripeFakeException("Stripe has discontinued {$chosen}, so the customer cannot pay with it any more.");
         }
+        if (($payment->automaticPaymentMethods['allow_redirects'] ?? null) === 'never' && RedirectMethods::isKnown($chosen) && $chosen !== RedirectMethods::LINK && RedirectMethods::needsReturnUrl($chosen)) {
+            throw new StripeFakeException("The customer cannot pay {$this->id} with {$chosen}, which sends them to another page, because the payment has automatic_payment_methods[allow_redirects]=never.");
+        }
+        $limit = RedirectMethods::outsideLimits($chosen, $payment->amount, $payment->currency);
+        if ($limit !== null) {
+            throw new StripeFakeException("The customer cannot pay {$this->id} with {$chosen}. {$limit->getMessage()}");
+        }
         try {
             $this->payments->useMethod($payment, $method);
         } catch (StripeError $error) {

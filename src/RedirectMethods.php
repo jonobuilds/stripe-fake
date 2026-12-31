@@ -79,6 +79,50 @@ final class RedirectMethods
         'zip' => ['aud', 'usd'],
     ];
 
+    /**
+     * The least and the most that one payment can be, by currency. Checked in Stripe test mode on 2026-12-30 and 2026-12-31, except boleto,
+     * which follows the documentation. The limit of Pix is in dollars, so it is not here.
+     */
+    private const LIMITS = [
+        'affirm' => ['usd' => [3500, 3_000_000]],
+        'afterpay_clearpay' => ['aud' => [100, 2_000_000], 'gbp' => [100, 120_000], 'usd' => [100, 400_000]],
+        'alipay' => ['usd' => [null, 99_999_999]],
+        'alma' => ['eur' => [5000, 500_000]],
+        'amazon_pay' => ['usd' => [null, 99_999_999]],
+        'bizum' => ['eur' => [50, 500_000]],
+        'blik' => ['pln' => [null, 99_999_999]],
+        'boleto' => ['brl' => [500, 4_999_999]],
+        'cashapp' => ['usd' => [null, 99_999_999]],
+        'crypto' => ['usd' => [null, 1_000_000]],
+        'eps' => ['eur' => [100, null]],
+        'konbini' => ['jpy' => [120, 300_000]],
+        'kr_card' => ['krw' => [null, 99_999_999]],
+        'link' => ['usd' => [null, 99_999_999]],
+        'mb_way' => ['eur' => [50, 500_000]],
+        'multibanco' => ['eur' => [null, 9_999_900]],
+        'naver_pay' => ['krw' => [null, 99_999_999]],
+        'oxxo' => ['mxn' => [null, 1_000_000]],
+        'p24' => ['eur' => [null, 99_999_999], 'pln' => [null, 99_999_999]],
+        'pay_by_bank' => ['eur' => [null, 1_000_000], 'gbp' => [null, 1_000_000]],
+        'payco' => ['krw' => [null, 99_999_999]],
+        'paynow' => ['sgd' => [null, 20_000_000]],
+        'paypal' => ['usd' => [null, 99_999_999]],
+        'paypay' => ['jpy' => [null, 1_000_000]],
+        'revolut_pay' => ['gbp' => [null, 99_999_999]],
+        'samsung_pay' => ['krw' => [null, 99_999_999]],
+        'scalapay' => ['eur' => [500, 499_999]],
+        'sunbit' => ['usd' => [6000, 1_999_999]],
+        'twint' => ['chf' => [null, 500_000]],
+        'upi' => ['inr' => [100, 10_000_000]],
+        'wechat_pay' => ['usd' => [null, 99_999_999]],
+        'zip' => ['aud' => [null, 5_000_000], 'usd' => [3500, 150_000]],
+    ];
+
+    /** The days within which a payment can be refunded, as the documentation of each method says. */
+    private const REFUNDABLE = [
+        'affirm' => 120, 'afterpay_clearpay' => 120, 'alma' => 180, 'billie' => 365, 'cashapp' => 90, 'grabpay' => 90, 'p24' => 180, 'satispay' => 180, 'sunbit' => 180, 'twint' => 180, 'wechat_pay' => 180,
+    ];
+
     /** Link can only be used on a page of Stripe or with Stripe.js. */
     public const LINK = 'link';
 
@@ -389,6 +433,16 @@ final class RedirectMethods
         return ! in_array($type, ['boleto', 'oxxo'], true);
     }
 
+    /**
+     * For how many days after the payment the money can go back, or null when it always can.
+     *
+     * @link https://docs.stripe.com/payments/payment-methods/payment-method-support#additional-api-supportability
+     */
+    public static function refundableFor(string $type): ?int
+    {
+        return self::REFUNDABLE[$type] ?? null;
+    }
+
     /** Whether the customer takes a voucher away, and pays it within some days. */
     public static function isVoucher(string $type): bool
     {
@@ -467,13 +521,26 @@ final class RedirectMethods
         }
     }
 
-    /** What one payment may take: "between 120 JPY and 300,000 JPY". Checked in Stripe test mode on 2026-12-30. */
-    public static function ensureAmount(string $type, int $amount): void
+    /** What one payment may take, or null when the limits of the method allow the amount. */
+    public static function outsideLimits(string $type, int $amount, string $currency): ?StripeError
     {
-        if ($type === 'konbini' && ($amount < 120 || $amount > 300_000)) {
-            throw $amount < 120
-                ? StripeError::outsideLimits('amount_too_small', 'Amount must be no less than 120 JPY', 'amount')
-                : StripeError::outsideLimits('amount_too_large', 'Amount must be no more than 300,000 JPY', 'amount');
+        [$least, $most] = self::LIMITS[$type][$currency] ?? [null, null];
+        $spoken = fn (int $limit): string => number_format($limit / 10 ** ChargeLimits::places($currency), ChargeLimits::places($currency)).' '.strtoupper($currency).($type === 'affirm' ? ' for Affirm payments.' : '');
+
+        return match (true) {
+            $least !== null && $amount < $least => StripeError::outsideLimits('amount_too_small', "Amount must be no less than {$spoken($least)}", 'amount'),
+            $most !== null && $amount > $most => $type === 'oxxo'
+                ? StripeError::refusedValue('Invalid parameter amount. Amount must be at most $10,000.00 MXN.', 'amount')
+                : StripeError::outsideLimits('amount_too_large', "Amount must be no more than {$spoken($most)}", 'amount'),
+            default => null,
+        };
+    }
+
+    public static function ensureAmount(string $type, int $amount, string $currency): void
+    {
+        $error = self::outsideLimits($type, $amount, $currency);
+        if ($error !== null) {
+            throw $error;
         }
     }
 
@@ -487,7 +554,7 @@ final class RedirectMethods
     public static function refusal(PaymentMethod $method): array
     {
         $type = $method->type();
-        if (self::isVoucher($type) || $type === 'paynow') { // Checked in Stripe test mode on 2026-12-30 with multibanco, konbini and paynow.
+        if (self::isVoucher($type) || in_array($type, ['paynow', 'pix'], true)) { // Checked in Stripe test mode on 2026-12-30 with multibanco, konbini and paynow.
             $code = 'payment_intent_payment_attempt_expired';
 
             return ['type' => 'card_error', 'code' => $code, 'message' => self::MESSAGES[$code], 'payment_method_type' => $type];

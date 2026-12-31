@@ -312,6 +312,7 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
             if ($isBelowV2) {
                 return $endpoint($version);
             }
+            RequestLimits::ensure($request);
             $asked = $request;
             $translated = $this->older?->translate($request) ?? $request;
             $translated = $request->account() === null ? $this->customers?->translate($translated, $version) ?? $translated : $translated;
