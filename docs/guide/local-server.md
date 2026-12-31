@@ -27,7 +27,7 @@ npx stripe-fake
 Windows needs an x64 processor and version 0.3.0 or later of the npm package. A Mac needs macOS 13 or later, and one with an Intel processor needs version 0.4.0 or later of the npm package.
 :::
 
-What says 0.15.0 in this documentation needs version 0.6.0 or later of the npm package.
+What says 0.16.0 in this documentation needs version 0.7.0 or later of the npm package, and what says 0.15.0 needs 0.6.0.
 
 It also comes with the Composer package, which needs PHP 8.3 or later:
 
@@ -84,7 +84,7 @@ To do the same by hand, use the [control panel](/guide/control-panel). The answe
 
 ## Your own products and prices <Badge type="info" text="Since 0.16.0" /> {#your-own-products-and-prices}
 
-Copy your products and prices from a Stripe sandbox, and the price IDs in your application's settings work with the server. This needs a version of the npm package after 0.6.0. Only the first command needs the secret key of your sandbox:
+Copy your products and prices from a Stripe sandbox, and the price IDs in your application's settings work with the server. This needs version 0.7.0 or later of the npm package. Only the first command needs the secret key of your sandbox:
 
 ```bash
 read -rs STRIPE_SECRET_KEY && export STRIPE_SECRET_KEY

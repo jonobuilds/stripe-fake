@@ -12,7 +12,7 @@ Your application hears from Stripe through webhooks, and most of them come when 
 
 ## Opening the panel
 
-Start the server, and open its address in your browser:
+Start the server, and open its address in your browser. This needs version 0.7.0 or later of the npm package:
 
 ```bash
 npx stripe-fake --forward-to=http://localhost:3000/stripe/webhook

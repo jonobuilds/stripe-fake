@@ -161,7 +161,7 @@ test.each(['renewal', 'failed_renewal', 'cancellation', 'refund', 'dispute'])('a
 
 `access` is `null` when you decide, and `choice` then names what about. For a subscription with a trial, add the stories `trial`, `cancelled_trial` and `unpaid_trial`. Begin each story with a new key, or at least a new customer.
 
-This needs a version of the npm package that comes with stripe-fake 0.16.0 or later.
+This needs version 0.7.0 or later of the npm package.
 
 ## What it needs
 

@@ -1,37 +1,109 @@
 ---
-description: Update your tests from stripe-fake 0.14 to 0.15, with the changes that are likely to matter first.
+description: Update your tests from stripe-fake 0.15 to 0.16, with the changes that are likely to matter first.
 ---
 
 # Upgrade guide
 
-This page is about the step from 0.14 to 0.15. It begins with the changes that most tests can meet. For an older version, read "Answers that are different" of each release since yours in the [changelog](/reference/changelog).
+This page is about the step from 0.15 to 0.16. It begins with the changes that most tests can meet. Coming from 0.14? Also read [the step to 0.15](#upgrade-0-15) below. For an older version, read "Answers that are different" of each release since yours in the [changelog](/reference/changelog).
 
 Your application needs no change, because it talks to Stripe and not to the fake. Only tests can need one, where the fake now answers as Stripe does and did not before.
 
 ## High impact changes
 
 - [Updating the package](#updating-the-package)
-- [Refunds for fraud block the card](#refunds-for-fraud-block-the-card)
-- [Tests that count all events](#tests-that-count-all-events)
 
 ## Medium impact changes
 
-- [Connected accounts that your application makes](#connected-accounts-that-your-application-makes)
-- [Cards from India](#cards-from-india)
-- [Lists leave out customers with a test clock](#lists-leave-out-customers-with-a-test-clock)
-- [PayTo needs a test PayID](#payto-needs-a-test-payid)
-- [Purchases and disputes in Issuing](#purchases-and-disputes-in-issuing)
-- [Outbound payments in Treasury](#outbound-payments-in-treasury)
+- [Invoices with more than ten lines](#invoices-with-more-than-ten-lines)
 
 ## Low impact changes
 
-- [Card tokens for customers](#card-tokens-for-customers)
-- [Statement descriptors](#statement-descriptors)
+- [Tests that compare a whole object](#tests-that-compare-a-whole-object)
+- [Customers with more than five tax IDs](#customers-with-more-than-five-tax-ids)
+- [Older cards that expire](#older-cards-that-expire)
+- [Splash screens in Terminal](#splash-screens-in-terminal)
+- [The address of the local server](#the-address-of-the-local-server)
 - [Everything else](#everything-else)
+
+## Upgrading to 0.16 from 0.15 {#upgrade-0-16}
+
+### Updating the package
+
+**Likelihood of impact: high**
+
+Until 1.0, Composer does not go from 0.15 to 0.16 by itself. Ask for the new version, then run your tests:
+
+```bash
+composer require --dev jonobuilds/stripe-fake:^0.16
+```
+
+If you use the [local server](/guide/local-server) from npm, version 0.7.0 is the one with these changes:
+
+```bash
+npm install --save-dev stripe-fake@^0.7
+```
+
+The Rust crate has not changed.
+
+### Invoices with more than ten lines
+
+**Likelihood of impact: medium**
+
+As at Stripe, a list inside an object has ten entries at most, and `has_more` is true when there are others. The fake used to give all of them. Ask for the lines themselves to get the rest:
+
+```php
+$invoice = $client->invoices->retrieve($invoice->id);
+
+expect($invoice->lines->data)->toHaveCount(12); // [!code --]
+
+$lines = $client->invoices->allLines($invoice->id, ['limit' => 100]); // [!code ++]
+
+expect($lines->data)->toHaveCount(12); // [!code ++]
+```
+
+If your application reads `lines->data` and expects every line, this is a mistake that it also has with Stripe. Use `allLines()` with `autoPagingIterator()` there.
+
+### Tests that compare a whole object
+
+**Likelihood of impact: low**
+
+Payments, setups, Checkout Sessions and invoice payments have more of the fields that Stripe gives, such as `managed_payments`. A snapshot of a whole object changes. Compare the fields that your test is about, or make the snapshot again.
+
+### Customers with more than five tax IDs
+
+**Likelihood of impact: low**
+
+Stripe allows five tax IDs for a customer. The sixth is now refused, also in `tax_id_data` when the customer is created.
+
+### Older cards that expire
+
+**Likelihood of impact: low**
+
+When time passes the start of the month in which a card expires, Stripe sends `customer.source.expiring`. That is only for [cards that a customer has as a source](/guide/saved-cards#older-cards-and-bank-accounts), not for payment methods. A test that counts all events over several years sees one more.
+
+### Splash screens in Terminal
+
+**Likelihood of impact: low**
+
+The `splashscreen` of a configuration has to be a file that exists. Upload one first, with the purpose `terminal_reader_splashscreen`.
+
+### The address of the local server
+
+**Likelihood of impact: low**
+
+`GET /` without a key opens the [control panel](/guide/control-panel). It answered 401 before. To see whether the server runs, ask for `/_fake/health`.
+
+The `url` of a file begins with the name that your program used for the server, such as `http://localhost:12111`. It was always `http://127.0.0.1:12111`.
+
+### Everything else
+
+**Likelihood of impact: low**
+
+The rest concerns details that few tests read, such as the text of single errors. The changelog lists [every answer that is different](/reference/changelog#v0-16-0), by area.
 
 ## Upgrading to 0.15 from 0.14 {#upgrade-0-15}
 
-### Updating the package
+### Updating to 0.15
 
 **Likelihood of impact: high**
 
@@ -213,7 +285,7 @@ $client->customers->create(['source' => 'tok_visa']);
 
 A statement descriptor that Stripe refuses is refused, such as an empty one. Leave the parameter out when you have no text for it.
 
-### Everything else
+### Everything else in 0.15
 
 **Likelihood of impact: low**
 
