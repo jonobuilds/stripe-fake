@@ -100,7 +100,7 @@ stripe-php sends the same idempotency key with each attempt, so a payment whose 
 
 ### Retries in other languages
 
-In most languages Stripe's library tries again by itself, unless you turn that off. A job that charges a customer twice can then pass its test, because it never sees the lost answer. So count the attempts, or turn the retries off in the test:
+In most languages Stripe's library tries again by itself, unless you turn that off. A job that charges a customer twice can then pass its test, because it never sees the lost answer. So say how many answers get lost, such as `succeedsButLosesResponse(3)` in JavaScript, or turn the retries off in the test:
 
 | Language | Attempts without a setting | To turn retries off |
 | --- | --- | --- |

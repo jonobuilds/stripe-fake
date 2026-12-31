@@ -82,8 +82,12 @@ export interface NextConfirmation {
   declines(declineCode?: string): Promise<void>;
   /** The customer has to authenticate first. */
   requiresAction(): Promise<void>;
-  /** Stripe takes the money, but the answer never reaches your application. */
-  succeedsButLosesResponse(): Promise<void>;
+  /**
+   * Stripe takes the money, but the answer never reaches your application. `times` is how many answers get lost,
+   * and 1 when you leave it out. stripe-node tries again as often as its `maxNetworkRetries` says, and then gets the saved
+   * answer. With its 2 retries, 3 loses them all.
+   */
+  succeedsButLosesResponse(times?: number): Promise<void>;
 }
 
 export interface Browser {

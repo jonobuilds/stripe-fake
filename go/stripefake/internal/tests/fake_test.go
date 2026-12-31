@@ -120,8 +120,18 @@ func TestPlansHowAPaymentEnds(t *testing.T) {
 	}
 
 	fake.NextConfirmation().SucceedsButLosesResponse()
-	_, _ = pay(fake) // Go sends a request with an idempotency key again by itself when its connection breaks.
+	if _, err := pay(fake); err == nil {
+		t.Error("expected the answer to get lost")
+	}
 	equal(t, fake.TimesCaptured(), 2)
+
+	fake.NextConfirmation().SucceedsButLosesResponse(2)
+	for range 2 {
+		if _, err := pay(fake); err == nil {
+			t.Error("expected the answer to get lost")
+		}
+	}
+	equal(t, fake.TimesCaptured(), 4)
 }
 
 func TestTimePassesForASubscription(t *testing.T) {
@@ -156,7 +166,7 @@ func TestACustomerUsesCheckout(t *testing.T) {
 	}
 	paid, left := open(), open()
 	fake.Checkout(paid).Declines("insufficient_funds")
-	fake.Checkout(paid).Completes()
+	fake.Checkout(paid).Completes("pm_card_mastercard")
 	fake.Checkout(left).Expires()
 
 	equal(t, must(client(fake).V1CheckoutSessions.Retrieve(ctx, paid, nil))(t).PaymentStatus, stripe.CheckoutSessionPaymentStatusPaid)

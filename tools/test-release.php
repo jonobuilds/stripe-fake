@@ -37,7 +37,7 @@ function run(string $folder, string ...$command): void
 function files(string $folder): array
 {
     $found = [];
-    foreach (['src', 'tests', 'tools', 'resources'] as $name) {
+    foreach (['src', 'bin', 'tests', 'tools', 'resources'] as $name) {
         foreach (is_dir("{$folder}/{$name}") ? new RecursiveIteratorIterator(new RecursiveDirectoryIterator("{$folder}/{$name}", FilesystemIterator::SKIP_DOTS)) : [] as $file) {
             $found[] = substr((string) $file, strlen($folder) + 1);
         }
@@ -52,6 +52,7 @@ foreach ($wanted as $file) {
     is_dir(dirname($to)) || mkdir(dirname($to), recursive: true);
     if ($file !== 'composer.json' && (! is_file($to) || md5_file($to) !== md5_file("{$project}/{$file}"))) {
         copy("{$project}/{$file}", $to);
+        chmod($to, fileperms("{$project}/{$file}") & 0777);
     }
 }
 // The documentation is part of the suite, but not what is installed or built there.

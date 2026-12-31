@@ -157,6 +157,8 @@ $stripe->deliverWebhooks(fn ($webhook) => $this->call('POST', '/stripe/webhook',
 ], content: $webhook->payload)->assertOk(), config('services.stripe.webhook_secret'));
 ```
 
+This sends events of your own account only, as an endpoint at Stripe does. For the endpoint of connected accounts, call it with `connect: true` and that endpoint's secret. When one address takes both, use `connect: null`.
+
 Stripe can repeat webhooks and send them in any order. Run a test about what a webhook does once for each way, and call `mayBeInterrupted()` after each query, so that the application also stops in the middle:
 
 ```php
@@ -189,7 +191,7 @@ Before the webhook endpoint moves to a newer API version, call `$upgrade = $stri
 ## Test that a retry is safe
 
 ```php
-$stripe->nextConfirmation()->succeedsButLosesResponse();
+$stripe->nextConfirmation()->succeedsButLosesResponse(); // times: 3 when the application sets max_network_retries to 2
 
 // Run the application code twice, as a queue would.
 expect($stripe)->toHaveCapturedOnce(); // only true with a stable idempotency_key

@@ -16,8 +16,8 @@ beforeEach(async () => {
 });
 afterEach(() => fake.end());
 
-const pay = () =>
-  stripe.paymentIntents.create({
+const pay = (client = stripe) =>
+  client.paymentIntents.create({
     amount: 1000,
     currency: 'gbp',
     payment_method: 'pm_card_visa',
@@ -68,8 +68,16 @@ test('it plans how a payment ends', async () => {
   }
 
   await fake.nextConfirmation().succeedsButLosesResponse();
-  await pay().catch(() => {}); // stripe-node can send it again by itself, with the same idempotency key.
+  await assert.rejects(pay(), { type: 'StripeConnectionError' });
   assert.equal(await fake.timesCaptured(), 2);
+
+  // With its usual retries, stripe-node gets the saved answer, unless that one gets lost too.
+  const retrying = new Stripe(fake.key, { ...fake.options, maxNetworkRetries: 2 });
+  await fake.nextConfirmation().succeedsButLosesResponse();
+  assert.equal((await pay(retrying)).status, 'succeeded');
+  await fake.nextConfirmation().succeedsButLosesResponse(3);
+  await assert.rejects(pay(retrying), { type: 'StripeConnectionError' });
+  assert.equal(await fake.timesCaptured(), 4);
 });
 
 test('time passes for a subscription', async () => {

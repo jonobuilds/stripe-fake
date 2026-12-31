@@ -443,10 +443,10 @@ await fake.call(['nextRefund'], ['staysPending']);
 
 | Method | What it does |
 | --- | --- |
-| `nextConfirmation()` | `declines(code)`, `requiresAction()` or `succeedsButLosesResponse()` |
+| `nextConfirmation()` | `declines(code)`, `requiresAction()` or `succeedsButLosesResponse(times)` |
 | `browser(paymentIntent)` | `completesAuthentication()` or `failsAuthentication()` |
 | `subscription(id)` | `renews()`, `failsToRenew(code)`, `trialEnds()`, `daysPass(days)` or `ends()` |
-| `checkout(session)` | `completes()`, `declines(code)` or `expires()` |
+| `checkout(session)` | `completes(card)`, `declines(code)` or `expires()` |
 | `timePasses('32 days')` | Lets time go by, with everything that is due in it. |
 | `captured(currency)`, `timesCaptured()` | The money taken so far, and how many times. |
 | `refunded(currency)`, `timesRefunded()` | The same for refunds. |

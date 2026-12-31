@@ -82,6 +82,18 @@ impl StripeFake {
         NextConfirmation(self)
     }
 
+    /// Does what a customer does when their bank asks them to approve a payment.
+    #[must_use]
+    pub fn browser(&self, payment_intent: &str) -> Browser<'_> {
+        Browser(self, payment_intent.to_owned())
+    }
+
+    /// Lets time go by, such as `32 days`, with everything that is due in it.
+    #[track_caller]
+    pub fn time_passes(&self, time: &str) {
+        self.call(json!([["timePasses", time]]));
+    }
+
     /// Lets time pass for a subscription.
     #[must_use]
     pub fn subscription(&self, id: &str) -> Subscription<'_> {
@@ -191,10 +203,14 @@ impl Drop for StripeFake {
         if std::thread::panicking() {
             return;
         }
-        let problems: Vec<String> = answer
-            .ok()
-            .and_then(|answer| answer["problems"].as_array().cloned())
-            .unwrap_or_default()
+        // Without an answer nobody knows what went wrong, so that is not a pass.
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(error) => panic!("stripe-fake did not answer at the end of the test: {error}"),
+        };
+        let problems: Vec<String> = answer["problems"]
+            .as_array()
+            .unwrap_or_else(|| panic!("stripe-fake: {answer}"))
             .iter()
             .filter_map(|problem| problem.as_str().map(str::to_owned))
             .collect();
@@ -226,6 +242,36 @@ impl NextConfirmation<'_> {
     pub fn succeeds_but_loses_response(&self) {
         self.0
             .call(json!([["nextConfirmation"], ["succeedsButLosesResponse"]]));
+    }
+
+    /// The same for several answers, for an application whose Stripe library tries again by itself: otherwise its next
+    /// try gets the saved answer.
+    #[track_caller]
+    pub fn succeeds_but_loses_responses(&self, times: u32) {
+        self.0.call(json!([
+            ["nextConfirmation"],
+            ["succeedsButLosesResponse", times]
+        ]));
+    }
+}
+
+/// The customer, whose bank asks them to approve a payment. See [`StripeFake::browser`].
+#[derive(Debug)]
+pub struct Browser<'a>(&'a StripeFake, String);
+
+impl Browser<'_> {
+    /// The customer approves the payment.
+    #[track_caller]
+    pub fn completes_authentication(&self) {
+        self.0
+            .call(json!([["browser", self.1], ["completesAuthentication"]]));
+    }
+
+    /// The customer does not get past their bank.
+    #[track_caller]
+    pub fn fails_authentication(&self) {
+        self.0
+            .call(json!([["browser", self.1], ["failsAuthentication"]]));
     }
 }
 
@@ -281,6 +327,13 @@ impl Checkout<'_> {
         self.0.call(json!([["checkout", self.1], ["completes"]]));
     }
 
+    /// The customer pays with another test card, such as `pm_card_mastercard`.
+    #[track_caller]
+    pub fn completes_with(&self, card: &str) {
+        self.0
+            .call(json!([["checkout", self.1], ["completes", card]]));
+    }
+
     /// The bank refuses the customer's card.
     #[track_caller]
     pub fn declines(&self, decline_code: &str) {
@@ -329,8 +382,12 @@ pub struct SignedWebhook {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Delivery {
+    /// The ID of its event.
+    pub event: String,
     /// The type of its event, such as `invoice.paid`.
     pub kind: String,
+    /// The ID of the endpoint that your application registered, or `None` for an address from [`StripeFake::send_webhooks_to`].
+    pub endpoint: Option<String>,
     /// Where it went.
     pub url: String,
     /// Whether your application answered with a 2xx status.
@@ -352,6 +409,8 @@ impl Delivery {
             .into_iter()
             .flatten()
             .map(|one| Self {
+                event: text(&one["event"]).unwrap_or_default(),
+                endpoint: text(&one["endpoint"]),
                 kind: text(&one["type"]).unwrap_or_default(),
                 url: text(&one["url"]).unwrap_or_default(),
                 delivered: one["delivered"].as_bool().unwrap_or_default(),
