@@ -67,7 +67,10 @@ final class Record
     public function toArray(ApiVersion $version): array
     {
         if ($this->isDeleted) {
-            return ['id' => $this->id, 'object' => $this->kind, 'deleted' => true];
+            // Checked in Stripe test mode on 2026-12-30.
+            $currency = in_array($this->kind, ['bank_account', 'card'], true) ? ['currency' => $this->text('currency')] : [];
+
+            return ['id' => $this->id, 'object' => $this->kind] + $currency + ['deleted' => true];
         }
         $shown = Specification::complete($this->kind, $this->values + ['id' => $this->id, 'object' => $this->kind, 'created' => $this->created], $version);
         if ($this->kind === 'issuing.authorization' && $this->text('status') === 'expired' && $version->isBefore(ApiVersion::March2025)) {

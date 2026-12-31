@@ -38,7 +38,29 @@ final class StripeError extends Exception
 
     public function toResponse(): Response
     {
+        if (isset($this->error['oauth'])) {
+            return new Response($this->status, array_filter(['error' => $this->error['oauth'], 'error_description' => $this->error['message'] ?? null], fn (mixed $value): bool => $value !== null));
+        }
+
         return new Response($this->status, ['error' => $this->error], headers: $this->headers);
+    }
+
+    /**
+     * The endpoints that connect accounts have errors of their own. stripe-php makes an exception of its own from each.
+     *
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/connect/oauth-reference#post-token-errors
+     */
+    public static function oauth(int $status, string $code, ?string $description = null): self
+    {
+        return new self($status, ['oauth' => $code] + ($description === null ? [] : ['message' => $description]));
+    }
+
+    /** @link https://docs.stripe.com/error-codes#api-key-expired */
+    public static function expiredKey(string $redacted): self
+    {
+        return self::invalidRequest(401, 'api_key_expired', "Expired API Key provided: {$redacted}.");
     }
 
     /**
@@ -251,6 +273,18 @@ final class StripeError extends Exception
     public static function noSuch(int $status, string $kind, string $id, ?string $param): self
     {
         return self::invalidRequest($status, 'resource_missing', "No such {$kind}: '{$id}'.", $param)->stored(ErrorStorage::Undocumented);
+    }
+
+    /** Checked in Stripe test mode on 2026-12-30. */
+    public static function noSuchApp(): self
+    {
+        return self::invalidRequest(404, 'resource_missing', 'An app was not found matching that id.', null)->stored(ErrorStorage::Undocumented);
+    }
+
+    /** Checked in Stripe test mode on 2026-12-30. */
+    public static function noSuchInstall(string $id): self
+    {
+        return self::invalidRequest(404, 'resource_missing', "No such install: {$id}", null)->stored(ErrorStorage::Undocumented);
     }
 
     /** Stripe gives no code here. Checked in Stripe test mode on 2026-12-30. */
@@ -791,9 +825,9 @@ final class StripeError extends Exception
      *
      * @link https://docs.stripe.com/api/refunds/cancel
      */
-    public static function refundNotCancelable(Refund $refund): self
+    public static function refundNotCancelable(string $status): self
     {
-        return self::invalidRequest(400, null, "This refund cannot be canceled because its status is {$refund->status}. Card refunds can only be canceled in the Dashboard.")
+        return self::invalidRequest(400, null, "This refund cannot be canceled because its status is {$status}. Card refunds can only be canceled in the Dashboard.")
             ->stored(ErrorStorage::Undocumented);
     }
 

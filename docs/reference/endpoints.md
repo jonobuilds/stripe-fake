@@ -17,7 +17,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | --- | --- | --- |
 | `payment_intents` | Create, retrieve, update, list, search, `apply_customer_balance`, `cancel`, `capture`, `confirm`, `increment_authorization`, `verify_microdeposits`, `amount_details_line_items` | Cards, direct debits (such as `bacs_debit`, `sepa_debit`, `us_bank_account`), bank transfers (`customer_balance`), and [types that open another page](/guide/payment-methods#all-the-types), such as `klarna`. What can still change after an attempt depends on the status, as at Stripe. |
 | `charges` | Create, retrieve, update, list, search, `refunds`, `capture` | Payments make them. `create` is always an error, because Stripe no longer takes cards for it. |
-| `refunds` | Create, retrieve, update, list, `cancel`, `test_helpers/refunds/expire` | `cancel` and `expire` work for a refund that [waits for the customer](/guide/refunds#refunds-that-need-the-customer). For any other it is an error, as at Stripe. |
+| `refunds` | Create, retrieve, update, list, `cancel`, `test_helpers/refunds/expire` | `cancel` and `expire` work for a refund that [waits for the customer](/guide/refunds#refunds-that-need-the-customer). For any other it is an error, as at Stripe. `create` also gives back [money left with you](/guide/refunds#money-left-with-you). |
 | `disputes` | Retrieve, update, list, `close` |  |
 | `three_d_secure/authentications` | Create, retrieve, list, `submit`, `cancel` | [3D Secure without a payment](/guide/payments#3d-secure-without-a-payment). |
 | `reviews` | Retrieve, list, `approve` |  |
@@ -42,7 +42,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | `payment_method_configurations` | Create, retrieve, update, list |  |
 | `payment_method_domains` | Create, retrieve, update, list, `validate` | Always accepted. |
 | `apple_pay/domains` | Create, retrieve, delete, list | Always accepted. |
-| `tokens` | Create, retrieve | For `account`, `person`, `pii` and `cvc_update`. Not from card numbers. |
+| `tokens` | Create, retrieve | For `account`, `person`, `pii`, `cvc_update` and `bank_account`. Not from card numbers. |
 | `confirmation_tokens` | Retrieve |  |
 | `shared_payment/granted_tokens` | Retrieve | A preview of Stripe. See [Payments from AI agents](/guide/shared-payments). |
 | `customer_sessions` | Create |  |
@@ -117,9 +117,11 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 
 | Endpoint | What works | Notes |
 | --- | --- | --- |
-| `accounts` | Create, retrieve, update, delete, list, `external_accounts`, `persons`, `capabilities`, `login_links`, `reject`, `unreject` | Follows the documentation. |
+| `accounts` | Create, retrieve, update, delete, list, `external_accounts`, `persons`, `capabilities`, `login_links`, `reject`, `unreject` | With [identity documents](/guide/connect#identity-documents) and [debit cards](/guide/connect#payouts-to-debit-cards). |
 | `account` | Retrieve |  |
 | `account_links`, `account_sessions` | Create |  |
+| `oauth/token`, `oauth/deauthorize` | Create | At `connect.stripe.com`. See [Accounts that connect themselves](/guide/connect#oauth). |
+| `apps/installs` | Create, retrieve, update, list, `uninstall` | From stripe-php 22. See [Stripe Apps](/guide/connect#stripe-apps). |
 | `transfers` | Create, retrieve, update, list, `reversals` |  |
 | `application_fees` | Retrieve, list, `refunds`, `refund` |  |
 
@@ -203,6 +205,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | `test_helpers/confirmation_tokens` | Create |  |
 | `test_helpers/shared_payment/granted_tokens` | Create, `revoke` | For cards. |
 | `test_helpers/customers` | `fund_cash_balance` |  |
+| `test_helpers/refunds` | `expire` | For a refund that waits for the customer. |
 
 ## v2 events
 

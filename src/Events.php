@@ -25,6 +25,7 @@ final class Events
         'billing.credit_balance_transaction.created', 'billing.credit_grant.created', 'billing.credit_grant.updated', 'billing.meter.created', 'billing.meter.deactivated', 'billing.meter.reactivated', 'billing.meter.updated',
         'cash_balance.funds_available', 'customer_cash_balance_transaction.created', 'customer.tax_id.created', 'customer.tax_id.deleted', 'entitlements.active_entitlement_summary.updated', 'plan.created', 'plan.deleted', 'plan.updated', 'price.deleted',
         'tax.settings.updated', 'test_helpers.test_clock.advancing', 'test_helpers.test_clock.created', 'test_helpers.test_clock.deleted', 'test_helpers.test_clock.ready',
+        'app.install.created', 'app.install.deleted', 'app.install.updated', 'apps.install.created', 'apps.install.deleted', 'apps.install.updated',
         'coupon.created', 'coupon.deleted', 'coupon.updated', 'customer.discount.created', 'customer.discount.deleted', 'customer.discount.updated', 'promotion_code.created', 'promotion_code.updated', 'tax_rate.created', 'tax_rate.updated',
         'charge.captured', 'charge.expired', 'charge.failed', 'charge.pending', 'charge.refund.updated', 'charge.refunded', 'charge.succeeded', 'charge.updated', 'customer.created', 'customer.deleted', 'customer.source.created', 'customer.source.deleted', 'customer.source.updated', 'customer.subscription.created', 'customer.subscription.deleted',
         'customer.subscription.paused', 'customer.subscription.trial_will_end', 'customer.subscription.updated', 'customer.updated', 'invoice.created', 'invoice.deleted', 'invoice.finalization_failed', 'invoice.finalized',
@@ -38,7 +39,7 @@ final class Events
         'billing_portal.configuration.created', 'billing_portal.configuration.updated', 'billing_portal.session.created', 'credit_note.created', 'credit_note.updated', 'credit_note.voided',
         'quote.accepted', 'quote.canceled', 'quote.created', 'quote.finalized', 'customer.subscription.pending_update_applied', 'customer.subscription.pending_update_expired', 'customer.subscription.resumed',
         'subscription_schedule.aborted', 'subscription_schedule.canceled', 'subscription_schedule.completed', 'subscription_schedule.created', 'subscription_schedule.expiring', 'subscription_schedule.released', 'subscription_schedule.updated',
-        'account.application.deauthorized', 'account.external_account.created', 'account.external_account.deleted', 'account.external_account.updated', 'account.updated', 'capability.updated',
+        'account.application.authorized', 'account.application.deauthorized', 'account.external_account.created', 'account.external_account.deleted', 'account.external_account.updated', 'account.updated', 'capability.updated',
         'person.created', 'person.deleted', 'person.updated', 'application_fee.created', 'application_fee.refund.updated', 'application_fee.refunded', 'payment.created', 'transfer.created', 'transfer.reversed', 'transfer.updated',
         'charge.dispute.closed', 'charge.dispute.created', 'charge.dispute.funds_reinstated', 'charge.dispute.funds_withdrawn', 'charge.dispute.updated', 'radar.early_fraud_warning.created', 'radar.early_fraud_warning.updated', 'review.closed', 'review.opened',
         'balance.available', 'balance_settings.updated', 'payout.canceled', 'payout.created', 'payout.failed', 'payout.paid', 'payout.reconciliation_completed', 'payout.updated', 'source.chargeable', 'topup.canceled', 'topup.created', 'topup.failed', 'topup.succeeded',
@@ -318,12 +319,12 @@ final class Events
         $this->record('setup_intent.'.($setup->status === 'requires_payment_method' ? 'setup_failed' : $setup->status), $setup);
     }
 
-    public function refundCreated(Refund $refund): void
+    public function refundCreated(Refund|Record $refund): void
     {
         if ($this->sendsRefundEvents() || $this->sendsRefundEventsElsewhere()) {
             $this->record('refund.created', $refund, new stdClass, ! $this->sendsRefundEvents());
         }
-        if ($this->afterRefund !== null) {
+        if ($refund instanceof Refund && $this->afterRefund !== null) {
             ($this->afterRefund)($refund);
         }
     }
@@ -343,7 +344,8 @@ final class Events
             $shown = new stdClass; // Stripe does not say what changed. Checked in Stripe test mode on 2026-12-30.
         }
         $isForAll = $this->sendsRefundEvents();
-        $type = $refund instanceof Refund && $before instanceof Refund && $refund->status === 'failed' && $before->status !== 'failed' ? 'refund.failed' : 'refund.updated';
+        $hasFailed = fn (Refund|Record $one): bool => ($one instanceof Refund ? $one->status : $one->text('status')) === 'failed';
+        $type = $hasFailed($refund) && ! $hasFailed($before) ? 'refund.failed' : 'refund.updated';
         $event = $isForAll || $this->sendsRefundEventsElsewhere() ? $this->record($type, $refund, $shown, ! $isForAll) : null;
         $older = $this->record('charge.refund.updated', $refund, $shown);
         if ($refund instanceof Refund && $this->afterRefund !== null) {
@@ -507,7 +509,7 @@ final class Events
                 'livemode' => false,
                 'pending_webhooks' => 1, // The delivery to your application, which has not answered yet.
                 'request' => $this->request,
-                'type' => $type,
+                'type' => OlderVersions::typeOf($type, $version),
             ], JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
         };
         $isShown = $this->received !== null || $this->version !== null;
@@ -522,7 +524,7 @@ final class Events
             $sent = $this->receivedOlder === null ? $sent : $older->payload($sent, $this->receivedOlder, $account);
         }
 
-        return new WebhookEvent($type, $sent, $account, $elsewhere, $isOnlyElsewhere);
+        return new WebhookEvent(OlderVersions::typeOf($type, $isShown ? $this->shown()->value : null), $sent, $account, $elsewhere, $isOnlyElsewhere);
     }
 
     /**

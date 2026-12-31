@@ -53,11 +53,14 @@ final readonly class Payouts implements Deadlines, Endpoints
         $account = $request->account();
         $currency = is_string($given['currency'] ?? null) ? strtolower($given['currency']) : '';
         $bank = $this->bank(is_string($given['destination'] ?? null) ? $given['destination'] : null, $currency, $account);
+        if (($given['method'] ?? null) === 'instant' && $bank->kind === 'card' && ! in_array('instant', $bank->map('available_payout_methods'), true)) {
+            throw StripeError::rule('This card takes no Instant Payouts.', code: 'instant_payouts_unsupported'); // Checked in Stripe test mode on 2026-12-30.
+        }
         $isCard = ($given['source_type'] ?? 'card') === 'card';
         if ($amount > ($isCard ? $this->balance->in($currency, 'available', $account, $balance) : 0)) {
             throw StripeError::tooLittleBalance();
         }
-        $payout = $this->make($amount, $currency, $bank->id, $account, [
+        $payout = $this->make($amount, $currency, $bank, $account, [
             ...$given,
             'metadata' => Metadata::merge([], is_array($given['metadata'] ?? null) ? $given['metadata'] : []),
             'method' => $given['method'] ?? 'standard',
@@ -80,7 +83,7 @@ final readonly class Payouts implements Deadlines, Endpoints
             return; // "This account will need to be reverified to continue using it for money movement."
         }
         $included = array_filter($this->library->records('balance_transaction', $account), fn (Record $one): bool => $one->text('balance_type') === Balance::PAYMENTS && $one->text('currency') === $currency && $one->text('status') === 'available' && $one->text('payout') === null);
-        $payout = $this->make($amount, $currency, $bank->id, $account, ['description' => 'STRIPE PAYOUT', 'metadata' => [], 'method' => 'standard', 'source_type' => 'card'], [
+        $payout = $this->make($amount, $currency, $bank, $account, ['description' => 'STRIPE PAYOUT', 'metadata' => [], 'method' => 'standard', 'source_type' => 'card'], [
             'arrival_date' => intdiv(Clock::now(), 86400) * 86400, 'automatic' => true, 'reconciliation_status' => 'completed', 'status' => 'in_transit',
         ]);
         foreach ([...$included, $this->library->record('balance_transaction', (string) $payout->text('balance_transaction'), $account)] as $transaction) {
@@ -95,7 +98,7 @@ final readonly class Payouts implements Deadlines, Endpoints
      * @param  array<string, mixed>  $values
      * @param  array<string, mixed>  $own  What is different about an automatic one.
      */
-    private function make(int $amount, string $currency, string $bank, ?string $account, array $values, array $own = []): Record
+    private function make(int $amount, string $currency, Record $bank, ?string $account, array $values, array $own = []): Record
     {
         $payout = $this->library->add(new Record('payout', Id::make('po'), $account, [
             ...$values,
@@ -104,11 +107,11 @@ final readonly class Payouts implements Deadlines, Endpoints
             'automatic' => false,
             'balance_transaction' => Id::make('txn'),
             'currency' => $currency,
-            'destination' => $bank,
+            'destination' => $bank->id,
             'reconciliation_status' => 'not_applicable',
             'status' => 'pending',
             'trace_id' => ['status' => 'pending', 'value' => null],
-            'type' => 'bank_account',
+            'type' => $bank->kind,
         ]));
         $payout->values = $own + $payout->values;
         $this->balance->add((string) $payout->text('balance_transaction'), 'payout', $payout->id, -$amount, $currency, $payout->text('description'), $account, true, balance: $payout->text('_balance') ?? Balance::PAYMENTS);
@@ -120,9 +123,9 @@ final readonly class Payouts implements Deadlines, Endpoints
     /** The bank account that a payout goes to: the one it names, or the default one for its currency. */
     private function bank(?string $id, string $currency, ?string $account): Record
     {
-        $banks = $this->library->records('bank_account', $account);
+        $banks = ExternalAccounts::all($this->library, $account);
         if ($id !== null) {
-            return $banks[$id] ?? $this->library->record('bank_account', $id, $account) ?? throw StripeError::noSuch(400, 'external account', $id, 'destination');
+            return $banks[$id] ?? throw StripeError::noSuch(400, 'external account', $id, 'destination');
         }
         foreach ($banks as $bank) {
             if ($bank->is('default_for_currency') && $bank->text('currency') === $currency) {
@@ -145,7 +148,7 @@ final readonly class Payouts implements Deadlines, Endpoints
     public function bankWith(string $financialAccount): string
     {
         $from = $this->treasury->named($financialAccount) ?? throw new StripeFakeException("There is no financial account {$financialAccount} in this test.");
-        foreach ($this->library->records('bank_account', $from->account) as $other) {
+        foreach (ExternalAccounts::all($this->library, $from->account) as $other) {
             if ($other->text('currency') === 'usd') {
                 $other->values['default_for_currency'] = false;
             }
@@ -162,7 +165,7 @@ final readonly class Payouts implements Deadlines, Endpoints
     private function list(RecordedRequest $request, ApiVersion $version): Response
     {
         $destination = $request->params['destination'] ?? null;
-        if (is_string($destination) && $this->library->record('bank_account', $destination, $request->account()) === null) {
+        if (is_string($destination) && ExternalAccounts::one($this->library, $destination, $request->account()) === null) {
             throw StripeError::noSuch(400, 'external account', $destination, 'destination');
         }
 
@@ -211,17 +214,17 @@ final readonly class Payouts implements Deadlines, Endpoints
     {
         $given = Input::read($request, $version, 'POST '.self::PATH.'/{id}/reverse');
         $payout = $this->find($id, $request);
-        $country = $this->library->record('bank_account', (string) $payout->text('destination'), $payout->account)?->text('country');
+        $bank = ExternalAccounts::one($this->library, (string) $payout->text('destination'), $payout->account);
         if ($payout->account === null) {
             throw StripeError::rule('Only the payouts of connected accounts can be reversed.'); // Checked in Stripe test mode on 2026-12-28.
         }
-        if (! in_array($country, ['US', 'CA'], true)) {
+        if ($bank === null || $bank->kind === 'card' || ! in_array($bank->text('country'), ['US', 'CA'], true)) {
             throw StripeError::rule('Only a payout to a bank account in the United States or Canada can be reversed.');
         }
         if ($payout->text('status') !== 'paid' || $payout->text('reversed_by') !== null) {
             throw StripeError::rule($payout->text('reversed_by') !== null ? "The payout {$id} was reversed already." : "Only a payout that has arrived can be reversed, and the status of {$id} is {$payout->text('status')}.");
         }
-        $reversing = $this->make(-$payout->number('amount'), (string) $payout->text('currency'), (string) $payout->text('destination'), $payout->account, [
+        $reversing = $this->make(-$payout->number('amount'), (string) $payout->text('currency'), $bank, $payout->account, [
             'metadata' => Metadata::merge([], is_array($given['metadata'] ?? null) ? $given['metadata'] : []),
             'method' => 'standard',
             'original_payout' => $payout->id,
@@ -242,7 +245,14 @@ final readonly class Payouts implements Deadlines, Endpoints
 
             return;
         }
-        if ($this->library->record('bank_account', (string) $payout->text('destination'), $payout->account)?->text('status') === FinancialConnections::ENDED) {
+        $bank = ExternalAccounts::one($this->library, (string) $payout->text('destination'), $payout->account);
+        $failure = $bank?->text('_failure');
+        if ($failure !== null) { // A test card that always fails.
+            $this->fail($id, $failure, BankFailures::message($failure));
+
+            return;
+        }
+        if ($bank?->text('status') === FinancialConnections::ENDED) {
             $this->fail($id, 'invalid_account_number', BankFailures::message('invalid_account_number'));
 
             return;
@@ -269,7 +279,7 @@ final readonly class Payouts implements Deadlines, Endpoints
     /** The financial account that a payout goes to, when the account banks with Treasury. */
     private function target(Record $payout): ?Record
     {
-        $bank = $this->library->record('bank_account', (string) $payout->text('destination'), $payout->account);
+        $bank = ExternalAccounts::one($this->library, (string) $payout->text('destination'), $payout->account);
 
         return $bank === null ? null : $this->treasury->behind($bank);
     }
@@ -281,10 +291,13 @@ final readonly class Payouts implements Deadlines, Endpoints
         if ($payout->text('status') === 'paid' && $this->target($payout) !== null) {
             throw new StripeFakeException("The payout {$id} is in its financial account already, so it cannot fail any more.");
         }
+        if (ExternalAccounts::one($this->library, (string) $payout->text('destination'), $payout->account)?->kind === 'card') {
+            $this->change($payout, 'payout.updated', ['trace_id' => ['status' => 'unsupported', 'value' => null]] + $payout->values); // Checked in Stripe test mode on 2026-12-30.
+        }
         $this->bringBack($payout, 'payout_failure');
         $payout->values = ['status' => 'failed', 'failure_code' => $code, 'failure_message' => $message] + $payout->values;
         $this->events->record('payout.failed', $payout);
-        $bank = $this->library->record('bank_account', (string) $payout->text('destination'), $payout->account);
+        $bank = ExternalAccounts::one($this->library, (string) $payout->text('destination'), $payout->account);
         if ($bank !== null) {
             $before = clone $bank;
             $bank->values['status'] = 'errored';

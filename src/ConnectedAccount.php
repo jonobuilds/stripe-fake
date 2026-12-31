@@ -41,6 +41,20 @@ final readonly class ConnectedAccount
     }
 
     /**
+     * Stripe has looked at the document that your application sent for a custom account, and wants another one. Payments and payouts stop until
+     * then. Call finishesOnboarding() for the moment when Stripe has found a document right, also the first one.
+     *
+     * @link https://docs.stripe.com/connect/handling-api-verification#document-verification
+     *
+     * @param  string  $code  One of the codes that begin with verification_document_.
+     * @param  string|null  $person  The ID of the person, 'company', or null for the representative of the account.
+     */
+    public function refusesDocument(string $code = 'verification_document_not_readable', ?string $person = null): void
+    {
+        $this->accounts->refuseDocument($this->accounts->find($this->id), $code, $person);
+    }
+
+    /**
      * A platform has connected reserves unless Stripe set it up long ago, and may then reverse a transfer that the account has already paid out. Without
      * them, reversing a transfer fails with balance_insufficient when the available balance of the account is too low.
      *

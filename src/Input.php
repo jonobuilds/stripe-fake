@@ -120,7 +120,7 @@ final class Input
         }
         if ($value === '') {
             // An update takes it for any text, whatever the specification says. Checked in Stripe test mode on 2026-12-28.
-            $isUpdate = $type[0] === 's' && preg_match('#^/v1/[a-z_/]+/[^/]+$#', $request->path) === 1;
+            $isUpdate = $type[0] === 's' && preg_match('#^/v1/([a-z_/]+|accounts/[^/]+/persons)/[^/]+$#', $request->path) === 1;
 
             return $isUpdate || str_contains(explode(':', $type)[0], '?') ? null : throw StripeError::emptyParameter($name);
         }

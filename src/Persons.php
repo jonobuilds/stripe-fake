@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 
 /**
  * The people behind a connected account, such as its owners and the one who represents it.
@@ -25,7 +24,7 @@ final readonly class Persons implements Endpoints
 
     private const NOTHING_NEEDED = ['alternatives' => [], 'currently_due' => [], 'errors' => [], 'eventually_due' => [], 'past_due' => [], 'pending_verification' => []];
 
-    public function __construct(private Library $library, private Events $events, private Accounts $accounts) {}
+    public function __construct(private Library $library, private Events $events, private Accounts $accounts, private IdentityDocuments $documents) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -46,6 +45,7 @@ final readonly class Persons implements Endpoints
     {
         $given = $this->read($request, $version, 'POST '.self::PATH);
         $account = $this->accounts->find($id, $request);
+        $given = $this->documents->place($account, $given, '', $request);
         $person = null;
         $this->accounts->around($account, function () use ($account, $given, &$person): void {
             $person = $this->add($account, $given);
@@ -152,6 +152,7 @@ final readonly class Persons implements Endpoints
         $given = $this->read($request, $version, 'POST '.self::PATH.'/{id}');
         $person = $this->find($id, $personId, $request);
         $account = $this->accounts->find($id, $request);
+        $given = $this->documents->place($account, $given, '', $request, $person);
         $this->accounts->around($account, function () use ($account, $person, $given): void {
             $this->change($person, $given);
             $this->accounts->refresh($account);
@@ -180,11 +181,6 @@ final readonly class Persons implements Endpoints
     private function read(RecordedRequest $request, ApiVersion $version, string $endpoint): array
     {
         $given = Input::read($request, $version, $endpoint);
-        foreach (['documents', 'verification'] as $name) {
-            if (isset($given[$name])) {
-                throw UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter");
-            }
-        }
 
         return DetailTokens::spend($this->library, 'person', $given, $request);
     }
@@ -203,7 +199,33 @@ final readonly class Persons implements Endpoints
             unset($given[$name]);
         }
 
+        $verification = Tree::map($given, 'verification');
+        if ($verification !== []) {
+            $given['verification'] = IdentityDocuments::merge(is_array($values['verification'] ?? null) ? $values['verification'] : [], $verification);
+            if (Tree::get($verification, 'document.front') !== null || Tree::get($verification, 'additional_document.front') !== null) {
+                $given['verification'] = ['status' => 'pending', 'details' => null, 'details_code' => null] + $given['verification']; // Until connectedAccount() says what Stripe finds.
+            }
+        }
+
         return Input::merge($values, Library::named($given));
+    }
+
+    /**
+     * What Stripe says about a person whose document it has looked at.
+     *
+     * @param  array{string, string}|null  $problem  The code and the words, or null when nothing is wrong.
+     */
+    public function judge(Record $person, ?array $problem): void
+    {
+        $this->change($person, ['verification' => $problem === null
+            ? ['status' => 'verified']
+            : ['status' => 'unverified', 'document' => ['details' => $problem[1], 'details_code' => $problem[0]]]]);
+    }
+
+    /** @return array<string, Record> Those of whom Stripe has a document that it has not looked at. */
+    public function waiting(Record $account): array
+    {
+        return array_filter($this->library->records('person', $account->id), fn (Record $person): bool => Tree::get($person->values, 'verification.status') === 'pending');
     }
 
     private function find(string $account, string $id, RecordedRequest $request): Record

@@ -82,7 +82,15 @@ final class Specification
      */
     public static function complete(string $kind, array $values, ApiVersion $version): array
     {
-        return self::filled(array_diff_key(self::fields($kind, $version), array_flip(self::HIDDEN[$kind] ?? [])), $values, $version, $kind);
+        // The card or bank account that an account is paid out to is not shown like one of a customer. Checked in Stripe test mode on 2026-12-30.
+        $hidden = match (true) {
+            ! isset($values['account']) => self::HIDDEN[$kind] ?? [],
+            $kind === 'card' => ['customer', 'networks'],
+            $kind === 'bank_account' => ['customer'],
+            default => self::HIDDEN[$kind] ?? [],
+        };
+
+        return self::filled(array_diff_key(self::fields($kind, $version), array_flip($hidden)), $values, $version, $kind);
     }
 
     /**
@@ -244,6 +252,9 @@ final class Specification
     /** @return Fields */
     private static function fields(string $kind, ApiVersion $version): array
     {
+        // The events about it are older than its endpoints, under another name. Stripe does not say that the object was different.
+        $version = $kind === Apps::INSTALL && $version->isBefore(ApiVersion::September2026) ? ApiVersion::September2026 : $version;
+
         return self::of('object-fields.php', $kind, $version) ?? [];
     }
 

@@ -104,7 +104,7 @@ it('lets a refund expire when the customer does not say where the money should g
 
     $expired = stripe()->testHelpers->refunds->expire($refund);
     expect($expired->status)->toBe('failed')
-        ->and($expired->failure_reason)->toBe('expired_or_canceled_card')
+        ->and($expired->failure_reason)->toBe('unknown')
         ->and($this->fake->lastEvent('charge.refund.updated')->decoded()->data->object->id)->toBe($refund)
         ->and(thrownBy(fn () => stripe()->testHelpers->refunds->expire($refund)))->toBeInstanceOf(InvalidRequestException::class);
 });

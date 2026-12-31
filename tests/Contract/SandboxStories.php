@@ -22,7 +22,7 @@ final class SandboxStories
     /** @return array<string, Closure(Story): void> */
     public static function all(): array
     {
-        return [...self::settings(), ...self::taxes(), ...self::money(), ...self::methods()];
+        return [...self::settings(), ...self::taxes(), ...self::money(), ...self::methods(), ...SellerStories::all()];
     }
 
     /** @return array<string, Closure(Story): void> */

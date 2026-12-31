@@ -52,6 +52,60 @@ $stripe->connectedAccount($account->id)->disconnects();                        /
 
 To click through the page yourself, or with a browser test, run the [local server](/guide/local-server#connect-onboarding). It has a page at the `url` of an account link.
 
+## Accounts that connect themselves <Badge type="info" text="Since 0.15.0" /> {#oauth}
+
+A business that has a Stripe account already can [let your platform use it](https://docs.stripe.com/connect/oauth-reference). Your application makes a link, the owner agrees at Stripe, and the browser comes back with a code. The `agreeToConnect` method does the part of the owner:
+
+```php
+$link = $client->oauth->authorizeUrl(['client_id' => 'ca_123', 'scope' => 'read_write', 'redirect_uri' => 'https://shop.example/connected']);
+
+$back = $stripe->agreeToConnect($link, 'acct_host'); // https://shop.example/connected?scope=read_write&code=ac_...
+```
+
+Open `$back` in your application. It asks for the token, and the account is connected:
+
+```php
+$token = $client->oauth->token(['grant_type' => 'authorization_code', 'code' => $code]);
+
+$token->stripe_user_id; // acct_host
+```
+
+The access token works as a secret key of that account. A code works once and for five minutes, and using it again ends the connection. `refuseToConnect` is for an owner who says no, and `oauth->deauthorize()` disconnects an account.
+
+## Identity documents <Badge type="info" text="Since 0.15.0" /> {#identity-documents}
+
+For a custom account your application collects the [documents](https://docs.stripe.com/connect/handling-api-verification#document-verification) itself. Upload one and name it on the person, or use a test token of Stripe:
+
+```php
+$client->accounts->updatePerson($account->id, $person->id, [
+    'verification' => ['document' => ['front' => 'file_identity_document_success']],
+]);
+```
+
+The person is `pending` until the test says what Stripe finds:
+
+```php
+$stripe->connectedAccount($account->id)->finishesOnboarding();                             // verified
+$stripe->connectedAccount($account->id)->refusesDocument('verification_document_expired'); // Stripe asks for another one
+```
+
+## Payouts to debit cards <Badge type="info" text="Since 0.15.0" /> {#payouts-to-debit-cards}
+
+An account can be [paid out to a debit card](https://docs.stripe.com/connect/payouts-debit-cards) as well as to a bank account:
+
+```php
+$card = $client->accounts->createExternalAccount($account->id, ['external_account' => 'tok_visa_debit']);
+
+$client->payouts->create(
+    ['amount' => 1000, 'currency' => 'usd', 'method' => 'instant', 'destination' => $card->id],
+    ['stripe_account' => $account->id],
+);
+```
+
+Use [Stripe's test tokens](https://docs.stripe.com/connect/testing). A credit card is refused, and the payout to a token whose name ends in `_failure` fails when it arrives.
+
+`tokens->create()` makes a token of a bank account with one of Stripe's [test numbers](https://docs.stripe.com/connect/testing#account-numbers).
+
 ## Fees and transfers
 
 Application fees, transfers, `transfer_data`, `on_behalf_of`, reversals and payouts move money between the balances. The account that receives a transfer needs the `transfers` capability.
@@ -152,3 +206,30 @@ $client->subscriptions->create([
 ```
 
 Stripe also makes a customer for it, which you find with `/v1/customers`. Its address, invoice settings and test clock come from the account, and changes go both ways.
+
+## Stripe Apps <Badge type="info" text="Since 0.15.0" /> {#stripe-apps}
+
+From stripe-php 22, your code can [install a Stripe App](https://docs.stripe.com/api/apps/installs) on an account. Tell the fake about the app first, because apps are uploaded outside your code:
+
+```php
+$app = $stripe->hasApp('app_shop', permissions: ['customer_read']);
+
+$install = $client->apps->installs->create(['app' => 'app_shop'], ['stripe_account' => 'acct_host']);
+
+$install->status; // installing, and installed from then on
+```
+
+Stripe sends `apps.install.created` to the account and to yours. Before API version 2026-09-30.endive it is called `app.install.created`.
+
+The app also does what happens in the Dashboard:
+
+```php
+$app->isInstalledBy('acct_other');
+$app->hasNewVersion(permissions: ['customer_read', 'event_read']); // approval_required is true
+$app->isApprovedBy('acct_other');
+$app->isUninstalledBy('acct_other');
+```
+
+For an [install link](https://docs.stripe.com/stripe-apps/install-links), give it to `agreeToConnect`. The address that comes back has an `install_signature`, signed with `$app->signingSecret`. For an app with `usesOAuth: true` it has a `code` for the access token instead.
+
+Nobody could install an app for a comparison, so this part follows Stripe's documentation.

@@ -50,7 +50,10 @@ final readonly class PaymentMethods implements Endpoints
     /** @link https://docs.stripe.com/api/payment_methods/create */
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::CREATE, ['allow_redisplay', 'billing_details', 'card', 'customer', 'metadata', 'type', ...PaymentTypes::debits(), ...RedirectMethods::types()]);
+        $params = Parameters::read($request, $version, self::CREATE, ['allow_redisplay', 'billing_details', 'card', 'customer', 'metadata', 'payment_method', 'type', ...PaymentTypes::debits(), ...RedirectMethods::types()]);
+        if ($params->has('payment_method') || ($params->has('customer') && ! $params->has('type'))) {
+            return $this->share($params, $request->account(), $version);
+        }
         $params->required('type');
         if ($params->string('type') === PaymentTypes::BANK_ACCOUNT && array_key_exists('financial_connections_account', $params->map('us_bank_account'))) {
             return new Response(200, $this->makeConnected($request, $params)->toArray($version));
@@ -61,6 +64,21 @@ final readonly class PaymentMethods implements Endpoints
         }
 
         return new Response(200, $this->vault->makeFromDetails($type, $request->account(), $params, $version)->toArray($version));
+    }
+
+    /**
+     * The copy of a saved payment method that a connected account can charge. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/payment_methods/create#create_payment_method-payment_method
+     */
+    private function share(Parameters $params, ?string $account, ApiVersion $version): Response
+    {
+        $params->ensureOnly(['customer', 'metadata', 'payment_method']);
+        $metadata = Metadata::merge([], $params->map('metadata'));
+        $shared = $this->vault->share($params, $account);
+        $shared->metadata = $metadata;
+
+        return new Response(200, $shared->toArray($version));
     }
 
     /** From a bank account that the customer connected with Financial Connections. */

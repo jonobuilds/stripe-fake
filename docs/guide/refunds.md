@@ -65,11 +65,29 @@ $stripe->lastRefund()->succeeds();
 
 Until the customer answers, your code can still cancel the refund.
 
-A customer who never answers lets the refund expire. Stripe has an endpoint for that in test mode, and so does the fake <Badge type="info" text="Since 0.15.0" />:
+If the customer never answers, the refund fails after 45 days. Stripe has an endpoint in test mode that does this at once, and so does the fake <Badge type="info" text="Since 0.15.0" />:
 
 ```php
 $client->testHelpers->refunds->expire($refund->id); // failed
 ```
+
+## Money left with you <Badge type="info" text="Since 0.15.0" /> {#money-left-with-you}
+
+A customer can send more by bank transfer than they owe. Refund that from their cash balance, without a payment:
+
+```php
+$client->refunds->create([
+    'origin' => 'customer_balance',
+    'customer' => $customer->id,
+    'amount' => 2000,
+    'currency' => 'gbp',
+]);
+
+$stripe->lastRefund()->getsBankDetails();
+$stripe->lastRefund()->succeeds();
+```
+
+Stripe asks for the bank account here too. The money leaves the cash balance at once, and comes back when the refund fails or is cancelled.
 
 ## Refunds of direct debits
 

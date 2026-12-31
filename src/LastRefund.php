@@ -33,7 +33,7 @@ final readonly class LastRefund
             throw new StripeFakeException("'{$reason}' is not a reason that Stripe documents. Use one of: ".implode(', ', self::REASONS).'.');
         }
 
-        return $this->change($this->withStatus('succeeded', 'pending', 'requires_action'), fn (Refund $refund) => $refund->fail($reason));
+        return $this->change($this->withStatus('succeeded', 'pending', 'requires_action'), 'failed', fn (Refund $refund) => $refund->fail($reason), $reason);
     }
 
     /**
@@ -43,7 +43,7 @@ final readonly class LastRefund
      */
     public function succeeds(): WebhookEvent
     {
-        return $this->change($this->withStatus('pending'), function (Refund $refund): void {
+        return $this->change($this->withStatus('pending'), 'succeeded', function (Refund $refund): void {
             $refund->status = 'succeeded';
         });
     }
@@ -57,7 +57,7 @@ final readonly class LastRefund
      */
     public function getsBankDetails(): WebhookEvent
     {
-        return $this->change($this->withStatus('requires_action'), function (Refund $refund): void {
+        return $this->change($this->withStatus('requires_action'), 'pending', function (Refund $refund): void {
             $refund->status = 'pending';
         });
     }
@@ -72,29 +72,38 @@ final readonly class LastRefund
     public function getsReference(): WebhookEvent
     {
         $refund = $this->withStatus('succeeded');
-        if (! $refund->isByCard() || $refund->reference !== null) {
-            throw new StripeFakeException("The last refund, {$refund->id}, ".($refund->isByCard() ? 'has a reference already.' : 'is not to a card.'));
+        if (! $refund instanceof Refund || ! $refund->isByCard() || $refund->reference !== null) {
+            throw new StripeFakeException("The last refund, {$refund->id}, ".($refund instanceof Refund && $refund->isByCard() ? 'has a reference already.' : 'is not to a card.'));
         }
 
-        return $this->change($refund, fn (Refund $refund) => $refund->refer());
+        return $this->change($refund, 'succeeded', fn (Refund $refund) => $refund->refer());
     }
 
-    /** @param  callable(Refund): void  $change */
-    private function change(Refund $refund, callable $change): WebhookEvent
+    /**
+     * @param  callable(Refund): void  $change
+     * @param  string|null  $reason  Why it failed.
+     */
+    private function change(Refund|Record $refund, string $status, callable $change, ?string $reason = null): WebhookEvent
     {
+        if ($refund instanceof Record) {
+            return $this->refunds->ofCash->become($refund, $status, $reason);
+        }
+
         return $this->refunds->change($refund, $change) ?? throw new LogicException('The refund did not change.');
     }
 
-    private function withStatus(string ...$expected): Refund
+    private function withStatus(string ...$expected): Refund|Record
     {
         $refund = $this->refunds->last() ?? throw new StripeFakeException('No refund has been made in this test.');
 
-        if ($refund->waitsForCharge) {
+        if ($refund instanceof Refund && $refund->waitsForCharge) {
             throw new StripeFakeException("The refund {$refund->id} waits for the money of its payment. Settle that first, with lastPayment().");
         }
 
-        return in_array($refund->status, $expected, true)
+        $status = $refund instanceof Refund ? $refund->status : (string) $refund->text('status');
+
+        return in_array($status, $expected, true)
             ? $refund
-            : throw new StripeFakeException("The status of the last refund, {$refund->id}, is {$refund->status}. It would have to be ".implode(' or ', $expected).'.');
+            : throw new StripeFakeException("The status of the last refund, {$refund->id}, is {$status}. It would have to be ".implode(' or ', $expected).'.');
     }
 }
