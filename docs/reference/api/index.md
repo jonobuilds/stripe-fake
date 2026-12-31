@@ -51,6 +51,7 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | [`requests()`](./money#requests) | Every request that your code made. |
 | [`lastEvent()`](./events#last-event) and [`events()`](./events#events) | The webhook events that Stripe would have sent. |
 | [`deliverWebhooks()`](./events#deliver-webhooks) | Hands every new event to your webhook route. |
+| [`webhooksArrive()`](./events#webhooks-arrive) and [`mayBeInterrupted()`](./events#may-be-interrupted) | Repeats webhooks, changes their order, or stops your application in the middle of one. |
 | [`webhooksHaveVersion()`](./events#webhooks-have-version) | The API version of your webhook endpoint. |
 | [`customEvent()`](./events#custom-event) | An event that you describe yourself. |
 

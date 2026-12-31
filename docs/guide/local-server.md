@@ -148,7 +148,21 @@ The server accepts any certificate, so one that you signed yourself works. Strip
 
 ### The order of webhooks
 
-Each address gets its webhooks one at a time and in order, so that a test runs the same way every time. Stripe does not promise that. To test another order or a repeated event, take events with `lastEvent` and post them yourself.
+Each address gets its webhooks one at a time and in order, so that a test runs the same way every time. Stripe does not promise that. To see whether your application can handle it, choose [another way for them to arrive](/guide/webhooks#repeated-events-and-other-orders) with `webhooksArrive`: <Badge type="info" text="Since 0.16.0" />
+
+```bash
+curl http://127.0.0.1:12111/_fake -u sk_test_anything: -d '[["webhooksArrive", "reversed"]]'
+```
+
+It takes `in_order`, `repeated`, `repeated_later`, `reversed`, `shuffled`, `interrupted` and `at_once`, for this key only. Run the same test with each of them.
+
+::: warning Ask for the webhooks
+With `repeated_later`, `reversed`, `shuffled` and `interrupted`, the server keeps the events until you ask [how they went](#in-a-test) with `GET /_fake/webhooks`. Only then does it know them all.
+:::
+
+A webhook that your application refuses comes again after the others, as long as that helps. So a test should check that all of them were `delivered` in the end.
+
+With `interrupted`, the server cannot stop your application. Instead it breaks the connection of a request that your application makes to Stripe while it handles the webhook, and of all requests after that. Don't send requests of your own with the same key in the meantime. What your application does in its own database is not interrupted, which only a [PHP test](/guide/webhooks#interrupted) can do.
 
 ## Uploading files <Badge type="info" text="Since 0.12.0" /> {#uploading-files}
 

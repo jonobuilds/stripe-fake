@@ -4,13 +4,14 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake\Server;
 
+use JonoBuilds\StripeFake\Arrivals;
 use JonoBuilds\StripeFake\Clock;
 use JonoBuilds\StripeFake\Deadlines;
 use JonoBuilds\StripeFake\Outbox;
 use SensitiveParameter;
 
 /**
- * The webhooks of one key. Each address gets them one by one and in order, so that a test runs the same way every time.
+ * The webhooks of one key. Each address gets them one by one and in order, so that a test runs the same way every time, unless the test asks for something else.
  *
  * @internal
  */
@@ -28,8 +29,17 @@ final class Webhooks implements Deadlines
     /** @var array<string, list<Delivery>> Those that have not ended, by where they go. */
     private array $lines = [];
 
+    /** @var list<Delivery> Those that wait until the test asks. */
+    private array $held = [];
+
+    /** How many had failed when they were last sent again, or null when none were. */
+    private ?int $stillFailing = null;
+
+    /** The one that the application is interrupted in. */
+    private ?Delivery $interrupted = null;
+
     /** @param  array<string, string>  $forwards  Addresses that get every event, with the secret to sign with. */
-    public function __construct(private readonly Outbox $outbox, #[SensitiveParameter] private array $forwards) {}
+    public function __construct(private readonly Outbox $outbox, #[SensitiveParameter] private array $forwards, private readonly Arrivals $arrivals) {}
 
     public function forward(string $url, #[SensitiveParameter] string $secret): void
     {
@@ -39,8 +49,30 @@ final class Webhooks implements Deadlines
     /** Takes over what has happened since the last time. */
     public function gather(): void
     {
-        foreach ($this->outbox->take($this->forwards) as ['event' => $event, 'url' => $url, 'secret' => $secret, 'endpoint' => $endpoint]) {
-            $this->queue($this->all[] = new Delivery($event, $url, $secret, $endpoint));
+        $new = array_map(fn (array $one): Delivery => new Delivery($one['event'], $one['url'], $one['secret'], $one['endpoint']), $this->outbox->take($this->forwards));
+        $this->stillFailing = $new === [] ? $this->stillFailing : null;
+        foreach ($new as $delivery) {
+            if ($delivery->isQuestion()) {
+                $this->queue($this->all[] = $delivery); // Stripe waits for the answer.
+            } elseif ($this->arrivals->needAll()) {
+                $this->held[] = $delivery;
+            } else {
+                $this->arrange([$delivery]);
+            }
+        }
+    }
+
+    /** @param  list<Delivery>  $deliveries */
+    private function arrange(array $deliveries): void
+    {
+        $seen = [];
+        foreach ($this->arrivals->arrange($deliveries) as $delivery) {
+            $isRepeated = in_array($delivery, $seen, true);
+            $seen[] = $delivery;
+            $delivery = $isRepeated ? new Delivery($delivery->event, $delivery->url, $delivery->secret, $delivery->endpoint) : $delivery;
+            $delivery->isTwin = $isRepeated && $this->arrivals->are(Arrivals::AT_ONCE);
+            $delivery->stopsAt = $this->arrivals->are(Arrivals::INTERRUPTED) ? 1 : null;
+            $this->queue($this->all[] = $delivery);
         }
     }
 
@@ -93,6 +125,7 @@ final class Webhooks implements Deadlines
     /** @return list<Delivery> The ones to send now. */
     public function due(): array
     {
+        $this->goOnAfterInterruption();
         $due = [];
         foreach ($this->lines as $name => $line) {
             while ($line !== [] && $line[0]->isOver) {
@@ -106,10 +139,60 @@ final class Webhooks implements Deadlines
                 unset($this->lines[$name]);
             } elseif (! $line[0]->isStarted) {
                 $due[] = $line[0];
+                if (($line[1] ?? null)?->isTwin === true) {
+                    $due[] = $line[1];
+                }
             }
         }
 
-        return $due;
+        return $this->oneInterruption($due);
+    }
+
+    /** Sends a webhook again that the application was interrupted in, so that it gets one step further. */
+    private function goOnAfterInterruption(): void
+    {
+        $delivery = $this->interrupted;
+        if ($delivery === null || ! $delivery->isOver) {
+            return;
+        }
+        $hasStopped = $this->arrivals->interruption->end();
+        if ($hasStopped && $delivery->stopsAt !== null && $delivery->stopsAt < Arrivals::MOST_POINTS) {
+            $this->arrivals->interruption->stopAt(++$delivery->stopsAt);
+            $delivery->again();
+        } elseif ($delivery->stopsAt !== null && $delivery->isDelivered()) {
+            $delivery->stopsAt = null; // Once more: the application was done, but Stripe did not hear it.
+            $delivery->again();
+        } else {
+            $this->interrupted = null;
+        }
+    }
+
+    /**
+     * The server only knows which webhook a request belongs to while there is just one.
+     *
+     * @param  list<Delivery>  $due
+     * @return list<Delivery>
+     */
+    private function oneInterruption(array $due): array
+    {
+        $isUnderWay = $this->interrupted !== null;
+        foreach ($due as $at => $delivery) {
+            if ($delivery->stopsAt === null) {
+                continue;
+            }
+            if ($isUnderWay && $delivery !== $this->interrupted) {
+                unset($due[$at]);
+
+                continue;
+            }
+            if (! $isUnderWay) {
+                $this->interrupted = $delivery;
+                $this->arrivals->interruption->stopAt($delivery->stopsAt);
+                $isUnderWay = true;
+            }
+        }
+
+        return array_values($due);
     }
 
     /**
@@ -141,8 +224,24 @@ final class Webhooks implements Deadlines
     public function areOver(): bool
     {
         $this->due();
+        if ($this->lines === [] && $this->held !== []) {
+            [$held, $this->held] = [$this->held, []];
+            $this->arrange($held);
+        } elseif ($this->lines === [] && ! $this->arrivals->are('in_order')) {
+            $this->tryFailedAgain();
+        }
 
         return $this->lines === [];
+    }
+
+    /** An application can refuse a webhook until it has got another. Goes on as long as that helps. */
+    private function tryFailedAgain(): void
+    {
+        $failed = array_filter($this->all, fn (Delivery $delivery): bool => ! $delivery->isDelivered() && ! $delivery->isQuestion());
+        if ($failed !== [] && ($this->stillFailing === null || count($failed) < $this->stillFailing)) {
+            $this->stillFailing = count($failed);
+            array_walk($failed, $this->tryAgain(...));
+        }
     }
 
     /** Stops those on their way too. */
@@ -151,7 +250,8 @@ final class Webhooks implements Deadlines
         foreach (array_merge(...array_values($this->lines)) as $delivery) {
             $delivery->end(null, 'the test is over');
         }
-        $this->all = $this->lines = $this->failed = [];
+        $this->all = $this->lines = $this->failed = $this->held = [];
+        $this->interrupted = null;
     }
 
     /** @return list<array<string, mixed>> */

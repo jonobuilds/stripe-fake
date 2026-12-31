@@ -73,6 +73,7 @@ Your code makes no request for these, so it learns the result from a webhook or 
 | [The end of a subscription](/guide/subscriptions#endings) | `$stripe->subscription($id)->ends()` |
 | [A disputed payment](/guide/disputes) | `$stripe->disputePayment($id)` |
 | [Every webhook in order](/guide/webhooks#sending-every-event) | `$stripe->deliverWebhooks(fn ($webhook) => ...)` |
+| [Webhooks that repeat, or come in another order](/guide/webhooks#repeated-events-and-other-orders) | `$stripe->webhooksArrive('shuffled')` |
 | [Money that can be paid out](/guide/balance) | `$stripe->fundsBecomeAvailable()` |
 | [A payout that arrives](/guide/balance#payouts) | `$stripe->payout($id)->arrives()` |
 

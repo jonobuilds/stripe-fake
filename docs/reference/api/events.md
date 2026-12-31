@@ -93,6 +93,41 @@ When your route or an assertion throws, the next call begins with the same event
 
 **Returns** a `list<WebhookEvent>` with the events that were delivered.
 
+### webhooksArrive() <Badge type="info" text="Since 0.16.0" /> {#webhooks-arrive}
+
+The `webhooksArrive` method sets how webhooks arrive from now on, with `deliverWebhooks` and from the local server, because Stripe promises neither their order nor that each comes once:
+
+```php
+$stripe->webhooksArrive('reversed');
+```
+
+```php [Signature]
+public function webhooksArrive(string $how, int $seed = 1): void
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| `$how` | `in_order`, `repeated`, `repeated_later`, `reversed`, `shuffled`, `interrupted`, or `at_once` from the local server only. [What each one does](/guide/webhooks#repeated-events-and-other-orders). |
+| `$seed` | Another number gives another order for `shuffled`. |
+
+`StripeFake::WEBHOOK_ARRIVALS` is a list of all that work in a PHP test, to use as a dataset.
+
+With all but `in_order`, a webhook that your route refuses comes again after the others, as long as that helps. When it does not, `deliverWebhooks` throws what your route threw, and the next call begins again with all webhooks of the failed one. A way that does not exist **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception).
+
+### mayBeInterrupted() <Badge type="info" text="Since 0.16.0" /> {#may-be-interrupted}
+
+The `mayBeInterrupted` method marks a point where your application can [stop in the middle of a webhook](/guide/webhooks#interrupted). Call it after each write to your database. Requests to Stripe are such points by themselves:
+
+```php
+DB::listen(fn () => $stripe->mayBeInterrupted());
+```
+
+```php [Signature]
+public function mayBeInterrupted(): void
+```
+
+It only does something while webhooks arrive as `interrupted`. Then it **throws** [`Interrupted`](./exceptions#interrupted).
+
 ### webhooksHaveVersion() <Badge type="info" text="Since 0.14.0" /> {#webhooks-have-version}
 
 The `webhooksHaveVersion` method sets the [API version of your webhook endpoint](https://docs.stripe.com/webhooks/versioning), when it is not the one that your application makes its requests with:

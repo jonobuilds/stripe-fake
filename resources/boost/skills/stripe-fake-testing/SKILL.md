@@ -144,6 +144,18 @@ $stripe->deliverWebhooks(fn ($webhook) => $this->call('POST', '/stripe/webhook',
 ], content: $webhook->payload)->assertOk(), config('services.stripe.webhook_secret'));
 ```
 
+Stripe can repeat webhooks and send them in any order. Run a test about what a webhook does once for each way, and call `mayBeInterrupted()` after each query, so that the application also stops in the middle:
+
+```php
+it('gives the credits once', function (string $how) {
+    $stripe = StripeFake::install();
+    DB::listen(fn () => $stripe->mayBeInterrupted());
+    $stripe->webhooksArrive($how);
+
+    // Pay, call deliverWebhooks(), and check the credits...
+})->with(StripeFake::WEBHOOK_ARRIVALS);
+```
+
 For a single event, sign it with the secret that the application checks, and send it to the route.
 
 ```php
