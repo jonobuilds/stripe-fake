@@ -70,8 +70,24 @@ The answer has what the last method returned, as `result`:
 | `[["subscription", "sub_123"], ["renews"]]` | Begins the next period, and charges for it. |
 | `[["timePasses", "32 days"]]` | Lets a month go by, with everything that is due in it. |
 | `[["checkout", "cs_123"], ["completes"]]` | Pays on the page of a Checkout session. |
+| `[["accessStory", "sub_123", "refund"], ["goesOn"]]` | Takes a customer a step further, to test [who still has access](/guide/access#other-languages). |
 | `[["captured", "gbp"]]` | Answers with the money taken so far. |
 | `[["lastEvent", "invoice.paid"], ["signedWith", "whsec_test"]]` | Answers with the `payload` and `signature` of a webhook. |
+
+## Your own products and prices <Badge type="info" text="Since 0.16.0" /> {#your-own-products-and-prices}
+
+Copy your products and prices from a Stripe sandbox, and the price IDs in your application's settings work with the server. This needs a version of the npm package after 0.6.0. Only the first command needs the secret key of your sandbox:
+
+```bash
+read -rs STRIPE_SECRET_KEY && export STRIPE_SECRET_KEY
+npx stripe-fake copy-catalogue stripe-catalogue.json
+
+npx stripe-fake --catalogue=stripe-catalogue.json
+```
+
+Every key now begins with them, instead of an empty Stripe. To give them to one test only, send `[["hasCatalogue", "stripe-catalogue.json"]]` to `/_fake` with its key. The server looks for the file from the folder that it was started in.
+
+[Products, lists and search](/guide/products#your-own-products-and-prices) says what the file has, and how to write one yourself.
 
 ## Receiving webhooks <Badge type="info" text="Since 0.11.0" /> {#receiving-webhooks}
 
@@ -125,6 +141,23 @@ Stripe sends a webhook again when your application does not answer with a 2xx st
 curl -X POST http://127.0.0.1:12111/_fake/webhooks/retry -u sk_test_anything:
 ```
 
+### What your webhooks lose in a newer version
+
+A newer API version can move or remove fields that your webhook handler reads. Name that version before your application does anything:
+
+```bash
+curl http://127.0.0.1:12111/_fake -u sk_test_anything: -d '[["webhookUpgrade", "2025-03-31.basil"]]'
+```
+
+Let your application do its work, and ask for the report. This prints it with [jq](https://jqlang.org):
+
+```bash
+curl -s http://127.0.0.1:12111/_fake -u sk_test_anything: \
+    -d '[["webhookUpgrade", "2025-03-31.basil"], ["report"]]' | jq -r .result
+```
+
+It compares with the version that your application sends in `Stripe-Version`, or with that of [`webhooksHaveVersion`](/reference/api/events#webhooks-have-version). Without `["report"]`, the answer has the same as JSON, in `lostFields`, `changedFields` and `lostEvents`. [Upgrading the version of your endpoint](/guide/webhooks#upgrading-the-version-of-your-endpoint) shows what the report looks like.
+
 ### Registering an endpoint as in Stripe
 
 An application can also register itself through `/v1/webhook_endpoints` or `/v2/core/event_destinations`. It then gets only the events that it asked for, signed with the secret in the answer:
@@ -148,7 +181,21 @@ The server accepts any certificate, so one that you signed yourself works. Strip
 
 ### The order of webhooks
 
-Each address gets its webhooks one at a time and in order, so that a test runs the same way every time. Stripe does not promise that. To test another order or a repeated event, take events with `lastEvent` and post them yourself.
+Each address gets its webhooks one at a time and in order, so that a test runs the same way every time. Stripe does not promise that. To see whether your application can handle it, choose [another way for them to arrive](/guide/webhooks#repeated-events-and-other-orders) with `webhooksArrive`: <Badge type="info" text="Since 0.16.0" />
+
+```bash
+curl http://127.0.0.1:12111/_fake -u sk_test_anything: -d '[["webhooksArrive", "reversed"]]'
+```
+
+It takes `in_order`, `repeated`, `repeated_later`, `reversed`, `shuffled`, `interrupted` and `at_once`, for this key only. Run the same test with each of them.
+
+::: warning Ask for the webhooks
+With `repeated_later`, `reversed`, `shuffled` and `interrupted`, the server keeps the events until you ask [how they went](#in-a-test) with `GET /_fake/webhooks`. Only then does it know them all.
+:::
+
+A webhook that your application refuses comes again after the others, as long as that helps. So a test should check that all of them were `delivered` in the end.
+
+With `interrupted`, the server cannot stop your application. Instead it breaks the connection of a request that your application makes to Stripe while it handles the webhook, and of all requests after that. Don't send requests of your own with the same key in the meantime. What your application does in its own database is not interrupted, which only a [PHP test](/guide/webhooks#interrupted) can do.
 
 ## Uploading files <Badge type="info" text="Since 0.12.0" /> {#uploading-files}
 
@@ -198,7 +245,7 @@ curl http://127.0.0.1:12111/v1/checkout/sessions -u sk_test_anything: \
     -d "line_items[0][price_data][product_data][name]=Tea"
 ```
 
-The pages take Stripe's [test cards](https://docs.stripe.com/testing#cards) with any future date and security code, and refuse every other number. `4242 4242 4242 4242` pays, `4000 0000 0000 9995` has insufficient funds, and `4000 0025 0000 3155` asks the customer to approve the payment. Under "Fill in a test card" you can choose one.
+The pages take Stripe's [test cards](/guide/test-cards) with any future date and security code, and refuse every other number. `4242 4242 4242 4242` pays, `4000 0000 0000 9995` has insufficient funds, and `4000 0025 0000 3155` asks the customer to approve the payment. Under "Fill in a test card" you can choose one.
 
 ### What customers can do there <Badge type="info" text="Since 0.14.0" /> {#what-customers-can-do-there}
 

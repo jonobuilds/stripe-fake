@@ -224,7 +224,7 @@ Without it, `request_overcapture=if_available` fails the test.
 
 ### acceptsCardNumbers() <Badge type="info" text="Since 0.14.0" /> {#accepts-card-numbers}
 
-The `acceptsCardNumbers` method lets your application send card numbers, which Stripe [refuses from most accounts](https://support.stripe.com/questions/enabling-access-to-raw-card-data-apis). The fake then takes the numbers of Stripe's common [test cards](https://docs.stripe.com/testing#cards), also those by country. Any other number fails the test:
+The `acceptsCardNumbers` method lets your application send card numbers, which Stripe [refuses from most accounts](https://support.stripe.com/questions/enabling-access-to-raw-card-data-apis). The fake then takes the numbers of Stripe's common [test cards](/guide/test-cards), also those by country. Any other number fails the test:
 
 ```php
 $stripe->acceptsCardNumbers();
@@ -278,6 +278,26 @@ public function locatesIpAddress(string $address, ?string $country, ?string $sta
 ```
 
 Without it, automatic tax by a public IP address stops the test. A private address, such as `10.0.0.1`, has no place, as at Stripe.
+
+### hasCatalogue() <Badge type="info" text="Since 0.16.0" /> {#has-catalogue}
+
+The `hasCatalogue` method gives your account the products and prices that you [copied from a Stripe sandbox](/guide/products#your-own-products-and-prices), with their real IDs. Call it before your code needs them:
+
+```php
+$stripe->hasCatalogue(__DIR__.'/stripe-catalogue.json');
+```
+
+```php [Signature]
+public function hasCatalogue(array|string $catalogue): void
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| `$catalogue` | The path of the file, or an array with `products`, `prices` and `meters`, each a list of objects as Stripe shows them. |
+
+No events are recorded for them, and the test can still choose its day with [`timeStartsAt()`](./later#time-starts-at).
+
+It **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception) when something is missing, such as the product of a price, or when the fake has one of the IDs already. Then nothing is added.
 
 ### hasRadarRule() <Badge type="info" text="Since 0.15.0" /> {#has-radar-rule}
 

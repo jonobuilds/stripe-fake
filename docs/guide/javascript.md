@@ -219,6 +219,27 @@ test('a customer who clicks twice pays once', async () => {
 
 `fake.webhooks()` waits until your application has answered them all, and tells how each went. `fake.retryWebhooks()` sends those that failed again.
 
+### Webhooks that repeat, or come in another order <Badge type="info" text="Since 0.16.0" /> {#webhook-arrivals}
+
+Stripe can send a webhook twice, even at the same moment, and in any order. Run a test once for each way that [webhooks can arrive](/guide/webhooks#repeated-events-and-other-orders):
+
+```js
+test.each(['repeated', 'repeated_later', 'reversed', 'shuffled', 'interrupted', 'at_once'])(
+  'the order is paid when webhooks arrive %s',
+  async (how) => {
+    await fake.call(['webhooksArrive', how]);
+
+    await pay();
+    const webhooks = await fake.webhooks();
+
+    expect(webhooks.every((webhook) => webhook.delivered)).toBe(true);
+    expect(orders.get('1001').status).toBe('paid');
+  },
+);
+```
+
+`at_once` finds a handler that looks whether an event is new, waits for something such as a database, and only then saves it.
+
 ## Subscriptions
 
 These tests start their fake as in [Setting up your tests](#setting-up-your-tests), and share a price:

@@ -100,6 +100,9 @@ final class Events
     /** @var (Closure(): list<string>)|null The older versions of webhook endpoints that the server delivers to. */
     public ?Closure $endpointOlderVersions = null;
 
+    /** @var array<string, int> The versions that a test compares its webhooks with, and how many events there were before. */
+    public array $compared = [];
+
     /** Goes back to them. */
     public ?OlderVersions $olderVersions = null;
 
@@ -293,7 +296,7 @@ final class Events
     private function inOtherVersions(Closure $build): array
     {
         $all = [];
-        foreach ($this->endpointVersions === null || $this->other !== null ? [] : ($this->endpointVersions)() as $version) {
+        foreach ($this->other !== null ? [] : $this->otherVersions() as $version) {
             if ($version === $this->shown()) {
                 continue;
             }
@@ -306,6 +309,29 @@ final class Events
         }
 
         return $all;
+    }
+
+    /** @return list<ApiVersion> In which versions somebody else wants the events too. An older one goes back from the first of these. */
+    private function otherVersions(): array
+    {
+        $versions = $this->endpointVersions === null ? [] : ($this->endpointVersions)();
+        foreach (array_keys($this->compared) as $name) {
+            $version = ApiVersion::tryFrom($name) ?? ApiVersion::August2023;
+            if (! in_array($version, $versions, true)) {
+                $versions[] = $version;
+            }
+        }
+
+        return $versions;
+    }
+
+    /** @return list<string> */
+    private function otherOlderVersions(): array
+    {
+        return array_values(array_unique([
+            ...($this->endpointOlderVersions === null ? [] : ($this->endpointOlderVersions)()),
+            ...array_filter(array_keys($this->compared), OlderVersions::has(...)),
+        ]));
     }
 
     /** In which version an event shows its object. */
@@ -523,8 +549,11 @@ final class Events
         $older = $this->olderVersions;
         if ($isShown && $older !== null) {
             $first = $elsewhere[ApiVersion::August2023->value] ?? $sent;
-            foreach ($this->endpointOlderVersions === null ? [] : ($this->endpointOlderVersions)() as $name) {
+            foreach ($this->otherOlderVersions() as $name) {
                 $elsewhere[$name] = $older->payload($first, $name, $account);
+            }
+            if ($this->receivedOlder !== null) {
+                $elsewhere[$this->shown()->value] = $sent;
             }
             $sent = $this->receivedOlder === null ? $sent : $older->payload($sent, $this->receivedOlder, $account);
         }

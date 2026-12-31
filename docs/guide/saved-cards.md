@@ -202,7 +202,7 @@ Stripe does not debit these bank accounts any more. Charges and invoices refuse 
 
 To create a card, use a test token such as `tok_visa`, or attach a test card such as `pm_card_visa`. Card numbers are refused, because Stripe refuses them too unless your account may handle them. If yours may, call [`acceptsCardNumbers()`](/reference/api/setup#accepts-card-numbers) first.
 
-These test cards behave differently once they are saved:
+[Test cards](/guide/test-cards) lists them all with their numbers. These behave differently once they are saved:
 
 | Test card | What it does |
 | --- | --- |

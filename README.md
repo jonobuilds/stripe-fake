@@ -103,6 +103,8 @@ $stripe->deliverWebhooks(fn ($webhook) => $this->call('POST', '/stripe/webhook',
 ], content: $webhook->payload)->assertOk());
 ```
 
+Stripe can also send webhooks twice, or in another order. `$stripe->webhooksArrive('reversed')` [tries that](https://jonobuilds.github.io/stripe-fake/guide/webhooks#repeated-events-and-other-orders).
+
 Or pick a single one with `$stripe->lastEvent('payment_intent.succeeded')->signedWith('whsec_test')`.
 
 ## Documentation
@@ -119,6 +121,7 @@ Or pick a single one with `$stripe->lastEvent('payment_intent.succeeded')->signe
 | Payments in person, with Terminal | [Payments in person](https://jonobuilds.github.io/stripe-fake/guide/terminal) |
 | Payments by an AI agent | [Payments from AI agents](https://jonobuilds.github.io/stripe-fake/guide/shared-payments) |
 | Chargebacks and rules of Radar | [Disputes and fraud](https://jonobuilds.github.io/stripe-fake/guide/disputes) |
+| Every test card, with its number | [Test cards](https://jonobuilds.github.io/stripe-fake/guide/test-cards) |
 | Subscriptions, trials and renewals | [Subscriptions](https://jonobuilds.github.io/stripe-fake/guide/subscriptions) |
 | Meters, credits and tiered prices | [Usage-based billing](https://jonobuilds.github.io/stripe-fake/guide/usage-billing) |
 | Invoices, credit notes, quotes and tax | [Invoices and tax](https://jonobuilds.github.io/stripe-fake/guide/invoices) |

@@ -35,6 +35,7 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | [`acceptsCardTokens()`](./setup#accepts-card-tokens) | Lets your account save cards for customers from tokens. |
 | [`switchesOff()`](./setup#switches-off) | Names payment methods that your account does not have. |
 | [`locatesIpAddress()`](./setup#locates-ip-address) | Says where Stripe Tax finds an IP address. |
+| [`hasCatalogue()`](./setup#has-catalogue) | Your own products and prices, with their real IDs. |
 | [`hasRadarRule()`](./setup#has-radar-rule) | A rule of Radar that decides about payments by card. |
 | [`radarSees()`](./setup#radar-sees) | What Radar knows about the next payments. |
 | [`hasCustomPaymentMethod()`](./setup#has-custom-payment-method) | A payment method of your own, for payment records. |
@@ -51,7 +52,9 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | [`requests()`](./money#requests) | Every request that your code made. |
 | [`lastEvent()`](./events#last-event) and [`events()`](./events#events) | The webhook events that Stripe would have sent. |
 | [`deliverWebhooks()`](./events#deliver-webhooks) | Hands every new event to your webhook route. |
+| [`webhooksArrive()`](./events#webhooks-arrive) and [`mayBeInterrupted()`](./events#may-be-interrupted) | Repeats webhooks, changes their order, or stops your application in the middle of one. |
 | [`webhooksHaveVersion()`](./events#webhooks-have-version) | The API version of your webhook endpoint. |
+| [`webhookUpgrade()`](./events#webhook-upgrade) | What your webhooks lose in a newer API version. |
 | [`customEvent()`](./events#custom-event) | An event that you describe yourself. |
 
 ## Before your code calls Stripe
@@ -95,6 +98,7 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | [`paysOutAutomatically()`](./later#pays-out-automatically) | Stripe pays out by itself while time passes. |
 | [`payout()`](./later#payout) and [`topUp()`](./later#top-up) | The bank accepts or refuses a payout or top-up. |
 | [`subscription()`](./subscriptions#subscription) | Renewals, retries, trials and the end of a subscription. |
+| [`checkAccess()`](./subscriptions#check-access) and [`accessStory()`](./subscriptions#access-story) | Whether your application gives the right customers access, from the trial to a dispute. |
 | [`subscriptionSchedule()`](./subscriptions#subscription-schedule) | A schedule starts, and its phases end. |
 | [`invoice()`](./subscriptions#invoice) | An invoice is late, or was paid twice. |
 

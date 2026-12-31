@@ -72,6 +72,9 @@ final readonly class Expansion
         'identity.verification_session.verified_outputs.dob', 'identity.verification_session.verified_outputs.id_number',
     ];
 
+    /** What a request asks of the currency_options of a price, such as eur.tiers. */
+    private const TIERS_OF_CURRENCY = '/^[a-z]{3}\.tiers$/';
+
     /** API versions from 2025-03-31.basil no longer have these, and leave them out without an error. Checked in Stripe test mode on 2026-12-28. */
     private const REMOVED = [
         'invoice' => ['charge', 'payment_intent', 'subscription'],
@@ -150,14 +153,17 @@ final readonly class Expansion
             throw StripeError::notExpandable($name, isInList: true);
         }
         $kind = $this->kind($request, $version);
-        foreach ($steps as $step) {
+        foreach ($steps as $number => $step) {
+            if ($kind === 'price.currency_options' && preg_match(self::TIERS_OF_CURRENCY, implode('.', array_slice($steps, $number))) === 1) {
+                break;
+            }
             if (isset(self::LISTS[$kind])) {
                 $kind = $step === 'data' ? self::LISTS[$kind] : throw StripeError::notExpandable($name);
 
                 continue;
             }
             $links = Specification::links($kind, $version);
-            if ($links === null || $kind === 'price.currency_options') { // Such as the tiers of one currency.
+            if ($links === null || $kind === 'price.currency_options') {
                 throw UnsupportedRequest::detail($request->method, $request->path, "expanding {$name}");
             }
             if (in_array($step, self::REMOVED[$kind] ?? [], true)) {
@@ -181,6 +187,9 @@ final readonly class Expansion
     {
         $field = $steps[0];
         $owner = is_string($object['id'] ?? null) ? [$kind, $object['id']] : $owner;
+        if ($kind === 'price.currency_options') {
+            return $this->withTiersOf($field, $object, $owner[1] ?? '', $account);
+        }
         if (! $version->isBefore(ApiVersion::March2025) && in_array($field, self::REMOVED[$kind] ?? [], true)) {
             return $object;
         }
@@ -269,6 +278,22 @@ final readonly class Expansion
         $record = is_string($id) ? $this->library->record($kind, $id, $account) : null;
 
         return $record !== null && $field !== 'tax_breakdown' && Specification::has($kind, $field, $version) && ! isset($record->values[$field]);
+    }
+
+    /**
+     * Without an error when the price has no such currency, or no tiers. Checked in Stripe test mode on 2026-12-31.
+     *
+     * @param  array<array-key, mixed>  $options
+     * @return array<array-key, mixed>
+     */
+    private function withTiersOf(string $currency, array $options, string $price, ?string $account): array
+    {
+        $tiers = $this->price($price, $account)?->in($currency)->tiers ?? [];
+        if ($tiers !== [] && is_array($options[$currency] ?? null)) {
+            $options[$currency]['tiers'] = array_map(fn (Tier $tier): array => $tier->toArray(), $tiers);
+        }
+
+        return $options;
     }
 
     /** @return list<Tier> */
