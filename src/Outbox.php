@@ -33,7 +33,7 @@ final class Outbox
     public function take(array $forwards): array
     {
         $endpoints = array_filter($this->library->everywhere('webhook_endpoint'), self::isEnabled(...));
-        $destinations = array_filter($this->library->everywhere('v2.core.event_destination'), self::isEnabled(...));
+        $destinations = array_filter($this->library->everywhere('v2.core.event_destination'), fn (Record $destination): bool => self::isEnabled($destination) && $destination->text('type') === 'webhook_endpoint');
         $takesThin = fn (Record $destination): bool => $destination->text('event_payload') === 'thin';
         $new = array_slice($this->events->sent, $this->seen);
         $thin = array_filter($destinations, $takesThin) === [] ? [] : $this->thinEvents->since($this->seen, $this->seenThin);
@@ -45,16 +45,15 @@ final class Outbox
                 $due[] = ['event' => $event, 'url' => $url, 'secret' => $secret, 'endpoint' => null];
             }
             foreach ($endpoints as $endpoint) {
-                $from = ($endpoint->map('delivery')['connect'] ?? false) === true ? '@accounts' : '@self';
-                if (self::wants($endpoint, $event, $endpoint->text('api_version')) && ! self::isLater($event, $endpoint->text('api_version')) && self::isFrom([$from], $endpoint, $event)) {
+                $from = $endpoint->map('delivery')['from'] ?? [($endpoint->map('delivery')['connect'] ?? false) === true ? '@accounts' : '@self'];
+                if (self::wants($endpoint, $event, $endpoint->text('api_version')) && ! self::isLater($event, $endpoint->text('api_version')) && self::isFrom(is_array($from) ? $from : [], $endpoint, $event)) {
                     $due[] = self::to($endpoint, $event->in($endpoint->text('api_version')), $endpoint->text('url'), $endpoint->map('delivery')['secret'] ?? null);
                 }
             }
         }
         foreach ($destinations as $destination) {
             foreach ($takesThin($destination) ? $thin : $new as $event) {
-                $isPing = $event->type === 'v2.core.event_destination.ping';
-                if ($isPing ? self::isAbout($destination, $event) : self::wants($destination, $event, $destination->text('snapshot_api_version')) && ! self::isLater($event, $destination->text('snapshot_api_version')) && self::isFrom($destination->map('events_from'), $destination, $event)) {
+                if (self::isFor($destination, $event)) {
                     $endpoint = $destination->map('webhook_endpoint');
                     $due[] = self::to($destination, $takesThin($destination) ? $event : $event->in($destination->text('snapshot_api_version')), $endpoint['url'] ?? null, $endpoint['signing_secret'] ?? null);
                 }
@@ -62,6 +61,32 @@ final class Outbox
         }
 
         return $due;
+    }
+
+    private static function isFor(Record $destination, WebhookEvent $event): bool
+    {
+        $version = $destination->text('snapshot_api_version');
+
+        return $event->type === 'v2.core.event_destination.ping'
+            ? self::isAbout($destination, $event)
+            : self::wants($destination, $event, $version) && ! self::isLater($event, $version) && self::isFrom($destination->map('events_from'), $destination, $event);
+    }
+
+    /**
+     * What a destination gets of the events between two moments. Each is how many events there were by then, and how many that only /v2 has.
+     *
+     * @param  array{int, int}  $start
+     * @param  array{int, int}  $end
+     * @return list<WebhookEvent>
+     */
+    public function between(Record $destination, array $start, array $end): array
+    {
+        $isThin = $destination->text('event_payload') === 'thin';
+        $events = $isThin ? $this->thinEvents->since(...$start) : array_slice($this->events->sent, $start[0]);
+        $events = array_slice($events, 0, count($events) - ($isThin ? count($this->thinEvents->since(...$end)) : count($this->events->sent) - $end[0]));
+        $version = $destination->text('snapshot_api_version');
+
+        return array_map(fn (WebhookEvent $event): WebhookEvent => $isThin ? $event : $event->in($version), array_values(array_filter($events, fn (WebhookEvent $event): bool => self::isFor($destination, $event))));
     }
 
     /** @return list<ApiVersion> In which versions events are delivered. An older one goes back from the first of these. */

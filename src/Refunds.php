@@ -32,6 +32,7 @@ final class Refunds implements Deadlines, Endpoints
         private readonly Connect $connect,
         private readonly Disputes $disputes,
         private readonly Library $library,
+        private readonly DefaultLists $lists,
         public readonly OutcomeQueue $outcomes = new OutcomeQueue,
     ) {
         $payments->afterRelease = fn (Refund $refund): Refund => $this->refunds[$refund->id] = $refund;
@@ -93,6 +94,10 @@ final class Refunds implements Deadlines, Endpoints
             $refund->isStuck = $planned !== null;
         }
         $refund->waitsForCharge = $payment->status === 'processing';
+        if ($reason === 'fraudulent' && $payment->latestCharge !== null) { // Checked in Stripe test mode on 2026-12-30.
+            $payment->latestCharge->fraudDetails = ['user_report' => 'fraudulent'];
+            $this->lists->learn($payment->latestCharge, 'fraudulent');
+        }
         $this->give($refund, $isReversing, $isRefundingFee);
 
         return new Response(200, $refund->toArray($version), isLost: $planned?->outcome === Outcome::SucceedsButLosesResponse);

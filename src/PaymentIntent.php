@@ -142,6 +142,15 @@ final class PaymentIntent
     /** Whether Stripe itself last tried to collect an invoice with it, without the customer. */
     public bool $isUnattended = false;
 
+    /** Whether the request said that the customer is not there, or Stripe itself charges a saved card. */
+    public bool $isOffSession = false;
+
+    /** Whether it was made by a Checkout Session. */
+    public bool $isFromCheckout = false;
+
+    /** What Radar said about the attempt that is going on. */
+    public ?Assessment $assessment = null;
+
     /** The network of the card takes the money at once, although the application would rather wait. */
     public bool $isTakenAtOnce = false;
 

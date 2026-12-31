@@ -25,7 +25,23 @@ final class ThinEvents implements Endpoints
     /** @var list<array{after: int, account: string|null, shown: array<string, mixed>}> Those that only /v2 has, and how many of /v1 came before each. */
     private array $own = [];
 
-    public function __construct(private readonly Events $events) {}
+    public function __construct(private readonly Events $events)
+    {
+        $events->afterThin = function (string $type, array $object, ?string $account): void {
+            $this->own[] = ['after' => count($this->events->sent), 'account' => $account, 'shown' => $this->change(Id::make('evt_test'), "v1.{$type}", Clock::now(), self::related($type, $object, $account), $account)];
+        };
+    }
+
+    /**
+     * Stripe shows neither a request nor a change of one of these. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @param  array{id: string|null, type: string, url: string}|null  $related
+     * @return array<string, mixed>
+     */
+    private function change(string $id, string $type, int $created, ?array $related, ?string $account): array
+    {
+        return ['changes' => null, 'data' => null] + $this->shown($id, $type, $created, [], $related, $account, null);
+    }
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -47,12 +63,13 @@ final class ThinEvents implements Endpoints
      * @param  array<string, mixed>  $data
      * @param  array<string, mixed>|null  $changes
      * @param  bool  $isAsked  Whether a request did this, and not Stripe afterwards.
+     * @param  bool  $hasData  Whether this event can have data at all.
      * @return array<string, mixed>
      */
-    public function record(string $type, array $related, ?string $account, array $data = [], ?array $changes = null, bool $isAsked = true): array
+    public function record(string $type, array $related, ?string $account, array $data = [], ?array $changes = null, bool $isAsked = true, bool $hasData = true): array
     {
         $shown = $this->shown(Id::make('evt_test'), $type, Clock::now(), $isAsked ? $this->events->request() : [], $related, $account, null);
-        $shown = ['changes' => $changes, 'data' => $data === [] ? new stdClass : $data] + $shown;
+        $shown = ['changes' => $changes, 'data' => $data === [] ? ($hasData ? new stdClass : null) : $data] + $shown;
         $this->own[] = ['after' => count($this->events->sent), 'account' => $account, 'shown' => $shown];
 
         return $shown;
@@ -71,7 +88,7 @@ final class ThinEvents implements Endpoints
             }
         }
 
-        throw new StripeFakeException("Stripe has sent no {$type} event in this test.".(str_starts_with($type, 'v1.') ? ' The fake has a thin event for each event of /v1 that it sends, and not those that only /v2 has.' : ''));
+        throw new StripeFakeException("Stripe has sent no {$type} event in this test.".(str_starts_with($type, 'v1.') ? ' docs/reference/limits.md names the ones that the fake never sends.' : ''));
     }
 
     /** How many events there are that only /v2 has. */
@@ -139,13 +156,13 @@ final class ThinEvents implements Endpoints
             while ($own !== [] && $own[0]['after'] <= $number) {
                 $all[] = array_shift($own);
             }
-            $all[] = ['account' => $event->account, 'shown' => $this->of($event)];
+            $all = [...$all, ...array_map(fn (array $shown): array => ['account' => $event->account, 'shown' => $shown], $this->of($event))];
         }
 
         return array_reverse([...$all, ...$own]);
     }
 
-    /** @return array<string, mixed> */
+    /** @return non-empty-list<array<string, mixed>> The one of the event itself, and those that say what changed. */
     private function of(WebhookEvent $event): array
     {
         $body = json_decode($event->payload, true, flags: JSON_THROW_ON_ERROR);
@@ -155,13 +172,20 @@ final class ThinEvents implements Endpoints
         $before = is_array($data['previous_attributes'] ?? null) ? $data['previous_attributes'] : [];
         $id = is_string($body['id'] ?? null) ? $body['id'] : '';
 
-        return [
+        $created = is_int($body['created'] ?? null) ? $body['created'] : Clock::now();
+        $related = self::related($event->type, $object, $event->account);
+        $main = [
             'changes' => $before === [] ? null : ['before' => $before, 'after' => self::after($before, $object)],
             'data' => null,
         ] + $this->shown(
-            'evt_test_'.substr(hash('sha256', $id), 0, 24), "v1.{$event->type}", is_int($body['created'] ?? null) ? $body['created'] : Clock::now(),
-            is_array($body['request'] ?? null) ? $body['request'] : [], self::related($event->type, $object, $event->account), $event->account, $id,
+            'evt_test_'.substr(hash('sha256', $id), 0, 24), "v1.{$event->type}", $created,
+            is_array($body['request'] ?? null) ? $body['request'] : [], $related, $event->account, $id,
         );
+
+        return [$main, ...array_map(
+            fn (string $type): array => $this->change('evt_test_'.substr(hash('sha256', "{$id} {$type}"), 0, 24), "v1.{$type}", $created, $related, $event->account),
+            ThinChanges::of($event->type, $object, $before),
+        )];
     }
 
     /**

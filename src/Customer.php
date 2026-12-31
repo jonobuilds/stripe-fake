@@ -71,6 +71,18 @@ final class Customer
 
     public int $invoices = 0;
 
+    /** What the numbers of their invoices begin with, if anybody chose it. */
+    public ?string $prefix = null;
+
+    /** @var list<mixed>|null What each of their invoices says, with a name and a value. */
+    public ?array $customFields = null;
+
+    /** What stands at the end of each of their invoices. */
+    public ?string $footer = null;
+
+    /** @var array<array-key, mixed>|null How their invoices look. */
+    public ?array $rendering = null;
+
     /** What they owe, or have as credit when it is negative, in their own currency. */
     public int $balance = 0;
 
@@ -131,9 +143,9 @@ final class Customer
         return $this->balanceTransactions[$transaction->id] = $transaction;
     }
 
-    private function invoicePrefix(): string
+    public function invoicePrefix(): string
     {
-        return strtoupper(substr(hash('sha256', $this->id), 0, 8));
+        return $this->prefix ?? strtoupper(substr(hash('sha256', $this->id), 0, 8));
     }
 
     /**
@@ -162,10 +174,10 @@ final class Customer
             'email' => $this->email,
             'invoice_prefix' => $this->invoicePrefix(),
             'invoice_settings' => [
-                'custom_fields' => null,
+                'custom_fields' => $this->customFields,
                 'default_payment_method' => $this->defaultPaymentMethod,
-                'footer' => null,
-                'rendering_options' => null,
+                'footer' => $this->footer,
+                'rendering_options' => $this->rendering,
             ],
             'livemode' => false,
             'metadata' => (object) $this->metadata,

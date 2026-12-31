@@ -34,6 +34,9 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
     /** @var (Closure(): void)|null What Stripe did by itself since the last request, when time runs. */
     public ?Closure $catchUp = null;
 
+    /** The customers that accounts below /v2 are too. */
+    public ?AccountCustomers $customers = null;
+
     /** @var array<string, self> Those that answer for other accounts, by secret key. */
     public array $others = [];
 
@@ -274,6 +277,11 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
         $answer = fn (): Response => $this->events->during($id, $key, $version, function () use ($request, $endpoint, $version, $isBelowV2): Response {
             if ($isBelowV2) {
                 return $endpoint($version);
+            }
+            $translated = $request->account() === null ? $this->customers?->translate($request, $version) ?? $request : $request;
+            if ($translated !== $request) {
+                $request = $translated;
+                $endpoint = $this->endpoint(Expansion::isOffered($request) ? $request->without('expand') : $request) ?? $endpoint;
             }
             $names = $this->expansion->requested($request, $version);
 

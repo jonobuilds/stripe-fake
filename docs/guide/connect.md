@@ -116,4 +116,39 @@ The account works with `stripe_account`, `transfer_data` and `on_behalf_of` too.
 
 - Most fields are null unless `include` names them, as at Stripe.
 - An empty object has to be `new stdClass`.
-- Change the account below `/v2`. A change through `/v1/accounts` fails the test, except for its bank accounts.
+- Persons and accounts can have [documents](https://docs.stripe.com/connect/handling-api-verification). Upload the file to `/v1/files` first, and Stripe's [test images](https://docs.stripe.com/connect/testing#test-file-tokens) work too. <Badge type="info" text="Since 0.15.0" />
+
+### One account in both APIs <Badge type="info" text="Since 0.15.0" /> {#one-account-in-both-apis}
+
+An account is the same one in `/v1/accounts` and `/v2/core/accounts`, whichever of them made it. What you change in one also changes in the other:
+
+```php
+$account = $client->accounts->create(['type' => 'express', 'country' => 'GB']);
+
+$client->v2->core->accounts->update($account->id, ['contact_email' => 'host@example.com']);
+
+$client->accounts->retrieve($account->id)->email; // host@example.com
+```
+
+Three things differ, as at Stripe:
+
+- A person has one ID in `/v1` and another below `/v2`.
+- Deleting an account with `/v1` closes it below `/v2`. An account that is also a customer has to be closed with `/v2/core/accounts/{id}/close`.
+- Stripe needs up to ten minutes before a new account of `/v1` works below `/v2`. In the fake it works at once.
+
+### Accounts as customers <Badge type="info" text="Since 0.15.0" /> {#accounts-as-customers}
+
+An account with the `customer` configuration can pay you. Send its ID as `customer_account` where you would send a `customer`:
+
+```php
+$client->v2->core->accounts->update($account->id, [
+    'configuration' => ['customer' => new stdClass],
+]);
+
+$client->subscriptions->create([
+    'customer_account' => $account->id,
+    'items' => [['price' => $price->id]],
+]);
+```
+
+Stripe also makes a customer for it, which you find with `/v1/customers`. Its address, invoice settings and test clock come from the account, and changes go both ways.

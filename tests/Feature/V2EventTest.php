@@ -151,7 +151,8 @@ describe('event destinations', function () {
         }
         $this->make = fn (array $more = [], array $options = []) => stripe()->v2->core->eventDestinations->create($more + [
             'name' => 'Orders', 'type' => 'webhook_endpoint', 'event_payload' => 'thin', 'enabled_events' => ['v1.customer.created'],
-            'webhook_endpoint' => ['url' => 'https://example.com/webhooks'],
+            // Older releases send an empty text for null.
+            ...(($more['type'] ?? 'webhook_endpoint') === 'webhook_endpoint' ? ['webhook_endpoint' => ['url' => 'https://example.com/webhooks']] : []),
         ], $options);
     });
 
@@ -217,12 +218,101 @@ describe('event destinations', function () {
             ->and(stripe()->v2->core->eventDestinations->all()->data)->toHaveCount(1);
     });
 
-    it('names what the fake does not support', function (array $more, string $message) {
-        expect(fn () => ($this->make)($more))->toThrow(StripeFakeException::class, $message);
-        StripeFake::finish();
+    // Checked in Stripe test mode on 2026-12-30.
+    it('refuses what Stripe refuses', function (array $more, string $message) {
+        expect(errorBelowV2(fn () => ($this->make)($more))[2])->toBe($message);
     })->with([
-        'Amazon' => [['type' => 'amazon_eventbridge'], 'the type amazon_eventbridge'],
-        'no address' => [['webhook_endpoint' => ['url' => 'nowhere']], 'not a full address'],
-        'a version for thin events' => [['snapshot_api_version' => '2026-12-16.endive'], 'snapshot_api_version for thin events'],
+        'no place' => [['type' => 'amazon_eventbridge'], 'The amazon_eventbridge property is required when creating an event destination with the amazon_eventbridge type.'],
+        'no address' => [['webhook_endpoint' => ['url' => 'nowhere']], "Invalid URL scheme: nowhere. URLs must begin with 'https://'."],
+        'a version for thin events' => [['snapshot_api_version' => '2026-12-16.endive'], "When event_payload is 'thin', you cannot provide a snapshot_api_version."],
+        'an unknown version' => [['event_payload' => 'snapshot', 'enabled_events' => ['customer.created'], 'snapshot_api_version' => '2020-01-01'], 'Invalid snapshot API version 2020-01-01. All API versions are available at https://docs.stripe.com/upgrades.'],
+        'no events' => [['enabled_events' => []], "Some fields in the request were invalid: 'enabled_events: Field must not be empty'"],
+        'an unknown event' => [['enabled_events' => ['v1.nope', 'v1.customer.created']], 'You passed invalid Event type(s) in the `enabled_events` parameter: `v1.nope`. You need to remove these values for this request to work.'],
+        'every event' => [['event_payload' => 'snapshot', 'enabled_events' => ['*']], 'You passed invalid Event type(s) in the `enabled_events` parameter: ``. You need to remove these values for this request to work.'],
+        'the other kind of event' => [['enabled_events' => ['customer.created']], "Enabled events list contains 'thin' event types when event_payload is 'snapshot'."],
+        'two places' => [['amazon_eventbridge' => ['aws_account_id' => '12', 'aws_region' => 'us-east-1']], "Some fields in the request were invalid: 'webhook_endpoint: Field shares exclusivity with other fields that were already supplied. Those fields include: webhook_endpoint, amazon_eventbridge, reverse_api, azure_event_grid.'"],
+        'a bad account at Amazon' => [['type' => 'amazon_eventbridge', 'amazon_eventbridge' => ['aws_account_id' => '12', 'aws_region' => 'us-east-1']], 'Invalid AWS account ID: 12.'],
+        'a bad region at Amazon' => [['type' => 'amazon_eventbridge', 'amazon_eventbridge' => ['aws_account_id' => '000000000000', 'aws_region' => 'mars-1']], 'The AWS region mars-1 is invalid or not supported.'],
+        'no source' => [['events_from' => []], 'Parameter events_from, if provided, cannot be an empty list.'],
     ]);
+
+    // Checked in Stripe test mode on 2026-12-30.
+    it('is a webhook endpoint of /v1 when it takes snapshots', function () {
+        $destinations = stripe()->v2->core->eventDestinations;
+        $id = ($this->make)(['event_payload' => 'snapshot', 'enabled_events' => ['customer.created', 'customer.created'], 'description' => 'Mine'])->id;
+        $endpoint = stripe()->webhookEndpoints->retrieve($id);
+        $other = stripe()->webhookEndpoints->create(['url' => 'https://example.com/v1', 'enabled_events' => ['*']])->id;
+
+        expect($id)->toStartWith('we_')
+            ->and($endpoint->url)->toBe('https://example.com/webhooks')
+            ->and($endpoint->description)->toBe('Mine')
+            ->and($endpoint->enabled_events)->toBe(['customer.created'])
+            ->and($endpoint->api_version)->toBeNull()
+            ->and($destinations->retrieve($other)->enabled_events)->toBe(['*'])
+            ->and($destinations->retrieve($other)->name)->toBe('')
+            ->and(array_column($destinations->all()->data, 'id'))->toEqualCanonicalizing([$id, $other])
+            ->and($destinations->update($id, ['name' => 'Bills'])->name)->toBe('Bills')
+            ->and($destinations->disable($id)->status_details->disabled->reason)->toBe('user')
+            ->and(stripe()->webhookEndpoints->retrieve($id)->status)->toBe('disabled')
+            ->and(thrownBy(fn () => $destinations->ping($id))->getJsonBody()['error']['message'])->toBe("The ping event is only usable when event_payload is set to 'thin'.");
+
+        stripe()->webhookEndpoints->delete($id);
+        expect(thrownBy(fn () => $destinations->retrieve($id))->getHttpStatus())->toBe(404);
+    });
+
+    // https://docs.stripe.com/event-destinations/eventbridge
+    it('hands events to Amazon EventBridge once the event source is connected', function () {
+        $id = ($this->make)(['type' => 'amazon_eventbridge', 'event_payload' => 'snapshot', 'enabled_events' => ['customer.created'], 'amazon_eventbridge' => ['aws_account_id' => '012345678910', 'aws_region' => 'us-east-1']])->id;
+        $source = 'aws.partner/stripe.com/'.str_replace('_test', '', $id);
+        customer();
+        $this->fake->eventDestination($id)->connects();
+        $customer = customer();
+        stripe()->products->create(['name' => 'Pro']);
+        $read = stripe()->v2->core->eventDestinations->retrieve($id);
+        stripe()->v2->core->eventDestinations->disable($id);
+        customer();
+        stripe()->v2->core->eventDestinations->enable($id);
+        $last = customer();
+        $got = $this->fake->eventDestination($id)->received();
+
+        expect($read->webhook_endpoint)->toBeNull()
+            ->and($read->amazon_eventbridge->toArray())->toBe(['aws_account_id' => '012345678910', 'aws_event_source_arn' => "arn:aws:events:us-east-1::event-source/{$source}", 'aws_event_source_status' => 'active'])
+            ->and(array_column(array_column(array_column(array_column($got, 'detail'), 'data'), 'object'), 'id'))->toBe([$customer, $last])
+            ->and($got[0])->toMatchArray(['version' => '0', 'detail-type' => 'customer.created', 'source' => $source, 'account' => '012345678910', 'region' => 'us-east-1', 'resources' => ["arn:aws:events:us-east-1::event-source/{$source}"]])
+            ->and($got[0]['time'])->toBe(gmdate('Y-m-d\TH:i:s\Z', $got[0]['detail']['created']));
+    });
+
+    // https://docs.stripe.com/event-destinations/eventgrid
+    it('hands events to Azure Event Grid once the topic is activated', function () {
+        onlySince('2026-04-22');
+        $id = ($this->make)(['type' => 'azure_event_grid', 'azure_event_grid' => ['azure_subscription_id' => '12345678-90ab-cdef-1234-567890abcdef', 'azure_resource_group_name' => 'shop', 'azure_region' => 'eastus']])->id;
+        $made = stripe()->v2->core->eventDestinations->retrieve($id)->azure_event_grid->toArray();
+        $this->fake->eventDestination($id)->connects();
+        $customer = customer();
+        stripe()->v2->core->eventDestinations->ping($id);
+        $got = $this->fake->eventDestination($id)->received();
+
+        expect($made)->toMatchArray(['azure_partner_topic_name' => str_replace('_test', '', $id), 'azure_partner_topic_status' => 'never_activated', 'azure_region' => 'eastus'])
+            ->and(array_column($got, 'type'))->toBe(['v1.customer.created', 'v2.core.event_destination.ping'])
+            ->and($got[0]['data']['related_object']['id'])->toBe($customer)
+            ->and($got[0])->toMatchArray(['specversion' => '1.0', 'source' => "/providers/stripe/{$id}", 'subject' => null]);
+    });
+
+    it('is disabled when nobody connects it within 7 days, or its event source goes', function () {
+        $make = fn (): string => ($this->make)(['type' => 'amazon_eventbridge', 'amazon_eventbridge' => ['aws_account_id' => '012345678910', 'aws_region' => 'us-east-1']])->id;
+        [$forgotten, $connected] = [$make(), $make()];
+        $this->fake->eventDestination($connected)->connects();
+        $this->fake->timePasses('8 days');
+        $gone = stripe()->v2->core->eventDestinations->retrieve($forgotten);
+
+        expect($gone->status)->toBe('disabled')
+            ->and($gone->status_details->disabled->reason)->toBe('no_aws_event_source_exists')
+            ->and($gone->amazon_eventbridge->aws_event_source_status)->toBe('deleted')
+            ->and(stripe()->v2->core->eventDestinations->retrieve($connected)->status)->toBe('enabled')
+            ->and(fn () => $this->fake->eventDestination($forgotten)->connects())->toThrow(StripeFakeException::class, 'only a new one can be connected')
+            ->and(fn () => $this->fake->eventDestination(($this->make)()->id)->connects())->toThrow(StripeFakeException::class, 'is a webhook endpoint');
+
+        $this->fake->eventDestination($connected)->disconnects();
+        expect(stripe()->v2->core->eventDestinations->retrieve($connected)->status)->toBe('disabled');
+    });
 });

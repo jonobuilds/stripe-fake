@@ -22,7 +22,7 @@ final readonly class PaymentLinks implements Endpoints
 
     /** What a link says about its sessions in the same words. */
     private const SHARED = [
-        'after_expiration', 'allow_promotion_codes', 'billing_address_collection', 'consent_collection', 'custom_fields', 'custom_text', 'phone_number_collection',
+        'after_expiration', 'allow_promotion_codes', 'billing_address_collection', 'consent_collection', 'custom_fields', 'custom_text', 'name_collection', 'phone_number_collection',
         'shipping_address_collection', 'submit_type',
     ];
 
@@ -92,7 +92,7 @@ final readonly class PaymentLinks implements Endpoints
             'locale' => 'auto',
             ...array_filter(array_intersect_key($link->values, array_flip(self::SHARED)), fn (mixed $value): bool => $value !== null && $value !== [] && $value !== false),
             ...(($link->map('tax_id_collection')['enabled'] ?? false) === true ? ['tax_id_collection' => ['enabled' => true]] : []),
-            ...$this->withTerms($link, 'subscription_data', array_intersect_key($link->map('subscription_data'), ['description' => 1, 'metadata' => 1, 'trial_period_days' => 1, 'trial_settings' => 1])),
+            ...$this->withTerms($link, 'subscription_data', array_intersect_key($link->map('subscription_data'), ['description' => 1, 'metadata' => 1] + (isset($link->map('subscription_data')['trial_period_days']) ? ['trial_period_days' => 1, 'trial_settings' => 1] : []))),
             ...($link->is('_isPlan') ? ['payment_method_collection' => $link->text('payment_method_collection')] : ['customer_creation' => $link->text('customer_creation')]),
             ...$this->withTerms($link, 'payment_intent_data', $link->map('payment_intent_data')),
             ...(($invoicing['enabled'] ?? false) === true ? ['invoice_creation' => $invoicing] : []),
@@ -180,26 +180,26 @@ final readonly class PaymentLinks implements Endpoints
             ...$given,
             'id' => $id,
             'active' => true,
-            'after_completion' => $given['after_completion'] ?? ['type' => 'hosted_confirmation', 'hosted_confirmation' => ['custom_message' => null]],
+            'after_completion' => self::after($given['after_completion'] ?? null),
             'allow_promotion_codes' => $given['allow_promotion_codes'] ?? false,
             'automatic_tax' => AutomaticTax::show($tax),
             'billing_address_collection' => $given['billing_address_collection'] ?? 'auto',
             'currency' => $basket->currency(),
-            'custom_fields' => array_map(fn (mixed $field): array => (is_array($field) ? $field : []) + ['optional' => false], array_values(is_array($given['custom_fields'] ?? null) ? $given['custom_fields'] : [])),
+            'consent_collection' => PageSettings::consent($given['consent_collection'] ?? null),
+            'custom_fields' => PageSettings::fields($given['custom_fields'] ?? null),
             'custom_text' => (is_array($given['custom_text'] ?? null) ? $given['custom_text'] : []) + ['submit' => null],
             'customer_creation' => $given['customer_creation'] ?? 'if_required',
             'invoice_creation' => self::invoiceCreation($given['invoice_creation'] ?? null),
             'line_items' => $basket->list($this->library, self::PATH."/{$id}/line_items"),
             'metadata' => $given['metadata'] ?? [],
+            ...(isset($given['name_collection']) ? ['name_collection' => PageSettings::names($given['name_collection'])] : []),
             'payment_method_collection' => $given['payment_method_collection'] ?? ($basket->isRecurring() ? 'always' : 'if_required'),
             'phone_number_collection' => $given['phone_number_collection'] ?? ['enabled' => false],
-            'shipping_options' => array_map(
-                fn (Record $rate): array => ['shipping_amount' => ShippingRates::amount($rate, $basket->currency()), 'shipping_rate' => $rate->id],
-                $shipping,
-            ),
+            'restrictions' => self::restrictions($given['restrictions'] ?? null),
+            'shipping_options' => self::shippingOptions($shipping, $basket->currency()),
             'submit_type' => $given['submit_type'] ?? 'auto',
             'subscription_data' => self::subscriptionData($given['subscription_data'] ?? null, $basket->isRecurring()),
-            'tax_id_collection' => (is_array($given['tax_id_collection'] ?? null) ? $given['tax_id_collection'] : ['enabled' => false]) + ['required' => 'never'],
+            'tax_id_collection' => self::taxIds($given['tax_id_collection'] ?? null),
             'url' => 'https://buy.stripe.com/test_'.bin2hex(random_bytes(9)),
             '_isPlan' => $basket->isRecurring(),
         ];
@@ -217,30 +217,120 @@ final readonly class PaymentLinks implements Endpoints
         if (isset($given['automatic_tax'])) {
             $given['automatic_tax'] = AutomaticTax::show($this->taxRates->automaticIn($given, $request));
         }
-        // What comes after the payment is one thing or the other.
-        $after = isset($given['after_completion']) ? ['after_completion' => $given['after_completion']] : [];
-
-        return [...Input::merge($link->values, $given), ...$after];
-    }
-
-    /** @return array<string, mixed> */
-    private static function invoiceCreation(mixed $given): array
-    {
-        $given = is_array($given) ? $given : [];
-
-        return ['enabled' => $given['enabled'] ?? false, 'invoice_data' => (is_array($given['invoice_data'] ?? null) ? $given['invoice_data'] : []) + ['metadata' => []]];
-    }
-
-    /** @return array<array-key, mixed>|null */
-    private static function subscriptionData(mixed $given, bool $isPlan): ?array
-    {
-        if (! is_array($given) || ! $isPlan) {
-            return null;
+        $isPlan = $link->is('_isPlan');
+        $new = [];
+        foreach ($given as $name => $value) { // What Stripe merges in its own way, or fills in. Checked in Stripe test mode on 2026-12-30.
+            $old = $link->map($name);
+            $new += match ($name) {
+                'after_completion' => [$name => self::after($value)], // One thing or the other.
+                'consent_collection' => [$name => PageSettings::consent($value, $old)],
+                'custom_fields' => [$name => PageSettings::fields($value)],
+                'invoice_creation' => [$name => self::invoiceCreation($value, $old)],
+                'name_collection' => [$name => PageSettings::names($value, $old)],
+                'payment_intent_data' => [$name => Input::mergeInside($old, is_array($value) ? $value : [])],
+                'restrictions' => [$name => self::restrictions($value, $old)],
+                'shipping_options' => [$name => $this->newShipping($value, $link, $request)],
+                'subscription_data' => [$name => self::subscriptionData($value, $isPlan, $old)],
+                'tax_id_collection' => [$name => self::taxIds($value, $old)],
+                default => [],
+            };
         }
 
-        return $given + [
+        $values = [...Input::merge($link->values, array_diff_key($given, $new)), ...$new];
+
+        return isset($values['name_collection']) ? $values : array_diff_key($values, ['name_collection' => 1]); // Stripe shows no null for it.
+    }
+
+    /** @return array<array-key, mixed> */
+    private static function after(mixed $given): array
+    {
+        $given = is_array($given) ? $given : ['type' => 'hosted_confirmation'];
+
+        return $given + (($given['type'] ?? null) === 'hosted_confirmation' ? ['hosted_confirmation' => ['custom_message' => null]] : []);
+    }
+
+    /**
+     * How often customers can pay with the link.
+     *
+     * @param  array<array-key, mixed>  $before
+     * @return array<string, mixed>|null
+     */
+    private static function restrictions(mixed $given, array $before = []): ?array
+    {
+        $sessions = is_array($given) && is_array($given['completed_sessions'] ?? null) ? $given['completed_sessions'] : null;
+        if ($sessions === null) {
+            return null;
+        }
+        if (is_int($sessions['limit'] ?? null) && $sessions['limit'] < 1) {
+            throw StripeError::rule('A link has to take one payment or more.', 'restrictions[completed_sessions][limit]', 'parameter_invalid_integer');
+        }
+
+        return ['completed_sessions' => $sessions + (is_array($before['completed_sessions'] ?? null) ? $before['completed_sessions'] : []) + ['count' => 0]];
+    }
+
+    /**
+     * @param  list<Record>  $rates
+     * @return list<array{shipping_amount: int, shipping_rate: string}>
+     */
+    private static function shippingOptions(array $rates, string $currency): array
+    {
+        return array_map(fn (Record $rate): array => ['shipping_amount' => ShippingRates::amount($rate, $currency), 'shipping_rate' => $rate->id], $rates);
+    }
+
+    /** @return list<array{shipping_amount: int, shipping_rate: string}> */
+    private function newShipping(mixed $given, Record $link, RecordedRequest $request): array
+    {
+        $currency = (string) $link->text('currency');
+
+        return self::shippingOptions($this->shipping->read($given, $request->account(), $currency), $currency);
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $before
+     * @return array<array-key, mixed>
+     */
+    private static function taxIds(mixed $given, array $before = []): array
+    {
+        $given = is_array($given) ? $given : ['enabled' => false];
+
+        return $given + ($given['enabled'] === true ? $before : []) + ['required' => 'never'];
+    }
+
+    /**
+     * Without invoices, Stripe forgets what they would say.
+     *
+     * @param  array<array-key, mixed>  $before
+     * @return array<string, mixed>
+     */
+    private static function invoiceCreation(mixed $given, array $before = []): array
+    {
+        $given = is_array($given) ? $given : [];
+        $isOn = ($given['enabled'] ?? false) === true;
+        $data = is_array($given['invoice_data'] ?? null) ? $given['invoice_data'] : null;
+        $old = $isOn && is_array($before['invoice_data'] ?? null) ? $before['invoice_data'] : [];
+        // A new link with invoice_data but without metadata shows null for it.
+        $data = Input::mergeInside($old + ['issuer' => null, 'metadata' => $data === null || $before !== [] ? [] : null], $data ?? []);
+
+        return ['enabled' => $isOn, 'invoice_data' => ($isOn && $data['issuer'] === null ? ['issuer' => ['type' => 'self']] : []) + $data];
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $before
+     * @return array<array-key, mixed>|null
+     */
+    private static function subscriptionData(mixed $given, bool $isPlan, array $before = []): ?array
+    {
+        if (! $isPlan) {
+            return $given === null ? null : throw StripeError::rule('Only a link with a recurring price takes subscription_data.', 'subscription_data');
+        }
+        $given = is_array($given) ? $given : [];
+        if (is_int($given['trial_period_days'] ?? null) && $given['trial_period_days'] < 1) {
+            throw StripeError::rule('A trial takes a day or more.', 'subscription_data[trial_period_days]');
+        }
+
+        return Input::mergeInside($before === [] ? [
             'invoice_settings' => ['issuer' => ['type' => 'self']],
-            'trial_settings' => isset($given['trial_period_days']) ? ['end_behavior' => ['missing_payment_method' => 'create_invoice']] : null,
-        ];
+            'trial_settings' => ['end_behavior' => ['missing_payment_method' => 'create_invoice']],
+        ] : $before, $given);
     }
 }

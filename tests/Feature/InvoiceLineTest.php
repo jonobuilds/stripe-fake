@@ -73,7 +73,7 @@ it('adds no line when one of them is refused', function () {
 it('pays an invoice with a payment that was made before', function () {
     $id = draftWithLines();
     $invoice = stripe()->invoices->finalizeInvoice($id, ['auto_advance' => false]);
-    $payment = stripe()->paymentIntents->create(confirmed(extra: ['amount' => 1300]))->id;
+    $payment = stripe()->paymentIntents->create(confirmed(extra: ['amount' => 1300, 'customer' => $invoice->customer]))->id;
     $paid = stripe()->invoices->attachPayment($id, ['payment_intent' => $payment]);
 
     expect($invoice->status)->toBe('open')

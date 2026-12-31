@@ -54,6 +54,9 @@ final class ChargeLimits
     /** Those without a smaller unit. */
     private const WHOLE = ['bif', 'clp', 'djf', 'gnf', 'jpy', 'kmf', 'krw', 'mga', 'pyg', 'rwf', 'vnd', 'vuv', 'xaf', 'xof', 'xpf'];
 
+    /** Those with a thousand of the smaller unit. */
+    private const THOUSANDS = ['bhd', 'jod', 'kwd', 'omr', 'tnd'];
+
     /** Whether a test lets every amount through, however small. */
     private static ?float $overcapture = null;
 
@@ -66,6 +69,16 @@ final class ChargeLimits
             throw new StripeFakeException("{$percentage} is not a limit of overcapture. Use the percentage for your kind of business, such as 15.");
         }
         self::$overcapture = $percentage;
+    }
+
+    /** How many decimals an amount in this currency can have, or null when Stripe does not take the currency. */
+    public static function decimals(string $currency): ?int
+    {
+        return match (true) {
+            ! isset(self::WRITTEN[$currency]) && ! in_array($currency, self::WITHOUT_SIGN, true) => null,
+            in_array($currency, self::WHOLE, true) => 0,
+            default => in_array($currency, self::THOUSANDS, true) ? 3 : 2,
+        };
     }
 
     public static function allowsOvercapture(): bool

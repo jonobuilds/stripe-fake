@@ -81,7 +81,7 @@ $stripe->fileContent($event->decoded()->data->object->file->id); // the CSV
 
 The fake runs the SQL on what happened in the test. It needs the PHP extension `sqlite3`. The programs of the npm package have it from version 0.5.0 on.
 
-187 of Stripe's 256 tables have rows, such as `charges`, `balance_transactions`, `subscriptions`, `subscription_item_change_events`, `invoices` and `tax_transactions`. Stripe's SQL is that of Trino, and the fake translates it, with functions such as `x -> x + 1`, maps, `UNNEST`, `LATERAL` and `GROUP BY ROLLUP`. About 280 expressions and 50 whole queries were compared with Stripe test mode, and the tests of the fake repeat that.
+202 of Stripe's 256 tables have rows, such as `charges`, `payment_records`, `rule_decisions`, `balance_transactions`, `subscriptions`, `subscription_item_change_events`, `invoices` and `tax_transactions`. Stripe's SQL is that of Trino, and the fake translates it, with functions such as `x -> x + 1`, maps, `UNNEST`, `LATERAL` and `GROUP BY ROLLUP`. About 280 expressions and 50 whole queries were compared with Stripe test mode, and the tests of the fake repeat that.
 
 When the fake cannot run a query, the test stops with the reason: a table or a column that it cannot fill, or a function that it does not know. Then say what the query gives:
 
@@ -90,6 +90,8 @@ $stripe->runScheduledQuery('Sales', $sql, "day,total\n2026-12-28,35.00\n");
 ```
 
 The fake is less strict than Stripe. It can run a query that Stripe refuses, for example one that compares a number with a text. `select *` shows a column that the fake cannot fill as empty.
+
+The tables of exchange rates have the rates that your test gave with `hasExchangeRate()` or `settlesIn()`, the same for every day from the first payment to today.
 
 ### Queries that fail
 
@@ -110,5 +112,5 @@ $client->rawRequest('post', "/v1/sigma/saved_queries/{$id}", ['sql' => 'select i
 ## What is not supported
 
 - Rows for the reports whose columns Stripe does not explain: exports, the balance of financial accounts, pay-ins, the product catalogue and `tax.transactions.summarized`. They have only the names of the columns, unless your test gives the CSV.
-- The other 69 tables of Sigma. They are about products that the fake does not have, such as payment records, Radar rules, Capital, revenue recognition and orders of Terminal readers, or Stripe does not explain them.
+- The other 54 tables of Sigma. They are about products that the fake does not have, such as Capital, revenue recognition and orders of Terminal readers, or Stripe does not explain them.
 - `TABLESAMPLE`, which gives other rows each time, `IGNORE NULLS`, which SQLite does not have, `nan()`, `word_stem()`, and `typeof()` of an array, a map or a time.

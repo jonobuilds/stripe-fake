@@ -21,7 +21,7 @@ final readonly class Sigma
 {
     private const TYPES = ['b' => 'BOOLEAN', 'd' => 'REAL', 'i' => 'INTEGER', 's' => 'TEXT', 't' => 'TIMESTAMP TEXT COLLATE moment'];
 
-    public function __construct(private Library $library, private Accounts $accounts, private TaxEntries $tax) {}
+    public function __construct(private Library $library, private Accounts $accounts, private TaxEntries $tax, private ExchangeRateList $rates) {}
 
     /** What a query gives, as the CSV that Stripe makes. */
     public function run(string $sql, ?string $account): string
@@ -55,7 +55,7 @@ final readonly class Sigma
         $database->enableExceptions(true);
         (new SigmaFunctions($database))->register();
         $database->exec('PRAGMA case_sensitive_like = ON');
-        $tables = new SigmaTables($this->library, $account, $account ?? $this->accounts->ownId(), new SigmaTax($this->tax, $account));
+        $tables = new SigmaTables($this->library, $account, $account ?? $this->accounts->ownId(), new SigmaTax($this->tax, $account), $this->rates);
         foreach ($columns as $table => $types) {
             $this->fill($database, $table, $types, $tables->rows($table, array_map(fn (string $type): string => ltrim($type, '!'), $types)));
         }
