@@ -71,7 +71,7 @@ The fake starts empty. That is why a test makes its own price with `Cashier::str
 
 ## Customers and payment methods
 
-Use Stripe's [test cards](https://docs.stripe.com/testing#cards), such as `pm_card_visa`, where a customer would type a card:
+`pm_card_visa` is Stripe's name for the card 4242 4242 4242 4242, which always pays. Use it, or another of Stripe's [test cards](/guide/test-cards), where a customer would type a card:
 
 ```php
 it('saves a card for a customer', function () {

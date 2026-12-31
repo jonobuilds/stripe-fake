@@ -26,7 +26,7 @@ To click through the page yourself, or with a browser test, run the [local serve
 
 ## Choosing how the customer pays
 
-By default the customer pays with a Visa card. Pass another [test card](https://docs.stripe.com/testing#cards), or another payment method that the page offers:
+By default the customer pays with a Visa card. Pass another [test card](/guide/test-cards), or another payment method that the page offers:
 
 ```php
 $stripe->checkout($session->id)->completes('pm_card_mastercard');

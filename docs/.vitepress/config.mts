@@ -87,6 +87,7 @@ export default defineConfig({
         text: 'Taking payments',
         items: [
           { text: 'Payments', link: '/guide/payments' },
+          { text: 'Test cards', link: '/guide/test-cards' },
           { text: 'Refunds', link: '/guide/refunds' },
           { text: 'Saved cards', link: '/guide/saved-cards' },
           { text: 'Other payment methods', link: '/guide/payment-methods' },
