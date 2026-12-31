@@ -21,6 +21,9 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - What Klarna makes of `on_demand` and `subscriptions`. Stripe does not show it.
 - Resolving a shared payment token for another payment processor, which gets the number of a real card, and Link Agent Wallet.
 
+- `radar_options`, which names a session that only Stripe.js can make.
+- [Rules of Radar](/guide/disputes#rules) for anything but a payment by card, because Stripe does not say how each of them takes part in the others. Attributes that only Stripe knows, such as a risk score, until your test gives them with `radarSees()`.
+
 ### Checkout and pages
 
 - Checkout converting a price to a currency that it has no `currency_options` for, as Adaptive Pricing does. The rates are Stripe's own.
@@ -66,7 +69,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 - `options` together with `verification_flow` in Identity, which Stripe does not document.
 - Rows for the reports whose columns Stripe does not explain: exports, the balance of financial accounts, pay-ins, the product catalogue and `tax.transactions.summarized`. Your test can give them.
-- 69 of the 256 tables of Sigma, which are about products or data that the fake does not have, such as payment records, Radar rules, Capital and revenue recognition. In a query, `TABLESAMPLE`, `IGNORE NULLS`, `nan()` and `word_stem()`.
+- 54 of the 256 tables of Sigma, which are about products or data that the fake does not have, such as Capital and revenue recognition. In a query, `TABLESAMPLE`, `IGNORE NULLS`, `nan()` and `word_stem()`.
 - The reports and queries of `/v2/data`, which Stripe has only in a preview version of the API.
 
 ### Connected accounts and payouts
@@ -104,6 +107,7 @@ Most of the fake was compared with Stripe test mode, on every [API version that 
 - refunds that fail later, for other payments than by card
 - connected accounts made with `/v1/accounts`, and the fees and transfers of subscriptions, invoices, Checkout and quotes. Those of payments, and accounts below `/v2`, were compared
 - reviews, which no test card opens
+- [rules of Radar](/guide/disputes#rules) that you write yourself, which only the Dashboard can make, payment evaluations and the list of exchange rates, which the accounts used for the comparison cannot open. Stripe's own rules, its lists and [payment records](/guide/payment-records) were compared
 - payouts and top-ups that fail, and payouts that are reversed
 - authorisations that expired
 - failed connections and rate limits

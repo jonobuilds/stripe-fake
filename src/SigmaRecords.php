@@ -18,7 +18,7 @@ use Closure;
 final readonly class SigmaRecords
 {
     /** @param  Closure(string): list<array<string, mixed>>  $all  The objects of a kind, as an application reads them. */
-    public function __construct(private Closure $all) {}
+    public function __construct(private Closure $all, private ExchangeRateList $rates) {}
 
     /** @return list<array<string, mixed>>|null Null for a table that has the objects as they are. */
     public function rows(string $table): ?array
@@ -45,7 +45,7 @@ final readonly class SigmaRecords
             'financial_connections_session_accounts' => $this->each('financial_connections.session', fn (array $one): array => array_map(fn (array $account): array => [
                 'id' => self::name([$one['id'], $account['id'] ?? null]), 'financial_connections_session_id' => $one['id'], 'financial_connections_account_id' => $account['id'] ?? null,
             ], SigmaTables::maps($one, 'accounts.data'))),
-            'gross_volume_by_customer_cohort' => $this->cohorts(),
+            'gross_volume_by_customer_cohort' => [...$this->cohorts('with_payment_records', true), ...$this->cohorts('without_payment_records', false)],
             'invoice_item_discount_amounts' => $this->each('invoiceitem', fn (array $one): array => array_map(fn (array $off): array => ['invoice_item_id' => $one['id'], 'discount_id' => $off['discount'] ?? null, 'amount' => $off['amount'] ?? null], SigmaTables::maps($one, 'proration_details.discount_amounts'))),
             'invoice_shipping_cost_taxes' => $this->each('invoice', fn (array $one): array => array_map(fn (int $place, array $tax): array => [
                 'invoice_id' => $one['id'], 'id' => 'ta_'.self::name([$one['id'], 'shipping', $place]), 'amount' => $tax['amount'] ?? null, 'inclusive' => ($tax['tax_behavior'] ?? null) === 'inclusive' || ($tax['inclusive'] ?? null) === true,
@@ -61,6 +61,23 @@ final readonly class SigmaRecords
                 'bank_debit_failure_reason' => Tree::get($entry, 'bank_debit_failed.failure_reason'), 'bank_debit_return_reason' => Tree::get($entry, 'bank_debit_returned.return_reason'), 'inbound_transfer_id' => $one['id'],
             ] + $entry, SigmaTables::maps($one, 'transfer_history'))),
             'money_management_transactions' => $this->each('v2.money_management.transaction', fn (array $one): array => [['flow_id' => Tree::get($one, 'flow.'.(is_string($type = Tree::get($one, 'flow.type')) ? $type : ''))] + $one]),
+            'exchange_rate_daily_averages' => $this->ofEachDay(function (): array {
+                $rows = [];
+                foreach ($this->rates->inSmallestUnits() as $from => $rates) {
+                    foreach ($rates as $to => $rate) {
+                        $rows[] = ['sell_currency' => $from, 'buy_currency' => $to, 'exchange_rate' => $rate];
+                    }
+                }
+
+                return $rows;
+            }),
+            'exchange_rates_from_usd' => $this->ofEachDay(fn (): array => [['sell_currency' => 'usd', 'buy_currency_exchange_rates' => json_encode($this->rates->inSmallestUnits()['usd'] ?? [], JSON_THROW_ON_ERROR | JSON_FORCE_OBJECT)]]),
+            'payment_attempt_records' => array_map(fn (array $one): array => $this->record($one) + ['is_latest_payment_attempt_record' => in_array($one['id'], array_column(($this->all)(PaymentRecords::RECORD), 'latest_payment_attempt_record'), true)], ($this->all)(PaymentRecords::ATTEMPT)),
+            'payment_attempt_records_balance_transactions' => $this->balanceTransactions(),
+            'payment_evaluations' => $this->each('radar.payment_evaluation', fn (array $one): array => [self::evaluation($one)]),
+            'payment_records' => array_map($this->record(...), ($this->all)(PaymentRecords::RECORD)),
+            'rule_decisions' => $this->decisions(),
+            'subscription_schedule_pause_schedules' => $this->each('subscription_schedule', fn (array $one): array => array_map(fn (array $entry): array => self::pause($one['id'], $entry), SigmaTables::maps($one, 'pause_schedules'))),
             'payment_intents_with_attributed_sessions' => $this->sessions(),
             'payout_minimum_balance_settings' => $this->each('balance_settings', fn (array $one): array => array_map(fn (string $currency, mixed $amount): array => ['amount' => $amount, 'currency' => $currency], array_keys($all = Library::named(Tree::map($one, 'payments.payouts.minimum_balance_by_currency'))), $all)),
             'pending_update_subscription_items' => $this->each('subscription', fn (array $one): array => array_map(fn (array $item): array => ['subscription_id' => $one['id'], 'subscription' => $one['id']] + $item, SigmaTables::maps($one, 'pending_update.subscription_items'))),
@@ -203,10 +220,15 @@ final readonly class SigmaRecords
      *
      * @return list<array<string, mixed>>
      */
-    private function cohorts(): array
+    private function cohorts(string $scope, bool $withRecords): array
     {
         $first = $sums = [];
         $charges = array_filter(($this->all)('charge'), fn (array $charge): bool => $charge['status'] === 'succeeded' && $charge['captured'] === true && isset($charge['customer']));
+        if ($withRecords) { // Of money that did not go through Stripe.
+            $charges = [...$charges, ...array_map(fn (array $one): array => [
+                'customer' => Tree::get($one, 'customer_details.customer'), 'created' => $one['_initiated'] ?? $one['created'], 'currency' => Tree::get($one, 'amount_guaranteed.currency'), 'amount_captured' => Tree::get($one, 'amount_guaranteed.value'),
+            ], array_filter(($this->all)(PaymentRecords::RECORD), fn (array $one): bool => $one['reported_by'] === 'self' && Tree::get($one, 'customer_details.customer') !== null && Tree::get($one, 'amount_guaranteed.value') !== 0))];
+        }
         usort($charges, fn (array $one, array $other): int => $one['created'] <=> $other['created']);
         foreach ($charges as $charge) {
             $month = gmdate('Y-m', is_int($charge['created']) ? $charge['created'] : 0);
@@ -215,17 +237,144 @@ final readonly class SigmaRecords
             $sums["{$begun} {$month} ".self::text($charge['currency'])] = ($sums["{$begun} {$month} ".self::text($charge['currency'])] ?? 0) + (is_int($amount) ? $amount : 0);
         }
         $rows = [];
-        foreach (['with_payment_records', 'without_payment_records'] as $scope) { // The same here, because the fake has no payments from elsewhere.
-            foreach ($sums as $key => $sum) {
-                [$begun, $month, $currency] = explode(' ', $key);
-                $rows[] = [
-                    'activity_month' => "{$month}-01 00:00:00.000", 'cohort_month' => "{$begun}-01 00:00:00.000", 'currency' => $currency, 'gross_volume' => $sum, 'payment_record_scope' => $scope,
-                    'elapsed_month' => 12 * ((int) substr($month, 0, 4) - (int) substr($begun, 0, 4)) + (int) substr($month, 5) - (int) substr($begun, 5),
-                ];
+        foreach ($sums as $key => $sum) {
+            [$begun, $month, $currency] = explode(' ', $key);
+            $rows[] = [
+                'activity_month' => "{$month}-01 00:00:00.000", 'cohort_month' => "{$begun}-01 00:00:00.000", 'currency' => $currency, 'gross_volume' => $sum, 'payment_record_scope' => $scope,
+                'elapsed_month' => 12 * ((int) substr($month, 0, 4) - (int) substr($begun, 0, 4)) + (int) substr($month, 5) - (int) substr($begun, 5),
+            ];
+        }
+
+        return $rows;
+    }
+
+    /**
+     * A payment record or one of its attempts. An amount of nothing is empty.
+     *
+     * @param  array<string, mixed>  $one
+     * @return array<string, mixed>
+     */
+    private function record(array $one): array
+    {
+        $payments = array_column(($this->all)('payment_intent'), null, 'id');
+        $charges = array_column(($this->all)('charge'), null, 'id');
+        $payment = $payments[self::text($one['_payment'] ?? null)] ?? null;
+        $charge = $charges[self::text($one['_charge'] ?? null)] ?? null;
+        $last = $one['_occurred'] ?? $one['_at'] ?? $one['_initiated'] ?? $one['created'];
+        foreach ($charge === null ? [] : ($this->all)('refund') as $refund) {
+            $last = $refund['charge'] === $one['_charge'] ? max($last, $refund['created']) : $last;
+        }
+        $row = [
+            'payment_record_id' => $one['payment_record'] ?? null,
+            'initiated_at' => $one['_initiated'] ?? $one['created'],
+            'latest_occurred_at' => $last,
+            'updated' => $one['_updated'] ?? $last,
+            'capture_method' => $payment['capture_method'] ?? null,
+            'setup_future_usage' => $payment['setup_future_usage'] ?? null,
+            'customer_details_id' => Tree::get($one, 'customer_details.customer'),
+            'payment_method_details_shared_payment_granted_token' => $one['_token'] ?? null,
+            'payment_method_details_billing' => Tree::get($one, 'payment_method_details.billing_details'),
+            'shipping' => $one['shipping_details'] ?? null,
+            'processor' => ($one['processor_details'] ?? null),
+            'processor_stripe_charge' => $one['_charge'] ?? null,
+        ];
+        if (is_array(Tree::get($one, 'payment_method_details.card'))) {
+            $row['payment_method_details_card_moto'] = false;
+        }
+        foreach (['amount', 'amount_authorized', 'amount_canceled', 'amount_failed', 'amount_guaranteed', 'amount_refunded', 'amount_requested'] as $name) {
+            $one[$name] = Tree::get($one, "{$name}.value") === 0 ? null : $one[$name];
+        }
+
+        return $row + $one;
+    }
+
+    /** @return list<array<string, mixed>> Only of the payment itself, not of its refunds. */
+    private function balanceTransactions(): array
+    {
+        $of = array_column(($this->all)('charge'), 'balance_transaction', 'id');
+        $rows = [];
+        foreach (($this->all)(PaymentRecords::ATTEMPT) as $one) {
+            $transaction = $of[self::text($one['_charge'] ?? null)] ?? null;
+            if ($transaction !== null) {
+                $rows[] = ['payment_attempt_record_id' => $one['id'], 'balance_transaction_id' => $transaction];
             }
         }
 
         return $rows;
+    }
+
+    /**
+     * The payments that a rule of Radar decided about. Stripe leaves out which payment intent it was when there is a charge.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function decisions(): array
+    {
+        $rules = array_column(($this->all)('radar.rule'), 'action', 'id');
+
+        return $this->each('charge', fn (array $one): array => is_string($rule = Tree::get($one, 'outcome.rule')) ? [[
+            'id' => 'srd_'.substr(self::text($one['id']), 3), 'created' => $one['created'], 'rule_id' => $rule, 'charge_id' => $one['id'], 'action' => $rules[$rule] ?? null,
+            'rule_override_by_allow_rule' => ($rules[$rule] ?? null) === 'allow' && Tree::get($one, 'outcome.reason') === 'rule',
+        ]] : []);
+    }
+
+    /**
+     * @param  array<string, mixed>  $one
+     * @return array<string, mixed>
+     */
+    private static function evaluation(array $one): array
+    {
+        $row = [
+            'id' => $one['id'], 'created' => $one['created_at'] ?? null, 'recommended_action' => $one['recommended_action'] ?? null, 'amount' => Tree::get($one, 'payment_details.amount'), 'currency' => Tree::get($one, 'payment_details.currency'),
+            'payment_method_id' => Tree::get($one, 'payment_details.payment_method_details.payment_method'), 'customer_email' => Tree::get($one, 'customer_details.email'), 'billing_email' => Tree::get($one, 'payment_details.payment_method_details.billing_details.email'),
+        ];
+        foreach (['fraudulent_payment', 'fraudulent_dispute', 'early_fraud_warning'] as $signal) {
+            $row["{$signal}_score"] = Tree::get($one, "signals.{$signal}.score");
+            $row["{$signal}_risk_level"] = Tree::get($one, "signals.{$signal}.risk_level");
+        }
+
+        return $row;
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $entry
+     * @return array<string, mixed>
+     */
+    private static function pause(mixed $schedule, array $entry): array
+    {
+        $row = ['schedule_id' => $schedule, 'key' => $entry['key'] ?? null, 'pause_at' => Tree::get($entry, 'pause.pause_at'), 'resume_at' => Tree::get($entry, 'resume.resume_at')];
+        foreach (['pause', 'resume'] as $part) {
+            $row["{$part}_status"] = Tree::get($entry, "{$part}.status.type");
+            $row["{$part}_error_code"] = Tree::get($entry, "{$part}.status.error.code");
+        }
+        foreach (['billing_cycle_anchor', 'payment_behavior', 'proration_behavior'] as $setting) {
+            $row["resume_{$setting}"] = Tree::get($entry, "resume.settings.{$setting}");
+        }
+
+        return $row + [
+            'pause_invoicing_behavior' => Tree::get($entry, 'pause.settings.invoicing_behavior'), 'pause_outstanding_usage_through' => Tree::get($entry, 'pause.settings.bill_for.outstanding_usage_through.type'),
+            'pause_unused_time_from' => Tree::get($entry, 'pause.settings.bill_for.unused_time_from.type'),
+        ];
+    }
+
+    /**
+     * The same on every day since the first payment, because the rates of a test do not move. Stripe has them up to yesterday.
+     *
+     * @param  Closure(): list<array<string, mixed>>  $rows
+     * @return list<array<string, mixed>>
+     */
+    private function ofEachDay(Closure $rows): array
+    {
+        $today = intdiv(Clock::now(), 86400);
+        $times = array_filter(array_column(($this->all)('charge'), 'created'), is_int(...));
+        $all = [];
+        foreach (range(min($today - 1, intdiv(min([Clock::now(), ...$times]), 86400)), $today) as $day) {
+            foreach ($rows() as $row) {
+                $all[] = ['date' => $day * 86400] + $row;
+            }
+        }
+
+        return $all;
     }
 
     private static function text(mixed $value): string

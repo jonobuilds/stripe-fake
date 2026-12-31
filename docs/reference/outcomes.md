@@ -29,6 +29,8 @@ Plan these first. They are used in order, and one that is never used fails the t
 | [Payments in another currency than your account's](/guide/balance#fees-and-other-currencies) | `$stripe->settlesIn('gbp', ['usd' => 0.79])` |
 | [Capturing more than a card holds](/guide/payments#capturing-more-or-several-times) | `$stripe->allowsOvercapture(15)` |
 | [A payment method that your account does not have](/guide/payment-methods#all-the-types) | `$stripe->switchesOff('klarna')` |
+| [A rule of Radar](/guide/disputes#rules) | `$stripe->hasRadarRule("Block if :card_country: = 'FR'")` |
+| [A risky payment](/guide/disputes#what-radar-knows) | `$stripe->radarSees(['risk_score' => 80])` |
 | [An endpoint the fake does not support](/guide/connection-problems#unsupported-endpoints) | `$stripe->respondTo('POST', '/v1/forwarding/requests', [...])` |
 
 ## What the customer does

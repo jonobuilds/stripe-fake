@@ -20,7 +20,7 @@ final class SwallowedTest extends TestCase
         StripeFake::install();
 
         try {
-            (new StripeClient('sk_test_x'))->exchangeRates->all();
+            (new StripeClient('sk_test_x'))->sources->retrieve('src_123');
         } catch (Throwable) {
         }
 
@@ -32,7 +32,7 @@ final class SwallowedTest extends TestCase
         StripeFake::install();
 
         try {
-            (new StripeClient('sk_test_x'))->exchangeRates->all();
+            (new StripeClient('sk_test_x'))->sources->retrieve('src_123');
         } catch (Throwable) {
         }
 

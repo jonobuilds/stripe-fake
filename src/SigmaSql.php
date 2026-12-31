@@ -728,7 +728,7 @@ final class SigmaSql
             if ($places !== null) {
                 $alias ??= $isName ? 'as '.self::quote(end($match)) : null;
                 $sql = "decimal_text({$sql}, {$places})";
-            } elseif ($isName ? isset($this->noted[strtolower((string) end($match))]) : $this->isYesOrNo($sql)) {
+            } elseif ($isName ? isset(($alias === null ? $this->noted : $this->switches)[strtolower((string) end($match))]) : $this->isYesOrNo($sql)) {
                 $alias ??= $isName ? 'as '.self::quote((string) end($match)) : null;
                 $sql = "boolean_text({$sql})";
             }

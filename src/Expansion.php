@@ -254,6 +254,9 @@ final readonly class Expansion
         if ($field === 'tiers') {
             return $this->tiers($id, $account) === [];
         }
+        if ("{$kind}.{$field}" === 'charge.outcome.rule') { // No rule was about it. Checked in Stripe test mode on 2026-12-30.
+            return true;
+        }
         $record = is_string($id) ? $this->library->record($kind, $id, $account) : null;
 
         return $record !== null && $field !== 'tax_breakdown' && Specification::has($kind, $field, $version) && ! isset($record->values[$field]);
@@ -305,7 +308,7 @@ final readonly class Expansion
             // Nobody pays a preview. Checked in Stripe test mode on 2026-12-29.
             $name === 'invoice.payments' && $this->billing->preview($id, $account) !== null => ['object' => 'list', 'data' => [], 'has_more' => false, 'url' => '/v1/invoices/payments'],
             // https://docs.stripe.com/changelog/dahlia/2026-05-27/invoice-object-amount-paid-off-stripe-property
-            $name === 'invoice.amount_paid_off_stripe' && $invoice !== null => $invoice->isPaidElsewhere ? $invoice->amountDue() : 0,
+            $name === 'invoice.amount_paid_off_stripe' && $invoice !== null => $invoice->paidWithoutStripe(),
             $name === 'invoice.confirmation_secret' && $invoice !== null => $invoice->confirmationSecret(),
             default => $this->recorded($name, $id, $account, $version) ?? throw (str_ends_with($name, '.tax_breakdown') ? self::unknownPlaces() : $refuse()), // Stripe would add it.
         };

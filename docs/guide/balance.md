@@ -28,6 +28,12 @@ $money->exchange_rate; // 0.79 for a payment in dollars
 
 The fake then rounds as Stripe does. See [`chargesFees`](/reference/api/setup#charges-fees) and [`settlesIn`](/reference/api/setup#settles-in).
 
+### Reading exchange rates <Badge type="info" text="Since 0.15.0" /> {#reading-exchange-rates}
+
+`exchangeRates->all()` lists the rates of your test, those of `settlesIn()` and of [`hasExchangeRate()`](/reference/api/v2#has-exchange-rate). Without any, the test stops. Stripe no longer opens this list to new accounts, and recommends another way to read rates.
+
+`countrySpecs->retrieve('GB')` answers what Stripe supports in a country, with Stripe's own data.
+
 ## Payouts
 
 A payout sends money from your Stripe balance to your bank account. Create it through stripe-php, then say what the bank does:
