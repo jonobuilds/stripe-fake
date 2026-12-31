@@ -25,7 +25,9 @@ final readonly class IssuingSeller
     /** @param  StripeClient  $stripe  Makes its requests for the seller. */
     private function __construct(private Story $story, public string $id, public StripeClient $stripe, public string $money) {}
 
-    /** @param  bool  $isNew  Whether the story needs a financial account of its own. */
+    /**
+     * @param  bool  $isNew  Whether the story needs a financial account of its own. A seller has three at most, so the story has to close it.
+     */
     public static function of(Story $story, bool $isNew = false): self
     {
         $id = $story->isReal() ? self::find($story->stripe) : $story->seller();
@@ -34,6 +36,12 @@ final readonly class IssuingSeller
         $stripe = new StripeClient(['api_key' => $story->stripe->getApiKey(), 'stripe_account' => $id, 'stripe_version' => $story->stripe->getStripeVersion()]);
 
         return new self($story, $id, $stripe, self::money($story, $stripe, $isNew)->id);
+    }
+
+    /** The ID of a second financial account, which stays as well. */
+    public function otherMoney(): string
+    {
+        return self::money($this->story, $this->stripe, of: 'stripe-fake other account')->id;
     }
 
     /** @param  array<string, mixed>  $with */
@@ -79,15 +87,15 @@ final readonly class IssuingSeller
         return $account->id;
     }
 
-    private static function money(Story $story, StripeClient $stripe, bool $isNew): FinancialAccount
+    private static function money(Story $story, StripeClient $stripe, bool $isNew = false, string $of = self::NAME): FinancialAccount
     {
         $accounts = $stripe->treasury->financialAccounts;
         foreach ($isNew ? [] : $accounts->all(['limit' => 100])->data as $account) {
-            if ($account->status === 'open' && ($account->metadata['name'] ?? null) === self::NAME) {
+            if ($account->status === 'open' && ($account->metadata['name'] ?? null) === $of) {
                 return $account;
             }
         }
-        $account = $accounts->create(['supported_currencies' => ['usd'], 'features' => self::FEATURES, 'metadata' => $isNew ? [] : ['name' => self::NAME]]);
+        $account = $accounts->create(['supported_currencies' => ['usd'], 'features' => self::FEATURES, 'metadata' => $isNew ? [] : ['name' => $of]]);
         $account = $story->soon(fn () => $accounts->retrieve($account->id), fn (FinancialAccount $one): bool => ($one->pending_features ?? []) === [], 120);
         $stripe->testHelpers->treasury->receivedCredits->create(['financial_account' => $account->id, 'network' => 'ach', 'amount' => $isNew ? 100000 : 5000000, 'currency' => 'usd']);
 

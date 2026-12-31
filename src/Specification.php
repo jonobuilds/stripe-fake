@@ -159,6 +159,9 @@ final class Specification
         if ($endpoint === 'POST /v1/files' && is_string($all['purpose'] ?? null)) { // Only the reference has the logo of a card. Checked in Stripe test mode on 2026-12-31.
             $all['purpose'] .= '|issuing_logo';
         }
+        if ($endpoint === 'GET /v1/treasury/transactions') { // Stripe lists those of all accounts without it. Checked in Stripe test mode on 2026-12-31.
+            unset($all['!']);
+        }
 
         return $all;
     }

@@ -694,10 +694,7 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
 
     private static function code(mixed $category): string
     {
-        $codes = require __DIR__.'/merchant-categories.php';
-        $code = is_array($codes) && is_string($category) ? $codes[$category] ?? null : null;
-
-        return is_string($code) ? $code : throw StripeError::refusedValue('The category is not one of those in https://docs.stripe.com/issuing/categories.', 'merchant_data[category]');
+        return IssuedMoney::category($category)[0] ?? throw StripeError::refusedValue('The category is not one of those in https://docs.stripe.com/issuing/categories.', 'merchant_data[category]');
     }
 
     /** @param  array<string, mixed>  $given */
