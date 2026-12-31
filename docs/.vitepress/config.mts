@@ -141,6 +141,7 @@ export default defineConfig({
           { text: 'JavaScript and TypeScript', link: '/guide/javascript' },
           { text: 'Rust', link: '/guide/rust' },
           { text: 'Local server', link: '/guide/local-server' },
+          { text: 'Control panel', link: '/guide/control-panel' },
           { text: 'Card forms in a browser', link: '/guide/card-forms' },
         ],
       },

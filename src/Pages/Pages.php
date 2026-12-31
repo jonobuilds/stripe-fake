@@ -18,15 +18,18 @@ use JonoBuilds\StripeFake\Inside;
 use JonoBuilds\StripeFake\Library;
 use JonoBuilds\StripeFake\Mandates;
 use JonoBuilds\StripeFake\Onboarding;
+use JonoBuilds\StripeFake\PageAddresses;
 use JonoBuilds\StripeFake\PaymentIntent;
 use JonoBuilds\StripeFake\PaymentIntents;
 use JonoBuilds\StripeFake\PaymentLinks;
 use JonoBuilds\StripeFake\Record;
 use JonoBuilds\StripeFake\RedirectMethods;
 use JonoBuilds\StripeFake\Server\Answer;
+use JonoBuilds\StripeFake\Server\Webhooks;
 use JonoBuilds\StripeFake\SetupIntent;
 use JonoBuilds\StripeFake\SetupIntents;
 use JonoBuilds\StripeFake\StripeError;
+use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\ThreeDSecureAuthentications;
 
 /**
@@ -58,7 +61,7 @@ final readonly class Pages
         private PaymentIntents $payments,
         private SetupIntents $setups,
         private Events $events,
-        Inside $inside,
+        private Inside $inside,
         Onboarding $onboarding,
         Accounts $accounts,
         ExchangeRates $rates,
@@ -167,6 +170,12 @@ final readonly class Pages
         $login = $this->withAddress('billing_portal.configuration', 'login_page.url', "https://billing.stripe.com{$path}");
 
         return $login === null ? null : fn (string $method, array $query, array $form): Answer => $this->portal->signIn($login, $method, $form);
+    }
+
+    /** The control panel, which is not for customers but for the developer. */
+    public function panel(StripeFake $fake, Webhooks $webhooks, string $address, string $path, string $token): PanelScreen
+    {
+        return new PanelScreen($fake, $this->library, $this->inside, $this->events, $this->payments->confirmations, new PageAddresses($address), $webhooks, $path, $token);
     }
 
     /** What is in a file. A browser only shows those that cannot run anything, because the server shares its address with this page. */

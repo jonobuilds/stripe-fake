@@ -79,6 +79,16 @@ final class Delivery
         if ($this->status !== 200) {
             return [null, 'webhook_timeout'];
         }
+        $head = explode("\r\n\r\n", $this->response, 2)[0];
+        $said = json_decode($this->body(), true);
+
+        // "Stripe-Version: required"
+        return [is_array($said) && preg_match('/^stripe-version:\s*\d{4}-\d\d-\d\d(\.\w+)?\s*$/im', $head) === 1 ? $said : null, 'webhook_error'];
+    }
+
+    /** What the application wrote. */
+    public function body(): string
+    {
         [$head, $body] = explode("\r\n\r\n", $this->response, 2) + ['', ''];
         if (preg_match('/^transfer-encoding:.*chunked/im', $head) === 1) {
             [$rest, $body] = [$body, ''];
@@ -87,10 +97,15 @@ final class Delivery
                 $rest = substr($rest, strlen($match[0]) + $size + 2);
             }
         }
-        $said = json_decode($body, true);
 
-        // "Stripe-Version: required"
-        return [is_array($said) && preg_match('/^stripe-version:\s*\d{4}-\d\d-\d\d(\.\w+)?\s*$/im', $head) === 1 ? $said : null, 'webhook_error'];
+        return $body;
+    }
+
+    public function eventId(): string
+    {
+        $id = $this->event->decoded()->id ?? null;
+
+        return is_string($id) ? $id : '';
     }
 
     /** @return array<string, mixed> */

@@ -6,6 +6,7 @@ namespace JonoBuilds\StripeFake\Server;
 
 use JonoBuilds\StripeFake\Clock;
 use JonoBuilds\StripeFake\Deadlines;
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Outbox;
 use SensitiveParameter;
 
@@ -50,6 +51,32 @@ final class Webhooks implements Deadlines
         foreach ($this->all as $delivery) {
             $this->tryAgain($delivery);
         }
+    }
+
+    /** Sends one again, also when it arrived, as Stripe may do too. */
+    public function sendAgain(int $number): void
+    {
+        $delivery = $this->all[$number] ?? null;
+        if ($delivery === null || ! $delivery->isOver || $delivery->isQuestion()) {
+            throw new StripeFakeException('This webhook cannot be sent again now.');
+        }
+        if ($delivery->endpoint !== null && ! $this->outbox->stillTakes($delivery->endpoint)) {
+            throw new StripeFakeException('The endpoint of this webhook is disabled or deleted.');
+        }
+        $delivery->again();
+        $this->queue($delivery);
+    }
+
+    /** @return list<Delivery> */
+    public function deliveries(): array
+    {
+        return $this->all;
+    }
+
+    /** @return list<string> The addresses that get every event. */
+    public function addresses(): array
+    {
+        return array_map(strval(...), array_keys($this->forwards));
     }
 
     private function tryAgain(Delivery $delivery): void

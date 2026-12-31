@@ -50,6 +50,10 @@ Live keys are refused.
 You can also reach it by an IP address, `localhost`, a name without a dot, or a name that ends in `.localhost`, `.test` or `.internal`, such as `host.docker.internal`. The server refuses any other name, because a website could use its own name to reach your server from your browser.
 :::
 
+## Seeing what happens <Badge type="info" text="Since 0.16.0" /> {#seeing-what-happens}
+
+Open `http://127.0.0.1:12111` in a browser for the [control panel](/guide/control-panel). It shows your customers, payments, events and webhooks, and has buttons to let a month pass or decline a card.
+
 ## One key for each test
 
 Every key has a Stripe of its own, which starts empty. When each test makes up a key, such as `sk_test_` and a random word, your tests can run side by side without seeing each other's customers.
@@ -63,7 +67,7 @@ curl http://127.0.0.1:12111/_fake -u sk_test_anything: \
     -d '[["nextConfirmation"], ["declines", "insufficient_funds"]]'
 ```
 
-The answer has what the last method returned, as `result`:
+To do the same by hand, use the [control panel](/guide/control-panel). The answer has what the last method returned, as `result`:
 
 | Steps | What it does |
 | --- | --- |

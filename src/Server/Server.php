@@ -12,6 +12,8 @@ use JonoBuilds\StripeFake\Id;
 use JonoBuilds\StripeFake\Library;
 use JonoBuilds\StripeFake\PageAddresses;
 use JonoBuilds\StripeFake\Pages\Html;
+use JonoBuilds\StripeFake\Pages\Panel;
+use JonoBuilds\StripeFake\Pages\PanelScreen;
 use JonoBuilds\StripeFake\Pages\StripeJs;
 use JonoBuilds\StripeFake\Pages\Words;
 use JonoBuilds\StripeFake\StripeError;
@@ -35,6 +37,8 @@ use Throwable;
  * GET /_fake/webhooks answers how the deliveries went, once all have ended. POST /_fake/webhooks/retry first repeats those that failed, which
  * Stripe also does by itself while time passes.
  *
+ * GET /_fake/panel is a control panel for a browser, which also does what the steps do.
+ *
  * It also shows the pages that Stripe has for customers, such as that of Checkout, to a browser. The addresses in its answers lead there.
  *
  * @internal
@@ -51,6 +55,12 @@ final class Server
         'stripe-account' => 'Stripe-Account',
         'stripe-context' => 'Stripe-Context',
     ];
+
+    /** What the forms of the control panel send back. A page of another website cannot read it, so it cannot press a button there. */
+    private readonly string $panelToken;
+
+    /** @var array<string, array{string, bool}> What the last button did, by the path of its panel. */
+    private array $notes = [];
 
     /** @var array<string, StripeFake> By API key. */
     private array $fakes = [];
@@ -72,7 +82,10 @@ final class Server
      * @param  string  $address  Where a browser finds the server.
      * @param  float|null  $speed  How many seconds pass in one, for every key. Null when time does not pass by itself.
      */
-    public function __construct(#[SensitiveParameter] private readonly array $forwards = [], private readonly string $address = 'http://127.0.0.1:12111', private readonly ?float $speed = null) {}
+    public function __construct(#[SensitiveParameter] private readonly array $forwards = [], private readonly string $address = 'http://127.0.0.1:12111', private readonly ?float $speed = null)
+    {
+        $this->panelToken = bin2hex(random_bytes(16));
+    }
 
     /** Does what Stripe does by itself, for the keys whose time runs. */
     public function keepTime(): void
@@ -127,6 +140,13 @@ final class Server
             return Answer::json(200, ['ok' => true]);
         }
 
+        if ($path === '/' && $request->method === 'GET' && $request->key() === '') {
+            return Html::go(Panel::PATH);
+        }
+        if ($path === Panel::PATH || str_starts_with($path, Panel::PATH.'/')) {
+            return $this->showPanel($path, $request);
+        }
+
         if (str_starts_with($path, '/files/')) {
             return $this->moveFile($path, $request);
         }
@@ -161,11 +181,7 @@ final class Server
                 $key = $fake->gave($token) ? (string) $platform : $key;
             }
             if ($path === '/_fake' && $request->method === 'DELETE') {
-                $problems = isset($this->fakes[$key]) ? $this->fakes[$key]->problems() : [];
-                ($this->webhooks[$key] ?? null)?->forget();
-                unset($this->fakes[$key], $this->takesSmallAmounts[$key], $this->webhooks[$key], $this->alarms[$key]);
-
-                return Answer::json(200, ['problems' => $problems]);
+                return Answer::json(200, ['problems' => $this->forget($key)]);
             }
 
             if (str_starts_with($path, '/_fake/webhooks')) {
@@ -197,6 +213,102 @@ final class Server
         } catch (Throwable $bug) {
             return Answer::error(500, 'stripe_fake_error', $bug::class.': '.$bug->getMessage().' in '.basename($bug->getFile()).':'.$bug->getLine());
         }
+    }
+
+    /** @return list<string> What a test should fail on. */
+    private function forget(string $key): array
+    {
+        $problems = isset($this->fakes[$key]) ? $this->fakes[$key]->problems() : [];
+        ($this->webhooks[$key] ?? null)?->forget();
+        unset($this->fakes[$key], $this->takesSmallAmounts[$key], $this->webhooks[$key], $this->alarms[$key]);
+
+        return $problems;
+    }
+
+    /**
+     * The control panel, where a developer sees and does by hand what a test does through /_fake. It needs no key, as the other pages, so
+     * its buttons need the token, and only the server's own pages can read that.
+     */
+    private function showPanel(string $path, Request $request): Answer
+    {
+        Words::hear('');
+        [$id, $tab, $object] = explode('/', substr($path, strlen(Panel::PATH) + 1), 3) + ['', '', ''];
+        $keys = array_map(strval(...), array_keys($this->fakes));
+        $key = array_values(array_filter($keys, fn (string $key): bool => Panel::idOf($key) === $id))[0] ?? null;
+        if ($key === null) {
+            return match (true) {
+                $id !== '' => Html::say('This Stripe is gone', 'The server forgets a Stripe when its test ends, and all of them when it stops.', Panel::PATH, 'See what there is', status: 404),
+                count($keys) === 1 && ! isset($this->notes[Panel::PATH]) => Html::go(Panel::PATH.'/'.Panel::idOf($keys[0])),
+                default => $this->listKeys($keys)->answer($this->note(Panel::PATH, $request)),
+            };
+        }
+
+        $home = Panel::PATH."/{$id}";
+        $webhooks = $this->webhooksOf($key);
+        $screen = fn (StripeFake $fake): PanelScreen => $fake->pages()->panel($fake, $webhooks, $this->address, $home, $this->panelToken);
+        if ($request->method === 'POST') {
+            parse_str($request->body, $form);
+            if (! hash_equals($this->panelToken, Html::text($form, 'token'))) {
+                return Html::say('Nothing was done', 'This page is from before the server started again. Open the panel once more.', Panel::PATH, 'Open the panel', status: 403);
+            }
+            if (Html::text($form, 'do') === 'forget') {
+                $this->forget($key);
+                $this->notes[Panel::PATH] = ['Forgotten. The next request with '.Panel::nameOf($key).' starts with an empty Stripe.', false];
+
+                return Html::go(Panel::PATH);
+            }
+            try {
+                $this->notes[$home] = [Html::text($form, 'do') === 'forward' ? $this->forwardFromPanel($webhooks, $form) : $this->as($key, fn (StripeFake $fake): string => $screen($fake)->act($form)), false];
+            } catch (StripeFakeException|StripeError $refusal) {
+                $this->notes[$home] = [$refusal->getMessage(), true];
+            } catch (Throwable $bug) {
+                $this->notes[$home] = [$bug::class.': '.$bug->getMessage().' in '.basename($bug->getFile()).':'.$bug->getLine(), true];
+            }
+
+            return Html::go($request->target);
+        }
+
+        parse_str((string) parse_url("http://localhost{$request->target}", PHP_URL_QUERY), $query);
+        $header = '<div class="top"><h1>'.Html::e(Panel::nameOf($key)).'</h1>'.(count($keys) > 1 ? '<a href="'.Panel::PATH.'">All '.count($keys).' keys</a>' : '')
+            .'<details><summary>Start again</summary><p>This forgets everything that this key has made.</p>'.Html::button('Forget everything', 'forget', ['token' => $this->panelToken]).'</details></div>';
+
+        return $this->as($key, fn (StripeFake $fake): Panel => $screen($fake)->show($header, $tab, rawurldecode($object), $query))->answer($this->note($home, $request));
+    }
+
+    /** @return array{string, bool}|null What the last button did, once. */
+    private function note(string $path, Request $request): ?array
+    {
+        $note = $this->notes[$path] ?? null;
+        if (! isset($request->headers[Panel::LOOKS])) {
+            unset($this->notes[$path]);
+        }
+
+        return $note;
+    }
+
+    /** @param  array<array-key, mixed>  $form */
+    private function forwardFromPanel(Webhooks $webhooks, array $form): string
+    {
+        $url = Html::text($form, 'url');
+        $secret = Html::text($form, 'secret');
+        Address::of($url);
+        $webhooks->forward($url, $secret === '' ? self::SECRET : $secret);
+
+        return "Events from now on go to {$url}.";
+    }
+
+    /** @param  list<string>  $keys */
+    private function listKeys(array $keys): Panel
+    {
+        $rows = '';
+        foreach (array_slice(array_reverse($keys), 0, 200) as $key) {
+            $rows .= '<li class="row"><a href="'.Panel::PATH.'/'.Panel::idOf($key).'">'.Html::e(Panel::nameOf($key)).'</a><span class="soft">'.$this->fakes[$key]->outbox()->count().' events</span></li>';
+        }
+
+        return new Panel('Control panel', '<h1>Control panel</h1>'.Panel::live('keys', $rows === ''
+            ? '<div class="box"><h2>Nothing has happened yet</h2><p>Point the Stripe library of your application at <strong>'.Html::e($this->address).'</strong>. You don’t need a real key: anything that begins with sk_test_ works. This page opens your Stripe with the first request.</p>'
+                .'<p>To try it without an application:</p><pre>curl '.Html::e($this->address).'/v1/customers -u sk_test_anything: -d email=ada@example.com</pre></div>'
+            : '<p>Every key has a Stripe of its own. The newest is at the top.</p><ul class="rows box">'.$rows.'</ul>'));
     }
 
     /** A purchase with an issued card waits for what the application answers to the webhook about it. */

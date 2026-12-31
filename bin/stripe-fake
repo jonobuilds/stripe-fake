@@ -72,7 +72,9 @@ if ($listener === false) {
     exit(1);
 }
 $address = 'http://'.stream_socket_get_name($listener, false);
-echo "stripe-fake is listening on {$address}\n";
+// Together, and the second line only for a person: a program that has read the first one may stop reading.
+$output = fopen('php://stdout', 'w');
+echo "stripe-fake is listening on {$address}\n".($output !== false && stream_isatty($output) ? "See and control it in a browser: {$address}\n" : '');
 flush();
 
 $server = new Server($forwardTo === null ? [] : [$forwardTo => $secret], $address, $speed);

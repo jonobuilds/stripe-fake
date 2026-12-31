@@ -24,6 +24,12 @@ final class Outbox
 
     public function __construct(private readonly Library $library, private readonly Events $events, private readonly ThinEvents $thinEvents) {}
 
+    /** How many events there were. */
+    public function count(): int
+    {
+        return count(array_filter($this->events->sent, fn (WebhookEvent $event): bool => ! $event->isOnlyElsewhere()));
+    }
+
     /**
      * What has to be delivered since the last time.
      *

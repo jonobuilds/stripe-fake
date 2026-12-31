@@ -44,6 +44,17 @@ final class OutcomeQueue
         }
     }
 
+    /** @return list<PlannedOutcome> */
+    public function planned(): array
+    {
+        return $this->planned;
+    }
+
+    public function forget(): void
+    {
+        $this->planned = [];
+    }
+
     /** @return list<string> */
     public function unused(): array
     {
