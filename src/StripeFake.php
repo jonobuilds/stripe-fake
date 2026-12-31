@@ -11,6 +11,7 @@ use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Pages\CheckoutElements;
 use JonoBuilds\StripeFake\Pages\Pages;
 use JonoBuilds\StripeFake\Pages\StripeJs;
+use PHPUnit\Framework\Assert;
 use ReflectionProperty;
 use SensitiveParameter;
 use Stripe\ApiRequestor;
@@ -22,6 +23,9 @@ use Throwable;
 /** Answers every stripe-php call made in this process, without a network. */
 final class StripeFake
 {
+    /** How webhooks can arrive, for a test that runs once for each. See webhooksArrive(). */
+    public const WEBHOOK_ARRIVALS = ['in_order', 'repeated', 'repeated_later', 'reversed', 'shuffled', 'interrupted'];
+
     /** More than this in one delivery means that the application causes its own webhooks again and again. */
     private const MOST_WEBHOOKS = 10_000;
 
@@ -31,6 +35,11 @@ final class StripeFake
     private int $delivered = 0;
 
     private bool $isDelivering = false;
+
+    private readonly Arrivals $arrivals;
+
+    /** @var array<string, AccessStory> By subscription. */
+    private array $accessStories = [];
 
     /** @var array<string, self> The other Stripe accounts of your application, by secret key. */
     private array $others = [];
@@ -43,6 +52,7 @@ final class StripeFake
         private readonly SetupIntents $setupIntents,
         private readonly Billing $billing,
         private readonly Renewals $renewals,
+        private readonly Inside $inside,
         private readonly SubscriptionSchedules $schedules,
         private readonly Checkout $checkout,
         private readonly PaymentLinks $paymentLinks,
@@ -92,6 +102,7 @@ final class StripeFake
         private readonly ?StreamingClientInterface $previousStreamingClient,
     ) {
         $client->catchUp = $this->catchUp(...);
+        $this->arrivals = new Arrivals($client->interruption);
     }
 
     public static function install(): self
@@ -380,6 +391,7 @@ final class StripeFake
             $setupIntents,
             $billing,
             $renewals,
+            $inside,
             $schedules,
             $checkout,
             $paymentLinks,
@@ -824,6 +836,68 @@ final class StripeFake
     public function subscription(string $id): SubscriptionTimes
     {
         return new SubscriptionTimes($this->billing, $this->renewals, $this->events, $this->schedules, $id);
+    }
+
+    /**
+     * Takes customers through trials, failed renewals, cancellations, refunds and disputes, and fails the test when your application gives access
+     * to somebody who should have none, or the other way round. Each story has a customer of its own.
+     *
+     * Stripe says who has access while a subscription is trialing, active, unpaid or canceled. The rest is up to you, and is not checked until you
+     * say what your application should do.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/overview#subscription-statuses
+     *
+     * @param  Closure  $subscribe  Has a new customer subscribe in your application, and returns the ID of the subscription.
+     * @param  Closure  $hasAccess  Whether your application lets a customer in. It gets the IDs of the customer and the subscription.
+     * @param  Closure|null  $deliver  Sends your application its webhooks, after each step.
+     * @param  Closure|null  $travel  Moves the clock of your application to a DateTimeInterface, if it compares dates.
+     * @param  bool|null  $pastDue  Whether a customer keeps access while Stripe retries a failed payment.
+     * @param  bool|null  $refunded  Whether they keep it after a full refund, until the next renewal.
+     * @param  bool|null  $disputed  Whether they keep it during a dispute, and after one that you lost, until the next renewal.
+     * @param  list<string>|null  $stories  Only these, such as ['failed_renewal'].
+     * @return list<AccessStep> Every step, with what your application said.
+     */
+    public function checkAccess(Closure $subscribe, Closure $hasAccess, ?Closure $deliver = null, ?Closure $travel = null, ?bool $pastDue = null, ?bool $refunded = null, ?bool $disputed = null, ?array $stories = null): array
+    {
+        $check = new AccessCheck(
+            fn (string $id, string $name): AccessStory => $this->tellAccessStory($id, $name, $travel),
+            $this->billing->onAnyAccount(...),
+            $subscribe,
+            $hasAccess,
+            $deliver,
+            ['pastDue' => $pastDue, 'refunded' => $refunded, 'disputed' => $disputed],
+            $travel !== null,
+        );
+        $steps = $check->run($stories);
+        $isRight = array_filter($steps, fn (AccessStep $step): bool => $step->isWrong()) === [];
+        if (class_exists(Assert::class)) {
+            Assert::assertTrue($isRight, $isRight ? '' : $check->describe($steps));
+        } elseif (! $isRight) {
+            throw new StripeFakeException($check->describe($steps));
+        }
+
+        return $steps;
+    }
+
+    /**
+     * One of the stories of checkAccess(), a step at a time, for a test that asks the application itself. That is how other languages use it.
+     *
+     * @param  string  $subscription  The ID of a new subscription.
+     * @param  string  $story  'trial', 'cancelled_trial', 'unpaid_trial', 'renewal', 'failed_renewal', 'cancellation', 'refund' or 'dispute'.
+     */
+    public function accessStory(string $subscription, string $story): AccessStory
+    {
+        $begun = $this->accessStories[$subscription] ?? null;
+        if ($begun !== null && $begun->name !== $story) {
+            throw new StripeFakeException("The subscription {$subscription} is in the story '{$begun->name}' already. Begin another one with a new customer.");
+        }
+
+        return $this->accessStories[$subscription] = $begun ?? $this->tellAccessStory($subscription, $story);
+    }
+
+    private function tellAccessStory(string $subscription, string $story, ?Closure $travel = null): AccessStory
+    {
+        return new AccessStory($this->billing, $this->renewals, $this->disputes, $this->inside, $this->events, $this->calendar, $subscription, $story, $travel);
     }
 
     /** What happens to a subscription schedule as time passes: it starts, and its phases end. */
@@ -1615,6 +1689,7 @@ final class StripeFake
      * Hands every event since the last call to your webhook route, in order, also those that your application causes meanwhile.
      *
      * When your route or an assertion throws, the next call begins with the same event again, as Stripe does with a failed webhook.
+     * webhooksArrive() changes the order, and how often each comes.
      *
      * @link https://docs.stripe.com/webhooks
      *
@@ -1629,25 +1704,133 @@ final class StripeFake
         if ($this->isDelivering) {
             return []; // The call that is going on does it.
         }
+        if ($this->arrivals->are(Arrivals::AT_ONCE)) {
+            throw new StripeFakeException("Webhooks that arrive 'at_once' need an application that runs on its own. Use the local server for that: https://jonobuilds.github.io/stripe-fake/guide/webhooks#two-at-once");
+        }
         $this->isDelivering = true;
-        $done = [];
+        $start = $this->delivered;
+        $done = $failed = [];
         try {
-            for (; $this->delivered < count($this->events->sent); $this->delivered++) {
-                $event = $this->events->sent[$this->delivered];
-                if (! in_array('*', $types, true) && ! in_array($event->type, $types, true)) {
-                    continue;
+            while (true) {
+                $new = $this->nextWebhooks($types);
+                if ($new === [] && $failed === []) {
+                    return $done;
                 }
-                if (count($done) === self::MOST_WEBHOOKS) {
-                    throw new StripeFakeException('Your application causes a new webhook with every one that it gets, such as an update of the object that the webhook is about.');
+                $waiting = count($failed);
+                $hasNew = $new !== [];
+                $round = $hasNew ? $this->arrivals->arrange($new) : $failed;
+                $failed = $hasNew ? $failed : [];
+                foreach ($round as $event) {
+                    if (count($done) === self::MOST_WEBHOOKS) {
+                        throw new StripeFakeException('Your application causes a new webhook with every one that it gets, such as an update of the object that the webhook is about.');
+                    }
+                    try {
+                        $this->deliver($event, $deliver, $secret);
+                        $done[] = $event;
+                    } catch (Throwable $refusal) {
+                        // Stripe sends it again after others, which can be what the application waits for.
+                        if ($this->arrivals->are('in_order') || $refusal instanceof StripeFakeException) {
+                            throw $refusal;
+                        }
+                        $failed[] = $event;
+                    }
                 }
-                $deliver($event->signedWith($secret), $event);
-                $done[] = $event;
+                if (! $hasNew && count($failed) === $waiting && isset($refusal)) {
+                    throw $refusal;
+                }
             }
+        } catch (Throwable $refusal) {
+            $this->delivered = $this->arrivals->are('in_order') ? $this->delivered - 1 : $start;
+
+            throw $refusal;
         } finally {
             $this->isDelivering = false;
         }
+    }
 
-        return $done;
+    /**
+     * How your webhooks arrive from now on, with deliverWebhooks() and from the local server. Stripe promises neither that they come in order nor
+     * that each comes once, so your application has to end up the same with all of these:
+     *
+     * - in_order: each once, as they happened. This is the default.
+     * - repeated: each twice in a row.
+     * - repeated_later: all of them, and then all of them again.
+     * - reversed: the last one first.
+     * - shuffled: in another order, which is the same each time.
+     * - interrupted: your application stops in the middle, at each request to Stripe and each call of mayBeInterrupted(), and gets the webhook again.
+     * - at_once: each twice at the same moment. Only from the local server.
+     *
+     * With all but the first, a webhook that your application refuses comes again after the others, as long as that helps.
+     *
+     * @link https://docs.stripe.com/webhooks#event-ordering
+     * @link https://docs.stripe.com/webhooks#handle-duplicate-events
+     *
+     * @param  int  $seed  Another number gives another order for shuffled.
+     */
+    public function webhooksArrive(string $how, int $seed = 1): void
+    {
+        $this->arrivals->change($how, $seed);
+    }
+
+    /**
+     * A point where your application can stop when webhooks arrive as interrupted. Call it after each write to your database. Otherwise it does nothing.
+     */
+    public function mayBeInterrupted(): void
+    {
+        $this->client->interruption->pass();
+    }
+
+    /**
+     * How the server delivers.
+     *
+     * @internal
+     */
+    public function arrivals(): Arrivals
+    {
+        return $this->arrivals;
+    }
+
+    /**
+     * Those that happened since the last time. In order there is one at a time, so that a refused one is the first of the next call.
+     *
+     * @param  list<string>  $types
+     * @return list<WebhookEvent>
+     */
+    private function nextWebhooks(array $types): array
+    {
+        $new = [];
+        while ($this->delivered < count($this->events->sent) && ($new === [] || ! $this->arrivals->are('in_order'))) {
+            $event = $this->events->sent[$this->delivered++];
+            if (in_array('*', $types, true) || in_array($event->type, $types, true)) {
+                $new[] = $event;
+            }
+        }
+
+        return $new;
+    }
+
+    /** @param  callable(SignedWebhook, WebhookEvent): mixed  $deliver */
+    private function deliver(WebhookEvent $event, callable $deliver, #[SensitiveParameter] string $secret): void
+    {
+        $interruption = $this->arrivals->interruption;
+        $isInterrupted = $this->arrivals->are(Arrivals::INTERRUPTED);
+        for ($point = 1; $isInterrupted; $point++) {
+            if ($point > Arrivals::MOST_POINTS) {
+                throw new StripeFakeException("Your application did not get to the end of {$event->type}, although it was sent ".Arrivals::MOST_POINTS.' times.');
+            }
+            $interruption->stopAt($point);
+            try {
+                $deliver($event->signedWith($secret), $event);
+                $isInterrupted = $interruption->end();
+            } catch (Throwable $thrown) {
+                if (! $interruption->end()) {
+                    throw $thrown;
+                }
+            }
+        }
+
+        // After an interruption, once more: the application was done, but Stripe did not hear it.
+        $deliver($event->signedWith($secret), $event);
     }
 
     /**
@@ -1659,10 +1842,38 @@ final class StripeFake
      */
     public function webhooksHaveVersion(string $version): void
     {
-        $isOlder = OlderVersions::has($version);
-        $this->events->received = ApiVersion::tryFrom($version)
-            ?? ($isOlder ? ApiVersion::August2023 : throw new StripeFakeException(sprintf("stripe-fake can send events in the API versions from %s to %s, and not in '%s'.", OlderVersions::oldest(), ApiVersion::newest()->value, $version)));
-        $this->events->receivedOlder = $isOlder ? $version : null;
+        self::ensureEventsHave($version);
+        $this->events->received = ApiVersion::tryFrom($version) ?? ApiVersion::August2023;
+        $this->events->receivedOlder = OlderVersions::has($version) ? $version : null;
+    }
+
+    /**
+     * What your webhooks lose in another API version, such as a newer one. The first call for a version begins to compare, so call it before your
+     * application does anything. What your application receives stays the same.
+     *
+     * @link https://docs.stripe.com/webhooks/versioning
+     *
+     * @param  string  $version  Such as '2025-03-31.basil'.
+     * @param  list<string>  $types  Those that your endpoint listens to, such as 'invoice.paid'. All of them when it is ['*'].
+     */
+    public function webhookUpgrade(string $version, array $types = ['*']): WebhookUpgrade
+    {
+        self::ensureEventsHave($version);
+        $this->catchUp();
+        $before = $this->events->compared[$version] ??= count($this->events->sent);
+
+        return new WebhookUpgrade($version, $types, $before, function () use ($before): array {
+            $this->catchUp();
+
+            return array_slice($this->events->sent, $before);
+        });
+    }
+
+    private static function ensureEventsHave(string $version): void
+    {
+        if (ApiVersion::tryFrom($version) === null && ! OlderVersions::has($version)) {
+            throw new StripeFakeException(sprintf("stripe-fake can send events in the API versions from %s to %s, and not in '%s'.", OlderVersions::oldest(), ApiVersion::newest()->value, $version));
+        }
     }
 
     /**

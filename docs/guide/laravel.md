@@ -80,6 +80,8 @@ function deliverStripeWebhooks(): void
 }
 ```
 
+To find out what your application does when webhooks [repeat, come in another order or stop in the middle](/guide/webhooks#repeated-events-and-other-orders), run a test with each of `StripeFake::WEBHOOK_ARRIVALS`. <Badge type="info" text="Since 0.16.0" />
+
 Use `assertSuccessful()` there if your route answers with `noContent()`. With Cashier, the secret is in `config('cashier.webhook.secret')`.
 
 ## Queues, mail and notifications

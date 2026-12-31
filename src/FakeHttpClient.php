@@ -59,6 +59,7 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
         private readonly OAuth $oauth,
         private readonly PageAddresses $pages = new PageAddresses,
         private readonly IdempotencyKeys $idempotencyKeys = new IdempotencyKeys,
+        public readonly Interruption $interruption = new Interruption,
     ) {
         $routes = array_merge(...array_map(fn (Endpoints $some): array => $some->routes(), $endpoints));
         uksort($routes, fn (string $one, string $other): int => substr_count($one, '{id}') <=> substr_count($other, '{id}'));
@@ -82,6 +83,20 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
      * @return array{string, int, CaseInsensitiveArray}
      */
     public function request($method, $absUrl, #[SensitiveParameter] $headers, $params, $hasFile, $apiMode = 'v1', $maxNetworkRetries = null)
+    {
+        $this->interruption->refuseIfStopped();
+        $answer = $this->ask($method, $absUrl, $headers, $params, $hasFile, $apiMode, $maxNetworkRetries);
+        $this->interruption->pass();
+
+        return $answer;
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $headers
+     * @param  array<array-key, mixed>  $params
+     * @return array{string, int, CaseInsensitiveArray}
+     */
+    private function ask(string $method, string $absUrl, #[SensitiveParameter] array $headers, array $params, bool $hasFile, string $apiMode, ?int $maxNetworkRetries): array
     {
         $other = $this->others === [] ? null : $this->others[self::keyIn($headers)] ?? null;
         if ($other !== null) {

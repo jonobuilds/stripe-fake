@@ -68,7 +68,7 @@ Stripe answers with an `InvalidRequestException`, and takes no money, when a pay
 
 ## Declined cards and authentication
 
-Make the token from one of [Stripe's test cards](https://docs.stripe.com/testing), or plan the outcome as for [any other payment](/guide/payments#declined-cards):
+Make the token from one of [Stripe's test cards](/guide/test-cards), or plan the outcome as for [any other payment](/guide/payments#declined-cards):
 
 ```php
 $stripe->nextConfirmation()->declines('insufficient_funds');

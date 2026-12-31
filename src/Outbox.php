@@ -129,7 +129,7 @@ final class Outbox
     }
 
     /** Whether an endpoint with this API version gets no such event: https://docs.stripe.com/changelog/acacia/2024-10-28/refund-webhook-update */
-    private static function isLater(WebhookEvent $event, ?string $version): bool
+    public static function isLater(WebhookEvent $event, ?string $version): bool
     {
         return str_starts_with($event->type, 'refund.') && ($version === null ? $event->isOnlyElsewhere() : $version < ApiVersion::October2024->value);
     }

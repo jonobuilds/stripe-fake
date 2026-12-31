@@ -28,6 +28,8 @@ $payment->status; // succeeded
 expect($stripe)->toHaveCaptured(2000, 'gbp');
 ```
 
+`pm_card_visa` is Stripe's name for its test card 4242 4242 4242 4242, which always pays. See [Test cards](/guide/test-cards) for all of them.
+
 To test anything else, call `nextConfirmation` before your code runs. It decides how the next payment ends:
 
 | To test | Plan | What your code gets |
@@ -61,7 +63,7 @@ $client->paymentIntents->create([
 ]);
 ```
 
-The [test cards by country](https://docs.stripe.com/testing#international-cards), such as `pm_card_br`, succeed and show their country.
+There is a card for [each kind of decline](/guide/test-cards#cards-that-are-declined). The [cards by country](/guide/test-cards#cards-by-country), such as `pm_card_br`, succeed and show their country.
 
 ## Authentication
 

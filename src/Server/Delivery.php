@@ -24,6 +24,12 @@ final class Delivery
     /** When Stripe tries again by itself after a failure, if time gets there. */
     public ?int $retryAt = null;
 
+    /** Whether it goes out together with the one before it. */
+    public bool $isTwin = false;
+
+    /** At which point the application stops, for webhooks that arrive as interrupted. Null when it does not any more. */
+    public ?int $stopsAt = null;
+
     /** What the application answered. */
     private ?int $status = null;
 
@@ -53,7 +59,7 @@ final class Delivery
 
     public function again(): void
     {
-        $this->isStarted = $this->isOver = false;
+        $this->isStarted = $this->isOver = $this->isTwin = false;
         $this->retryAt = null;
     }
 
