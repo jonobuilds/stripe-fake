@@ -67,7 +67,7 @@ function monthlyPrice(int $amount): string
 }
 ```
 
-The fake starts empty. That is why a test makes its own price with `Cashier::stripe()`, where your application takes the ID from its settings.
+The fake starts empty. That is why a test makes its own price with `Cashier::stripe()`, where your application takes the ID from its settings. To use the IDs in your settings as they are, [copy your own prices](/guide/products#your-own-products-and-prices) from a Stripe sandbox.
 
 ## Customers and payment methods
 
@@ -252,6 +252,26 @@ it('renews while the months go by', function () {
     expect($this->stripe)->toHaveCapturedTimes(4); // the first payment, and three renewals
 });
 ```
+
+### Who still has access <Badge type="info" text="Since 0.16.0" /> {#who-still-has-access}
+
+One call takes customers through failed renewals, cancellations, refunds and disputes, and fails when Cashier and Stripe disagree about who may come in:
+
+```php
+it('gives access to whoever has paid', function () {
+    $this->stripe->checkAccess(
+        subscribe: fn () => User::factory()->create()
+            ->newSubscription('default', monthlyPrice(1500))
+            ->create('pm_card_visa')->stripe_id,
+        hasAccess: fn (string $customer) => User::firstWhere('stripe_id', $customer)->subscribed('default'),
+        deliver: deliverStripeWebhooks(...),
+        travel: $this->travelTo(...),
+        pastDue: false, // or true, with Cashier::keepPastDueSubscriptionsActive()
+    );
+});
+```
+
+Put your own middleware or policy in `hasAccess` if it asks for more than `subscribed`. [Who still has access](/guide/access) explains the rest.
 
 ## Checkout
 

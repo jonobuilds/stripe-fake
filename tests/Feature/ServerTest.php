@@ -348,3 +348,22 @@ it('takes the file of a product catalogue import, and gives the rows with errors
             'status' => 200, 'body' => "row,stripe_error_message,id,price\r\n2,id: Product not found with the given SKU,mug,12.00 USD\r\n",
         ]);
 });
+
+it('begins every key with a catalogue, also after a test has ended', function () {
+    $catalogue = json_decode((string) file_get_contents(dirname(__DIR__).'/Fixtures/stripe-catalogue.json'), true);
+    $server = new Server(catalogue: $catalogue);
+
+    foreach (['sk_test_one', 'sk_test_two', 'sk_test_one'] as $key) {
+        expect(askServer($server, 'GET', '/v1/prices/price_Pro', key: $key)->body->unit_amount)->toBe(1500);
+        askServer($server, 'DELETE', '/_fake', key: $key);
+    }
+});
+
+it('gives one key a catalogue', function () {
+    $server = new Server;
+    callFake($server, [['hasCatalogue', dirname(__DIR__).'/Fixtures/stripe-catalogue.json']]);
+
+    expect(askServer($server, 'GET', '/v1/prices/price_Pro')->status)->toBe(200)
+        ->and(askServer($server, 'GET', '/v1/prices/price_Pro', key: 'sk_test_two')->status)->toBe(404)
+        ->and(askServer($server, 'POST', '/_fake', '[["hasCatalogue", "/nowhere.json"]]')->body->error->message)->toContain('no catalogue to read at /nowhere.json');
+});

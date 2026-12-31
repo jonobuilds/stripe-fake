@@ -98,6 +98,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 - Events in an API version before 2017-04-06. Stripe called payouts transfers then.
 - `reserve.*` and `source.*` events, because the API has no request that makes a reserve, and the Sources API has ended. Describe one with [`customEvent()`](/reference/api/events#custom-event).
+- [Two separate events for the same change](https://docs.stripe.com/webhooks#handle-duplicate-events), which Stripe sends in some cases. `webhooksArrive('repeated')` sends the same event twice.
 
 ## Never compared with Stripe
 

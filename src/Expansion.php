@@ -121,6 +121,9 @@ final readonly class Expansion
         'identity.verification_session.verified_outputs.dob', 'identity.verification_session.verified_outputs.id_number',
     ];
 
+    /** What a request asks of the currency_options of a price, such as eur.tiers. */
+    private const TIERS_OF_CURRENCY = '/^[a-z]{3}\.tiers$/';
+
     /** API versions from 2025-03-31.basil no longer have these, and leave them out without an error. Checked in Stripe test mode on 2026-12-28. */
     private const REMOVED = [
         'invoice' => ['charge', 'payment_intent', 'subscription'],
@@ -202,9 +205,12 @@ final readonly class Expansion
         if ($kind === 'invoice' && in_array($name, self::NOT_IN_LISTS_OF_INVOICES, true)) {
             throw str_ends_with($request->path, '/search') ? StripeError::notExpandable($name) : StripeError::notExpandableInList($name);
         }
-        foreach ($steps as $step) {
+        foreach ($steps as $number => $step) {
+            if ($kind === 'price.currency_options' && preg_match(self::TIERS_OF_CURRENCY, implode('.', array_slice($steps, $number))) === 1) {
+                break;
+            }
             if (! str_contains($kind, '|') && $kind !== self::ANY) {
-                if (! isset(self::LISTS[$kind]) && ($kind === 'price.currency_options' || Specification::links($kind, $version) === null)) { // Such as the tiers of one currency.
+                if (! isset(self::LISTS[$kind]) && ($kind === 'price.currency_options' || Specification::links($kind, $version) === null)) {
                     throw UnsupportedRequest::detail($request->method, $request->path, "expanding {$name}");
                 }
                 if (in_array("{$kind}.{$step}", self::SENSITIVE, true) && ! str_starts_with($request->headers['Authorization'] ?? '', 'Bearer rk_')) {
@@ -270,6 +276,9 @@ final readonly class Expansion
             }
         }
         $owner = is_string($object['id'] ?? null) ? [$kind, $object['id']] : $owner;
+        if ($kind === 'price.currency_options') {
+            return $this->withTiersOf($field, $object, $owner[1] ?? '', $account);
+        }
         if (! $version->isBefore(ApiVersion::March2025) && in_array($field, self::REMOVED[$kind] ?? [], true)) {
             return $object;
         }
@@ -383,6 +392,22 @@ final readonly class Expansion
         $answer = str_ends_with($name, '.tax_breakdown') ? self::unknownPlaces() : $refuse();
 
         return $answer === false ? false : throw $answer; // Stripe would add it.
+    }
+
+    /**
+     * Without an error when the price has no such currency, or no tiers. Checked in Stripe test mode on 2026-12-31.
+     *
+     * @param  array<array-key, mixed>  $options
+     * @return array<array-key, mixed>
+     */
+    private function withTiersOf(string $currency, array $options, string $price, ?string $account): array
+    {
+        $tiers = $this->price($price, $account)?->in($currency)->tiers ?? [];
+        if ($tiers !== [] && is_array($options[$currency] ?? null)) {
+            $options[$currency]['tiers'] = array_map(fn (Tier $tier): array => $tier->toArray(), $tiers);
+        }
+
+        return $options;
     }
 
     /** @return list<Tier> */

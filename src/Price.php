@@ -66,9 +66,10 @@ final class Price
         public readonly array $tiers = [],
         public readonly ?array $transform = null,
         public readonly ?array $custom = null,
+        ?int $created = null,
     ) {
         $this->id = $id ?? Id::make('price');
-        $this->created = Clock::now();
+        $this->created = $created ?? Clock::now();
     }
 
     /**
