@@ -570,15 +570,38 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
         return $reversal;
     }
 
-    /** The money of a purchase with an issued card comes back at once when its dispute was won. */
-    public function giveBackDisputed(Record $debit, Record $dispute): Record
+    /** The purchase with an issued card that an application disputes. No money moves yet. Checked in Stripe test mode on 2026-12-31. */
+    public function disputes(Record $debit, Record $dispute): Record
     {
-        $amount = $dispute->number('amount');
-        $reversal = $this->reversal($debit, $this->accountOf($debit), self::DEBIT_REVERSAL, ['received_debit' => $debit->id, 'linked_flows' => ['issuing_dispute' => $dispute->id]], $amount, ['inbound_pending' => $amount], ['completed_at' => null]);
-        unset($reversal->values['_due']);
-        $this->endReversal($reversal, 'succeeded');
+        $reversal = $this->library->add(new Record('treasury.'.self::DEBIT_REVERSAL, $id = Id::make(self::IDS[self::DEBIT_REVERSAL]), $debit->account, [
+            'amount' => $dispute->number('amount'),
+            'currency' => 'usd',
+            'financial_account' => $debit->text('financial_account'),
+            'hosted_regulatory_receipt_url' => self::receipt($id),
+            'linked_flows' => ['issuing_dispute' => $dispute->id],
+            'metadata' => [],
+            'network' => 'card',
+            'received_debit' => $debit->id,
+            'status' => 'processing',
+            'status_transitions' => ['completed_at' => Clock::now()], // Stripe always shows the time of the answer here.
+            'transaction' => null,
+        ]));
+        $this->events->record('treasury.debit_reversal.created', $reversal);
 
         return $reversal;
+    }
+
+    /** The money of a disputed purchase comes back when the dispute was won. Checked in Stripe test mode on 2026-12-31. */
+    public function decides(Record $reversal, bool $isWon): void
+    {
+        $reversal->values['status'] = $isWon ? 'succeeded' : 'failed';
+        if ($isWon) {
+            $amount = $reversal->number('amount');
+            $transaction = $this->treasury->begin($this->accountOf($reversal), self::DEBIT_REVERSAL, $reversal->id, $amount, 'Reversal of '.$this->library->record('treasury.received_debit', (string) $reversal->text('received_debit'), $reversal->account)?->text('description'), 'posted', ['cash' => $amount]);
+            $reversal->values['transaction'] = $transaction;
+            $this->treasury->attach($transaction, $reversal);
+        }
+        $this->events->record('treasury.debit_reversal.completed', $reversal);
     }
 
     /** @param  'posted'|'succeeded'  $status */

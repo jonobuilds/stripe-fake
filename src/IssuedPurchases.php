@@ -11,7 +11,8 @@ use LogicException;
 /**
  * What people do with the cards that an application gave them: authorizations, transactions, disputes and settlements.
  *
- * This follows Stripe's documentation. It was never compared with Stripe test mode, which made no cards for the account used for the comparison.
+ * Purchases, refunds and disputes with a card that spends a financial account were compared with an account in the US on 2026-12-31. What belongs to
+ * the Issuing balance, settlements, fraud challenges and answers in real time follow Stripe's documentation.
  *
  * @internal
  *
@@ -39,8 +40,35 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
     /** Hotels, airlines and car rental get longer at Stripe. */
     private const DAYS_HELD = 7;
 
-    /** The seller of Stripe's documentation. */
-    private const SELLER = ['category' => 'taxicabs_limousines', 'city' => 'San Francisco', 'country' => 'US', 'name' => 'Rocket Rides', 'network_id' => '1234567890', 'postal_code' => '94107', 'state' => 'CA'];
+    /** The seller of Stripe test mode. Checked on 2026-12-31. */
+    private const SELLER = [
+        'category' => 'transportation_services', 'city' => 'San Francisco', 'country' => 'US', 'name' => 'Rocket Rides', 'network_id' => '1234567890', 'postal_code' => '94103', 'state' => 'CA',
+        'terminal_id' => '99999999', 'url' => 'https://rocketrides.io',
+    ];
+
+    /** What Stripe wants to know before it takes a dispute, by reason. Checked in Stripe test mode on 2026-12-31. */
+    private const EVIDENCE = [
+        'canceled' => ['expected_at', 'product_type', 'product_description', 'canceled_at', 'cancellation_policy_provided', 'cancellation_reason'],
+        'merchandise_not_as_described' => ['return_description', 'returned_at', 'return_status', 'received_at', 'explanation'],
+        'no_valid_authorization' => ['explanation'],
+        'not_received' => ['product_type', 'product_description', 'expected_at'],
+        'service_not_as_described' => ['canceled_at', 'cancellation_reason', 'received_at', 'explanation'],
+    ];
+
+    /** What the evidence for a reason has. */
+    private const DETAILS = [
+        'canceled' => ['additional_documentation', 'canceled_at', 'cancellation_policy_provided', 'cancellation_reason', 'expected_at', 'explanation', 'product_description', 'product_type', 'return_status', 'returned_at'],
+        'duplicate' => ['additional_documentation', 'card_statement', 'cash_receipt', 'check_image', 'explanation', 'original_transaction'],
+        'fraudulent' => ['additional_documentation', 'explanation'],
+        'merchandise_not_as_described' => ['additional_documentation', 'explanation', 'received_at', 'return_description', 'return_status', 'returned_at'],
+        'no_valid_authorization' => ['additional_documentation', 'explanation'],
+        'not_received' => ['additional_documentation', 'expected_at', 'explanation', 'product_description', 'product_type'],
+        'other' => ['additional_documentation', 'explanation', 'product_description', 'product_type'],
+        'service_not_as_described' => ['additional_documentation', 'canceled_at', 'cancellation_reason', 'explanation', 'received_at'],
+    ];
+
+    /** One of these belongs to a dispute about a purchase that was charged twice. */
+    private const TWICE = ['original_transaction', 'cash_receipt', 'card_statement', 'check_image'];
 
     /** The smallest unit up to which a purchase can be a look at whether the card works: 1.00. @link https://docs.stripe.com/issuing/controls/lifecycle-controls */
     private const SMALL = 100;
@@ -67,20 +95,28 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
         }
         $disputes = new Resource(
             $this->library, $this->events, self::DISPUTE, self::PATH.'/disputes', 'idp', 'dispute',
-            create: $this->dispute(...), update: $this->changeDispute(...), announced: ['created', 'updated'], eventName: 'issuing_dispute', called: 'issuing dispute',
+            create: $this->dispute(...), update: $this->changeDispute(...), announced: ['created'], eventName: 'issuing_dispute', called: 'issuing dispute',
             filters: ['status' => 'status', 'transaction' => 'transaction'],
         );
 
         return [
             ...$routes,
             ...$disputes->routes(),
+            'POST '.self::PATH.'/disputes/{id}' => function (RecordedRequest $request, ApiVersion $version, string $id) use ($disputes): Response {
+                $response = $disputes->routes()['POST '.self::PATH.'/disputes/{id}']($request, $version, $id, '');
+                $this->events->record('issuing_dispute.updated', $this->find(self::DISPUTE, $id, $request->account())); // It does not say what changed. Checked in Stripe test mode on 2026-12-31.
+
+                return $response;
+            },
             'POST '.self::PATH.'/disputes/{id}/submit' => $this->submit(...),
             'POST '.self::PATH.'/authorizations/{id}/approve' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->decide($request, $version, $id, true),
             'POST '.self::PATH.'/authorizations/{id}/decline' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->decide($request, $version, $id, false),
             self::AUTHORIZE => function (RecordedRequest $request, ApiVersion $version): Response {
                 $given = Input::read($request, $version, self::AUTHORIZE);
 
-                return new Response(200, $this->authorize($this->card($given, $request->account()), $given, asks: false)->toArray($version));
+                $card = $this->card($given, $request->account());
+
+                return new Response(200, $this->authorize($card, $given, asks: false, refusal: self::refusalInTests($card, $given))->toArray($version));
             },
             'POST '.self::HELPERS.'/authorizations/{id}/capture' => $this->capture(...),
             'POST '.self::HELPERS.'/authorizations/{id}/expire' => $this->expire(...),
@@ -97,6 +133,54 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
     }
 
     /**
+     * What the test helper of Stripe refuses or declines before it looks at the card. Checked in Stripe test mode on 2026-12-31.
+     *
+     * @param  array<string, mixed>  $given
+     */
+    private static function refusalInTests(Record $card, array $given): ?string
+    {
+        if (isset($given['amount'], $given['merchant_amount'])) {
+            throw StripeError::rule("'amount' and 'merchant_amount' cannot be used together.");
+        }
+        $amount = $given['amount'] ?? $given['merchant_amount'] ?? throw StripeError::rule("Either 'amount' or 'merchant_amount' must be provided as a parameter.");
+        if ($amount < 1) {
+            throw StripeError::rule('This value must be greater than or equal to 1.', code: 'parameter_invalid_integer');
+        }
+        $method = $given['authorization_method'] ?? 'online';
+        $isVirtual = $card->text('type') === 'virtual';
+        if ($isVirtual && ($method === 'chip' || $method === 'swipe')) {
+            throw StripeError::rule("`{$method}` is not a valid authorization_method for virtual cards.");
+        }
+
+        return match (true) {
+            $method === 'keyed_in' => 'insecure_authorization_method',
+            $method === 'swipe', $method === 'contactless' && $isVirtual && ! isset($given['wallet']) => 'suspected_fraud',
+            ((is_array($given['amount_details'] ?? null) ? $given['amount_details'] : [])['cashback_amount'] ?? 0) > 0 => 'not_allowed',
+            default => null,
+        };
+    }
+
+    /**
+     * The parts of an amount that are cash.
+     *
+     * @return array{atm_fee: mixed, cashback_amount: mixed}
+     */
+    private static function cash(mixed $given, ?int $back): array
+    {
+        $given = is_array($given) ? $given : [];
+
+        return ['atm_fee' => $given['atm_fee'] ?? null, 'cashback_amount' => $back === null ? null : $given['cashback_amount'] ?? $back];
+    }
+
+    /** The number that the card gets in the wallet of a phone, which Stripe makes for each purchase of test mode. Checked on 2026-12-31. */
+    private function token(Record $card): string
+    {
+        return $this->library->add(new Record('issuing.token', Id::make('intok'), $card->account, [
+            'card' => $card->id, 'device_fingerprint' => null, 'last4' => sprintf('%04d', random_int(0, 9999)), 'network' => 'visa', 'network_updated_at' => Clock::now(), 'status' => 'active',
+        ]))->id;
+    }
+
+    /**
      * Someone pays with a card. Stripe looks at the card and its limits first, and asks the application only when those allow it.
      *
      * @param  array<string, mixed>  $given  As for the test helper that creates an authorization.
@@ -105,19 +189,22 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
      */
     public function authorize(Record $card, array $given, bool $asks, ?string $refusal = null): Record
     {
-        $currency = $card->text('currency');
-        [$amount, $merchantAmount, $merchantCurrency] = $this->converted($given, (string) $currency);
+        $currency = is_string($given['currency'] ?? null) ? strtolower($given['currency']) : (string) $card->text('currency');
+        $refusal ??= $currency === $card->text('currency') ? null : 'not_allowed'; // Checked in Stripe test mode on 2026-12-31.
+        [$amount, $merchantAmount, $merchantCurrency] = $this->converted($given, $currency);
         $seller = [...self::SELLER, ...(is_array($given['merchant_data'] ?? null) ? $given['merchant_data'] : [])];
         $method = $given['authorization_method'] ?? 'online';
         $holder = $card->values['cardholder'];
         $authorization = $this->library->add(new Record(self::AUTHORIZATION, Id::make('iauth'), $card->account, [
             'amount' => 0,
-            'amount_details' => $given['amount_details'] ?? null,
+            'amount_details' => self::cash($given['amount_details'] ?? null, 0),
             'approved' => false,
             'authorization_method' => $method,
             'balance_transactions' => [],
             'card' => $card,
-            'card_presence' => in_array($method, ['chip', 'contactless', 'swipe'], true) ? 'present' : 'not_present',
+            'card_presence' => match ($method) {
+                'chip', 'contactless', 'swipe' => 'present', 'keyed_in' => null, default => 'not_present'
+            },
             'cardholder' => $holder instanceof Record ? $holder->id : null,
             'currency' => $currency,
             'fleet' => $given['fleet'] ?? null,
@@ -126,18 +213,20 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
             'merchant_currency' => $merchantCurrency,
             'merchant_data' => [...$seller, 'category_code' => self::code($seller['category'])],
             'metadata' => [],
-            'network_data' => $given['network_data'] ?? null,
+            'network_data' => ['acquiring_institution_id' => '123456', 'system_trace_audit_number' => '1234567890', 'transaction_id' => Id::make('test'), ...(is_array($given['network_data'] ?? null) ? $given['network_data'] : [])],
             'pending_request' => null,
             'request_history' => [],
             'status' => 'pending',
             'transactions' => [],
-            'verification_data' => ['address_line1_check' => 'not_provided', 'address_postal_code_check' => 'not_provided', 'cvc_check' => 'match', 'expiry_check' => 'match', ...(is_array($given['verification_data'] ?? null) ? $given['verification_data'] : [])],
-            'verified_by_fraud_challenge' => null,
+            'verification_data' => ['address_line1_check' => 'not_provided', 'address_postal_code_check' => 'not_provided', 'cvc_check' => 'not_provided', 'expiry_check' => 'match', 'postal_code' => '94103', ...(is_array($given['verification_data'] ?? null) ? $given['verification_data'] : [])],
+            'token' => isset($given['wallet']) ? $this->token($card) : null,
+            'treasury' => $this->money->accountOf($card) === null ? null : ['received_credits' => [], 'received_debits' => [], 'transaction' => null],
+            'verified_by_fraud_challenge' => false,
             'wallet' => $given['wallet'] ?? null,
         ]));
         $authorization->values['pending_request'] = [
             'amount' => $amount,
-            'amount_details' => $given['amount_details'] ?? null,
+            'amount_details' => self::cash($given['amount_details'] ?? null, 0),
             'currency' => $currency,
             'is_amount_controllable' => $given['is_amount_controllable'] ?? false,
             'merchant_amount' => $merchantAmount,
@@ -283,19 +372,14 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
     private function converted(array $given, string $currency): array
     {
         $path = self::HELPERS.'/authorizations';
-        $asked = is_string($given['currency'] ?? null) ? strtolower($given['currency']) : $currency;
-        $other = is_string($given['merchant_currency'] ?? null) ? strtolower($given['merchant_currency']) : $asked;
+        $other = is_string($given['merchant_currency'] ?? null) ? strtolower($given['merchant_currency']) : $currency;
         $amount = is_int($given['amount'] ?? null) ? $given['amount'] : null;
-        if ($asked !== $currency && $amount !== null) {
-            $amount = $this->exchange($amount, $asked, $currency) ?? throw UnsupportedRequest::detail('POST', $path, "an amount in {$asked} for a card in {$currency}, because only the card network knows the rate. Give it with hasExchangeRate(), or send both amount and merchant_amount,");
-            $given['merchant_amount'] ??= $asked === $other ? $given['amount'] : null;
-        }
         $merchantAmount = is_int($given['merchant_amount'] ?? null) ? $given['merchant_amount'] : null;
         if ($other !== $currency) {
             $amount ??= $merchantAmount === null ? 0 : $this->exchange($merchantAmount, $other, $currency);
             $merchantAmount ??= $amount === null ? null : $this->exchange($amount, $currency, $other);
             if ($amount === null || $merchantAmount === null) {
-                throw UnsupportedRequest::detail('POST', $path, "a purchase in {$other} without both amount and merchant_amount, because only the card network knows the rate. Give it with hasExchangeRate(), or send both amounts,");
+                throw UnsupportedRequest::detail('POST', $path, "a purchase in {$other} without both amount and merchant_amount, because only the card network knows the rate. Give it with hasExchangeRate(), or give both amounts to requests(),");
             }
         }
         $amount ??= $merchantAmount ?? 0;
@@ -392,8 +476,8 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
             'approved' => $isNew ? $isApproved : $authorization->values['approved'],
             'pending_request' => null,
             'request_history' => [
-                ['amount' => $asked, 'merchant_amount' => $merchantAsked, 'approved' => $isApproved, 'authorization_code' => $isApproved ? (string) random_int(100000, 999999) : null, 'created' => Clock::now(), 'reason' => $reason, 'reason_message' => null, 'requested_at' => Clock::now()] + $pending,
                 ...$authorization->map('request_history'),
+                ['amount' => $asked, 'merchant_amount' => $merchantAsked, 'approved' => $isApproved, 'authorization_code' => $isApproved ? (string) random_int(100000, 999999) : null, 'created' => Clock::now(), 'reason' => $reason, 'reason_message' => null, 'requested_at' => Clock::now()] + ['amount_details' => self::cash($pending['amount_details'] ?? null, null), 'network_risk_score' => 10] + $pending,
             ],
             'status' => $isNew && ! $isApproved ? 'closed' : $authorization->values['status'],
         ];
@@ -451,22 +535,27 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
      */
     public function closeDispute(Record $dispute, string $status, ?string $lossReason = null): void
     {
-        $before = clone $dispute;
         $dispute->values['status'] = $status;
         if ($lossReason !== null) {
             $dispute->values['loss_reason'] = $lossReason;
         }
-        $purchase = $this->library->record(self::TRANSACTION, $dispute->text('transaction') ?? '', $dispute->account);
-        $card = $this->library->record(Issuing::CARD, $purchase?->text('card') ?? '', $dispute->account);
-        if ($status === 'won' && $card !== null) {
-            $this->money->giveBack($dispute, $card);
-        }
-        $this->events->afterwards(function () use ($status, $before, $dispute): void {
+        $card = $this->cardOf($dispute);
+        $this->events->afterwards(function () use ($status, $card, $dispute): void {
+            if ($card !== null) {
+                $this->money->giveBack($dispute, $card, $status === 'won');
+            }
             if ($status === 'won') {
                 $this->events->record('issuing_dispute.funds_reinstated', $dispute);
             }
-            $this->events->changed('issuing_dispute.closed', $before, $dispute);
+            $this->events->record('issuing_dispute.closed', $dispute);
         });
+    }
+
+    private function cardOf(Record $dispute): ?Record
+    {
+        $purchase = $this->library->record(self::TRANSACTION, $dispute->text('transaction') ?? '', $dispute->account);
+
+        return $this->library->record(Issuing::CARD, $purchase?->text('card') ?? '', $dispute->account);
     }
 
     public function disputeNamed(string $id): ?Record
@@ -493,11 +582,11 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
             $holder instanceof Record && $holder->text('status') === 'inactive' => 'cardholder_inactive',
             $holder instanceof Record && ! Issuing::isNew($holder) && isset($holder->map('requirements')['disabled_reason']) => 'cardholder_verification_required',
             ($checks['cvc_check'] ?? null) === 'mismatch', ($checks['expiry_check'] ?? null) === 'mismatch', str_ends_with(is_string($checks['pin_check'] ?? null) ? $checks['pin_check'] : '', 'mismatch') => 'verification_failed',
-            $amount > self::MOST, ! $this->isAllowed($card, $authorization, $amount, [$card, ...$this->replacedBy($card)]) => 'spending_controls',
-            $holder instanceof Record && ! $this->isAllowed($holder, $authorization, $amount, array_values(array_filter($this->library->records(Issuing::CARD, $card->account), fn (Record $one): bool => $one->values['cardholder'] === $holder))) => 'spending_controls',
-            $amount <= self::SMALL && self::payments($card) !== null && $this->used($card)[1] >= self::payments($card) => 'spending_controls',
-            ! $this->isOpenFor($card) => 'not_allowed',
             ! $this->money->has($card, $amount) => 'insufficient_funds',
+            $amount > self::MOST, ! $this->isAllowed($card, $authorization, $amount, [$card, ...$this->replacedBy($card)]) => 'authorization_controls',
+            $holder instanceof Record && ! $this->isAllowed($holder, $authorization, $amount, array_values(array_filter($this->library->records(Issuing::CARD, $card->account), fn (Record $one): bool => $one->values['cardholder'] === $holder))) => 'authorization_controls',
+            $amount <= self::SMALL && self::payments($card) !== null && $this->used($card)[1] >= self::payments($card) => 'authorization_controls',
+            ! $this->isOpenFor($card) => 'not_allowed',
             default => null,
         };
     }
@@ -645,20 +734,23 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
     private function capture(RecordedRequest $request, ApiVersion $version, string $id): Response
     {
         $given = Input::read($request, $version, 'POST '.self::HELPERS.'/authorizations/{id}/capture');
-        $authorization = $this->pending($id, $request->account(), ['pending', 'expired']);
+        $authorization = $this->pending($id, $request->account());
         $left = max(0, $authorization->number('amount') - $this->captured($authorization));
         $amount = is_int($given['capture_amount'] ?? null) ? $given['capture_amount'] : $left;
-        $before = clone $authorization;
         $card = $authorization->values['card'];
         if (! $card instanceof Record) {
             throw new LogicException('An authorization without a card.');
         }
         $transaction = $this->transaction($card, 'capture', -$amount, -self::atSeller($authorization, $amount), [
-            ...array_intersect_key($authorization->values, ['cardholder' => 1, 'currency' => 1, 'merchant_currency' => 1, 'merchant_data' => 1, 'wallet' => 1]),
+            ...array_intersect_key($authorization->values, ['amount_details' => 1, 'cardholder' => 1, 'currency' => 1, 'merchant_currency' => 1, 'merchant_data' => 1, 'token' => 1, 'wallet' => 1]),
             'authorization' => $authorization->id,
             'purchase_details' => $given['purchase_details'] ?? null,
         ], $authorization, isLast: ($given['close_authorization'] ?? true) !== false);
-        $this->events->changed('issuing_authorization.updated', $before, $authorization);
+        if ($authorization->text('status') !== 'pending') { // Its event only names the status. Checked in Stripe test mode on 2026-12-31.
+            $before = clone $authorization;
+            $before->values['status'] = 'pending';
+            $this->events->changed('issuing_authorization.updated', $before, $authorization);
+        }
         $this->wearOut($card);
 
         return new Response(200, $authorization->toArray($version));
@@ -682,12 +774,13 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
     private function transaction(Record $card, string $type, int $amount, int $merchantAmount, array $values, ?Record $authorization, bool $isLast = false): Record
     {
         $transaction = $this->library->add(new Record(self::TRANSACTION, Id::make('ipi'), $card->account, [
+            'amount_details' => self::cash(null, 0),
             ...$values,
             'amount' => $amount,
             'balance_transaction' => null,
             'card' => $card->id,
             'merchant_amount' => $merchantAmount,
-            'network_data' => ['authorization_code' => null, 'processing_date' => gmdate('Y-m-d', Clock::now()), 'transaction_id' => null],
+            'network_data' => ['authorization_code' => null, 'processing_date' => gmdate('Y-m-d', Clock::now()), 'transaction_id' => Id::make('test')],
             'type' => $type,
         ]));
         if ($authorization !== null) {
@@ -766,16 +859,20 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
     private function reverse(RecordedRequest $request, ApiVersion $version, string $id): Response
     {
         $given = Input::read($request, $version, 'POST '.self::HELPERS.'/authorizations/{id}/reverse');
-        $authorization = $this->pending($id, $request->account(), ['pending', 'expired']);
+        $authorization = $this->pending($id, $request->account());
+        if ($authorization->is('_isReversed')) {
+            throw StripeError::rule('Authorization is already partially reversed.');
+        }
         $captured = $this->captured($authorization);
         $left = max(0, $authorization->number('amount') - $captured);
         $amount = is_int($given['reverse_amount'] ?? null) ? $given['reverse_amount'] : $left;
         if ($amount > $left) {
-            throw StripeError::refusedValue("Only {$left} of this authorization is left to reverse.", 'reverse_amount');
+            throw StripeError::rule('Reversal amount can not exceed authorization amount.');
         }
 
         return $this->change($authorization, $version, fn (): array => [
             'amount' => $authorization->number('amount') - $amount,
+            '_isReversed' => true, // Test mode does it once. Checked on 2026-12-31.
             'merchant_amount' => max(0, $authorization->number('merchant_amount') - self::atSeller($authorization, $amount)),
             'status' => $amount < $left ? $authorization->values['status'] : ($captured > 0 ? 'closed' : 'reversed'),
         ]);
@@ -801,15 +898,14 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
         $seller = [...self::SELLER, ...(is_array($given['merchant_data'] ?? null) ? $given['merchant_data'] : [])];
         $holder = $card->values['cardholder'];
 
-        $amount = $type === 'capture' ? -$amount : $amount;
-        if (is_string($given['currency'] ?? null) && strtolower($given['currency']) !== $card->text('currency')) {
-            throw UnsupportedRequest::detail($request->method, $request->path, "an amount in {$given['currency']} for a card in {$card->text('currency')}, because only the card network knows the rate,");
-        }
-        $transaction = $this->transaction($card, $type, $amount, $amount, [
+        $asked = is_string($given['currency'] ?? null) ? strtolower($given['currency']) : (string) $card->text('currency');
+        [$amount, $merchantAmount] = $this->converted(['merchant_amount' => $amount, 'merchant_currency' => $asked], (string) $card->text('currency'));
+        $sign = $type === 'capture' ? -1 : 1;
+        $transaction = $this->transaction($card, $type, $sign * $amount, $sign * $merchantAmount, [
             'authorization' => null,
             'cardholder' => $holder instanceof Record ? $holder->id : null,
             'currency' => $card->text('currency'),
-            'merchant_currency' => $card->text('currency'),
+            'merchant_currency' => $asked,
             'merchant_data' => [...$seller, 'category_code' => self::code($seller['category'])],
             'purchase_details' => $given['purchase_details'] ?? null,
         ], null);
@@ -826,13 +922,13 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
         if ($purchase->text('type') !== 'capture') {
             throw StripeError::rule('Only a transaction of the type capture can be refunded.');
         }
-        $left = $this->undisputed($purchase);
-        $amount = is_int($given['refund_amount'] ?? null) ? $given['refund_amount'] : $left;
-        if ($amount > $left) {
-            throw StripeError::refusedValue("Only {$left} of this transaction is left to refund.", 'refund_amount');
+        // Stripe does not count what was refunded before. Checked in Stripe test mode on 2026-12-31.
+        $amount = is_int($given['refund_amount'] ?? null) ? $given['refund_amount'] : -$purchase->number('amount');
+        if ($amount > -$purchase->number('amount')) {
+            throw StripeError::rule('Reversal amount can not exceed transaction amount.');
         }
         $refund = $this->transaction($this->find(Issuing::CARD, (string) $purchase->text('card'), $purchase->account), 'refund', $amount, self::atSeller($purchase, $amount), [
-            ...array_intersect_key($purchase->values, ['authorization' => 1, 'cardholder' => 1, 'currency' => 1, 'merchant_currency' => 1, 'merchant_data' => 1, 'wallet' => 1]),
+            ...array_intersect_key($purchase->values, ['amount_details' => 1, 'authorization' => 1, 'cardholder' => 1, 'currency' => 1, 'merchant_currency' => 1, 'merchant_data' => 1, 'token' => 1, 'wallet' => 1]),
             '_refunds' => $purchase->id,
         ], $this->library->record(self::AUTHORIZATION, $purchase->text('authorization') ?? '', $purchase->account));
 
@@ -867,25 +963,31 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
         if ($debit !== null && ! isset($given['transaction'])) {
             throw StripeError::noSuch(400, 'received debit', $debit, 'treasury[received_debit]');
         }
-        $id = is_string($given['transaction'] ?? null) ? $given['transaction'] : throw StripeError::missingParameter('transaction');
+        $id = is_string($given['transaction'] ?? null) ? $given['transaction'] : throw StripeError::rule('Give the transaction, or the received_debit of a financial account.', 'transaction');
         $purchase = $this->library->record(self::TRANSACTION, $id, $request->account()) ?? throw StripeError::noSuch(400, 'issuing transaction', $id, 'transaction');
         if ($purchase->text('type') !== 'capture') {
             throw StripeError::rule('A refund cannot be disputed, only a transaction of the type capture.', 'transaction');
         }
         if ($purchase->text('dispute') !== null) {
-            throw StripeError::rule("The transaction '{$id}' already has a dispute.", 'transaction');
+            throw StripeError::rule('This transaction has already been disputed.', 'transaction');
+        }
+        $evidence = is_array($given['evidence'] ?? null) && $given['evidence'] !== [] ? $given['evidence'] : throw StripeError::missingParameter('evidence');
+        if (! isset($evidence['reason'])) {
+            throw StripeError::missingParameter('evidence[reason]');
         }
         $values = [
             ...$given,
             'amount' => $this->disputed($given['amount'] ?? null, $purchase),
             'currency' => $purchase->text('currency'),
-            'evidence' => self::evidence(is_array($given['evidence'] ?? null) ? $given['evidence'] : [], []),
+            'evidence' => $this->evidence($evidence, [], $request->account()),
             'id' => $dispute = Id::make('idp'),
             'status' => 'unsubmitted',
             'transaction' => $id,
             'treasury' => isset($purchase->map('treasury')['received_debit']) ? ['debit_reversal' => null, 'received_debit' => $purchase->map('treasury')['received_debit']] : null,
         ];
+        $before = clone $purchase;
         $purchase->values['dispute'] = $dispute;
+        $this->events->changed('issuing_transaction.updated', $before, $purchase);
 
         return $values;
     }
@@ -899,7 +1001,7 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
     private function changeDispute(array $given, Record $dispute): array
     {
         if ($dispute->text('status') !== 'unsubmitted' && array_diff_key($given, ['metadata' => 1]) !== []) {
-            throw StripeError::rule('This dispute was submitted, so only its metadata can change.');
+            throw StripeError::rule('Evidence can only be modified while the dispute is unsubmitted.');
         }
         $purchase = $this->library->record(self::TRANSACTION, $dispute->text('transaction') ?? '', $dispute->account);
         if (isset($given['amount']) && $purchase !== null) {
@@ -908,12 +1010,15 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
         $evidence = $given['evidence'] ?? null;
         unset($given['evidence']);
 
-        return [...Input::merge($dispute->values, $given), 'evidence' => self::evidence(is_array($evidence) ? $evidence : [], $dispute->map('evidence'))];
+        return [...Input::merge($dispute->values, $given), 'evidence' => $this->evidence(is_array($evidence) ? $evidence : [], $dispute->map('evidence'), $dispute->account)];
     }
 
     private function disputed(mixed $amount, Record $purchase): int
     {
         $left = $this->undisputed($purchase);
+        if (is_int($amount) && $amount < 1) {
+            throw StripeError::rule('This value must be greater than or equal to 1.', 'amount', 'parameter_invalid_integer');
+        }
         if (is_int($amount) && $amount > $left) {
             throw StripeError::refusedValue("At most {$left} of this transaction can be disputed.", 'amount');
         }
@@ -928,14 +1033,23 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
      * @param  array<array-key, mixed>  $before
      * @return array<string, mixed>
      */
-    private static function evidence(array $given, array $before): array
+    private function evidence(array $given, array $before, ?string $account): array
     {
         $reason = $given['reason'] ?? $before['reason'] ?? 'fraudulent';
         $reason = is_string($reason) ? $reason : 'fraudulent';
         $old = is_array($before[$reason] ?? null) ? $before[$reason] : [];
         $new = is_array($given[$reason] ?? null) ? $given[$reason] : [];
+        if (array_diff_key($given, ['reason' => 1, $reason => 1]) !== []) { // Checked in Stripe test mode on 2026-12-31, like the rest here.
+            throw StripeError::rule("The evidence has to go with its reason, which is {$reason}.", 'reason');
+        }
+        foreach ($new as $name => $value) {
+            [$kind, $called] = $name === 'original_transaction' ? [self::TRANSACTION, 'issuing transaction'] : ['file', 'file upload'];
+            if (in_array($name, ['additional_documentation', 'card_statement', 'cash_receipt', 'check_image', 'original_transaction'], true) && is_string($value) && $value !== '' && $this->library->record($kind, $value, $account) === null) {
+                throw StripeError::noSuch(400, $called, $value, "evidence[{$reason}][{$name}]");
+            }
+        }
 
-        return ['reason' => $reason, $reason => [...$old, ...$new]];
+        return ['reason' => $reason, $reason => [...array_fill_keys(self::DETAILS[$reason] ?? [], null), ...$old, ...$new]];
     }
 
     /** @link https://docs.stripe.com/api/issuing/disputes/submit */
@@ -944,18 +1058,31 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
         $given = Input::read($request, $version, 'POST '.self::PATH.'/disputes/{id}/submit');
         $dispute = $this->find(self::DISPUTE, $id, $request->account());
         if ($dispute->text('status') !== 'unsubmitted') {
-            throw StripeError::rule('A dispute can only be submitted once.');
+            throw StripeError::rule('The dispute has already been submitted.');
         }
-        $reason = $dispute->map('evidence')['reason'] ?? '';
-        $evidence = is_string($reason) ? $dispute->map('evidence')[$reason] ?? [] : [];
-        if (! is_array($evidence) || ! isset($evidence['explanation'])) {
-            throw StripeError::rule('The dispute has no explanation yet. Add it to the evidence for its reason first.', is_string($reason) ? "evidence[{$reason}][explanation]" : null);
+        $reason = (string) $dispute->text('evidence.reason');
+        $evidence = $dispute->map('evidence')[$reason] ?? [];
+        $evidence = is_array($evidence) ? array_filter($evidence, fn (mixed $value): bool => $value !== null && $value !== '') : [];
+        $missing = array_diff(self::EVIDENCE[$reason] ?? [], array_keys($evidence));
+        if ($missing !== []) {
+            throw StripeError::rule("A `{$reason}` dispute cannot be submitted without the following evidence fields: ".implode(', ', $missing).'.');
         }
-        $before = clone $dispute;
+        if ($reason === 'duplicate' && count(array_intersect_key($evidence, array_flip(self::TWICE))) !== 1) {
+            throw StripeError::rule('Disputes for duplicate transactions require exactly one of the following evidence fields to be present: '.implode(', ', self::TWICE).'.');
+        }
         $dispute->values = [...Input::merge($dispute->values, $given), 'status' => 'submitted'];
-        $this->events->changed('issuing_dispute.submitted', $before, $dispute);
+        $card = $this->cardOf($dispute);
+        if ($card !== null) {
+            $this->money->askBack($dispute, $card);
+        }
+        $this->events->record('issuing_dispute.submitted', $dispute);
+        $response = new Response(200, $dispute->toArray($version));
+        $explanation = $evidence['explanation'] ?? null;
+        if ($explanation === 'winning_evidence' || $explanation === 'losing_evidence') { // @link https://docs.stripe.com/issuing/purchases/disputes#testing-disputes
+            $explanation === 'winning_evidence' ? $this->closeDispute($dispute, 'won') : $this->closeDispute($dispute, 'lost', 'other');
+        }
 
-        return new Response(200, $dispute->toArray($version));
+        return $response;
     }
 
     /** @link https://docs.stripe.com/api/issuing/settlements/create */

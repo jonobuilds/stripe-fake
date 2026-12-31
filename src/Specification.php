@@ -40,6 +40,7 @@ final class Specification
         'invoice.shipping_details' => ['carrier', 'tracking_number'],
         'invoice' => ['amount_paid_off_stripe', 'confirmation_secret', 'payments'],
         'invoice.total_pretax_credit_amounts' => ['credit_balance_transaction'],
+        'issuing.authorization' => ['fraud_challenges'],
         'issuing.card' => ['cvc', 'number'],
         'issuing.dispute' => ['balance_transactions'],
         'issuing.token' => ['network_data'],
@@ -88,6 +89,9 @@ final class Specification
             $kind === 'bank_account' => ['customer'],
             default => self::HIDDEN[$kind] ?? [],
         };
+        if (isset($values['fraud_challenges'])) { // Stripe only shows them once there is one.
+            $hidden = array_diff($hidden, ['fraud_challenges']);
+        }
 
         return self::filled(array_diff_key(self::fields($kind, $version), array_flip($hidden)), $values, $version, $kind);
     }
@@ -151,7 +155,12 @@ final class Specification
      */
     public static function parameters(string $endpoint, ApiVersion $version): ?array
     {
-        return self::of('record-parameters.php', $endpoint, $version);
+        $all = self::of('record-parameters.php', $endpoint, $version);
+        if ($endpoint === 'POST /v1/files' && is_string($all['purpose'] ?? null)) { // Only the reference has the logo of a card. Checked in Stripe test mode on 2026-12-31.
+            $all['purpose'] .= '|issuing_logo';
+        }
+
+        return $all;
     }
 
     /**

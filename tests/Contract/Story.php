@@ -650,6 +650,18 @@ final class Story
         if (($values['object'] ?? null) === 'price' && ($values['active'] ?? null) === false) { // Stripe uses the one that it made for the same amount on an earlier day.
             $values['created'] = max($this->start, $values['created'] ?? 0);
         }
+        if (($values['object'] ?? null) === 'issuing.card') { // Stripe draws these.
+            unset($values['cvc'], $values['exp_month'], $values['exp_year'], $values['last4'], $values['number']);
+        }
+        if (array_key_exists('reason_message', $values)) { // Purchases in test mode were always asked for in the same week of 2026.
+            unset($values['requested_at']);
+        }
+        if (array_key_exists('eta', $values) && array_key_exists('tracking_number', $values)) { // Ends at midnight in California, so the hours differ by the time of day.
+            $values['eta'] = is_int($values['eta']) ? 'a time' : $values['eta'];
+        }
+        if (($values['object'] ?? null) === 'issuing.token') { // Stripe draws it, sometimes with letters.
+            unset($values['last4']);
+        }
         if (! $this->hasTimes) {
             unset($values['arrival_date'], $values['created']);
             if (is_array($values['trace_id'] ?? null)) {
@@ -683,6 +695,7 @@ final class Story
                 is_string($value) && preg_match('/^(FinanceReportRun )?frr_\w+\.?/', $value) === 1 => preg_replace('/frr_\w+/', '<frr>', $value),
                 $name === 'description' && is_string($value) && str_contains($value, 'arbon removal order by ') => strstr($value, ' climorder_', true),
                 $name === 'description' && is_string($value) && preg_match('/^(\d+ × |Trial |Free trial |Unused time|Remaining time|Time on |.* \(tier \d)/iu', $value) === 1 => 'made by Stripe',
+                is_string($value) && str_starts_with($value, 'ics_standard_') => '<ics>',
                 is_string($value) && preg_match('/^([a-z]+(?:_[a-z]+)*)_(?=[A-Za-z0-9]*[A-Z0-9])[A-Za-z0-9]{8,}$/', $value, $match) === 1 => "<{$match[1]}>",
                 is_string($value) && ($this->met[$value] ?? null) === 'coupon' => '<coupon>',
                 default => $value,

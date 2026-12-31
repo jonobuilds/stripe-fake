@@ -162,17 +162,23 @@ final readonly class IssuedMoney implements Endpoints
         }
     }
 
-    /** The card network gave the money of a dispute back. */
-    public function giveBack(Record $dispute, Record $card): void
+    /** An application disputes a purchase. Its financial account shows that at once. Checked in Stripe test mode on 2026-12-31. */
+    public function askBack(Record $dispute, Record $card): void
     {
-        $account = $this->accountOf($card);
-        if ($account !== null) {
-            $treasury = $dispute->map('treasury');
-            $debit = is_string($treasury['received_debit'] ?? null) ? $this->library->record('treasury.received_debit', $treasury['received_debit'], $dispute->account) : null;
-            if ($debit !== null) {
-                $dispute->values['treasury'] = [...$treasury, 'debit_reversal' => $this->flows->giveBackDisputed($debit, $dispute)->id];
-            }
-        } elseif ($this->balance->isKept(Balance::ISSUING, $card->account)) {
+        $treasury = $dispute->map('treasury');
+        $debit = is_string($treasury['received_debit'] ?? null) ? $this->library->record('treasury.received_debit', $treasury['received_debit'], $dispute->account) : null;
+        if ($debit !== null && $this->accountOf($card) !== null) {
+            $dispute->values['treasury'] = [...$treasury, 'debit_reversal' => $this->flows->disputes($debit, $dispute)->id];
+        }
+    }
+
+    /** The card network decided about a dispute. */
+    public function giveBack(Record $dispute, Record $card, bool $isWon): void
+    {
+        $reversal = $this->library->record('treasury.debit_reversal', is_string($id = $dispute->map('treasury')['debit_reversal'] ?? null) ? $id : '', $dispute->account);
+        if ($reversal !== null) {
+            $this->flows->decides($reversal, $isWon);
+        } elseif ($isWon && $this->accountOf($card) === null && $this->balance->isKept(Balance::ISSUING, $card->account)) {
             $dispute->values['balance_transactions'] = [$this->enter('issuing_dispute', $dispute, $dispute->number('amount'))];
         }
     }

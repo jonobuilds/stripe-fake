@@ -5,11 +5,14 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
+use DateTimeImmutable;
+use DateTimeZone;
 
 /**
  * Cards that an application gives to people: the people, the cards, their designs, their delivery and their use in a digital wallet.
  *
- * Cardholders were compared with an account in the US on 2026-12-31. The rest follows Stripe's documentation, because Stripe made no cards for that account.
+ * Compared with an account in the US on 2026-12-31, whose cards spend a financial account. Cards that spend the Issuing balance, tokens of wallets
+ * and offline PINs follow Stripe's documentation.
  *
  * @internal
  *
@@ -34,6 +37,9 @@ final readonly class Issuing implements Deadlines, Endpoints
 
     private const BUNDLE = 'issuing.physical_bundle';
 
+    /** The standard cards in the US. Stripe has other IDs for them. Checked in Stripe test mode on 2026-12-31. */
+    private const BUNDLES = ['ics_standard_black' => 'US Visa Credit Black Celtic', 'ics_standard_white' => 'US Visa Credit White Celtic'];
+
     private const TOKEN = 'issuing.token';
 
     private const PATH = '/v1/issuing';
@@ -43,17 +49,23 @@ final readonly class Issuing implements Deadlines, Endpoints
     /** A card without limits of its own gets this one. @link https://docs.stripe.com/issuing/controls/spending-controls#spending-limits */
     private const DAILY_LIMIT = 50000;
 
-    /** The next state of a delivery, and those that it can come from. @link https://docs.stripe.com/api/issuing/cards/object#issuing_card_object-shipping-status */
+    /** The next state of a delivery, and those that it can come from. Checked in Stripe test mode on 2026-12-31. */
     private const DELIVERY = [
         'submit' => ['submitted', ['pending']],
         'ship' => ['shipped', ['pending', 'submitted']],
-        'deliver' => ['delivered', ['pending', 'submitted', 'shipped']],
+        'deliver' => ['delivered', ['shipped']],
         'return' => ['returned', ['shipped']],
         'fail' => ['failure', ['pending', 'submitted', 'shipped']],
     ];
 
+    /** Who brings a card, and the days that it takes. Checked in Stripe test mode on 2026-12-31. */
+    private const SERVICES = ['standard' => ['usps', 14], 'express' => ['fedex', 8], 'priority' => ['fedex', 6]];
+
     /** The names of the test helpers for a design, and the status after each. */
     private const REVIEWS = ['activate' => 'active', 'deactivate' => 'inactive', 'reject' => 'rejected'];
+
+    /** Those that a design can come from. Checked in Stripe test mode on 2026-12-31. */
+    private const REVIEWED = ['activate' => ['review', 'inactive'], 'deactivate' => ['review', 'active'], 'reject' => ['review']];
 
     private Resource $holders;
 
@@ -76,7 +88,7 @@ final readonly class Issuing implements Deadlines, Endpoints
             isListed: self::isListed(...),
         );
         $this->designs = new Resource(
-            $library, $events, self::DESIGN, "{$path}/personalization_designs", 'ipd', 'personalization_design',
+            $library, $events, self::DESIGN, "{$path}/personalization_designs", 'ipcd', 'personalization_design',
             create: $this->design(...), update: $this->changeDesign(...), announced: ['updated'], eventName: 'issuing_personalization_design', called: 'personalization design',
             handled: ['transfer_lookup_key'], filters: ['preferences' => 'preferences', 'status' => 'status', 'lookup_keys' => ''], isListed: self::isListedDesign(...),
         );
@@ -89,6 +101,7 @@ final readonly class Issuing implements Deadlines, Endpoints
             ...$this->holders->routes(),
             ...$this->cards->routes(),
             ...$this->designs->routes(),
+            'POST '.self::PATH.'/personalization_designs/{id}' => $this->updateDesign(...),
             'GET '.self::PATH.'/physical_bundles' => function (RecordedRequest $request, ApiVersion $version): Response {
                 $this->bundles($request->account());
 
@@ -97,7 +110,7 @@ final readonly class Issuing implements Deadlines, Endpoints
             'GET '.self::PATH.'/physical_bundles/{id}' => function (RecordedRequest $request, ApiVersion $version, string $id): Response {
                 Input::read($request, $version, 'GET '.self::PATH.'/physical_bundles/{id}');
 
-                return new Response(200, $this->bundle($id, $request->account(), 404)->toArray($version));
+                return new Response(200, $this->bundle($id, $request->account())->toArray($version));
             },
             'GET '.self::PATH.'/tokens' => fn (RecordedRequest $request, ApiVersion $version): Response => (new Lists($this->library))->list($request, $version, 'GET '.self::PATH.'/tokens', self::TOKEN, ['card' => 'card', 'status' => 'status']),
             'GET '.self::PATH.'/tokens/{id}' => function (RecordedRequest $request, ApiVersion $version, string $id): Response {
@@ -398,6 +411,12 @@ final readonly class Issuing implements Deadlines, Endpoints
             throw StripeError::rule('Only a virtual card can have lifecycle_controls.', 'lifecycle_controls');
         }
         $currency = is_string($given['currency']) ? strtolower($given['currency']) : '';
+        if ($this->spendsFinancialAccounts($request->account())) { // Checked in Stripe test mode on 2026-12-31.
+            if ($currency !== 'usd') {
+                throw StripeError::rule('The currency of a card for a financial account can only be usd.', 'currency');
+            }
+            $given['financial_account'] ??= throw StripeError::missingParameter('financial_account');
+        }
         $replaced = $this->replaced($given, $request->account());
         $holder = isset($given['cardholder']) || $replaced === null
             ? $this->library->record(self::HOLDER, $id = is_string($given['cardholder'] ?? null) ? $given['cardholder'] : throw StripeError::missingParameter('cardholder'), $request->account()) ?? throw StripeError::noSuch(400, 'issuing cardholder', $id, 'cardholder')
@@ -417,7 +436,7 @@ final readonly class Issuing implements Deadlines, Endpoints
             'exp_month' => $given['exp_month'] ?? (int) date('n', Clock::now()),
             'exp_year' => $given['exp_year'] ?? (int) date('Y', Clock::now()) + 3,
             'last4' => substr($number, -4),
-            'shipping' => $this->shipping($given['shipping'] ?? null, $isPhysical),
+            'shipping' => $this->shipping($given['shipping'] ?? null, $isPhysical, $currency),
             'spending_controls' => self::controls(is_array($given['spending_controls'] ?? null) ? $given['spending_controls'] : [], [], [['amount' => self::DAILY_LIMIT, 'categories' => [], 'interval' => 'daily']], $currency),
             'status' => $given['status'] ?? 'inactive',
             'wallets' => self::wallets($holder),
@@ -427,9 +446,12 @@ final readonly class Issuing implements Deadlines, Endpoints
         unset($values['pin']);
         $values['id'] = $id = Id::make('ic');
         if ($replaced !== null) {
+            $before = clone $replaced;
             $replaced->values['replaced_by'] = $id;
-            if ($values['status'] === 'active') {
-                $this->cancelReplaced($replaced);
+            if ($values['status'] === 'active' && $replaced->text('status') !== 'canceled') {
+                $this->cancelReplaced($replaced, $before);
+            } else {
+                $this->events->changed('issuing_card.updated', $before, $replaced);
             }
         }
 
@@ -445,11 +467,11 @@ final readonly class Issuing implements Deadlines, Endpoints
     private function changeCard(array $given, Record $card, RecordedRequest $request): array
     {
         $status = $given['status'] ?? null;
-        if ($card->text('status') === 'canceled' && $status !== null && $status !== 'canceled') {
-            throw StripeError::rule('This card was canceled, and a canceled card stays canceled.', 'status');
+        if ($card->text('status') === 'canceled' && $status !== null) {
+            throw StripeError::rule("Cards with status 'canceled' cannot be updated.", 'status');
         }
         if (isset($given['cancellation_reason']) && ($status ?? $card->text('status')) !== 'canceled') {
-            throw StripeError::rule('A cancellation_reason only goes with the status canceled.', 'cancellation_reason');
+            throw StripeError::rule('A cancellation_reason only goes with the status canceled.');
         }
         if (isset($given['financial_account'])) {
             if ($card->text('financial_account') === null) {
@@ -462,13 +484,13 @@ final readonly class Issuing implements Deadlines, Endpoints
         }
         if (isset($given['shipping'])) {
             if ($card->text('type') !== 'physical' || $card->map('shipping')['status'] !== 'pending') {
-                throw StripeError::rule('The shipping of a card can only change before it is sent to the printer.', 'shipping');
+                throw StripeError::rule('The card is no longer pending shipment. You can only update card shipments with `pending` status.');
             }
-            $given['shipping'] = $this->shipping($given['shipping'], true);
+            $given['shipping'] = $this->shipping($given['shipping'], true, (string) $card->text('currency'));
         }
         $replaced = $status === 'active' ? $this->library->record(self::CARD, $card->text('replacement_for') ?? '', $card->account) : null;
         if ($replaced !== null) {
-            $this->cancelReplaced($replaced);
+            $this->cancelReplaced($replaced, clone $replaced);
         }
         if ($status === 'active' && $card->text('status') === 'inactive') {
             $this->ensureComplete($card->values['cardholder']);
@@ -487,6 +509,18 @@ final readonly class Issuing implements Deadlines, Endpoints
         ];
     }
 
+    /** Whether the cards of an account spend one of its financial accounts, so that a new card has to name it. */
+    private function spendsFinancialAccounts(?string $account): bool
+    {
+        foreach ($this->library->records(Treasury::ACCOUNT, $account) as $one) {
+            if ($one->text('status') === 'open' && ($one->map('_features')['card_issuing'] ?? null) === 'active') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /** @link https://docs.stripe.com/treasury/connect/legacy/v1/account-management/issuing-cards */
     private function ensureSpendable(mixed $id, ?string $account): void
     {
@@ -498,12 +532,11 @@ final readonly class Issuing implements Deadlines, Endpoints
     }
 
     /** @link https://docs.stripe.com/issuing/cards/replacements */
-    private function cancelReplaced(Record $card): void
+    private function cancelReplaced(Record $card, Record $before): void
     {
         if ($card->text('status') === 'canceled') {
             return;
         }
-        $before = clone $card;
         $card->values['status'] = 'canceled';
         $this->events->changed('issuing_card.updated', $before, $card);
     }
@@ -521,10 +554,13 @@ final readonly class Issuing implements Deadlines, Endpoints
             throw StripeError::missingParameter('replacement_reason');
         }
         if ($card->text('replaced_by') !== null) {
-            throw StripeError::rule("The card '{$id}' already has a replacement.", 'replacement_for');
+            throw StripeError::rule("This card ({$id}) cannot be replaced because it has already been replaced by another card ({$card->text('replaced_by')}).");
         }
-        if (in_array($reason, ['lost', 'stolen'], true) && $card->text('status') !== 'canceled') {
-            throw StripeError::rule('Cancel a card that was lost or stolen before you replace it.', 'replacement_for');
+        if ($reason === 'damaged' && $card->text('type') === 'virtual') {
+            throw StripeError::rule('Cards with a `type` of `virtual` cannot be replaced with reason `damaged`.');
+        }
+        if (in_array($reason, ['lost', 'stolen'], true) && $card->text('cancellation_reason') !== $reason) {
+            throw StripeError::rule("Before creating this card with a `replacement_reason` of `{$reason}`, the card it is replacing ({$id}) must have a `cancellation_reason` of `{$reason}`.");
         }
 
         return $card;
@@ -535,24 +571,44 @@ final readonly class Issuing implements Deadlines, Endpoints
     {
         $id = $given['personalization_design'] ?? null;
         if (! is_string($id)) {
-            foreach ($isPhysical ? $this->library->records(self::DESIGN, $account) : [] as $design) {
-                if (($design->map('preferences')['is_default'] ?? false) === true && $design->text('status') === 'active') {
-                    return $design->id;
+            $design = null;
+            foreach ($isPhysical ? $this->library->records(self::DESIGN, $account) : [] as $one) {
+                $preferences = $one->map('preferences');
+                $isUsable = in_array($one->text('status'), ['active', 'review'], true);
+                if ($isUsable && ($preferences['is_default'] ?? false) === true) {
+                    return $one->id;
                 }
+                $design = $isUsable && ($preferences['is_platform_default'] ?? false) === true ? $one : $design;
             }
 
-            return null;
+            return $isPhysical ? ($design ?? $this->plainDesign($account))->id : null;
         }
-        $design = $this->library->record(self::DESIGN, $id, $account) ?? throw StripeError::noSuch(400, 'personalization design', $id, 'personalization_design');
-        if ($design->text('status') !== 'active') {
-            throw StripeError::rule('Only an active personalization design can be used for a card.', 'personalization_design');
+        $design = $this->library->record(self::DESIGN, $id, $account) ?? throw StripeError::noSuch(404, 'personalization design', $id, 'personalization_design');
+        if (! in_array($design->text('status'), ['active', 'review'], true)) {
+            throw StripeError::rule("Personalization design `{$id}` is {$design->text('status')}. Only active or in review personalization designs can be used to create cards.");
         }
 
         return $id;
     }
 
+    /** The design that Stripe makes for an account by itself, for cards that name none. Checked in Stripe test mode on 2026-12-31. */
+    private function plainDesign(?string $account): Record
+    {
+        $this->bundles($account);
+
+        return $this->library->add(new Record(self::DESIGN, Id::make('ipcd'), $account, [
+            'card_logo' => null,
+            'carrier_text' => null,
+            'name' => 'Auto-generated Business Name Card Design',
+            'physical_bundle' => 'ics_standard_black',
+            'preferences' => ['is_default' => false, 'is_platform_default' => true],
+            'rejection_reasons' => ['card_logo' => [], 'carrier_text' => []],
+            'status' => 'active',
+        ]));
+    }
+
     /** @return array<array-key, mixed>|null */
-    private function shipping(mixed $given, bool $isPhysical): ?array
+    private function shipping(mixed $given, bool $isPhysical, string $currency): ?array
     {
         if (! is_array($given)) {
             return $isPhysical ? throw StripeError::missingParameter('shipping') : null;
@@ -561,12 +617,38 @@ final readonly class Issuing implements Deadlines, Endpoints
             throw StripeError::rule('A virtual card is not shipped.', 'shipping');
         }
 
+        $service = is_string($given['service'] ?? null) ? $given['service'] : 'standard';
+        [$carrier, $days] = self::SERVICES[$service] ?? self::SERVICES['standard'];
+        $address = self::given($given, 'address');
+        if ($service === 'standard' && ($address['country'] ?? 'US') !== 'US' && $currency === 'usd') {
+            throw StripeError::rule('International shipments must be sent with a shipping service level of `priority` or `express`.', 'shipping');
+        }
+        if ($service === 'standard' && ($given['require_signature'] ?? false) === true) {
+            throw StripeError::rule("Signature requirement is not supported for 'standard'. Please use \"express\" or \"priority\" if you want signature upon delivery.");
+        }
+        $mode = self::given($given, 'address_validation')['mode'] ?? 'validation_and_normalization';
+
         return [
+            'require_signature' => false,
             ...$given,
-            'service' => $given['service'] ?? 'standard',
+            'address_validation' => [
+                'mode' => $mode,
+                'normalized_address' => $mode === 'validation_and_normalization' ? array_map(fn (mixed $line): mixed => is_string($line) ? strtoupper($line) : $line, $address + ['line2' => null, 'state' => null]) : null,
+                'result' => $mode === 'disabled' ? null : 'likely_deliverable',
+            ],
+            'carrier' => $carrier,
+            'customs' => ['eori_number' => null, ...self::given($given, 'customs')],
+            'eta' => self::endOfDay($days),
+            'service' => $service,
             'status' => 'pending',
             'type' => $given['type'] ?? 'individual',
         ];
+    }
+
+    /** The end of a day at Stripe, which is in California. */
+    private static function endOfDay(int $days): int
+    {
+        return (new DateTimeImmutable('@'.Clock::now()))->setTimezone(new DateTimeZone('America/Los_Angeles'))->modify("+{$days} days")->setTime(23, 59, 59)->getTimestamp();
     }
 
     private function deliver(RecordedRequest $request, ApiVersion $version, string $id, string $step): Response
@@ -580,7 +662,7 @@ final readonly class Issuing implements Deadlines, Endpoints
         }
         $before = clone $card;
         $card->values['shipping'] = [...$shipping, 'status' => $next] + match ($step) {
-            'ship' => ['shipped_at' => Clock::now(), 'carrier' => 'usps'],
+            'ship' => ['shipped_at' => Clock::now()],
             'deliver' => ['delivered_at' => Clock::now()],
             default => [],
         };
@@ -621,6 +703,13 @@ final readonly class Issuing implements Deadlines, Endpoints
             $values['spending_limits_currency'] ??= 'usd';
         }
         $values['spending_limits'] = array_map(fn (mixed $limit): array => ['categories' => [], ...(is_array($limit) ? $limit : [])], $all);
+        foreach (['allowed_merchant_countries', 'blocked_merchant_countries'] as $list) {
+            foreach (array_values(self::given($given, $list)) as $at => $country) {
+                if (is_string($country) && ! Countries::has(strtoupper($country))) {
+                    throw StripeError::refusedCountry($country, "spending_controls[{$list}][{$at}]");
+                }
+            }
+        }
         foreach (['categories', 'merchant_countries', 'card_presences'] as $what) {
             [$allowed, $blocked] = ["authorization_controls[allowed_{$what}]", "authorization_controls[blocked_{$what}]"]; // Stripe uses an old name.
             if (($given["allowed_{$what}"] ?? []) !== [] && ($given["blocked_{$what}"] ?? []) !== []) {
@@ -652,11 +741,25 @@ final readonly class Issuing implements Deadlines, Endpoints
     {
         $values = $this->checkDesign($given, $request->account(), null);
 
-        return [...$values, 'preferences' => $this->preferences($given, $request->account(), ['is_default' => false, 'is_platform_default' => null]), 'rejection_reasons' => ['card_logo' => null, 'carrier_text' => null], 'status' => 'review'];
+        return [...$values, 'preferences' => $this->preferences($given, $request->account(), ['is_default' => false, 'is_platform_default' => false], 'review'), 'rejection_reasons' => ['card_logo' => [], 'carrier_text' => []], 'status' => 'review'];
+    }
+
+    /** Stripe looks again at a design that it rejected, a moment after its picture or text changed. Checked in Stripe test mode on 2026-12-31. */
+    private function updateDesign(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        $response = $this->designs->routes()['POST '.self::PATH.'/personalization_designs/{id}']($request, $version, $id, '');
+        $design = $this->library->record(self::DESIGN, $id, $request->account());
+        if ($design?->text('status') === 'rejected' && array_intersect_key($request->params, ['card_logo' => 1, 'carrier_text' => 1, 'physical_bundle' => 1]) !== []) {
+            $before = clone $design;
+            $design->values['status'] = 'review';
+            $this->events->afterwards(fn () => $this->events->changed('issuing_personalization_design.updated', $before, $design));
+        }
+
+        return $response;
     }
 
     /**
-     * Stripe looks at a design again when its pictures or texts change.
+     * Only a design that Stripe rejected can get another picture or text, and Stripe looks at it again then. Checked in Stripe test mode on 2026-12-31.
      *
      * @link https://docs.stripe.com/api/issuing/personalization_designs/update
      *
@@ -665,10 +768,17 @@ final readonly class Issuing implements Deadlines, Endpoints
      */
     private function changeDesign(array $given, Record $design, RecordedRequest $request): array
     {
-        $values = Input::merge($design->values, $this->checkDesign($given, $request->account(), $design));
-        $isNew = array_intersect_key($given, ['card_logo' => 1, 'carrier_text' => 1, 'physical_bundle' => 1]) !== [];
+        $new = array_intersect_key($given, ['card_logo' => 1, 'carrier_text' => 1, 'physical_bundle' => 1]);
+        $given = $this->checkDesign($given, $request->account(), $design);
+        if ($new !== [] && $design->text('status') !== 'rejected') {
+            throw StripeError::rule("Parameters `physical_bundle`, `card_logo`, and `carrier_text` are only mutable when status='rejected'.");
+        }
 
-        return [...$values, 'preferences' => $this->preferences($given, $request->account(), $design->map('preferences')), 'status' => $isNew ? 'review' : $design->text('status')];
+        return [
+            ...Input::merge($design->values, $given),
+            'preferences' => $this->preferences($given, $request->account(), $design->map('preferences'), (string) $design->text('status'), $design->id),
+            'rejection_reasons' => [...$design->map('rejection_reasons'), ...array_fill_keys(array_keys(array_diff_key($new, ['physical_bundle' => 1])), [])],
+        ];
     }
 
     /**
@@ -678,10 +788,17 @@ final readonly class Issuing implements Deadlines, Endpoints
     private function checkDesign(array $given, ?string $account, ?Record $design): array
     {
         if (is_string($given['physical_bundle'] ?? null)) {
-            $this->bundle($given['physical_bundle'], $account, 400);
+            $this->bundle($given['physical_bundle'], $account);
         }
         if (is_string($given['card_logo'] ?? null) && $this->library->record('file', $given['card_logo'], $account) === null) {
-            throw StripeError::noSuch(400, 'file', $given['card_logo'], 'card_logo');
+            throw StripeError::noSuch(400, 'file_upload', $given['card_logo'], 'card_logo');
+        }
+        $bundle = $this->bundle((string) (is_string($given['physical_bundle'] ?? null) ? $given['physical_bundle'] : $design?->text('physical_bundle')), $account);
+        foreach (['card_logo', 'carrier_text'] as $part) {
+            $isMissing = array_key_exists($part, $given) ? in_array($given[$part], [null, '', []], true) : $design === null;
+            if ($isMissing && ($bundle->map('features')[$part] ?? null) === 'required') {
+                throw StripeError::rule("`{$part}` is required because physical bundle `{$bundle->id}` requires it.", code: 'parameter_missing');
+            }
         }
         foreach (is_string($given['lookup_key'] ?? null) ? $this->library->records(self::DESIGN, $account) : [] as $other) {
             if ($other->id !== $design?->id && $other->text('lookup_key') === $given['lookup_key']) {
@@ -703,10 +820,13 @@ final readonly class Issuing implements Deadlines, Endpoints
      * @param  array<array-key, mixed>  $before
      * @return array<array-key, mixed>
      */
-    private function preferences(array $given, ?string $account, array $before): array
+    private function preferences(array $given, ?string $account, array $before, string $status, string $id = ''): array
     {
         $isDefault = is_array($given['preferences'] ?? null) ? $given['preferences']['is_default'] ?? null : null;
         if ($isDefault === true) {
+            if (! in_array($status, ['active', 'review'], true)) {
+                throw StripeError::rule("Personalization design `{$id}` is {$status}. Only active or in review personalization designs can be set as the default.");
+            }
             foreach ($this->library->records(self::DESIGN, $account) as $other) {
                 $other->values['preferences'] = [...$other->map('preferences'), 'is_default' => false];
             }
@@ -719,10 +839,15 @@ final readonly class Issuing implements Deadlines, Endpoints
     {
         $given = Input::read($request, $version, 'POST '.$this->helper("personalization_designs/{id}/{$step}"));
         $design = $this->library->record(self::DESIGN, $id, $request->account()) ?? throw StripeError::noSuch(404, 'personalization design', $id, 'personalization_design');
+        if (! in_array($design->text('status'), self::REVIEWED[$step], true)) {
+            throw StripeError::rule('The provided status is unavailable to this card design.');
+        }
         $status = self::REVIEWS[$step];
+        $before = clone $design;
         $design->values['status'] = $status;
-        $design->values['rejection_reasons'] = ['card_logo' => null, 'carrier_text' => null, ...(is_array($given['rejection_reasons'] ?? null) ? $given['rejection_reasons'] : [])];
-        $this->events->record('issuing_personalization_design.'.['active' => 'activated', 'inactive' => 'deactivated', 'rejected' => 'rejected'][$status], $design);
+        $this->events->changed('issuing_personalization_design.updated', $before, $design);
+        $design->values['rejection_reasons'] = ['card_logo' => [], 'carrier_text' => [], ...(is_array($given['rejection_reasons'] ?? null) ? $given['rejection_reasons'] : [])];
+        $this->events->record('issuing_personalization_design.'.['active' => 'activated', 'inactive' => 'deactivated', 'rejected' => 'rejected'][$status], $design, ['status' => $before->text('status')]);
 
         return new Response(200, $design->toArray($version));
     }
@@ -738,11 +863,11 @@ final readonly class Issuing implements Deadlines, Endpoints
         return ! is_array($keys) || in_array($design['lookup_key'] ?? null, $keys, true);
     }
 
-    private function bundle(string $id, ?string $account, int $status): Record
+    private function bundle(string $id, ?string $account): Record
     {
         $this->bundles($account);
 
-        return $this->library->record(self::BUNDLE, $id, $account) ?? throw StripeError::noSuch($status, 'physical bundle', $id, 'physical_bundle');
+        return $this->library->record(self::BUNDLE, $id, $account) ?? throw StripeError::noSuch(404, 'issuing physical bundle', $id, 'physical_bundle');
     }
 
     /** Every account can use the standard cards of Stripe. Custom ones are arranged with Stripe. @link https://docs.stripe.com/issuing/cards/physical */
@@ -751,10 +876,10 @@ final readonly class Issuing implements Deadlines, Endpoints
         if ($this->library->records(self::BUNDLE, $account) !== []) {
             return;
         }
-        foreach (['white', 'black'] as $colour) {
-            $this->library->add(new Record(self::BUNDLE, "ics_standard_{$colour}", $account, [
-                'features' => ['card_logo' => 'optional', 'carrier_text' => 'optional', 'second_line' => 'optional'],
-                'name' => 'Standard '.ucfirst($colour).' Card',
+        foreach (self::BUNDLES as $id => $name) {
+            $this->library->add(new Record(self::BUNDLE, $id, $account, [
+                'features' => ['card_logo' => 'required', 'carrier_text' => 'required', 'second_line' => 'optional'],
+                'name' => $name,
                 'status' => 'active',
                 'type' => 'standard',
             ]));

@@ -193,7 +193,7 @@ it('issues, limits and freezes cards', function () {
         ->and(array_column($limited, 'amount', 'interval'))->toMatchArray(['monthly' => 12000])
         ->and($disputed[0])->toContain('Choose why you dispute it.')
         ->and($disputed[1])->toContain('Your dispute was sent.')->toContain('You disputed this.')
-        ->and($disputed[2])->toContain('already has a dispute')
+        ->and($disputed[2])->toContain('already been disputed')
         ->and($frame->get('issuing/disputes')['data'][0]['status'])->toBe('submitted')
         ->and($frame->get("issuing/cards/{$id}")['status'])->toBe('inactive')
         ->and($frame->open('issuing-card', ['DefaultCard' => $id, 'ShowSpendControls' => 'true'])->body)->toContain('Spending limits')->toContain('$120.00')->not->toContain('Set this limit')
