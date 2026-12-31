@@ -40,7 +40,7 @@ Or run it in [Docker](/guide/docker) <Badge type="info" text="Since 0.16.0" />, 
 
 The server listens on `http://127.0.0.1:12111`, which only your own computer can reach. `--port=8080` chooses another port, and `--port=0` any that is free. The first line of the output has the address.
 
-With `--host=0.0.0.0`, other computers in your network can reach it too <Badge type="info" text="Since 0.16.0" />. Add `--url` with the address that a browser finds it at, such as `--url=http://192.168.1.20:12111`, and the [pages](#pages-in-a-browser) open there.
+With `--host=0.0.0.0`, other computers in your network can reach it too <Badge type="info" text="Since 0.16.0" />. Add `--url` with the address that a browser finds it at, such as `--url=http://192.168.1.20:12111`, and the [pages](#pages-in-a-browser) open there. They can then also open the [control panel](/guide/control-panel), which needs no key.
 
 Now give your Stripe library that address and a key. It doesn't have to be a real one: anything that begins with `sk_test_` works.
 
@@ -53,6 +53,10 @@ Live keys are refused.
 ::: info Names that the server answers to
 You can also reach it by an IP address, `localhost`, a name without a dot, or a name that ends in `.localhost`, `.test` or `.internal`, such as `host.docker.internal`. The server refuses any other name, because a website could use its own name to reach your server from your browser.
 :::
+
+## Seeing what happens <Badge type="info" text="Since 0.16.0" /> {#seeing-what-happens}
+
+Open `http://127.0.0.1:12111` in a browser for the [control panel](/guide/control-panel). It shows your webhooks with what your application answered, and has buttons to send them again, let a subscription renew or decline a card.
 
 ## One key for each test
 
@@ -67,7 +71,7 @@ curl http://127.0.0.1:12111/_fake -u sk_test_anything: \
     -d '[["nextConfirmation"], ["declines", "insufficient_funds"]]'
 ```
 
-The answer has what the last method returned, as `result`:
+To do the same by hand, use the [control panel](/guide/control-panel). The answer has what the last method returned, as `result`:
 
 | Steps | What it does |
 | --- | --- |

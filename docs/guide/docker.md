@@ -125,6 +125,6 @@ For webhooks to an application that a step starts, add two lines to the service:
 ## Good to know
 
 - **Names:** the server answers to names without a dot, and to those that end in `.localhost`, `.test` or `.internal`. Give a container a name like that if yours has another. [The reason](/guide/local-server#starting-the-server).
-- **Ports:** `-p 12111:12111` without `127.0.0.1` also lets others in your network reach the server.
+- **Ports:** `-p 12111:12111` without `127.0.0.1` also lets others in your network reach the server and its [control panel](/guide/control-panel).
 - **Memory:** everything is gone when the container stops. Nothing is written to a disk, so `--read-only` works.
 - **What is inside:** the program and [tini](https://github.com/krallin/tini), which passes on `docker stop`. There is no shell. The licences are in `/licenses`.

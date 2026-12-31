@@ -146,6 +146,7 @@ export default defineConfig({
           { text: 'Go', link: '/guide/go' },
           { text: 'Rust', link: '/guide/rust' },
           { text: 'Local server', link: '/guide/local-server' },
+          { text: 'Control panel', link: '/guide/control-panel' },
           { text: 'Docker', link: '/guide/docker' },
           { text: 'Card forms in a browser', link: '/guide/card-forms' },
         ],

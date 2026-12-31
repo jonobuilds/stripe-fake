@@ -14,7 +14,20 @@ use SensitiveParameter;
  */
 final class Delivery
 {
+    /** How many answers are remembered, and how much of each. */
+    private const MOST_TRIES = 20;
+
+    private const MOST_LETTERS = 5000;
+
     public int $attempts = 0;
+
+    /** @var list<array{at: float, why: string, status: int|null, error: string|null, body: string}> How each attempt ended, for the control panel. */
+    public array $tries = [];
+
+    /** Why the next attempt is made. */
+    public string $why = 'First time';
+
+    private ?string $id = null;
 
     public bool $isStarted = false;
 
@@ -55,10 +68,14 @@ final class Delivery
     public function end(?int $status, ?string $error = null, string $response = ''): void
     {
         [$this->isOver, $this->status, $this->error, $this->response] = [true, $status, $error, $response];
+        $body = $this->body();
+        $try = ['at' => microtime(true), 'why' => $this->why, 'status' => $status, 'error' => $error, 'body' => mb_strlen($body, 'UTF-8') > self::MOST_LETTERS ? mb_substr($body, 0, self::MOST_LETTERS, 'UTF-8')."\n…" : $body];
+        $this->tries = [...array_slice($this->tries, 1 - self::MOST_TRIES), $try];
     }
 
-    public function again(): void
+    public function again(string $why = 'Tried again, as Stripe does'): void
     {
+        $this->why = $why;
         $this->isStarted = $this->isOver = $this->isTwin = false;
         $this->retryAt = null;
     }
@@ -85,6 +102,16 @@ final class Delivery
         if ($this->status !== 200) {
             return [null, 'webhook_timeout'];
         }
+        $head = explode("\r\n\r\n", $this->response, 2)[0];
+        $said = json_decode($this->body(), true);
+
+        // "Stripe-Version: required"
+        return [is_array($said) && preg_match('/^stripe-version:\s*\d{4}-\d\d-\d\d(\.\w+)?\s*$/im', $head) === 1 ? $said : null, 'webhook_error'];
+    }
+
+    /** What the application wrote. */
+    public function body(): string
+    {
         [$head, $body] = explode("\r\n\r\n", $this->response, 2) + ['', ''];
         if (preg_match('/^transfer-encoding:.*chunked/im', $head) === 1) {
             [$rest, $body] = [$body, ''];
@@ -93,10 +120,15 @@ final class Delivery
                 $rest = substr($rest, strlen($match[0]) + $size + 2);
             }
         }
-        $said = json_decode($body, true);
 
-        // "Stripe-Version: required"
-        return [is_array($said) && preg_match('/^stripe-version:\s*\d{4}-\d\d-\d\d(\.\w+)?\s*$/im', $head) === 1 ? $said : null, 'webhook_error'];
+        return $body;
+    }
+
+    public function eventId(): string
+    {
+        $id = $this->id ?? $this->event->decoded()->id ?? null;
+
+        return $this->id = is_string($id) ? $id : '';
     }
 
     /** @return array<string, mixed> */

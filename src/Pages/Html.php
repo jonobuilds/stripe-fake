@@ -98,18 +98,22 @@ final class Html
 
     public const COUNTRIES = 'AD AE AF AG AI AL AM AO AQ AR AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CD CF CG CH CI CK CL CM CN CO CR CV CW CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HN HR HT HU ID IE IL IM IN IO IQ IS IT JE JM JO JP KE KG KH KI KM KN KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MK ML MM MN MO MQ MR MS MT MU MV MW MX MY MZ NA NC NE NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PY QA RE RO RS RU RW SA SB SC SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SZ TA TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG US UY UZ VA VC VE VG VN VU WF WS XK YE YT ZA ZM ZW';
 
-    /** @param  string  $body  Whose texts were escaped. */
-    public static function page(string $title, string $body, int $status = 200, bool $isNarrow = false): Answer
+    /**
+     * @param  string  $body  Whose texts were escaped.
+     * @param  string  $script  One that may ask the server.
+     * @param  string|null  $top  What stands there instead of the strip about test cards.
+     */
+    public static function page(string $title, string $body, int $status = 200, bool $isNarrow = false, string $style = '', string $script = '', ?string $top = null): Answer
     {
         $nonce = bin2hex(random_bytes(12));
-        $html = '<!DOCTYPE html><html lang="'.Words::language().'"'.(Words::isFromRight() ? ' dir="rtl"' : '').'><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>'.self::e(Words::in($title)).'</title><style>'.self::STYLE.'</style></head>'
-            .'<body><div class="strip">'.self::in('stripe-fake test page. No real money moves. Use test cards and made-up details only.').'</div><main'.($isNarrow ? ' class="narrow"' : '').'>'.$body.'</main>'
-            ."<script nonce=\"{$nonce}\">".self::SCRIPT.'</script></body></html>';
+        $html = '<!DOCTYPE html><html lang="'.Words::language().'"'.(Words::isFromRight() ? ' dir="rtl"' : '').'><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>'.self::e(Words::in($title)).'</title><style>'.self::STYLE.$style.'</style></head>'
+            .'<body>'.($top ?? '<div class="strip">'.self::in('stripe-fake test page. No real money moves. Use test cards and made-up details only.').'</div>').'<main'.($isNarrow ? ' class="narrow"' : '').'>'.$body.'</main>'
+            ."<script nonce=\"{$nonce}\">".self::SCRIPT.$script.'</script></body></html>';
 
         return new Answer($status, $html, [
             'Content-Type' => 'text/html; charset=utf-8',
             'Cache-Control' => 'no-store',
-            'Content-Security-Policy' => "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{$nonce}'; base-uri 'none'; frame-ancestors 'none'",
+            'Content-Security-Policy' => "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{$nonce}';".($script === '' ? '' : " connect-src 'self';")." base-uri 'none'; frame-ancestors 'none'",
             'Referrer-Policy' => 'no-referrer',
         ]);
     }
