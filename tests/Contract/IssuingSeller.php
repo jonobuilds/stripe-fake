@@ -33,7 +33,7 @@ final readonly class IssuingSeller
         $id = $story->isReal() ? self::find($story->stripe) : $story->seller();
         $story->follow('', $id);
         $story->inTheFake(fn (StripeFake $fake) => $fake->checksCardholders());
-        $stripe = new StripeClient(['api_key' => $story->stripe->getApiKey(), 'stripe_account' => $id, 'stripe_version' => $story->stripe->getStripeVersion()]);
+        $stripe = new StripeClient(['api_key' => $story->stripe->getApiKey(), 'stripe_account' => $id]);
 
         return new self($story, $id, $stripe, self::money($story, $stripe, $isNew)->id);
     }

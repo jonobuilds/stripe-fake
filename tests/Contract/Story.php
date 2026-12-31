@@ -841,6 +841,9 @@ final class Story
             }
             $seen = Scenarios::event($event);
             $seen[2] = array_values(array_diff($seen[2], ['amount_paid_off_stripe', 'plan', 'quantity', 'receipt_url', 'rendering', 'starting_balance'], Version::isBefore('2026-12-16.endive') ? self::NAMED_OTHERWISE : []));
+            if ($object->object === 'issuing.authorization' && Version::isBefore('2025-03-31.basil') && $seen[1] === 'expired') { // Only the list of events uses the newer name already.
+                $seen[1] = 'reversed';
+            }
             if ($object->object === 'subscription' && Version::isBefore('2024-04-10')) { // Which these versions don't have yet.
                 $seen[2] = array_values(array_diff($seen[2], ['invoice_settings']));
             }

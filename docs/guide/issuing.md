@@ -14,10 +14,6 @@ $event = $stripe->issuedCard($card->id)->requests(5000);
 $event->type; // issuing_authorization.request
 ```
 
-::: warning Not compared with Stripe
-Issuing follows Stripe's documentation only. The account used for comparing the fake with Stripe does not have it.
-:::
-
 ## Issuing a card
 
 Make the cardholder and the card through stripe-php:
@@ -192,6 +188,8 @@ $stripe->issuedDispute($dispute->id)->isLost('transaction_authorized'); // the s
 ```
 
 A dispute that you make but never submit ends with `expires`.
+
+Stripe's own words for its test mode work too. With the explanation `winning_evidence` or `losing_evidence`, the dispute ends as soon as you submit it. Each reason needs its own evidence, and `submit()` says which part is missing.
 
 ## Phone wallets
 

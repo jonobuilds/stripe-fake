@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Issuing\Card;
 use Stripe\StripeClient;
 use Stripe\Treasury\CreditReversal;
@@ -48,8 +49,14 @@ final class TreasuryStories
                 $story->tell('restricted', fn () => $accounts->update($made->id, ['platform_restrictions' => ['inbound_flows' => 'restricted']]));
                 $story->tell('restricted: features', fn () => $accounts->retrieveFeatures($made->id));
                 $story->tell('open again', fn () => $accounts->update($made->id, ['platform_restrictions' => ['inbound_flows' => 'unrestricted'], 'metadata' => ['a' => '']]));
-                $story->tell('closed', fn () => $seller->stripe->request('post', "/v1/treasury/financial_accounts/{$made->id}/close", [], []));
-                $story->tell('closed again', fn () => $seller->stripe->request('post', "/v1/treasury/financial_accounts/{$made->id}/close", [], []));
+                $close = fn () => $seller->stripe->request('post', "/v1/treasury/financial_accounts/{$made->id}/close", [], []);
+                if (Version::isBefore('2025-01-27')) { // Not documented yet, but the seller has room for three accounts only.
+                    $story->isReal() && $close();
+
+                    return;
+                }
+                $story->tell('closed', $close);
+                $story->tell('closed again', $close);
                 $story->tell('changed after that', fn () => $accounts->update($made->id, ['metadata' => ['c' => 'd']]));
                 $story->tell('looked up', fn () => $accounts->retrieve($made->id));
                 $story->tell('money for it', fn () => $seller->stripe->testHelpers->treasury->receivedCredits->create(['financial_account' => $made->id, 'network' => 'ach', 'amount' => 500, 'currency' => 'usd']));
@@ -72,13 +79,20 @@ final class TreasuryStories
                 $story->tell('the credit', fn () => $treasury->receivedCredits->retrieve((string) $refunded->treasury?->received_credit));
                 $rest = $treasury->financialAccounts->retrieve($seller->money)->balance->cash['usd'];
                 $seller->stripe->testHelpers->treasury->receivedDebits->create(['financial_account' => $seller->money, 'network' => 'ach', 'amount' => $rest, 'currency' => 'usd']);
-                $story->tell('closed', $close);
+                $isClosed = ! Version::isBefore('2025-01-27'); // Whether this is documented.
+                $isClosed && $story->tell('closed', $close);
                 $story->tell('transactions', fn () => $treasury->transactions->all(['financial_account' => $seller->money]));
                 $story->tell('transactions by status', fn () => count($treasury->transactions->all(['financial_account' => $seller->money, 'status' => 'posted', 'order_by' => 'posted_at'])->data));
                 $story->tell('transactions without an order', fn () => $treasury->transactions->all(['financial_account' => $seller->money, 'status_transitions' => ['posted_at' => ['gte' => 1]]]));
                 $story->tell('transactions of all accounts', fn () => count($treasury->transactions->all(['limit' => 1])->data));
                 $story->tell('entries', fn () => $treasury->transactionEntries->all(['financial_account' => $seller->money]));
-                $story->tell('closed and sent on', fn () => $seller->stripe->request('post', "/v1/treasury/financial_accounts/{$seller->money}/close", ['forwarding_settings' => ['type' => 'financial_account', 'financial_account' => $shared]], []));
+                $sendsOn = fn () => $seller->stripe->request('post', "/v1/treasury/financial_accounts/{$seller->money}/close", ['forwarding_settings' => ['type' => 'financial_account', 'financial_account' => $shared]], []);
+                if (! $isClosed) {
+                    $story->isReal() && $sendsOn();
+
+                    return;
+                }
+                $story->tell('closed and sent on', $sendsOn);
                 $story->soon(fn () => $seller->stripe->issuing->cards->retrieve($card), fn (Card $one): bool => $one->status === 'canceled', 60);
                 $story->tell('its card', fn () => $seller->stripe->issuing->cards->retrieve($card));
             },
@@ -122,6 +136,9 @@ final class TreasuryStories
                 $tests->post($returned->id);
                 $story->tell('returned without a reason', fn () => $tests->returnOutboundPayment($returned->id));
                 $wire = $story->tell('by wire', fn () => $pays(1000, ['destination_payment_method_options' => ['us_bank_account' => ['network' => 'us_domestic_wire']]]));
+                if (Version::isBefore('2024-04-10')) { // Without tracking details.
+                    return;
+                }
                 $story->tell('with a number too early', fn () => $seller->stripe->request('post', "/v1/test_helpers/treasury/outbound_payments/{$wire->id}", ['tracking_details' => ['type' => 'us_domestic_wire', 'us_domestic_wire' => ['imad' => '20220217MMQFMP31005597', 'omad' => '20220217MMQFMP31005598']]], []));
                 $tests->post($wire->id);
                 $story->tell('with a number', fn () => $seller->stripe->request('post', "/v1/test_helpers/treasury/outbound_payments/{$wire->id}", ['tracking_details' => ['type' => 'us_domestic_wire', 'us_domestic_wire' => ['imad' => '20220217MMQFMP31005597', 'omad' => '20220217MMQFMP31005598']]], []));
@@ -157,6 +174,9 @@ final class TreasuryStories
                 $credit = $platform->treasury->receivedCredits->all(['financial_account' => $theirs, 'limit' => 1, 'linked_flows' => ['source_flow_type' => 'outbound_payment']])->data[0]->id;
                 $story->tell('received', fn () => $platform->treasury->receivedCredits->retrieve($credit));
                 $story->tell('given back', fn () => $platform->treasury->creditReversals->create(['received_credit' => $credit]));
+                if (Version::isBefore('2025-01-27')) { // Transfers go to banks only.
+                    return;
+                }
                 $moved = $story->tell('a transfer', fn () => $treasury->outboundTransfers->create(['financial_account' => $seller->money, 'amount' => 800, 'currency' => 'usd', 'destination_payment_method_data' => ['type' => 'financial_account', 'financial_account' => $own]]));
                 $story->waits(4);
                 $story->tell('the transfer later', fn () => $treasury->outboundTransfers->retrieve($moved->id));

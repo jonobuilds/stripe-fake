@@ -12,7 +12,7 @@ use Closure;
  * A test that never gave the Issuing balance any money has all it needs, and sees no balance transactions. Once there was any, a purchase
  * without enough of it is declined. A financial account always counts.
  *
- * All of it follows the documentation, because Stripe test mode only has it for accounts with Issuing.
+ * What a card does to its financial account is compared in tests/Contract. The Issuing balance follows the documentation.
  *
  * @internal
  *

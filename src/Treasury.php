@@ -10,7 +10,7 @@ use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 /**
  * Financial accounts, and the book of what moved in and out of them.
  *
- * All of it follows the documentation, because Stripe test mode only has it for accounts with Treasury.
+ * Compared with Stripe test mode in tests/Contract/TreasuryStories.php, except for what a closed account forwards.
  *
  * @internal
  *

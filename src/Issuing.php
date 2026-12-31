@@ -83,7 +83,7 @@ final readonly class Issuing implements Deadlines, Endpoints
         );
         $this->cards = new Resource(
             $library, $events, self::CARD, "{$path}/cards", 'ic', 'card',
-            create: $this->card(...), update: $this->changeCard(...), announced: ['created', 'updated'], eventName: 'issuing_card', called: 'issuing card', handled: ['pin'],
+            create: $this->card(...), update: $this->changeCard(...), announced: ['created', 'updated'], eventName: 'issuing_card', called: 'issuing card', handled: ['pin', 'second_line'],
             filters: ['cardholder' => '', 'exp_month' => 'exp_month', 'exp_year' => 'exp_year', 'last4' => 'last4', 'personalization_design' => 'personalization_design', 'status' => 'status', 'type' => 'type'],
             isListed: self::isListed(...),
         );
@@ -402,7 +402,7 @@ final readonly class Issuing implements Deadlines, Endpoints
      * @param  array<string, mixed>  $given
      * @return array<string, mixed>
      */
-    private function card(array $given, RecordedRequest $request): array
+    private function card(array $given, RecordedRequest $request, ApiVersion $version): array
     {
         if (isset($given['financial_account'])) {
             $this->ensureSpendable($given['financial_account'], $request->account());
@@ -436,7 +436,7 @@ final readonly class Issuing implements Deadlines, Endpoints
             'exp_month' => $given['exp_month'] ?? (int) date('n', Clock::now()),
             'exp_year' => $given['exp_year'] ?? (int) date('Y', Clock::now()) + 3,
             'last4' => substr($number, -4),
-            'shipping' => $this->shipping($given['shipping'] ?? null, $isPhysical, $currency),
+            'shipping' => $this->shipping($given['shipping'] ?? null, $isPhysical, $currency, $version),
             'spending_controls' => self::controls(is_array($given['spending_controls'] ?? null) ? $given['spending_controls'] : [], [], [['amount' => self::DAILY_LIMIT, 'categories' => [], 'interval' => 'daily']], $currency),
             'status' => $given['status'] ?? 'inactive',
             'wallets' => self::wallets($holder),
@@ -464,7 +464,7 @@ final readonly class Issuing implements Deadlines, Endpoints
      * @param  array<string, mixed>  $given
      * @return array<string, mixed>
      */
-    private function changeCard(array $given, Record $card, RecordedRequest $request): array
+    private function changeCard(array $given, Record $card, RecordedRequest $request, ApiVersion $version): array
     {
         $status = $given['status'] ?? null;
         if ($card->text('status') === 'canceled' && $status !== null) {
@@ -486,7 +486,7 @@ final readonly class Issuing implements Deadlines, Endpoints
             if ($card->text('type') !== 'physical' || $card->map('shipping')['status'] !== 'pending') {
                 throw StripeError::rule('The card is no longer pending shipment. You can only update card shipments with `pending` status.');
             }
-            $given['shipping'] = $this->shipping($given['shipping'], true, (string) $card->text('currency'));
+            $given['shipping'] = $this->shipping($given['shipping'], true, (string) $card->text('currency'), $version);
         }
         $replaced = $status === 'active' ? $this->library->record(self::CARD, $card->text('replacement_for') ?? '', $card->account) : null;
         if ($replaced !== null) {
@@ -608,7 +608,7 @@ final readonly class Issuing implements Deadlines, Endpoints
     }
 
     /** @return array<array-key, mixed>|null */
-    private function shipping(mixed $given, bool $isPhysical, string $currency): ?array
+    private function shipping(mixed $given, bool $isPhysical, string $currency, ApiVersion $version): ?array
     {
         if (! is_array($given)) {
             return $isPhysical ? throw StripeError::missingParameter('shipping') : null;
@@ -626,14 +626,14 @@ final readonly class Issuing implements Deadlines, Endpoints
         if ($service === 'standard' && ($given['require_signature'] ?? false) === true) {
             throw StripeError::rule("Signature requirement is not supported for 'standard'. Please use \"express\" or \"priority\" if you want signature upon delivery.");
         }
-        $mode = self::given($given, 'address_validation')['mode'] ?? 'validation_and_normalization';
+        $mode = self::given($given, 'address_validation')['mode'] ?? ($version->isBefore(ApiVersion::September2024) ? 'normalization_only' : 'validation_and_normalization'); // Checked in Stripe test mode on 2026-12-31.
 
         return [
             'require_signature' => false,
             ...$given,
             'address_validation' => [
                 'mode' => $mode,
-                'normalized_address' => $mode === 'validation_and_normalization' ? array_map(fn (mixed $line): mixed => is_string($line) ? strtoupper($line) : $line, $address + ['line2' => null, 'state' => null]) : null,
+                'normalized_address' => $mode === 'disabled' ? null : array_map(fn (mixed $line): mixed => is_string($line) ? strtoupper($line) : $line, $address + ['line2' => null, 'state' => null]),
                 'result' => $mode === 'disabled' ? null : 'likely_deliverable',
             ],
             'carrier' => $carrier,

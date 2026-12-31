@@ -76,6 +76,10 @@ final class Record
         if ($this->kind === 'issuing.authorization' && $this->text('status') === 'expired' && $version->isBefore(ApiVersion::March2025)) {
             $shown['status'] = 'reversed'; // https://docs.stripe.com/issuing/purchases/authorizations#authorization-updates
         }
+        if ($this->kind === 'issuing.authorization' && $version->isBefore(ApiVersion::June2024) && is_array($shown['request_history'] ?? null)) { // Without these reasons. Checked in Stripe test mode on 2026-12-31.
+            $names = ['card_canceled' => 'card_inactive', 'insecure_authorization_method' => 'not_allowed'];
+            $shown['request_history'] = array_map(fn (mixed $one): mixed => is_array($one) && is_string($one['reason'] ?? null) ? array_replace($one, ['reason' => $names[$one['reason']] ?? $one['reason']]) : $one, $shown['request_history']);
+        }
         if ($this->kind === FinancialConnections::ACCOUNT && is_array($shown['account_numbers'] ?? null) && $version->isBefore(ApiVersion::September2026)) {
             $shown['account_numbers'] = array_map(fn (mixed $number): mixed => is_array($number) ? array_replace($number, match ($number['status'] ?? null) { // https://docs.stripe.com/financial-connections/tokenized-account-numbers#handle-pending-tans
                 'pending' => ['status' => 'transactable'],

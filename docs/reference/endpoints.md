@@ -150,8 +150,8 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 
 | Endpoint | What works | Notes |
 | --- | --- | --- |
-| `issuing/cardholders`, `issuing/cards` | Create, retrieve, update, list | Follows the documentation, like all of Issuing. |
-| `issuing/authorizations` | Retrieve, update, list, `approve`, `decline` | See [Issued cards](/guide/issuing). |
+| `issuing/cardholders`, `issuing/cards` | Create, retrieve, update, list | See [Issued cards](/guide/issuing). |
+| `issuing/authorizations` | Retrieve, update, list, `approve`, `decline` |  |
 | `issuing/transactions`, `issuing/tokens` | Retrieve, update, list |  |
 | `issuing/disputes` | Create, retrieve, update, list, `submit` |  |
 | `issuing/personalization_designs` | Create, retrieve, update, list |  |
@@ -167,8 +167,8 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 
 | Endpoint | What works | Notes |
 | --- | --- | --- |
-| `treasury/financial_accounts` | Create, retrieve, update, list, `features`, `close` | Follows the documentation, like all of Treasury. |
-| `treasury/outbound_payments`, `treasury/outbound_transfers`, `treasury/inbound_transfers` | Create, retrieve, list, `cancel` | See [Financial accounts](/guide/treasury). |
+| `treasury/financial_accounts` | Create, retrieve, update, list, `features`, `close` | See [Financial accounts](/guide/treasury). |
+| `treasury/outbound_payments`, `treasury/outbound_transfers`, `treasury/inbound_transfers` | Create, retrieve, list, `cancel` |  |
 | `treasury/received_credits`, `treasury/received_debits` | Retrieve, list |  |
 | `treasury/credit_reversals`, `treasury/debit_reversals` | Create, retrieve, list |  |
 | `treasury/transactions`, `treasury/transaction_entries` | Retrieve, list |  |

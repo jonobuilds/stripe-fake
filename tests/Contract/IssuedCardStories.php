@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Tests\Contract;
 
 use Closure;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Issuing\Authorization;
 use Stripe\Issuing\Dispute;
 
@@ -18,7 +19,13 @@ final class IssuedCardStories
     /** @return array<string, Closure(Story): void> */
     public static function all(): array
     {
-        return [...self::cards(), ...self::purchases(), ...self::disputes()];
+        return array_diff_key([...self::cards(), ...self::purchases(), ...self::disputes()], self::isFirst() ? ['issued: designs' => 1] : []);
+    }
+
+    /** Whether this is the version without designs, a second line and blocked countries. */
+    private static function isFirst(): bool
+    {
+        return Version::isBefore('2023-10-16');
     }
 
     /** @return array<string, Closure(Story): void> */
@@ -34,7 +41,7 @@ final class IssuedCardStories
                 $story->tell('with its number', fn () => $cards->retrieve($card->id, ['expand' => ['number', 'cvc']]));
                 $story->tell('a purchase before it is active', fn () => self::buy($seller, $card->id, 1000));
                 $story->tell('active', fn () => $cards->update($card->id, ['status' => 'active', 'metadata' => ['a' => 'b']]));
-                $story->tell('limits', fn () => $cards->update($card->id, ['spending_controls' => ['spending_limits' => [['amount' => 5000, 'interval' => 'daily']], 'allowed_categories' => ['bakeries'], 'blocked_merchant_countries' => ['FR']]]));
+                $story->tell('limits', fn () => $cards->update($card->id, ['spending_controls' => ['spending_limits' => [['amount' => 5000, 'interval' => 'daily']], 'allowed_categories' => ['bakeries']] + (self::isFirst() ? [] : ['blocked_merchant_countries' => ['FR']])]));
                 $story->tell('inactive', fn () => $cards->update($card->id, ['status' => 'inactive']));
                 $story->tell('canceled as lost', fn () => $cards->update($card->id, ['status' => 'canceled', 'cancellation_reason' => 'lost']));
                 $story->tell('active again', fn () => $cards->update($card->id, ['status' => 'active']));
@@ -79,7 +86,8 @@ final class IssuedCardStories
                 $story->tell('returned too early', fn () => $post->returnCard($card->id));
                 $story->tell('shipped', fn () => $post->shipCard($card->id));
                 $story->tell('shipped again', fn () => $post->shipCard($card->id));
-                $story->tell('to somewhere else', fn () => $cards->update($card->id, ['shipping' => ['name' => 'Ada'] + self::TO]));
+                $isMoved = ! Version::isBefore('2024-06-20'); // Whether a request can change where a card goes.
+                $isMoved && $story->tell('to somewhere else', fn () => $cards->update($card->id, ['shipping' => ['name' => 'Ada'] + self::TO]));
                 $story->tell('delivered', fn () => $post->deliverCard($card->id));
                 $story->tell('delivered again', fn () => $post->deliverCard($card->id));
                 $story->tell('failed after that', fn () => $post->failCard($card->id));
@@ -88,7 +96,7 @@ final class IssuedCardStories
                 $story->tell('failed', fn () => $post->failCard($lost->id));
                 $story->tell('shipped after that', fn () => $post->shipCard($lost->id));
                 $back = $cards->create($with + ['shipping' => ['service' => 'priority'] + self::TO]);
-                $story->tell('elsewhere', fn () => $cards->update($back->id, ['shipping' => ['name' => 'Ada'] + self::TO]));
+                $isMoved && $story->tell('elsewhere', fn () => $cards->update($back->id, ['shipping' => ['name' => 'Ada'] + self::TO]));
                 $post->shipCard($back->id);
                 $story->tell('returned', fn () => $post->returnCard($back->id));
                 $away = $cards->create($with + ['shipping' => self::TO]);
@@ -101,9 +109,12 @@ final class IssuedCardStories
                 $with = ['cardholder' => $seller->cardholder(), 'currency' => 'usd', 'type' => 'virtual', 'financial_account' => $seller->money];
                 foreach ([
                     'another currency' => ['currency' => 'eur'], 'no financial account' => ['financial_account' => null], 'an unknown financial account' => ['financial_account' => 'fa_none'], 'nobody' => ['cardholder' => null],
-                    'an unknown cardholder' => ['cardholder' => 'ich_none'], 'canceled' => ['status' => 'canceled'], 'an unknown type' => ['type' => 'paper'], 'shipping' => ['shipping' => self::TO], 'another line' => ['second_line' => 'Pots'],
-                    'a design' => ['personalization_design' => 'issfo_none'], 'an unknown category' => ['spending_controls' => ['allowed_categories' => ['tea']]], 'both kinds of categories' => ['spending_controls' => ['allowed_categories' => ['florists'], 'blocked_categories' => ['bakeries']]],
-                    'both kinds of countries' => ['spending_controls' => ['allowed_merchant_countries' => ['US'], 'blocked_merchant_countries' => ['FR']]], 'no such country' => ['spending_controls' => ['allowed_merchant_countries' => ['XX']]],
+                    'an unknown cardholder' => ['cardholder' => 'ich_none'], 'canceled' => ['status' => 'canceled'], 'an unknown type' => ['type' => 'paper'], 'shipping' => ['shipping' => self::TO],
+                    'an unknown category' => ['spending_controls' => ['allowed_categories' => ['tea']]], 'both kinds of categories' => ['spending_controls' => ['allowed_categories' => ['florists'], 'blocked_categories' => ['bakeries']]],
+                    ...(self::isFirst() ? [] : [
+                        'another line' => ['second_line' => 'Pots'], 'a design' => ['personalization_design' => 'issfo_none'], 'no such country' => ['spending_controls' => ['allowed_merchant_countries' => ['XX']]],
+                        'both kinds of countries' => ['spending_controls' => ['allowed_merchant_countries' => ['US'], 'blocked_merchant_countries' => ['FR']]],
+                    ]),
                     'a limit of nothing' => ['spending_controls' => ['spending_limits' => [['amount' => 0, 'interval' => 'daily']]]], 'a limit without an interval' => ['spending_controls' => ['spending_limits' => [['amount' => 100]]]],
                 ] as $name => $wrong) {
                     $story->tell($name, fn () => $cards->create(array_filter($wrong + $with, fn (mixed $value): bool => $value !== null)));
@@ -111,7 +122,7 @@ final class IssuedCardStories
                 $card = $seller->card();
                 $story->tell('a reason without the end', fn () => $cards->update($card->id, ['cancellation_reason' => 'lost']));
                 $story->tell('a reason of Stripe', fn () => $cards->update($card->id, ['status' => 'canceled', 'cancellation_reason' => 'design_rejected']));
-                $story->tell('a design of a virtual card', fn () => $cards->update($card->id, ['personalization_design' => 'issfo_none']));
+                self::isFirst() || $story->tell('a design of a virtual card', fn () => $cards->update($card->id, ['personalization_design' => 'issfo_none']));
             },
             'issued: designs' => function (Story $story): void {
                 $seller = IssuingSeller::of($story);
@@ -228,7 +239,7 @@ final class IssuedCardStories
                 $story->tell('one that is too much', fn () => self::buy($seller, $limited(['spending_limits' => [['amount' => 500, 'interval' => 'per_authorization']]]), 600));
                 $story->tell('a blocked category', fn () => self::buy($seller, $limited(['blocked_categories' => ['bakeries']]), 600, ['merchant_data' => self::SHOP]));
                 $story->tell('another category', fn () => self::buy($seller, $limited(['allowed_categories' => ['florists']]), 600, ['merchant_data' => self::SHOP]));
-                $story->tell('a blocked country', fn () => self::buy($seller, $limited(['blocked_merchant_countries' => ['US']]), 600, ['merchant_data' => self::SHOP]));
+                self::isFirst() || $story->tell('a blocked country', fn () => self::buy($seller, $limited(['blocked_merchant_countries' => ['US']]), 600, ['merchant_data' => self::SHOP]));
                 $story->tell('more than there is', fn () => self::buy($seller, $seller->card()->id, 90000000));
                 $inactive = $seller->card(['status' => 'inactive'])->id;
                 $story->tell('an inactive card', fn () => self::buy($seller, $inactive, 600));
@@ -249,7 +260,8 @@ final class IssuedCardStories
                     'cash' => ['amount' => 2000, 'amount_details' => ['atm_fee' => 200]], 'cash back' => ['amount' => 3000, 'amount_details' => ['cashback_amount' => 1000]], 'in a shop' => ['amount' => 500, 'authorization_method' => 'contactless'],
                     'with a chip' => ['amount' => 500, 'authorization_method' => 'chip', 'verification_data' => ['cvc_check' => 'match', 'expiry_check' => 'match', 'address_line1_check' => 'mismatch', 'address_postal_code_check' => 'not_provided']],
                     'in a wallet' => ['amount' => 500, 'wallet' => 'apple_pay'], 'of nothing' => ['amount' => 0], 'below nothing' => ['amount' => -5], 'which can be less' => ['amount' => 90000000, 'is_amount_controllable' => 'true'],
-                    'with two amounts' => ['amount' => 500, 'merchant_amount' => 400, 'merchant_currency' => 'eur'], 'in another currency' => ['amount' => 500, 'currency' => 'eur'], 'without an amount' => [],
+                    'in another currency' => ['amount' => 500, 'currency' => 'eur'],
+                    ...(Version::isBefore('2024-11-20') ? [] : ['with two amounts' => ['amount' => 500, 'merchant_amount' => 400, 'merchant_currency' => 'eur'], 'without an amount' => []]),
                     'typed in' => ['amount' => 500, 'authorization_method' => 'keyed_in'], 'in a shop with a wallet' => ['amount' => 500, 'authorization_method' => 'contactless', 'wallet' => 'google_pay'], 'with a wrong CVC' => ['amount' => 500, 'verification_data' => ['cvc_check' => 'mismatch']], 'with a wrong date' => ['amount' => 500, 'verification_data' => ['expiry_check' => 'mismatch']], 'in a wrong wallet' => ['amount' => 500, 'wallet' => 'purse'],
                 ] as $name => $with) {
                     $story->tell($name, fn () => $tests->create(['card' => $card] + $with));

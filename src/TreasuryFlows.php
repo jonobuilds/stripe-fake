@@ -9,7 +9,7 @@ use Closure;
 /**
  * Money on its way in or out of a financial account: transfers, payments, what others send or take, and what goes back.
  *
- * All of it follows the documentation. Stripe's own test helpers say what becomes of a transfer. When a test lets time pass, the bank account decides.
+ * Compared with Stripe test mode in tests/Contract/TreasuryStories.php. Stripe's own test helpers say what becomes of a transfer. When a test lets time pass, the bank account decides.
  *
  * @internal
  *

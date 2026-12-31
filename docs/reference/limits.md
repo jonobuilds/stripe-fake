@@ -118,8 +118,9 @@ Most of the fake was compared with Stripe test mode, on every [API version that 
 - cancelling a payout, because Stripe's test mode pays them within seconds, and top-ups that fail
 - authorisations that expired
 - failed connections and rate limits
-- the cards of Issuing with their designs, purchases and disputes. Stripe made no cards for the account used for the comparison, because the financial account that it opened for them stayed `pending`. Cardholders were compared
-- Treasury and the scheduled queries of Sigma, because the accounts used for the comparison do not have them
+- parts of Issuing: its balance, settlements, PINs, cards in phone wallets, fraud challenges, and purchases that ask your application. The cards were compared with money from a financial account, which is how Stripe set up the account in the United States. Cards, designs, purchases and disputes were compared
+- the platform restrictions of a financial account when money arrives, and money that a closed one forwards, because Stripe's test helpers do not forward any. The rest of Treasury was compared
+- the scheduled queries of Sigma, because the accounts used for the comparison do not have them
 - readers that are offline or lose their connection, and customers who cancel at a reader
 - the results of an identity check, bank accounts after a customer connected them, and what Stripe does with a Climate order later
 
