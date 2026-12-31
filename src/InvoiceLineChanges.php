@@ -21,7 +21,7 @@ final readonly class InvoiceLineChanges implements Endpoints
 {
     private const PATH = '/v1/invoices/{id}';
 
-    private const UNSUPPORTED = ['quantity_decimal', 'tax_amounts'];
+    private const UNSUPPORTED = ['tax_amounts'];
 
     public function __construct(private Billing $billing, private InvoiceItems $items, private Library $library, private Events $events) {}
 

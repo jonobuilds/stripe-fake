@@ -116,7 +116,8 @@ final readonly class PlanChanges
         [$prorations, $lines] = $this->prorate($subscription, $before->ends(), $change, $version);
         $fees = self::feesNow($subscription, $change);
         if ($this->isBilledNow($subscription, $change, $prorations, $lines)) {
-            $lines = [...$this->withWaiting($subscription, [...$fees, ...$prorations], $change, startsPeriod: $lines !== []), ...$lines];
+            $new = $subscription->isClassic() && ! $change->isLater ? [...$prorations, ...$fees] : [...$fees, ...$prorations]; // The invoice shows the newest first.
+            $lines = [...$this->withWaiting($subscription, $new, $change, startsPeriod: $lines !== []), ...$lines];
 
             return $this->bill($subscription, $before, $change, $lines, [...$fees, ...$prorations], $params, $version);
         }
@@ -155,9 +156,9 @@ final readonly class PlanChanges
     {
         foreach ($change->fees as $fee) {
             $fee->subscription = $subscription;
-            $fee->period = $subscription->isClassic() && $subscription->status === 'trialing'
-                ? ['start' => $subscription->now(), 'end' => $change->items[0]->price->periodEnd($subscription->now())]
-                : ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd];
+            $subscription->isClassic() && $subscription->status === 'trialing'
+                ? $fee->covers($subscription->now(), $change->items[0]->price->periodEnd($subscription->now()), $subscription->now())
+                : $fee->covers($subscription->periodStart, $subscription->periodEnd, $subscription->now());
         }
 
         return $change->fees;
@@ -221,6 +222,10 @@ final readonly class PlanChanges
         foreach ($subscription->items as $item) {
             [$old, $new] = [$oldEnds[$item->id], $ends[$item->id]];
             if (! $isProrated || in_array($item->id, $replaced, true)) {
+                if ($new > $old && $subscription->billingSchedules !== []) { // Nobody pays for that time. Checked in Stripe test mode on 2026-12-30.
+                    $subscription->remember($item->id, new Debit($item->price, $item->quantity, $this->catalogue->nameOf($item->price), ['start' => $old, 'end' => $new], $new - $old, null), isMore: true);
+                }
+
                 continue;
             }
             if ($new > $old) {
@@ -230,6 +235,7 @@ final readonly class PlanChanges
             }
         }
         $moved = $this->itemsOf($this->periods->parts($subscription, $times, $version, isMore: true));
+        $moved = $subscription->billingSchedules === [] ? $moved : array_reverse($moved);
         $subscription->cutDebits();
 
         return [...$moved, ...$credits];
@@ -259,14 +265,16 @@ final readonly class PlanChanges
         $isOlder = $subscription->isClassic();
         $old = $subscription->items;
         $isChanged = $this->changesPrice($old, $change->items);
-        $hasNewInterval = Subscription::shortestOf($old)->price->recurring !== Subscription::shortestOf($change->items)->price->recurring;
+        $counted = Subscription::regular($change->items);
+        $hasNewInterval = Subscription::shortestOf(Subscription::regular($old))->price->recurring !== Subscription::shortestOf($counted)->price->recurring && $counted[0]->trial === null;
         $starts = ($isOlder && ($change->restarts || $hasNewInterval || ($this->areFree($old) && $this->costs($change->items) > 0))) || $change->trialEnd !== null;
         $now = $change->from ?? $subscription->now();
         $length = $subscription->length();
-        $isReplaced = function (SubscriptionItem $item) use ($starts, $change): bool {
+        // The classic billing mode also bills an item again for another threshold. Checked in Stripe test mode on 2026-12-31.
+        $isReplaced = function (SubscriptionItem $item) use ($starts, $change, $isOlder): bool {
             $new = $this->named($item->id, $change->items);
 
-            return $starts || $new === null || ! $new->costsTheSameAs($item);
+            return $starts || $new === null || ! $new->costsTheSameAs($item) || ($isOlder && $new->usageThreshold !== $item->usageThreshold);
         };
         $moved = $this->moveEnd($subscription, $oldEnds, array_column(array_filter($old, $isReplaced), 'id'), $change->proration !== 'none', $version);
         $lastEnds = $subscription->ends();
@@ -290,6 +298,7 @@ final readonly class PlanChanges
         } elseif ($hasNewInterval) {
             $subscription->useNewInterval();
         }
+        $subscription->fitOffers();
         if ($starts) {
             return [$change->proration === 'none' ? [] : $this->inOrder($old, $change->items, [...$moved, ...$credits]), $this->catalogue->invoiceLines($subscription)];
         }
@@ -299,22 +308,24 @@ final readonly class PlanChanges
         $sums = $this->periods->discountsOf($subscription);
         foreach ($change->items as $item) {
             $previous = $this->named($item->id, $old);
-            $isNew = $previous === null || ! $previous->costsTheSameAs($item);
+            $isNew = $previous === null || $isReplaced($previous);
             if ($change->restarts && ($item->isMetered() || $isNew)) {
                 $full[] = $item;
             } elseif ($change->restarts || $isNew) { // The flexible billing mode only bills the time that the longer period adds to an item that stays.
-                $debits[] = $this->debit($subscription, $item, $change->restarts ? $lastEnds[$item->id] : $now, $isOlder, $sums[$item->id]);
+                $debits = [...$debits, ...$this->debits($subscription, $item, $change->restarts ? $lastEnds[$item->id] : $now, $isOlder, $sums[$item->id])];
             }
         }
         $lines = $full === [] ? [] : $this->catalogue->invoiceLines($subscription, items: $full);
         if ($change->proration === 'none') {
             return [[], $lines];
         }
-        $prorations = $this->inOrder($old, $change->items, [...$moved, ...$credits, ...array_values(array_filter($debits))]);
-        foreach ($debits as $proration) {
-            if ($proration?->subscriptionItem !== null) {
+        $prorations = $this->inOrder($old, $change->items, [...$moved, ...$credits, ...$debits]);
+        $known = [];
+        foreach (array_reverse($debits) as $proration) {
+            if ($proration->subscriptionItem !== null) {
                 $product = $this->catalogue->nameOf($proration->price);
-                $subscription->remember($proration->subscriptionItem->id, new Debit($proration->price, $proration->quantity, $product, $proration->period, $subscription->periodOf($proration->subscriptionItem)['length'], $proration, discounts: $sums[$proration->subscriptionItem->id]), isMore: $change->restarts);
+                $subscription->remember($proration->subscriptionItem->id, new Debit($proration->price, $proration->quantity, $product, $proration->period, $isOlder ? $subscription->periodOf($proration->subscriptionItem)['length'] : $this->lengthOf($subscription, $proration->subscriptionItem, $proration->period['start']), $proration, discounts: $sums[$proration->subscriptionItem->id]), isMore: $change->restarts || isset($known[$proration->subscriptionItem->id]));
+                $known[$proration->subscriptionItem->id] = true;
             }
         }
 
@@ -386,7 +397,7 @@ final readonly class PlanChanges
     public function creditsAtEnd(Subscription $subscription): array
     {
         $credits = [];
-        foreach ($subscription->isTrialPeriod() ? [] : $subscription->items as $item) {
+        foreach ($subscription->isTrialPeriod() && $subscription->billingSchedules === [] ? [] : $subscription->items as $item) {
             $credits = [...$credits, ...$this->credits($subscription, $item, $subscription->now(), [$subscription->periodEnd, $subscription->length()], isOlder: $subscription->isClassic())];
         }
 
@@ -460,10 +471,32 @@ final readonly class PlanChanges
      * Checked in Stripe test mode on 2026-12-29.
      *
      * @param  list<array{discount: Discount, amount: int}>  $off  What discounts take off it in a whole period.
+     * @return list<InvoiceItem> The last period first, when it is billed ahead.
      */
-    private function debit(Subscription $subscription, SubscriptionItem $item, int $from, bool $isOlder, array $off): ?InvoiceItem
+    private function debits(Subscription $subscription, SubscriptionItem $item, int $from, bool $isOlder, array $off): array
     {
         ['end' => $end, 'length' => $length] = $subscription->periodOf($item);
+        $until = $subscription->billedUntil($item);
+        $ahead = $until > $end ? $subscription->partsOf(max($from, $end), $until, $item->price) : [];
+        $all = array_map(fn (array $part): ?InvoiceItem => $this->debit($subscription, $item, $part['start'], $part['end'], $part['length'], $isOlder, $off), array_reverse($ahead));
+        if ($ahead === [] || $from < $end) {
+            $all[] = $this->debit($subscription, $item, $from, $end, $length, $isOlder, $off);
+        }
+
+        return array_values(array_filter($all));
+    }
+
+    /** How long the whole period of an item is in which a time lies. */
+    private function lengthOf(Subscription $subscription, SubscriptionItem $item, int $time): int
+    {
+        $period = $subscription->periodOf($item);
+
+        return $time < $period['end'] ? $period['length'] : $subscription->partsOf($time, $time + 1, $item->price)[0]['length'];
+    }
+
+    /** @param  list<array{discount: Discount, amount: int}>  $off */
+    private function debit(Subscription $subscription, SubscriptionItem $item, int $from, int $end, int $length, bool $isOlder, array $off): ?InvoiceItem
+    {
         $left = $end - $from;
         $amount = Periods::share($item->costs(), $left, $length);
         // The flexible billing mode rounds the share of each discount, and the classic one takes them off the rounded amount. Checked in Stripe test mode on 2026-12-30.
@@ -474,7 +507,7 @@ final readonly class PlanChanges
 
         return $item->isMetered() || ($isOlder ? $item->costs() === 0 : $from === $end) ? null : InvoiceItem::proration(
             $subscription, $item, $item->price, $item->quantity, $amount,
-            'Remaining time on '.Periods::described($item->quantity, $this->catalogue->nameOf($item->price), $from), $from, $end, null, $isOlder ? [] : Periods::shares($off, $left, $length),
+            'Remaining time on '.($item->trial === null ? '' : 'trial offer for ').Periods::described($item->quantity, $this->catalogue->nameOf($item->price), $from), $from, $end, null, $isOlder ? [] : Periods::shares($off, $left, $length),
         );
     }
 
@@ -545,7 +578,7 @@ final readonly class PlanChanges
             $subscription->restore($before);
             ChargeLimits::ensureInvoice($invoice->amountDue(), $invoice->currency, $isFlexible);
         }
-        $invoice->finalize($customer->nextInvoiceNumber());
+        $invoice->finalize();
         $undo = function () use ($subscription, $before, $invoice, $customer): void {
             $invoice->letGo();
             $customer->invoices--;

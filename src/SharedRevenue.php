@@ -62,6 +62,12 @@ final readonly class SharedRevenue
         return new ConnectTerms(null, $this->onBehalfOf, $this->destination);
     }
 
+    /** @return array{type: string, account?: string} Who sends the invoices, when nothing else is said. */
+    public function issuer(): array
+    {
+        return ConnectTerms::issuer($this->onBehalfOf);
+    }
+
     /** Stripe does not document how it rounds, so the fake rounds to the nearest unit. */
     public static function part(int $amount, int|float|null $percent): ?int
     {
@@ -83,7 +89,7 @@ final readonly class SharedRevenue
         $percent = is_numeric($value) ? $value + 0 : throw StripeError::notANumber($name);
 
         if ($percent > 100) { // Checked in Stripe test mode on 2026-12-30.
-            throw StripeError::rule("{$name} cannot be more than 100.", $name, 'parameter_invalid_integer');
+            throw StripeError::outOfRange($name, 0, 100);
         }
 
         return $percent >= 0 && round($percent, 2) == $percent

@@ -63,7 +63,7 @@ it('subscribes on a page by direct debit', function () {
         ->and($subscription->default_payment_method->type)->toBe('bacs_debit');
 
     $later = listenTo(fn () => $this->fake->lastPayment()->settles());
-    expect($later)->toBe(['payment_intent.succeeded', 'charge.succeeded', 'invoice.updated', 'invoice.paid', 'invoice.payment_succeeded', 'checkout.session.async_payment_succeeded'])
+    expect($later)->toBe(['payment_intent.succeeded', 'charge.succeeded', 'invoice.updated', ...PAID, 'checkout.session.async_payment_succeeded'])
         ->and(pageNow($session)->payment_status)->toBe('paid');
 
     $this->fake->subscription($subscription->id)->renews();

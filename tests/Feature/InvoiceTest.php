@@ -70,7 +70,7 @@ it('makes, finalises and pays an invoice', function () {
     });
 
     expect([$paid->status, $paid->amount_paid, $paid->amount_remaining, $paid->attempt_count])->toBe(['paid', 1000, 0, 1])
-        ->and($paying)->toBe(['charge.succeeded', 'payment_intent.succeeded', 'invoice.updated', 'invoice.paid', 'invoice.payment_succeeded']);
+        ->and($paying)->toBe(['charge.succeeded', 'payment_intent.succeeded', 'invoice.updated', ...PAID]);
     expect($this->fake)->toHaveCaptured(1000, 'gbp');
 });
 
@@ -79,7 +79,7 @@ it('pays a draft in one go', function () {
     $events = listenTo(fn () => stripe()->invoices->pay($draft->id));
 
     expect(stripe()->invoices->retrieve($draft->id)->status)->toBe('paid')
-        ->and($events)->toBe(['payment_intent.created', 'charge.succeeded', 'payment_intent.succeeded', 'invoice.updated', 'invoice.finalized', 'invoice.paid', 'invoice.payment_succeeded']);
+        ->and($events)->toBe(['payment_intent.created', 'charge.succeeded', 'payment_intent.succeeded', 'invoice.updated', 'invoice.finalized', ...PAID]);
 });
 
 it('leaves a declined invoice open for another card', function () {

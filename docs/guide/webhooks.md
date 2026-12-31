@@ -64,6 +64,8 @@ $event = $stripe->lastPayment()->failsToSettle();             // payment_intent.
 $webhook = $event->signedWith('whsec_test');
 ```
 
+What the settings of your account decide, such as when an invoice is [overdue](/guide/invoices#invoices-that-are-late), has a method as well. <Badge type="info" text="Since 0.15.0" />
+
 ::: info Older API versions
 Before API version 2024-10-28.acacia (stripe-php 16.2), both refund events are `charge.refund.updated`.
 :::

@@ -46,13 +46,13 @@ final class Story
 
     /** What depends on the settings of the account, on the clock of the test or on when Stripe gets round to it. */
     private const LEFT_OUT = [
-        'account_country', 'account_name', 'advice_code', 'authorization_code', 'available_on', 'balance_type', 'calculated_statement_descriptor', 'allowed_payment_method_types', 'amount_paid_off_stripe', 'doc_url', 'client_ip', 'size', 'exchange_rate', 'expected_availability_date', 'expected_debit_date', 'financial_addresses', 'fee', 'fee_details', 'managed_payments', 'adaptive_pricing', 'branding_settings', 'net', 'network_transaction_id', 'outcome', 'network_decline_code', 'next_payment_attempt', 'payment_details',
+        'account_country', 'account_name', 'advice_code', 'authorization_code', 'available_on', 'balance_type', 'calculated_statement_descriptor', 'allowed_payment_method_types', 'amount_paid_off_stripe', 'doc_url', 'client_ip', 'size', 'exchange_rate', 'expected_availability_date', 'expected_debit_date', 'financial_addresses', 'fee', 'fee_details', 'managed_payments', 'adaptive_pricing', 'branding_settings', 'net', 'network_transaction_id', 'outcome', 'network_decline_code', 'next_invoice_sequence', 'next_payment_attempt', 'payment_details',
         'payment_method_configuration_details', 'payment_method_options', 'payment_method_type', 'reference', 'reference_status', 'payment_method_types', 'rendering', 'test_clock', 'use_stripe_sdk',
         'last_seen_at', 'serial_number', // Of a reader.
     ];
 
     /** Stripe writes its events in the version of the account, which names these in another way. */
-    private const NAMED_OTHERWISE = ['amount_paid', 'amount_remaining', 'automatically_finalizes_at', 'charge', 'coupon', 'current_period_end', 'current_period_start', 'discount', 'discounts', 'items', 'paid_out_of_band', 'payment_intent', 'source', 'starting_balance', 'status_details', 'tax', 'total_pretax_credit_amounts', 'total_tax_amounts', 'total_taxes'];
+    private const NAMED_OTHERWISE = ['amount_paid', 'application_fee_amount', 'amount_remaining', 'automatically_finalizes_at', 'charge', 'coupon', 'current_period_end', 'current_period_start', 'discount', 'discounts', 'items', 'paid_out_of_band', 'payment_intent', 'source', 'starting_balance', 'status_details', 'tax', 'total_pretax_credit_amounts', 'total_tax_amounts', 'total_taxes', 'transfer_data'];
 
     /** Stripe sends these by itself some days before, which the fake only does with a test clock of its own. */
     private const EARLY = ['customer.subscription.trial_will_end', 'invoice.upcoming'];
@@ -95,7 +95,7 @@ final class Story
     /** @return array<string, Closure(self): void> */
     public static function all(): array
     {
-        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...AuthenticationStories::all(), ...SavedCardStories::all(), ...LateStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...PausingStories::all(), ...CreditStories::all(), ...BillingCreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...BrowserStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...PhasePreviewStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...DebitStories::all(), ...AutomaticTaxStories::all(), ...SharedPaymentStories::all(), ...TerminalStories::all(), ...IdentityStories::all(), ...ClimateStories::all(), ...BankConnectionStories::all(), ...AfterPaymentStories::all(), ...PaymentRuleStories::all(), ...MixedIntervalStories::all(), ...SubscriptionDayStories::all(), ...SourceStories::all(), ...SandboxStories::all(), ...CountryStories::all(), ...PaymentRecordStories::all()];
+        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...AuthenticationStories::all(), ...LateStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...PausingStories::all(), ...CreditStories::all(), ...BillingCreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...BrowserStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...PhasePreviewStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...DebitStories::all(), ...AutomaticTaxStories::all(), ...SharedPaymentStories::all(), ...TerminalStories::all(), ...IdentityStories::all(), ...ClimateStories::all(), ...BankConnectionStories::all(), ...AfterPaymentStories::all(), ...PaymentRuleStories::all(), ...MixedIntervalStories::all(), ...SubscriptionDayStories::all(), ...CountryStories::all(), ...InvoiceDetailStories::all(), ...EarlyInvoiceStories::all(), ...CreditAndQuantityStories::all(), ...TrialOfferStories::all(), ...BillingScheduleStories::all(), ...SandboxStories::all(), ...PaymentRecordStories::all(), ...SourceStories::all(), ...SavedCardStories::all()];
     }
 
     /** @return array<string, mixed> The whole story. */
@@ -560,10 +560,10 @@ final class Story
     }
 
     /** The period is over, and so is the hour after which Stripe collects the money. */
-    public function periodEnds(string $subscription, Closure $inTheFake, int $hoursLater = 2): void
+    public function periodEnds(string $subscription, Closure $inTheFake, int $hoursLater = 2, int $item = 0): void
     {
         $now = $this->stripe->subscriptions->retrieve($subscription);
-        $this->goTo(fn (): int => (int) ($now->items->data[0]->current_period_end ?? $now->current_period_end) + $hoursLater * 3600, fn (StripeFake $fake) => $inTheFake($fake->subscription($subscription)));
+        $this->goTo(fn (): int => (int) ($now->items->data[$item]->current_period_end ?? $now->current_period_end) + $hoursLater * 3600, fn (StripeFake $fake) => $inTheFake($fake->subscription($subscription)));
     }
 
     /** The current phase of a schedule is over, and so is the hour after which Stripe collects the money. */
@@ -791,11 +791,22 @@ final class Story
                 $isLeftOut = $isLeftOut || isset($held[$id]);
                 $held[$id] = true;
             }
+            // The number of the next invoice, which the fake leaves out. Stripe sends it up to half a minute later.
+            $isLeftOut = $isLeftOut || ($event->type === 'customer.updated' && isset($event->data->previous_attributes) && $event->data->previous_attributes->keys() === ['next_invoice_sequence']);
+            $isLeftOut = $isLeftOut || $event->type === 'invoice_payment.paid'; // Stripe sends it up to a minute later.
+            // Stripe gives the same file again when the same report was made before, and then sends nothing about it.
+            $isLeftOut = $isLeftOut || ($event->type === 'file.created' && $object->purpose === 'finance_report_run');
             if (! $isMet || $isLeftOut || in_array($event->type, self::EARLY, true)) {
                 continue;
             }
             $seen = Scenarios::event($event);
-            $seen[2] = array_values(array_diff($seen[2], ['amount_paid_off_stripe', 'plan', 'quantity', 'receipt_url', 'rendering', 'starting_balance', ...($event->type === 'customer.subscription.updated' && Version::isBefore('2024-04-10') ? ['invoice_settings'] : [])], Version::isBefore('2026-12-16.endive') ? self::NAMED_OTHERWISE : []));
+            $seen[2] = array_values(array_diff($seen[2], ['amount_paid_off_stripe', 'plan', 'quantity', 'receipt_url', 'rendering', 'starting_balance'], Version::isBefore('2026-12-16.endive') ? self::NAMED_OTHERWISE : []));
+            if ($object->object === 'subscription' && Version::isBefore('2024-04-10')) { // Which these versions don't have yet.
+                $seen[2] = array_values(array_diff($seen[2], ['invoice_settings']));
+            }
+            if ($object->object === 'product' && Version::isBefore('2026-12-16.endive')) { // Another name of the same list.
+                $seen[2] = array_values(array_diff($seen[2], ['features', 'marketing_features']));
+            }
             // Stripe is sometimes so quick that the invoice is paid already when it says that it is finalised.
             $found[] = in_array($event->type, ['invoice.created', 'invoice.finalized'], true) ? [$event->type, null, $seen[2]] : $seen;
         }

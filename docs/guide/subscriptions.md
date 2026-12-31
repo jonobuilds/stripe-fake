@@ -185,6 +185,34 @@ To find out beforehand what a change will cost, use `invoices->createPreview()`,
 
 You can also [pause and resume](#pausing) subscriptions, set them to end on a date, add discounts and tax rates, and send their invoices by email.
 
+### Billing something once <Badge type="info" text="Since 0.15.0" /> {#billing-something-once}
+
+An update can bill something once, next to a change or without one:
+
+```php
+$client->subscriptions->update($subscription->id, [
+    'items' => [['id' => $subscription->items->data[0]->id, 'price' => $dearer->id]],
+    'add_invoice_items' => [['price' => $setupFee->id]],
+    'proration_behavior' => 'always_invoice',
+]);
+```
+
+Without `always_invoice` it waits for the next invoice. With the billing mode `flexible` it also waits when nothing else changes, as at Stripe.
+
+What waits for the next invoice can also be billed more often than the subscription. With `pending_invoice_item_interval`, an invoice for it is made each week, for example, when [time passes](/guide/time).
+
+### Reasons for cancelling <Badge type="info" text="Since 0.15.0" /> {#reasons-for-cancelling}
+
+Besides Stripe's own list, `cancellation_details` takes a reason that you made. This needs API version 2026-08-26.dahlia or later:
+
+```php
+$reason = $client->billing->feedbackOptions->create(['description' => 'Moved to another country']);
+
+$client->subscriptions->cancel($subscription->id, [
+    'cancellation_details' => ['feedback_option' => $reason->id],
+]);
+```
+
 ## Prices with different intervals
 
 With the [flexible billing mode](https://docs.stripe.com/billing/subscriptions/mixed-interval), one subscription can bill some items more often than others, such as a monthly plan with a yearly add-on. This works from stripe-php 17.4 on:
@@ -201,6 +229,47 @@ $stripe->subscription($subscription->id)->renews(); // bills the monthly price o
 
 Each item has its own `current_period_end`, and `renews()` goes to the first of them. As at Stripe, every interval has to be a multiple of the shortest one, so weeks and months do not go together. Checkout and payment links take prices with one interval only.
 
+## Trial offers <Badge type="info" text="Since 0.15.0" /> {#trial-offers}
+
+A [trial offer](https://docs.stripe.com/billing/subscriptions/trials) gives one item of a subscription another price for a while, or no price at all. When it is over, the item moves on to its normal price:
+
+```php
+$offer = $client->productCatalog->trialOffers->create([
+    'price' => $introductory->id,
+    'duration' => ['type' => 'relative', 'relative' => ['iterations' => 2]],
+    'end_behavior' => ['transition' => ['price' => $normal->id]],
+]);
+
+$subscription = $client->subscriptions->create([
+    'customer' => $customer->id,
+    'items' => [['current_trial' => ['trial_offer' => $offer->id]]],
+]);
+
+$stripe->subscription($subscription->id)->renews(); // the second period of the offer
+$stripe->subscription($subscription->id)->renews(); // the normal price
+```
+
+The subscription is `active` during an offer that costs something, and `trialing` when all of its items are free. Trial offers need API version 2026-09-30.endive or later, and the billing mode `flexible`.
+
+## Billing ahead <Badge type="info" text="Since 0.15.0" /> {#billing-ahead}
+
+With `billing_schedules`, one invoice covers several periods. The subscription still renews each period, without an invoice while the time is paid for. After that, each period is billed by itself again:
+
+```php
+$subscription = $client->subscriptions->create([
+    'customer' => $customer->id,
+    'items' => [['price' => $monthly->id]],
+    'billing_schedules' => [[
+        'bill_until' => ['type' => 'duration', 'duration' => ['interval' => 'month', 'interval_count' => 2]],
+    ]],
+]); // the invoice has two months
+
+$stripe->subscription($subscription->id)->renews(); // no invoice
+$stripe->subscription($subscription->id)->renews(); // an invoice for the third month
+```
+
+This needs API version 2026-05-27.dahlia or later, and the billing mode `flexible`.
+
 ## Schedules
 
 A subscription schedule changes a subscription in phases. Use the `subscriptionSchedule` method to start one, and to end its current phase:
@@ -209,6 +278,8 @@ A subscription schedule changes a subscription in phases. Use the `subscriptionS
 $stripe->subscriptionSchedule($schedule->id)->starts();
 $stripe->subscriptionSchedule($schedule->id)->phaseEnds();
 ```
+
+Phases and `default_settings` can also set `application_fee_percent`, `transfer_data`, `on_behalf_of` and `billing_thresholds`. <Badge type="info" text="Since 0.15.0" />
 
 To find out what the customer will pay next, preview the schedule. When its next phase begins before or with the next invoice, the preview includes what that phase changes:
 

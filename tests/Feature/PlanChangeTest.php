@@ -17,7 +17,7 @@ use Stripe\Subscription;
  */
 
 const NOW = ['proration_behavior' => 'always_invoice'];
-const PAID_AT_ONCE = ['payment_intent.created', 'charge.succeeded', 'payment_intent.succeeded', 'invoiceitem.created', 'invoiceitem.created', 'invoice.created', 'invoice.finalized', 'invoice.paid', 'invoice.payment_succeeded', 'customer.subscription.updated'];
+const PAID_AT_ONCE = ['payment_intent.created', 'charge.succeeded', 'payment_intent.succeeded', 'invoiceitem.created', 'invoiceitem.created', 'invoice.created', 'invoice.finalized', ...PAID, 'customer.subscription.updated'];
 
 beforeEach(function () {
     $this->fake = StripeFake::install();

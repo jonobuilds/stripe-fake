@@ -80,6 +80,10 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | `customer.discount.updated` when a subscription with several lasting discounts renews in the billing mode `classic` | nothing is sent | Stripe test mode sends it once or twice, as if one discount had become another, although none changed |
 | When things happen while [time passes](/guide/time) | retries every 42 hours and eight at most, debits after five days, holds for seven days | Stripe chooses the time of each retry. Debits depend on the bank, and holds on the card |
 | An invoice of its own with `auto_advance`, when time passes | charged after an hour, and tried again like a renewal | it follows the documentation |
+| `invoice.will_be_due`, `invoice.overdue` and `invoice.overpaid` | they follow the documentation, and your test says when they are sent | Stripe sends them at a time that the settings of an account choose. What is too much goes to the customer's balance |
+| `billing.alert.triggered` | sent at once, and once for each customer | Stripe sends it some time after the usage, and not for customers with a test clock |
+| `invoice_payment.paid` | sent at once | Stripe test mode sends it about 40 seconds after the payment |
+| A phase of a schedule without `billing_thresholds`, for a subscription that has them | the subscription keeps them when the schedule is updated | Stripe test mode takes them away |
 | Usage in the same minute as a change of the price | counts for the old price | Stripe counts by whole minutes, so it counts for the new price too |
 
 ## Checkout and payment links

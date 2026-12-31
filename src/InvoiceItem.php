@@ -23,6 +23,9 @@ final class InvoiceItem
     /** @var array{start: int, end: int} */
     public array $period;
 
+    /** @var array{start: int|null, end: int|null, isFromNow: bool}|null What a request says about the time of a fee. */
+    public ?array $chosenPeriod = null;
+
     public ?Invoice $invoice = null;
 
     public ?string $description = null;
@@ -79,6 +82,9 @@ final class InvoiceItem
     /** @var array<string, mixed>|null */
     private ?array $creditedItems = null;
 
+    /** The quantity when it is no whole number. */
+    public ?string $decimal = null;
+
     public function __construct(
         public readonly string $customer,
         public Price $price,
@@ -91,6 +97,12 @@ final class InvoiceItem
         $this->lineId = Id::make('il');
         $this->created = $created ?? Clock::now();
         $this->period = ['start' => $this->created, 'end' => $this->created];
+    }
+
+    /** A fee is for this period, unless the request says otherwise. */
+    public function covers(int $start, int $end, int $now): void
+    {
+        $this->period = ['start' => $this->chosenPeriod['start'] ?? (($this->chosenPeriod['isFromNow'] ?? false) ? $now : $start), 'end' => $this->chosenPeriod['end'] ?? $end];
     }
 
     /**
@@ -226,7 +238,7 @@ final class InvoiceItem
             'customer_account' => null,
             'frozen_fields' => $this->isFrozen ? ['pricing', 'quantity', 'discounts'] : [],
             'invoicing_rules' => [],
-            ...($this->isProration ? ['net_amount' => $this->net()] : []),
+            ...($this->isProration || ! $this->isDiscountable ? ['net_amount' => $this->net()] : []),
             'parent' => $this->subscription === null || $this->isLast ? null : [
                 'subscription_details' => [
                     'subscription' => $this->subscription->id,
@@ -242,7 +254,7 @@ final class InvoiceItem
             ...($this->isExplained() ? ['proration_details' => ['credited_items' => $this->creditedItems, 'discount_amounts' => $this->itemized === []
                 ? array_map(fn (string $discount): array => ['amount' => 0, 'discount' => $discount], $this->countedDiscounts)
                 : array_map(fn (array $one): array => ['amount' => $one['amount'], 'discount' => $one['discount']->id], $this->itemized)]] : []),
-            'quantity_decimal' => (string) $this->quantity,
+            'quantity_decimal' => $this->decimal ?? (string) $this->quantity,
         ], $version) + ($version->isBefore(ApiVersion::March2025) ? ['plan' => $this->price->recurring === null ? null : Plans::of($this->price)->toArray($version)] : []); // Checked in Stripe test mode on 2026-12-30.
     }
 }

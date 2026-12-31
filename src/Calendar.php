@@ -50,6 +50,7 @@ final class Calendar
             throw new StripeFakeException('The time follows the clock of your application. Move that one instead of calling timePasses().');
         }
         $this->catchUp();
+        $this->clock->moveTo($this->clock->read()); // It stands still from here, so that a tick of the real clock takes nothing off the time that passes.
         $this->goTo(self::after($this->clock->read(), $time));
     }
 

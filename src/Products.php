@@ -19,10 +19,15 @@ final readonly class Products implements Endpoints
 
     private const LIST = 'GET /v1/products';
 
-    private const MODELLED = ['active', 'description', 'images', 'metadata', 'name', 'shippable', 'statement_descriptor', 'tax_code', 'unit_label', 'url'];
+    private const MODELLED = ['active', 'description', 'features', 'images', 'marketing_features', 'metadata', 'name', 'package_dimensions', 'shippable', 'statement_descriptor', 'tax_code', 'tax_details', 'unit_label', 'url'];
 
     /** @link https://docs.stripe.com/api/products/create "Up to 8 images" */
     private const MOST_IMAGES = 8;
+
+    /** @link https://docs.stripe.com/api/products/create#create_product-marketing_features "up to 15 marketing features" */
+    private const MOST_FEATURES = 15;
+
+    private const LONGEST_FEATURE = 80;
 
     public function __construct(private Catalogue $catalogue, private Events $events) {}
 
@@ -103,7 +108,7 @@ final readonly class Products implements Endpoints
     /** @link https://docs.stripe.com/api/products/list */
     public function list(RecordedRequest $request, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::LIST, [...Page::PARAMETERS, 'active', 'ids']);
+        $params = Parameters::read($request, $version, self::LIST, [...Page::PARAMETERS, 'active', 'created', 'ids', 'shippable', 'url']);
         $ids = $params->has('ids') ? $params->strings('ids') : null;
         foreach (['starting_after', 'ending_before'] as $name) {
             if ($ids !== null && $params->has($name)) {
@@ -111,10 +116,13 @@ final readonly class Products implements Endpoints
             }
         }
         $active = $params->has('active') ? $params->boolean('active') : null;
+        $shippable = $params->has('shippable') ? $params->boolean('shippable') : null;
+        $url = $params->notEmpty('url');
+        $created = Lists::range($params, 'created');
 
         return Page::of(
             $this->catalogue->products($request->account()),
-            fn (Product $product): bool => ($active ?? $product->isActive) === $product->isActive && ($ids === null || in_array($product->id, $ids, true)),
+            fn (Product $product): bool => ($active ?? $product->isActive) === $product->isActive && ($shippable === null || $product->isShippable === $shippable) && ($url === null || $product->url === $url) && Lists::isWithin($created, $product->created) && ($ids === null || in_array($product->id, $ids, true)),
             $params,
             $request->path,
             StripeError::noSuchProduct(...),
@@ -158,9 +166,11 @@ final readonly class Products implements Endpoints
         $active = $params->has('active') ? $params->boolean('active') : $product->isActive;
         $shippable = $params->has('shippable') ? $params->boolean('shippable') : $product->isShippable;
         $metadata = $params->metadata();
-        $taxCode = $params->has('tax_code') ? ($params->isEmpty('tax_code') ? null : TaxCodes::ensure((string) $params->string('tax_code'))) : $product->taxCode;
+        [$taxCode, $location] = $this->taxDetails($product, $params);
+        $features = $this->features($product, $params);
+        $dimensions = $this->dimensions($product, $params);
 
-        $product->taxCode = $taxCode;
+        [$product->taxCode, $product->performanceLocation, $product->marketingFeatures, $product->packageDimensions] = [$taxCode, $location, $features, $dimensions];
         $product->name = $name;
         $product->description = $description === '' ? null : $description;
         $product->url = $url; // Stripe test mode keeps an empty one as it is, checked on 2026-12-28.
@@ -170,6 +180,77 @@ final readonly class Products implements Endpoints
         $product->isActive = $active;
         $product->isShippable = $shippable;
         $product->metadata = Metadata::merge($product->metadata, $metadata);
+    }
+
+    /**
+     * The newer tax_details has the same tax code. The rules were checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/products/create#create_product-tax_details
+     *
+     * @return array{string|null, string|null} The tax code and the place.
+     */
+    private function taxDetails(Product $product, Parameters $params): array
+    {
+        if ($params->has('tax_code') && $params->has('tax_details')) {
+            throw StripeError::refusedValue('A product takes tax_code or tax_details, not both.', 'tax_code');
+        }
+        if ($params->has('tax_code')) {
+            return $params->isEmpty('tax_code') ? [null, null] : [TaxCodes::ensure((string) $params->string('tax_code')), $product->performanceLocation];
+        }
+        if (! $params->has('tax_details') || $params->isEmpty('tax_details')) {
+            return $params->has('tax_details') ? [null, null] : [$product->taxCode, $product->performanceLocation];
+        }
+        $given = $params->nested('tax_details', ['performance_location', 'tax_code']);
+        $read = fn (string $name, ?string $current): ?string => ! $given->has($name) ? $current : ($given->isEmpty($name) ? null : $given->string($name));
+        $code = $read('tax_code', $product->taxCode);
+        $location = $read('performance_location', $product->performanceLocation);
+        if ($location !== null && $code === null) {
+            throw StripeError::refusedValue('A performance_location needs a tax_code.');
+        }
+
+        return [$code === null || $code === $product->taxCode ? $code : TaxCodes::ensure($code, 'tax_details[tax_code]'), $location];
+    }
+
+    /**
+     * What a pricing table shows. Older API versions call them features. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @return list<array{name: string}>
+     */
+    private function features(Product $product, Parameters $params): array
+    {
+        $name = $params->has('features') ? 'features' : 'marketing_features';
+        if (! $params->has($name)) {
+            return $product->marketingFeatures;
+        }
+        $given = $params->isEmpty($name) ? [] : $params->each($name, ['name']);
+        if (count($given) > self::MOST_FEATURES) {
+            throw StripeError::refusedValue('A product has at most '.self::MOST_FEATURES." {$name}.", $name);
+        }
+
+        return array_map(function (Parameters $feature): array {
+            $feature->required('name');
+
+            return ['name' => InvoiceDetails::text($feature, 'name', self::LONGEST_FEATURE)];
+        }, $given);
+    }
+
+    /**
+     * In inches and ounces, with two decimal places at most. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @return array{height: float, length: float, weight: float, width: float}|null
+     */
+    private function dimensions(Product $product, Parameters $params): ?array
+    {
+        if (! $params->has('package_dimensions') || $params->isEmpty('package_dimensions')) {
+            return $params->has('package_dimensions') ? null : $product->packageDimensions;
+        }
+        $given = $params->nested('package_dimensions', ['height', 'length', 'weight', 'width']);
+        $read = fn (string $name): float => match (preg_match('/^-?[0-9]{1,12}(\.[0-9]{1,2})?$/', $given->required($name))) {
+            1 => (float) $given->string($name),
+            default => throw StripeError::refusedValue("{$given->name($name)} is a number with two decimal places at most.", $given->name($name)),
+        };
+
+        return ['height' => $read('height'), 'length' => $read('length'), 'weight' => $read('weight'), 'width' => $read('width')];
     }
 
     private function unitLabel(Parameters $params): ?string

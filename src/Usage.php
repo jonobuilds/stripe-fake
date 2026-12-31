@@ -76,6 +76,12 @@ final class Usage
         return $subscription->hasBegun ? $this->until($subscription, $item, $product, $subscription->previousStartOf($item), $subscription->periodStart) : [];
     }
 
+    /** How much was used in the current period until now, without what is billed already. */
+    public function soFar(Subscription $subscription, SubscriptionItem $item): int
+    {
+        return $this->total($item, self::edge($item, $subscription->usageFrom($item, $subscription->periodOf($item)['start'])), $subscription->now() + 1);
+    }
+
     /** @return list<InvoiceLine> What was used in the current period of a subscription that ends then. */
     public function lastLines(Subscription $subscription, SubscriptionItem $item, string $product, int $end): array
     {
@@ -102,6 +108,7 @@ final class Usage
     /** @return list<InvoiceLine> */
     private function until(Subscription $subscription, SubscriptionItem $item, string $product, int $from, int $to, bool $isEnd = false): array
     {
+        $from = $subscription->usageFrom($item, $from);
         // With the classic billing mode, the first period of all has no edge.
         $start = $subscription->isClassic() && $from <= $subscription->created ? self::firstStart($subscription, $item) : self::edge($item, $from);
         $end = $isEnd ? ($item->price->meter === null ? $to : self::edge($item, $to + 59)) : self::edge($item, $to);
