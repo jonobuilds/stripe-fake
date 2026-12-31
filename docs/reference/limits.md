@@ -40,8 +40,6 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 ### Subscriptions and invoices
 
 - Usage or an invoice that costs more than Stripe counts, 99,999,999,999,999 in the smallest unit of the currency. The test stops where Stripe does not document what happens then.
-- `payment_behavior=error_if_incomplete` or `pending_if_incomplete` for a change that an `unpaid` subscription is billed for at once. Stripe collects nothing from such a subscription, and does not say how these end. The test stops.
-- A trial that begins while a subscription is `unpaid`. Stripe does not document what happens to its draft invoices, and the account used for the comparison never has such a subscription. The test stops.
 
 ### Tax
 
@@ -111,13 +109,13 @@ Most of the fake was compared with Stripe test mode, on every [API version that 
 - refunds that fail later, for other payments than by card, and refunds of money that a customer left with you
 - connecting an account that exists already, after its owner agreed, and installing Stripe Apps
 - what Stripe finds in the identity document of a custom account
-- connected accounts made with `/v1/accounts`, and the fees and transfers of subscriptions, invoices, Checkout and quotes. Those of payments, and accounts below `/v2`, were compared
 - reviews, which no test card opens
 - [rules of Radar](/guide/disputes#rules) that you write yourself, which only the Dashboard can make, payment evaluations and the list of exchange rates, which the accounts used for the comparison cannot open. Stripe's own rules, its lists and [payment records](/guide/payment-records) were compared
-- payouts and top-ups that fail, and payouts that are reversed
+- cancelling a payout, because Stripe's test mode pays them within seconds, and top-ups that fail
 - authorisations that expired
 - failed connections and rate limits
-- all of Issuing and Treasury, and the scheduled queries of Sigma, because the account used for the comparison does not have them
+- the cards of Issuing with their designs, purchases and disputes. Stripe made no cards for the account used for the comparison, because the financial account that it opened for them stayed `pending`. Cardholders were compared
+- Treasury and the scheduled queries of Sigma, because the accounts used for the comparison do not have them
 - readers that are offline or lose their connection, and customers who cancel at a reader
 - the results of an identity check, bank accounts after a customer connected them, and what Stripe does with a Climate order later
 

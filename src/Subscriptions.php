@@ -161,6 +161,7 @@ final readonly class Subscriptions implements Endpoints
 
         $subscription->taxRates = $this->taxRates->read($params, 'default_tax_rates', $account);
         $subscription->automaticTax = $this->taxRates->automatic($params);
+        ConnectTerms::ensureOwesTax($subscription->issuer, $subscription->automaticTax);
         $subscription->discounts = $this->discounts->readFor($params, Purchase::of($subscription), $version);
         $subscription->ownDiscounts();
 
@@ -645,6 +646,9 @@ final readonly class Subscriptions implements Endpoints
     {
         $subscription->taxRates = $this->taxRates->read($params, 'default_tax_rates', $subscription->account, $subscription->taxRates);
         $subscription->automaticTax = $this->taxRates->automatic($params, $subscription->automaticTax);
+        if ($params->has('on_behalf_of') || $params->has('automatic_tax')) {
+            ConnectTerms::ensureOwesTax($subscription->issuer, $subscription->automaticTax);
+        }
         $subscription->taxStoppedFor = $params->has('automatic_tax') ? null : $subscription->taxStoppedFor;
         $subscription->discounts = $this->discounts->readFor($params, Purchase::of($subscription), $version, $subscription->discounts);
         $subscription->metadata = Metadata::merge($subscription->metadata, $params->metadata());

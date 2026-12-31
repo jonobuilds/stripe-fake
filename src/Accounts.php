@@ -17,7 +17,7 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
  *
  * @link https://docs.stripe.com/api/accounts
  */
-final class Accounts implements Endpoints
+final class Accounts implements Deadlines, Endpoints
 {
     private const PATH = '/v1/accounts';
 
@@ -31,16 +31,15 @@ final class Accounts implements Endpoints
         'custom' => ['fees' => ['payer' => 'application_custom'], 'losses' => ['payments' => 'application'], 'requirement_collection' => 'application', 'stripe_dashboard' => ['type' => 'none']],
     ];
 
-    /** What Stripe asks a new account for in the example on its API page. The real list depends on the country and the capabilities. */
-    private const NEEDED = [
-        'business_profile.mcc', 'business_profile.url', 'business_type', 'external_account',
-        'representative.first_name', 'representative.last_name', 'tos_acceptance.date', 'tos_acceptance.ip',
-    ];
-
     private const NOTHING_NEEDED = [
         'alternatives' => [], 'current_deadline' => null, 'currently_due' => [], 'disabled_reason' => null,
         'errors' => [], 'eventually_due' => [], 'past_due' => [], 'pending_verification' => [],
     ];
+
+    public const EURO = ['AT', 'BE', 'BG', 'CY', 'DE', 'EE', 'ES', 'FI', 'FR', 'GR', 'HR', 'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PT', 'SI', 'SK'];
+
+    /** How many seconds Stripe took to look at a new account in test mode on 2026-12-30, about. */
+    private const LOOKS_FOR = 60;
 
     /** @var array<string, string>|null */
     private static ?array $currencies = null;
@@ -94,9 +93,7 @@ final class Accounts implements Endpoints
             'POST '.self::PATH.'/{id}/reject' => $this->reject(...),
             'POST '.self::PATH.'/{id}/unreject' => $this->unreject(...),
             'POST '.self::PATH.'/{id}/login_links' => $this->loginLink(...),
-            'GET '.self::PATH.'/{id}/capabilities' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => (new Lists($this->library))->list(
-                $request, $version, 'GET '.self::PATH.'/{id}/capabilities', 'capability', [], owner: $this->find($id, $request)->id,
-            ),
+            'GET '.self::PATH.'/{id}/capabilities' => $this->capabilities(...),
             'GET '.self::PATH.'/{id}/capabilities/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id, string $name): Response => new Response(200, $this->capability($this->find($id, $request), $name, $version)->toArray($version)),
             'POST '.self::PATH.'/{id}/capabilities/{id}' => $this->updateCapability(...),
             'POST /v1/account_links' => $this->accountLink(...),
@@ -219,9 +216,7 @@ final class Accounts implements Endpoints
     private function create(RecordedRequest $request, ApiVersion $version): Response
     {
         [$given, $bank] = $this->read($request, $version, 'POST '.self::PATH);
-        if (isset($given['type'], $given['controller'])) {
-            throw StripeError::rule('An account takes type or controller, not both.', 'type');
-        }
+        AccountRules::ensureNew($given);
         $account = $this->make($given);
         try {
             $this->change($account, $given, $bank, $request, $version);
@@ -384,7 +379,7 @@ final class Accounts implements Endpoints
     public function make(array $given, ?string $id = null, ?string $owner = null): Record
     {
         $country = is_string($given['country'] ?? null) ? $given['country'] : 'US';
-        $type = is_string($given['type'] ?? null) ? $given['type'] : 'none';
+        $type = is_string($given['type'] ?? null) ? $given['type'] : (isset($given['controller']) ? 'none' : 'standard');
         $account = new Record('account', $id ?? 'acct_'.substr(Id::make(''), 1, 16), $owner);
         $account->values = $this->fields($country, $type);
         $account->values['metadata'] = [];
@@ -396,6 +391,9 @@ final class Accounts implements Endpoints
             'is_controller' => true,
             'type' => 'application',
         ];
+        if (is_string($given['business_type'] ?? null)) {
+            $account->values['company'] = AccountDefaults::company($country, $given['business_type'] === 'individual');
+        }
         $this->library->add($account);
         $this->refresh($account);
 
@@ -418,17 +416,7 @@ final class Accounts implements Endpoints
             'future_requirements' => self::NOTHING_NEEDED,
             'payouts_enabled' => false,
             'requirements' => self::NOTHING_NEEDED,
-            'settings' => [
-                'bacs_debit_payments' => ['display_name' => null],
-                'branding' => ['icon' => null],
-                'card_issuing' => ['tos_acceptance' => ['date' => null]],
-                'card_payments' => ['decline_on' => ['avs_failure' => false, 'cvc_failure' => false]],
-                'dashboard' => ['display_name' => null, 'timezone' => 'Etc/UTC'],
-                'invoices' => ['default_account_tax_ids' => null],
-                'payments' => ['statement_descriptor' => null],
-                'payouts' => ['debit_negative_balances' => $type !== 'custom', 'schedule' => ['delay_days' => 2, 'interval' => 'daily'], 'statement_descriptor' => null],
-                'sepa_debit_payments' => (object) [],
-            ],
+            'settings' => AccountDefaults::settings($country, $type),
             'tos_acceptance' => ['date' => null],
             'type' => $type,
         ];
@@ -437,11 +425,7 @@ final class Accounts implements Endpoints
     /** @param  array<string, mixed>  $given */
     private function change(Record $account, array $given, mixed $bank, RecordedRequest $request, ApiVersion $version): void
     {
-        foreach (array_keys(array_intersect_key($given, ['individual' => 1, 'company' => 1])) as $of) {
-            if (! isset($given['business_type']) && $account->text('business_type') === null) { // Checked in Stripe test mode on 2026-12-30.
-                throw StripeError::rule('Send the business_type together with individual or company, because the account has none yet.', $of);
-            }
-        }
+        AccountRules::ensureFits($account, $given, $version);
         // First, because a wrong file leaves everything as it was.
         foreach (['individual', 'company'] as $of) {
             if (is_array($given[$of] ?? null)) {
@@ -453,11 +437,10 @@ final class Accounts implements Endpoints
         foreach (is_array($given['capabilities'] ?? null) ? $given['capabilities'] : [] as $name => $wanted) {
             $this->ask($account, (string) $name, is_array($wanted) && ($wanted['requested'] ?? null) === true);
         }
-        if (is_array($given['individual'] ?? null)) {
-            $account->values['individual'] = $this->persons->represent($account, $given['individual']);
-        }
-        if (is_array($given['company'] ?? null)) {
-            $account->values['company'] = $this->company($account->map('company'), $given['company']);
+        foreach (['payments.statement_descriptor', 'card_payments.statement_descriptor_prefix', 'dashboard.display_name'] as $path) {
+            if (Tree::get($given, "settings.{$path}") !== null) {
+                $account->values['is_named'] = [...$account->map('is_named'), $path];
+            }
         }
         if (is_array($given['settings'] ?? null)) {
             foreach ($given['settings'] as $name => $settings) {
@@ -468,10 +451,34 @@ final class Accounts implements Endpoints
             }
         }
         $account->values = Input::merge($account->values, array_diff_key($given, ['capabilities' => 1, 'company' => 1, 'controller' => 1, 'country' => 1, 'individual' => 1, 'settings' => 1, 'type' => 1]));
+        $this->describe($account, Tree::map($given, 'individual'), Tree::map($given, 'company'), $version->isBefore(ApiVersion::October2023));
         if ($bank !== null && $bank !== '') {
             $this->banks->replaceDefault($account, $bank, $request);
         }
         $this->refresh($account);
+    }
+
+    /**
+     * Who is behind an account, and what Stripe writes down about the business because of it.
+     *
+     * @param  array<array-key, mixed>  $person
+     * @param  array<array-key, mixed>  $company
+     */
+    private function describe(Record $account, array $person, array $company, bool $isOld = false): void
+    {
+        $business = $account->text('business_type');
+        $representative = $person === [] ? $this->persons->representative($account) : $this->persons->represent($account, $person);
+        unset($account->values['individual']);
+        if ($business !== null) {
+            $known = $account->map('company') + AccountDefaults::company((string) $account->text('country'), false);
+            if ($business === 'individual' && $representative !== null) {
+                $account->values['individual'] = $representative;
+                $address = array_filter($representative->map('address'), is_string(...));
+                $known = array_replace($known, ['phone' => $representative->values['phone'] ?? $known['phone']], $address === [] ? [] : ['address' => array_replace(Tree::map($known, 'address'), $address)]);
+            }
+            $account->values['company'] = $this->company($known, $company);
+        }
+        $account->values = AccountDefaults::named($account->values, $representative, $isOld);
     }
 
     /**
@@ -492,7 +499,7 @@ final class Accounts implements Endpoints
 
         $verification = IdentityDocuments::merge(Tree::map($company, 'verification') + ['document' => ['back' => null]], Tree::map($given, 'verification'));
 
-        return array_replace(['tax_id_provided' => false], $company, $given, ['verification' => $verification]);
+        return array_replace_recursive($company, $given, ['verification' => $verification]);
     }
 
     /**
@@ -529,62 +536,143 @@ final class Accounts implements Endpoints
     }
 
     /**
-     * What an account can do follows from what Stripe knows about it. Without everything that Stripe needs, it can do nothing.
+     * What an account can do follows from what Stripe knows about it.
      */
     public function refresh(Record $account): void
     {
-        $isReady = $account->is('is_ready');
-        // An account below /v2 says itself what it needs.
-        $needed = match (true) {
-            $isReady, $account->is('details_submitted') => [], // Or Stripe looks at what the owner sent.
-            default => ($this->needs === null ? null : ($this->needs)($account)) ?? array_values(array_filter(self::NEEDED, fn (string $name): bool => ! $this->has($account, $name))),
-        };
-        $missing = array_filter($account->map('is_missing'), is_string(...));
-        $needed = $missing === [] ? $needed : array_values($missing);
-        $isReady = $isReady && $needed === [];
-        $rejection = $account->text('is_rejected');
-        $checking = array_values(array_intersect($needed, Tree::words($account->values, 'is_checking')));
-        $needed = array_values(array_diff($needed, $checking));
-        $requirements = [
-            ...self::NOTHING_NEEDED,
-            'currently_due' => $needed,
-            'disabled_reason' => $rejection ?? match (true) {
-                $isReady => null,
-                $needed !== [] => 'requirements.past_due',
-                default => 'requirements.pending_verification',
-            },
-            'errors' => array_values(array_filter($account->map('is_refused'), fn (mixed $error): bool => is_array($error) && in_array($error['requirement'] ?? null, $needed, true))),
-            'eventually_due' => $needed,
-            'past_due' => $needed,
-            'pending_verification' => $checking,
-        ];
-        $account->values['requirements'] = $requirements;
-        $account->values['charges_enabled'] = $isReady && $rejection === null;
-        $account->values['payouts_enabled'] = $isReady && ($rejection === null || $account->is('is_still_paid'));
-        $capabilities = [];
-        foreach ($this->library->records('capability', $account->id) as $capability) {
-            $isRequested = $capability->is('requested');
-            $capability->values['requirements'] = $isRequested ? $requirements : self::NOTHING_NEEDED;
-            $capability->values['status'] = $isRequested ? ($account->is('charges_enabled') ? 'active' : 'inactive') : 'unrequested';
-            if ($isRequested) {
-                $capabilities[(string) $capability->text('id')] = $capability->values['status'];
+        $capabilities = $this->library->records('capability', $account->id);
+        foreach ($this->library->records('person', $account->id) as $person) {
+            foreach (['directors' => 'director', 'executives' => 'executive', 'owners' => 'owner'] as $all => $role) {
+                if (($person->map('relationship')[$role] ?? null) === true && $account->map('company') !== []) { // Stripe takes those that it knows for all of them.
+                    $account->values['company'] = ["{$all}_provided" => true] + $account->map('company');
+                }
             }
         }
-        ksort($capabilities);
-        $account->values['capabilities'] = $capabilities === [] ? (object) [] : $capabilities;
+        $asks = $this->asks($account);
+        $names = $asks->capabilities;
+        $said = $this->said($account);
+        $need = $said ?? $asks->ofAccount();
+        $isSimple = $names !== [] && array_filter($names, fn (string $name): bool => ! $asks->isSimple($name)) === [];
+        if ($said === null) {
+            $this->look($account, $need['due'] === [] && $names !== [], $isSimple);
+        }
+        $isReady = $need['due'] === [] && $account->is($said === null ? 'is_checked' : 'is_ready');
+        $rejection = $account->text('is_rejected');
+        $requirements = $this->requirements($account, $need, $rejection ?? match (true) {
+            $isReady => null,
+            array_diff($need['due'], Tree::words($account->values, 'is_checking')) !== [] => 'requirements.past_due',
+            default => 'requirements.pending_verification',
+        });
+        $account->values['requirements'] = $requirements;
+        $account->values['details_submitted'] = $account->is('details_submitted') || ($said === null && $names !== [] && AccountRequirements::isSubmitted($need['due']));
+        $account->values['charges_enabled'] = $isReady && $rejection === null;
+        $account->values['payouts_enabled'] = $isReady && ($rejection === null || $account->is('is_still_paid'));
+        $statuses = [];
+        foreach ($capabilities as $capability) {
+            $this->assess($account, $capability, $asks);
+            if ($capability->is('requested')) {
+                $statuses[(string) $capability->text('id')] = $capability->values['status'];
+            }
+        }
+        ksort($statuses);
+        $account->values['capabilities'] = $statuses === [] ? (object) [] : $statuses;
+        $this->persons->ask($account, $requirements, $said === null ? $account->is('is_checked') : null);
     }
 
-    private function has(Record $account, string $name): bool
+    private function asks(Record $account): AccountRequirements
     {
-        if ($name === 'external_account') {
-            return ExternalAccounts::all($this->library, $account->id) !== [];
+        $requested = array_filter($this->library->records('capability', $account->id), fn (Record $capability): bool => $capability->is('requested'));
+        $names = array_values(array_map(fn (Record $capability): string => (string) $capability->text('id'), $requested));
+
+        return new AccountRequirements($account, $this->library->records('person', $account->id), ExternalAccounts::all($this->library, $account->id) !== [], $names);
+    }
+
+    /** What a capability still needs, and whether the account has it. */
+    private function assess(Record $account, Record $capability, AccountRequirements $asks): void
+    {
+        $name = (string) $capability->text('id');
+        $said = $this->said($account);
+        $need = $said ?? $asks->ofCapability($name);
+        $rejection = $account->text('is_rejected');
+        $isReady = $account->is($said === null ? 'is_checked' : 'is_ready');
+        $reason = $rejection ?? match (true) {
+            $need['due'] !== [] => 'requirements.fields_needed',
+            $isReady, ! $capability->is('requested'), $said === null && $asks->isSimple($name) => null,
+            default => 'requirements.pending_verification',
+        };
+        $capability->values['requirements'] = $said !== null && ! $capability->is('requested') ? self::NOTHING_NEEDED : $this->requirements($account, $need, $reason);
+        $capability->values['status'] = match (true) {
+            ! $capability->is('requested') => 'unrequested',
+            $rejection !== null, $need['due'] !== [] => 'inactive',
+            $isReady, $said === null && $asks->isSimple($name) => 'active',
+            default => 'pending',
+        };
+    }
+
+    /**
+     * What an account needs when that does not follow from what it gave: a test, an account below /v2 or the pages of Stripe say it.
+     *
+     * @return array{due: list<string>, later: list<string>, alternatives: list<array<string, list<string>>>}|null
+     */
+    private function said(Record $account): ?array
+    {
+        $missing = array_values(array_filter($account->map('is_missing'), is_string(...)));
+        $needed = match (true) {
+            $missing !== [] => $missing,
+            $account->is('is_ready'), $account->is('is_sent') => [], // Or Stripe looks at what the owner sent.
+            default => $this->needs === null ? null : ($this->needs)($account),
+        };
+
+        return $needed === null ? null : ['due' => $needed, 'later' => $needed] + AccountRequirements::NOTHING;
+    }
+
+    /** Stripe takes about a minute to look at an account that has given everything. */
+    private function look(Record $account, bool $hasAll, bool $isSimple): void
+    {
+        if (! $hasAll) {
+            unset($account->values['is_checked'], $account->values['looks_until']);
+        } elseif ($isSimple) {
+            $account->values['is_checked'] = true;
+        } elseif (! $account->is('is_checked')) {
+            $account->values['looks_until'] ??= Clock::now() + self::LOOKS_FOR;
         }
-        [$first, $second] = explode('.', $name) + [1 => ''];
-        if ($first === 'representative') {
-            return $this->persons->representative($account)?->text($second) !== null;
+    }
+
+    /** @return list<array{int, Closure(): mixed}> */
+    public function deadlines(): array
+    {
+        $all = [];
+        foreach ($this->library->everywhere('account') as $account) {
+            if (! $account->is('is_checked') && $account->number('looks_until') > 0) {
+                $all[] = [$account->number('looks_until'), fn () => $this->follow($account, function () use ($account): void {
+                    $account->values['is_checked'] = true;
+                })];
+            }
         }
 
-        return ($second === '' ? $account->values[$first] ?? null : $account->map($first)[$second] ?? null) !== null;
+        return $all;
+    }
+
+    /**
+     * @param  array{due: list<string>, later: list<string>, alternatives: list<array<string, list<string>>>}  $need
+     * @return array<string, mixed>
+     */
+    private function requirements(Record $account, array $need, ?string $reason): array
+    {
+        $checking = array_values(array_intersect($need['due'], Tree::words($account->values, 'is_checking')));
+        $due = array_values(array_diff($need['due'], $checking));
+
+        return [
+            ...self::NOTHING_NEEDED,
+            'alternatives' => $need['alternatives'],
+            'current_deadline' => $due === [] ? null : AccountRequirements::deadline($account),
+            'currently_due' => $due,
+            'disabled_reason' => $reason,
+            'errors' => array_values(array_filter($account->map('is_refused'), fn (mixed $error): bool => is_array($error) && in_array($error['requirement'] ?? null, $due, true))),
+            'eventually_due' => array_values(array_diff($need['later'], $checking)),
+            'past_due' => $due,
+            'pending_verification' => $checking,
+        ];
     }
 
     /** Stripe has everything that it needs, and has checked it. */
@@ -745,7 +833,7 @@ final class Accounts implements Endpoints
             $fill();
             if ($isEverything) {
                 $isStillReady = $account->is('is_ready') && $account->map('is_missing') === [];
-                $account->values = ['is_ready' => $isStillReady, 'is_missing' => [], 'details_submitted' => true] + $account->values;
+                $account->values = ['is_ready' => $isStillReady, 'is_missing' => [], 'is_sent' => true, 'details_submitted' => true] + $account->values;
             }
         });
     }
@@ -756,18 +844,7 @@ final class Accounts implements Endpoints
     public function fill(Record $account, array $given): void
     {
         $account->values = Input::merge($account->values, array_diff_key($given, ['company' => 1, 'person' => 1]));
-        $person = Tree::map($given, 'person');
-        if ($person !== []) {
-            $representative = $this->persons->represent($account, $person);
-            if ($account->text('business_type') === 'individual') {
-                $account->values['individual'] = $representative;
-            } else {
-                unset($account->values['individual']);
-            }
-        }
-        if (Tree::map($given, 'company') !== []) {
-            $account->values['company'] = $this->company($account->map('company'), Tree::map($given, 'company'));
-        }
+        $this->describe($account, Tree::map($given, 'person'), Tree::map($given, 'company'));
     }
 
     /** A person below /v2 who was made, changed or deleted, which /v1 knows by another ID. */
@@ -826,6 +903,13 @@ final class Accounts implements Endpoints
         $given = Input::read($request, $version, 'POST '.self::PATH.'/{id}/reject');
         $account = $this->find($id, $request);
         $reason = is_string($given['reason'] ?? null) ? $given['reason'] : 'other';
+        if ($account->text('is_rejected') !== null) {
+            throw StripeError::rule('This account was rejected already.');
+        }
+        $known = ['fraud', 'fraud_payment_method_casher', 'fraud_payment_method_tester', 'fraud_no_intent_to_fulfill', 'fraud_other', 'credit', 'terms_of_service', 'other'];
+        if (! in_array($reason, $known, true)) { // The older specifications take any. Checked in Stripe test mode on 2026-12-31.
+            throw StripeError::refusedValue('Invalid reason: must be one of '.implode(', ', array_slice($known, 1)).'.', 'reason');
+        }
         $isOlder = $version->isBefore(ApiVersion::September2026);
         // https://docs.stripe.com/changelog/dahlia/2026-07-29/reject-connected-accounts-with-non-zero-balances
         if ($version->isBefore(ApiVersion::July2026) && array_sum(array_map(fn (Record $one): int => is_int($one->values['net'] ?? null) ? $one->values['net'] : 0, $this->library->records('balance_transaction', $id))) !== 0) {
@@ -839,6 +923,7 @@ final class Accounts implements Endpoints
 
     private static function turnDown(Record $account, string $reason, bool $isStillPaid, bool $isOlder): void
     {
+        $account->values['details_submitted'] = true; // As Stripe says it of every rejected account.
         $account->values['is_still_paid'] = $isStillPaid;
         $account->values['rejection_reason'] = $reason === 'fraud' ? 'fraud_other' : $reason;
         $account->values['is_rejected'] = ($isOlder ? 'rejected.' : 'rejected.platform_').match (true) {
@@ -906,6 +991,10 @@ final class Accounts implements Endpoints
             throw StripeError::rule('Only an account with the Express Dashboard has a login link.');
         }
 
+        if (! $account->is('details_submitted')) {
+            throw StripeError::rule('The owner of this account has not finished onboarding, so there is nothing to sign in to.');
+        }
+
         $name = Id::make('link');
         $url = "https://connect.stripe.com/express/{$account->id}/{$name}";
         $this->library->add(new Record('login_link', $name, null, ['account' => $account->id, 'expires_at' => Clock::now() + 300]));
@@ -913,14 +1002,33 @@ final class Accounts implements Endpoints
         return new Response(200, Specification::complete('login_link', ['object' => 'login_link', 'created' => Clock::now(), 'url' => $url], $version));
     }
 
+    /** Those that somebody asked for, by name and all at once. Stripe also lists those that nobody asked for. */
+    private function capabilities(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        Input::read($request, $version, 'GET '.self::PATH.'/{id}/capabilities');
+        $account = $this->find($id, $request);
+        $all = $this->library->records('capability', $account->id);
+        ksort($all);
+
+        return new Response(200, [
+            'object' => 'list',
+            'data' => array_values(array_map(fn (Record $one): array => $this->capability($account, (string) $one->text('id'), $version)->toArray($version), $all)),
+            'has_more' => false,
+            'url' => self::PATH."/{$account->id}/capabilities",
+        ]);
+    }
+
     /** The capability that a path names. Each one can be asked for, so it exists before that. */
     private function capability(Record $account, string $name, ApiVersion $version): Record
     {
         if (! array_key_exists($name, Specification::inside('account', 'capabilities', $version))) {
-            throw StripeError::noSuch(404, 'capability', $name, 'capability');
+            throw StripeError::noSuchCapability($name);
         }
 
-        return $this->library->record('capability', "{$account->id}/{$name}", $account->id) ?? $this->unrequested($account, $name);
+        $capability = $this->library->record('capability', "{$account->id}/{$name}", $account->id) ?? $this->unrequested($account, $name);
+        $this->assess($account, $capability, $this->asks($account));
+
+        return $capability;
     }
 
     private function unrequested(Record $account, string $name): Record
@@ -954,8 +1062,11 @@ final class Accounts implements Endpoints
         $given = Input::read($request, $version, 'POST /v1/account_links');
         $id = is_string($given['account'] ?? null) ? $given['account'] : '';
         $this->ensureExists($id, 'account', 'account');
-        foreach (['refresh_url', 'return_url'] as $name) {
+        foreach (['return_url', 'refresh_url'] as $name) {
             $given[$name] ?? throw StripeError::missingParameter($name);
+        }
+        if (($given['type'] ?? null) === 'account_update' && Tree::get($this->library->onAnyAccount('account', $id)->values ?? [], 'controller.requirement_collection') === 'stripe') {
+            throw StripeError::rule('The owner of this account changes it in their dashboard. It only takes links of the type account_onboarding.', 'type');
         }
         $link = $this->addLink($id, $given, is_string($given['type'] ?? null) ? $given['type'] : '');
 

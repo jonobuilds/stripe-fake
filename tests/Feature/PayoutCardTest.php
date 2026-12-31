@@ -34,7 +34,7 @@ it('adds a debit card to a connected account', function () {
 });
 
 it('makes an account with a debit card', function () {
-    $account = stripe()->accounts->create(['type' => 'custom', 'country' => 'US', 'external_account' => 'tok_mastercard_debit_us_transferSuccess']);
+    $account = stripe()->accounts->create(['type' => 'custom', 'country' => 'US', 'capabilities' => ['transfers' => ['requested' => true]], 'external_account' => 'tok_mastercard_debit_us_transferSuccess']);
 
     expect($account->external_accounts->data)->toHaveCount(1)
         ->and([$account->external_accounts->data[0]->last4, $account->external_accounts->data[0]->brand, $account->external_accounts->data[0]->default_for_currency])->toBe(['8210', 'MasterCard', true])

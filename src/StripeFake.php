@@ -228,7 +228,7 @@ final class StripeFake
         $basketReader = new BasketReader($library, $catalogue);
         $shippingRates = new ShippingRates($library, $events);
         $checkout = new Checkout($library, $vault, $billing, $paymentIntents, $setupIntents, $subscriptions, $basketReader, $discounts, $shippingRates, $events, $inside, $accounts, new CheckoutDates($terms, $periods, $accounts), $taxRates);
-        $paymentLinks = new PaymentLinks($library, $events, $basketReader, $shippingRates, $checkout, $taxRates);
+        $paymentLinks = new PaymentLinks($library, $events, $basketReader, $shippingRates, $checkout, $taxRates, $accounts);
         $renewals = new Renewals($vault, $periods, $billing, $paymentIntents, $setupIntents, $events, $discounts, $catalogue);
         $schedules = new SubscriptionSchedules($library, $vault, $catalogue, $billing, $subscriptions, $renewals, $taxRates, $events, $pauses);
         $invoiceItems = new InvoiceItems($vault, $catalogue, $billing, $planReader, $events, $discounts, $taxRates);
@@ -348,7 +348,7 @@ final class StripeFake
             new Search($library, $searchIndex = new SearchIndex($library, $events, $delays, array_keys(Search::FIELDS))),
         ];
         $inside->use($endpoints);
-        $calendar->watch([$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), new RevokedMandates($vault, $events), $refunds, $sharedTokens, $quotes, $disputes, $balance, $payouts, $automaticPayouts, $topUps, $issuedPurchases, $connections, $reports, $flows, $credits, $payoutIntents, $outboundPayments, $inboundTransfers, $claimableSandboxes, $eventDestinations]);
+        $calendar->watch([$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), new RevokedMandates($vault, $events), $refunds, $sharedTokens, $quotes, $disputes, $balance, $payouts, $automaticPayouts, $topUps, $issuing, $issuedPurchases, $connections, $reports, $flows, $credits, $payoutIntents, $outboundPayments, $inboundTransfers, $claimableSandboxes, $eventDestinations, $accounts]);
         $calendar->beforeEachStep($searchIndex->keep(...));
         $client = new FakeHttpClient(
             $endpoints,

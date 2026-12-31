@@ -2,14 +2,13 @@
 
 declare(strict_types=1);
 
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\Subscription;
 
 // What an incomplete subscription does was compared with Stripe test mode on 2026-12-29, in tests/Contract/UnpaidStories.php.
-// An unpaid one needs a setting of the account, so that follows https://docs.stripe.com/billing/subscriptions/overview#subscription-statuses.
+// An unpaid one was compared with a US sandbox on 2026-12-30, in tests/Contract/UnpaidSandboxStories.php.
 
 beforeEach(function () {
     $this->fake = StripeFake::install();
@@ -136,16 +135,6 @@ it('takes other changes of an unpaid subscription', function () {
         ->and(stripe()->invoiceItems->all(['customer' => $subscription->customer])->data)->toBe([])
         ->and($this->fake->subscription($subscription->id)->ends()->type)->toBe('customer.subscription.deleted')
         ->and(again($subscription)->status)->toBe('canceled');
-});
-
-it('names what Stripe does not document about an unpaid subscription', function () {
-    $subscription = givenUpAsUnpaid();
-
-    $error = thrownBy(fn () => changePrice($subscription, 3000, ['proration_behavior' => 'always_invoice', 'payment_behavior' => 'pending_if_incomplete']));
-    StripeFake::finish();
-
-    expect($error)->toBeInstanceOf(UnsupportedRequest::class)
-        ->and($error->getMessage())->toContain('unpaid');
 });
 
 it('is active again when the draft that an unpaid subscription got is paid', function () {

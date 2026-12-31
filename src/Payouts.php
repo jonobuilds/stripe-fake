@@ -21,6 +21,9 @@ final readonly class Payouts implements Deadlines, Endpoints
 {
     private const PATH = '/v1/payouts';
 
+    /** How many seconds a payout to a test bank account that fails took in Stripe test mode on 2026-12-30, at most. */
+    private const REFUSED_AFTER = 10;
+
     private const STATUSES = ['canceled', 'failed', 'in_transit', 'paid', 'pending'];
 
     public function __construct(private Library $library, private Events $events, private Balance $balance, private Treasury $treasury, private TreasuryFlows $flows) {}
@@ -52,6 +55,9 @@ final readonly class Payouts implements Deadlines, Endpoints
         }
         $account = $request->account();
         $currency = is_string($given['currency'] ?? null) ? strtolower($given['currency']) : '';
+        if (! isset($given['destination']) && $amount > $this->balance->in($currency, 'available', $account, $balance)) {
+            throw StripeError::tooLittleBalance(); // Before it looks for a bank account. Checked in Stripe test mode on 2026-12-31.
+        }
         $bank = $this->bank(is_string($given['destination'] ?? null) ? $given['destination'] : null, $currency, $account);
         if (($given['method'] ?? null) === 'instant' && $bank->kind === 'card' && ! in_array('instant', $bank->map('available_payout_methods'), true)) {
             throw StripeError::rule('This card takes no Instant Payouts.', code: 'instant_payouts_unsupported'); // Checked in Stripe test mode on 2026-12-30.
@@ -114,7 +120,7 @@ final readonly class Payouts implements Deadlines, Endpoints
             'type' => $bank->kind,
         ]));
         $payout->values = $own + $payout->values;
-        $this->balance->add((string) $payout->text('balance_transaction'), 'payout', $payout->id, -$amount, $currency, $payout->text('description'), $account, true, balance: $payout->text('_balance') ?? Balance::PAYMENTS);
+        $this->balance->add((string) $payout->text('balance_transaction'), 'payout', $payout->id, -$amount, $currency, $payout->text('description'), $account, $amount > 0, balance: $payout->text('_balance') ?? Balance::PAYMENTS);
         $this->events->record('payout.created', $payout);
 
         return $payout;
@@ -291,7 +297,7 @@ final readonly class Payouts implements Deadlines, Endpoints
         if ($payout->text('status') === 'paid' && $this->target($payout) !== null) {
             throw new StripeFakeException("The payout {$id} is in its financial account already, so it cannot fail any more.");
         }
-        if (ExternalAccounts::one($this->library, (string) $payout->text('destination'), $payout->account)?->kind === 'card') {
+        if ($payout->text('status') !== 'paid') {
             $this->change($payout, 'payout.updated', ['trace_id' => ['status' => 'unsupported', 'value' => null]] + $payout->values); // Checked in Stripe test mode on 2026-12-30.
         }
         $this->bringBack($payout, 'payout_failure');
@@ -310,7 +316,8 @@ final readonly class Payouts implements Deadlines, Endpoints
     private function bringBack(Record $payout, string $type): void
     {
         $payout->values['failure_balance_transaction'] = Id::make('txn');
-        $this->balance->add((string) $payout->text('failure_balance_transaction'), $type, $payout->id, $payout->number('amount'), (string) $payout->text('currency'), $payout->text('description'), $payout->account, true, balance: $payout->text('_balance') ?? Balance::PAYMENTS);
+        $description = $payout->text('description');
+        $this->balance->add((string) $payout->text('failure_balance_transaction'), $type, $payout->id, $payout->number('amount'), (string) $payout->text('currency'), 'REFUND FOR PAYOUT'.($description === null ? '' : " ({$description})"), $payout->account, true, balance: $payout->text('_balance') ?? Balance::PAYMENTS);
     }
 
     /** @param  array<string, mixed>  $values */
@@ -338,8 +345,10 @@ final readonly class Payouts implements Deadlines, Endpoints
     /** The money arrives on the day that Stripe expects. That of an automatic payout takes six minutes in test mode, and some days in live mode. */
     public function deadlines(): array
     {
+        $isRefused = fn (Record $payout): bool => ExternalAccounts::one($this->library, (string) $payout->text('destination'), $payout->account)?->text('_failure') !== null;
+
         return array_values(array_map(
-            fn (Record $payout): array => [$payout->is('automatic') ? $payout->created + 360 : $payout->number('arrival_date'), fn () => $this->arrive($payout->id)],
+            fn (Record $payout): array => [$payout->is('automatic') ? $payout->created + 360 : ($isRefused($payout) ? $payout->created + self::REFUSED_AFTER : $payout->number('arrival_date')), fn () => $this->arrive($payout->id)],
             array_filter($this->library->everywhere('payout'), fn (Record $payout): bool => in_array($payout->text('status'), ['pending', 'in_transit'], true)),
         ));
     }

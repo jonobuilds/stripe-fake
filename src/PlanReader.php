@@ -306,9 +306,6 @@ final readonly class PlanReader
         if ($subscription->status === 'incomplete') {
             throw StripeError::firstPaymentIsOpen();
         }
-        if ($subscription->status === 'unpaid') { // The account used for the comparison has none.
-            throw $params->unsupported('a trial for a subscription that is unpaid');
-        }
 
         return [$isInTrial && $end === $subscription->trialEnd ? null : $end, false];
     }

@@ -189,6 +189,11 @@ final class StripeError extends Exception
         return self::belowV2(400, 'cross_border_connected_account_creation_not_allowed', $message, ['doc_url' => 'https://support.stripe.com/contact', 'user_message' => $message]);
     }
 
+    public static function refusedCountry(string $country, string $param): self
+    {
+        return self::rule("Country '{$country}' is unknown. Try using a 2-character alphanumeric country code instead, such as 'US', 'EG', or 'GB'.", $param);
+    }
+
     /** Checked in Stripe test mode on 2026-12-30. */
     public static function unsupportedCountry(string $country): self
     {
@@ -273,6 +278,12 @@ final class StripeError extends Exception
     public static function noSuch(int $status, string $kind, string $id, ?string $param): self
     {
         return self::invalidRequest($status, 'resource_missing', "No such {$kind}: '{$id}'.", $param)->stored(ErrorStorage::Undocumented);
+    }
+
+    /** Checked in Stripe test mode on 2026-12-30. */
+    public static function noSuchCapability(string $name): self
+    {
+        return self::invalidRequest(404, null, "There is no capability '{$name}'.", 'capability')->stored(ErrorStorage::Undocumented);
     }
 
     /** Checked in Stripe test mode on 2026-12-30. */
@@ -970,7 +981,7 @@ final class StripeError extends Exception
     /** What an API key sees of an account that is not connected to it. Checked in Stripe test mode on 2026-12-28. */
     public static function noAccessTo(string $account): self
     {
-        return self::invalidRequest(403, 'account_invalid', "Your API key has no access to the account '{$account}', or it does not exist.")->stored(ErrorStorage::Undocumented);
+        return (new self(403, ['type' => 'api_error', 'code' => 'account_invalid', 'message' => "Your API key has no access to the account '{$account}', or it does not exist."]))->stored(ErrorStorage::Undocumented);
     }
 
     /**

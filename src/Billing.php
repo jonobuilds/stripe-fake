@@ -253,6 +253,23 @@ final class Billing
         return array_filter($this->subscriptions, fn (Subscription $subscription): bool => $subscription->account === $account);
     }
 
+    /**
+     * The subscription of the customer whose period ends first. Another invoice shows its period too. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/invoices/object#invoice_object-period_end
+     */
+    public function nextToRenew(Customer $customer): ?Subscription
+    {
+        $next = null;
+        foreach ($this->subscriptions($customer->account) as $subscription) {
+            if ($subscription->customer === $customer->id && ! $subscription->hasEnded() && ($next === null || $subscription->periodEnd < $next->periodEnd)) {
+                $next = $subscription;
+            }
+        }
+
+        return $next;
+    }
+
     /** @return array<string, Invoice> By ID, oldest first. */
     public function invoices(?string $account): array
     {

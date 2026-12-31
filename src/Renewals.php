@@ -305,10 +305,10 @@ final readonly class Renewals
     /** @param  'canceled'|'past_due'|'unpaid'  $status */
     private function endUnpaid(Subscription $subscription, string $status): void
     {
-        $this->billing->stopCollecting($subscription);
 
         $before = clone $subscription;
         if ($status === 'canceled') {
+            $this->billing->stopCollecting($subscription);
             $subscription->endUnpaid();
             $this->events->record('customer.subscription.deleted', $subscription);
             $this->billing->tellSchedule($subscription);

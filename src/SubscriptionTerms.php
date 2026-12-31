@@ -165,6 +165,9 @@ final readonly class SubscriptionTerms
     public function share(Subscription $subscription, Parameters $params): void
     {
         $subscription->shared = SharedRevenue::read($params->given('application_fee_percent', 'on_behalf_of', 'transfer_data'), $this->accounts, $subscription->account, $subscription->shared);
+        if ($params->has('on_behalf_of')) {
+            $subscription->issuer = ConnectTerms::issuer($subscription->shared->onBehalfOf);
+        }
     }
 
     /** @link https://docs.stripe.com/billing/collection-method */

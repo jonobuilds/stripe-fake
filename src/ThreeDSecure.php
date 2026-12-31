@@ -19,6 +19,16 @@ final class ThreeDSecure
     /** Nobody asked, or the customer did not pass. */
     public const NOT_VOUCHED = '07';
 
+    /** What a charge says when nobody asked the customer. Checked in Stripe test mode on 2026-12-30, for Visa, Mastercard and American Express. */
+    public static function indicator(string $brand, bool $isOffSession): ?string
+    {
+        return match ($brand) {
+            'visa' => $isOffSession ? '02' : self::NOT_VOUCHED,
+            'mastercard' => '00',
+            default => null,
+        };
+    }
+
     /** @return array<string, string|null> */
     public static function details(bool $isPassed): array
     {

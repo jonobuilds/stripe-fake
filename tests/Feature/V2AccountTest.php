@@ -577,7 +577,7 @@ describe('one account in v1 and v2', function () {
     });
 
     it('uses an account made with v1 below v2', function () {
-        $id = stripe()->accounts->create(['type' => 'custom', 'country' => 'GB', 'email' => 'sam@example.com', 'business_type' => 'individual', 'individual' => ['first_name' => 'Sam'], 'capabilities' => ['transfers' => ['requested' => true]], 'metadata' => ['a' => '1']])->id;
+        $id = stripe()->accounts->create(['type' => 'custom', 'country' => 'GB', 'email' => 'sam@example.com', 'business_type' => 'individual', 'individual' => ['first_name' => 'Sam'], 'capabilities' => ['transfers' => ['requested' => true]], 'tos_acceptance' => ['service_agreement' => 'recipient'], 'metadata' => ['a' => '1']])->id;
         $account = belowV2('get', "/v2/core/accounts/{$id}?".http_build_query(['include' => ALL_OF_ACCOUNT]));
 
         expect($account)->toMatchArray(['applied_configurations' => ['recipient'], 'contact_email' => 'sam@example.com', 'dashboard' => 'none', 'metadata' => ['a' => '1']])

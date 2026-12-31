@@ -170,6 +170,9 @@ final class Invoice
     /** @var array<string, mixed>|null The bank transfer that can pay it. */
     public ?array $bankTransfer = null;
 
+    /** @var array{type: string, account?: string} Who sends it. */
+    public array $issuer;
+
     /** Whether a payment by acss_debit was tried without the ID of its mandate. */
     public bool $missedMandate = false;
 
@@ -187,6 +190,7 @@ final class Invoice
         ?int $created = null,
     ) {
         $this->terms = $subscription === null ? new ConnectTerms : $subscription->shared->terms();
+        $this->issuer = $subscription->issuer ?? ['type' => 'self'];
         $this->id = Id::make('in');
         $this->paymentId = Id::make('inpay');
         $this->created = $created ?? $subscription?->now() ?? $customer->now();
@@ -295,13 +299,14 @@ final class Invoice
     }
 
     /**
-     * What it says about the payment. The percentages of a subscription count for its periods only, and a fee of the invoice itself comes first.
+     * What it says about the payment. The percentages of a subscription count for each of its invoices, also for one that the application
+     * makes, and what the invoice itself says comes first. Checked in Stripe test mode on 2026-12-30.
      *
      * @link https://docs.stripe.com/connect/subscriptions#calculate-fee-percent
      */
     public function connectTerms(): ConnectTerms
     {
-        $shared = in_array($this->reason, ['subscription_create', 'subscription_cycle', 'upcoming'], true) ? $this->subscription?->shared : null;
+        $shared = $this->subscription?->shared;
         $due = max(0, $this->amountDue());
         $fee = $this->terms->fee ?? SharedRevenue::part($due, $shared?->feePercent);
 
@@ -309,7 +314,7 @@ final class Invoice
             $fee === null ? null : min($fee, $due),
             $this->terms->onBehalfOf,
             $this->terms->destination,
-            $this->terms->amount ?? SharedRevenue::part($due, $shared?->amountPercent),
+            $this->terms->amount ?? ($this->terms->fee === null ? SharedRevenue::part($due, $shared?->amountPercent) : null),
         );
     }
 
@@ -323,9 +328,12 @@ final class Invoice
      *
      * @param  list<InvoiceLine>  $lines
      */
-    public static function manual(Customer $customer, string $currency, array $lines, ?Subscription $subscription): self
+    public static function manual(Customer $customer, string $currency, array $lines, ?Subscription $subscription, ?Subscription $next = null): self
     {
         $invoice = new self($subscription, $customer, 'manual', $currency, $lines, $subscription?->periodStart);
+        if ($subscription === null && $next !== null) {
+            $invoice->period = ['start' => $next->periodStart, 'end' => $next->periodEnd];
+        }
         // Items of a subscription bring its period with them.
         foreach ($lines as $line) {
             $of = $line->item instanceof InvoiceItem ? $line->item->subscription : null;
@@ -889,7 +897,7 @@ final class Invoice
             'total_discount_amounts' => $discounts,
             'total_excluding_tax' => $total - $sums->tax(),
             'webhooks_delivered_at' => $this->isPreview ? null : $this->created,
-            'application_fee_amount' => $terms->fee,
+            'application_fee_amount' => $this->terms->fee ?? $terms->fee, // Also when it is more than the total. Checked in Stripe test mode on 2026-12-31.
             'charge' => $this->isPaidElsewhere ? null : $this->payment?->latestCharge?->id,
             'discount' => count($this->discounts) === 1 ? $this->discounts[0]->toArray($version) : null, // Null with several. Checked in Stripe test mode on 2026-12-29.
             // https://docs.stripe.com/api/invoices/object?api-version=2024-06-20#invoice_object-subscription_proration_date
@@ -907,7 +915,7 @@ final class Invoice
             ...($this->givenUpFor === null || $this->status !== 'uncollectible' ? [] : ['status_details' => ['uncollectible' => ['reason' => $this->givenUpFor]]]),
             'automatically_finalizes_at' => $isDraft && ! $this->isPreview ? $this->nextAttemptAt : null,
             'customer_account' => null,
-            'issuer' => $this->subscription->issuer ?? ['type' => 'self'],
+            'issuer' => $this->issuer,
             'parent' => $this->quote !== null ? ['quote_details' => ['quote' => $this->quote], 'subscription_details' => null, 'type' => 'quote_details'] : ($this->subscription === null || $this->isApart ? null : [
                 'quote_details' => null,
                 'subscription_details' => ['metadata' => (object) $this->subscriptionMetadata, 'subscription' => $this->subscription->id, ...($this->prorationDate !== null ? ['subscription_proration_date' => $this->prorationDate] : [])],

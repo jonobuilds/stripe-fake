@@ -42,6 +42,12 @@ final readonly class AutomaticTax
         return new self($this->tax, $this->tax->place($shipping, 'shipping_destination') ?? $this->tax->place($billing, 'billing_address'), $exempt, liable: $this->liable);
     }
 
+    /** @param  string|null  $account  Your own account when null. */
+    public function isOwedBy(?string $account): bool
+    {
+        return $this->liable === $account;
+    }
+
     /** @param  string|null  $liable  The connected account that owes the tax from now on. */
     public function owedBy(?string $liable): self
     {

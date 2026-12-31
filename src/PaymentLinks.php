@@ -28,7 +28,7 @@ final readonly class PaymentLinks implements Endpoints
 
     private Resource $links;
 
-    public function __construct(private Library $library, Events $events, private BasketReader $reader, private ShippingRates $shipping, private Checkout $checkout, private TaxRates $taxRates)
+    public function __construct(private Library $library, Events $events, private BasketReader $reader, private ShippingRates $shipping, private Checkout $checkout, private TaxRates $taxRates, private Accounts $accounts)
     {
         $this->links = new Resource(
             $library, $events, 'payment_link', self::PATH, 'plink', 'payment_link',
@@ -174,6 +174,10 @@ final readonly class PaymentLinks implements Endpoints
         $tax?->ensureFits($basket->items(), []); // Checked in Stripe test mode on 2026-12-29.
         $shipping = $this->shipping->read($given['shipping_options'] ?? null, $request->account(), $basket->currency());
         $tax?->ensureFitsShipping($shipping, $basket->currency());
+        $this->ensureShares($given, $basket, $request->account());
+        if ($basket->isRecurring()) {
+            ConnectTerms::ensureOwesTax(ConnectTerms::issuer(is_string($given['on_behalf_of'] ?? null) ? $given['on_behalf_of'] : null), $tax);
+        }
         ChargeLimits::ensureLink($basket->total(), $basket->currency()); // Also for a subscription, unlike in Checkout. Checked in Stripe test mode on 2026-12-29.
 
         return [
@@ -192,13 +196,14 @@ final readonly class PaymentLinks implements Endpoints
             'invoice_creation' => self::invoiceCreation($given['invoice_creation'] ?? null),
             'line_items' => $basket->list($this->library, self::PATH."/{$id}/line_items"),
             'metadata' => $given['metadata'] ?? [],
+            'payment_intent_data' => self::paymentData($given),
             ...(isset($given['name_collection']) ? ['name_collection' => PageSettings::names($given['name_collection'])] : []),
             'payment_method_collection' => $given['payment_method_collection'] ?? ($basket->isRecurring() ? 'always' : 'if_required'),
             'phone_number_collection' => $given['phone_number_collection'] ?? ['enabled' => false],
             'restrictions' => self::restrictions($given['restrictions'] ?? null),
             'shipping_options' => self::shippingOptions($shipping, $basket->currency()),
             'submit_type' => $given['submit_type'] ?? 'auto',
-            'subscription_data' => self::subscriptionData($given['subscription_data'] ?? null, $basket->isRecurring()),
+            'subscription_data' => self::subscriptionData($given['subscription_data'] ?? null, $basket->isRecurring(), of: is_string($given['on_behalf_of'] ?? null) ? $given['on_behalf_of'] : null),
             'tax_id_collection' => self::taxIds($given['tax_id_collection'] ?? null),
             'url' => 'https://buy.stripe.com/test_'.bin2hex(random_bytes(9)),
             '_isPlan' => $basket->isRecurring(),
@@ -318,7 +323,7 @@ final readonly class PaymentLinks implements Endpoints
      * @param  array<array-key, mixed>  $before
      * @return array<array-key, mixed>|null
      */
-    private static function subscriptionData(mixed $given, bool $isPlan, array $before = []): ?array
+    private static function subscriptionData(mixed $given, bool $isPlan, array $before = [], ?string $of = null): ?array
     {
         if (! $isPlan) {
             return $given === null ? null : throw StripeError::rule('Only a link with a recurring price takes subscription_data.', 'subscription_data');
@@ -329,8 +334,61 @@ final readonly class PaymentLinks implements Endpoints
         }
 
         return Input::mergeInside($before === [] ? [
-            'invoice_settings' => ['issuer' => ['type' => 'self']],
+            'description' => null,
+            'invoice_settings' => ['issuer' => ConnectTerms::issuer($of)],
+            'metadata' => [],
+            'trial_period_days' => null,
             'trial_settings' => ['end_behavior' => ['missing_payment_method' => 'create_invoice']],
         ] : $before, $given);
+    }
+
+    /**
+     * Null, unless the link says something about the payment or passes its money on. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @param  array<string, mixed>  $given
+     * @return array<array-key, mixed>|null
+     */
+    private static function paymentData(array $given): ?array
+    {
+        $data = is_array($given['payment_intent_data'] ?? null) ? $given['payment_intent_data'] : null;
+
+        return $data === null && ! isset($given['transfer_data']) ? null : ($data ?? []) + ['description' => null, 'metadata' => []];
+    }
+
+    /**
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/payment-link/create#create_payment_link-application_fee_amount
+     *
+     * @param  array<string, mixed>  $given
+     */
+    private function ensureShares(array $given, Basket $basket, ?string $account): void
+    {
+        $passedOn = is_array($given['transfer_data'] ?? null) ? $given['transfer_data'] : [];
+        [$right, $wrong] = $basket->isRecurring() ? ['application_fee_percent', 'application_fee_amount'] : ['application_fee_amount', 'application_fee_percent'];
+        if (isset($given[$wrong])) {
+            throw StripeError::refusedValue("This link takes {$right} instead of {$wrong}.", $wrong);
+        }
+        if (isset($passedOn['amount']) && $basket->isRecurring()) {
+            throw StripeError::refusedValue('A link with a recurring price takes application_fee_percent instead of transfer_data[amount].', 'transfer_data[amount]');
+        }
+        if (isset($given[$right], $passedOn['amount'])) {
+            throw StripeError::refusedValue('A link takes a fee or transfer_data[amount], not both.');
+        }
+        if (isset($given[$right]) && $account === null && ! isset($passedOn['destination'])) {
+            throw StripeError::refusedValue("{$right} needs a connected account: send transfer_data[destination].", 'transfer_data');
+        }
+        if (is_int($given['application_fee_amount'] ?? null) && $given['application_fee_amount'] < 0) {
+            throw StripeError::rule('application_fee_amount has to be positive.', code: 'invalid_positive_amount');
+        }
+        SharedRevenue::percent($given['application_fee_percent'] ?? null, 'application_fee_percent');
+        foreach (['transfer_data[destination]' => $passedOn['destination'] ?? null, 'on_behalf_of' => $given['on_behalf_of'] ?? null] as $param => $id) {
+            if (is_string($id)) {
+                $this->accounts->ensureExists($id, $param === 'on_behalf_of' ? $param : 'destination', $param);
+            }
+        }
+        if (is_int($passedOn['amount'] ?? null) && $passedOn['amount'] > $basket->total()) {
+            throw StripeError::rule('transfer_data[amount] cannot be more than the total of the link.');
+        }
     }
 }

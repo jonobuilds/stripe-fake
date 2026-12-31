@@ -122,6 +122,8 @@ final class Charge
     /** Why the saved card was used without the customer. Null for every other payment. */
     private readonly ?string $credentialUsage;
 
+    private readonly bool $isOffSession;
+
     /** @var array<string, string|null>|null What the bank of the customer said about them, when it asked. */
     private readonly ?array $authentication;
 
@@ -173,6 +175,7 @@ final class Charge
             $payment->invoice?->subscription === null => 'unscheduled',
             default => 'recurring',
         };
+        $this->isOffSession = ($payment->isOffSession && $payment->invoice === null) || $this->credentialUsage === 'recurring';
         $this->authentication = $payment->isAuthenticated && $card->type() === PaymentTypes::CARD ? [...ThreeDSecure::details(isPassed: true), 'exemption_indicator' => null] : null;
         $this->description = $payment->description;
         $this->receiptEmail = $payment->receiptEmail;
@@ -590,12 +593,7 @@ final class Charge
             'three_d_secure' => $this->authentication,
             'wallet' => $this->card->inWallet(),
             'authorization_code' => $this->failure === null ? '123456' : null,
-            'electronic_commerce_indicator' => match (true) { // Without authentication each network has its own. Checked in Stripe test mode on 2026-12-30.
-                $this->authentication !== null => ThreeDSecure::VOUCHED,
-                $brand === 'visa' => ThreeDSecure::NOT_VOUCHED,
-                $brand === 'mastercard' => '00',
-                default => null,
-            },
+            'electronic_commerce_indicator' => $this->authentication === null ? ThreeDSecure::indicator($brand, $this->isOffSession) : ThreeDSecure::VOUCHED,
             'network_transaction_id' => '123456789012345',
             'regulated_status' => 'unregulated',
             'transaction_link_id' => null,

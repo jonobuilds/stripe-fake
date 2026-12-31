@@ -84,6 +84,12 @@ final class OpenApi
             unset($object['device_type'], $object['serial_number']);
         }
 
+        if ($schema === 'account' && ($object['settings']['sepa_debit_payments'] ?? null) === []) { // An empty object, which older releases of stripe-php turn into a list.
+            $object['settings']['sepa_debit_payments'] = (object) [];
+        }
+        if ($schema === 'account' && Version::isBefore('2023-10-16') && array_key_exists('display_name', $object['settings']['bacs_debit_payments'] ?? []) && $object['settings']['bacs_debit_payments']['display_name'] === null) {
+            unset($object['settings']['bacs_debit_payments']['display_name']); // Stripe shows null, which this specification does not allow. Checked in Stripe test mode on 2026-12-31.
+        }
         if (in_array($schema, ['payment_record', 'payment_attempt_record'], true)) { // Stripe shows both, although the specification has no words for them. Checked in Stripe test mode on 2026-12-30.
             $object['processor_details'] = ($object['processor_details']['type'] ?? null) === 'stripe' ? ['type' => 'custom'] : $object['processor_details'];
             if (is_array($object['shipping_details'] ?? null)) {

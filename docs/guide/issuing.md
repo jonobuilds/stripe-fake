@@ -128,6 +128,8 @@ Some programs need the name of a person, and when they accepted the terms for au
 $stripe->checksCardholders();
 ```
 
+A new cardholder is `under_review` for a few seconds first, as at Stripe. Let time pass with `$stripe->timePasses('10 seconds')` to see what is missing in the `issuing_cardholder.updated` event.
+
 ### Fraud challenges <Badge type="info" text="Since 0.14.0" />
 
 After `challengesFraud`, a purchase with a high risk is declined, and Stripe asks the cardholder in a text message. Give the risk with `risk_assessment` in the test helper, and answer for the cardholder with `testHelpers->issuing->authorizations->respond()`. A cardholder without a phone number in a country that Stripe can reach gets no message.

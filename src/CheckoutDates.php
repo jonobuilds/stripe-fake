@@ -205,13 +205,16 @@ final readonly class CheckoutDates
      * @param  array<string, mixed>  $data
      * @return array{type: string, account?: string}
      */
-    private static function issuer(array $data): array
+    public static function issuer(array $data): array
     {
         $settings = is_array($data['invoice_settings'] ?? null) ? $data['invoice_settings'] : [];
         foreach (array_keys(array_diff_key($settings, ['issuer' => 1])) as $name) {
             throw UnsupportedRequest::detail('POST', self::PATH, "the subscription_data[invoice_settings][{$name}] parameter");
         }
-        $issuer = is_array($settings['issuer'] ?? null) ? $settings['issuer'] : [];
+        if (! is_array($settings['issuer'] ?? null)) {
+            return ConnectTerms::issuer(is_string($data['on_behalf_of'] ?? null) ? $data['on_behalf_of'] : null);
+        }
+        $issuer = $settings['issuer'];
 
         return ['type' => ($issuer['type'] ?? null) === 'account' ? 'account' : 'self'] + (is_string($issuer['account'] ?? null) ? ['account' => $issuer['account']] : []);
     }

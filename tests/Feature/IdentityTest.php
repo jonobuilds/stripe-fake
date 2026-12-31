@@ -174,7 +174,7 @@ it('has pictures of the document and the face', function (): void {
 it('knows who a session is about', function (): void {
     $fake = StripeFake::install();
     $stripe = new StripeClient('sk_test_123');
-    $account = $stripe->accounts->create(['type' => 'custom', 'country' => 'US', 'business_type' => 'company'])->id;
+    $account = $stripe->accounts->create(['type' => 'custom', 'country' => 'US', 'business_type' => 'company', 'capabilities' => ['transfers' => ['requested' => true]]])->id;
     $person = $stripe->accounts->createPerson($account, ['first_name' => 'Ada'])->id;
     $sessions = $stripe->identity->verificationSessions;
 

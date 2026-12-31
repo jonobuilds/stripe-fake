@@ -71,6 +71,18 @@ final readonly class Onboarding
         return $this->isOnlyPaid($account) ? $account->is('is_checked') : $this->library->onAnyAccount('account', $account->id)?->is('details_submitted') === true;
     }
 
+    /** Whether a test or Stripe asks for more than an account of its kind gives. */
+    public function isAskedAgain(Record $account): bool
+    {
+        return $account->kind === CoreAccounts::KIND || $account->map('is_missing') !== [];
+    }
+
+    /** Whether the owner has yet to say where their money goes. Stripe asks for it on the page also when the platform asked for no capability. */
+    public function hasNoBank(Record $account): bool
+    {
+        return $this->hasBanks($account) && ! $this->isSubmitted($account) && $this->banks($account) === [];
+    }
+
     /** @return list<string> What Stripe still needs, as /v1 names it. */
     public function due(Record $account): array
     {
