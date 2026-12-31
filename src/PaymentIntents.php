@@ -73,6 +73,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         private readonly CashBalances $cash,
         private readonly SharedPaymentTokens $sharedTokens,
         private readonly Delays $delays,
+        private readonly Radar $radar,
         public readonly OutcomeQueue $confirmations = new OutcomeQueue,
         public readonly OutcomeQueue $captures = new OutcomeQueue,
     ) {}
@@ -602,6 +603,14 @@ final class PaymentIntents implements Deadlines, Endpoints
         $this->vault->ensureUsable($payment->paymentMethod);
         $this->ensureCardFeatures($payment);
         $method = $this->cardFor($payment);
+        if ($method->type() === PaymentTypes::CARD) {
+            $payment->assessment = $this->radar->assess($payment, $method);
+            if ($payment->assessment->isBlocked()) {
+                $this->block($payment, $method);
+
+                return;
+            }
+        }
         $method->isApproved = true;
         if ($method->type() === 'payto') {
             $payment->status === 'processing' || $this->sendByPayTo($payment, $method);
@@ -626,6 +635,53 @@ final class PaymentIntents implements Deadlines, Endpoints
         if ($payment->captureFor($method->type()) !== 'manual') {
             $this->take($payment);
         }
+    }
+
+    /** Radar stops a payment like the bank does for a card that it takes for stolen. Checked in Stripe test mode on 2026-12-30. */
+    private function block(PaymentIntent $payment, PaymentMethod $card): void
+    {
+        $this->vault->wasDeclined($payment->paymentMethod);
+        $payment->decline(CardDecline::error($payment->assessment?->declineCode() ?? 'fraudulent'), $card);
+    }
+
+    /** Whether a rule of Radar would stop a payment on a page, before anything of it is there. */
+    public function wouldBlock(PaymentIntent $payment, PaymentMethod $card): bool
+    {
+        return $card->type() === PaymentTypes::CARD && $this->radar->assess($payment, $card)->isBlocked();
+    }
+
+    /** The customer tries to pay on a page, and Radar stops it. */
+    public function blockOnPage(PaymentIntent $payment): void
+    {
+        $card = $this->cardFor($payment);
+        $payment->assessment = $this->radar->assess($payment, $card);
+        $this->block($payment, $card);
+    }
+
+    /**
+     * What a rule of Radar changes about how a payment ends: it can ask the customer to authenticate, stop the payment before the bank is
+     * asked, or let one through that the built-in rule would stop.
+     *
+     * @param  bool  $isTyped  Whether someone else types in the card, so that nobody can authenticate.
+     */
+    private function underRules(PaymentIntent $payment, PaymentMethod $card, PlannedOutcome $planned, bool $isChosen, bool $isTyped): PlannedOutcome
+    {
+        $isStopped = ! $isChosen && $planned->outcome === Outcome::Declines && $planned->code === 'fraudulent' ? TestCards::rule($card->testCard) : null;
+        $isGood = in_array($planned->outcome, [Outcome::Succeeds, Outcome::SucceedsButLosesResponse], true);
+        // Nobody is there to authenticate when the customer is not. What Stripe does then is not documented.
+        if (($isGood || $isStopped !== null) && ! $payment->isOffSession && ! $isTyped && ! $payment->isAuthenticated && TestCards::is3ds($card->testCard) && $this->radar->asksToAuthenticate($payment, $card)) {
+            return new PlannedOutcome(Outcome::RequiresAction, plannedBy: $planned->plannedBy);
+        }
+        $payment->assessment = $this->radar->assess($payment, $card, $isStopped);
+        if ($payment->assessment->isBlocked() && $planned->outcome === Outcome::Declines && ! $payment->assessment->isAfterBank) {
+            return new PlannedOutcome(Outcome::Declines, $payment->assessment->declineCode(), $planned->plannedBy);
+        }
+        if ($isStopped !== null) {
+            return new PlannedOutcome(Outcome::Succeeds);
+        }
+        $payment->assessment = $payment->assessment->withoutRule(); // The bank decides, or succeed() asks again.
+
+        return $planned;
     }
 
     /** The customer agreed in the app of their bank, which then sends the money some seconds later. Checked in Stripe test mode on 2026-12-30. */
@@ -919,7 +975,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         $payment->lastPaymentError = null;
         $code = TestCards::decline($testCard);
         $planned = $code === null ? new PlannedOutcome(Outcome::Succeeds) : new PlannedOutcome(Outcome::Declines, $code);
-        $this->carryOut($payment, $planned, isChosen: true, isOffSession: false, isByStripe: false, returnUrl: null);
+        $this->carryOut($payment, $planned, isChosen: true, isOffSession: false, isByStripe: false, returnUrl: null, isTyped: true);
         $this->announce($payment);
     }
 
@@ -1100,7 +1156,7 @@ final class PaymentIntents implements Deadlines, Endpoints
      * @param  bool  $isByStripe  Without the customer, a payment that needs authentication fails. When Stripe itself collects an
      *                            invoice, it then waits for them all the same. Checked in Stripe test mode on 2026-12-28.
      */
-    private function carryOut(PaymentIntent $payment, PlannedOutcome $planned, bool $isChosen, bool $isOffSession, bool $isByStripe, ?string $returnUrl, bool $refusesAction = false): void
+    private function carryOut(PaymentIntent $payment, PlannedOutcome $planned, bool $isChosen, bool $isOffSession, bool $isByStripe, ?string $returnUrl, bool $refusesAction = false, bool $isTyped = false): void
     {
         $card = $this->cardFor($payment);
         $this->lastAttempted = $payment;
@@ -1116,6 +1172,10 @@ final class PaymentIntents implements Deadlines, Endpoints
             return;
         }
         $payment->isUnattended = $isOffSession && $isByStripe && $payment->invoice !== null;
+        $payment->isOffSession = $isOffSession;
+        if ($card->type() === PaymentTypes::CARD) {
+            $planned = $this->underRules($payment, $card, $planned, $isChosen, $isTyped);
+        }
 
         // A card that has just been authenticated does not ask again, unless the test says so.
         $needsAuthentication = $planned->outcome === Outcome::RequiresAction && ($isChosen || ! $payment->isAuthenticated);

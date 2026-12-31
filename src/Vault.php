@@ -133,7 +133,10 @@ final class Vault
             $card->billingDetails = BillingDetails::ofTestCard($testCard);
         }
 
-        return $this->cards[$card->id] = $card;
+        $this->cards[$card->id] = $card;
+        $this->events->thin('payment_method.created', $card);
+
+        return $card;
     }
 
     /** A card whose number someone typed in on a reader. */

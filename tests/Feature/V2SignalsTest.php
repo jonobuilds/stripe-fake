@@ -3,7 +3,6 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 
 const IMPORTS_BELOW_V2 = '/v2/commerce/product_catalog/imports';
@@ -32,7 +31,7 @@ function eventsAboutBelowV2(string $id): array
     return array_reverse(array_column(array_filter(thinEvents('?limit=100')['data'], fn (array $event): bool => ($event['related_object']['id'] ?? null) === $id), 'type'));
 }
 
-// https://docs.stripe.com/api/v2/commerce/product-catalog-imports Not checked in Stripe test mode, except the error for an unknown ID on 2026-12-29.
+// https://docs.stripe.com/api/v2/commerce/product-catalog-imports The errors were checked in Stripe test mode on 2026-12-30. Stripe answers an evaluation there itself, always with a normal risk.
 describe('product catalogue imports below v2', function () {
     beforeEach(fn () => onlySince('2026-06-24'));
 
@@ -143,18 +142,18 @@ describe('claimable sandboxes below v2', function () {
     });
 });
 
-// https://docs.stripe.com/api/v2/signals/account-evaluations Not checked in Stripe test mode, except the error for an unknown ID on 2026-12-29.
+// https://docs.stripe.com/api/v2/signals/account-evaluations The errors were checked in Stripe test mode on 2026-12-30. Stripe answers an evaluation there itself, always with a normal risk.
 describe('account signals below v2', function () {
     beforeEach(fn () => onlySince('2026-12-16'));
 
     it('evaluates a customer', function () {
-        $customer = stripe()->customers->create()->id;
+        $about = ['contact_email' => 'sam@example.com', 'defaults' => ['profile' => ['business_url' => 'https://accessible.stripe.com']]];
         $evaluation = belowV2('post', '/v2/signals/account_evaluations', [
-            'account_details' => ['customer' => $customer], 'requested_signals' => ['user_multi_accounting', 'fraudulent_website'],
+            'account_details' => ['data' => $about], 'requested_signals' => ['user_multi_accounting', 'fraudulent_website'],
             'account_activity_details' => ['data' => ['type' => 'registration_attempt', 'registration_attempt' => ['client_details' => ['radar_session' => 'rse_123']]]],
         ]);
         $id = $evaluation['id'];
-        expect($evaluation)->toMatchArray(['account_details' => ['customer' => $customer], 'pending_signals' => ['user_multi_accounting', 'fraudulent_website'], 'requested_signals' => ['user_multi_accounting', 'fraudulent_website']])
+        expect($evaluation)->toMatchArray(['pending_signals' => ['user_multi_accounting', 'fraudulent_website'], 'requested_signals' => ['user_multi_accounting', 'fraudulent_website']])
             ->and($id)->toStartWith('acctevl_')
             ->and(belowV2('get', "/v2/signals/account_activities/{$evaluation['account_activity_details']['account_activity']}"))->toMatchArray(['type' => 'registration_attempt', 'account_evaluation' => $id]);
 
@@ -197,22 +196,36 @@ describe('account signals below v2', function () {
     });
 
     it('forgets an activity', function () {
-        $id = belowV2('post', '/v2/signals/account_activities', ['type' => 'login_decision', 'login_decision' => ['status' => 'blocked']])['id'];
+        $id = belowV2('post', '/v2/signals/account_activities', ['type' => 'login_decision', 'login_decision' => ['status' => 'blocked'], 'account_details' => ['customer' => customer()]])['id'];
 
         expect(belowV2('delete', "/v2/signals/account_activities/{$id}"))->toMatchArray(['id' => $id, 'deleted' => true])
             ->and(array_slice(errorBelowV2(fn () => belowV2('get', "/v2/signals/account_activities/{$id}")), 0, 2))->toBe([404, 'invalid_object_id']);
     });
 
-    it('refuses the details of another activity', function () {
-        $call = fn () => belowV2('post', '/v2/signals/account_activities', ['type' => 'login_decision', 'registration_decision' => ['status' => 'blocked']]);
+    // Checked in Stripe test mode on 2026-12-30.
+    it('refuses an activity as Stripe does', function (array $given, string $code, string $message) {
+        expect(errorBelowV2(fn () => belowV2('post', '/v2/signals/account_activities', $given)))->toBe([400, $code, $message]);
+    })->with([
+        'of another type' => [['type' => 'login_decision', 'registration_decision' => ['status' => 'blocked']], 'invalid_fields', "Some fields in the request were invalid: 'login_decision: login_decision must be provided when type is login_decision.'"],
+        'about nobody' => [['type' => 'login_decision', 'login_decision' => ['status' => 'blocked'], 'account_details' => new stdClass], 'invalid_account_details', 'Exactly one of account, customer or data must be provided within account_details.'],
+        'without account_details' => [['type' => 'login_decision', 'login_decision' => ['status' => 'blocked']], 'invalid_account_details', 'Exactly one of account, customer or data must be provided within account_details.'],
+    ]);
 
-        expect($call)->toThrow(UnsupportedRequest::class, 'login_decision');
-        StripeFake::finish();
-    });
+    it('refuses an evaluation that knows too little', function (array $about, array $signals, string $code, string $message) {
+        $about = array_map(fn (mixed $value): mixed => match ($value) {
+            'an account' => belowV2('post', '/v2/core/accounts', ['contact_email' => 'x@example.com'])['id'],
+            'a customer' => customer(),
+            default => $value,
+        }, $about);
+        $error = errorBelowV2(fn () => belowV2('post', '/v2/signals/account_evaluations', ['account_details' => $about, 'requested_signals' => $signals]));
 
-    it('refuses an activity about nobody', function () {
-        $call = fn () => belowV2('post', '/v2/signals/account_activities', ['type' => 'login_decision', 'login_decision' => ['status' => 'blocked'], 'account_details' => new stdClass]);
-
-        expect(array_slice(errorBelowV2($call), 0, 2))->toBe([400, 'invalid_account_details']);
-    });
+        expect($error[1])->toBe($code)->and($error[2])->toContain($message);
+    })->with([
+        'no signals' => [['customer' => 'a customer'], [], 'invalid_fields', 'requested_signals: Field must not be empty'],
+        'an unknown account' => [['account' => 'acct_nope'], ['fraudulent_website'], 'account_inaccessible', 'API Key does not have permission'],
+        'an account without a website' => [['account' => 'an account'], ['fraudulent_website'], 'invalid_fields', 'has no business URL. Set business_profile.url (v1) or defaults.profile.business_url (v2) on the account.'],
+        'a customer without a website' => [['customer' => 'a customer'], ['fraudulent_website'], 'missing_data_for_evaluation', 'does not have the required fields'],
+        'an account as a user' => [['account' => 'an account'], ['user_account_sharing'], 'missing_data_for_evaluation', 'does not have the required fields'],
+        'no activity' => [['customer' => 'a customer'], ['user_multi_accounting'], 'invalid_fields', 'account_activity_details.data.registration_attempt.client_details is required.'],
+    ]);
 });

@@ -250,3 +250,77 @@ it('reads meters and what was used in each hour', function () {
             ['customer_id' => $customer->id, 'size' => 'HOUR', 'start' => json_encode((float) $hour + 3600).'.0', 'used' => '5.0'],
         ]);
 })->skip(! Version::has('Billing\Meter'), 'Meters are newer than this version.');
+
+/** @link https://docs.stripe.com/api/payment-record/report-payment */
+function sellElsewhere(int $amount, string $customer): object
+{
+    return stripe()->paymentRecords->reportPayment([
+        'amount_requested' => ['value' => $amount, 'currency' => 'gbp'], 'initiated_at' => time(), 'outcome' => 'guaranteed', 'guaranteed' => ['guaranteed_at' => time()], 'customer_details' => ['customer' => $customer],
+        'payment_method_details' => ['type' => 'custom', 'custom' => ['display_name' => 'Cash']], 'processor_details' => ['type' => 'custom', 'custom' => ['payment_reference' => 'till-7']], 'metadata' => ['shop' => 'Leeds'],
+    ]);
+}
+
+// Which columns are empty was read in rows of Stripe test mode on 2026-12-30.
+it('has the records of payments, also of those that were made elsewhere', function () {
+    $customer = stripe()->customers->create(['email' => 'ada@example.com']);
+    sell(400); // Only a payment with a shared token has a record of its own.
+    $token = stripe()->request('post', '/v1/test_helpers/shared_payment/granted_tokens', ['payment_method' => 'pm_card_visa', 'usage_limits' => ['currency' => 'gbp', 'max_amount' => 5000, 'expires_at' => time() + 3600]], [])->id;
+    $sold = stripe()->paymentIntents->create(['amount' => 1000, 'currency' => 'gbp', 'confirm' => true, 'customer' => $customer->id, 'metadata' => ['order' => '7'], 'payment_method_data' => ['shared_payment_granted_token' => $token]]);
+    stripe()->refunds->create(['payment_intent' => $sold->id, 'amount' => 300]);
+    sellElsewhere(2500, $customer->id);
+    $charge = stripe()->charges->retrieve($sold->latest_charge);
+
+    expect(askSigma($this->fake, 'select reported_by, processor_type, processor_custom_payment_reference as reference, processor_stripe_charge as charge, amount_value, amount_refunded_value as refunded, amount_failed_currency as failed, payment_method_details_type as type, payment_method_details_card_last4 as last4, capture_method from payment_records order by amount_value'))->toBe([
+        ['reported_by' => 'stripe', 'processor_type' => 'stripe', 'reference' => '', 'charge' => $charge->id, 'amount_value' => '1000', 'refunded' => '300', 'failed' => '', 'type' => 'card', 'last4' => '4242', 'capture_method' => $sold->capture_method],
+        ['reported_by' => 'self', 'processor_type' => 'custom', 'reference' => 'till-7', 'charge' => '', 'amount_value' => '2500', 'refunded' => '', 'failed' => '', 'type' => 'custom', 'last4' => '', 'capture_method' => ''],
+    ])
+        ->and(askSigma($this->fake, 'select a.customer_details_id = r.customer_details_customer as is_same, a.is_latest_payment_attempt_record as is_latest from payment_attempt_records a join payment_records r on r.id = a.payment_record_id'))->toBe([['is_same' => 'true', 'is_latest' => 'true'], ['is_same' => 'true', 'is_latest' => 'true']])
+        ->and(askSigma($this->fake, 'select balance_transaction_id as id from payment_attempt_records_balance_transactions'))->toBe([['id' => $charge->balance_transaction]])
+        ->and(askSigma($this->fake, 'select m.key, m.value from payment_records_metadata m order by 1'))->toBe([['key' => 'order', 'value' => '7'], ['key' => 'shop', 'value' => 'Leeds']])
+        ->and(askSigma($this->fake, 'select key from payment_attempt_records_metadata order by 1'))->toBe([['key' => 'order'], ['key' => 'shop']])
+        ->and(askSigma($this->fake, 'select payment_record_scope as scope, gross_volume from gross_volume_by_customer_cohort order by 1'))->toBe([['scope' => 'with_payment_records', 'gross_volume' => '3500'], ['scope' => 'without_payment_records', 'gross_volume' => '1000']]);
+})->skip(fn (): bool => ! Version::has('PaymentRecord'), 'Payment records are newer than this version.');
+
+it('says what the rules of Radar decided', function () {
+    $block = $this->fake->hasRadarRule('Block if :amount_in_gbp: > 100');
+    $error = thrownBy(fn () => sell(20000));
+    sell(500);
+    thrownBy(fn () => sell(600, ['payment_method' => 'pm_card_radarBlock']));
+
+    expect(askSigma($this->fake, 'select action, rule_id, charge_id is not null as has_charge, payment_intent_id as payment, rule_override_by_allow_rule as overrides from rule_decisions order by rule_id'))->toEqualCanonicalizing([
+        ['action' => 'block', 'rule_id' => 'block_if_high_fraud_dispute_score', 'has_charge' => 'true', 'payment' => '', 'overrides' => 'false'],
+        ['action' => 'block', 'rule_id' => $block, 'has_charge' => 'true', 'payment' => '', 'overrides' => 'false'],
+    ])
+        ->and(askSigma($this->fake, 'select id from rule_decisions where charge_id = \''.$error->getError()->charge.'\''))->toBe([['id' => 'srd_'.substr($error->getError()->charge, 3)]]);
+});
+
+// The smallest unit of one currency for the smallest of another. Checked in Stripe test mode on 2026-12-30: 1.62687 yen for a cent.
+it('has the exchange rates of the test for each day', function () {
+    $this->fake->hasExchangeRate('usd', 'jpy', '160');
+    $this->fake->hasExchangeRate('usd', 'gbp', '0.8');
+
+    expect(askSigma($this->fake, "select buy_currency, exchange_rate from exchange_rate_daily_averages where sell_currency = 'usd' and date = date_trunc('day', now()) order by 1"))->toBe([
+        ['buy_currency' => 'gbp', 'exchange_rate' => '0.8'], ['buy_currency' => 'jpy', 'exchange_rate' => '1.6'], ['buy_currency' => 'usd', 'exchange_rate' => '1.0'],
+    ])
+        ->and(askSigma($this->fake, "select distinct cast(json_extract(buy_currency_exchange_rates, '$.gbp') as double) as rate from exchange_rates_from_usd"))->toBe([['rate' => '0.8']]);
+});
+
+it('has what Radar thought of payments elsewhere, and the pauses in schedules', function () {
+    if (! Version::has('Radar\\PaymentEvaluation')) {
+        $this->markTestSkipped('Payment evaluations are newer than this version.');
+    }
+    stripe()->radar->paymentEvaluations->create([
+        'customer_details' => ['email' => 'jenny@example.com'],
+        'payment_details' => ['amount' => 2000, 'currency' => 'gbp', 'payment_method_details' => ['payment_method' => 'pm_card_riskLevelHighest']],
+    ]);
+
+    expect(askSigma($this->fake, 'select recommended_action as action, fraudulent_payment_score as score, fraudulent_payment_risk_level as level, amount, customer_email as email from payment_evaluations'))
+        ->toBe([['action' => 'block', 'score' => '80.0', 'level' => 'highest', 'amount' => '2000', 'email' => 'jenny@example.com']]);
+
+    onlySince('2026-10-28.endive');
+    $subscription = subscribe();
+    stripe()->subscriptionSchedules->create(['from_subscription' => $subscription->id, 'pause_schedules' => [['pause' => ['pause_at' => ['type' => 'timestamp', 'timestamp' => $subscription->items->data[0]->current_period_end]]]]]);
+
+    expect(askSigma($this->fake, 'select pause_status, pause_invoicing_behavior as invoicing, pause_unused_time_from as unused, resume_status, resume_at from subscription_schedule_pause_schedules'))
+        ->toBe([['pause_status' => 'scheduled', 'invoicing' => 'pending_invoice_item', 'unused' => 'pause_at', 'resume_status' => '', 'resume_at' => '']]);
+});

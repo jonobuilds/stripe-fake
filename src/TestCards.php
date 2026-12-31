@@ -294,6 +294,14 @@ final class TestCards
         };
     }
 
+    /** The first digits of the number, which say what bank the card is from. Null for a card whose number is not known. */
+    public static function firstSix(string $name): ?string
+    {
+        $number = self::more()[$name][0] ?? array_search($name === 'pm_card_us' ? 'pm_card_visa' : $name, self::NUMBERS, true);
+
+        return is_string($number) || is_int($number) ? substr((string) $number, 0, 6) : null;
+    }
+
     /** @return array{string, string, string, string} Brand, last four digits, funding and country. */
     public static function details(string $name): array
     {

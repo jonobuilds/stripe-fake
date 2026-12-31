@@ -98,12 +98,14 @@ final class SigmaTables
         'money_management_received_credits' => 'v2.money_management.received_credit',
         'money_management_received_credits_preview' => 'v2.money_management.received_credit',
         'money_management_transaction_entries' => 'v2.money_management.transaction_entry',
+        'payment_attempt_records_metadata' => PaymentRecords::ATTEMPT,
         'payment_intents' => 'payment_intent',
         'payment_intents_metadata' => 'payment_intent',
         'payment_links' => 'payment_link',
         'payment_method_details' => 'charge',
         'payment_methods' => 'payment_method',
         'payment_methods_metadata' => 'payment_method',
+        'payment_records_metadata' => PaymentRecords::RECORD,
         'payment_reviews' => 'review',
         'plans' => 'price',
         'plans_metadata' => 'price',
@@ -282,14 +284,14 @@ final class SigmaTables
     ];
 
     /** What the tables of connected accounts call the account. */
-    private const OWNERS = ['_owning_merchant' => 1, 'account' => 1];
+    private const OWNERS = ['_owning_merchant' => 1, 'account' => 1, 'connected_account_id' => 1];
 
     private const BRANDS = ['amex' => 'American Express', 'diners' => 'Diners Club', 'discover' => 'Discover', 'jcb' => 'JCB', 'mastercard' => 'MasterCard', 'unionpay' => 'UnionPay', 'visa' => 'Visa'];
 
     /** @var array<string, list<array<string, mixed>>> */
     private array $found = [];
 
-    public function __construct(private readonly Library $library, private readonly ?string $account, private readonly string $merchant, private readonly SigmaTax $tax) {}
+    public function __construct(private readonly Library $library, private readonly ?string $account, private readonly string $merchant, private readonly SigmaTax $tax, private readonly ExchangeRateList $rates) {}
 
     /**
      * The rows of a table with these columns, by name.
@@ -303,7 +305,7 @@ final class SigmaTables
             return $this->account === null ? $this->ofConnected(substr($table, strlen('connected_account_')), $columns) : [];
         }
         $rows = [];
-        $found = str_starts_with($table, 'tax_transaction') ? $this->tax->rows($table) : (new SigmaRecords($this->all(...)))->rows($table);
+        $found = str_starts_with($table, 'tax_transaction') ? $this->tax->rows($table) : (new SigmaRecords($this->all(...), $this->rates))->rows($table);
         foreach ($found ?? (str_ends_with($table, '_metadata') ? $this->metadata($table, $columns) : $this->contents($table)) as $row) {
             $flat = self::flat($row);
             $values = [];
@@ -333,7 +335,7 @@ final class SigmaTables
     {
         $rows = [];
         foreach (array_keys($this->library->everywhere('account') + $this->library->everywhere(CoreAccounts::KIND)) as $account) {
-            foreach ((new self($this->library, $account, $this->merchant, $this->tax))->rows($table, array_diff_key($columns, self::OWNERS)) as $row) {
+            foreach ((new self($this->library, $account, $this->merchant, $this->tax, $this->rates))->rows($table, array_diff_key($columns, self::OWNERS)) as $row) {
                 $rows[] = array_replace(array_fill_keys(array_keys($columns), null), $row, array_intersect_key(array_fill_keys(array_keys(self::OWNERS), $account), $columns));
             }
         }
@@ -465,7 +467,12 @@ final class SigmaTables
             // When a session was completed is not in the API.
             $rows[] = $object instanceof Record && in_array($object->kind, ['billing.meter_hour', 'capture', 'subscription_item_change', 'usage_record', 'v2.money_management.financial_account'], true)
                 ? ['id' => $object->id] + $object->values
-                : Library::plain($object) + ($kind === 'checkout.session' && $object instanceof Record ? ['_completed_at' => $object->values['_completed'] ?? null] : []);
+                : Library::plain($object) + match (true) {
+                    ! $object instanceof Record => [],
+                    $kind === 'checkout.session' => ['_completed_at' => $object->values['_completed'] ?? null],
+                    in_array($kind, [PaymentRecords::RECORD, PaymentRecords::ATTEMPT], true) => array_filter($object->values, fn (string $name): bool => $name[0] === '_', ARRAY_FILTER_USE_KEY),
+                    default => [],
+                };
         }
 
         return $this->found[$kind] = $rows;

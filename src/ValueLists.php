@@ -7,7 +7,7 @@ namespace JonoBuilds\StripeFake;
 use Closure;
 
 /**
- * Lists of e-mail addresses, countries and so on, which the rules of Radar use. The fake carries out no rules.
+ * Lists of e-mail addresses, countries and so on, which the rules of Radar use.
  *
  * Checked in Stripe test mode on 2026-12-28.
  *
@@ -30,10 +30,23 @@ final readonly class ValueLists implements Endpoints
         'ip_address' => '/^[\d.]+$|^[\da-fA-F:]+$/',
     ];
 
-    public function __construct(private Library $library, private Events $events) {}
+    public function __construct(private Library $library, private Events $events, private DefaultLists $defaults) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
+    {
+        return array_map(fn (Closure $route): Closure => function (RecordedRequest $request, ApiVersion $version, string $id = '', string $other = '') use ($route): Response {
+            $this->defaults->open($request->account());
+            if ($request->method !== 'GET' && $this->library->record('radar.value_list', $id, $request->account())?->text('created_by') === 'Stripe') {
+                throw StripeError::rule('This list is one of those that Stripe made for its own rules. Only what is in it can change.', 'list');
+            }
+
+            return $route($request, $version, $id, $other);
+        }, $this->own());
+    }
+
+    /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
+    private function own(): array
     {
         return [
             ...(new Resource(
@@ -42,7 +55,7 @@ final readonly class ValueLists implements Endpoints
                     $this->ensureFree($given, null, $request->account());
                     $id = Id::make('rsl');
 
-                    return ['id' => $id, 'created_by' => 'API', 'item_type' => 'string', ...$given, 'list_items' => new Contents(fn (): array => $this->items($id, $request->account()), self::ITEMS."?value_list={$id}", hasTotal: false)];
+                    return ['id' => $id, 'created_by' => 'API', 'item_type' => 'string', ...$given, 'list_items' => new Contents(fn (): array => $this->defaults->items($id, $request->account()), self::ITEMS."?value_list={$id}", hasTotal: false)];
                 },
                 update: function (array $given, Record $list, RecordedRequest $request): array {
                     $this->ensureFree($given, $list, $request->account());
@@ -65,12 +78,6 @@ final readonly class ValueLists implements Endpoints
         ];
     }
 
-    /** @return array<string, Record> */
-    private function items(string $list, ?string $account): array
-    {
-        return array_filter($this->library->records('radar.value_list_item', $account), fn (Record $item): bool => $item->text('value_list') === $list);
-    }
-
     /** @param  array<string, mixed>  $list */
     private function holds(array $list, mixed $value): bool
     {
@@ -86,6 +93,9 @@ final readonly class ValueLists implements Endpoints
     /** @param  array<string, mixed>  $given */
     private function ensureFree(array $given, ?Record $list, ?string $account): void
     {
+        if (is_string($given['alias'] ?? null) && DefaultLists::isAlias($given['alias'])) {
+            throw StripeError::rule('Stripe has a list of its own with this alias.', 'alias');
+        }
         foreach (isset($given['alias']) ? $this->library->records('radar.value_list', $account) : [] as $other) {
             if ($other !== $list && $other->text('alias') === $given['alias']) {
                 throw StripeError::rule('Another list has this alias already.', 'alias');
@@ -106,7 +116,7 @@ final readonly class ValueLists implements Endpoints
         if (preg_match(self::PATTERNS[$type] ?? '/./', $value) !== 1) {
             throw StripeError::rule("The value does not fit a list of the type {$type}.", 'value');
         }
-        foreach ($this->items($id, $account) as $other) {
+        foreach ($this->defaults->items($id, $account) as $other) {
             if ($other->text('value') === $value) {
                 throw StripeError::rule('The list has this value already.', 'value');
             }

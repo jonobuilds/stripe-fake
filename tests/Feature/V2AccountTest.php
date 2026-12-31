@@ -136,8 +136,7 @@ describe('accounts below v2', function () {
 
         expect($account->toArray())->toMatchArray(['type' => 'none', 'country' => 'GB', 'default_currency' => 'gbp', 'email' => 'sam@example.com', 'capabilities' => ['card_payments' => 'inactive', 'transfers' => 'inactive']])
             ->and($account->controller->toArray())->toEqualCanonicalizing(['fees' => ['payer' => 'application'], 'is_controller' => true, 'losses' => ['payments' => 'stripe'], 'requirement_collection' => 'stripe', 'stripe_dashboard' => ['type' => 'none'], 'type' => 'application'])
-            ->and($account->requirements->currently_due)->toContain('tos_acceptance.date', 'tos_acceptance.ip', 'external_account')
-            ->and(thrownBy(fn () => stripe()->accounts->update($id, ['email' => 'x@example.com'])))->toBeInstanceOf(UnsupportedRequest::class);
+            ->and($account->requirements->currently_due)->toContain('tos_acceptance.date', 'tos_acceptance.ip', 'external_account');
 
         stripe()->accounts->createExternalAccount($id, ['external_account' => 'btok_gb']);
         expect(neededBelowV2(belowV2('get', "/v2/core/accounts/{$id}?include[0]=requirements")))->not->toContain('external_account');
@@ -197,32 +196,35 @@ describe('accounts below v2', function () {
             ->and(errorBelowV2(fn () => $make(['display_name' => 'Other'])))->toMatchArray([0 => 409, 1 => 'idempotency_error']);
     });
 
-    // It follows the documentation: https://docs.stripe.com/api/v2/core/accounts/reject Only the refusals were compared.
+    // https://docs.stripe.com/api/v2/core/accounts/reject Checked in Stripe test mode on 2026-12-30.
     it('is rejected, and taken back', function () {
-        $id = accountBelowV2()['id'];
+        $id = accountBelowV2(['dashboard' => 'none', 'defaults' => ['responsibilities' => ['fees_collector' => 'application', 'losses_collector' => 'application']]])['id'];
         $this->fake->connectedAccount($id)->finishesOnboarding();
         $reject = fn (string $reason): array => belowV2('post', "/v2/core/accounts/{$id}/reject", ['reason' => $reason, 'include' => ['configuration.merchant']]);
 
         expect(errorBelowV2(fn () => $reject('fraud'))[2])->toContain("'reason: Unrecognized enum value 'fraud', valid values are: credit, fraud_no_intent_to_fulfill,")
-            ->and(errorBelowV2(fn () => belowV2('post', "/v2/core/accounts/{$id}/unreject", [])))->toMatchArray([0 => 400, 1 => 'account_rejection_not_permitted']);
+            ->and(errorBelowV2(fn () => belowV2('post', "/v2/core/accounts/{$id}/unreject", [])))->toMatchArray([0 => 400, 1 => 'account_not_rejected_by_platform']);
 
         $rejected = $reject('fraud_other');
         expect($rejected['rejection'])->toBe(['platform_rejection' => ['reason' => 'fraud_other']])
-            ->and($rejected['configuration']['merchant']['capabilities']['card_payments'])->toBe(['status' => 'rejected', 'status_details' => [['code' => 'rejected_platform_fraud', 'resolution' => 'contact_stripe']]])
+            ->and($rejected['configuration']['merchant']['capabilities']['card_payments'])->toBe(['status' => 'rejected', 'status_details' => [['code' => 'rejected_platform_fraud', 'resolution' => 'no_resolution']]])
             ->and(stripe()->accounts->retrieve($id)->charges_enabled)->toBeFalse();
 
+        expect($reject('credit')['rejection'])->toBe(['platform_rejection' => ['reason' => 'credit']]);
         $back = belowV2('post', "/v2/core/accounts/{$id}/unreject", ['include' => ['configuration.merchant']]);
         expect($back['rejection'])->toBeNull()
             ->and($back['configuration']['merchant']['capabilities']['card_payments']['status'])->toBe('active')
             ->and($reject('terms_of_service')['configuration']['merchant']['capabilities']['card_payments']['status_details'][0]['code'])->toBe('rejected_platform_terms_of_service');
+
+        foreach ([accountBelowV2()['id'], belowV2('post', '/v2/core/accounts', ['contact_email' => 'jenny.rosen@example.com'])['id']] as $other) {
+            expect(errorBelowV2(fn () => belowV2('post', "/v2/core/accounts/{$other}/reject", ['reason' => 'other'])))->toMatchArray([0 => 400, 1 => 'account_rejection_not_permitted']);
+        }
     })->skip(fn (): bool => Version::isBefore('2026-12-16.endive'), 'Stripe has this from that version on.');
 
     it('names what it cannot do', function (array $given, string $name) {
         expect(fn () => belowV2('post', '/v2/core/accounts', $given))->toThrow(UnsupportedRequest::class, $name);
         StripeFake::finish();
     })->with([
-        'a test clock' => [['configuration' => ['customer' => ['test_clock' => 'clock_1']]], 'configuration.customer.test_clock'],
-        'a document' => [['identity' => ['individual' => ['documents' => ['passport' => ['files' => ['file_1'], 'type' => 'files']]]]], 'identity.individual.documents'],
         'a token of another test' => [['account_token' => 'accttok_test_1'], 'account_token'],
     ]);
 
@@ -394,6 +396,15 @@ describe('a change of an account below v2', function () {
         'who pays the fees' => [['defaults' => ['responsibilities' => ['fees_collector' => 'stripe', 'losses_collector' => 'stripe']]], "'defaults.responsibilities.fees_collector: You cannot change defaults.responsibilities.fees_collector via API once it has been set.'"],
     ]);
 
+    // Checked in Stripe test mode on 2026-12-30.
+    it('stays as it is for null instead of a section', function () {
+        $made = accountBelowV2();
+        $error = errorBelowV2(fn () => belowV2('post', "/v2/core/accounts/{$made['id']}", ['identity' => ['country' => null]]));
+
+        expect(belowV2('post', "/v2/core/accounts/{$made['id']}", ['configuration' => null, 'dashboard' => null, 'defaults' => null, 'identity' => null, 'include' => ALL_OF_ACCOUNT]))->toEqual($made)
+            ->and($error[2])->toContain("'identity.country: Cannot be reset by setting null.'");
+    })->skip(fn (): bool => version_compare(Stripe::VERSION, '20.0.0', '<'), 'That stripe-php leaves null out.');
+
     it('is refused for null instead of a configuration', function () {
         $id = accountBelowV2()['id'];
 
@@ -473,4 +484,153 @@ it('goes on with the next person when one is deleted between two pages', functio
 
     expect($page['data'][0]['id'])->toBe($ids[3])
         ->and(belowV2('get', $page['next_page_url'])['data'][0]['id'])->toBe($ids[1]);
+});
+
+// https://docs.stripe.com/connect/accounts-v2/migrate-integration Checked in Stripe test mode on 2026-12-30 with an account that was made below /v2.
+describe('one account in v1 and v2', function () {
+    beforeEach(fn () => onlySince('2025-12-15'));
+
+    it('changes an account made below v2 with v1', function () {
+        $id = accountBelowV2(['defaults' => ['responsibilities' => ['losses_collector' => 'application']], 'identity' => ['entity_type' => 'company', 'business_details' => ['registered_name' => 'Rides Ltd', 'id_numbers' => [['type' => 'gb_crn', 'value' => '12345678']]]]])['id'];
+        expect(stripe()->accounts->retrieve($id)->company->toArray())->toMatchArray(['name' => 'Rides Ltd', 'tax_id_provided' => true, 'directors_provided' => false]);
+
+        stripe()->accounts->update($id, [
+            'email' => 'new@example.com', 'metadata' => ['a' => '1'], 'business_profile' => ['mcc' => '5734', 'name' => 'Rides', 'support_address' => ['line1' => 'Y street']],
+            'company' => ['name' => 'Rides Two', 'phone' => '+442071838750', 'directors_provided' => true], 'capabilities' => ['link_payments' => ['requested' => true]],
+            'settings' => ['payments' => ['statement_descriptor' => 'TWO TWO'], 'branding' => ['secondary_color' => '#445566'], 'card_payments' => ['statement_descriptor_prefix' => 'TWO', 'decline_on' => ['cvc_failure' => true]]],
+            'tos_acceptance' => ['date' => 1798660800, 'ip' => '8.8.8.8'],
+        ]);
+
+        $account = belowV2('get', "/v2/core/accounts/{$id}?".http_build_query(['include' => ALL_OF_ACCOUNT]));
+        $merchant = $account['configuration']['merchant'];
+        expect($account)->toMatchArray(['contact_email' => 'new@example.com', 'metadata' => ['a' => '1']])
+            ->and($account['defaults']['profile']['doing_business_as'])->toBe('Rides')
+            ->and($account['identity']['business_details'])->toMatchArray(['registered_name' => 'Rides Two', 'phone' => '+442071838750'])
+            ->and($account['identity']['attestations']['persons_provided']['directors'])->toBeTrue()
+            ->and($account['identity']['attestations']['terms_of_service']['account'])->toMatchArray(['date' => '2026-12-30T20:00:00.000Z', 'ip' => '8.8.8.8'])
+            ->and($merchant)->toMatchArray(['mcc' => '5734'])
+            ->and($merchant['statement_descriptor'])->toMatchArray(['descriptor' => 'TWO TWO', 'prefix' => 'TWO'])
+            ->and($merchant['branding']['secondary_color'])->toBe('#445566')
+            ->and($merchant['card_payments']['decline_on'])->toBe(['avs_failure' => false, 'cvc_failure' => true])
+            ->and($merchant['support']['address']['line1'])->toBe('Y street')
+            ->and($merchant['capabilities']['link_payments']['status'])->toBe('restricted')
+            ->and(array_column(belowV2('get', "/v2/core/events?object_id={$id}&limit=50")['data'], 'type'))->toContain('v2.core.account[identity].updated', 'v2.core.account[configuration.merchant].updated', 'v2.core.account[defaults].updated');
+    });
+
+    it('sends the events of v1 for a change below v2', function () {
+        $id = accountBelowV2()['id'];
+        belowV2('post', "/v2/core/accounts/{$id}", ['contact_email' => 'new@example.com']);
+
+        $event = json_decode($this->fake->lastEvent('account.updated')->payload, true);
+        expect($event['account'])->toBe($id)->and($event['data']['previous_attributes'])->toBe(['email' => 'sam@example.com']);
+    });
+
+    it('lets an account of v1 pay for a subscription', function () {
+        $id = stripe()->accounts->create(['type' => 'express', 'country' => 'GB'])->id;
+        belowV2('post', "/v2/core/accounts/{$id}", ['contact_email' => 'host@example.com', 'configuration' => ['customer' => new stdClass]]);
+        $subscription = stripe()->subscriptions->create(['customer_account' => $id, 'items' => [['price' => monthly()]], 'trial_period_days' => 5]);
+
+        expect(stripe()->accounts->retrieve($id)->email)->toBe('host@example.com')->and($subscription->customer_account)->toBe($id);
+    });
+
+    it('shares people, who have an ID of their own in v1', function () {
+        $id = accountBelowV2()['id'];
+        $below = belowV2('post', "/v2/core/accounts/{$id}/persons", ['given_name' => 'Jenny', 'surname' => 'Rosen', 'date_of_birth' => ['day' => 1, 'month' => 2, 'year' => 1980], 'relationship' => ['owner' => true, 'percent_ownership' => '25.5']]);
+        $person = stripe()->accounts->allPersons($id)->data[0];
+        expect($person->toArray())->toMatchArray(['first_name' => 'Jenny', 'last_name' => 'Rosen', 'dob' => ['day' => 1, 'month' => 2, 'year' => 1980]])
+            ->and($person->relationship->percent_ownership)->toBe(25.5)
+            ->and($person->id)->not->toBe($below['id']);
+
+        stripe()->accounts->updatePerson($id, $person->id, ['first_name' => 'Jen']);
+        $other = stripe()->accounts->createPerson($id, ['first_name' => 'Bob', 'relationship' => ['director' => true]]);
+        $all = belowV2('get', "/v2/core/accounts/{$id}/persons")['data'];
+        expect(array_column($all, 'given_name'))->toEqualCanonicalizing(['Bob', 'Jen'])
+            ->and(belowV2('get', "/v2/core/accounts/{$id}/persons/{$below['id']}")['given_name'])->toBe('Jen')
+            ->and(array_slice(errorBelowV2(fn () => belowV2('get', "/v2/core/accounts/{$id}/persons/{$person->id}")), 0, 2))->toBe([404, 'invalid_object_id']);
+
+        belowV2('delete', "/v2/core/accounts/{$id}/persons/{$below['id']}");
+        expect(array_column(stripe()->accounts->allPersons($id)->toArray()['data'], 'id'))->toBe([$other->id]);
+
+        stripe()->accounts->deletePerson($id, $other->id);
+        expect(belowV2('get', "/v2/core/accounts/{$id}/persons")['data'])->toBe([]);
+    });
+
+    it('rejects and unrejects with v1', function () {
+        onlySince('2026-12-16');
+        $id = accountBelowV2(['defaults' => ['responsibilities' => ['losses_collector' => 'application']]])['id'];
+
+        stripe()->accounts->reject($id, ['reason' => 'fraud_other']);
+        expect(belowV2('get', "/v2/core/accounts/{$id}")['rejection'])->toBe(['platform_rejection' => ['reason' => 'fraud_other']]);
+
+        stripe()->accounts->unreject($id);
+        expect(belowV2('get', "/v2/core/accounts/{$id}")['rejection'])->toBeNull();
+    });
+
+    it('closes an account that v1 deletes, unless it is a customer', function () {
+        $id = accountBelowV2()['id'];
+        stripe()->accounts->delete($id);
+        $gone = belowV2('get', "/v2/core/accounts/{$id}?include[0]=identity");
+        expect($gone)->toMatchArray(['closed' => true, 'applied_configurations' => ['recipient', 'merchant'], 'contact_email' => null, 'dashboard' => null, 'display_name' => null, 'identity' => null, 'metadata' => null]);
+
+        $customer = accountBelowV2(['configuration' => ['customer' => new stdClass]])['id'];
+        expect(thrownBy(fn () => stripe()->accounts->delete($customer))->getMessage())->toContain('must be closed by the v2/core/accounts/:id/close endpoint');
+    });
+
+    it('uses an account made with v1 below v2', function () {
+        $id = stripe()->accounts->create(['type' => 'custom', 'country' => 'GB', 'email' => 'sam@example.com', 'business_type' => 'individual', 'individual' => ['first_name' => 'Sam'], 'capabilities' => ['transfers' => ['requested' => true]], 'metadata' => ['a' => '1']])->id;
+        $account = belowV2('get', "/v2/core/accounts/{$id}?".http_build_query(['include' => ALL_OF_ACCOUNT]));
+
+        expect($account)->toMatchArray(['applied_configurations' => ['recipient'], 'contact_email' => 'sam@example.com', 'dashboard' => 'none', 'metadata' => ['a' => '1']])
+            ->and($account['defaults']['responsibilities'])->toMatchArray(['fees_collector' => 'application_custom', 'losses_collector' => 'application', 'requirements_collector' => 'application'])
+            ->and($account['identity'])->toMatchArray(['country' => 'GB', 'entity_type' => 'individual'])
+            ->and($account['identity']['individual']['given_name'])->toBe('Sam')
+            ->and($account['configuration']['recipient']['capabilities']['stripe_balance']['stripe_transfers']['status'])->toBe('restricted')
+            ->and(array_column(belowV2('get', "/v2/core/events?object_id={$id}&limit=50")['data'], 'type'))->toContain('v2.core.account.created')
+            ->and(array_column(belowV2('get', '/v2/core/accounts')['data'], 'id'))->toBe([$id]);
+
+        belowV2('post', "/v2/core/accounts/{$id}", ['configuration' => ['customer' => new stdClass], 'identity' => ['individual' => ['given_name' => 'Kim']]]);
+        expect(stripe()->accounts->retrieve($id)->toArray())->toMatchArray(['type' => 'custom', 'capabilities' => ['transfers' => 'inactive']])
+            ->and(stripe()->accounts->retrieve($id)->individual->first_name)->toBe('Kim')
+            ->and(stripe()->customers->all()->data[0]->customer_account)->toBe($id);
+    });
+
+    it('gives an account made with v1 the configurations that Stripe does', function (array $given, array $configurations, string $dashboard) {
+        $id = stripe()->accounts->create($given + ['country' => 'US'])->id;
+
+        expect(belowV2('get', "/v2/core/accounts/{$id}"))->toMatchArray(['applied_configurations' => $configurations, 'dashboard' => $dashboard]);
+    })->with([
+        'standard' => [['type' => 'standard'], ['merchant'], 'full'],
+        'express' => [['type' => 'express', 'capabilities' => ['card_payments' => ['requested' => true], 'transfers' => ['requested' => true]]], ['recipient', 'merchant'], 'express'],
+        'custom' => [['type' => 'custom', 'capabilities' => ['transfers' => ['requested' => true]]], ['recipient'], 'none'],
+    ]);
+
+    it('uses a connected account that a test has', function () {
+        $id = $this->fake->connectAccount()->id;
+
+        expect(belowV2('get', "/v2/core/accounts/{$id}"))->toMatchArray(['applied_configurations' => ['recipient', 'merchant'], 'dashboard' => 'express'])
+            ->and(stripe()->accounts->retrieve($id)->charges_enabled)->toBeTrue();
+    });
+
+    it('reads and makes accounts for a connected account', function () {
+        $id = accountBelowV2()['id'];
+        $as = ['stripe_context' => $id];
+        $own = belowV2('post', '/v2/core/accounts', ['contact_email' => 'x@example.com'], $as)['id'];
+
+        expect(belowV2('get', "/v2/core/accounts/{$id}", options: $as)['id'])->toBe($id)
+            ->and(array_column(belowV2('get', '/v2/core/accounts', options: $as)['data'], 'id'))->toBe([$own])
+            ->and(array_column(belowV2('get', '/v2/core/accounts')['data'], 'id'))->toBe([$id]);
+    });
+
+    // Checked in Stripe test mode on 2026-12-30.
+    it('knows the countries that an account can be in', function () {
+        $make = fn (string $country, array $configuration = ['merchant' => ['capabilities' => ['card_payments' => ['requested' => true]]]]): array => belowV2('post', '/v2/core/accounts', ['identity' => ['country' => $country], 'configuration' => $configuration, 'include' => ['defaults']] + businessBelowV2(['defaults' => ['responsibilities' => ['losses_collector' => 'application']]]));
+
+        expect($make('KR')['defaults']['currency'])->toBe('krw')
+            ->and($make('KE')['defaults']['currency'])->toBe('usdc')
+            ->and(errorBelowV2(fn () => $make('RU')))->toBe([400, null, 'Error: v2 Account creation with configuration.merchant is currently unavailable in RU for your platform.'])
+            ->and(errorBelowV2(fn () => $make('RU', ['recipient' => ['capabilities' => ['stripe_balance' => ['stripe_transfers' => ['requested' => true]]]]]))[2])->toContain('stripe_transfers is currently unavailable in RU')
+            ->and(errorBelowV2(fn () => $make('MD'))[1])->toBe('cross_border_connected_account_creation_not_allowed')
+            ->and(errorBelowV2(fn () => $make('xx'))[2])->toContain('identity.country: Country must be a valid ISO 3166-1 alpha-2 country code.')
+            ->and(thrownBy(fn () => stripe()->accounts->create(['type' => 'custom', 'country' => 'RU']))->getStripeCode())->toBe('country_unsupported');
+    });
 });

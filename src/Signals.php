@@ -6,7 +6,6 @@ namespace JonoBuilds\StripeFake;
 
 use Closure;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 
 /**
  * What Stripe thinks of an account or a customer: whether it is a fraud, or shared by several people. A test says what Stripe finds out.
@@ -37,7 +36,9 @@ final readonly class Signals implements Endpoints
     /** Stripe sends an event for these: https://docs.stripe.com/api/v2/signals/account-signals/event-types */
     private const TOLD = ['fraudulent_merchant', 'fraudulent_website'];
 
-    private const ACTIVITIES = ['login_attempt', 'login_decision', 'registration_attempt', 'registration_decision'];
+    private const NO_ACTIVITY = ['login_attempt' => null, 'login_decision' => null, 'registration_attempt' => null, 'registration_decision' => null];
+
+    private const NO_ACCESS = 'API Key does not have permission to access the requested account.';
 
     public function __construct(private Library $library, private ThinEvents $events) {}
 
@@ -54,9 +55,11 @@ final readonly class Signals implements Endpoints
             'POST '.self::PATH.'/account_activities' => function (RecordedRequest $request, ApiVersion $version): Response {
                 $given = JsonInput::read($request, $version, 'POST '.self::PATH.'/account_activities');
                 $about = Tree::map($given, 'account_details');
-                if (array_key_exists('account_details', $given)) {
-                    $this->ensureOne($about, ['account', 'customer', 'data'], $request);
+                $type = is_string($given['type'] ?? null) ? $given['type'] : '';
+                if (! isset($given[$type])) {
+                    throw StripeError::invalidFields([$type => "{$type} must be provided when type is {$type}."]);
                 }
+                $this->ensureOne($about, ['account', 'customer', 'data'], $request);
                 if (isset($given['account_evaluation'])) {
                     $this->find(self::EVALUATION, is_string($given['account_evaluation']) ? $given['account_evaluation'] : '', $request);
                 }
@@ -77,19 +80,30 @@ final readonly class Signals implements Endpoints
         ];
     }
 
+    /**
+     * @param  array<array-key, mixed>  $given
+     * @return array<string, mixed>
+     */
+    private static function about(array $given): array
+    {
+        $about = Tree::map($given, 'account_details');
+
+        return ['account' => $about['account'] ?? null, 'customer' => $about['customer'] ?? null, 'data' => isset($about['data']) && is_array($about['data']) ? $about['data'] + ['contact_email' => null, 'defaults' => null, 'identity' => null] : null];
+    }
+
     private function find(string $kind, string $id, RecordedRequest $request): Record
     {
         return $this->library->record($kind, $id, $request->account()) ?? throw StripeError::unknownIdBelowV2();
     }
 
     /**
-     * The examples in the documentation leave out what is not there.
+     * Stripe shows null for what is not there, checked in Stripe test mode on 2026-12-30.
      *
      * @param  array<string, mixed>  $values
      */
     private function add(string $kind, string $prefix, ?string $account, array $values): Record
     {
-        return $this->library->add(new Record($kind, Id::make($prefix), $account, ['created' => JsonInput::moment(Clock::now())] + array_filter($values, fn (mixed $value): bool => $value !== null)));
+        return $this->library->add(new Record($kind, Id::make($prefix), $account, ['created' => JsonInput::moment(Clock::now())] + $values + ($kind === self::ACTIVITY ? self::NO_ACTIVITY : [])));
     }
 
     /**
@@ -101,15 +115,16 @@ final readonly class Signals implements Endpoints
     private function ensureOne(array $about, array $ways, RecordedRequest $request): void
     {
         if (count(array_intersect_key($about, array_flip($ways))) !== 1) {
-            throw StripeError::documentedBelowV2('invalid_account_details', 'Error returned when account_details does not specify exactly one selector accepted by the endpoint.');
+            $names = implode(', ', array_slice($ways, 0, -1)).' or '.$ways[count($ways) - 1];
+            throw StripeError::belowV2(400, 'invalid_account_details', "Exactly one of {$names} must be provided within account_details.");
         }
         $account = $about['account'] ?? null;
         if (is_string($account) && $this->library->onAnyAccount(CoreAccounts::KIND, $account) === null) {
-            throw StripeError::belowV2(403, 'account_inaccessible', 'Error returned when the caller does not have access to the requested account.');
+            throw StripeError::belowV2(403, 'account_inaccessible', self::NO_ACCESS);
         }
         $customer = $about['customer'] ?? null;
         if (is_string($customer) && $this->library->find('customer', $customer, $request->account()) === null) {
-            throw StripeError::belowV2(403, 'account_inaccessible', 'Error returned when the caller does not have access to the requested account.');
+            throw StripeError::belowV2(403, 'account_inaccessible', self::NO_ACCESS);
         }
     }
 
@@ -121,14 +136,10 @@ final readonly class Signals implements Endpoints
     private function report(array $given, RecordedRequest $request): Record
     {
         $type = is_string($given['type'] ?? null) ? $given['type'] : '';
-        // "Provide only when type is login_attempt.", and so on
-        if (array_keys(array_intersect_key($given, array_flip(self::ACTIVITIES))) !== [$type]) {
-            throw UnsupportedRequest::detail($request->method, $request->path, "an activity of the type {$type} without {$type}, or with that of another type");
-        }
 
         return $this->add(self::ACTIVITY, 'acctact', $request->account(), [
-            'account_details' => $given['account_details'] ?? null, 'account_evaluation' => $given['account_evaluation'] ?? null,
-            'occurred_at' => $given['occurred_at'] ?? JsonInput::moment(Clock::now()), 'type' => $type, $type => $given[$type],
+            'account_details' => self::about($given), 'account_evaluation' => $given['account_evaluation'] ?? null,
+            'occurred_at' => $given['occurred_at'] ?? JsonInput::moment(Clock::now()), 'type' => $type, $type => $given[$type], // Stripe leaves out what belongs to another type.
         ]);
     }
 
@@ -140,15 +151,14 @@ final readonly class Signals implements Endpoints
         $this->ensureOne($about, ['account', 'customer', 'data'], $request);
         $wanted = array_values(array_unique(Tree::words($given, 'requested_signals')));
         if ($wanted === []) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'an evaluation without requested_signals');
+            throw StripeError::invalidFields(['requested_signals' => 'Field must not be empty']);
         }
         $activity = Tree::map($given, 'account_activity_details');
-        if (count($activity) > 1) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'account_activity_details with both account_activity and data');
-        }
-        $known = isset($activity['account_activity']) ? $this->find(self::ACTIVITY, is_string($activity['account_activity']) ? $activity['account_activity'] : '', $request) : null;
+        // Stripe ignores the ID of an activity that it does not know, and prefers one that it knows to the data of another.
+        $known = is_string($activity['account_activity'] ?? null) ? $this->library->record(self::ACTIVITY, $activity['account_activity'], $request->account()) : null;
+        $this->ensureEnough($about, $wanted, $known ?? Tree::map($activity, 'data'));
         $evaluation = $this->add(self::EVALUATION, 'acctevl', $request->account(), [
-            'account_details' => $about, 'account_activity_details' => null, 'requested_signals' => $wanted, 'pending_signals' => $wanted, 'evaluated_signals' => null,
+            'account_details' => self::about($given), 'account_activity_details' => null, 'requested_signals' => $wanted, 'pending_signals' => $wanted, 'evaluated_signals' => null,
         ]);
         $data = Tree::map($activity, 'data');
         $known ??= $data === [] ? null : $this->report(['account_details' => $about, 'account_evaluation' => $evaluation->id] + $data, $request);
@@ -158,6 +168,40 @@ final readonly class Signals implements Endpoints
         }
 
         return new Response(200, $evaluation->toArray($version));
+    }
+
+    /**
+     * What Stripe has to know for each signal. The errors come from Stripe test mode, checked on 2026-12-30.
+     *
+     * @param  array<array-key, mixed>  $about
+     * @param  list<string>  $wanted
+     * @param  Record|array<array-key, mixed>  $activity
+     */
+    private function ensureEnough(array $about, array $wanted, Record|array $activity): void
+    {
+        $id = $about['account'] ?? null;
+        if (in_array('fraudulent_website', $wanted, true)) {
+            if (is_string($id) && Tree::get($this->library->onAnyAccount(CoreAccounts::KIND, $id)->values ?? [], 'defaults.profile.business_url') === null) {
+                throw StripeError::invalidFields(['account_details.account' => "Account {$id} has no business URL. Set business_profile.url (v1) or defaults.profile.business_url (v2) on the account."]);
+            }
+            if ($id === null && Tree::get($about, 'data.defaults.profile.business_url') === null) {
+                throw self::missingData('account_details.data.defaults.profile.business_url', ['fraudulent_website']);
+            }
+        }
+        $users = array_values(array_filter($wanted, fn (string $signal): bool => str_starts_with($signal, 'user_')));
+        if ($users !== [] && $id !== null) {
+            throw self::missingData('account_details.account', $users);
+        }
+        if (in_array('user_multi_accounting', $wanted, true) && $activity === []) {
+            $name = 'account_activity_details.data.registration_attempt.client_details';
+            throw StripeError::invalidFields([$name => "{$name} is required."]);
+        }
+    }
+
+    /** @param  list<string>  $signals */
+    private static function missingData(string $path, array $signals): StripeError
+    {
+        return StripeError::belowV2(400, 'missing_data_for_evaluation', 'The account or account data does not have the required fields to perform requested evaluations.', ['missing_data' => [['path' => $path, 'signals' => $signals]]]);
     }
 
     /**
@@ -175,7 +219,7 @@ final readonly class Signals implements Endpoints
         $found = [];
         foreach (array_reverse($this->library->records(self::SIGNAL, $request->account())) as $signal) {
             $type = (string) $signal->text('type');
-            if ($signal->map('account_details') !== $about || ! in_array($type, $types, true) || ! Lists::isWithin($created, $signal->created)) {
+            if (array_filter($signal->map('account_details')) !== $about || ! in_array($type, $types, true) || ! Lists::isWithin($created, $signal->created)) {
                 continue;
             }
             if (($given['latest_per_type'] ?? true) === true) {
@@ -212,8 +256,8 @@ final readonly class Signals implements Endpoints
             throw new StripeFakeException("There is no account {$account} below /v2.");
         }
         $signal = $this->add(self::SIGNAL, 'acctsig', $owner, [
-            'account_details' => array_intersect_key($about, ['account' => 1, 'customer' => 1]) ?: null, 'account_evaluation' => $evaluation, 'type' => $type,
-            $type => ['risk_level' => $risk] + ($name === null || $likelihood === null ? [] : [$name => number_format($likelihood, 2, '.', '')]),
+            'account_details' => ['account' => $about['account'] ?? null, 'customer' => $about['customer'] ?? null], 'account_evaluation' => $evaluation, 'type' => $type,
+            ...array_fill_keys(array_keys(self::NUMBERS), null), $type => ['risk_level' => $risk] + ($name === null || $likelihood === null ? [] : [$name => number_format($likelihood, 2, '.', '')]),
         ]);
         if (in_array($type, self::TOLD, true)) {
             $this->tell($signal, "{$type}_ready", 'account_signals');
@@ -232,7 +276,7 @@ final readonly class Signals implements Endpoints
         $signal = $this->signal($evaluation->map('account_details'), $evaluation->account, $type, $risk, $likelihood, $evaluation->id);
         $left = array_values(array_diff($pending, [$type]));
         $evaluation->values = [
-            'pending_signals' => $left, 'evaluated_signals' => [$type => ['evaluated_at' => JsonInput::moment(Clock::now()), 'signal' => $signal->id] + $signal->map($type)] + $evaluation->map('evaluated_signals'),
+            'pending_signals' => $left, 'evaluated_signals' => [$type => ['evaluated_at' => JsonInput::moment(Clock::now()), 'signal' => $signal->id] + $signal->map($type)] + $evaluation->map('evaluated_signals') + ['fraudulent_website' => null, 'user_account_sharing' => null, 'user_multi_accounting' => null],
         ] + $evaluation->values;
         if ($left === []) {
             $this->tell($evaluation, 'complete', 'account_evaluations');

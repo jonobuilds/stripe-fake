@@ -93,7 +93,7 @@ final readonly class InvoiceScreen
     /** The payment that the customer can still make on the page. */
     private function payable(Invoice $invoice): ?PaymentIntent
     {
-        return in_array($invoice->status, ['open', 'uncollectible'], true) && ! $invoice->isAwaited && $invoice->amountDue() > 0 && ! in_array($invoice->payment?->status, ['succeeded', 'canceled', 'processing'], true)
+        return in_array($invoice->status, ['open', 'uncollectible'], true) && ! $invoice->isAwaited && $invoice->rest() > 0 && ! in_array($invoice->payment?->status, ['succeeded', 'canceled', 'processing'], true)
             ? $invoice->payment
             : null;
     }
@@ -103,7 +103,7 @@ final readonly class InvoiceScreen
     {
         $shown = $this->shown($invoice);
         $number = Html::text($shown, 'number');
-        $written = '<h1>'.Html::e(Words::in('Invoice {number}', ['number' => $number])).'</h1><p class="big">'.Html::e(Html::money($invoice->amountDue(), $invoice->currency)).'</p><p>'.Html::e($this->state($invoice)).'</p><dl>';
+        $written = '<h1>'.Html::e(Words::in('Invoice {number}', ['number' => $number])).'</h1><p class="big">'.Html::e(Html::money($invoice->rest(), $invoice->currency)).'</p><p>'.Html::e($this->state($invoice)).'</p><dl>';
         foreach ($this->facts($shown) as $name => $value) {
             $written .= Html::row($name, $value);
         }
@@ -128,7 +128,7 @@ final readonly class InvoiceScreen
 
         return Html::page(Words::in('Invoice {number}', ['number' => $number]), '<div class="two"><section>'.$written.'</section><section class="box"><h2>'.Html::e(Words::in('Pay this invoice')).'</h2>'.Html::problem($problem)
             ."<form method=\"post\" action=\"/i/{$invoice->id}\">".($isWaiting ? '<p>'.Html::in('The bank still waits for the customer to authenticate the card.').'</p>' : Html::card($form))
-            .'<button class="main wide" name="do" value="pay">'.($isWaiting ? Html::in('Go to the bank') : Html::e(Words::in('Pay {amount}', ['amount' => Html::money($invoice->amountDue(), $invoice->currency)]))).'</button></form></section></div>');
+            .'<button class="main wide" name="do" value="pay">'.($isWaiting ? Html::in('Go to the bank') : Html::e(Words::in('Pay {amount}', ['amount' => Html::money($invoice->rest(), $invoice->currency)]))).'</button></form></section></div>');
     }
 
     private function state(Invoice $invoice): string

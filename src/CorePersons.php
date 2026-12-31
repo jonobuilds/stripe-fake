@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 
 /**
  * The people behind an account below /v2. The answers and errors come from Stripe test mode, checked on 2026-12-29.
@@ -74,6 +73,7 @@ final readonly class CorePersons
             'account' => $account->id, 'additional_addresses' => [], 'created' => $now, 'id_numbers' => [], 'metadata' => [], 'nationalities' => [], 'updated' => $now,
         ], $given)));
         $this->tell($person, 'created');
+        $this->accounts->sharePerson($account, $person);
 
         return $person;
     }
@@ -84,17 +84,18 @@ final readonly class CorePersons
         $given = Tree::merge($this->read($request, $version, 'POST '.self::PATH.'/{id}', $id), Tree::nulls($request->params));
         $account = $this->accounts->find($id, $request, true);
         $person = $this->find($account, $personId);
-        $this->accounts->follow($account, fn () => $this->change($person, $given));
+        $this->accounts->follow($account, fn () => $this->change($account, $person, $given));
         $this->tokens->use($request, 'person_token', AccountTokens::OF_PERSON);
 
         return new Response(200, $person->toArray($version));
     }
 
     /** @param  array<array-key, mixed>  $given */
-    private function change(Record $person, array $given): void
+    private function change(Record $account, Record $person, array $given): void
     {
         $person->values = ['updated' => JsonInput::moment(Clock::now())] + self::changed($person->values, $given);
         $this->tell($person, 'updated');
+        $this->accounts->sharePerson($account, $person);
     }
 
     /** @link https://docs.stripe.com/api/v2/core/persons/delete */
@@ -106,12 +107,34 @@ final readonly class CorePersons
         if ($person === $this->representative($account)) {
             throw StripeError::representativeNeeded();
         }
-        $this->accounts->follow($account, function () use ($person): void {
-            $this->library->forget($person);
-            $this->tell($person, 'deleted');
-        });
+        $this->accounts->follow($account, fn () => $this->remove($account, $person));
 
         return new Response(200, ['id' => $person->id, 'object' => self::KIND, 'deleted' => true]);
+    }
+
+    private function remove(Record $account, Record $person): void
+    {
+        $this->library->forget($person);
+        $this->tell($person, 'deleted');
+        $this->accounts->sharePerson($account, $person, true);
+    }
+
+    /**
+     * What a request to /v1 says about a person, who has another ID there. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @param  Record  $other  The person of /v1.
+     */
+    public function share(Record $account, Record $other, bool $isGone): void
+    {
+        $person = array_values(array_filter($this->library->records(self::KIND, $account->id), fn (Record $one): bool => $one->text('id_in_v1') === $other->id))[0] ?? null;
+        if ($isGone) {
+            $person === null ? null : $this->remove($account, $person);
+
+            return;
+        }
+        $country = Tree::get($account->values, 'identity.country');
+        $given = SharedAccounts::personBelowV2($other->values, is_string($country) ? $country : null);
+        $person === null ? $this->add($account, ['id_in_v1' => $other->id] + $given) : $this->change($account, $person, $given);
     }
 
     /**
@@ -122,7 +145,7 @@ final readonly class CorePersons
     public function represent(Record $account, array $given): void
     {
         $person = $this->representative($account);
-        $person === null ? $this->add($account, Tree::set($given, 'relationship.representative', true)) : $this->change($person, $given);
+        $person === null ? $this->add($account, Tree::set($given, 'relationship.representative', true)) : $this->change($account, $person, $given);
     }
 
     public function representative(Record $account): ?Record
@@ -158,10 +181,10 @@ final readonly class CorePersons
     private function read(RecordedRequest $request, ApiVersion $version, string $endpoint, string $account): array
     {
         $given = $this->tokens->spend(JsonInput::read($request, $version, $endpoint), 'person_token', AccountTokens::OF_PERSON, $request, $account);
-        if (isset($given['documents'])) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'the documents parameter');
-        }
         self::ensureEmail($given['email'] ?? null, 'email');
+        $known = $this->library->onAnyAccount(CoreAccounts::KIND, $account);
+        $isBusiness = $known !== null && array_intersect(['merchant', 'recipient'], CoreAccounts::applied($known)) !== [];
+        (new AccountDocuments($this->library))->ensureValid(Tree::map($given, 'documents'), 'documents', $known, $isBusiness);
 
         return $given;
     }

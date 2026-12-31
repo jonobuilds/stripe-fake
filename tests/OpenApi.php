@@ -71,6 +71,9 @@ final class OpenApi
                 $object[$field] = array_column($value, 'id');
             }
         }
+        if (is_array($object['outcome']['rule'] ?? null)) { // The one linked object that does not say what it is.
+            $object['outcome']['rule'] = $object['outcome']['rule']['id'];
+        }
         $object = self::withoutLinked($object, $kind, $faults);
         $object = self::withoutUnlistedTransfers($object);
         $schema = ($object['deleted'] ?? false) === true ? "deleted_{$kind}" : $kind;
@@ -82,6 +85,22 @@ final class OpenApi
         }
         if ($schema === 'deleted_terminal.reader' && Version::isBefore('2026-02-25.clover')) { // Older versions show these too. Checked in Stripe test mode on 2026-12-29.
             unset($object['device_type'], $object['serial_number']);
+        }
+
+        if (in_array($schema, ['payment_record', 'payment_attempt_record'], true)) { // Stripe shows both, although the specification has no words for them. Checked in Stripe test mode on 2026-12-30.
+            $object['processor_details'] = ($object['processor_details']['type'] ?? null) === 'stripe' ? ['type' => 'custom'] : $object['processor_details'];
+            if (is_array($object['shipping_details'] ?? null)) {
+                $object['shipping_details']['address'] ??= (object) [];
+            }
+        }
+
+        if ($schema === 'invoice' && Version::isBefore('2026-03-25.dahlia')) { // Stripe shows it as soon as there are payment records. Checked in Stripe test mode on 2026-12-30.
+            unset($object['amount_paid_off_stripe']);
+            foreach (array_keys($object['payments']['data'] ?? []) as $place) {
+                if (($object['payments']['data'][$place]['payment']['type'] ?? null) === 'payment_record') {
+                    $object['payments']['data'][$place]['payment'] = ['type' => 'payment_intent'];
+                }
+            }
         }
 
         return isset(self::spec()->components->schemas[$schema])
