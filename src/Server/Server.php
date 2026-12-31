@@ -437,6 +437,12 @@ final class Server
 
         [$body, $status, $answered] = $fake->answer($request->method, "http://localhost{$request->target}", $lines, $request->params());
 
+        // A program can use another name for the server than a browser, such as that of a container.
+        $host = $request->headers['host'] ?? '';
+        if (preg_match('/^[\w.:\[\]-]+$/D', $host) === 1 && $host !== preg_replace('#^https?://#', '', $this->address)) {
+            $body = PageAddresses::filesAt($body, $this->address, "http://{$host}");
+        }
+
         return new Answer($status, $body, $answered);
     }
 

@@ -254,6 +254,16 @@ it('refuses an address on the internet', function (string $url) {
     expect(askServer(new Server, 'POST', '/_fake/webhooks', (string) json_encode(['url' => $url]))->status)->toBe(400);
 })->with(['https://example.com/stripe', 'https://93.184.216.34/', 'ftp://localhost/', 'http://93.184.216.34/', 'http://169.254.169.254/', 'localhost:3000', "http://localhost/\r\nX: y"]);
 
+it('names files where the program found the server, and pages where a browser does', function () {
+    $server = new Server(address: 'http://localhost:12111');
+    $ask = fn (string $host, string $path, string $body, string $type = 'application/x-www-form-urlencoded'): stdClass => json_decode((string) $server->answer(new Request('POST', $path, ['authorization' => 'Bearer sk_test_one', 'content-type' => $type, 'host' => $host], $body))?->body);
+    $file = multipart(['name="purpose"' => 'dispute_evidence', 'name="file"; filename="a.txt"' => 'Hello']);
+
+    expect($ask('stripe-fake:12111', '/v1/files', $file, 'multipart/form-data; boundary=x')->url)->toStartWith('http://stripe-fake:12111/v1/files/')
+        ->and($ask('localhost:12111', '/v1/files', $file, 'multipart/form-data; boundary=x')->url)->toStartWith('http://localhost:12111/v1/files/')
+        ->and($ask('stripe-fake:12111', '/v1/checkout/sessions', 'mode=setup&currency=gbp&success_url=https://example.com')->url)->toStartWith('http://localhost:12111/c/pay/');
+});
+
 it('keeps the time of each key apart', function () {
     $server = new Server;
     callFake($server, [['timePasses', '1 year']], 'sk_test_one');

@@ -1,7 +1,7 @@
 name: Publish
 
 # Run by hand, from main. It builds and tests everything, waits for an approval, and then publishes the versions
-# in npm/stripe-fake/package.json and rust/stripe-fake/Cargo.toml. What is published already is left alone.
+# in npm/stripe-fake/package.json, also as a Docker image, and rust/stripe-fake/Cargo.toml. What is published already is left alone.
 on:
   workflow_dispatch:
 
@@ -72,6 +72,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      packages: write # For the Docker image.
     steps:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
@@ -101,10 +102,15 @@ jobs:
             fi
           done
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: needs.check.outputs.rust == 'true'
         with:
           persist-credentials: false
           path: source
+      # The same programs as on npm, with the same version.
+      - name: Publish the Docker image
+        if: needs.check.outputs.npm == 'true'
+        run: source/tools/publish-image.sh packages "ghcr.io/$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         if: needs.check.outputs.rust == 'true'
         id: crates

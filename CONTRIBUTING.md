@@ -43,11 +43,20 @@ The workflow `server.yml` does this, and makes the npm packages. A pull request 
 - The server, its pages or the Rust crate: Windows as well.
 - The build itself, or the version of the npm package: all of them, also for macOS and Linux on ARM.
 
+The Docker image has the same program, and is tried on Linux with an application in another container. To do that yourself, after packing the program on Linux:
+
+```bash
+processor=$(dpkg --print-architecture)
+node tools/build-npm.mjs "linux-${processor/amd64/x64}" stripe-fake /tmp/php/NOTICES "/tmp/image/$processor"
+docker build --tag stripe-fake:test --file docker/Dockerfile /tmp/image
+tests/Docker/test.sh stripe-fake:test
+```
+
 A release always makes and tests all of them. The tests in `rust` look for `stripe-fake` in your `PATH`, or use the server at `STRIPE_FAKE_URL`.
 
-## Publishing to npm and crates.io
+## Publishing to npm, crates.io and Docker
 
-The workflow `publish.yml` publishes the npm packages and the Rust crate, without a token. Nothing is published until a maintainer approves it.
+The workflow `publish.yml` publishes the npm packages, the Docker image and the Rust crate, without a token of your own. The image goes to GitHub's registry, `ghcr.io/jonobuilds/stripe-fake`, with the version of the npm package. Nothing is published until a maintainer approves it.
 
 1. Raise the version in `npm/stripe-fake/package.json`, also of every package that it lists, and in `rust/stripe-fake/Cargo.toml` if the crate changed. Merge that into `main`.
 2. Run **Publish** from the Actions tab, on `main`. It shows which versions are new, and builds and tests them.
@@ -59,6 +68,8 @@ It needs this once:
 
 - An environment with the name `release` in the settings of the repository, with required reviewers, and with `main` as the only branch that can use it.
 - A trusted publisher for the crate on crates.io, and for every npm package, with the workflow `publish.yml` and the environment `release`. For npm, `npx npm@latest trust github <package> --file publish.yml --repo jonobuilds/stripe-fake --env release --allow-publish` adds it. It expires when nothing is published with it within two days, so add it just before a release.
+
+- After the first image is published, make it public: open the package on GitHub, then **Package settings** and **Change visibility**. GitHub keeps a new one private.
 
 A trusted publisher can only be added to a package that exists. So the first version of a new npm package is published by hand, from the files that `server.yml` keeps with a run that made it.
 

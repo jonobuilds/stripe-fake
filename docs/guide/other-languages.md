@@ -14,7 +14,7 @@ The program from npm needs no PHP. Start it before your tests, on Linux, macOS o
 npx stripe-fake
 ```
 
-[Starting the server](/guide/local-server#starting-the-server) says which computers it runs on, and how to use the Composer package instead.
+[Starting the server](/guide/local-server#starting-the-server) says which computers it runs on, and how to use the Composer package instead. There is also a [Docker image](/guide/docker).
 
 ::: warning Experimental
 The command and the `/_fake` address can still change in any release.
