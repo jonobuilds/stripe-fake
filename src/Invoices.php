@@ -69,7 +69,7 @@ final readonly class Invoices implements Deadlines, Endpoints
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
         $params = Parameters::read($request, $version, self::CREATE, [
-            'application_fee_amount', 'auto_advance', 'automatic_tax', 'collection_method', 'currency', 'customer', 'days_until_due', 'default_payment_method', 'default_tax_rates', 'description', 'discounts', 'due_date',
+            'application_fee_amount', 'auto_advance', 'automatic_tax', 'collection_method', 'currency', 'customer', 'days_until_due', 'default_payment_method', 'default_source', 'default_tax_rates', 'description', 'discounts', 'due_date',
             'footer', 'metadata',
             'on_behalf_of', 'payment_settings', 'pending_invoice_items_behavior', 'statement_descriptor', 'subscription', 'transfer_data',
         ]);
@@ -123,12 +123,12 @@ final readonly class Invoices implements Deadlines, Endpoints
     public function update(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
         $params = Parameters::read($request, $version, self::UPDATE, [
-            'application_fee_amount', 'auto_advance', 'automatic_tax', 'collection_method', 'days_until_due', 'default_payment_method', 'default_tax_rates', 'description', 'discounts', 'due_date', 'footer', 'metadata',
+            'application_fee_amount', 'auto_advance', 'automatic_tax', 'collection_method', 'days_until_due', 'default_payment_method', 'default_source', 'default_tax_rates', 'description', 'discounts', 'due_date', 'footer', 'metadata',
             'on_behalf_of', 'payment_settings', 'statement_descriptor', 'transfer_data',
         ]);
         $invoice = $this->real($id, $request);
         // Checked in Stripe test mode on 2026-12-28.
-        $changeable = ['default_payment_method', 'metadata', 'statement_descriptor', 'auto_advance', 'expand', ...(in_array($invoice->status, ['paid', 'void'], true) ? [] : ['description', 'footer'])];
+        $changeable = ['default_payment_method', 'default_source', 'metadata', 'statement_descriptor', 'auto_advance', 'expand', ...(in_array($invoice->status, ['paid', 'void'], true) ? [] : ['description', 'footer'])];
         foreach (array_diff(array_map(strval(...), array_keys($request->params)), $changeable) as $name) {
             if (! $invoice->isDraft()) {
                 throw StripeError::billingRule("An invoice that is {$invoice->status} cannot change its {$name}.", $name === 'automatic_tax' ? 'automatic_tax[enabled]' : $name);
@@ -243,7 +243,7 @@ final readonly class Invoices implements Deadlines, Endpoints
     /** @link https://docs.stripe.com/api/invoices/pay */
     public function pay(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::PAY, ['mandate', 'off_session', 'paid_out_of_band', 'payment_method']);
+        $params = Parameters::read($request, $version, self::PAY, ['mandate', 'off_session', 'paid_out_of_band', 'payment_method', 'source']);
         $invoice = $this->real($id, $request);
         if ($invoice->status === 'paid' || $invoice->status === 'void') {
             throw StripeError::billingRule("This invoice is {$invoice->status}, so it cannot be paid.");
@@ -406,8 +406,8 @@ final readonly class Invoices implements Deadlines, Endpoints
         if (! $isWaiting) {
             $payment->setupFutureUsage = $isOffSession ? null : $payment->setupFutureUsage;
             $card->isUsed = true;
-            $payment->types = $payment->types->adding($card->type());
-            $this->payments->useForInvoice($payment, $card);
+            $payment->types = $card->source?->isBankAccount() === true ? $payment->types : $payment->types->adding($card->type());
+            $this->payments->useForInvoice($payment, $card, $params->has('source') ? true : ($params->has('payment_method') ? false : null));
             $isLost = $this->payments->charge($payment, $isOffSession, null, $params, isByStripe: true);
             $this->events->payment($payment);
         }
@@ -481,6 +481,15 @@ final readonly class Invoices implements Deadlines, Endpoints
     private function card(Invoice $invoice, Parameters $params): ?PaymentMethod
     {
         $id = $params->notEmpty('payment_method');
+        $source = $params->notEmpty('source');
+        if ($source !== null) { // Checked in Stripe test mode on 2026-12-30.
+            if ($id !== null) {
+                throw StripeError::billingRule('Send either source or payment_method, not both.', 'payment_method');
+            }
+            $method = $this->vault->source($source, $invoice->customer) ?? throw StripeError::noSuch(400, 'source', $source, 'source');
+
+            return $method->isUnverified() ? throw StripeError::billingRule('This bank account is not verified, so it cannot pay.', 'source') : $method;
+        }
         if ($id === null) {
             return $this->defaultCard($invoice);
         }
@@ -497,7 +506,7 @@ final readonly class Invoices implements Deadlines, Endpoints
 
     private function defaultCard(Invoice $invoice): ?PaymentMethod
     {
-        return $this->vault->card($invoice->defaultPaymentMethod ?? $invoice->subscription->defaultPaymentMethod ?? $invoice->customer->defaultPaymentMethod);
+        return $this->vault->card(Payer::ofInvoice($invoice)->id);
     }
 
     private function change(Invoice $invoice, Parameters $params, RecordedRequest $request): void
@@ -528,6 +537,11 @@ final readonly class Invoices implements Deadlines, Endpoints
                 throw $this->vault->card($id) === null ? StripeError::noSuchPaymentMethod($id, param: 'default_payment_method') : StripeError::defaultCardNotAttached($id);
             }
             $invoice->defaultPaymentMethod = $id;
+        }
+        if ($params->has('default_source')) {
+            $source = $params->isEmpty('default_source') && ! str_ends_with($request->path, '/invoices') ? null : (string) $params->notEmpty('default_source');
+            $method = $source === null ? null : $this->vault->source($source, $invoice->customer) ?? throw StripeError::noSuch(400, 'source', $source, 'default_source');
+            $invoice->defaultSource = $method?->isUnverified() === true ? throw StripeError::sourceNotReady() : $source;
         }
         $settings = $params->nested('payment_settings', ['payment_method_options', 'payment_method_types']);
         if ($settings->isEmpty('payment_method_types')) {
