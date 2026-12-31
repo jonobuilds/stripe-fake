@@ -147,7 +147,7 @@ $stripe->topUp($topUp->id)->succeeds();
 $client->balance->retrieve()->issuing->available[0]->amount; // 50000
 ```
 
-A card with a `financial_account` spends the money of that [financial account](/guide/treasury) instead.
+A card with a `financial_account` spends the money of that [financial account](/guide/treasury) instead. As soon as your account has an open one that may issue cards, every new card has to name it.
 
 ## Taking the money
 
@@ -166,13 +166,16 @@ $client->issuing->transactions->all(['card' => $card->id])->data[0]->amount; // 
 
 ### Other currencies <Badge type="info" text="Since 0.14.0" />
 
-The fake knows no exchange rates. For a purchase in another currency, give a rate with [`hasExchangeRate()`](/reference/api/v2#has-exchange-rate), or both amounts. The rest of its life uses that rate:
+The fake knows no exchange rates, and Stripe's test helper declines a purchase in another currency with `not_allowed`. To see one that goes well, give both amounts to the `requests` method. The rest of its life uses that rate:
 
 ```php
-$helpers->authorizations->create([
-    'card' => $card->id, 'amount' => 1100, 'merchant_amount' => 1000, 'merchant_currency' => 'eur',
-]);
+$purchase = $stripe->issuedCard($card->id);
+
+$purchase->requests(1100, ['merchant_amount' => 1000, 'merchant_currency' => 'eur']);
+$purchase->answers(approved: true);
 ```
+
+`createForceCapture()` takes money in another currency without asking. Give the rate with [`hasExchangeRate()`](/reference/api/v2#has-exchange-rate) first.
 
 ### Cards that end by themselves <Badge type="info" text="Since 0.14.0" />
 
