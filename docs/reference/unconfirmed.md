@@ -71,6 +71,7 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | --- | --- | --- |
 | Subscribing in another currency right after a cancelled subscription was changed | allowed | newer API versions sometimes refuse it |
 | `next_payment_attempt` after a failed renewal | 42 hours later | Stripe chooses the time of every retry. In test mode it was 41 to 45 hours later |
+| `cvc_check` of the charge for a renewal | `pass` | Stripe test mode said `pass`, and some hours later `null` for the same steps |
 | A retry after a hard decline, such as a lost card | the attempt is counted, and the card is charged again only when there is a new one | it follows the documentation. No test card of Stripe can be saved and then be refused that way |
 | The order of several billing credits on one line of a final invoice | the order in which they are used | Stripe shows them in another order each time |
 | `invoice.upcoming` with a test clock | seven days before the renewal, unless you call [`announcesRenewals()`](/reference/api/subscriptions#announces-renewals) | the number of days is a setting of your account. The one used for the comparison has seven |

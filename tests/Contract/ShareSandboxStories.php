@@ -300,7 +300,14 @@ final class ShareSandboxStories
     /** Every charge of the customer, with what was passed on and kept. */
     private static function money(Story $story, string $customer, string $step): void
     {
-        $story->tell("{$step}: charges", fn () => self::whole($story, ['customer' => $customer, 'expand' => ['data.transfer', 'data.application_fee']]));
+        $story->tell("{$step}: charges", function () use ($story, $customer): Collection {
+            $charges = self::whole($story, ['customer' => $customer, 'expand' => ['data.transfer', 'data.application_fee']]);
+            foreach ($charges->data as $charge) { // Within hours Stripe said both pass and null of the same renewal.
+                unset($charge->payment_method_details->card->checks);
+            }
+
+            return $charges;
+        });
     }
 
     /** What a payment in Checkout passed on and kept. Stripe works out the rest of the charge later. */
