@@ -13,7 +13,7 @@ The [local server](/guide/local-server) has a script to use in its place. Your a
 This needs version 0.4.0 or later of the npm package. What says 0.14.0 on this page needs version 0.5.0 or later.
 
 ::: warning Only for tests
-The script is written for stripe-fake and is not made by Stripe. It accepts [test cards](https://docs.stripe.com/testing#cards) only. Never load it in production.
+The script is written for stripe-fake and is not made by Stripe. It accepts [test cards](/guide/test-cards) only. Never load it in production.
 :::
 
 ## Loading the script

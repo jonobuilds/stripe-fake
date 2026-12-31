@@ -71,7 +71,7 @@ The fake starts empty. That is why a test makes its own price with `Cashier::str
 
 ## Customers and payment methods
 
-Use Stripe's [test cards](https://docs.stripe.com/testing#cards), such as `pm_card_visa`, where a customer would type a card:
+`pm_card_visa` is Stripe's name for the card 4242 4242 4242 4242, which always pays. Use it, or another of Stripe's [test cards](/guide/test-cards), where a customer would type a card:
 
 ```php
 it('saves a card for a customer', function () {
@@ -252,6 +252,26 @@ it('renews while the months go by', function () {
     expect($this->stripe)->toHaveCapturedTimes(4); // the first payment, and three renewals
 });
 ```
+
+### Who still has access <Badge type="info" text="Since 0.16.0" /> {#who-still-has-access}
+
+One call takes customers through failed renewals, cancellations, refunds and disputes, and fails when Cashier and Stripe disagree about who may come in:
+
+```php
+it('gives access to whoever has paid', function () {
+    $this->stripe->checkAccess(
+        subscribe: fn () => User::factory()->create()
+            ->newSubscription('default', monthlyPrice(1500))
+            ->create('pm_card_visa')->stripe_id,
+        hasAccess: fn (string $customer) => User::firstWhere('stripe_id', $customer)->subscribed('default'),
+        deliver: deliverStripeWebhooks(...),
+        travel: $this->travelTo(...),
+        pastDue: false, // or true, with Cashier::keepPastDueSubscriptionsActive()
+    );
+});
+```
+
+Put your own middleware or policy in `hasAccess` if it asks for more than `subscribed`. [Who still has access](/guide/access) explains the rest.
 
 ## Checkout
 

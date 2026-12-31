@@ -224,7 +224,7 @@ Without it, `request_overcapture=if_available` fails the test.
 
 ### acceptsCardNumbers() <Badge type="info" text="Since 0.14.0" /> {#accepts-card-numbers}
 
-The `acceptsCardNumbers` method lets your application send card numbers, which Stripe [refuses from most accounts](https://support.stripe.com/questions/enabling-access-to-raw-card-data-apis). The fake then takes the numbers of Stripe's common [test cards](https://docs.stripe.com/testing#cards), also those by country. Any other number fails the test:
+The `acceptsCardNumbers` method lets your application send card numbers, which Stripe [refuses from most accounts](https://support.stripe.com/questions/enabling-access-to-raw-card-data-apis). The fake then takes the numbers of Stripe's common [test cards](/guide/test-cards), also those by country. Any other number fails the test:
 
 ```php
 $stripe->acceptsCardNumbers();

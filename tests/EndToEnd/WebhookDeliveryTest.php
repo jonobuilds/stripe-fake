@@ -291,3 +291,28 @@ it('explains what is wrong with a command about a catalogue', function (array $a
     'two files' => [['copy-catalogue', 'one.json', 'two.json'], 'Usage:'],
     'no such file' => [['--catalogue=/nowhere.json'], 'no catalogue to read at /nowhere.json'],
 ]);
+
+it('sends a webhook twice at the same moment, without waiting for the first answer', function () {
+    $application = stream_socket_server('tcp://127.0.0.1:0');
+    askRunning('POST', "{$this->stripe['url']}/_fake/webhooks", (string) json_encode(['url' => 'http://'.stream_socket_get_name($application, false)]));
+    askRunning('POST', "{$this->stripe['url']}/_fake", (string) json_encode([['webhooksArrive', 'at_once']]));
+    askRunning('POST', "{$this->stripe['url']}/v1/customers");
+
+    // Both have arrived before one is answered.
+    $connections = [stream_socket_accept($application, 10), stream_socket_accept($application, 10)];
+    $events = [];
+    foreach ($connections as $connection) {
+        $length = 0;
+        while (($line = trim((string) fgets($connection))) !== '') {
+            $length = preg_match('/^content-length: (\d+)/i', $line, $match) === 1 ? (int) $match[1] : $length;
+        }
+        $events[] = json_decode((string) stream_get_contents($connection, $length))->id;
+    }
+    foreach ($connections as $connection) {
+        fwrite($connection, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        fclose($connection);
+    }
+
+    expect($events[0])->toBe($events[1])
+        ->and(array_column(askRunning('GET', "{$this->stripe['url']}/_fake/webhooks")->webhooks, 'delivered'))->toBe([true, true]);
+});

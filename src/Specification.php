@@ -76,6 +76,25 @@ final class Specification
     }
 
     /**
+     * Whether an object has a field that can be inside another one.
+     *
+     * @param  list<string>  $path  Such as ['status_transitions', 'paid_at'].
+     */
+    public static function hasInside(string $kind, array $path, ApiVersion $version): bool
+    {
+        $fields = self::fields($kind, $version);
+        foreach ($path as $name) {
+            if (! isset($fields[$name])) {
+                return false;
+            }
+            $field = $fields[$name];
+            $fields = is_array($field) && is_array($field[1] ?? null) ? $field[1] : [];
+        }
+
+        return true;
+    }
+
+    /**
      * An object with every field that it has in an API version. What was not given is null or empty, as with Stripe.
      *
      * @param  array<array-key, mixed>  $values

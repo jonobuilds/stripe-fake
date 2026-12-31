@@ -7,6 +7,7 @@ namespace JonoBuilds\StripeFake\Server;
 use JonoBuilds\StripeFake\ApiVersion;
 use JonoBuilds\StripeFake\ChargeLimits;
 use JonoBuilds\StripeFake\Clock;
+use JonoBuilds\StripeFake\Exceptions\Interrupted;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Id;
 use JonoBuilds\StripeFake\Library;
@@ -185,7 +186,7 @@ final class Server
                 : $this->askStripe($fake, $request, $token));
 
             return $request->method === 'POST' && str_starts_with($path, '/v1/test_helpers/issuing/authorizations') ? $this->onceDecided($answer, $request, $key) : $answer;
-        } catch (ApiConnectionException) {
+        } catch (ApiConnectionException|Interrupted) {
             return null;
         } catch (JsonException $wrong) {
             return Answer::error(400, 'invalid_request_error', 'The body is not JSON: '.$wrong->getMessage());
@@ -391,7 +392,7 @@ final class Server
     {
         if (! isset($this->webhooks[$key])) {
             $fake = $this->fakeOf($key);
-            $fake->expect($this->webhooks[$key] = new Webhooks($fake->outbox(), $this->forwards));
+            $fake->expect($this->webhooks[$key] = new Webhooks($fake->outbox(), $this->forwards, $fake->arrivals()));
         }
 
         return $this->webhooks[$key];

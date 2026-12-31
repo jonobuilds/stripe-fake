@@ -90,6 +90,18 @@ $subscription->willRenew();                        // returns invoice.upcoming, 
 $subscription->ends();                             // returns customer.subscription.deleted, after cancel_at_period_end or cancel_at
 ```
 
+To test who the application lets in through trials, failed renewals, cancellations, refunds and disputes, use one call. It fails the test where the application and Stripe disagree:
+
+```php
+$stripe->checkAccess(
+    subscribe: fn () => User::factory()->create()->newSubscription('default', $priceId)->create('pm_card_visa')->stripe_id, // a new customer each time
+    hasAccess: fn (string $customer) => User::firstWhere('stripe_id', $customer)->subscribed(),
+    deliver: fn () => deliverStripeWebhooks(), // calls deliverWebhooks(), see below
+    travel: $this->travelTo(...),              // for an application that compares dates, as Cashier does
+    pastDue: false,                            // whether they keep access while Stripe retries. Also refunded: and disputed:
+);
+```
+
 Test clocks work as well: create one with `testHelpers->testClocks`, create the customer on it, and `advance()` it. It sends `invoice.upcoming` seven days before a renewal, or as many as `$stripe->announcesRenewals(3)` says.
 
 These act for the customer on Stripe's pages, for the bank and for Stripe:
@@ -145,6 +157,18 @@ $stripe->deliverWebhooks(fn ($webhook) => $this->call('POST', '/stripe/webhook',
 ], content: $webhook->payload)->assertOk(), config('services.stripe.webhook_secret'));
 ```
 
+Stripe can repeat webhooks and send them in any order. Run a test about what a webhook does once for each way, and call `mayBeInterrupted()` after each query, so that the application also stops in the middle:
+
+```php
+it('gives the credits once', function (string $how) {
+    $stripe = StripeFake::install();
+    DB::listen(fn () => $stripe->mayBeInterrupted());
+    $stripe->webhooksArrive($how);
+
+    // Pay, call deliverWebhooks(), and check the credits...
+})->with(StripeFake::WEBHOOK_ARRIVALS);
+```
+
 For a single event, sign it with the secret that the application checks, and send it to the route.
 
 ```php
@@ -159,6 +183,8 @@ $this->call('POST', '/stripe/webhook', server: [
 If the application takes thin events, put `v1.` before the type: `$stripe->lastEvent('v1.payment_intent.succeeded')`.
 
 Send the same event twice as well, because Stripe can. For an event that the fake does not build, use `$stripe->customEvent('topup.reversed', ['id' => 'tu_123', 'object' => 'topup'])`.
+
+Before the webhook endpoint moves to a newer API version, call `$upgrade = $stripe->webhookUpgrade('2025-03-31.basil')` at the start of a test, and read `$upgrade->report()` at the end. It lists the fields that the events lose and where each value is now. Then run the tests with `$stripe->webhooksHaveVersion('2025-03-31.basil')`.
 
 ## Test that a retry is safe
 

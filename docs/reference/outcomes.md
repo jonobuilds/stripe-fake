@@ -67,6 +67,7 @@ Your code makes no request for these, so it learns the result from a webhook or 
 | [A new card from the bank](/guide/saved-cards#cards-that-the-bank-replaces) | `$stripe->renewCard($id, 4, 2031)` |
 | [An AI agent's token that expires](/guide/shared-payments#tokens-that-end-early) | `$stripe->sharedPaymentToken($id)->expires()` |
 | [A month that goes by, with all that is due](/guide/time) | `$stripe->timePasses('32 days')` |
+| [Who still has access](/guide/access), through all of these | `$stripe->checkAccess($subscribe, $hasAccess)` |
 | [A renewal](/guide/subscriptions#renewals) | `$stripe->subscription($id)->renews()` |
 | [A renewal that fails](/guide/subscriptions#renewals) | `$stripe->subscription($id)->failsToRenew()` |
 | [Another try after that](/guide/subscriptions#failed-payments) | `$stripe->subscription($id)->retries()` |
@@ -74,6 +75,7 @@ Your code makes no request for these, so it learns the result from a webhook or 
 | [The end of a subscription](/guide/subscriptions#endings) | `$stripe->subscription($id)->ends()` |
 | [A disputed payment](/guide/disputes) | `$stripe->disputePayment($id)` |
 | [Every webhook in order](/guide/webhooks#sending-every-event) | `$stripe->deliverWebhooks(fn ($webhook) => ...)` |
+| [Webhooks that repeat, or come in another order](/guide/webhooks#repeated-events-and-other-orders) | `$stripe->webhooksArrive('shuffled')` |
 | [Money that can be paid out](/guide/balance) | `$stripe->fundsBecomeAvailable()` |
 | [A payout that arrives](/guide/balance#payouts) | `$stripe->payout($id)->arrives()` |
 
