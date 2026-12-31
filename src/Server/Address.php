@@ -58,7 +58,7 @@ final readonly class Address
         }
         $found = gethostbynamel($host);
         if ($found === false || $found === []) {
-            throw new StripeFakeException("The server cannot find {$host}.");
+            throw new UnknownHost("The server cannot find {$host}.");
         }
         $near = array_values(array_filter($found, fn (string $ip): bool => preg_match('/^(127|10|192\.168|172\.(1[6-9]|2\d|3[01]))\./', $ip) === 1));
         if ($near === []) {

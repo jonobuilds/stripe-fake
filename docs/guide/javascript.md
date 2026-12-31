@@ -92,7 +92,7 @@ export default {
 
 :::
 
-To use a server that runs already, such as one in Docker, set `STRIPE_FAKE_URL` to its address.
+To use a server that runs already, such as one in [Docker](/guide/docker), set `STRIPE_FAKE_URL` to its address.
 
 ## Testing an application
 

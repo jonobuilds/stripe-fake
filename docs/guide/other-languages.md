@@ -18,7 +18,7 @@ Five languages have a helper that starts the server for your tests, gives each t
 | Go | `go get github.com/jonobuilds/stripe-fake/go/stripefake` | [Go](/guide/go) |
 | Rust | `cargo add --dev stripe-fake` | [Rust](/guide/rust) |
 
-All but JavaScript also need the server itself, from npm or [from Composer](/guide/local-server#starting-the-server). It needs no PHP, and runs on Linux, macOS and Windows:
+All but JavaScript also need the server itself, from npm or [from Composer](/guide/local-server#starting-the-server). There is also a [Docker image](/guide/docker), which the helpers use when you set `STRIPE_FAKE_URL` to its address. The program from npm needs no PHP, and runs on Linux, macOS and Windows:
 
 ```bash
 npm install --save-dev stripe-fake

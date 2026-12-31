@@ -1,0 +1,28 @@
+# An application that waits for the server, and gets its webhooks. test.sh runs this.
+name: stripe-fake-test
+
+services:
+  stripe-fake:
+    image: ${IMAGE:-stripe-fake:test}
+    command: --url=http://localhost:12112 --forward-to=http://app:3000/webhooks
+    # It needs nothing of this.
+    read_only: true
+    cap_drop: [ALL]
+    ports:
+      # Another port, because a server without Docker may run at 12111.
+      - 127.0.0.1:12112:12111
+
+  app:
+    image: php:8.4-cli-alpine
+    command: php -S 0.0.0.0:3000 /code/tests/EndToEnd/WebhookApplication.php
+    environment:
+      STRIPE: http://stripe-fake:12111
+      RECEIVED: /tmp/received
+    volumes:
+      - ../..:/code:ro
+    depends_on:
+      stripe-fake:
+        condition: service_healthy
+    healthcheck:
+      test: wget -q -O /dev/null http://127.0.0.1:3000/health
+      interval: 1s

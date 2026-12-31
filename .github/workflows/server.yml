@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/server.yml'
       - 'bin/**'
+      - 'docker/**'
       - 'go/**'
       - 'npm/**'
       - 'python/**'
@@ -15,6 +16,7 @@ on:
       - 'tools/build-npm.mjs'
       - 'tools/build-static-php.*'
       - 'tests/Browser/**'
+      - 'tests/Docker/**'
       - 'tests/EndToEnd/**'
       - 'tools/pack-server.php'
   # From publish.yml, which publishes what this makes.
@@ -182,6 +184,12 @@ jobs:
         run: |
           composer install --no-interaction --no-progress
           STRIPE_FAKE_PROGRAM=$(ls "$RUNNER_TEMP"/program/stripe-fake*) vendor/bin/pest tests/EndToEnd/WebhookDeliveryTest.php
+      - name: Try the Docker image, with an application in another container
+        if: startsWith(matrix.target, 'linux-')
+        run: |
+          mkdir "$RUNNER_TEMP/image" && cp -r "$RUNNER_TEMP/program" "$RUNNER_TEMP/image/$(dpkg --print-architecture)"
+          docker build --tag stripe-fake:test --file docker/Dockerfile "$RUNNER_TEMP/image"
+          tests/Docker/test.sh stripe-fake:test
       - name: Test the Rust package
         run: |
           cd "$RUNNER_TEMP/project/node_modules/.bin" && export PATH="$PWD:$PATH" && cd -
