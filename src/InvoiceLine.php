@@ -15,6 +15,15 @@ final class InvoiceLine
     public readonly string $id;
 
     /**
+     * What a request says about the line of a subscription, which leaves the subscription alone. Null for what it does not say. Checked in Stripe test mode on 2026-12-31.
+     *
+     * @link https://docs.stripe.com/api/invoice-line-item/update
+     *
+     * @var array{discounts: list<Discount>, taxRates: list<Record>, taxAmounts: list<array{rate: Record, amount: int, taxable: int, reason: string|null}>, metadata: array<array-key, mixed>}|null
+     */
+    public ?array $own = null;
+
+    /**
      * @param  array{start: int, end: int}|null  $period  What it pays for, which stays the same when the subscription goes on. An invoice item has its own.
      * @param  PricePart|null  $part  What it bills of the price. An invoice item bills the whole.
      */
@@ -98,12 +107,37 @@ final class InvoiceLine
         $copy->description = $this->description();
         $copy->period = $this->period();
         $copy->isDiscountable = $this->isDiscountable();
-        $copy->discounts = $this->item->discounts;
-        $copy->taxRates = $this->item->taxRates;
-        $copy->metadata = $this->item->metadata;
+        $copy->discounts = $this->discounts();
+        $copy->taxRates = $this->taxRates();
+        $copy->taxAmounts = $this->countedTaxes();
+        $copy->metadata = $this->own['metadata'] ?? $this->item->metadata;
         $copy->clock = $invoice->customer->clock?->id;
 
         return $copy;
+    }
+
+    /** @return list<Discount> */
+    public function discounts(): array
+    {
+        return $this->own['discounts'] ?? $this->item->discounts;
+    }
+
+    /** @return list<Record> */
+    public function taxRates(): array
+    {
+        return $this->own['taxRates'] ?? $this->item->taxRates;
+    }
+
+    /** @return list<array{rate: Record, amount: int, taxable: int, reason: string|null}> That a request counted itself. */
+    public function countedTaxes(): array
+    {
+        return $this->own['taxAmounts'] ?? ($this->item instanceof InvoiceItem ? $this->item->taxAmounts : []);
+    }
+
+    /** @return array<array-key, mixed> Those of a subscription are what it has now. See https://docs.stripe.com/api/invoice-line-item/object#invoice_line_item_object-metadata */
+    public function metadata(): array
+    {
+        return $this->own['metadata'] ?? ($this->item instanceof InvoiceItem ? $this->item->metadata : $this->subscription->metadata ?? []);
     }
 
     public function description(): ?string
@@ -175,9 +209,9 @@ final class InvoiceLine
             'description' => $item === null ? $this->description : $item->description,
             'discount_amounts' => $discounts,
             'discountable' => $this->isDiscountable(),
-            'discounts' => array_column($this->item->discounts, 'id'),
+            'discounts' => array_column($this->discounts(), 'id'),
             'livemode' => false,
-            'metadata' => (object) ($item === null ? $this->subscription->metadata ?? [] : $item->metadata), // What the subscription has now. See https://docs.stripe.com/api/invoice-line-item/object#invoice_line_item_object-metadata
+            'metadata' => (object) $this->metadata(),
             'period' => $this->period(),
             'quantity' => $quantity,
             'amount_excluding_tax' => $withoutTax,
@@ -188,7 +222,7 @@ final class InvoiceLine
             'subscription' => $subscription?->id,
             ...($ofSubscription === null ? [] : ['subscription_item' => $ofSubscription->id]),
             'tax_amounts' => self::taxAmounts($sums->taxes[$this->id]),
-            'tax_rates' => TaxRates::show($this->item->taxRates, $version),
+            'tax_rates' => TaxRates::show($this->taxRates(), $version),
             'type' => $item === null ? 'subscription' : 'invoiceitem',
             'unit_amount_excluding_tax' => match (true) {
                 $quantity === 0 => null,

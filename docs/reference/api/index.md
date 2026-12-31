@@ -37,6 +37,8 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | [`locatesIpAddress()`](./setup#locates-ip-address) | Says where Stripe Tax finds an IP address. |
 | [`hasRadarRule()`](./setup#has-radar-rule) | A rule of Radar that decides about payments by card. |
 | [`radarSees()`](./setup#radar-sees) | What Radar knows about the next payments. |
+| [`radarSession()`](./setup#radar-session) | The ID of a Radar session that a browser made. |
+| [`forwardsRequests()`](./setup#forwards-requests) | What another payment processor answers when you forward a card to it. |
 | [`hasCustomPaymentMethod()`](./setup#has-custom-payment-method) | A payment method of your own, for payment records. |
 | [`accountWithKey()`](./setup#account-with-key) | A second Stripe account, with a secret key of its own. |
 
@@ -88,12 +90,13 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | [`lastPayment()`](./later#last-payment) | A payment that is processing settles or fails. |
 | [`lastRefund()`](./later#last-refund) | A refund fails, a pending one succeeds, one gets its reference number, or the customer says where the money goes. |
 | [`renewCard()`](./later#renew-card) | The bank gives a customer a new card, and Stripe updates the saved one. |
+| [`verifyTaxId()`](./later#verify-tax-id) | The government answers whether a tax ID exists. |
 | [`disputePayment()`](./later#dispute-payment) and [`dispute()`](./later#dispute) | A cardholder disputes a payment, and the bank decides. |
 | [`warnOfFraud()`](./later#warn-of-fraud) and [`openReview()`](./later#open-review) | The bank warns of fraud, or a payment has to be reviewed. |
 | [`sharedPaymentToken()`](./later#shared-payment-token) | The token of an AI agent expires. |
 | [`fundsBecomeAvailable()`](./later#funds-become-available) | The money of payments can be used. |
 | [`paysOutAutomatically()`](./later#pays-out-automatically) | Stripe pays out by itself while time passes. |
-| [`payout()`](./later#payout) and [`topUp()`](./later#top-up) | The bank accepts or refuses a payout or top-up. |
+| [`payout()`](./later#payout) and [`topUp()`](./later#top-up) | The bank accepts or refuses a payout or top-up, or takes a top-up back. |
 | [`subscription()`](./subscriptions#subscription) | Renewals, retries, trials and the end of a subscription. |
 | [`subscriptionSchedule()`](./subscriptions#subscription-schedule) | A schedule starts, and its phases end. |
 | [`invoice()`](./subscriptions#invoice) | An invoice is late, or was paid twice. |

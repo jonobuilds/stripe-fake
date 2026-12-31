@@ -31,7 +31,7 @@ final class Vault
      */
     public ?Closure $connected = null;
 
-    public function __construct(private readonly Events $events) {}
+    public function __construct(private readonly Events $events, private readonly Library $library) {}
 
     public function addCustomer(Customer $customer): void
     {
@@ -289,6 +289,35 @@ final class Vault
         ];
     }
 
+    /**
+     * What a request changes about the account behind a payment method. Stripe ignores it for another type. Checked in Stripe test mode on
+     * 2026-12-31 for a bank account in the United States. The others follow the documentation.
+     *
+     * @return array{array<string, string|null>|null, string|null, string|null}
+     */
+    public function accountAfter(PaymentMethod $method, Parameters $params): array
+    {
+        $about = [$method->holder, $method->bank, $method->testsPayTo];
+        if ($params->has(PaymentTypes::BANK_ACCOUNT)) {
+            $given = $params->nested(PaymentTypes::BANK_ACCOUNT, ['account_holder_type', 'account_type']);
+            $about[0] = array_filter(['account_holder_type' => $given->choice('account_holder_type', ['company', 'individual']), 'account_type' => $given->choice('account_type', ['checking', 'savings'])]) + ($method->holder ?? []);
+        }
+        if ($params->has('naver_pay')) {
+            $about[1] = $params->nested('naver_pay', ['funding'])->choice('funding', ['card', 'points']) ?? $method->bank;
+        }
+        if ($params->has('payto')) {
+            [$about[0], $about[2]] = self::payTo($params);
+        }
+        $other = match ($method->type()) {
+            PaymentTypes::BANK_ACCOUNT => $params->has(PaymentTypes::BANK_ACCOUNT),
+            'naver_pay' => $params->has('naver_pay'),
+            'payto' => $params->has('payto'),
+            default => false,
+        };
+
+        return $other ? $about : [$method->holder, $method->bank, $method->testsPayTo];
+    }
+
     /** The cash that a customer has with Stripe. */
     public function makeCash(?string $account, Parameters $params): PaymentMethod
     {
@@ -305,6 +334,7 @@ final class Vault
      */
     public function makeFromDetails(string $type, ?string $account, Parameters $params, ApiVersion $version): PaymentMethod
     {
+        RadarOptions::ensure($params, $this->library, $account);
         foreach ([PaymentTypes::CARD, ...PaymentTypes::debits(), ...RedirectMethods::types()] as $other) {
             if ($other !== $type && $params->has($other)) {
                 throw StripeError::refusedValue("The {$params->name($other)} parameter does not belong to a payment method of type {$type}.", $params->name($other)); // Checked in Stripe test mode on 2026-12-30.
@@ -313,10 +343,28 @@ final class Vault
         $method = match (true) {
             $type === PaymentTypes::CARD => $this->makeOfCard($account, $params),
             PaymentTypes::isDebit($type) => $this->makeDebit($type, $account, $params),
+            $type === PaymentTypes::CUSTOM => $this->makeCustom($account, $params),
             default => $this->makeRedirect($type, $account, $params, $version),
         };
         $method->allowRedisplay = $params->oneOf('allow_redisplay', ['always', 'limited', 'unspecified']) ?? $method->allowRedisplay;
         $method->metadata = Metadata::merge([], $params->map('metadata'));
+
+        return $method;
+    }
+
+    /**
+     * One that you made in the Dashboard, and that Stripe does not charge. An unknown one was checked in Stripe test mode on 2026-12-31.
+     *
+     * @link https://docs.stripe.com/payments/payment-methods/custom-payment-methods
+     */
+    private function makeCustom(?string $account, Parameters $params): PaymentMethod
+    {
+        $given = $params->nested(PaymentTypes::CUSTOM, ['type']);
+        $id = $given->required('type');
+        $kind = $this->library->record(PaymentTypes::CUSTOM_KIND, $id, null) ?? throw StripeError::noSuch(400, 'CustomPaymentMethodType', $id, $given->name('type'));
+        $method = $this->makeCard(PaymentTypes::CUSTOM, $account);
+        $method->custom = ['display_name' => $kind->text('name'), 'logo' => null, 'type' => $id];
+        $method->billingDetails = (new BillingDetails)->with($params);
 
         return $method;
     }
@@ -334,6 +382,17 @@ final class Vault
         $token = $params->nested('card', ['networks', 'token'])->required('token');
         if ($card->has('networks')) {
             throw StripeError::unknownParameter($card->name('networks')); // Only together with a number. Checked in Stripe test mode on 2026-12-30.
+        }
+        $made = $this->library->record('token', $token, $account);
+        $method = $this->card($made?->text('_method'));
+        if ($made !== null && $method !== null) { // By its number, for an account that may handle those.
+            if ($made->is('used')) {
+                throw StripeError::rule("The token {$token} was used before, and works only once.", code: 'token_already_used');
+            }
+            $made->values['used'] = true;
+            $method->billingDetails = $method->billingDetails->with($params);
+
+            return $method;
         }
         $testCard = TestCards::fromToken($token) ?? throw StripeError::refusedValue("There is no token '{$token}'. The fake knows Stripe's test tokens, such as tok_visa.", 'token'); // Checked in Stripe test mode on 2026-12-30.
         $billingDetails = BillingDetails::ofTestCard($testCard)->with($params);
@@ -370,7 +429,7 @@ final class Vault
             PaymentTypes::BACS => ['account_number', 'sort_code'],
             PaymentTypes::SEPA => ['iban'],
             PaymentTypes::AU_BECS => ['account_number', 'bsb_number'],
-            PaymentTypes::NZ_BANK_ACCOUNT => ['account_holder_name', 'account_number', 'bank_code', 'branch_code', 'suffix'],
+            PaymentTypes::NZ_BANK_ACCOUNT => ['account_holder_name', 'account_number', 'bank_code', 'branch_code', 'reference', 'suffix'],
             default => ['account_number', 'institution_number', 'transit_number'],
         });
         $connected = $given->string('financial_connections_account');
@@ -458,6 +517,9 @@ final class Vault
         $card = $this->find($id, $account, $params);
         if ($card->isDetached || $card->isOrphaned) {
             throw StripeError::detachedCard($id);
+        }
+        if ($card->type() === PaymentTypes::CUSTOM) { // Stripe does not take the money, so it follows the documentation.
+            throw StripeError::refusedValue('Stripe cannot charge a custom payment method. Report what the customer paid with a payment record.', 'payment_method');
         }
         if ($card->customer !== null && $card->customer !== $customer) {
             // A setup without a customer gets the same error as one with the wrong customer. Checked in Stripe test mode on 2026-12-28.

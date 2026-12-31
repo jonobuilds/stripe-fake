@@ -26,6 +26,9 @@ final class Mandate
             // Only a page of Stripe can ask for a Bacs mandate, unless Stripe allows your account more. Checked in Stripe test mode on 2026-12-29.
             throw StripeError::refusedValue('An account needs the permission of Stripe to send mandate_data for bacs_debit. Let the customer agree in Checkout or in the browser instead.');
         }
+        if ($params->isEmpty('mandate_data')) {
+            throw StripeError::emptyParameter('mandate_data'); // Checked in Stripe test mode on 2026-12-31.
+        }
         $acceptance = $params->nested('mandate_data', ['customer_acceptance'])->nested('customer_acceptance', ['accepted_at', 'offline', 'online', 'type']);
         $acceptance->required('type');
         if ($acceptance->oneOf('type', ['offline', 'online']) === 'offline') {

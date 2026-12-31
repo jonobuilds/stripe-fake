@@ -42,7 +42,7 @@ final readonly class IncrementalAuthorization implements Endpoints
     {
         $given = Input::read($request, $version, self::PATH);
         foreach (array_keys($given) as $name) {
-            if (! in_array($name, ['amount', 'application_fee_amount', 'description', 'metadata', 'statement_descriptor', 'transfer_data'], true)) {
+            if (! in_array($name, ['amount', 'amount_details', 'application_fee_amount', 'description', 'hooks', 'metadata', 'payment_details', 'statement_descriptor', 'transfer_data'], true)) {
                 throw UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter");
             }
         }
@@ -75,7 +75,9 @@ final readonly class IncrementalAuthorization implements Endpoints
             }
         }
         ChargeLimits::ensure($amount, $payment->currency);
-        $terms = $this->payments->terms($payment, Parameters::ofPage($request));
+        $params = Parameters::ofPage($request);
+        $terms = $this->payments->terms($payment, $params);
+        [$details, $order, $calculation] = $this->payments->orderAfter($payment, $params, $amount);
 
         $payment->increases++;
         if ($this->payments->cardOf($payment) === TestCards::NEVER_INCREASED) {
@@ -84,6 +86,9 @@ final readonly class IncrementalAuthorization implements Endpoints
         }
         $payment->terms = $terms;
         $payment->raise($amount);
+        $payment->details = $details;
+        $payment->paymentDetails = $order;
+        $payment->taxCalculation = $calculation;
         $payment->description = is_string($given['description'] ?? null) ? $given['description'] : $payment->description;
         $payment->statementDescriptor = $descriptor ?? $payment->statementDescriptor;
         $payment->mergeMetadata(is_array($given['metadata'] ?? null) ? $given['metadata'] : []);

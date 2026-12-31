@@ -19,6 +19,9 @@ final readonly class Customers implements Endpoints
 
     private const ADDRESS = ['city', 'country', 'line1', 'line2', 'postal_code', 'state'];
 
+    /** The older names mean the same. Checked in Stripe test mode on 2026-12-31, like those of a token. */
+    private const DEFAULTS = ['default_source', 'default_card', 'default_bank_account', 'default_alipay_account'];
+
     private const MODELLED = ['balance', 'address', 'business_name', 'coupon', 'description', 'email', 'individual_name', 'invoice_prefix', 'invoice_settings', 'metadata', 'name', 'next_invoice_sequence', 'phone', 'preferred_locales', 'promotion_code', 'shipping', 'tax', 'tax_exempt'];
 
     public function __construct(private Vault $vault, private Events $events, private Billing $billing, private Discounts $discounts, private Library $library, private TaxIds $taxIds, private CashBalances $cash, private Tax $tax, private Credits $credits, private InvoiceDetails $details, private CustomerSources $sources) {}
@@ -71,6 +74,9 @@ final readonly class Customers implements Endpoints
         if ($source !== null) {
             $this->vault->addSource($source, $customer);
         }
+        if (count($params->map('tax_id_data')) > TaxIds::MOST) {
+            throw StripeError::refusedValue('A customer can have '.TaxIds::MOST.' tax IDs at most.', 'tax_id_data');
+        }
         $taxIds = array_map(
             fn (Parameters $given): Record => $this->taxIds->draw($given->required('type'), $given->required('value'), $customer->id, $customer->account, param: 'tax_id_data[0][value]'),
             $params->has('tax_id_data') ? $params->each('tax_id_data', ['type', 'value']) : [],
@@ -98,9 +104,10 @@ final readonly class Customers implements Endpoints
     /** @link https://docs.stripe.com/api/customers/update */
     public function update(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::UPDATE, [...self::MODELLED, 'cash_balance', 'default_source', 'source']);
+        $params = Parameters::read($request, $version, self::UPDATE, [...self::MODELLED, 'cash_balance', 'source', ...CustomerSources::OLDER_NAMES, ...self::DEFAULTS]);
         $customer = $this->existing($id, $request);
-        $source = $params->has('source') ? $this->sources->ofToken($request->params['source'], $request) : null;
+        $name = array_key_first($params->given('source', ...CustomerSources::OLDER_NAMES));
+        $source = $name === null ? null : $this->sources->ofToken($request->params[$name] ?? null, $request, $name);
         $defaultSource = $this->defaultSource($customer, $params, $source !== null);
         $before = clone $customer;
         $mode = $this->reconciliationMode($params);
@@ -155,7 +162,7 @@ final readonly class Customers implements Endpoints
      */
     private function defaultSource(Customer $customer, Parameters $params, bool $isReplaced): ?string
     {
-        $id = $params->notEmpty('default_source');
+        $id = $params->notEmpty(array_key_first($params->given(...self::DEFAULTS)) ?? 'default_source');
         if ($id === null) {
             return null;
         }
@@ -224,7 +231,7 @@ final readonly class Customers implements Endpoints
         $customer->shipping = $shipping;
         $customer->ipAddress = $ipAddress;
         $customer->locales = $params->has('preferred_locales') ? ($params->isEmpty('preferred_locales') ? [] : $params->strings('preferred_locales')) : $customer->locales;
-        $customer->taxExempt = $params->oneOf('tax_exempt', ['exempt', 'none', 'reverse']) ?? $customer->taxExempt;
+        $customer->taxExempt = $params->isEmpty('tax_exempt') ? $customer->taxExempt : $params->oneOf('tax_exempt', ['exempt', 'none', 'reverse']) ?? $customer->taxExempt;
         $customer->discount = $discounts[0] ?? null;
         $customer->defaultPaymentMethod = $default;
         $customer->metadata = Metadata::merge($customer->metadata, $metadata);

@@ -203,6 +203,8 @@ final class Invoice
     /** @var array<string, mixed>|null What payment_settings says about the card, such as when to ask for 3D Secure. */
     public ?array $cardOptions = null;
 
+    public ?string $defaultMandate = null;
+
     /** Whether a payment by acss_debit was tried without the ID of its mandate. */
     public bool $missedMandate = false;
 
@@ -258,7 +260,7 @@ final class Invoice
     public function allDiscounts(): array
     {
         $all = [];
-        foreach ([$this->discounts, ...array_map(fn (InvoiceLine $line): array => $line->item->discounts, $this->lines)] as $discounts) {
+        foreach ([$this->discounts, ...array_map(fn (InvoiceLine $line): array => $line->discounts(), $this->lines)] as $discounts) {
             foreach ($discounts as $discount) {
                 $all[$discount->id] = $discount;
             }
@@ -551,6 +553,22 @@ final class Invoice
     public function total(): int
     {
         return $this->sums()->total + $this->shipping();
+    }
+
+    /**
+     * With what automatic tax adds to it. Checked in Stripe test mode on 2026-12-31.
+     *
+     * @return array<array-key, mixed>|null
+     */
+    public function shippingWithTax(): ?array
+    {
+        $taxes = $this->shippingCost === null ? [] : $this->sums()->taxes[Sums::SHIPPING] ?? [];
+        if ($this->shippingCost === null || $taxes === []) {
+            return $this->shippingCost;
+        }
+        $added = array_sum(array_map(fn (array $tax): int => $tax['rate']->is('inclusive') ? 0 : $tax['amount'], $taxes));
+
+        return array_replace($this->shippingCost, ['amount_tax' => array_sum(array_column($taxes, 'amount')), 'amount_total' => $this->shipping() + $added]);
     }
 
     private function shipping(): int
@@ -985,6 +1003,7 @@ final class Invoice
                 'object' => 'list',
                 'data' => array_map(fn (InvoiceLine $line): array => $line->toArray($this, $version, $sums), $this->lines),
                 'has_more' => false,
+                'total_count' => count($this->lines), // Its specification does not have it. Checked in Stripe test mode on 2026-12-31.
                 'url' => "/v1/invoices/{$this->shownId()}/lines",
             ],
             'livemode' => false,
@@ -992,14 +1011,14 @@ final class Invoice
             'next_payment_attempt' => $this->isSent() ? null : $this->nextAttemptAt,
             'number' => $this->number ?? $this->chosenNumber,
             'on_behalf_of' => $this->terms->onBehalfOf,
-            'payment_settings' => ['default_mandate' => null, 'payment_method_options' => BillingOptions::show($this->billingOptions, PaymentTypes::optionsOfInvoice($this->bankTransfer, $this->cardOptions)), 'payment_method_types' => $this->paymentMethodTypes],
+            'payment_settings' => ['default_mandate' => $this->defaultMandate, 'payment_method_options' => BillingOptions::show($this->billingOptions, PaymentTypes::optionsOfInvoice($this->bankTransfer, $this->cardOptions)), 'payment_method_types' => $this->paymentMethodTypes],
             'period_end' => $this->period['end'],
             'period_start' => $this->period['start'],
             'post_payment_credit_notes_amount' => $this->creditedAfter,
             'pre_payment_credit_notes_amount' => $this->creditedBefore,
             'receipt_number' => null,
             'rendering' => $this->rendering,
-            'shipping_cost' => $this->shippingCost,
+            'shipping_cost' => $this->shippingWithTax(),
             'shipping_details' => $this->shippingDetails,
             'starting_balance' => $this->startingBalance(),
             'statement_descriptor' => $this->statementDescriptor,

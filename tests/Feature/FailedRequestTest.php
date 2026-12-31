@@ -120,7 +120,7 @@ it('reports a connection that was never made, not a timeout', function () {
 it('still reports an endpoint that the fake does not support', function (Closure $plan) {
     $plan();
 
-    expect(thrownBy(fn () => stripe()->sources->retrieve('src_123')))->toBeInstanceOf(UnsupportedRequest::class)
+    expect(thrownBy(fn () => stripe()->request('get', '/v1/capital/financing_offers', [], [])))->toBeInstanceOf(UnsupportedRequest::class)
         ->and(StripeFake::finish())->toHaveCount(2);
 })->with('failures');
 

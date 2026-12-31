@@ -76,7 +76,7 @@ final readonly class PaymentLinks implements Endpoints
         $lines = [];
         foreach (is_array($link->map('line_items')['data'] ?? null) ? $link->map('line_items')['data'] : [] as $line) {
             if ($line instanceof Record && $line->values['price'] instanceof Price) {
-                $lines[] = ['price' => $line->values['price']->id, 'quantity' => $line->number('quantity')];
+                $lines[] = ['price' => $line->values['price']->id, 'quantity' => $line->number('quantity'), ...($line->map('adjustable_quantity') === [] ? [] : ['adjustable_quantity' => $line->map('adjustable_quantity')])];
             }
         }
         $invoicing = $link->map('invoice_creation');
@@ -189,6 +189,7 @@ final readonly class PaymentLinks implements Endpoints
             'automatic_tax' => AutomaticTax::show($tax),
             'billing_address_collection' => $given['billing_address_collection'] ?? 'auto',
             'currency' => $basket->currency(),
+            'managed_payments' => ['enabled' => false],
             'consent_collection' => PageSettings::consent($given['consent_collection'] ?? null),
             'custom_fields' => PageSettings::fields($given['custom_fields'] ?? null),
             'custom_text' => (is_array($given['custom_text'] ?? null) ? $given['custom_text'] : []) + ['submit' => null],
@@ -216,9 +217,6 @@ final readonly class PaymentLinks implements Endpoints
      */
     private function change(array $given, Record $link, RecordedRequest $request): array
     {
-        if (isset($given['line_items'])) {
-            throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, 'the line_items parameter');
-        }
         if (isset($given['automatic_tax'])) {
             $given['automatic_tax'] = AutomaticTax::show($this->taxRates->automaticIn($given, $request));
         }
@@ -231,6 +229,7 @@ final readonly class PaymentLinks implements Endpoints
                 'consent_collection' => [$name => PageSettings::consent($value, $old)],
                 'custom_fields' => [$name => PageSettings::fields($value)],
                 'invoice_creation' => [$name => self::invoiceCreation($value, $old)],
+                'line_items' => [$name => $this->otherLines(is_array($value) ? array_values($value) : [], $link)],
                 'name_collection' => [$name => PageSettings::names($value, $old)],
                 'payment_intent_data' => [$name => Input::mergeInside($old, is_array($value) ? $value : [])],
                 'restrictions' => [$name => self::restrictions($value, $old)],
@@ -244,6 +243,44 @@ final readonly class PaymentLinks implements Endpoints
         $values = [...Input::merge($link->values, array_diff_key($given, $new)), ...$new];
 
         return isset($values['name_collection']) ? $values : array_diff_key($values, ['name_collection' => 1]); // Stripe shows no null for it.
+    }
+
+    /**
+     * The lines that a request names, with what it changes about them. Those that it leaves out are gone. Checked in Stripe test mode on 2026-12-31.
+     *
+     * @link https://docs.stripe.com/api/payment-link/update#update_payment_link-line_items
+     *
+     * @param  list<mixed>  $given
+     * @return array<string, mixed>
+     */
+    private function otherLines(array $given, Record $link): array
+    {
+        $old = $link->map('line_items')['data'] ?? null;
+        $old = array_column(array_filter(is_array($old) ? $old : [], fn (mixed $line): bool => $line instanceof Record), null, 'id');
+        $lines = $ids = [];
+        foreach ($given as $place => $one) {
+            $one = is_array($one) ? $one : [];
+            $id = is_string($one['id'] ?? null) ? $one['id'] : '';
+            $line = $old[$id] ?? throw StripeError::noSuch(400, 'line_items[id]', $id, "line_items[{$place}][id]");
+            if (in_array('il_'.substr($id, 3), $ids, true)) {
+                throw StripeError::refusedValue("The request names the line {$id} more than once.");
+            }
+            $quantity = is_int($one['quantity'] ?? null) ? $one['quantity'] : $line->number('quantity');
+            if ($quantity < 1) {
+                throw StripeError::outOfRange("line_items[{$place}][quantity]", 1, PHP_INT_MAX);
+            }
+            $adjustable = is_array($one['adjustable_quantity'] ?? null) ? $one['adjustable_quantity'] : $line->map('adjustable_quantity');
+            if (is_int($adjustable['maximum'] ?? null) && $adjustable['maximum'] < $quantity) {
+                throw StripeError::refusedValue('The maximum of adjustable_quantity cannot be less than the quantity.', "line_items[{$place}][adjustable_quantity][maximum]");
+            }
+            $price = $line->values['price'] ?? null;
+            $lines[] = ['price' => $price instanceof Price ? $price->id : '', 'quantity' => $quantity, 'adjustable_quantity' => $adjustable];
+            $ids[] = 'il_'.substr($id, 3);
+        }
+        $basket = $this->reader->read($lines, $link->account, for: BasketKind::PaymentLink, metadata: null, ids: $ids, wanted: $link->text('currency'));
+        ChargeLimits::ensureLink($basket->total(), $basket->currency());
+
+        return $basket->list($this->library, self::PATH."/{$link->id}/line_items");
     }
 
     /** @return array<array-key, mixed> */

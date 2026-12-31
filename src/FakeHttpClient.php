@@ -34,6 +34,8 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
     /** @var (Closure(): void)|null What Stripe did by itself since the last request, when time runs. */
     public ?Closure $catchUp = null;
 
+    public ?OlderPaths $older = null;
+
     /** The customers that accounts below /v2 are too. */
     public ?AccountCustomers $customers = null;
 
@@ -149,7 +151,7 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
             }
 
             return [
-                $response->file ?? $this->pages->in(json_encode($response->body === [] ? new stdClass : $response->body, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION)),
+                $response->file ?? $this->pages->in(json_encode($response->body === [] ? new stdClass : Contents::cutOff($response->body), JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION)),
                 $response->status,
                 new CaseInsensitiveArray([
                     'Content-Type' => 'application/json',
@@ -285,14 +287,17 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
             if ($isBelowV2) {
                 return $endpoint($version);
             }
-            $translated = $request->account() === null ? $this->customers?->translate($request, $version) ?? $request : $request;
+            $asked = $request;
+            $translated = $this->older?->translate($request) ?? $request;
+            $translated = $request->account() === null ? $this->customers?->translate($translated, $version) ?? $translated : $translated;
             if ($translated !== $request) {
                 $request = $translated;
                 $endpoint = $this->endpoint(Expansion::isOffered($request) ? $request->without('expand') : $request) ?? $endpoint;
             }
             $names = $this->expansion->requested($request, $version);
+            $response = $this->expansion->apply($names, $endpoint($version), $request, $version);
 
-            return $this->expansion->apply($names, $endpoint($version), $request, $version);
+            return $asked === $request ? $response : $this->older?->finished($response, $asked) ?? $response;
         });
         if ($failure !== null) {
             $work = $answer;

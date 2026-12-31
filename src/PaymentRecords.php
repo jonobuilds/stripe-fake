@@ -69,6 +69,7 @@ final class PaymentRecords implements Endpoints
             throw new StripeFakeException("The ID of a custom payment method starts with cpmt_, which '{$id}' does not, and it has a name.");
         }
         $this->custom[$id] = $name;
+        $this->library->add(new Record(PaymentTypes::CUSTOM_KIND, $id, null, ['name' => $name]));
     }
 
     /** @return array<string, Record> By ID, oldest first. */

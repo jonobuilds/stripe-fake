@@ -58,10 +58,10 @@ final readonly class Sums
             $left[$line->id] = $line->net();
             $off[$line->id] = [];
             $products[$line->id] = $line->item->price->product;
-            $ofItem[$line->item->id][] = $line;
+            $ofItem[$line->own === null ? $line->item->id : $line->id][] = $line;
         }
         // The lines of a tiered price share the discounts of their item. Checked in Stripe test mode on 2026-12-28.
-        $groups = array_map(fn (array $own): array => [$own[0]->item->discounts, $own], array_values($ofItem));
+        $groups = array_map(fn (array $own): array => [$own[0]->discounts(), $own], array_values($ofItem));
         $subtotal = 0;
         foreach ([...$groups, [$discounts, $lines]] as $place => [$taken, $from]) {
             $subtotal = $place === count($groups) ? array_sum($left) : 0; // After the discounts of the items.
@@ -98,9 +98,12 @@ final readonly class Sums
 
         $own = [];
         foreach ($lines as $line) {
-            $own[$line->id] = $line->item->taxRates === [] ? $rates : $line->item->taxRates;
+            $own[$line->id] = $line->taxRates() === [] ? $rates : $line->taxRates();
         }
         $taxes = $automatic === null ? self::taxes($own, $left) : self::automatic($automatic, $lines, $left, $shipping);
+        foreach ($lines as $line) {
+            $taxes[$line->id] = $line->countedTaxes() !== [] ? $line->countedTaxes() : $taxes[$line->id];
+        }
         $added = 0;
         foreach (array_merge(...array_values($taxes)) as $tax) {
             $added += $tax['rate']->is('inclusive') ? 0 : $tax['amount'];

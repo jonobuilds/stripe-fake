@@ -495,6 +495,42 @@ final class Tax implements Endpoints
         ];
     }
 
+    /**
+     * What a shipping rate says about the shipping. Checked in Stripe test mode on 2026-12-31.
+     *
+     * @link https://docs.stripe.com/api/tax/calculations/create#calculate_tax-shipping_cost-shipping_rate
+     *
+     * @param  array<array-key, mixed>  $shipping
+     * @param  array<string, mixed>  $given
+     * @return array{amount: int, shipping_rate: string, tax_behavior: string, tax_code: string}
+     */
+    private function shippingOf(array $shipping, array $given, ?string $account): array
+    {
+        foreach (['amount', 'tax_behavior', 'tax_code'] as $name) {
+            if (isset($shipping[$name])) {
+                $names = [$name, 'shipping_rate'];
+                sort($names);
+
+                throw StripeError::refusedValue("The shipping_cost takes {$names[0]} or {$names[1]}, not both.", "shipping_cost[{$names[0]}]");
+            }
+        }
+        $id = is_string($shipping['shipping_rate']) ? $shipping['shipping_rate'] : '';
+        $rate = $this->library->record('shipping_rate', $id, $account) ?? throw StripeError::noSuch(400, 'shipping rate', $id, 'shipping_cost[shipping_rate]');
+        $behaviour = $rate->text('tax_behavior') ?? 'unspecified';
+        if ($behaviour === 'unspecified') {
+            throw StripeError::refusedValue('The shipping rate has no tax_behavior. Set it to exclusive or inclusive.', 'shipping_cost[shipping_rate]');
+        }
+        $currency = strtolower(is_string($given['currency'] ?? null) ? $given['currency'] : '');
+        $fixed = $rate->map('fixed_amount');
+        $options = is_array($fixed['currency_options'] ?? null) ? $fixed['currency_options'] : [];
+        $amount = ($fixed['currency'] ?? null) === $currency ? $fixed['amount'] ?? null : (is_array($options[$currency] ?? null) ? $options[$currency]['amount'] ?? null : null);
+        if (! is_int($amount)) {
+            throw StripeError::refusedValue("The shipping rate has no amount in {$currency}.", 'shipping_cost[shipping_rate]');
+        }
+
+        return ['amount' => $amount, 'shipping_rate' => $id, 'tax_behavior' => $behaviour, 'tax_code' => $rate->text('tax_code') ?? self::SHIPPING_CODE];
+    }
+
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
     {
@@ -612,8 +648,8 @@ final class Tax implements Endpoints
         $items = is_array($given['line_items'] ?? null) ? array_values($given['line_items']) : [];
         self::ensureLines($items);
         $shipping = is_array($given['shipping_cost'] ?? null) ? $given['shipping_cost'] : null;
-        if ($shipping !== null && ! isset($shipping['amount'])) {
-            throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, 'shipping_cost[shipping_rate] (give the amount)');
+        if (isset($shipping['shipping_rate'])) {
+            $shipping = $this->shippingOf($shipping, $given, $request->account());
         }
         $wanted = [];
         foreach ($items as $position => $item) {
@@ -675,6 +711,9 @@ final class Tax implements Endpoints
                 'reference' => $item['reference'] ?? '',
                 'tax_breakdown' => $parts["line {$position}"],
             ]));
+        }
+        if (isset($taxed['shipping'], $shipping['shipping_rate'])) {
+            $taxed['shipping']['shipping_rate'] = $shipping['shipping_rate'];
         }
         $id = Id::make('taxcalc');
         $calculation = new Record('tax.calculation', $id, $request->account(), [

@@ -107,6 +107,9 @@ final class PaymentMethod
     /** What the PayID or the account of a customer in Australia does in Stripe test mode, such as decline. */
     public ?string $testsPayTo = null;
 
+    /** @var array{display_name: string|null, logo: null, type: string}|null What you made in the Dashboard, for one of your own. */
+    public ?array $custom = null;
+
     public int $expiryMonth = 12;
 
     public int $expiryYear;
@@ -138,7 +141,7 @@ final class PaymentMethod
         return match (true) {
             $this->presented !== null => $this->testCard === TestCards::INTERAC || $this->presented->isInterac ? PaymentTypes::INTERAC : PaymentTypes::PRESENT,
             TestBankAccounts::isKnown($this->testCard) => TestBankAccounts::type($this->testCard),
-            $this->testCard === PaymentTypes::CASH, RedirectMethods::isKnown($this->testCard) => $this->testCard,
+            $this->testCard === PaymentTypes::CASH, $this->testCard === PaymentTypes::CUSTOM, RedirectMethods::isKnown($this->testCard) => $this->testCard,
             default => PaymentTypes::CARD,
         };
     }
@@ -314,6 +317,7 @@ final class PaymentMethod
             $this->type() => match (true) {
                 $this->presented !== null => $this->presented->method($this),
                 PaymentTypes::isDebit($this->type()) => TestBankAccounts::method($this),
+                $this->testCard === PaymentTypes::CUSTOM => $this->custom ?? new stdClass,
                 $this->type() === PaymentTypes::CASH => new stdClass,
                 RedirectMethods::isKnown($this->type()) => RedirectMethods::method($this),
                 default => $this->card(),

@@ -308,12 +308,13 @@ final readonly class Invoices implements Deadlines, Endpoints
     /** @link https://docs.stripe.com/api/invoices/pay */
     public function pay(RecordedRequest $request, string $id, ApiVersion $version, ?Invoice $before = null): Response
     {
-        $params = Parameters::read($request, $version, self::PAY, ['mandate', 'off_session', 'paid_out_of_band', 'payment_method', 'source']);
+        $params = Parameters::read($request, $version, self::PAY, ['forgive', 'mandate', 'off_session', 'paid_out_of_band', 'payment_method', 'source']);
         $invoice = $this->real($id, $request);
         if ($invoice->status === 'paid' || $invoice->status === 'void') {
             throw StripeError::billingRule("This invoice is {$invoice->status}, so it cannot be paid.");
         }
         Billing::ensureNotAwaited($invoice);
+        $params->boolean('forgive'); // It is for a payment method with less money than the invoice asks for, so it changes nothing here. Checked in Stripe test mode on 2026-12-31.
         $before ??= clone $invoice;
         $card = $this->card($invoice, $params);
         PaymentIntents::ensureCurrency($params->boolean('paid_out_of_band') ? null : $card, $invoice->currency);
@@ -619,7 +620,15 @@ final readonly class Invoices implements Deadlines, Endpoints
             $method = $source === null ? null : $this->vault->source($source, $invoice->customer) ?? throw StripeError::noSuch(400, 'source', $source, 'default_source');
             $invoice->defaultSource = $method?->isUnverified() === true ? throw StripeError::sourceNotReady() : $source;
         }
-        $settings = $params->nested('payment_settings', ['payment_method_options', 'payment_method_types']);
+        $settings = $params->nested('payment_settings', ['default_mandate', 'payment_method_options', 'payment_method_types']);
+        if ($settings->has('default_mandate')) { // Of any customer. Checked in Stripe test mode on 2026-12-31.
+            $mandate = $settings->isEmpty('default_mandate') ? null : $settings->string('default_mandate');
+            $found = $mandate === null || $this->events->findMandate === null ? null : ($this->events->findMandate)($mandate);
+            if ($mandate !== null && (! $found instanceof Record || $found->account !== $invoice->account)) {
+                throw StripeError::refusedValue('There is no mandate with this ID.', $settings->name('default_mandate'));
+            }
+            $invoice->defaultMandate = $mandate;
+        }
         if ($settings->isEmpty('payment_method_types')) {
             $invoice->paymentMethodTypes = null;
         } elseif ($settings->has('payment_method_types')) {

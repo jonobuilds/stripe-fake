@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 
 /**
  * Finds objects with Stripe's search query language. The fake finds an object at once, and Stripe after up to a minute.
@@ -75,7 +74,7 @@ final readonly class Search implements Endpoints
         $page = $given['page'] ?? null;
         $start = is_string($page) ? base64_decode($page, true) : '0';
         if ($start === false || ! ctype_digit($start)) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'a page that did not come from next_page');
+            throw StripeError::refusedValue('`'.(is_string($page) ? $page : '').'` is not the next_page of an earlier search.', 'page'); // Checked in Stripe test mode on 2026-12-31.
         }
         $hasMore = count($found) > (int) $start + $limit;
 

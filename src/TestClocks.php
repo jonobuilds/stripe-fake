@@ -32,16 +32,66 @@ final readonly class TestClocks implements Endpoints
     public function routes(): array
     {
         return [
-            ...(new Resource(
-                $this->library, $this->events, 'test_helpers.test_clock', self::PATH, 'clock', 'test_clock',
-                create: fn (array $given): array => [...$given, 'deletes_after' => Clock::now() + self::DAYS_KEPT * 86400, 'status' => 'ready', 'status_details' => (object) []],
-                announced: ['created'],
-                without: ['delete'],
-                called: 'test clock',
-            ))->routes(),
+            'GET '.self::PATH => fn (RecordedRequest $request, ApiVersion $version): Response => (new Lists($this->library))->list($request, $version, 'GET '.self::PATH, 'test_helpers.test_clock', []),
+            'GET '.self::PATH.'/{id}' => function (RecordedRequest $request, ApiVersion $version, string $id): Response {
+                Input::read($request, $version, 'GET '.self::PATH.'/{id}');
+
+                return new Response(200, $this->find($id, $request)->toArray($version));
+            },
+            'POST '.self::PATH => $this->create(...),
             'POST '.self::PATH.'/{id}/advance' => $this->advance(...),
             'DELETE '.self::PATH.'/{id}' => $this->delete(...),
         ];
+    }
+
+    /** @link https://docs.stripe.com/api/test_clocks/create */
+    private function create(RecordedRequest $request, ApiVersion $version): Response
+    {
+        $given = Input::read($request, $version, 'POST '.self::PATH);
+        $params = Parameters::ofPage($request);
+        $id = $this->vault->customerFrom($params, $request->account());
+        $customer = $id === null ? null : $this->vault->customer($id, $request->account());
+        if ($customer?->clock !== null) {
+            throw StripeError::rule('This customer has a test clock already.', 'customer');
+        }
+        unset($given['customer']);
+        $clock = $this->library->add(new Record('test_helpers.test_clock', Id::make('clock'), $request->account(), [
+            ...$given, 'deletes_after' => Clock::now() + self::DAYS_KEPT * 86400, 'status' => 'ready', 'status_details' => (object) [],
+        ]));
+        $until = $clock->number('frozen_time');
+        if ($customer === null || $until <= $customer->now()) {
+            $this->join($customer, $clock);
+
+            return new Response(200, $clock->toArray($version));
+        }
+
+        // It starts at the time of the customer, and goes on to the time that was asked for. Checked in Stripe test mode on 2026-12-31.
+        $clock->values = ['frozen_time' => $customer->now(), 'status' => 'advancing', 'status_details' => ['advancing' => ['target_frozen_time' => $until]]] + $clock->values;
+        $this->join($customer, $clock);
+        $response = new Response(200, $clock->toArray($version));
+        $this->events->afterwards(fn () => $this->arrive($clock, [$customer], $until));
+
+        return $response;
+    }
+
+    private function join(?Customer $customer, Record $clock): void
+    {
+        $this->events->record('test_helpers.test_clock.created', $clock);
+        if ($customer !== null) {
+            $before = clone $customer;
+            $customer->clock = $clock;
+            $this->events->changed('customer.updated', $before, $customer);
+        }
+    }
+
+    /** @param  list<Customer>  $customers */
+    private function arrive(Record $clock, array $customers, int $until): void
+    {
+        foreach ($customers as $customer) {
+            $this->time->pass($customer, $until);
+        }
+        $clock->values = ['frozen_time' => $until, 'status' => 'ready', 'status_details' => (object) []] + $clock->values;
+        $this->events->record('test_helpers.test_clock.ready', $clock);
     }
 
     private function advance(RecordedRequest $request, ApiVersion $version, string $id): Response
@@ -64,13 +114,7 @@ final readonly class TestClocks implements Endpoints
         $clock->values = ['status' => 'advancing', 'status_details' => ['advancing' => ['target_frozen_time' => $until]]] + $clock->values;
         $this->events->record('test_helpers.test_clock.advancing', $clock);
         $response = new Response(200, $clock->toArray($version));
-        $this->events->afterwards(function () use ($clock, $customers, $until): void {
-            foreach ($customers as $customer) {
-                $this->time->pass($customer, $until);
-            }
-            $clock->values = ['frozen_time' => $until, 'status' => 'ready', 'status_details' => (object) []] + $clock->values;
-            $this->events->record('test_helpers.test_clock.ready', $clock);
-        });
+        $this->events->afterwards(fn () => $this->arrive($clock, $customers, $until));
 
         return $response;
     }

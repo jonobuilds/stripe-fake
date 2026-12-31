@@ -57,7 +57,10 @@ final class SetupIntent
     /** What the customer agreed to, when a bank account is saved. */
     public ?string $mandate = null;
 
-    /** The account that it is for, which only Checkout sets. */
+    /** @var array{amount: int, currency: string}|null The only payment that the customer agrees to. */
+    public ?array $singleUse = null;
+
+    /** The account that it is for. */
     public ?string $onBehalfOf = null;
 
     /** @var array<string, mixed>|null How the customer agreed to it, when the request said so. */
@@ -165,7 +168,8 @@ final class SetupIntent
             'last_setup_error' => $this->lastError($version),
             'latest_attempt' => $this->latestAttempt,
             'livemode' => false,
-            'mandate' => $this->mandate,
+            'managed_payments' => ['enabled' => false],
+            'mandate' => $this->singleUse === null ? $this->mandate : null,
             'metadata' => (object) $this->metadata,
             'next_action' => $this->nextAction,
             'on_behalf_of' => $this->onBehalfOf,
@@ -173,7 +177,7 @@ final class SetupIntent
             'payment_method_configuration_details' => $this->subscription === null ? $this->types->configurationDetails() : null,
             'payment_method_options' => $this->types->options(isSetup: true),
             'payment_method_types' => $this->types->types,
-            'single_use_mandate' => null,
+            'single_use_mandate' => $this->singleUse === null ? null : $this->mandate,
             'status' => $this->status,
             'usage' => $this->usage,
             ...($this->types->excluded === null ? [] : ['excluded_payment_method_types' => $this->types->excluded]),

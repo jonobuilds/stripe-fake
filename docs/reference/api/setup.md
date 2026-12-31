@@ -60,7 +60,7 @@ A trait for PHPUnit test cases. After each test it calls [`finish()`](#finish) a
 The `respondTo` method answers an endpoint that the fake does not support. It also takes priority over one that it does:
 
 ```php
-$stripe->respondTo('POST', '/v1/forwarding/requests', ['id' => 'fwdreq_1', 'object' => 'forwarding.request']);
+$stripe->respondTo('GET', '/v1/capital/financing_offers', ['object' => 'list', 'data' => []]);
 ```
 
 ```php [Signature]
@@ -70,7 +70,7 @@ public function respondTo(string $method, string $path, array $body, int $status
 | Parameter | Meaning |
 | --- | --- |
 | `$method` | The HTTP method, such as `'POST'`. |
-| `$path` | The exact path, such as `'/v1/forwarding/requests'`, without a host or query string. There are no wildcards. |
+| `$path` | The exact path, such as `'/v1/capital/financing_offers'`, without a host or query string. There are no wildcards. |
 | `$body` | The JSON that Stripe would answer, as an array. |
 | `$status` | The HTTP status. stripe-php throws an exception for 400 and above. |
 
@@ -310,6 +310,47 @@ public function radarSees(array $attributes): void
 ```
 
 `$attributes` has [Stripe's names](https://docs.stripe.com/radar/rules/supported-attributes). Null is for what Radar does not know either. Each call replaces the one before, and an empty array takes it back.
+
+### radarSession() <Badge type="info" text="Since 0.16.0" /> {#radar-session}
+
+The `radarSession` method returns the ID that `stripe.createRadarSession()` gives your page in the browser. Your application sends it as `radar_options[session]`:
+
+```php
+$session = $stripe->radarSession();
+
+$client->paymentIntents->create([
+    'amount' => 2000,
+    'currency' => 'gbp',
+    'radar_options' => ['session' => $session],
+]);
+```
+
+```php [Signature]
+public function radarSession(?string $account = null): string
+```
+
+`$account` is a connected account, or your own when null. Any other ID is refused, as at Stripe.
+
+### forwardsRequests() <Badge type="info" text="Since 0.16.0" /> {#forwards-requests}
+
+The `forwardsRequests` method lets your account [forward a card](https://docs.stripe.com/payments/forwarding) to another payment processor, and says what that one answers. No request leaves the test:
+
+```php
+$stripe->forwardsRequests('https://pay.example/charges', '{"id":"ch_7"}', status: 201);
+```
+
+```php [Signature]
+public function forwardsRequests(string $url, string $body = '{}', int $status = 200, array $headers = []): void
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| `$url` | Where your application sends the card. |
+| `$body` | What the other side answers. |
+| `$status` | The HTTP status of the answer. |
+| `$headers` | The headers of the answer, by name. |
+
+Without it, `/v1/forwarding/requests` is refused with `forwarding_api_inactive`, as in an account that did not ask Stripe for access.
 
 ### hasCustomPaymentMethod() <Badge type="info" text="Since 0.15.0" /> {#has-custom-payment-method}
 

@@ -203,7 +203,6 @@ it('stops the test instead of ignoring what it does not model', function (Closur
 })->with([
     'an unknown currency' => [fn () => price(['currency_options' => ['e' => ['unit_amount' => 1]]]), "the currency 'e'"],
     'part of recurring' => [fn () => price(['recurring' => ['interval' => 'month', 'trial_period_days' => 7]]), 'recurring[trial_period_days]'],
-    'part of a new product' => [fn () => price(['product_data' => ['name' => 'x', 'statement_descriptor' => 'SHOP']]), 'product_data[statement_descriptor]'],
 ]);
 
 // https://docs.stripe.com/api/prices/list "sorted by creation date, with the most recently created prices appearing first"

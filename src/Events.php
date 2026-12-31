@@ -23,11 +23,11 @@ final class Events
 {
     private const TYPES = [
         'billing.alert.triggered', 'billing.credit_balance_transaction.created', 'billing.credit_grant.created', 'billing.credit_grant.updated', 'billing.meter.created', 'billing.meter.deactivated', 'billing.meter.reactivated', 'billing.meter.updated',
-        'cash_balance.funds_available', 'customer_cash_balance_transaction.created', 'customer.tax_id.created', 'customer.tax_id.deleted', 'entitlements.active_entitlement_summary.updated', 'plan.created', 'plan.deleted', 'plan.updated', 'price.deleted', 'file.created',
+        'cash_balance.funds_available', 'customer_cash_balance_transaction.created', 'customer.tax_id.created', 'customer.tax_id.deleted', 'customer.tax_id.updated', 'entitlements.active_entitlement_summary.updated', 'plan.created', 'plan.deleted', 'plan.updated', 'price.deleted', 'file.created',
         'tax.settings.updated', 'test_helpers.test_clock.advancing', 'test_helpers.test_clock.created', 'test_helpers.test_clock.deleted', 'test_helpers.test_clock.ready',
         'app.install.created', 'app.install.deleted', 'app.install.updated', 'apps.install.created', 'apps.install.deleted', 'apps.install.updated',
         'coupon.created', 'coupon.deleted', 'coupon.updated', 'customer.discount.created', 'customer.discount.deleted', 'customer.discount.updated', 'promotion_code.created', 'promotion_code.updated', 'tax_rate.created', 'tax_rate.updated',
-        'charge.captured', 'charge.expired', 'charge.failed', 'charge.pending', 'charge.refund.updated', 'charge.refunded', 'charge.succeeded', 'charge.updated', 'customer.created', 'customer.deleted', 'customer.source.created', 'customer.source.deleted', 'customer.source.updated', 'customer.subscription.created', 'customer.subscription.deleted',
+        'charge.captured', 'charge.expired', 'charge.failed', 'charge.pending', 'charge.refund.updated', 'charge.refunded', 'charge.succeeded', 'charge.updated', 'customer.created', 'customer.deleted', 'customer.source.created', 'customer.source.expiring', 'customer.source.deleted', 'customer.source.updated', 'customer.subscription.created', 'customer.subscription.deleted',
         'customer.subscription.paused', 'customer.subscription.trial_will_end', 'customer.subscription.updated', 'customer.updated', 'invoice.created', 'invoice.deleted', 'invoice.finalization_failed', 'invoice.finalized',
         'invoice.marked_uncollectible', 'invoice.paid', 'invoice.payment_action_required', 'invoice.payment_failed', 'invoice.payment_succeeded', 'invoice.sent', 'invoice.upcoming', 'invoice.updated', 'invoice.voided', 'invoice.overdue', 'invoice.overpaid', 'invoice.will_be_due', 'invoice_payment.paid', 'invoiceitem.created', 'invoiceitem.deleted',
         'payment_intent.amount_capturable_updated', 'payment_intent.canceled', 'payment_intent.created', 'payment_intent.partially_funded', 'payment_intent.payment_failed',
@@ -42,7 +42,7 @@ final class Events
         'account.application.authorized', 'account.application.deauthorized', 'account.external_account.created', 'account.external_account.deleted', 'account.external_account.updated', 'account.updated', 'capability.updated',
         'person.created', 'person.deleted', 'person.updated', 'application_fee.created', 'application_fee.refund.updated', 'application_fee.refunded', 'payment.created', 'transfer.created', 'transfer.reversed', 'transfer.updated',
         'charge.dispute.closed', 'charge.dispute.created', 'charge.dispute.funds_reinstated', 'charge.dispute.funds_withdrawn', 'charge.dispute.updated', 'radar.early_fraud_warning.created', 'radar.early_fraud_warning.updated', 'review.closed', 'review.opened',
-        'balance.available', 'balance_settings.updated', 'payout.canceled', 'payout.created', 'payout.failed', 'payout.paid', 'payout.reconciliation_completed', 'payout.updated', 'source.chargeable', 'topup.canceled', 'topup.created', 'topup.failed', 'topup.succeeded',
+        'balance.available', 'balance_settings.updated', 'payout.canceled', 'payout.created', 'payout.failed', 'payout.paid', 'payout.reconciliation_completed', 'payout.updated', 'source.chargeable', 'topup.canceled', 'topup.created', 'topup.failed', 'topup.reversed', 'topup.succeeded',
         'climate.order.canceled', 'climate.order.created', 'climate.order.delayed', 'climate.order.delivered', 'climate.order.product_substituted', 'climate.product.created', 'climate.product.pricing_updated',
         'financial_connections.account.created', 'financial_connections.account.deactivated', 'financial_connections.account.disconnected', 'financial_connections.account.reactivated',
         'financial_connections.account.refreshed_balance', 'financial_connections.account.refreshed_ownership', 'financial_connections.account.refreshed_transactions',
@@ -478,10 +478,13 @@ final class Events
     /**
      * An event that the test describes. It is not one that Stripe sent, so it is not kept.
      *
-     * @param  array<array-key, mixed>  $object
+     * @param  array<array-key, mixed>|object  $object  An object of the fake has the shape of the version that the event has.
      */
-    public function custom(string $type, array $object, ?string $account): WebhookEvent
+    public function custom(string $type, array|object $object, ?string $account): WebhookEvent
     {
+        if (is_object($object)) {
+            return $this->build($type, fn (): array => Library::show($object, $this->shown()), null, $account);
+        }
         if (! is_string($object['object'] ?? null)) {
             throw new StripeFakeException("The object of a {$type} event needs an 'object' entry that names its type, such as 'invoice'. stripe-php uses it to choose the class.");
         }
@@ -508,7 +511,7 @@ final class Events
                 ...($account === null ? [] : ['account' => $account]),
                 'api_version' => $version,
                 'created' => $created,
-                'data' => ['object' => $shown, ...($before === null ? [] : ['previous_attributes' => $before])],
+                'data' => Contents::cutOff(['object' => $shown, ...($before === null ? [] : ['previous_attributes' => $before])]),
                 // "Connect events include both the context and account fields.": https://docs.stripe.com/changelog/basil/2025-04-30/additional-context-organization-events
                 ...($account === null || $version < ApiVersion::April2025->value ? [] : ['context' => $account]),
                 'livemode' => false,

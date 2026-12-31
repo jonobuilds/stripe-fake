@@ -24,7 +24,8 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - What Klarna makes of `on_demand` and `subscriptions`. Stripe does not show it.
 - A charge to a [card that a customer has as a source](/guide/saved-cards#older-cards-and-bank-accounts), with `$client->charges->create()`. Stripe says that card tokens for charges have reached the end of their life, and refused them in every account used for the comparison. No account could show what it does with an older card. A PaymentIntent, a subscription and an invoice take such a card.
 - Resolving a shared payment token for another payment processor, which gets the number of a real card, and Link Agent Wallet.
-- `radar_options`, which names a session that only Stripe.js can make.
+- The parameter `amount_to_confirm`, which Stripe refuses unless it has allowed it for your account.
+- The status of deliveries: `delivery_success` in a list of events, once there is a webhook endpoint.
 - [Rules of Radar](/guide/disputes#rules) for anything but a payment by card, because Stripe does not say how each of them takes part in the others. Attributes that only Stripe knows, such as a risk score, until your test gives them with `radarSees()`.
 
 ### Checkout and pages
@@ -42,7 +43,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 ### Subscriptions and invoices
 
 - Usage or an invoice that costs more than Stripe counts, 99,999,999,999,999 in the smallest unit of the currency. The test stops where Stripe does not document what happens then.
-- Changing `billing_schedules` while the subscription is in a trial, and credit notes with a `shipping_cost` or `tax_amounts` for invoices with automatic tax. Stripe does not document what they cost then. The test stops.
+- Changing `billing_schedules` while the subscription is in a trial. Stripe does not document what it costs then. The test stops.
 
 ### Tax
 
@@ -96,6 +97,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 ### Webhooks
 
 - Events in an API version before 2017-04-06. Stripe called payouts transfers then.
+- `reserve.*` and `source.*` events, because the API has no request that makes a reserve, and the Sources API has ended. Describe one with [`customEvent()`](/reference/api/events#custom-event).
 
 ## Never compared with Stripe
 
@@ -115,6 +117,8 @@ Most of the fake was compared with Stripe test mode, on every [API version that 
 - the events about invoices that are due, late or overpaid, because the settings of an account decide when Stripe sends them
 - reviews, which no test card opens
 - [rules of Radar](/guide/disputes#rules) that you write yourself, which only the Dashboard can make, payment evaluations and the list of exchange rates, which the accounts used for the comparison cannot open. Stripe's own rules, its lists and [payment records](/guide/payment-records) were compared
+- forwarding a card to another processor, which Stripe opens to an account only when it asks, and custom payment methods
+- what a government says about a tax ID, top-ups that are reversed and cards of customers that are about to expire, because test mode does not send these events
 - cancelling a payout, because Stripe's test mode pays them within seconds, and top-ups that fail
 - authorisations that expired
 - failed connections and rate limits

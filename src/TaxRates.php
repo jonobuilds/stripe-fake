@@ -13,6 +13,9 @@ namespace JonoBuilds\StripeFake;
  */
 final readonly class TaxRates
 {
+    /** Marks the tax rates that Stripe makes for the tax amounts of a line. */
+    public const OF_LINES = '_isOfLines';
+
     public function __construct(private Library $library, private Tax $tax, private Accounts $accounts) {}
 
     /**
@@ -106,6 +109,39 @@ final readonly class TaxRates
         }
 
         return $rates;
+    }
+
+    /**
+     * The tax rate that Stripe makes for the tax_rate_data of a line, or the one that it made for the same data before. No event tells of it, and
+     * no list has it. Checked in Stripe test mode on 2026-12-31.
+     *
+     * @link https://docs.stripe.com/api/invoices/add_lines#invoice_add_lines-lines-tax_amounts-tax_rate_data
+     *
+     * @param  array<string, mixed>  $data
+     */
+    public function ofLine(array $data, ?string $account): Record
+    {
+        $values = [
+            'active' => false,
+            'country' => null,
+            'description' => null,
+            'jurisdiction' => null,
+            'jurisdiction_level' => null,
+            'metadata' => [],
+            'rate_type' => 'percentage',
+            'state' => null,
+            'tax_type' => null,
+            self::OF_LINES => true,
+            ...$data,
+            'effective_percentage' => $data['percentage'],
+        ];
+        foreach ($this->library->records('tax_rate', $account) as $rate) {
+            if (array_intersect_key($rate->values, $values) == $values) {
+                return $rate;
+            }
+        }
+
+        return $this->library->add(new Record('tax_rate', Id::make('txr'), $account, $values));
     }
 
     /**

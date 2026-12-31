@@ -26,15 +26,26 @@ final class BillingOptions
     ];
 
     /** Stripe takes these without any option of their own. */
-    private const PLAIN = ['billie', 'blik', 'konbini', 'sepa_debit'];
+    private const PLAIN = ['konbini', 'sepa_debit'];
+
+    /** Those with options since 2026-08-26.dahlia. */
+    private const NEWER = ['billie', 'blik'];
+
+    private const COMPANY = [
+        'registered_address' => ['?' => true, 'city' => 's', 'country' => 's', 'line1' => 's', 'line2' => 's', 'postal_code' => 's', 'state' => 's'],
+        'registered_name' => 's',
+        'registration_number' => 's',
+        'registration_type' => 'e?:ch_ein|de_hrb|dk_cvr|es_cif|fi_tunnus|fr_siren|fr_siret|it_rea|nl_kvk|no_org_number|no_pno|se_org_number|se_pno|uk_crn',
+        'vat' => 's',
+    ];
 
     /** Those that a customer pays only by themselves. */
-    private const ONLY_SENT = ['bancontact', 'konbini', 'pix'];
+    private const ONLY_SENT = ['bancontact', 'billie', 'konbini', 'pix'];
 
     /** @return list<string> */
     public static function types(): array
     {
-        return [...array_keys(self::TAKES), ...self::PLAIN];
+        return [...array_keys(self::TAKES), ...self::PLAIN, ...self::NEWER];
     }
 
     /**
@@ -55,7 +66,12 @@ final class BillingOptions
             } elseif ($options->has($type) && in_array($type, self::PLAIN, true)) {
                 $options->nested($type, []);
             } elseif ($options->has($type)) {
-                $before[$type] = self::ofType($options->nested($type, null), $type);
+                $before[$type] = in_array($type, self::NEWER, true) ? self::newer($options, $type, $before[$type] ?? [], $isSubscription) : self::ofType($options->nested($type, null), $type);
+                if ($before[$type] === []) {
+                    unset($before[$type]);
+
+                    continue;
+                }
                 if ($currency !== null && ! PaymentTypes::isTaken($type, $currency)) {
                     throw StripeError::refusedValue("Nobody can pay in {$currency} with {$type}.", $settings->name($isSubscription ? 'payment_method_types' : 'payment_method_options'));
                 }
@@ -86,6 +102,44 @@ final class BillingOptions
         }
 
         return $shown;
+    }
+
+    /**
+     * Checked in Stripe test mode on 2026-12-31.
+     *
+     * @param  array<string, mixed>  $before
+     * @return array<string, mixed>
+     */
+    private static function newer(Parameters $options, string $type, array $before, bool $isSubscription): array
+    {
+        $isKnown = ! $options->version()->isBefore(ApiVersion::August2026);
+        $given = $options->typed($type, match (true) {
+            ! $isKnown => [],
+            $type === 'blik' => $isSubscription ? ['mandate_options' => ['expires_at' => 'i']] : [],
+            default => ['company_details' => ['?' => true] + self::COMPANY] + ($isSubscription ? [] : ['reference' => 's']),
+        }) ?? [];
+        if ($type === 'blik') {
+            $until = is_array($given['mandate_options'] ?? null) ? $given['mandate_options']['expires_at'] ?? null : null;
+
+            return is_int($until) && $until <= Clock::now()
+                ? throw StripeError::refusedValue('The expires_at of a blik mandate has to be in the future.', 'payment_method_options[blik][mandate_options][expires_at]', 'payment_method_invalid_parameter')
+                : $given;
+        }
+        if (array_key_exists('company_details', $given)) {
+            $company = $given['company_details'];
+            unset($given['company_details'], $before['company_details']);
+            if (is_array($company)) {
+                if (is_array($company['registered_address'] ?? null)) {
+                    $company['registered_address'] += array_fill_keys(['city', 'country', 'line1', 'line2', 'postal_code', 'state'], null);
+                    ksort($company['registered_address']);
+                }
+                $company += ['registered_name' => null, 'registration_number' => null, 'vat' => null];
+                ksort($company);
+                $before['company_details'] = $company;
+            }
+        }
+
+        return $given + $before;
     }
 
     /** @return array<string, mixed> */

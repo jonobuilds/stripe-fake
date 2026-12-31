@@ -31,7 +31,7 @@ final readonly class BrowserKeys implements Endpoints
     private const COMPONENTS = ['active_entitlements', 'buy_button', 'customer_portal', 'customer_sheet', 'mobile_payment_element', 'payment_element', 'pricing_table'];
 
     private const PAYMENT_ELEMENT = [
-        'payment_method_allow_redisplay_filters' => ['always'], 'payment_method_redisplay' => 'disabled', 'payment_method_redisplay_limit' => 3,
+        'payment_method_allow_redisplay_filters' => ['always'], 'payment_method_redisplay' => 'disabled', 'payment_method_redisplay_limit' => null,
         'payment_method_remove' => 'disabled', 'payment_method_save' => 'disabled', 'payment_method_save_usage' => null,
     ];
 
@@ -57,8 +57,9 @@ final readonly class BrowserKeys implements Endpoints
         $components = [];
         foreach (self::COMPONENTS as $name) {
             $component = is_array($wanted[$name] ?? null) ? $wanted[$name] : ['enabled' => false];
-            if ($name === 'payment_element' && $component['enabled'] === true) {
-                $component['features'] = array_replace(self::PAYMENT_ELEMENT, is_array($component['features'] ?? null) ? $component['features'] : []);
+            if ($name === 'payment_element') { // Whether it is switched on or not. Checked in Stripe test mode on 2026-12-31.
+                $features = array_replace(self::PAYMENT_ELEMENT, is_array($component['features'] ?? null) ? $component['features'] : []);
+                $component['features'] = $features['payment_method_redisplay'] === 'enabled' ? array_replace($features, ['payment_method_redisplay_limit' => $features['payment_method_redisplay_limit'] ?? 3]) : $features;
             }
             $components[$name] = $component;
         }
@@ -140,15 +141,20 @@ final readonly class BrowserKeys implements Endpoints
         return $key->toArray($version);
     }
 
-    /** Card numbers have no place in a test, so a card only comes from one of Stripe's test tokens. */
+    /** The errors come from Stripe test mode, checked on 2026-12-31. */
     private function createToken(RecordedRequest $request, ApiVersion $version): Response
     {
         $given = Input::read($request, $version, 'POST '.self::TOKENS);
         if (is_array($given['bank_account'] ?? null)) {
             return new Response(200, $this->bankToken($request)->toArray($version));
         }
-        foreach (array_diff(array_keys($given), ['cvc_update', 'pii', ...array_keys(DetailTokens::KINDS)]) as $name) {
-            throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter (use one of Stripe's test tokens, such as tok_visa)");
+        if (isset($given['customer'])) {
+            throw $request->account() === null
+                ? StripeError::rule('Only a request for a connected account can turn a card or a customer of your platform into a token.', 'customer')
+                : Exceptions\UnsupportedRequest::detail($request->method, $request->path, 'the customer parameter (share a payment method with payment_methods->create instead)');
+        }
+        if (isset($given['card'])) {
+            return new Response(200, $this->cardToken($request)->toArray($version));
         }
         foreach (array_keys(DetailTokens::KINDS) as $kind) {
             if (is_array($given[$kind] ?? null)) {
@@ -163,6 +169,44 @@ final readonly class BrowserKeys implements Endpoints
         $token = $this->library->add(new Record('token', Id::make($prefix), $request->account(), ['type' => $type, 'used' => false]));
 
         return new Response(200, $token->toArray($version));
+    }
+
+    /** A card by its number, for accounts that may handle those. */
+    private function cardToken(RecordedRequest $request): Record
+    {
+        if (! is_array($request->params['card'] ?? null)) {
+            throw StripeError::rule('A token for a card needs the details of the card.');
+        }
+        $method = $this->vault->makeFromDetails(PaymentTypes::CARD, $request->account(), Parameters::of($request, ['card' => array_intersect_key($request->params['card'], array_flip(['cvc', 'exp_month', 'exp_year', 'number']))]), ApiVersion::newest());
+
+        return $this->library->add($this->tokenOf($method, $request, ['name' => $request->params['card']['name'] ?? null]));
+    }
+
+    /** @param  array<string, mixed>  $about */
+    private function tokenOf(PaymentMethod $method, RecordedRequest $request, array $about = []): Record
+    {
+        [$brand, $last4, $funding, $country] = TestCards::details($method->testCard);
+
+        return new Record('token', Id::make('tok'), $request->account(), [
+            'card' => new Record('card', Id::make('card'), $request->account(), [
+                'brand' => PayoutCards::BRANDS[$brand] ?? ucfirst($brand),
+                'country' => $country,
+                'currency' => 'usd',
+                'cvc_check' => 'unchecked',
+                'exp_month' => $method->expiryMonth,
+                'exp_year' => $method->expiryYear,
+                'fingerprint' => $method->fingerprint(),
+                'funding' => $funding,
+                'last4' => $method->renewedAs ?? $last4,
+                'metadata' => [],
+                'networks' => ['preferred' => null],
+                'regulated_status' => 'unregulated',
+                ...$about,
+            ]),
+            'type' => 'card',
+            'used' => false,
+            '_method' => $method->id,
+        ]);
     }
 
     /**
@@ -197,26 +241,7 @@ final readonly class BrowserKeys implements Endpoints
         $token = $this->library->record('token', $id, $request->account()) ?? $this->testBankToken($id, $request->account());
         $card = str_starts_with($id, 'tok_') ? 'pm_card_'.substr($id, 4) : '';
         if ($token === null && TestCards::isKnown($card)) {
-            $method = new PaymentMethod($card, $request->account());
-            [$brand, $last4, $funding, $country] = TestCards::details($card);
-            $token = new Record('token', Id::make('tok'), $request->account(), [
-                'card' => new Record('card', Id::make('card'), $request->account(), [
-                    'brand' => PayoutCards::BRANDS[$brand] ?? ucfirst($brand),
-                    'country' => $country,
-                    'currency' => 'usd',
-                    'cvc_check' => 'unchecked',
-                    'exp_month' => $method->expiryMonth,
-                    'exp_year' => $method->expiryYear,
-                    'fingerprint' => $method->fingerprint(),
-                    'funding' => $funding,
-                    'last4' => $last4,
-                    'metadata' => [],
-                    'networks' => ['preferred' => null],
-                    'regulated_status' => 'unregulated',
-                ]),
-                'type' => 'card',
-                'used' => false,
-            ]);
+            $token = $this->tokenOf(new PaymentMethod($card, $request->account()), $request);
         }
 
         return new Response(200, ($token ?? throw StripeError::noSuch(400, 'token', $id, 'token'))->toArray($version));

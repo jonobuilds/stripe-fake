@@ -50,7 +50,7 @@ final readonly class PaymentMethods implements Endpoints
     /** @link https://docs.stripe.com/api/payment_methods/create */
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::CREATE, ['allow_redisplay', 'billing_details', 'card', 'customer', 'metadata', 'payment_method', 'type', ...PaymentTypes::debits(), ...RedirectMethods::types()]);
+        $params = Parameters::read($request, $version, self::CREATE, ['allow_redisplay', 'billing_details', 'card', 'custom', 'customer', 'metadata', 'payment_method', 'radar_options', 'type', ...PaymentTypes::debits(), ...RedirectMethods::types()]);
         if ($params->has('payment_method') || ($params->has('customer') && ! $params->has('type'))) {
             return $this->share($params, $request->account(), $version);
         }
@@ -58,7 +58,7 @@ final readonly class PaymentMethods implements Endpoints
         if ($params->string('type') === PaymentTypes::BANK_ACCOUNT && array_key_exists('financial_connections_account', $params->map('us_bank_account'))) {
             return new Response(200, $this->makeConnected($request, $params)->toArray($version));
         }
-        $type = PaymentTypes::ofMethod($params, [PaymentTypes::CASH]) ?? PaymentTypes::CARD;
+        $type = PaymentTypes::ofMethod($params, [PaymentTypes::CASH, PaymentTypes::CUSTOM]) ?? PaymentTypes::CARD;
         if ($params->has('customer')) {
             throw StripeError::customerOfNewCard();
         }
@@ -100,7 +100,7 @@ final readonly class PaymentMethods implements Endpoints
     /** @link https://docs.stripe.com/api/payment_methods/update */
     public function update(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::UPDATE, ['allow_redisplay', 'billing_details', 'card', 'metadata']);
+        $params = Parameters::read($request, $version, self::UPDATE, ['allow_redisplay', 'billing_details', 'card', 'metadata', 'naver_pay', 'payto', 'us_bank_account']);
         $card = $this->vault->find($id, $request->account(), $params, isInPath: true);
         if ($card->customer === null) {
             throw StripeError::cardNotSaved($id);
@@ -111,6 +111,7 @@ final readonly class PaymentMethods implements Endpoints
         $billingDetails = $card->billingDetails->with($params, hasTaxId: $card->type() === 'pix');
         $redisplay = $params->oneOf('allow_redisplay', self::REDISPLAY) ?? $card->allowRedisplay;
         $metadata = $params->metadata();
+        [$holder, $bank, $testsPayTo] = $this->vault->accountAfter($card, $params);
 
         $before = clone $card;
         $card->expiryMonth = $month;
@@ -118,6 +119,9 @@ final readonly class PaymentMethods implements Endpoints
         $card->preferredNetwork = $network;
         $card->billingDetails = $billingDetails;
         $card->allowRedisplay = $redisplay;
+        $card->holder = $holder;
+        $card->bank = $bank;
+        $card->testsPayTo = $testsPayTo;
         $card->metadata = Metadata::merge($card->metadata, $metadata);
         $this->events->changed('payment_method.updated', $before, $card);
 
@@ -190,7 +194,7 @@ final readonly class PaymentMethods implements Endpoints
     /** "If not provided, the response list will be empty." @link https://docs.stripe.com/api/payment_methods/list#list_payment_methods-customer */
     private function cardsOf(?string $customer, RecordedRequest $request, Parameters $params, ApiVersion $version): Response
     {
-        $type = PaymentTypes::ofMethod($params, [PaymentTypes::PRESENT, PaymentTypes::INTERAC, PaymentTypes::CASH]);
+        $type = PaymentTypes::ofMethod($params, [PaymentTypes::PRESENT, PaymentTypes::INTERAC, PaymentTypes::CASH, PaymentTypes::CUSTOM]);
         $redisplay = $params->oneOf('allow_redisplay', self::REDISPLAY);
 
         return Page::of(

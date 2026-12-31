@@ -24,7 +24,7 @@ final readonly class Lists implements Endpoints
         '/v1/payment_intents' => ['payment_intent', ['customer' => 'customer']],
         '/v1/refunds' => ['refund', ['charge' => 'charge', 'payment_intent' => 'payment_intent']],
         '/v1/setup_attempts' => ['setup_attempt', ['setup_intent' => 'setup_intent']],
-        '/v1/setup_intents' => ['setup_intent', ['customer' => 'customer', 'payment_method' => 'payment_method']],
+        '/v1/setup_intents' => ['setup_intent', ['attach_to_self' => '', 'customer' => 'customer', 'payment_method' => 'payment_method']],
     ];
 
     /** Filters that name another object, which has to exist. The status of the error. Checked in Stripe test mode on 2026-12-28. */
@@ -40,7 +40,8 @@ final readonly class Lists implements Endpoints
             $routes["GET {$path}"] = fn (RecordedRequest $request, ApiVersion $version): Response => $this->list(
                 $request, $version, "GET {$path}", $kind, $filters,
                 // Only the filter knows which payout has the money of a transaction.
-                fn (array $object, array $given): bool => ! isset($given['payout']) || $this->library->record($kind, is_string($object['id']) ? $object['id'] : '', $request->account())?->text('payout') === $given['payout'],
+                fn (array $object, array $given): bool => (! isset($given['payout']) || $this->library->record($kind, is_string($object['id']) ? $object['id'] : '', $request->account())?->text('payout') === $given['payout'])
+                    && (! isset($given['attach_to_self']) || ($object['attach_to_self'] ?? false) === $given['attach_to_self']),
             );
         }
         $routes['GET /v1/charges/{id}/refunds'] = fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->list(
@@ -61,7 +62,7 @@ final readonly class Lists implements Endpoints
         $given = Input::read($request, $version, $endpoint);
         $all = [];
         foreach (array_reverse($this->library->all($kind, $owner ?? $request->account())) as $id => $object) {
-            if (! $object instanceof Record || ! $object->is('_isByStripe')) { // Like the tax rates of automatic tax.
+            if (! $object instanceof Record || (! $object->is('_isByStripe') && ! $object->is(TaxRates::OF_LINES))) { // Like the tax rates of automatic tax.
                 $all[$id] = (object) Library::show($object, $version);
             }
         }

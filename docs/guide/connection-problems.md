@@ -97,9 +97,9 @@ stripe-php sends the same idempotency key with each attempt, so a payment whose 
 When your code calls an endpoint that the fake does not support, the test fails, even if your code catches the exception. Use the `respondTo` method to register an answer of your own:
 
 ```php
-$stripe->respondTo('POST', '/v1/forwarding/requests', [
-    'id' => 'fwdreq_1',
-    'object' => 'forwarding.request',
+$stripe->respondTo('GET', '/v1/capital/financing_offers', [
+    'object' => 'list',
+    'data' => [],
 ]);
 ```
 

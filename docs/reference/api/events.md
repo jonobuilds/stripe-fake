@@ -47,23 +47,23 @@ Stripe does not promise to deliver them in order. Events that only `/v2` has are
 The `customEvent` method describes an event that the fake does not build:
 
 ```php
-$event = $stripe->customEvent('topup.reversed', [
-    'id' => 'tu_123',
-    'object' => 'topup',
-    'status' => 'reversed',
+$event = $stripe->customEvent('reserve.hold.created', [
+    'id' => 'resv_123',
+    'object' => 'reserve.hold',
+    'amount' => 5000,
 ]);
 ```
 
 ```php [Signature]
-public function customEvent(string $type, array $object, ?string $account = null): WebhookEvent
+public function customEvent(string $type, array|string $object, ?string $account = null): WebhookEvent
 ```
 
 The event is not kept, so `events` and `lastEvent` do not return it.
 
 | Parameter | Meaning |
 | --- | --- |
-| `$type` | Such as `'topup.reversed'`. |
-| `$object` | What goes into `data.object`. It needs an `object` entry that names its type. |
+| `$type` | Such as `'reserve.hold.created'`. |
+| `$object` | What goes into `data.object`. It needs an `object` entry that names its type. Since 0.16.0 also the ID of an object that the fake has, which the event shows as it is now. |
 | `$account` | A connected account. Your own when null. |
 
 ## Delivering events
