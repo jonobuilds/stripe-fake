@@ -8,7 +8,26 @@ description: Test Stripe code in Node.js with the npm package, from a Vitest set
 
 The npm package `stripe-fake` is a [local server](/guide/local-server) that behaves like Stripe. Your application keeps using [stripe-node](https://github.com/stripe/stripe-node), and only the address and the key change. You need no Stripe account, no real keys, no network and no PHP. Any key that begins with `sk_test_` works, so the examples make them up.
 
-This page sets it up with [Vitest](https://vitest.dev), and then tests an Express application. The same helper works with Jest, Mocha or `node:test`.
+The package has a helper that gives each of your tests a Stripe of its own <Badge type="info" text="Since 0.16.0" />. It starts the server, makes up a key, and checks for problems at the end of the test:
+
+```js
+import Stripe from 'stripe';
+import { StripeFake } from 'stripe-fake';
+
+const fake = await StripeFake.start();
+const stripe = new Stripe(fake.key, fake.options);
+
+// Give stripe to your application, and let it take a payment...
+
+console.log(await fake.captured('gbp'));
+await fake.end();
+```
+
+The examples on this page use [Vitest](https://vitest.dev). The helper works the same with Jest, Mocha or `node:test`, and has types for TypeScript.
+
+::: warning Experimental
+Names can still change in any release.
+:::
 
 ## Installation
 
@@ -16,7 +35,7 @@ This page sets it up with [Vitest](https://vitest.dev), and then tests an Expres
 npm install --save-dev stripe-fake
 ```
 
-To look around by hand first, start it and point any Stripe library at `http://127.0.0.1:12111`:
+The helper needs version 0.7.0 or later. To look around by hand first, start the server and point any Stripe library at `http://127.0.0.1:12111`:
 
 ```bash
 npx stripe-fake
@@ -24,74 +43,56 @@ npx stripe-fake
 
 ## Setting up your tests
 
-Start the server once, before all tests:
+Start a fake before each test, and end it afterwards. Every fake starts empty, so tests can run side by side:
+
+```js [tests/customers.test.js]
+import Stripe from 'stripe';
+import { StripeFake } from 'stripe-fake';
+import { afterEach, beforeEach, expect, test } from 'vitest';
+
+let fake, stripe;
+
+beforeEach(async () => {
+  fake = await StripeFake.start();
+  stripe = new Stripe(fake.key, fake.options);
+});
+
+afterEach(() => fake.end());
+
+test('a customer is saved', async () => {
+  await stripe.customers.create({ email: 'ada@example.com' });
+
+  expect((await stripe.customers.list()).data).toHaveLength(1);
+});
+```
+
+`fake.end()` fails the test when your application called something that the fake does not support, or when an outcome that you planned never happened.
+
+The first fake in a process starts the server, which takes a moment and ends with the process. There is nothing else to set up.
+
+### One server for all test files {#one-server}
+
+Vitest and Jest load the helper again for every test file, so each file gets a server. With hundreds of files, let them share one instead. Both take this setting:
+
+::: code-group
 
 ```js [vitest.config.js]
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
-  test: { globalSetup: './tests/global-setup.js' },
+  test: { globalSetup: 'stripe-fake/global-setup' },
 });
 ```
 
-```js [tests/global-setup.js]
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-
-export default async function () {
-  const server = spawn(process.execPath, ['node_modules/stripe-fake/stripe-fake.js', '--port=12111']);
-  await once(server.stdout, 'data'); // It prints its address when it is ready.
-
-  return () => server.kill();
-}
+```js [jest.config.js]
+export default {
+  globalSetup: 'stripe-fake/global-setup',
+};
 ```
 
-Then add a helper that gives each test a Stripe of its own. Every key starts empty, so tests can run side by side:
+:::
 
-```js [tests/stripe-fake.js]
-import { randomUUID } from 'node:crypto';
-import Stripe from 'stripe';
-
-const server = new URL('http://127.0.0.1:12111');
-
-/** A Stripe of its own for one test. */
-export function createStripeFake() {
-  const key = `sk_test_${randomUUID()}`;
-
-  const send = async (method, path, body) => {
-    const response = await fetch(new URL(path, server), {
-      method,
-      headers: { Authorization: `Bearer ${key}` },
-      body: body && JSON.stringify(body),
-    });
-    const answer = await response.json();
-    if (answer.error) throw new Error(answer.error.message);
-    return answer;
-  };
-
-  return {
-    /** The client to give to your application. */
-    stripe: new Stripe(key, { protocol: 'http', host: server.hostname, port: server.port }),
-
-    /** Calls a method of the fake: call(['subscription', id], ['renews']) */
-    call: async (...steps) => (await send('POST', '/_fake', steps)).result,
-
-    /** Sends every event from now on to your application. */
-    sendWebhooksTo: (url, secret) => send('POST', '/_fake/webhooks', { url, secret }),
-
-    /** Waits until your application has answered every webhook. */
-    webhooks: async () => (await send('GET', '/_fake/webhooks')).webhooks,
-
-    /** Ends the test, and fails it when something went wrong unseen. */
-    end: async () => {
-      const { problems } = await send('DELETE', '/_fake');
-      if (problems.length > 0) throw new Error(problems.join('\n'));
-    },
-  };
-}
-```
-
-`call` takes the methods of the [API reference](/reference/api/), each as a list with its name and arguments. PHP's `$stripe->subscription($id)->renews()` becomes `fake.call(['subscription', id], ['renews'])`.
+To use a server that runs already, such as one in [Docker](/guide/docker), set `STRIPE_FAKE_URL` to its address.
 
 ## Testing an application
 
@@ -148,17 +149,19 @@ The tests start it on a free port. The server sends it real, signed webhooks:
 
 ```js [tests/orders.test.js]
 import { once } from 'node:events';
+import Stripe from 'stripe';
+import { StripeFake } from 'stripe-fake';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { createApp } from '../src/app.js';
-import { createStripeFake } from './stripe-fake.js';
 
-let fake, orders, server, url;
+let fake, stripe, orders, server, url;
 
 beforeEach(async () => {
-  fake = createStripeFake();
+  fake = await StripeFake.start();
+  stripe = new Stripe(fake.key, fake.options);
   orders = new Map([['1001', { total: 4500, status: 'new' }]]);
 
-  server = createApp({ stripe: fake.stripe, webhookSecret: 'whsec_test', orders }).listen(0);
+  server = createApp({ stripe, webhookSecret: 'whsec_test', orders }).listen(0);
   await once(server, 'listening');
   url = `http://127.0.0.1:${server.address().port}`;
   await fake.sendWebhooksTo(`${url}/stripe/webhook`, 'whsec_test');
@@ -182,11 +185,11 @@ test('a customer pays for an order', async () => {
 
   expect(response.status).toBe(200);
   expect(orders.get('1001').status).toBe('paid');
-  expect(await fake.call(['captured', 'gbp'])).toBe(4500);
+  expect(await fake.captured('gbp')).toBe(4500);
 });
 
 test('a declined card leaves the order as it was', async () => {
-  await fake.call(['nextConfirmation'], ['declines', 'insufficient_funds']);
+  await fake.nextConfirmation().declines('insufficient_funds');
 
   const response = await pay();
 
@@ -195,13 +198,13 @@ test('a declined card leaves the order as it was', async () => {
 });
 
 test('the order waits until the bank has asked the customer', async () => {
-  await fake.call(['nextConfirmation'], ['requiresAction']);
+  await fake.nextConfirmation().requiresAction();
 
   expect(await (await pay()).json()).toEqual({ status: 'requires_action' });
   expect(orders.get('1001').status).toBe('new');
 
-  const [payment] = (await fake.stripe.paymentIntents.list()).data;
-  await fake.call(['browser', payment.id], ['completesAuthentication']);
+  const [payment] = (await stripe.paymentIntents.list()).data;
+  await fake.browser(payment.id).completesAuthentication();
   await fake.webhooks();
 
   expect(orders.get('1001').status).toBe('paid');
@@ -210,11 +213,11 @@ test('the order waits until the bank has asked the customer', async () => {
 test('a customer who clicks twice pays once', async () => {
   await Promise.all([pay(), pay()]);
 
-  expect(await fake.call(['timesCaptured'])).toBe(1);
+  expect(await fake.timesCaptured()).toBe(1);
 });
 ```
 
-`fake.end()` fails the test when your application called something that the fake does not support, or when an outcome that you planned never happened.
+`fake.webhooks()` waits until your application has answered them all, and tells how each went. `fake.retryWebhooks()` sends those that failed again.
 
 ### Webhooks that repeat, or come in another order <Badge type="info" text="Since 0.16.0" /> {#webhook-arrivals}
 
@@ -239,11 +242,22 @@ test.each(['repeated', 'repeated_later', 'reversed', 'shuffled', 'interrupted', 
 
 ## Subscriptions
 
+These tests start their fake as in [Setting up your tests](#setting-up-your-tests), and share a price:
+
+```js
+const monthlyPrice = () =>
+  stripe.prices.create({
+    currency: 'gbp',
+    unit_amount: 1500,
+    recurring: { interval: 'month' },
+    product_data: { name: 'Video plan' },
+  });
+```
+
 Renewals happen when you say so:
 
 ```js
 test('a subscription is past due after a renewal fails', async () => {
-  const { stripe } = fake;
   const customer = await stripe.customers.create({
     payment_method: 'pm_card_visa',
     invoice_settings: { default_payment_method: 'pm_card_visa' },
@@ -253,10 +267,10 @@ test('a subscription is past due after a renewal fails', async () => {
     items: [{ price: (await monthlyPrice()).id }],
   });
 
-  await fake.call(['subscription', subscription.id], ['renews']);
-  expect(await fake.call(['captured', 'gbp'])).toBe(3000);
+  await fake.subscription(subscription.id).renews();
+  expect(await fake.captured('gbp')).toBe(3000);
 
-  await fake.call(['subscription', subscription.id], ['failsToRenew', 'insufficient_funds']);
+  await fake.subscription(subscription.id).failsToRenew('insufficient_funds');
   expect((await stripe.subscriptions.retrieve(subscription.id)).status).toBe('past_due');
 });
 ```
@@ -265,16 +279,15 @@ Or let time pass, and everything that is due happens in order:
 
 ```js
 test('a year goes by', async () => {
-  const { stripe } = fake;
   const customer = await stripe.customers.create({
     payment_method: 'pm_card_visa',
     invoice_settings: { default_payment_method: 'pm_card_visa' },
   });
   await stripe.subscriptions.create({ customer: customer.id, items: [{ price: (await monthlyPrice()).id }] });
 
-  await fake.call(['timePasses', '370 days']);
+  await fake.timePasses('370 days');
 
-  expect(await fake.call(['timesCaptured'])).toBe(13); // the first payment, and twelve renewals
+  expect(await fake.timesCaptured()).toBe(13); // the first payment, and twelve renewals
 });
 ```
 
@@ -284,14 +297,13 @@ The `checkout` method acts for the customer on Stripe's page:
 
 ```js
 test('a customer pays on a Checkout page', async () => {
-  const { stripe } = fake;
   const session = await stripe.checkout.sessions.create({
     mode: 'subscription',
     line_items: [{ price: (await monthlyPrice()).id, quantity: 1 }],
     success_url: 'https://shop.example/thanks',
   });
 
-  await fake.call(['checkout', session.id], ['completes']);
+  await fake.checkout(session.id).completes();
 
   expect((await stripe.checkout.sessions.retrieve(session.id)).payment_status).toBe('paid');
 });
@@ -329,11 +341,12 @@ export async function POST(request) {
 Take an event from the fake, sign it, and hand it to the route:
 
 ```js [tests/webhook-route.test.js]
+import Stripe from 'stripe';
+import { StripeFake } from 'stripe-fake';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { createStripeFake } from './stripe-fake.js';
 
 let fake;
-beforeEach(() => { fake = createStripeFake(); });
+beforeEach(async () => { fake = await StripeFake.start(); });
 afterEach(() => fake.end());
 
 test('the route takes an event that Stripe signed', async () => {
@@ -341,8 +354,8 @@ test('the route takes an event that Stripe signed', async () => {
   vi.stubEnv('STRIPE_WEBHOOK_SECRET', 'whsec_test');
   const { POST } = await import('../app/api/stripe/webhook/route.js');
 
-  await fake.stripe.customers.create({ email: 'ada@example.com' });
-  const webhook = await fake.call(['lastEvent', 'customer.created'], ['signedWith', 'whsec_test']);
+  await new Stripe(fake.key, fake.options).customers.create({ email: 'ada@example.com' });
+  const webhook = await fake.lastEvent('customer.created').signedWith('whsec_test');
 
   const send = (signature) =>
     POST(new Request('http://localhost/api/stripe/webhook', {
@@ -371,10 +384,12 @@ export const stripe = new Stripe(
 
 ## In a browser, with Playwright
 
-The server has a page behind the `url` of a Checkout session. Let Playwright start the server and your application:
+The server has a page behind the `url` of a Checkout session. Let Playwright start the server and your application. With `STRIPE_FAKE_URL`, the helper uses that server, and so does an application with the client above:
 
 ```js [playwright.config.js]
 import { defineConfig } from '@playwright/test';
+
+process.env.STRIPE_FAKE_URL = 'http://127.0.0.1:12111';
 
 export default defineConfig({
   testDir: './browser',
@@ -387,11 +402,13 @@ export default defineConfig({
 
 ```js [browser/checkout.spec.js]
 import { expect, test } from '@playwright/test';
-import { createStripeFake } from '../tests/stripe-fake.js';
+import Stripe from 'stripe';
+import { StripeFake } from 'stripe-fake';
 
 test('a customer pays on the Checkout page', async ({ page }) => {
-  const fake = createStripeFake();
-  const session = await fake.stripe.checkout.sessions.create({
+  const fake = await StripeFake.start();
+  const stripe = new Stripe(fake.key, fake.options);
+  const session = await stripe.checkout.sessions.create({
     mode: 'payment',
     line_items: [{
       price_data: { currency: 'gbp', unit_amount: 1200, product_data: { name: 'Tea' } },
@@ -409,12 +426,34 @@ test('a customer pays on the Checkout page', async ({ page }) => {
   await page.getByRole('button', { name: 'Pay' }).click();
 
   await expect(page.getByText('Thank you')).toBeVisible();
-  expect(await fake.call(['captured', 'gbp'])).toBe(1200);
+  expect(await fake.captured('gbp')).toBe(1200);
   await fake.end();
 });
 ```
 
 To test your own card form with Stripe Elements, read [Card forms in a browser](/guide/card-forms).
+
+## Everything else {#everything-else}
+
+The helper has methods of its own for what most tests need. For all others, `call` takes the methods of the [API reference](/reference/api/), each as a list with its name and arguments. PHP's `$stripe->nextRefund()->staysPending()` becomes:
+
+```js
+await fake.call(['nextRefund'], ['staysPending']);
+```
+
+| Method | What it does |
+| --- | --- |
+| `nextConfirmation()` | `declines(code)`, `requiresAction()` or `succeedsButLosesResponse()` |
+| `browser(paymentIntent)` | `completesAuthentication()` or `failsAuthentication()` |
+| `subscription(id)` | `renews()`, `failsToRenew(code)`, `trialEnds()`, `daysPass(days)` or `ends()` |
+| `checkout(session)` | `completes()`, `declines(code)` or `expires()` |
+| `timePasses('32 days')` | Lets time go by, with everything that is due in it. |
+| `captured(currency)`, `timesCaptured()` | The money taken so far, and how many times. |
+| `refunded(currency)`, `timesRefunded()` | The same for refunds. |
+| `lastEvent(type).signedWith(secret)` | The `payload` and `signature` of a webhook. |
+| `sendWebhooksTo(url, secret)`, `webhooks()`, `retryWebhooks()` | Webhooks that the server sends. |
+
+Every request to the fake is a promise, so wait for it with `await`.
 
 ## While you develop
 

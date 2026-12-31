@@ -8,7 +8,7 @@ description: Run stripe-fake as a local server, for tests in Rust, Go, JavaScrip
 
 In PHP, the fake lives inside your test. For any other language it can run as a server on your computer, which your Stripe library talks to in place of `https://api.stripe.com`. It is the same fake, so it knows the same payments, subscriptions and errors.
 
-[Other languages](/guide/other-languages) has a complete test for Go, JavaScript, Python and Ruby. This page explains the server itself.
+JavaScript, Python, Ruby, Go and Rust have [a helper](/guide/other-languages) that starts the server and talks to it for you. This page explains the server itself.
 
 ::: warning Experimental
 The command and the `/_fake` address can still change in any release.
@@ -360,13 +360,13 @@ A test can change the speed of its own key with `[["timeRuns", 3600]]`, and stop
 
 Send a `DELETE` to `/_fake` with the key of the test. The server forgets that Stripe, stops its webhooks, and answers with its `problems`: requests that the fake does not support, and outcomes that you planned but that never happened. A test should fail when there are any. A webhook that failed is not among them.
 
-## Rust
+## Helpers for your language
 
-The [`stripe-fake` crate](https://crates.io/crates/stripe-fake) starts the server for your tests, gives each a key, and checks for problems at the end. [Rust](/guide/rust) shows how to use it.
+You don't have to send these requests yourself in [JavaScript](/guide/javascript), [Python](/guide/python), [Ruby](/guide/ruby), [Go](/guide/go) and [Rust](/guide/rust). Each has a helper that starts the server for your tests, gives each a key, and checks for problems at the end.
 
 ## GitHub Actions
 
-Nothing has to be set up for the crate, apart from the command itself:
+The helpers start the server by themselves, so only the command has to be installed. This is a project in Rust:
 
 ```yaml
 - run: npm ci
@@ -378,7 +378,7 @@ For another language, start the server in the background before your tests:
 ```yaml
 - run: npm ci
 - run: npx stripe-fake &
-- run: go test ./...
+- run: mvn test
 ```
 
 ## What is missing

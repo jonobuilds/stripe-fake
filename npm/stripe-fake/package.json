@@ -7,7 +7,15 @@
   "repository": { "type": "git", "url": "git+https://github.com/jonobuilds/stripe-fake.git", "directory": "npm/stripe-fake" },
   "keywords": ["stripe", "testing", "fake", "mock", "payments"],
   "bin": { "stripe-fake": "stripe-fake.js" },
-  "files": ["stripe-fake.js"],
+  "main": "index.js",
+  "types": "index.d.ts",
+  "exports": {
+    ".": { "types": "./index.d.ts", "default": "./index.js" },
+    "./global-setup": { "types": "./global-setup.d.ts", "default": "./global-setup.js" },
+    "./stripe-fake.js": "./stripe-fake.js",
+    "./package.json": "./package.json"
+  },
+  "files": ["global-setup.d.ts", "global-setup.js", "index.d.ts", "index.js", "program.js", "server.js", "stripe-fake.js"],
   "engines": { "node": ">=18" },
   "optionalDependencies": {
     "@jonobuilds/stripe-fake-darwin-x64": "0.6.0",
