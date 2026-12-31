@@ -127,9 +127,85 @@ To check it in a test, use [`lostFields`](/reference/api/events#lost-fields) ins
 The [local server](/guide/local-server#what-your-webhooks-lose-in-a-newer-version) makes the same report.
 :::
 
-## Repeated events and other orders
+## Repeated events and other orders <Badge type="info" text="Since 0.16.0" /> {#repeated-events-and-other-orders}
 
-Stripe may send an event twice, or send events in another order. The `events` method returns all of them, so a test can do the same:
+Stripe [does not promise](https://docs.stripe.com/webhooks#event-ordering) that events come in order, or that each comes once. An application that works in every other test can still give credits twice, or let a customer in whose subscription has ended.
+
+Use the `webhooksArrive` method to try that. It changes what `deliverWebhooks` does from then on:
+
+```php
+$stripe->webhooksArrive('reversed');
+```
+
+Give your test every way as a dataset, and it runs once for each. What your test already checks has to be true every time:
+
+```php
+use JonoBuilds\StripeFake\StripeFake;
+
+it('takes access away when the subscription is over', function (string $how) {
+    $this->stripe->webhooksArrive($how);
+
+    // Subscribe, cancel, and call deliverWebhooks()...
+
+    expect($user->refresh()->has_access)->toBeFalse();
+})->with(StripeFake::WEBHOOK_ARRIVALS);
+```
+
+| Webhooks arrive | What happens | What it finds |
+| --- | --- | --- |
+| `in_order` | Each comes once, as it happened. This is the default. | |
+| `repeated` | Each comes twice in a row. | Work that is done again for the same event. |
+| `repeated_later` | All of them come, and then all of them again. | An old event that undoes a newer one. |
+| `reversed` | The last one comes first. | Code that relies on the order. |
+| `shuffled` | They come in another order, the same each time. A second argument, such as `webhooksArrive('shuffled', 2)`, gives another one. | The same. |
+| `interrupted` | Your application [stops in the middle](#interrupted), and gets the webhook again. | Work that is half done, or done twice. |
+| `at_once` | Each comes twice at the same moment, only from the [local server](#two-at-once). | Code that looks whether an event is new, and saves it later. |
+
+`StripeFake::WEBHOOK_ARRIVALS` has all but the last. In PHPUnit, return them from a data provider.
+
+::: tip Your application may refuse a webhook
+An application can answer with an error when it gets an update before it knows the object, because Stripe sends the webhook again. So does the fake: with all but `in_order`, a webhook that failed comes again after the others, as long as that helps. The test only fails when it never succeeds.
+:::
+
+### When your application stops in the middle {#interrupted}
+
+A deploy or a crash can stop your application while it handles a webhook. Stripe hears no answer and sends the webhook again, and your application begins with whatever it had saved.
+
+With `interrupted`, the fake stops it after its first request to Stripe and delivers the webhook again. Then it stops it after the second, and so on until it gets to the end. Last, the webhook comes once more, as if Stripe had not heard the answer.
+
+What your application saves in its own database matters as much. Call `mayBeInterrupted` after each query to stop it there too. In Laravel, once for all tests:
+
+```php [tests/Pest.php]
+DB::listen(fn () => $this->stripe->mayBeInterrupted());
+```
+
+This finds an application that notes an event as done and stops before it has done the work. When the webhook comes again, it does nothing. Put both in one transaction:
+
+```php
+DB::transaction(function () use ($event, $user) {
+    if (DB::table('stripe_events')->insertOrIgnore(['id' => $event->id]) === 0) {
+        return; // Seen before.
+    }
+
+    $user->increment('credits', 100);
+});
+```
+
+To stop, the fake throws an `Interrupted` error. Your code should not catch it. If it does, its next request to Stripe throws again, and the webhook still comes again.
+
+### Two at the same moment {#two-at-once}
+
+Two copies of a webhook can reach your application together. If it looks whether the event is new and saves it a moment later, both copies are new.
+
+A PHP test does one thing at a time, so this needs the [local server](/guide/local-server#the-order-of-webhooks) and an application that handles several requests at once. PHP's built-in web server does with `PHP_CLI_SERVER_WORKERS=4`, and Node.js always does:
+
+```bash
+curl http://127.0.0.1:12111/_fake -u sk_test_anything: -d '[["webhooksArrive", "at_once"]]'
+```
+
+### An order of your own
+
+The `events` method returns every event, so a test can send them in any other way:
 
 ```php
 foreach (array_reverse($stripe->events()) as $event) {

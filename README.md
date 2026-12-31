@@ -103,6 +103,8 @@ $stripe->deliverWebhooks(fn ($webhook) => $this->call('POST', '/stripe/webhook',
 ], content: $webhook->payload)->assertOk());
 ```
 
+Stripe can also send webhooks twice, or in another order. `$stripe->webhooksArrive('reversed')` [tries that](https://jonobuilds.github.io/stripe-fake/guide/webhooks#repeated-events-and-other-orders).
+
 Or pick a single one with `$stripe->lastEvent('payment_intent.succeeded')->signedWith('whsec_test')`.
 
 ## Documentation

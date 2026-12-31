@@ -23,6 +23,9 @@ use Throwable;
 /** Answers every stripe-php call made in this process, without a network. */
 final class StripeFake
 {
+    /** How webhooks can arrive, for a test that runs once for each. See webhooksArrive(). */
+    public const WEBHOOK_ARRIVALS = ['in_order', 'repeated', 'repeated_later', 'reversed', 'shuffled', 'interrupted'];
+
     /** More than this in one delivery means that the application causes its own webhooks again and again. */
     private const MOST_WEBHOOKS = 10_000;
 
@@ -32,6 +35,8 @@ final class StripeFake
     private int $delivered = 0;
 
     private bool $isDelivering = false;
+
+    private readonly Arrivals $arrivals;
 
     /** @var array<string, AccessStory> By subscription. */
     private array $accessStories = [];
@@ -97,6 +102,7 @@ final class StripeFake
         private readonly ?StreamingClientInterface $previousStreamingClient,
     ) {
         $client->catchUp = $this->catchUp(...);
+        $this->arrivals = new Arrivals($client->interruption);
     }
 
     public static function install(): self
@@ -1683,6 +1689,7 @@ final class StripeFake
      * Hands every event since the last call to your webhook route, in order, also those that your application causes meanwhile.
      *
      * When your route or an assertion throws, the next call begins with the same event again, as Stripe does with a failed webhook.
+     * webhooksArrive() changes the order, and how often each comes.
      *
      * @link https://docs.stripe.com/webhooks
      *
@@ -1697,25 +1704,133 @@ final class StripeFake
         if ($this->isDelivering) {
             return []; // The call that is going on does it.
         }
+        if ($this->arrivals->are(Arrivals::AT_ONCE)) {
+            throw new StripeFakeException("Webhooks that arrive 'at_once' need an application that runs on its own. Use the local server for that: https://jonobuilds.github.io/stripe-fake/guide/webhooks#two-at-once");
+        }
         $this->isDelivering = true;
-        $done = [];
+        $start = $this->delivered;
+        $done = $failed = [];
         try {
-            for (; $this->delivered < count($this->events->sent); $this->delivered++) {
-                $event = $this->events->sent[$this->delivered];
-                if (! in_array('*', $types, true) && ! in_array($event->type, $types, true)) {
-                    continue;
+            while (true) {
+                $new = $this->nextWebhooks($types);
+                if ($new === [] && $failed === []) {
+                    return $done;
                 }
-                if (count($done) === self::MOST_WEBHOOKS) {
-                    throw new StripeFakeException('Your application causes a new webhook with every one that it gets, such as an update of the object that the webhook is about.');
+                $waiting = count($failed);
+                $hasNew = $new !== [];
+                $round = $hasNew ? $this->arrivals->arrange($new) : $failed;
+                $failed = $hasNew ? $failed : [];
+                foreach ($round as $event) {
+                    if (count($done) === self::MOST_WEBHOOKS) {
+                        throw new StripeFakeException('Your application causes a new webhook with every one that it gets, such as an update of the object that the webhook is about.');
+                    }
+                    try {
+                        $this->deliver($event, $deliver, $secret);
+                        $done[] = $event;
+                    } catch (Throwable $refusal) {
+                        // Stripe sends it again after others, which can be what the application waits for.
+                        if ($this->arrivals->are('in_order') || $refusal instanceof StripeFakeException) {
+                            throw $refusal;
+                        }
+                        $failed[] = $event;
+                    }
                 }
-                $deliver($event->signedWith($secret), $event);
-                $done[] = $event;
+                if (! $hasNew && count($failed) === $waiting && isset($refusal)) {
+                    throw $refusal;
+                }
             }
+        } catch (Throwable $refusal) {
+            $this->delivered = $this->arrivals->are('in_order') ? $this->delivered - 1 : $start;
+
+            throw $refusal;
         } finally {
             $this->isDelivering = false;
         }
+    }
 
-        return $done;
+    /**
+     * How your webhooks arrive from now on, with deliverWebhooks() and from the local server. Stripe promises neither that they come in order nor
+     * that each comes once, so your application has to end up the same with all of these:
+     *
+     * - in_order: each once, as they happened. This is the default.
+     * - repeated: each twice in a row.
+     * - repeated_later: all of them, and then all of them again.
+     * - reversed: the last one first.
+     * - shuffled: in another order, which is the same each time.
+     * - interrupted: your application stops in the middle, at each request to Stripe and each call of mayBeInterrupted(), and gets the webhook again.
+     * - at_once: each twice at the same moment. Only from the local server.
+     *
+     * With all but the first, a webhook that your application refuses comes again after the others, as long as that helps.
+     *
+     * @link https://docs.stripe.com/webhooks#event-ordering
+     * @link https://docs.stripe.com/webhooks#handle-duplicate-events
+     *
+     * @param  int  $seed  Another number gives another order for shuffled.
+     */
+    public function webhooksArrive(string $how, int $seed = 1): void
+    {
+        $this->arrivals->change($how, $seed);
+    }
+
+    /**
+     * A point where your application can stop when webhooks arrive as interrupted. Call it after each write to your database. Otherwise it does nothing.
+     */
+    public function mayBeInterrupted(): void
+    {
+        $this->client->interruption->pass();
+    }
+
+    /**
+     * How the server delivers.
+     *
+     * @internal
+     */
+    public function arrivals(): Arrivals
+    {
+        return $this->arrivals;
+    }
+
+    /**
+     * Those that happened since the last time. In order there is one at a time, so that a refused one is the first of the next call.
+     *
+     * @param  list<string>  $types
+     * @return list<WebhookEvent>
+     */
+    private function nextWebhooks(array $types): array
+    {
+        $new = [];
+        while ($this->delivered < count($this->events->sent) && ($new === [] || ! $this->arrivals->are('in_order'))) {
+            $event = $this->events->sent[$this->delivered++];
+            if (in_array('*', $types, true) || in_array($event->type, $types, true)) {
+                $new[] = $event;
+            }
+        }
+
+        return $new;
+    }
+
+    /** @param  callable(SignedWebhook, WebhookEvent): mixed  $deliver */
+    private function deliver(WebhookEvent $event, callable $deliver, #[SensitiveParameter] string $secret): void
+    {
+        $interruption = $this->arrivals->interruption;
+        $isInterrupted = $this->arrivals->are(Arrivals::INTERRUPTED);
+        for ($point = 1; $isInterrupted; $point++) {
+            if ($point > Arrivals::MOST_POINTS) {
+                throw new StripeFakeException("Your application did not get to the end of {$event->type}, although it was sent ".Arrivals::MOST_POINTS.' times.');
+            }
+            $interruption->stopAt($point);
+            try {
+                $deliver($event->signedWith($secret), $event);
+                $isInterrupted = $interruption->end();
+            } catch (Throwable $thrown) {
+                if (! $interruption->end()) {
+                    throw $thrown;
+                }
+            }
+        }
+
+        // After an interruption, once more: the application was done, but Stripe did not hear it.
+        $deliver($event->signedWith($secret), $event);
     }
 
     /**

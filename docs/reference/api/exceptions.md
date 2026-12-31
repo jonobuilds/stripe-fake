@@ -14,9 +14,15 @@ All of them are in the namespace `JonoBuilds\StripeFake\Exceptions`.
 
 ## StripeFakeException {#stripe-fake-exception}
 
-Extends PHP's `LogicException`. The other two extend it.
+Extends PHP's `LogicException`. `LiveKeyRefused` and `UnsupportedRequest` extend it.
 
 Thrown when a test asks for something that cannot happen, such as a refund that fails when there is none, a decline code that Stripe does not have, or a second `install()` in one test.
+
+## Interrupted <Badge type="info" text="Since 0.16.0" /> {#interrupted}
+
+Extends PHP's `Error`, so that code which catches every `Exception` does not hide it.
+
+Stops your application in the middle of a webhook, when the test asked for that with [`webhooksArrive('interrupted')`](./events#webhooks-arrive). `deliverWebhooks` catches it and sends the webhook again.
 
 ## LiveKeyRefused {#live-key-refused}
 
