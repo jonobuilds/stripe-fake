@@ -42,9 +42,9 @@ final class Product
     /** @var array<array-key, mixed> */
     public array $metadata = [];
 
-    public function __construct(public readonly string $id, public string $name, public readonly ?string $account)
+    public function __construct(public readonly string $id, public string $name, public readonly ?string $account, ?int $created = null)
     {
-        $this->created = $this->updated = Clock::now();
+        $this->created = $this->updated = $created ?? Clock::now();
     }
 
     /**

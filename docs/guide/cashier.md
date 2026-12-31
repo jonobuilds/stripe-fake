@@ -67,7 +67,7 @@ function monthlyPrice(int $amount): string
 }
 ```
 
-The fake starts empty. That is why a test makes its own price with `Cashier::stripe()`, where your application takes the ID from its settings.
+The fake starts empty. That is why a test makes its own price with `Cashier::stripe()`, where your application takes the ID from its settings. To use the IDs in your settings as they are, [copy your own prices](/guide/products#your-own-products-and-prices) from a Stripe sandbox.
 
 ## Customers and payment methods
 
