@@ -8,261 +8,108 @@ description: Test Stripe code in Go, Rust, JavaScript, Python, Ruby and other la
 
 stripe-fake is written in PHP, but your application doesn't have to be. Run the fake as a [local server](/guide/local-server), and point the official Stripe library of your language at it. Your code stays the same, and only the address and the key change.
 
-The program from npm needs no PHP. Start it before your tests, on Linux, macOS or Windows:
+Five languages have a helper that starts the server for your tests, gives each test a Stripe of its own, and checks for problems at the end:
 
-```bash
-npx stripe-fake
-```
+| Language | Install | Guide |
+| --- | --- | --- |
+| JavaScript, TypeScript | `npm install --save-dev stripe-fake` | [JavaScript and TypeScript](/guide/javascript) |
+| Python | `pip install stripe-fake` | [Python](/guide/python) |
+| Ruby | `bundle add stripe-fake --group test` | [Ruby](/guide/ruby) |
+| Go | `go get github.com/jonobuilds/stripe-fake/go/stripefake` | [Go](/guide/go) |
+| Rust | `cargo add --dev stripe-fake` | [Rust](/guide/rust) |
 
-[Starting the server](/guide/local-server#starting-the-server) says which computers it runs on, and how to use the Composer package instead.
-
-::: warning Experimental
-The command and the `/_fake` address can still change in any release.
-:::
-
-## How a test works
-
-The examples below all test the same thing: a customer whose card has insufficient funds. Each takes these steps:
-
-1. **Make up a key.** It needs no Stripe account, only `sk_test_` at the beginning. Every key has a Stripe of its own, which starts empty, so tests can run side by side.
-2. **Give the library the address of the server.** It is `http://127.0.0.1:12111`.
-3. **Choose what happens.** Send [steps](/guide/local-server#choosing-what-happens) to `/_fake`, with the same key.
-4. **Run your code,** and check what it does with the answer. The examples call Stripe directly, where your test would call your application.
-5. **End the test.** `DELETE /_fake` answers with `problems`, such as a decline that you planned but that never happened. There should be none.
-
-## Go
-
-With [stripe-go](https://github.com/stripe/stripe-go), set the `URL` of the backend:
-
-```go
-package shop
-
-import (
-	"context"
-	"encoding/json"
-	"errors"
-	"net/http"
-	"strings"
-	"testing"
-
-	"github.com/stripe/stripe-go/v87"
-)
-
-const server = "http://127.0.0.1:12111"
-
-// fake sends a request to the fake itself, for the Stripe of this key.
-func fake(t *testing.T, method, key, steps string) map[string]any {
-	t.Helper()
-	request, _ := http.NewRequest(method, server+"/_fake", strings.NewReader(steps))
-	request.SetBasicAuth(key, "")
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	var answer map[string]any
-	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
-		t.Fatal(err)
-	}
-	return answer
-}
-
-func TestDeclinedCard(t *testing.T) {
-	key := "sk_test_" + t.Name()
-	client := stripe.NewClient(key, stripe.WithBackends(stripe.NewBackendsWithConfig(
-		&stripe.BackendConfig{URL: stripe.String(server)},
-	)))
-
-	fake(t, "POST", key, `[["nextConfirmation"], ["declines", "insufficient_funds"]]`)
-
-	_, err := client.V1PaymentIntents.Create(context.Background(), &stripe.PaymentIntentCreateParams{
-		Amount:        stripe.Int64(1000),
-		Currency:      stripe.String("gbp"),
-		PaymentMethod: stripe.String("pm_card_visa"),
-		Confirm:       stripe.Bool(true),
-		ReturnURL:     stripe.String("https://example.com/return"),
-	})
-
-	var stripeErr *stripe.Error
-	if !errors.As(err, &stripeErr) || stripeErr.DeclineCode != stripe.DeclineCodeInsufficientFunds {
-		t.Fatalf("expected a declined card, got %v", err)
-	}
-
-	if problems := fake(t, "DELETE", key, "")["problems"].([]any); len(problems) > 0 {
-		t.Fatal(problems)
-	}
-}
-```
-
-## Rust
-
-The [`stripe-fake` crate](https://crates.io/crates/stripe-fake) starts the server by itself, makes up the keys and checks for problems at the end:
+All but JavaScript also need the server itself, from npm or [from Composer](/guide/local-server#starting-the-server). It needs no PHP, and runs on Linux, macOS and Windows:
 
 ```bash
 npm install --save-dev stripe-fake
-cargo add --dev stripe-fake
 ```
 
-```rust
-use stripe_fake::StripeFake;
+The helpers for JavaScript, Python, Ruby and Go are new in 0.16.0.
 
-let stripe = StripeFake::start();
-// Give your application stripe.url() and stripe.key().
+::: warning Experimental
+The helpers, the command and the `/_fake` address can still change in any release.
+:::
 
-stripe.subscription(&id).fails_to_renew("insufficient_funds");
+## The same test in each language
 
-assert_eq!(stripe.captured("gbp"), 1000);
-```
+Each of these plans a declined card, lets your application take a payment, and checks that no money was taken. The names are the same everywhere, in the style of each language.
 
-[Rust](/guide/rust) has a whole application with its webhooks, subscriptions, Checkout, async-stripe and Laravel Rust.
+::: code-group
 
-## JavaScript and TypeScript
-
-With [stripe-node](https://github.com/stripe/stripe-node), set `protocol`, `host` and `port`:
-
-```js
-import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
-import { test } from 'node:test';
+```js [JavaScript]
 import Stripe from 'stripe';
-
-const key = `sk_test_${randomUUID()}`;
-const stripe = new Stripe(key, { protocol: 'http', host: '127.0.0.1', port: 12111 });
-
-// Sends a request to the fake itself, for the Stripe of this key.
-const fake = async (method, steps) => {
-  const response = await fetch('http://127.0.0.1:12111/_fake', {
-    method,
-    headers: { Authorization: `Bearer ${key}` },
-    body: steps && JSON.stringify(steps),
-  });
-  return response.json();
-};
+import { StripeFake } from 'stripe-fake';
 
 test('a declined card', async () => {
-  await fake('POST', [['nextConfirmation'], ['declines', 'insufficient_funds']]);
+  const fake = await StripeFake.start();
+  const stripe = new Stripe(fake.key, fake.options);
+  await fake.nextConfirmation().declines('insufficient_funds');
 
-  await assert.rejects(
-    stripe.paymentIntents.create({
-      amount: 1000,
-      currency: 'gbp',
-      payment_method: 'pm_card_visa',
-      confirm: true,
-      return_url: 'https://example.com/return',
-    }),
-    { decline_code: 'insufficient_funds' },
-  );
+  // Give stripe to your application, and let it take a payment...
 
-  assert.deepEqual((await fake('DELETE')).problems, []);
+  expect(await fake.captured('gbp')).toBe(0);
+  await fake.end();
 });
 ```
 
-[JavaScript and TypeScript](/guide/javascript) has a setup for Vitest, an Express application, Next.js and Playwright.
-
-## Python
-
-With [stripe-python](https://github.com/stripe/stripe-python), set `base_addresses`:
-
-```python
-import json
-import urllib.request
-import uuid
-
-import pytest
+```python [Python]
 import stripe
 
-SERVER = "http://127.0.0.1:12111"
 
+def test_a_declined_card(stripe_fake):
+    client = stripe.StripeClient(stripe_fake.key, **stripe_fake.options)
+    stripe_fake.next_confirmation().declines("insufficient_funds")
 
-def fake(method, key, steps=None):
-    """Sends a request to the fake itself, for the Stripe of this key."""
-    request = urllib.request.Request(
-        f"{SERVER}/_fake",
-        method=method,
-        headers={"Authorization": f"Bearer {key}"},
-        data=json.dumps(steps).encode() if steps else None,
-    )
-    with urllib.request.urlopen(request) as response:
-        return json.load(response)
+    # Give client to your application, and let it take a payment...
 
-
-def test_declined_card():
-    key = f"sk_test_{uuid.uuid4().hex}"
-    client = stripe.StripeClient(key, base_addresses={"api": SERVER})
-
-    fake("POST", key, [["nextConfirmation"], ["declines", "insufficient_funds"]])
-
-    with pytest.raises(stripe.CardError) as error:
-        client.v1.payment_intents.create({
-            "amount": 1000,
-            "currency": "gbp",
-            "payment_method": "pm_card_visa",
-            "confirm": True,
-            "return_url": "https://example.com/return",
-        })
-    assert error.value.error.decline_code == "insufficient_funds"
-
-    assert fake("DELETE", key)["problems"] == []
+    assert stripe_fake.captured("gbp") == 0
 ```
 
-## Ruby
-
-With [stripe-ruby](https://github.com/stripe/stripe-ruby), set `api_base`:
-
-```ruby
-require "json"
-require "minitest/autorun"
-require "net/http"
-require "securerandom"
+```ruby [Ruby]
 require "stripe"
+require "stripe_fake"
 
-SERVER = URI("http://127.0.0.1:12111")
+def test_a_declined_card
+  StripeFake.start do |fake|
+    client = Stripe::StripeClient.new(fake.key, **fake.options)
+    fake.next_confirmation.declines("insufficient_funds")
 
-class PaymentTest < Minitest::Test
-  # Sends a request to the fake itself, for the Stripe of this key.
-  def fake(method, key, steps = nil)
-    body = steps && JSON.generate(steps)
-    response = Net::HTTP.start(SERVER.host, SERVER.port) do |http|
-      http.send_request(method, "/_fake", body, "Authorization" => "Bearer #{key}")
-    end
-    JSON.parse(response.body)
-  end
+    # Give client to your application, and let it take a payment...
 
-  def test_declined_card
-    key = "sk_test_#{SecureRandom.hex}"
-    client = Stripe::StripeClient.new(key, api_base: SERVER.to_s)
-
-    fake("POST", key, [["nextConfirmation"], ["declines", "insufficient_funds"]])
-
-    error = assert_raises(Stripe::CardError) do
-      client.v1.payment_intents.create(
-        amount: 1000,
-        currency: "gbp",
-        payment_method: "pm_card_visa",
-        confirm: true,
-        return_url: "https://example.com/return"
-      )
-    end
-    assert_equal "insufficient_funds", error.error.decline_code
-
-    assert_empty fake("DELETE", key)["problems"]
+    assert_equal 0, fake.captured("gbp")
   end
 end
 ```
 
-## Webhooks
+```go [Go]
+func TestDeclinedCard(t *testing.T) {
+	fake := stripefake.Start(t)
+	client := stripe.NewClient(fake.Key, stripe.WithBackends(stripe.NewBackendsWithConfig(
+		&stripe.BackendConfig{URL: stripe.String(fake.URL)},
+	)))
+	fake.NextConfirmation().Declines("insufficient_funds")
 
-The server can send signed webhooks to your application by itself, whatever language it is in:
+	// Give client to your application, and let it take a payment...
 
-```bash
-npx stripe-fake --forward-to=http://localhost:3000/stripe/webhook
+	if got := fake.Captured("gbp"); got != 0 {
+		t.Errorf("captured %d", got)
+	}
+}
 ```
 
-[Receiving webhooks](/guide/local-server#receiving-webhooks) shows how to do that for a single test, and how to wait until your application has handled them.
+```rust [Rust]
+#[test]
+fn a_declined_card() {
+    let stripe = StripeFake::start();
+    stripe.next_confirmation().declines("insufficient_funds");
 
-## Uploading files
+    // Give your application stripe.url() and stripe.key(), and let it take a payment...
 
-Most libraries have a separate address for uploads. [Uploading files](/guide/local-server#uploading-files) shows how to set it.
+    assert_eq!(stripe.captured("gbp"), 0);
+}
+```
+
+:::
 
 ## Any other language
 
@@ -272,6 +119,28 @@ You need a Stripe library that lets you change its address, or you can send the 
 | --- | --- |
 | Java | `StripeClient.builder().setApiBase("http://127.0.0.1:12111")` |
 | .NET | `new StripeClientOptions { ApiBase = "http://127.0.0.1:12111" }` |
+
+Start the server before your tests with `npx stripe-fake`. Each test then takes these steps, which are also what the helpers do:
+
+1. **Make up a key.** It needs no Stripe account, only `sk_test_` at the beginning. Every key has a Stripe of its own, which starts empty, so tests can run side by side.
+2. **Give the library the address of the server.** It is `http://127.0.0.1:12111`.
+3. **Choose what happens.** Send [steps](/guide/local-server#choosing-what-happens) to `/_fake`, with the same key.
+4. **Run your code,** and check what it does with the answer.
+5. **End the test.** `DELETE /_fake` answers with `problems`, such as a decline that you planned but that never happened. There should be none.
+
+## Webhooks
+
+The helpers can send every webhook to your application, or sign one for you to post. For any other language, the server sends them:
+
+```bash
+npx stripe-fake --forward-to=http://localhost:3000/stripe/webhook
+```
+
+[Receiving webhooks](/guide/local-server#receiving-webhooks) shows how to do that for a single test, and how to wait until your application has handled them.
+
+## Uploading files
+
+Most libraries have a separate address for uploads. The `options` of the Python and Ruby helpers set it as well. [Uploading files](/guide/local-server#uploading-files) shows how to set it yourself.
 
 ## Supported API versions
 

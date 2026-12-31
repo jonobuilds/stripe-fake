@@ -1,0 +1,25 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "stripe-fake"
+version = "0.1.0"
+description = "A Stripe that remembers, for the tests of Python applications. Experimental."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"
+keywords = ["stripe", "testing", "fake", "mock", "payments"]
+classifiers = ["Framework :: Pytest", "Topic :: Software Development :: Testing"]
+
+[project.urls]
+Homepage = "https://jonobuilds.github.io/stripe-fake/"
+Repository = "https://github.com/jonobuilds/stripe-fake"
+
+# Gives every project with pytest the fixture stripe_fake.
+[project.entry-points.pytest11]
+stripe_fake = "stripe_fake.pytest_plugin"
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests"]

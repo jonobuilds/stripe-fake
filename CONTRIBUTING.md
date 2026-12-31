@@ -26,7 +26,7 @@ Also check what is easy to forget: the event types in `docs/reference/webhooks.m
 
 The Docs workflow publishes the site, and runs by hand from `main`. When `main` already describes work that is not released, give it the commit or branch whose pages to build.
 
-A page about a topic goes in `docs/guide`. Write it for somebody who reads that page only: begin with an introduction, then show a short example before the details. Run every example before you add it. No test covers the pages about Laravel, Cashier, JavaScript, Rust and other languages, so run their examples in a small application when you change them.
+A page about a topic goes in `docs/guide`. Write it for somebody who reads that page only: begin with an introduction, then show a short example before the details. Run every example before you add it. No test covers the pages about Laravel, Cashier, JavaScript, Python, Ruby, Go, Rust and other languages, so run their examples in a small application when you change them.
 
 ## Local server
 
@@ -45,6 +45,18 @@ The workflow `server.yml` does this, and makes the npm packages. A pull request 
 
 A release always makes and tests all of them. The tests in `rust` look for `stripe-fake` in your `PATH`, or use the server at `STRIPE_FAKE_URL`.
 
+## Helpers for other languages
+
+Each language has a helper with the same methods: `npm/stripe-fake/index.js`, `python/stripe-fake`, `ruby/stripe-fake`, `go/stripefake` and `rust/stripe-fake`. Give a new method to all of them. Their tests find the server as those in `rust` do:
+
+```bash
+cd python/stripe-fake && pip install -e . pytest stripe && pytest
+cd ruby/stripe-fake && bundle install && bundle exec ruby -Ilib test/stripe_fake_test.rb
+cd go/stripefake/internal/tests && go test ./...
+```
+
+The one for JavaScript is part of the npm package. Its test, `npm/stripe-fake/tests/fake.test.mjs`, runs in a project that has installed that package.
+
 ## Publishing to npm and crates.io
 
 The workflow `publish.yml` publishes the npm packages and the Rust crate, without a token. Nothing is published until a maintainer approves it.
@@ -61,6 +73,17 @@ It needs this once:
 - A trusted publisher for the crate on crates.io, and for every npm package, with the workflow `publish.yml` and the environment `release`. For npm, `npx npm@latest trust github <package> --file publish.yml --repo jonobuilds/stripe-fake --env release --allow-publish` adds it. It expires when nothing is published with it within two days, so add it just before a release.
 
 A trusted publisher can only be added to a package that exists. So the first version of a new npm package is published by hand, from the files that `server.yml` keeps with a run that made it.
+
+## Publishing the helpers for Python, Ruby and Go
+
+These have versions of their own, and `publish.yml` does not publish them. Raise the version in `pyproject.toml` or `stripe-fake.gemspec`, merge that into `main`, and publish it from there:
+
+```bash
+cd python/stripe-fake && uv build && uv publish
+cd ruby/stripe-fake && gem build stripe-fake.gemspec && gem push stripe-fake-*.gem
+```
+
+Go has no registry. A tag with the folder in its name makes a version: `git tag go/stripefake/v0.1.0`, then push that tag.
 
 ## Browser tests
 
