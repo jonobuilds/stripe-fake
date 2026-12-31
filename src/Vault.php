@@ -465,7 +465,7 @@ final class Vault
     {
         $given = $params->nested('card', ['cvc', 'exp_month', 'exp_year', 'networks', 'number']);
         $number = (string) preg_replace('/[\s-]+/', '', $given->required('number'));
-        if (! AccountMethods::$takesCardNumbers) {
+        if (! AccountSettings::current()->takesCardNumbers) {
             throw $given->unsupported('a card number, which Stripe refuses unless your account may handle them. Use a test token, such as tok_visa, or call acceptsCardNumbers(),');
         }
         if (! TestCards::isNumber($number)) {

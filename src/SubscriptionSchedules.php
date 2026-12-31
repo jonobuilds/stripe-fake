@@ -866,7 +866,7 @@ final class SubscriptionSchedules implements Endpoints
 
         return array_filter([
             'customer' => $schedule->text('customer'),
-            'items' => $phase['items'],
+            'items' => self::itemsOf($phase),
             'add_invoice_items' => $this->fees($phase),
             'trial_end' => $phase['trial_end'] ?? null,
             'cancel_at' => $this->endsWith($schedule, 0) ? $phase['end_date'] : null,
@@ -920,17 +920,21 @@ final class SubscriptionSchedules implements Endpoints
     private function changes(Record $schedule, array $phase, Subscription $subscription, int $place): array
     {
         $version = $this->events->version();
-        $left = is_array($phase['items'] ?? null) ? $phase['items'] : [];
+        $left = self::itemsOf($phase);
         $items = $kept = [];
         foreach ($subscription->items as $item) {
-            $same = array_filter($left, fn (mixed $one): bool => is_array($one) && $one['price'] === $item->price->id);
+            $same = array_filter($left, fn (array $one): bool => $one['price'] === $item->price->id);
             $match = array_key_first($same);
             if ($match === null) {
                 $items[] = ['id' => $item->id, 'deleted' => 'true'] + ($item->isMetered() && $subscription->isClassic() ? ['clear_usage' => 'true'] : []);
-            } elseif (is_array($left[$match])) {
+            } else {
                 $threshold = $left[$match]['billing_thresholds'] ?? null;
                 $kept[] = ['id' => $item->id] + ($item->isMetered() ? [] : ['quantity' => $left[$match]['quantity'] ?? 1])
-                    + ($threshold === null && $item->usageThreshold === null ? [] : ['billing_thresholds' => $threshold ?? '']);
+                    + ($threshold === null && $item->usageThreshold === null ? [] : ['billing_thresholds' => $threshold ?? ''])
+                    // The next phase takes discounts and tax rates away that it does not have, but leaves the metadata. Checked in Stripe test mode on 2026-12-31.
+                    + ($item->discounts === [] && ! isset($left[$match]['discounts']) ? [] : ['discounts' => $left[$match]['discounts'] ?? ''])
+                    + ($item->taxRates === [] && ! isset($left[$match]['tax_rates']) ? [] : ['tax_rates' => $left[$match]['tax_rates'] ?? ''])
+                    + (isset($left[$match]['metadata']) ? ['metadata' => $left[$match]['metadata']] : []);
                 unset($left[$match]);
             }
         }
@@ -949,6 +953,20 @@ final class SubscriptionSchedules implements Endpoints
         $cancels = $end === $subscription->cancelAt ? [] : ['cancel_at' => $end ?? ''];
 
         return array_filter(['items' => [...$items, ...$kept, ...array_values($left)], ...$terms, ...$cancels], fn (mixed $value): bool => $value !== null && $value !== []);
+    }
+
+    /**
+     * What a phase bills again and again, as the items of a subscription take it.
+     *
+     * @param  Phase  $phase
+     * @return list<array<array-key, mixed>>
+     */
+    private static function itemsOf(array $phase): array
+    {
+        return array_map(
+            fn (array $item): array => array_filter(['tax_rates' => self::ids($item['tax_rates'] ?? null), 'discounts' => self::sent($item['discounts'] ?? null)] + $item, fn (mixed $value): bool => $value !== null && $value !== []),
+            self::entries($phase['items'] ?? null),
+        );
     }
 
     /**

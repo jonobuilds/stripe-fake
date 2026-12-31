@@ -34,10 +34,16 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
     /** @var (Closure(): void)|null What Stripe did by itself since the last request, when time runs. */
     public ?Closure $catchUp = null;
 
+    /** @var (Closure(): bool)|null Whether the test wants the saved answer to an earlier request to get lost as well. */
+    public ?Closure $losesAgain = null;
+
     public ?OlderPaths $older = null;
 
     /** The customers that accounts below /v2 are too. */
     public ?AccountCustomers $customers = null;
+
+    /** How the account is set up that this one answers for. */
+    public ?AccountSettings $settings = null;
 
     /** @var array<string, self> Those that answer for other accounts, by secret key. */
     public array $others = [];
@@ -151,7 +157,11 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
             $id = Id::make('req'); // https://docs.stripe.com/api/request_ids
 
             try {
-                $account = $this->oauth->accountOf(self::keyIn($headers));
+                $secret = self::keyIn($headers);
+                $account = $this->oauth->accountOf($secret);
+                if (! $this->oauth->isToken($secret) && $request->path !== '/v2/billing/meter_event_stream') { // The other takes the token of a session.
+                    ApiKey::ensureSecret($secret, $request->method, $request->path, $request->params);
+                }
                 if ($account !== null && $account !== $this->accounts->ownId()) {
                     $request = $request->withContext($account);
                     array_splice($this->requests, -1, 1, [$request]);
@@ -161,7 +171,7 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
                 $response = $this->logged($error, $id, $request)->toResponse();
             }
 
-            if ($response->isLost) {
+            if ($response->isLost || ($response->isReplay && $this->losesAgain !== null && ($this->losesAgain)())) {
                 throw LostConnection::after($request);
             }
 
@@ -233,7 +243,7 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
     private function reportingProblems(callable $code): mixed
     {
         try {
-            return $code();
+            return ($this->settings ?? AccountSettings::current())->during($code(...));
         } catch (StripeFakeException $problem) {
             $this->problems[] = $problem->getMessage();
 

@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake\Server;
 
+use JonoBuilds\StripeFake\AccountSettings;
+use JonoBuilds\StripeFake\ApiKey;
 use JonoBuilds\StripeFake\ApiVersion;
 use JonoBuilds\StripeFake\Arrivals;
-use JonoBuilds\StripeFake\ChargeLimits;
 use JonoBuilds\StripeFake\Clock;
 use JonoBuilds\StripeFake\Exceptions\Interrupted;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\Form;
 use JonoBuilds\StripeFake\Id;
 use JonoBuilds\StripeFake\Interruption;
 use JonoBuilds\StripeFake\Library;
@@ -86,9 +88,6 @@ final class Server
     /** @var array<string, StripeFake> By API key. */
     private array $fakes = [];
 
-    /** @var array<string, bool> Whether each takes small amounts, which the library keeps for the whole process. */
-    private array $takesSmallAmounts = [];
-
     /** @var array<string, Webhooks> By API key. */
     private array $webhooks = [];
 
@@ -97,6 +96,9 @@ final class Server
 
     /** @var array<string, float> When something happens by itself for a key, for those whose time runs. */
     private array $alarms = [];
+
+    /** @var array<string, string|null> The request of each key whose answer was lost, when its library sends it once more whatever its settings say. */
+    private array $resent = [];
 
     /**
      * @param  array<string, string>  $forwards  Addresses that get every event of every key, with the secret to sign with.
@@ -200,8 +202,16 @@ final class Server
 
         try {
             $token = $key;
+            $isResent = ($this->resent[$key] ?? null) === $request->fingerprint();
+            unset($this->resent[$key]);
+            if ($isResent) {
+                return null;
+            }
             foreach (isset($this->fakes[$key]) ? [] : $this->fakes as $platform => $fake) {
                 $key = $fake->gave($token) ? (string) $platform : $key;
+            }
+            if ($key === $token && $path !== '/v2/billing/meter_event_stream') {
+                ApiKey::ensureSecret($key, $request->method, $path, Form::in("http://localhost{$request->target}") + $request->params());
             }
             if ($path === '/_fake' && $request->method === 'DELETE') {
                 return Answer::json(200, ['problems' => $this->forget($key)]);
@@ -224,6 +234,8 @@ final class Server
 
             return $request->method === 'POST' && str_starts_with($path, '/v1/test_helpers/issuing/authorizations') ? $this->onceDecided($answer, $request, $key) : $answer;
         } catch (ApiConnectionException|Interrupted) {
+            $this->resent[$key] = $this->fakes[$key]->losesMore() || ! $request->comesAgain() ? null : $request->fingerprint();
+
             return null;
         } catch (JsonException $wrong) {
             return Answer::error(400, 'invalid_request_error', 'The body is not JSON: '.$wrong->getMessage());
@@ -243,7 +255,7 @@ final class Server
     {
         $problems = isset($this->fakes[$key]) ? $this->fakes[$key]->problems() : [];
         ($this->webhooks[$key] ?? null)?->forget();
-        unset($this->fakes[$key], $this->takesSmallAmounts[$key], $this->webhooks[$key], $this->alarms[$key], $this->deeds[$key], $this->asked[$key], $this->arrivals[$key]);
+        unset($this->fakes[$key], $this->webhooks[$key], $this->alarms[$key], $this->deeds[$key], $this->asked[$key], $this->arrivals[$key], $this->resent[$key]);
 
         return $problems;
     }
@@ -258,7 +270,7 @@ final class Server
         [$id, $tab, $object] = explode('/', substr($path, strlen(Panel::PATH) + 1), 3) + ['', '', ''];
         $keys = array_map(strval(...), array_keys($this->fakes));
         $own = array_values(array_diff($keys, [self::EXAMPLE]));
-        parse_str($request->method === 'POST' ? $request->body : '', $form);
+        $form = Form::parse($request->method === 'POST' ? $request->body : '');
         if ($request->method === 'POST' && ! hash_equals($this->panelToken, Html::text($form, 'token'))) {
             return Html::say('Nothing was done', 'This page is from before the server started again. Open the panel once more.', Panel::PATH, 'Open the panel', status: 403);
         }
@@ -280,7 +292,7 @@ final class Server
 
         $home = Panel::PATH."/{$id}";
         $webhooks = $this->webhooksOf($key);
-        parse_str((string) parse_url("http://localhost{$request->target}", PHP_URL_QUERY), $query);
+        $query = Form::in("http://localhost{$request->target}");
         $screen = fn (StripeFake $fake): PanelScreen => $fake->pages()->panel($fake, $webhooks, $this->address, $home, $this->panelToken, $query, $this->deeds[$key] ?? [], $this->asked[$key] ?? [], $this->arrivals[$key] ?? 'in_order', $key === self::EXAMPLE);
         if ($request->method === 'POST') {
             if (Html::text($form, 'do') === 'forget') {
@@ -513,7 +525,7 @@ final class Server
         Words::hear($request->headers['accept-language'] ?? '');
         foreach ($this->fakes as $key => $fake) {
             if ($fake->pages()->at($path) !== null) {
-                parse_str((string) parse_url("http://localhost{$request->target}", PHP_URL_QUERY), $query);
+                $query = Form::in("http://localhost{$request->target}");
                 try {
                     return $this->as((string) $key, function (StripeFake $fake) use ($path, $request, $query): Answer {
                         $fake->catchUp(); // Such as a Checkout page that has expired since.
@@ -657,12 +669,11 @@ final class Server
     private function as(string $key, callable $code): mixed
     {
         $fake = $this->fakeOf($key);
-        ChargeLimits::acceptSmall($this->takesSmallAmounts[$key] ?? false);
+        $settings = AccountSettings::use($fake->settings());
         $clock = Clock::use($fake->clock());
         try {
             return $code($fake);
         } finally {
-            $this->takesSmallAmounts[$key] = ChargeLimits::acceptsSmall();
             $this->webhooksOf($key)->gather(); // Also when the answer gets lost.
             $wait = $fake->secondsUntilNext();
             if ($wait === null) {
@@ -671,13 +682,14 @@ final class Server
                 $this->alarms[$key] = microtime(true) + $wait;
             }
             Clock::use($clock);
+            AccountSettings::use($settings);
         }
     }
 
     /** For the control panel, which also shows a request that went wrong. */
     private function askAndRemember(StripeFake $fake, Request $request, #[SensitiveParameter] string $token, string $key): Answer
     {
-        parse_str((string) parse_url("http://localhost{$request->target}", PHP_URL_QUERY), $query);
+        $query = Form::in("http://localhost{$request->target}");
         $remember = function (?int $status, string $answer, string $id = '') use ($request, $key, $query): void {
             $all = $this->asked[$key] ?? [];
             $this->asked[$key] = [...array_slice($all, 1 - Asked::MOST), new Asked(($all === [] ? 0 : end($all)->number) + 1, Clock::now(), $request->method, (string) parse_url("http://localhost{$request->target}", PHP_URL_PATH), $request->params() + $query, $status, $answer, $id)];

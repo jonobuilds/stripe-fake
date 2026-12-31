@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake\Server;
 
+use JonoBuilds\StripeFake\Form;
 use SensitiveParameter;
 
 /** @internal */
@@ -134,9 +135,8 @@ final readonly class Request
         if (str_starts_with($type, 'application/json')) {
             return get_object_vars((object) json_decode($this->body, flags: JSON_THROW_ON_ERROR));
         }
-        parse_str($this->body, $params);
 
-        return $params;
+        return Form::parse($this->body);
     }
 
     /**
@@ -163,9 +163,8 @@ final readonly class Request
                 $fields[] = rawurlencode($name).'='.rawurlencode($content);
             }
         }
-        parse_str(implode('&', $fields), $params);
 
-        return $uploads + $params;
+        return $uploads + Form::parse(implode('&', $fields));
     }
 
     /** Some programs write a quote in a name as \", and others as %22. */
@@ -174,6 +173,32 @@ final readonly class Request
         return preg_match('/;\s*'.$what.'=(?:"((?:\\\\.|[^"\\\\])*)"|([^\s;"]+))/i', $disposition, $match) === 1
             ? strtr($match[2] ?? $match[1], ['\\"' => '"', '\\\\' => '\\', '%22' => '"'])
             : null;
+    }
+
+    /**
+     * Whether the library sends a request once more when the connection closes, even when the application turned its retries off.
+     * The application should see the failure that its test asked for, as it does when the connection times out.
+     *
+     * @link https://github.com/stripe/stripe-node/issues/1040
+     */
+    public function comesAgain(): bool
+    {
+        return str_contains($this->headers['x-stripe-client-user-agent'] ?? '', '"httplib":"node"');
+    }
+
+    public function fingerprint(): string
+    {
+        return md5("{$this->method} {$this->target}\n".($this->headers['idempotency-key'] ?? '')."\n{$this->body}");
+    }
+
+    /**
+     * Go sends a request again when a connection that it used before closes without a single byte, so this one gets the start of an answer.
+     *
+     * @link https://pkg.go.dev/net/http#Transport
+     */
+    public function isFromGo(): bool
+    {
+        return str_contains($this->headers['user-agent'] ?? '', 'GoBindings') || str_starts_with($this->headers['user-agent'] ?? '', 'Go-http-client');
     }
 
     public function closes(): bool

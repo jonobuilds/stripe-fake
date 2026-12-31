@@ -119,7 +119,7 @@ final readonly class PaymentTypes
 
     public static function isSwitchedOff(string $type): bool
     {
-        return in_array($type, AccountMethods::$switchedOff, true);
+        return in_array($type, AccountSettings::current()->switchedOff, true);
     }
 
     /** @return list<string> Those whose money comes from a bank account days later. */

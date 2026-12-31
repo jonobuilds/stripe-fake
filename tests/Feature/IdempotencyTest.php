@@ -179,3 +179,20 @@ it('refuses a key longer than Stripe allows', function () {
         ->toBeInstanceOf(UnsupportedRequest::class);
     expect(StripeFake::finish())->toHaveCount(1);
 });
+
+// https://docs.stripe.com/api/idempotent_requests
+it('forgets a key after a day', function () {
+    $pay = fn () => stripe()->paymentIntents->create(confirmed(), ['idempotency_key' => 'k']);
+    $pay();
+    $this->fake->timePasses('23 hours');
+    $pay();
+
+    expect($this->fake->timesCaptured())->toBe(1);
+
+    $this->fake->timePasses('1 hour');
+    $pay();
+    $this->fake->timePasses('23 hours');
+    $pay();
+
+    expect($this->fake->timesCaptured())->toBe(2);
+});

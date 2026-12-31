@@ -63,7 +63,7 @@ final readonly class RecordedRequest
         [$params, $uploads, $contents] = self::uploads($params);
 
         // stripe-php's own encoder decides what reaches the wire, so 10.5 arrives here as "10.5" and is judged as Stripe would judge it.
-        parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
+        $query = Form::in($url);
         $wire = Util::objectsToIds($params, false);
         $path = (string) parse_url($url, PHP_URL_PATH);
         if ($method === 'POST' && str_starts_with($path, '/v2/')) {
@@ -71,7 +71,7 @@ final readonly class RecordedRequest
             // What cannot be JSON, such as text that is not UTF-8, leaves stripe-php's request without a body.
             $form = self::plain(json_decode((string) json_encode(Util::objectsToIds($params, true))));
         } else {
-            parse_str(is_array($wire) ? Util::encodeParameters($wire) : '', $form);
+            $form = Form::parse(is_array($wire) ? Util::encodeParameters($wire) : '');
         }
 
         return new self(

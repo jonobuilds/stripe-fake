@@ -826,3 +826,17 @@ describe('Connect as Stripe answers', function () {
         expect(stripe()->transfers->all()->data[0]->amount)->toBe(500);
     });
 });
+
+it('takes a refund of settled money out of what is available', function () {
+    $payment = paid();
+    $this->fake->fundsBecomeAvailable();
+    stripe()->refunds->create(['payment_intent' => $payment, 'amount' => 4000]);
+
+    expect(balanceOf())->toBe([6000, 0]);
+});
+
+it('takes a refund of waiting money out of what is still pending', function () {
+    stripe()->refunds->create(['payment_intent' => paid(), 'amount' => 4000]);
+
+    expect(balanceOf())->toBe([0, 6000]);
+});

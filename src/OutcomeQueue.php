@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+
 /**
  * Outcomes that the test chose, used in order. Those for payments, captures, refunds and setups are used only by an
  * attempt that passes Stripe's checks.
@@ -18,6 +20,23 @@ final class OutcomeQueue
     public function add(PlannedOutcome $outcome): void
     {
         $this->planned[] = $outcome;
+    }
+
+    /** Stripe does the work, and the answer gets lost this many times. A repeated request with the same idempotency key counts too. */
+    public function lose(int $times, string $plannedBy): void
+    {
+        if ($times < 1) {
+            throw new StripeFakeException('At least one answer has to get lost.');
+        }
+        for ($lost = 0; $lost < $times; $lost++) {
+            $this->add(new PlannedOutcome(Outcome::SucceedsButLosesResponse, plannedBy: $plannedBy, isAgain: $lost > 0));
+        }
+    }
+
+    /** Whether the next attempt fails for the same reason as the last one. */
+    public function goesOn(): bool
+    {
+        return ($this->planned[0] ?? null)?->isAgain === true;
     }
 
     public function take(): ?PlannedOutcome

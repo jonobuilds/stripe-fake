@@ -929,7 +929,13 @@ final class Subscription
     /** @return list<Discount> With those of its items. */
     public function allDiscounts(): array
     {
-        return [...$this->discounts, ...array_merge(...array_column($this->items, 'discounts'))];
+        return [...$this->discounts, ...$this->itemDiscounts()];
+    }
+
+    /** @return list<Discount> */
+    public function itemDiscounts(): array
+    {
+        return array_merge(...array_column($this->items, 'discounts'));
     }
 
     /**

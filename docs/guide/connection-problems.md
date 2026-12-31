@@ -21,7 +21,7 @@ $stripe->nextRefund()->succeedsButLosesResponse();
 $stripe->nextSetup()->succeedsButLosesResponse();
 ```
 
-The money has moved, although your code sees an exception. If it repeats the call with the same idempotency key, it gets the saved answer. If it repeats a payment without a key, the customer pays twice and `toHaveCapturedOnce` fails:
+The money has moved, although your code sees an exception. If it repeats the call with the same idempotency key within 24 hours, it gets the saved answer. If it repeats a payment without a key, the customer pays twice and `toHaveCapturedOnce` fails:
 
 ```php
 use Stripe\Exception\ApiConnectionException;
@@ -90,7 +90,26 @@ Stripe::setMaxNetworkRetries(2);
 $stripe->nextRequest()->losesConnectionBeforeSending(times: 3);
 ```
 
+The same goes for an answer that gets lost. With one lost answer, stripe-php asks again and gets the saved one, so your code sees a payment that worked. To let your code see the exception, lose the answer to each attempt:
+
+```php
+$stripe->nextConfirmation()->succeedsButLosesResponse(times: 3);
+```
+
 stripe-php sends the same idempotency key with each attempt, so a payment whose response was lost is not made twice.
+
+### Retries in other languages
+
+In most languages Stripe's library tries again by itself, unless you turn that off. A job that charges a customer twice can then pass its test, because it never sees the lost answer. So count the attempts, or turn the retries off in the test:
+
+| Language | Attempts without a setting | To turn retries off |
+| --- | --- | --- |
+| JavaScript | 3 | `new Stripe(key, { maxNetworkRetries: 0 })` |
+| Python | 3 | `StripeClient(key, max_network_retries=0)` |
+| Ruby | 3 | `Stripe.max_network_retries = 0` |
+| Go | 3 | `MaxNetworkRetries: stripe.Int64(0)` in `stripe.BackendConfig` |
+
+stripe-node sends a request once more when a connection closes, even with its retries turned off. The local server treats that attempt as part of the first one.
 
 ### Retries that another part of your application turns on
 

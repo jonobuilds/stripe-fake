@@ -140,6 +140,9 @@ final class Loop
     private function write(int $id, Request $request, ?Answer $answer): void
     {
         if ($answer === null) {
+            if ($request->isFromGo()) {
+                @fwrite($this->connections[$id], 'HTTP/1.1 ');
+            }
             $this->close($id);
 
             return;

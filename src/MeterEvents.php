@@ -6,6 +6,7 @@ namespace JonoBuilds\StripeFake;
 
 use Closure;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use SensitiveParameter;
 
 /**
  * The endpoints below /v2 with which an application reports usage. They count for the same meters as those below /v1.
@@ -137,6 +138,12 @@ final class MeterEvents implements Endpoints
         return new Response(200, Specification::complete('v2.billing.meter_event_session', [
             'id' => Id::make('mtras_test'), 'object' => 'v2.billing.meter_event_session', 'authentication_token' => $token, 'created' => JsonInput::moment(Clock::now()), 'expires_at' => JsonInput::moment($ends),
         ], $version));
+    }
+
+    /** Whether a key is the token of one of its sessions. */
+    public function isToken(#[SensitiveParameter] string $key): bool
+    {
+        return isset($this->tokens['Bearer '.ApiKey::from($key)->redacted]);
     }
 
     /**

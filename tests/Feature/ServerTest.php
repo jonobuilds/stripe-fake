@@ -377,3 +377,62 @@ it('gives one key a catalogue', function () {
         ->and(askServer($server, 'GET', '/v1/prices/price_Pro', key: 'sk_test_two')->status)->toBe(404)
         ->and(askServer($server, 'POST', '/_fake', '[["hasCatalogue", "/nowhere.json"]]')->body->error->message)->toContain('no catalogue to read at /nowhere.json');
 });
+
+it('keeps the settings of each key of the server apart', function () {
+    $server = new Server;
+    $pay = fn (string $key): object => askServer($server, 'POST', '/v1/payment_intents', 'amount=10&currency=gbp', $key);
+    callFake($server, [['acceptsSmallAmounts']], 'sk_test_small');
+    callFake($server, [['settlesIn', 'eur']], 'sk_test_euro');
+
+    expect($pay('sk_test_small')->status)->toBe(200)
+        ->and($pay('sk_test_other')->status)->toBe(400)
+        ->and(askServer($server, 'GET', '/v1/balance', key: 'sk_test_euro')->body->available[0]->currency)->toBe('eur')
+        ->and(askServer($server, 'GET', '/v1/balance', key: 'sk_test_other')->body->available[0]->currency)->toBe('usd');
+
+    askServer($server, 'DELETE', '/_fake', key: 'sk_test_small');
+    expect($pay('sk_test_small')->status)->toBe(400);
+});
+
+// https://docs.stripe.com/error-codes#secret-key-required Checked in Stripe test mode on 2026-12-31.
+it('takes no key but a secret one', function () {
+    $server = new Server;
+    $refused = askServer($server, 'GET', '/v1/customers', key: 'pk_test_shop');
+
+    expect($refused->status)->toBe(403)->and($refused->body->error->code)->toBe('secret_key_required')
+        ->and(askServer($server, 'GET', '/v1/customers', key: 'nonsense')->body->error->message)->toBe('Invalid API Key provided: ****ense')
+        ->and(askServer($server, 'POST', '/v1/payment_methods', 'type=card&card[token]=tok_visa', 'pk_test_shop')->status)->toBe(200);
+});
+
+it('takes the token of a meter event session', function () {
+    $server = new Server;
+    askServer($server, 'POST', '/v1/billing/meters', 'display_name=Calls&event_name=calls&default_aggregation[formula]=sum');
+    $token = askServer($server, 'POST', '/v2/billing/meter_event_session', '{}', type: 'application/json')->body->authentication_token;
+    $customer = askServer($server, 'POST', '/v1/customers')->body->id;
+
+    $answer = askServer($server, 'POST', '/v2/billing/meter_event_stream', json_encode(['events' => [['event_name' => 'calls', 'payload' => ['stripe_customer_id' => $customer, 'value' => '3']]]]), $token, 'application/json');
+
+    expect($answer->status)->toBe(200)->and(askServer($server, 'DELETE', '/_fake')->body->problems)->toBe([]);
+});
+
+it('takes a request with more than 1,000 values', function () {
+    $metadata = implode('&', array_map(fn (int $number): string => "metadata[key{$number}]={$number}", range(1, 30)));
+    $server = new Server;
+    $body = str_repeat('expand[]=default_source&', 1100).$metadata;
+
+    expect(array_filter((array) askServer($server, 'POST', '/v1/customers', $body)->body->metadata))->toHaveCount(30);
+});
+
+// stripe-node sends a request once more when the connection closes, also without retries: https://github.com/stripe/stripe-node/issues/1040
+it('loses the answer to a request that stripe-node sends again by itself', function (array $options, int $lost) {
+    $server = new Server;
+    callFake($server, [['nextConfirmation'], ['succeedsButLosesResponse', ...$options]]);
+    $headers = ['authorization' => 'Bearer sk_test_one', 'x-stripe-client-user-agent' => '{"httplib":"node"}', 'idempotency-key' => 'k'];
+    $pay = fn () => $server->answer(new Request('POST', '/v1/payment_intents', $headers, 'amount=1000&currency=gbp&confirm=true&payment_method=pm_card_visa&return_url=https://shop.test'));
+
+    for ($times = 0; ($answer = $pay()) === null; $times++);
+
+    expect($times)->toBe($lost)
+        ->and(json_decode($answer->body)->status)->toBe('succeeded')
+        ->and(callFake($server, [['timesCaptured']]))->toBe(1)
+        ->and(askServer($server, 'DELETE', '/_fake')->body->problems)->toBe([]);
+})->with(['once' => [[], 2], 'three times' => [[3], 4]]);

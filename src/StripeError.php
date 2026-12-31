@@ -58,6 +58,17 @@ final class StripeError extends Exception
     }
 
     /** @link https://docs.stripe.com/error-codes#api-key-expired */
+    public static function invalidKey(string $masked): self
+    {
+        return new self(401, ['type' => 'invalid_request_error', 'message' => "Invalid API Key provided: {$masked}"]);
+    }
+
+    /** Checked in Stripe test mode on 2026-12-31. */
+    public static function secretKeyRequired(): self
+    {
+        return self::invalidRequest(403, 'secret_key_required', 'This API call cannot be made with a publishable API key. Please use a secret API key. You can find a list of your API keys at https://dashboard.stripe.com/account/apikeys.');
+    }
+
     public static function expiredKey(string $redacted): self
     {
         return self::invalidRequest(401, 'api_key_expired', "Expired API Key provided: {$redacted}.");

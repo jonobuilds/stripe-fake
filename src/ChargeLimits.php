@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake;
 
-use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
-
 /**
  * The smallest and the largest amount that Stripe charges.
  *
@@ -57,20 +55,6 @@ final class ChargeLimits
     /** Those with a thousand of the smaller unit. */
     private const THOUSANDS = ['bhd', 'jod', 'kwd', 'omr', 'tnd'];
 
-    /** Whether a test lets every amount through, however small. */
-    private static ?float $overcapture = null;
-
-    private static bool $acceptsSmall = false;
-
-    /** @param  float|null  $percentage  How much more than the hold your account may capture. */
-    public static function allowOvercapture(?float $percentage): void
-    {
-        if ($percentage !== null && ($percentage <= 0 || $percentage > 100)) {
-            throw new StripeFakeException("{$percentage} is not a limit of overcapture. Use the percentage for your kind of business, such as 15.");
-        }
-        self::$overcapture = $percentage;
-    }
-
     /** How many decimals an amount in this currency can have, or null when Stripe does not take the currency. */
     public static function decimals(string $currency): ?int
     {
@@ -83,45 +67,35 @@ final class ChargeLimits
 
     public static function allowsOvercapture(): bool
     {
-        return self::$overcapture !== null;
+        return AccountSettings::current()->overcapture !== null;
     }
 
     /** The most that can be captured of a hold. */
     public static function withOvercapture(int $amount): int
     {
-        return (int) floor($amount * (100 + (self::$overcapture ?? 0)) / 100);
-    }
-
-    public static function acceptSmall(bool $accepts): void
-    {
-        self::$acceptsSmall = $accepts;
-    }
-
-    public static function acceptsSmall(): bool
-    {
-        return self::$acceptsSmall;
+        return (int) floor($amount * (100 + (AccountSettings::current()->overcapture ?? 0)) / 100);
     }
 
     private static function smallest(string $currency): int
     {
-        return self::$acceptsSmall ? 1 : self::SMALLEST[$currency] ?? 1;
+        return AccountSettings::current()->takesSmallAmounts ? 1 : self::SMALLEST[$currency] ?? 1;
     }
 
     /** An amount of nothing is too small as well, but Stripe has other errors for it. */
     public static function isTooSmall(int $amount, string $currency): bool
     {
-        $rate = Settlement::rate($currency);
+        $rate = AccountSettings::current()->settlement->rate($currency);
 
-        return $rate === null ? $amount < self::smallest($currency) : Settlement::convert($amount, $currency) < self::smallest(Settlement::currency());
+        return $rate === null ? $amount < self::smallest($currency) : AccountSettings::current()->settlement->convert($amount, $currency) < self::smallest(AccountSettings::current()->settlement->currency());
     }
 
     /** Refuses what Stripe does not charge. */
     public static function ensure(int $amount, string $currency, ?string $param = null): void
     {
-        if (self::isTooSmall($amount, $currency) && Settlement::rate($currency) !== null) { // Checked in Stripe test mode on 2026-12-30.
-            $into = Settlement::currency();
+        if (self::isTooSmall($amount, $currency) && AccountSettings::current()->settlement->rate($currency) !== null) { // Checked in Stripe test mode on 2026-12-30.
+            $into = AccountSettings::current()->settlement->currency();
 
-            throw StripeError::outsideLimits('amount_too_small', 'Amount must convert to at least '.self::spoken(self::smallest($into), $into).'. '.self::written($amount, $currency).' converts to approximately '.self::written(Settlement::convert($amount, $currency), $into).'.');
+            throw StripeError::outsideLimits('amount_too_small', 'Amount must convert to at least '.self::spoken(self::smallest($into), $into).'. '.self::written($amount, $currency).' converts to approximately '.self::written(AccountSettings::current()->settlement->convert($amount, $currency), $into).'.');
         }
         if (self::isTooSmall($amount, $currency)) {
             throw StripeError::outsideLimits('amount_too_small', 'Amount must be at least '.self::money(self::smallest($currency), $currency), $param);

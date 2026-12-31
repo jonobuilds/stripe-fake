@@ -85,6 +85,7 @@ Webhooks that you sign with `signedWith` still carry the real time, so your appl
 | Stripe pays out by itself, if you call [`paysOutAutomatically`](/guide/balance#payouts) | on the days of the payout schedule |
 | [Global Payouts](/guide/global-payouts) start, are reviewed and arrive, fail or come back, as their test account says | an instant payout after a minute, any other after a day. A planned one starts at 09:00 on its day |
 | The local server sends a failed webhook again | after half an hour, one hour and two hours |
+| An idempotency key is forgotten, so the same request does its work again | 24 hours after it was first used. Stripe keeps a key for at least that long |
 | A quote is cancelled, and a [shared payment token](/guide/shared-payments) expires | at its `expires_at` |
 | A direct debit is paid or fails, as its [test account](/guide/payment-methods#direct-debits) says | after five days |
 | A dispute without an answer is lost | after its deadline |

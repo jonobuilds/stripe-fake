@@ -111,6 +111,48 @@ final class Discounts
     }
 
     /**
+     * What a phase of a schedule changed about single items. The event names the item, but not its subscription. When the phase also adds an
+     * amount with a discount, the classic billing mode shows the item's as a change of that one, and the flexible one says nothing about it.
+     * Checked in Stripe test mode on 2026-12-31.
+     *
+     * @param  list<Discount>  $before
+     * @param  list<Discount>  $after
+     * @param  list<Discount>  $ofFees  The discounts of the amounts that the phase adds.
+     */
+    public function replaceInPhase(array $before, array $after, array $ofFees, bool $isClassic, int $now): void
+    {
+        $this->replace([], $ofFees, $now);
+        $last = $ofFees === [] ? null : $ofFees[count($ofFees) - 1];
+        foreach ($after as $discount) {
+            if ($discount->hasBegun) {
+                continue;
+            }
+            $discount->hasBegun = true;
+            $this->all[$discount->id] = $discount;
+            $this->redeem($discount);
+            $shown = self::ofItemAlone($discount);
+            if ($last === null) {
+                $this->events->record('customer.discount.created', $shown);
+            } elseif ($isClassic) {
+                $this->events->changed('customer.discount.updated', $last, $shown);
+            }
+        }
+        foreach ($before as $discount) {
+            if (! in_array($discount, $after, true)) {
+                $this->end(self::ofItemAlone($discount), $now);
+            }
+        }
+    }
+
+    private static function ofItemAlone(Discount $discount): Discount
+    {
+        $shown = clone $discount;
+        $shown->subscription = null;
+
+        return $shown;
+    }
+
+    /**
      * Counts a discount that somebody now has.
      *
      * @param  Discount|null  $instead  The one that it replaces.

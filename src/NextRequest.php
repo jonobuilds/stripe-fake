@@ -25,10 +25,9 @@ final readonly class NextRequest
         if ($times < 1) {
             throw new StripeFakeException('At least one attempt has to fail.');
         }
-        for (; $times > 1; $times--) {
-            $this->queue->add(new PlannedOutcome(Outcome::LosesConnection, plannedBy: 'nextRequest()->losesConnectionBeforeSending()'));
+        for ($lost = 0; $lost < $times; $lost++) {
+            $this->queue->add(new PlannedOutcome(Outcome::LosesConnection, plannedBy: 'nextRequest()->losesConnectionBeforeSending()', isAgain: $lost > 0));
         }
-        $this->queue->add(new PlannedOutcome(Outcome::LosesConnection, plannedBy: 'nextRequest()->losesConnectionBeforeSending()'));
     }
 
     /**

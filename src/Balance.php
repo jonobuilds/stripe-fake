@@ -25,7 +25,7 @@ final readonly class Balance implements Deadlines, Endpoints
     /** The money of issued cards, which an account has apart from the rest. */
     public const ISSUING = 'issuing';
 
-    public function __construct(private Library $library, private Events $events) {}
+    public function __construct(private Library $library, private Events $events, public Settlement $settlement = new Settlement) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -83,17 +83,17 @@ final readonly class Balance implements Deadlines, Endpoints
             return;
         }
         $undone = $undoes === null ? null : $this->library->record('balance_transaction', $undoes, null);
-        $given = $settles === null ? Settlement::rate($currency) : Settlement::between($currency, $settles);
+        $given = $settles === null ? $this->settlement->rate($currency) : $this->settlement->between($currency, $settles);
         $rate = $undone === null ? $given : $undone->values['exchange_rate'] ?? null;
-        $into = $undone?->text('currency') ?? $settles ?? ($rate === null ? $currency : Settlement::currency());
+        $into = $undone?->text('currency') ?? $settles ?? ($rate === null ? $currency : $this->settlement->currency());
         $converted = $undone === null
             ? ($amount <=> 0) * ((int) round(($earlier + abs($amount)) * ($given ?? 1)) - (int) round($earlier * ($given ?? 1)))
             : -$undone->number('amount');
         $fees = match ($what) {
-            'payment' => Settlement::ofPayment($converted, $rate !== null),
-            'release' => Settlement::ofRelease(-$converted),
-            'dispute' => Settlement::ofDispute(),
-            'failure' => [...$this->feesOf($undone), ...Settlement::ofFailure()],
+            'payment' => $this->settlement->ofPayment($converted, $rate !== null),
+            'release' => $this->settlement->ofRelease(-$converted),
+            'dispute' => $this->settlement->ofDispute(),
+            'failure' => [...$this->feesOf($undone), ...$this->settlement->ofFailure()],
             default => [],
         };
         $this->add($id, $type, $source, $converted, $into, $description, null, $isAvailable, 0, $reported);
@@ -141,6 +141,12 @@ final readonly class Balance implements Deadlines, Endpoints
         }
     }
 
+    /** Whether the money of a charge can be used, so that a refund or a dispute takes it from there. */
+    public function hasSettled(Charge $charge): bool
+    {
+        return $this->library->record('balance_transaction', $charge->balanceTransaction, $charge->payment->account)?->values['status'] === 'available';
+    }
+
     /** @param  'available'|'pending'  $status */
     public function in(string $currency, string $status, ?string $account, string $balance = self::PAYMENTS): int
     {
@@ -186,7 +192,7 @@ final readonly class Balance implements Deadlines, Endpoints
             $amount = $status === 'none' ? 0 : $this->in($currency, $status === 'pending' ? 'pending' : 'available', $account);
 
             return ['amount' => $amount, 'currency' => $currency, ...($status === 'none' ? [] : ['source_types' => ['card' => $amount]])];
-        }, $currencies === [] ? [Settlement::currency()] : $currencies);
+        }, $currencies === [] ? [$this->settlement->currency()] : $currencies);
 
         return [
             'available' => $amounts('available'),

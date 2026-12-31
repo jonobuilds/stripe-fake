@@ -85,7 +85,7 @@ final readonly class Invoices implements Deadlines, Endpoints
         $subscription = $this->subscription($params, $request, $customer);
         $isIncluding = $params->oneOf('pending_invoice_items_behavior', ['exclude', 'include']) === 'include';
         $known = $params->string('currency') ?? $subscription->currency ?? $customer->currency;
-        $currency = $known ?? Settlement::currency();
+        $currency = $known ?? AccountSettings::current()->settlement->currency();
         $waiting = $isIncluding || $subscription !== null ? $this->billing->waitingOf($customer, $subscription, $currency) : [];
         $invoice = Invoice::manual($customer, $currency, [], $subscription, $this->billing->nextToRenew($customer));
         $this->change($invoice, $params, $request, isNew: true);

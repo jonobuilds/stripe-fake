@@ -752,15 +752,21 @@ final class Checkout implements Deadlines, Endpoints
     /** Whether the page has this way to pay. When the session names no types, the fake cannot know which ones the account has, and takes every one. */
     private function ensureOffered(string $name, Record $session, Cart $cart): void
     {
-        if ($this->savedCard($name, $session) !== null) {
+        $saved = $this->savedCard($name, $session);
+        $card = $saved->testCard ?? $name;
+        if (TestCards::isKnown($card) && TestCards::refusal($card, $this->takesMoney($session->id)) !== null) {
+            throw new StripeFakeException("Banks or Stripe always decline {$card}. Use declines() for that, or complete the session with another card.");
+        }
+        $refusal = TestCards::isKnown($card) ? $cart->methods->refusal($card) : null;
+        if ($refusal !== null) {
+            throw new StripeFakeException("The page of the Checkout Session {$session->id} does not take {$card}, because {$refusal}.");
+        }
+        if ($saved !== null) {
             return;
         }
         $isAccount = TestBankAccounts::isNamed($name);
         if (TestCards::isKnown($name) && ! $isAccount) {
             $type = PaymentTypes::CARD;
-            if (TestCards::decline($name) !== null) {
-                throw new StripeFakeException("Banks always decline {$name}. Use declines() for that, or complete the session with another card.");
-            }
         } elseif ($isAccount || RedirectMethods::isKnown($name)) {
             $type = $isAccount ? TestBankAccounts::type($name) : $name;
         } else {
@@ -773,10 +779,6 @@ final class Checkout implements Deadlines, Endpoints
             throw new StripeFakeException("The page of the Checkout Session {$session->id} does not have the payment method type {$type}. It has ".implode(', ', $cart->methods->types->types).'.');
         }
         if ($type === PaymentTypes::CARD) {
-            $refusal = $cart->methods->refusal($name);
-
-            $refusal === null || throw new StripeFakeException("The page of the Checkout Session {$session->id} does not take {$name}, because {$refusal}.");
-
             return;
         }
         $mode = $session->text('mode');

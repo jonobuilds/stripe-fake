@@ -27,6 +27,10 @@ final readonly class Browser
     {
         $payment = $this->startPaying($method);
         $this->ensureNoDebit($payment, 'pays');
+        $card = $this->payments->methodOf($payment);
+        if ($card?->type() === PaymentTypes::CARD && TestCards::refusal($card->testCard, takesMoney: true) !== null) {
+            throw new StripeFakeException("Banks or Stripe always decline a payment with {$card->testCard}. Use declines() for that, or pay with another card, such as pays('pm_card_visa').");
+        }
         $this->payments->succeed($payment);
         $this->payments->announce($payment);
     }

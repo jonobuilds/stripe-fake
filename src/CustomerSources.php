@@ -97,7 +97,7 @@ final readonly class CustomerSources implements Endpoints
         $token = (string) self::ensureToken($token, $request);
         $testCard = TestCards::fromToken($token);
         if ($testCard !== null) {
-            if (! AccountMethods::$takesCardTokens) {
+            if (! AccountSettings::current()->takesCardTokens) {
                 throw StripeError::cardTokensEnded();
             }
             $code = TestCards::declineAttached($testCard);

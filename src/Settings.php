@@ -180,7 +180,7 @@ final readonly class Settings implements Endpoints
     {
         return $this->library->record('balance_settings', 'balance_settings', $account) ?? $this->library->add(new Record('balance_settings', 'balance_settings', $account, ['payments' => [
             'debit_negative_balances' => true,
-            'default_settlement_currency' => Settlement::currency(),
+            'default_settlement_currency' => AccountSettings::current()->settlement->currency(),
             'payouts' => ['automatic_transfer_rules_by_currency' => null, 'minimum_balance_by_currency' => null, 'schedule' => ['interval' => 'daily'], 'statement_descriptor' => null, 'status' => 'enabled'],
             'settlement_currencies' => ['cad' => 'disabled', 'eur' => 'disabled', 'gbp' => 'disabled', 'usd' => 'enabled'],
             'settlement_timing' => ['delay_days' => self::DELAY, 'start_of_day' => self::startOfDay(null)],

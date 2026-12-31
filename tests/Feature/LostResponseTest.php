@@ -93,3 +93,14 @@ it('reports a lost response that was never used', function () {
 
     expect(StripeFake::finish())->toHaveCount(1)->{0}->toContain('nextCapture()->succeedsButLosesResponse()');
 });
+
+it('loses the answer to each attempt when the test says how many', function () {
+    Stripe::setMaxNetworkRetries(2);
+    $this->fake->nextConfirmation()->succeedsButLosesResponse(times: 3);
+    $pay = fn () => stripe()->paymentIntents->create(confirmed(), ['idempotency_key' => 'k']);
+
+    expect(thrownBy($pay))->toBeInstanceOf(ApiConnectionException::class)
+        ->and($pay()->status)->toBe('succeeded')
+        ->and($this->fake->timesCaptured())->toBe(1)
+        ->and(StripeFake::finish())->toBe([]);
+});
