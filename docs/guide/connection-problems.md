@@ -92,6 +92,17 @@ $stripe->nextRequest()->losesConnectionBeforeSending(times: 3);
 
 stripe-php sends the same idempotency key with each attempt, so a payment whose response was lost is not made twice.
 
+### Retries that another part of your application turns on
+
+`Stripe::setMaxNetworkRetries()` counts for the whole PHP process. Laravel Cashier calls it when it handles certain webhooks, for example. In a test, that could make a later payment safe that is not safe in production, where the webhook was another process. So the fake puts the setting back:
+
+- after each test, to what it was when you installed the fake
+- after each webhook that `deliverWebhooks` sends, to what it was before that webhook
+
+What your application sets when it starts, before `StripeFake::install()`, stays. If it sets retries only once for all tests, do that before you install the fake, such as in the bootstrap file of PHPUnit.
+
+A webhook that your test posts to your route by itself, without `deliverWebhooks`, keeps its setting until the test ends.
+
 ## Unsupported endpoints
 
 When your code calls an endpoint that the fake does not support, the test fails, even if your code catches the exception. Use the `respondTo` method to register an answer of your own:
