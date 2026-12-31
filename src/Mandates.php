@@ -94,7 +94,7 @@ final readonly class Mandates implements Endpoints
             'customer_acceptance' => $acceptance ?? Mandate::accepted($charge->created ?? $method->created),
             'payment_method' => $method->id,
             'payment_method_details' => [$type => $this->details($id, $method, $acceptance === null, $wanted), 'type' => $type],
-            'status' => $isPending ? 'pending' : ($isOver ? 'inactive' : 'active'),
+            'status' => $isPending || $type === PaymentTypes::CARD ? 'pending' : ($isOver ? 'inactive' : 'active'),
             ...($charge === null
                 ? ['multi_use' => new stdClass, 'type' => 'multi_use']
                 : ['single_use' => ['amount' => $charge->payment->amount, 'currency' => $charge->payment->currency], 'type' => 'single_use']),
@@ -134,6 +134,7 @@ final readonly class Mandates implements Endpoints
             ],
             'pix' => array_intersect_key($options, array_flip(['amount_includes_iof', 'amount_type', 'end_date', 'payment_schedule', 'reference', 'start_date'])) ?: new stdClass,
             'upi' => ['amount' => $options['amount'] ?? null, 'amount_type' => $options['amount_type'] ?? null, 'description' => $options['description'] ?? null, 'end_date' => $options['end_date'] ?? null],
+            PaymentTypes::CARD => ['india' => ['inactive_reason' => null]],
             'blik' => ['expires_at' => null, 'type' => 'off_session'],
             default => new stdClass,
         };

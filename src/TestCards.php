@@ -351,9 +351,29 @@ final class TestCards
         return [...self::more()[$name][4]['networks'] ?? [], self::details($name)[0]];
     }
 
+    /** Checked in Stripe test mode on 2026-12-30. */
+    public static function ensureHasNetwork(string $name, ?string $network): void
+    {
+        if ($network !== null && ! in_array($network, self::networks($name), true)) {
+            throw StripeError::refusedValue("This card does not have the network {$network}, but ".implode(' and ', self::networks($name)).'.');
+        }
+    }
+
     public static function is3ds(string $name): bool
     {
         return self::more()[$name][4]['is3ds'] ?? true;
+    }
+
+    /** Whether the bank has a question for the customer once somebody asks for 3D Secure. Checked in Stripe test mode on 2026-12-30. */
+    public static function isEnrolled(string $name): bool
+    {
+        return $name === 'pm_card_threeDSecureOptional' || self::onPage($name, false)->outcome === Outcome::RequiresAction;
+    }
+
+    /** Whether it was issued in India, where the rules for recurring payments are stricter. See IndianMandate. */
+    public static function isIndian(string $name): bool
+    {
+        return self::details($name)[3] === 'IN';
     }
 
     /** Whether the customer has to authenticate, also a second time, which only the cards in the file say in this way. */
@@ -378,6 +398,16 @@ final class TestCards
         $checks = self::failedChecks($name);
 
         return (isset($checks['address_line1_check']) ? ['line1' => '1234 Main Street'] : []) + (isset($checks['address_postal_code_check']) ? ['postal_code' => '94110'] : []);
+    }
+
+    /** With what a payment is declined after an authentication that only the application asked for, or null. */
+    public static function declineOnceAuthenticated(string $name): ?string
+    {
+        return self::declineAfterwards($name) ?? match (true) {
+            self::rule($name) !== null => 'fraudulent',
+            $name === self::DECLINE_WHEN_ATTACHED => 'generic_decline',
+            default => self::decline($name),
+        };
     }
 
     /** With what a card is declined when it is attached to a customer. "You can't attach cards that simulate issuer declines" */
@@ -425,7 +455,7 @@ final class TestCards
             self::AUTHENTICATE_UNLESS_SET_UP => new PlannedOutcome($card->isSetUp() && $isOffSession ? Outcome::Succeeds : Outcome::RequiresAction),
             default => match (true) {
                 self::rule($card->testCard) !== null => new PlannedOutcome(Outcome::Declines, 'fraudulent'),
-                self::asks($card->testCard) && $card->isSetUp() && $isOffSession => self::declineAfterwards($card->testCard) === null ? new PlannedOutcome(Outcome::Succeeds) : new PlannedOutcome(Outcome::Declines, self::declineAfterwards($card->testCard)),
+                self::asks($card->testCard) && $card->isSetUp() && $isOffSession && ! self::isIndian($card->testCard) => self::declineAfterwards($card->testCard) === null ? new PlannedOutcome(Outcome::Succeeds) : new PlannedOutcome(Outcome::Declines, self::declineAfterwards($card->testCard)),
                 self::asks($card->testCard) => new PlannedOutcome(Outcome::RequiresAction),
                 default => self::ordinary($card),
             },

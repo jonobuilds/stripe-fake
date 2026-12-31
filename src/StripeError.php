@@ -514,6 +514,18 @@ final class StripeError extends Exception
         return self::invalidRequest(400, null, 'setup_future_usage cannot be used together with off_session=true.');
     }
 
+    /** @link https://docs.stripe.com/india-recurring-payments */
+    public static function needsIndianMandate(): self
+    {
+        return self::invalidRequest(400, null, 'A card from India can only be charged with off_session when the payment names a mandate. See https://docs.stripe.com/india-recurring-payments.');
+    }
+
+    /** @link https://docs.stripe.com/error-codes#payment-intent-mandate-invalid */
+    public static function mandateIsNotActive(): self
+    {
+        return self::invalidRequest(400, 'payment_intent_mandate_invalid', 'A payment can only use an active mandate, and the bank has not confirmed this one.');
+    }
+
     /** @link https://docs.stripe.com/error-codes#email-invalid */
     public static function invalidEmail(string $email, string $param): self
     {
