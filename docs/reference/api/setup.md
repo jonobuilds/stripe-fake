@@ -28,7 +28,7 @@ public static function install(): StripeFake
 
 ### StripeFake::finish() {#finish}
 
-The `finish` method puts the previous HTTP client back and forgets everything. The Pest plugin and the PHPUnit trait call it after every test, so you only need it in a test runner of your own:
+The `finish` method puts the previous HTTP client back and forgets everything. It also puts back the API key, client ID, account, API version and number of retries that the `Stripe` class of stripe-php had when you installed the fake. The Pest plugin and the PHPUnit trait call it after every test, so you only need it in a test runner of your own:
 
 ```php
 $problems = StripeFake::finish();

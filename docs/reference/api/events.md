@@ -89,7 +89,7 @@ public function deliverWebhooks(callable $deliver, string $secret = 'whsec_test'
 | `$secret` | The signing secret that your application checks with. |
 | `$types` | The types that your endpoint listens to, such as `['invoice.paid']`. All of them by default. |
 
-When your route or an assertion throws, the next call begins with the same event again. Thin events are not among them.
+When your route or an assertion throws, the next call begins with the same event again. Thin events are not among them. Automatic retries that your application turns on during a webhook [end with it](/guide/connection-problems#automatic-retries).
 
 **Returns** a `list<WebhookEvent>` with the events that were delivered.
 

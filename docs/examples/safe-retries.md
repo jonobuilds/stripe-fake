@@ -32,4 +32,4 @@ Failed asserting that 9000 is identical to 4500.
 
 The key must be the same for every attempt at one payment, so build it from the order and not at random.
 
-stripe-php can also retry by itself, through `max_network_retries`. The fake replaces the part that does so, and makes one attempt. It cannot test that setting.
+stripe-php can also retry by itself, through `max_network_retries`. The fake [does the same](/guide/connection-problems#automatic-retries).

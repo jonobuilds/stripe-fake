@@ -104,6 +104,7 @@ final class StripeFake
         private readonly OutcomeQueue $requestFailures,
         private readonly ?ClientInterface $previousClient,
         private readonly ?StreamingClientInterface $previousStreamingClient,
+        private readonly ClientSettings $previousSettings,
     ) {
         $client->catchUp = $this->catchUp(...);
         $this->arrivals = new Arrivals($client->interruption);
@@ -453,11 +454,12 @@ final class StripeFake
             $requestFailures,
             $previous,
             $previousStreaming,
+            ClientSettings::current(),
         );
     }
 
     /**
-     * Puts the previous client back, clears all state and returns the problems the test should fail on.
+     * Puts the previous client and the settings of stripe-php back, clears all state and returns the problems the test should fail on.
      * The Pest plugin and the PHPUnit trait call this after every test.
      *
      * @return list<string>
@@ -477,6 +479,7 @@ final class StripeFake
         ApiRequestor::setStreamingHttpClient($fake->previousStreamingClient);
         // Otherwise the next real request would report one of the fake's request IDs to Stripe.
         ApiRequestor::resetTelemetry();
+        $fake->previousSettings->restore();
 
         return $fake->problems();
     }
@@ -1861,6 +1864,16 @@ final class StripeFake
     /** @param  callable(SignedWebhook, WebhookEvent): mixed  $deliver */
     private function deliver(WebhookEvent $event, callable $deliver, #[SensitiveParameter] string $secret): void
     {
+        // Each webhook is a request of its own to the application, so what it sets there ends with it. Cashier turns on automatic retries,
+        // which would hide a second charge later in the same test.
+        $send = function () use ($event, $deliver, $secret): void {
+            $retries = Stripe::getMaxNetworkRetries();
+            try {
+                $deliver($event->signedWith($secret), $event);
+            } finally {
+                Stripe::setMaxNetworkRetries($retries);
+            }
+        };
         $interruption = $this->arrivals->interruption;
         $isInterrupted = $this->arrivals->are(Arrivals::INTERRUPTED);
         for ($point = 1; $isInterrupted; $point++) {
@@ -1869,7 +1882,7 @@ final class StripeFake
             }
             $interruption->stopAt($point);
             try {
-                $deliver($event->signedWith($secret), $event);
+                $send();
                 $isInterrupted = $interruption->end();
             } catch (Throwable $thrown) {
                 if (! $interruption->end()) {
@@ -1879,7 +1892,7 @@ final class StripeFake
         }
 
         // After an interruption, once more: the application was done, but Stripe did not hear it.
-        $deliver($event->signedWith($secret), $event);
+        $send();
     }
 
     /**
