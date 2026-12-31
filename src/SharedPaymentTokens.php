@@ -177,7 +177,7 @@ final class SharedPaymentTokens implements Deadlines, Endpoints
     /** What Stripe refuses before it asks the bank. */
     public function ensureUsable(SharedPaymentToken $token, PaymentIntent $payment, Parameters $params): void
     {
-        if ($payment->setupFutureUsage !== null) {
+        if ($payment->usageFor(PaymentTypes::CARD) !== null) {
             throw $params->unsupported('a shared payment token for a payment that has setup_future_usage, which Stripe documents as refused and test mode accepts,');
         }
         if ($payment->types->mayCaptureAgain() || $payment->types->mayIncrease()) {

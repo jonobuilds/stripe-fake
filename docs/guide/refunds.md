@@ -65,7 +65,11 @@ $stripe->lastRefund()->succeeds();
 
 Until the customer answers, your code can still cancel the refund.
 
-If the customer never answers, the refund fails after 45 days. `testHelpers->refunds->expire()` does that at once.
+If the customer never answers, the refund fails after 45 days. Stripe has an endpoint in test mode that does this at once, and so does the fake <Badge type="info" text="Since 0.15.0" />:
+
+```php
+$client->testHelpers->refunds->expire($refund->id); // failed
+```
 
 ## Money left with you <Badge type="info" text="Since 0.15.0" /> {#money-left-with-you}
 

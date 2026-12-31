@@ -3,7 +3,6 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
@@ -275,13 +274,6 @@ it('explains what a customer cannot do', function (Closure $do, string $why): vo
         customer();
         $fake->openPaymentLink('plink_unknown');
     }, "There is no payment link 'plink_unknown'"],
-]);
-
-it('refuses what it does not have, and names it', function (array $extra, string $name): void {
-    expect(thrownBy(fn () => session($extra)))->toBeInstanceOf(UnsupportedRequest::class)
-        ->and(implode(' ', StripeFake::finish()))->toContain($name);
-})->with([
-    'a statement descriptor for the payment' => [['payment_intent_data' => ['statement_descriptor' => 'SHOP']], 'payment_intent_data[statement_descriptor]'],
 ]);
 
 it('gives every customer of a payment link a session of their own', function (): void {

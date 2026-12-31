@@ -200,7 +200,7 @@ final class Invoice
     /** @var array<string, array<string, mixed>> How it wants to be paid with other types. */
     public array $billingOptions = [];
 
-    /** @var array<string, mixed>|null How a card is used for it. */
+    /** @var array<string, mixed>|null What payment_settings says about the card, such as when to ask for 3D Secure. */
     public ?array $cardOptions = null;
 
     /** Whether a payment by acss_debit was tried without the ID of its mandate. */
@@ -992,7 +992,7 @@ final class Invoice
             'next_payment_attempt' => $this->isSent() ? null : $this->nextAttemptAt,
             'number' => $this->number ?? $this->chosenNumber,
             'on_behalf_of' => $this->terms->onBehalfOf,
-            'payment_settings' => ['default_mandate' => null, 'payment_method_options' => BillingOptions::show($this->billingOptions, PaymentTypes::optionsOfInvoice($this->bankTransfer, $this->cardOptions === null ? null : array_diff_key($this->cardOptions, ['mandate_options' => 1, 'network' => 1]))), 'payment_method_types' => $this->paymentMethodTypes],
+            'payment_settings' => ['default_mandate' => null, 'payment_method_options' => BillingOptions::show($this->billingOptions, PaymentTypes::optionsOfInvoice($this->bankTransfer, $this->cardOptions)), 'payment_method_types' => $this->paymentMethodTypes],
             'period_end' => $this->period['end'],
             'period_start' => $this->period['start'],
             'post_payment_credit_notes_amount' => $this->creditedAfter,

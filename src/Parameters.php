@@ -22,8 +22,9 @@ final readonly class Parameters
     /**
      * @param  array<array-key, mixed>  $values
      * @param  string|null  $parent  The parameter that holds these values, when they are nested in one.
+     * @param  ApiVersion|null  $version  Null where it makes no difference.
      */
-    private function __construct(private RecordedRequest $request, private array $values, private ?string $parent = null) {}
+    private function __construct(private RecordedRequest $request, private array $values, private ?string $parent = null, private ?ApiVersion $version = null) {}
 
     /**
      * @param  list<string>  $modelled
@@ -43,7 +44,7 @@ final readonly class Parameters
             }
         }
 
-        return new self($request, $request->params);
+        return new self($request, $request->params, version: $version);
     }
 
     /** For a list whose parameters are checked elsewhere. */
@@ -88,7 +89,7 @@ final readonly class Parameters
      */
     public function nested(string $name, ?array $modelled): self
     {
-        return new self($this->request, $this->map($name, $modelled), $this->name($name));
+        return new self($this->request, $this->map($name, $modelled), $this->name($name), $this->version);
     }
 
     /**
@@ -100,7 +101,7 @@ final readonly class Parameters
     public function each(string $name, ?array $modelled = null): array
     {
         $entries = $this->map($name);
-        $list = new self($this->request, $entries, $this->name($name));
+        $list = new self($this->request, $entries, $this->name($name), $this->version);
 
         return array_map(fn (int|string $key): self => $list->nested((string) $key, $modelled), array_keys($entries));
     }
@@ -115,6 +116,39 @@ final readonly class Parameters
         foreach (array_keys($this->values) as $name) {
             in_array($name, $names, true) || throw StripeError::unknownParameter($this->name((string) $name));
         }
+    }
+
+    /**
+     * An object with everything in it in the type that Stripe answers with, checked against what Stripe takes. What the request unsets is null.
+     *
+     * @param  array<array-key, mixed>|null  $types  From Specification. Null for what this API version does not take.
+     * @return array<string, mixed>|null Null when the request unsets it or does not have it.
+     */
+    public function typed(string $name, ?array $types): ?array
+    {
+        if (! $this->has($name)) {
+            return null;
+        }
+
+        return $types === null ? throw StripeError::unknownParameter($this->name($name)) : Input::inside($types, $this->values[$name], $this->name($name), $this->request);
+    }
+
+    /** The API version of the request. */
+    public function version(): ApiVersion
+    {
+        return $this->version ?? ApiVersion::newest();
+    }
+
+    /** Whether the request also confirms the payment or the setup. */
+    public function isConfirming(): bool
+    {
+        return ($this->values['confirm'] ?? null) === 'true' || str_ends_with($this->request->path, '/confirm');
+    }
+
+    /** Whether the request makes something new, and does not change what is there. */
+    public function isCreating(): bool
+    {
+        return $this->request->method === 'POST' && substr_count($this->request->path, '/') === 2;
     }
 
     /** The full name of a parameter, as Stripe's errors give it. */

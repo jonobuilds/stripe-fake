@@ -225,13 +225,22 @@ final class Vault
         if ($type === RedirectMethods::LINK) {
             throw StripeError::refusedValue('A payment method of type link cannot be made directly. The customer uses Link on a page of Stripe or with Stripe.js.'); // Checked in Stripe test mode on 2026-12-30.
         }
-        $details = (new BillingDetails)->with($params, hasTaxId: in_array($type, ['boleto', 'pix'], true));
-        if ($type === 'boleto' && $params->has($type)) {
+        $details = (new BillingDetails)->with($params, hasTaxId: $type === 'pix');
+        if ($type === 'boleto') {
+            if (! $params->has($type)) {
+                throw StripeError::missingParameter($params->name($type)); // Checked in Stripe test mode on 2026-12-30.
+            }
             $details = $details->withTaxId($params->nested($type, ['tax_id'])->required('tax_id'));
         }
         RedirectMethods::ensureDetails($type, $details, $params);
         $details = $type === 'pix' ? $details->withDigits() : $details;
-        $bank = $type === 'fpx' ? $params->nested('fpx', ['bank'])->required('bank') : null;
+        $given = Specification::parameters('POST /v1/payment_intents', $version)['payment_method_data'] ?? [];
+        $about = $params->typed($type, is_array($given) && is_array($given[$type] ?? null) ? $given[$type] : null) ?? []; // The specification has it in the same way for a new payment method.
+        $bank = match (true) {
+            $type === 'fpx' => $params->nested('fpx', null)->required('bank'),
+            $type === 'naver_pay' => is_string($about['funding'] ?? null) ? $about['funding'] : null,
+            default => is_string($about['bank'] ?? null) ? $about['bank'] : null,
+        };
         if ($type === 'sofort') { // Checked in Stripe test mode on 2026-12-30.
             $given = $params->has($type) ? $params->nested($type, ['country']) : throw StripeError::missingParameter($params->name($type));
             $bank = $given->required('country');
@@ -296,12 +305,63 @@ final class Vault
      */
     public function makeFromDetails(string $type, ?string $account, Parameters $params, ApiVersion $version): PaymentMethod
     {
-        if ($type === PaymentTypes::CARD) {
+        foreach ([PaymentTypes::CARD, ...PaymentTypes::debits(), ...RedirectMethods::types()] as $other) {
+            if ($other !== $type && $params->has($other)) {
+                throw StripeError::refusedValue("The {$params->name($other)} parameter does not belong to a payment method of type {$type}.", $params->name($other)); // Checked in Stripe test mode on 2026-12-30.
+            }
+        }
+        $method = match (true) {
+            $type === PaymentTypes::CARD => $this->makeOfCard($account, $params),
+            PaymentTypes::isDebit($type) => $this->makeDebit($type, $account, $params),
+            default => $this->makeRedirect($type, $account, $params, $version),
+        };
+        $method->allowRedisplay = $params->oneOf('allow_redisplay', ['always', 'limited', 'unspecified']) ?? $method->allowRedisplay;
+        $method->metadata = Metadata::merge([], $params->map('metadata'));
+
+        return $method;
+    }
+
+    /** A card, by its number or by one of Stripe's test tokens. */
+    private function makeOfCard(?string $account, Parameters $params): PaymentMethod
+    {
+        $card = $params->nested('card', null);
+        if (! $params->has('card')) {
+            throw StripeError::missingParameter($params->name('card'));
+        }
+        if ($card->has('number')) {
             return $this->makeFromNumber($account, $params);
         }
-        if (! PaymentTypes::isDebit($type)) {
-            return $this->makeRedirect($type, $account, $params, $version);
+        $token = $params->nested('card', ['networks', 'token'])->required('token');
+        if ($card->has('networks')) {
+            throw StripeError::unknownParameter($card->name('networks')); // Only together with a number. Checked in Stripe test mode on 2026-12-30.
         }
+        $testCard = TestCards::fromToken($token) ?? throw StripeError::refusedValue("There is no token '{$token}'. The fake knows Stripe's test tokens, such as tok_visa.", 'token'); // Checked in Stripe test mode on 2026-12-30.
+        $billingDetails = BillingDetails::ofTestCard($testCard)->with($params);
+        $method = $this->makeCard($testCard, $account);
+        $method->billingDetails = $billingDetails;
+
+        return $method;
+    }
+
+    /**
+     * The network that a request wants for a card. Stripe also takes one that the card does not have, and says so in the card.
+     *
+     * Checked in Stripe test mode on 2026-12-30.
+     */
+    public static function preferredNetwork(Parameters $card, ?string $before = null): ?string
+    {
+        $networks = $card->nested('networks', ['preferred']);
+        $preferred = $networks->string('preferred') ?? $before;
+        if ($preferred !== null && $preferred !== '' && ! in_array($preferred, ['cartes_bancaires', 'mastercard', 'visa'], true)) {
+            throw StripeError::refusedValue('The network to prefer is cartes_bancaires, mastercard or visa.', $networks->name('preferred'));
+        }
+
+        return $preferred === '' ? null : $preferred;
+    }
+
+    /** A bank account that is debited, by its number. */
+    private function makeDebit(string $type, ?string $account, Parameters $params): PaymentMethod
+    {
         if (! $params->has($type)) {
             throw StripeError::missingParameter($params->name($type));
         }
@@ -344,7 +404,7 @@ final class Vault
      */
     private function makeFromNumber(?string $account, Parameters $params): PaymentMethod
     {
-        $given = $params->nested('card', ['cvc', 'exp_month', 'exp_year', 'number']);
+        $given = $params->nested('card', ['cvc', 'exp_month', 'exp_year', 'networks', 'number']);
         $number = (string) preg_replace('/[\s-]+/', '', $given->required('number'));
         if (! AccountMethods::$takesCardNumbers) {
             throw $given->unsupported('a card number, which Stripe refuses unless your account may handle them. Use a test token, such as tok_visa, or call acceptsCardNumbers(),');
@@ -363,6 +423,7 @@ final class Vault
         $last4 = substr($number, -4);
         $card->renewedAs = $last4 === TestCards::details($card->testCard)[1] ? null : $last4;
         $card->billingDetails = (new BillingDetails)->with($params);
+        $card->preferredNetwork = self::preferredNetwork($given);
 
         return $card;
     }

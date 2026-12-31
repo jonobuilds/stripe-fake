@@ -173,6 +173,59 @@ final readonly class Basket
         return new self($lines, $this->discounts, $this->rates, $this->extras, $this->shipping, automaticTax: $this->automaticTax, shippingRate: $this->shippingRate);
     }
 
+    /** The same without any line. */
+    public function emptied(): self
+    {
+        return new self([], $this->discounts, $this->rates, [], $this->shipping, automaticTax: $this->automaticTax, shippingRate: $this->shippingRate);
+    }
+
+    /** The same when nothing is sent any more. */
+    public function unsent(): self
+    {
+        return new self($this->lines, $this->discounts, $this->rates, $this->extras, 0, $this->off, $this->automaticTax);
+    }
+
+    /** One line alone, or null when there is none with this ID. */
+    public function only(string $shown): ?self
+    {
+        $lines = array_values(array_filter($this->lines, fn (InvoiceLine $line): bool => self::idOf($line) === $shown));
+
+        return $lines === [] ? null : new self($lines, [], extras: array_intersect_key($this->extras, [$lines[0]->id => 1]));
+    }
+
+    /**
+     * The same with what an update says about its only line.
+     *
+     * @param  array<array-key, mixed>  $given
+     * @param  list<Record>|null  $rates  Null when the tax rates stay.
+     */
+    public function changed(?int $quantity, array $given, ?array $rates): self
+    {
+        $line = $this->lines[0];
+        $extras = $this->extras[$line->id] ?? [];
+        if (is_array($given['adjustable_quantity'] ?? null)) {
+            $extras['adjustable_quantity'] = self::adjustment($given['adjustable_quantity']);
+        }
+        if (array_key_exists('metadata', $given)) {
+            $extras['metadata'] = Metadata::merge(is_array($extras['metadata'] ?? null) ? $extras['metadata'] : [], is_array($given['metadata']) ? $given['metadata'] : '');
+        }
+        $item = clone $line->item;
+        assert($item instanceof InvoiceItem);
+        $item->taxRates = $rates ?? $item->taxRates;
+        $same = new self([InvoiceLine::ofItem($item, $line->id)], [], extras: [$line->id => $extras]);
+
+        return $quantity === null ? $same : $same->counting(self::idOf($line), $quantity);
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $given
+     * @return array<array-key, mixed>|null
+     */
+    public static function adjustment(array $given): ?array
+    {
+        return ($given['enabled'] ?? false) === true ? $given + ['maximum' => 99, 'minimum' => 0] : null;
+    }
+
     /** The same with the lines of another one. */
     public function including(self $more): self
     {

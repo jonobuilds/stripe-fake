@@ -27,6 +27,19 @@ final class Input
     }
 
     /**
+     * The same for one object in a request.
+     *
+     * @param  array<array-key, mixed>  $types
+     * @return array<string, mixed>|null
+     */
+    public static function inside(array $types, mixed $value, string $name, RecordedRequest $request): ?array
+    {
+        $read = self::value($types, $value, $name, $request);
+
+        return is_array($read) ? Library::named($read) : null;
+    }
+
+    /**
      * What Stripe calls "unset" is an empty string. Objects are merged, and lists replaced.
      *
      * @param  array<string, mixed>  $values

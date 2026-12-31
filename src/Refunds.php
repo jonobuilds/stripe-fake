@@ -238,7 +238,7 @@ final class Refunds implements Deadlines, Endpoints
     }
 
     /**
-     * The customer did not say in time where the money should go.
+     * The customer did not say in time where the money should go. Stripe's errors were checked in test mode on 2026-12-30.
      *
      * @link https://docs.stripe.com/payments/customer-balance/refunding#test-refund-expiration
      */
@@ -246,9 +246,12 @@ final class Refunds implements Deadlines, Endpoints
     {
         Input::read($request, $version, self::EXPIRE);
         $refund = $this->received($id, $request) ?? $this->find($id, $request);
+        if ($refund instanceof Refund && $refund->isByCard()) {
+            throw StripeError::refusedValue('Only the refund of a payment method that asks the customer where the money should go can expire.');
+        }
         $status = $refund instanceof Refund ? $refund->status : (string) $refund->text('status');
         if ($status !== 'requires_action') {
-            throw StripeError::rule("Only a refund that waits for the customer can expire, and the status of this one is {$status}.");
+            throw StripeError::refusedValue("Only a refund with the status requires_action can expire. This one is {$status}.");
         }
         $this->tooLate($refund);
 

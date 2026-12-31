@@ -50,7 +50,7 @@ final readonly class PaymentMethods implements Endpoints
     /** @link https://docs.stripe.com/api/payment_methods/create */
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::CREATE, ['allow_redisplay', 'billing_details', 'boleto', 'card', 'customer', 'fpx', 'metadata', 'payment_method', 'payto', 'sofort', 'type', ...PaymentTypes::debits()]);
+        $params = Parameters::read($request, $version, self::CREATE, ['allow_redisplay', 'billing_details', 'card', 'customer', 'metadata', 'payment_method', 'type', ...PaymentTypes::debits(), ...RedirectMethods::types()]);
         if ($params->has('payment_method') || ($params->has('customer') && ! $params->has('type'))) {
             return $this->share($params, $request->account(), $version);
         }
@@ -62,31 +62,8 @@ final readonly class PaymentMethods implements Endpoints
         if ($params->has('customer')) {
             throw StripeError::customerOfNewCard();
         }
-        if ($type !== PaymentTypes::CARD) {
-            if ($params->has('card')) {
-                throw StripeError::refusedValue("The card parameter does not belong to a payment method of type {$type}.", 'card'); // Checked in Stripe test mode on 2026-12-30.
-            }
 
-            return $this->made($this->vault->makeFromDetails($type, $request->account(), $params, $version), $params, $version);
-        }
-        if (! $params->has('card')) {
-            throw StripeError::missingParameter('card');
-        }
-        if (array_key_exists('number', $params->map('card'))) {
-            return $this->made($this->vault->makeFromDetails($type, $request->account(), $params, $version), $params, $version);
-        }
-        $token = $params->nested('card', ['token'])->required('token');
-        $testCard = TestCards::fromToken($token) ?? throw StripeError::refusedValue("There is no token '{$token}'. The fake knows Stripe's test tokens, such as tok_visa.", 'token'); // Checked in Stripe test mode on 2026-12-30.
-        $billingDetails = BillingDetails::ofTestCard($testCard)->with($params);
-        $redisplay = $params->oneOf('allow_redisplay', self::REDISPLAY);
-        $metadata = $params->map('metadata');
-
-        $card = $this->vault->makeCard($testCard, $request->account());
-        $card->billingDetails = $billingDetails;
-        $card->allowRedisplay = $redisplay ?? $card->allowRedisplay;
-        $card->metadata = Metadata::merge([], $metadata);
-
-        return new Response(200, $card->toArray($version));
+        return new Response(200, $this->vault->makeFromDetails($type, $request->account(), $params, $version)->toArray($version));
     }
 
     /**
@@ -120,14 +97,6 @@ final readonly class PaymentMethods implements Endpoints
         return $method;
     }
 
-    private function made(PaymentMethod $method, Parameters $params, ApiVersion $version): Response
-    {
-        $method->allowRedisplay = $params->oneOf('allow_redisplay', self::REDISPLAY) ?? $method->allowRedisplay;
-        $method->metadata = Metadata::merge([], $params->map('metadata'));
-
-        return new Response(200, $method->toArray($version));
-    }
-
     /** @link https://docs.stripe.com/api/payment_methods/update */
     public function update(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
@@ -137,14 +106,16 @@ final readonly class PaymentMethods implements Endpoints
             throw StripeError::cardNotSaved($id);
         }
         // Everything is read before anything changes, so that a refused update leaves the card as it was.
-        [$month, $year] = $card->expiry($params->nested('card', ['exp_month', 'exp_year']));
-        $billingDetails = $card->billingDetails->with($params);
+        [$month, $year] = $card->expiry($params->nested('card', ['exp_month', 'exp_year', 'networks']));
+        $network = Vault::preferredNetwork($params->nested('card', null), $card->preferredNetwork);
+        $billingDetails = $card->billingDetails->with($params, hasTaxId: $card->type() === 'pix');
         $redisplay = $params->oneOf('allow_redisplay', self::REDISPLAY) ?? $card->allowRedisplay;
         $metadata = $params->metadata();
 
         $before = clone $card;
         $card->expiryMonth = $month;
         $card->expiryYear = $year;
+        $card->preferredNetwork = $network;
         $card->billingDetails = $billingDetails;
         $card->allowRedisplay = $redisplay;
         $card->metadata = Metadata::merge($card->metadata, $metadata);

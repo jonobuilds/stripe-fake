@@ -103,11 +103,26 @@ final class PaymentIntent
     /** @var array<string, mixed> What Checkout knows about the shipping and the tax in it. */
     public array $amountDetails = [];
 
+    /** What the application said about the amount. */
+    public AmountDetails $details;
+
+    /** @var array<string, mixed>|null The order that it is for. @link https://docs.stripe.com/payments/payment-line-items */
+    public ?array $paymentDetails = null;
+
+    /** The tax calculation that Stripe records when it succeeds. @link https://docs.stripe.com/tax/payment-intent/simplified */
+    public ?string $taxCalculation = null;
+
     /** What the customer added on the reader. The amount has it too. */
     public ?int $tip = null;
 
     /** Whether, and for what, the card is saved when the payment succeeds. */
     public ?string $setupFutureUsage = null;
+
+    /** Where the account is that takes the money. */
+    public string $country = 'US';
+
+    /** @var list<array<string, mixed>>|null With what the card can be paid in parts, until it is confirmed. Null when the account does not have that by itself. */
+    public ?array $plans = null;
 
     /** Whether the page of Checkout may show the card that is saved with it. */
     public ?string $allowRedisplay = null;
@@ -169,6 +184,7 @@ final class PaymentIntent
         $this->id = Id::make('pi');
         $this->created = Clock::now();
         $this->terms = new ConnectTerms;
+        $this->details = new AmountDetails;
         $this->types = new PaymentTypes;
     }
 
@@ -197,6 +213,12 @@ final class PaymentIntent
     public function captureFor(string $type): string
     {
         return $this->isTakenAtOnce && $type === PaymentTypes::PRESENT ? 'automatic' : $this->types->captureMethod($type, $this->captureMethod);
+    }
+
+    /** For what a payment method of this type is saved with it: off_session, on_session or null. */
+    public function usageFor(string $type): ?string
+    {
+        return $this->types->usage($type, $this->setupFutureUsage);
     }
 
     /** @link https://docs.stripe.com/payments/place-a-hold-on-a-payment-method A partial capture releases the rest. */
@@ -376,7 +398,7 @@ final class PaymentIntent
             'allowed_payment_method_types' => $this->types->allowed, // Checked in Stripe test mode on 2026-12-29.
             'amount' => $this->amount,
             'amount_capturable' => $this->amountCapturable,
-            'amount_details' => [...$this->amountDetails, 'tip' => $this->tip === null ? new stdClass : ['amount' => $this->tip]],
+            'amount_details' => [...$this->amountDetails, ...$this->details->toArray(), 'tip' => $this->tip === null ? new stdClass : ['amount' => $this->tip]],
             'amount_received' => $this->amountReceived,
             'application' => $this->application(),
             'application_fee_amount' => $this->terms->fee,
@@ -390,6 +412,7 @@ final class PaymentIntent
             'currency' => $this->currency,
             'customer' => $this->customer,
             'description' => $this->description,
+            ...($this->taxCalculation === null ? [] : ['hooks' => ['inputs' => ['tax' => ['calculation' => $this->taxCalculation]]]]),
             'last_payment_error' => $this->lastError($version),
             'latest_charge' => $this->latestCharge?->id,
             'livemode' => false,
@@ -397,8 +420,9 @@ final class PaymentIntent
             'next_action' => $this->nextAction,
             'on_behalf_of' => $this->terms->onBehalfOf,
             'payment_method' => $this->isBySource ? null : $this->paymentMethod,
-            'payment_method_configuration_details' => null,
-            'payment_method_options' => $this->types->options(),
+            ...($this->paymentDetails === null ? [] : ['payment_details' => $this->paymentDetails + ['customer_reference' => null, 'order_reference' => null]]),
+            'payment_method_configuration_details' => $this->invoice === null ? $this->types->configurationDetails() : null,
+            'payment_method_options' => $this->types->options(plans: $this->plans),
             'payment_method_types' => $this->types->types,
             'processing' => null,
             'receipt_email' => $this->receiptEmail,
@@ -411,6 +435,7 @@ final class PaymentIntent
             'transfer_data' => $this->terms->transferData(),
             'transfer_group' => $this->transferGroup,
             'invoice' => $this->invoice?->id,
+            ...($this->types->excluded === null ? [] : ['excluded_payment_method_types' => $this->types->excluded]),
             ...($this->recordId === null ? [] : ['payment_record' => $this->recordId]),
         ], $version);
         $shown['shared_payment_granted_token'] = null; // Every API version shows it, and the specification of none. Checked in Stripe test mode on 2026-12-30.

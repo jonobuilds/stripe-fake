@@ -16,36 +16,78 @@ final class ThreeDSecure
     /** The bank vouches for the customer. */
     public const VOUCHED = '05';
 
-    /** The bank was asked, and does not take part. */
-    private const TRIED = '06';
-
     /** Nobody asked, or the customer did not pass. */
     public const NOT_VOUCHED = '07';
 
+    /** Somebody asked, and the bank of the customer does not take part. */
+    public const ATTEMPTED = '06';
+
     /**
-     * What a charge says when nobody asked the customer. Checked in Stripe test mode on 2026-12-30, for Visa, Mastercard and American Express.
-     * Visa has 02 without the customer for accounts in the United States, Japan, Australia and Singapore, and 07 for those in Great Britain and France. Checked on 2026-12-31.
+     * What the network says about a card that the bank does not know in 3D Secure. The liability moves all the same.
+     *
+     * @return array<string, string|null>
      */
-    public static function indicator(string $brand, bool $isOffSession): ?string
+    public static function attempted(): array
     {
-        return match ($brand) {
-            'visa' => $isOffSession ? '02' : self::NOT_VOUCHED,
-            'mastercard' => '00',
-            default => null,
+        return [
+            'authentication_flow' => null,
+            'electronic_commerce_indicator' => self::ATTEMPTED,
+            'result' => 'attempt_acknowledged',
+            'result_reason' => null,
+            'transaction_id' => Id::make('3ds'),
+            'version' => '2.1.0',
+        ];
+    }
+
+    /**
+     * After the customer did what the bank wanted. Null when 3D Secure broke down.
+     *
+     * @return array<string, string|null>|null
+     */
+    public static function of(string $testCard): ?array
+    {
+        return match (true) {
+            TestCards::failsToAuthenticate($testCard) => null,
+            TestCards::isEnrolled($testCard) => self::details(isPassed: true),
+            default => self::attempted(),
         };
     }
 
     /**
-     * Once it is over. A bank that has no question for the customer only acknowledges the attempt that the application asked for.
+     * What a charge says about an authentication that another provider made.
      *
-     * @return array<string, string|null>|null
+     * @link https://docs.stripe.com/payments/payment-intents/three-d-secure-import
+     *
+     * @param  array<string, mixed>  $given
+     * @return array<string, mixed>
      */
-    public static function passed(PaymentMethod $card, PaymentTypes $types): ?array
+    public static function brought(array $given): array
     {
+        return [
+            'authentication_flow' => null,
+            'electronic_commerce_indicator' => $given['electronic_commerce_indicator'] ?? null,
+            'result' => 'authenticated',
+            'result_reason' => null,
+            'transaction_id' => $given['transaction_id'] ?? null,
+            'version' => $given['version'] ?? null,
+        ];
+    }
+
+    /**
+     * What the network of a card says about who is liable. Checked in Stripe test mode on 2026-12-30.
+     *
+     * When nobody asked the customer, Visa has 02 without the customer for accounts in the United States, Japan, Australia and Singapore, and 07 for those in Great Britain and France. Checked on 2026-12-31.
+     *
+     * @param  array<string, mixed>|null  $authentication
+     */
+    public static function indicator(string $brand, ?array $authentication, bool $isOffSession): ?string
+    {
+        $given = $authentication['electronic_commerce_indicator'] ?? null;
+
         return match (true) {
-            ! $types->wantAuthentication($card) || TestCards::isEnrolled($card->testCard) => self::details(isPassed: true),
-            $card->testCard === 'pm_card_threeDSecureOptionalProcessingError' => null,
-            default => ['authentication_flow' => null, 'electronic_commerce_indicator' => self::TRIED, 'result' => 'attempt_acknowledged'] + self::details(isPassed: true),
+            $authentication === null => ['mastercard' => '00', 'visa' => $isOffSession ? '02' : self::NOT_VOUCHED][$brand] ?? null,
+            $given === self::ATTEMPTED && in_array($brand, ['amex', 'discover'], true) => null,
+            default => is_string($given) ? $given : null,
         };
     }
 

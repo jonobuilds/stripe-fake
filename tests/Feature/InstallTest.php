@@ -157,7 +157,7 @@ it('refuses what it does not model yet instead of ignoring it', function (array 
         ->and($error->getMessage())->toContain($named)
         ->and(StripeFake::finish())->toHaveCount(1);
 })->with([
-    'a parameter' => [['statement_descriptor' => 'SHOP'], [], 'statement_descriptor'],
+    'a parameter' => [['radar_options' => ['session' => 'rse_1']], [], 'radar_options'],
     'a nested parameter' => [['automatic_payment_methods' => ['enabled' => true, 'colour' => 'red']], [], 'automatic_payment_methods[colour]'],
     'another API version' => [[], ['stripe_version' => '2022-11-15'], '2022-11-15'],
 ]);

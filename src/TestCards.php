@@ -364,10 +364,24 @@ final class TestCards
         return self::more()[$name][4]['is3ds'] ?? true;
     }
 
-    /** Whether the bank has a question for the customer once somebody asks for 3D Secure. Checked in Stripe test mode on 2026-12-30. */
+    /** Whether the bank behind it asks the customer when 3D Secure is asked for. Of any other card, Stripe goes on whatever the customer does. Checked in Stripe test mode on 2026-12-30. */
     public static function isEnrolled(string $name): bool
     {
-        return $name === 'pm_card_threeDSecureOptional' || self::onPage($name, false)->outcome === Outcome::RequiresAction;
+        return in_array($name, [self::ALWAYS_AUTHENTICATE, self::AUTHENTICATE_UNLESS_SET_UP, self::ALREADY_SET_UP, self::THREE_D_SECURE, 'pm_card_threeDSecureOptional'], true) || self::asks($name);
+    }
+
+    /** Whether 3D Secure breaks down for it, so that the bank vouches for nobody. */
+    public static function failsToAuthenticate(string $name): bool
+    {
+        return $name === 'pm_card_threeDSecureOptionalProcessingError';
+    }
+
+    /** With what a payment is declined after the customer authenticated because the application asked for that, or null. */
+    public static function declineWhenAuthenticated(PaymentMethod $card): ?string
+    {
+        $usual = self::payment($card, isOffSession: false);
+
+        return $usual->outcome === Outcome::RequiresAction ? self::declineAfterwards($card->testCard) : $usual->code;
     }
 
     /** Whether it was issued in India, where the rules for recurring payments are stricter. See IndianMandate. */
@@ -431,6 +445,16 @@ final class TestCards
     public static function mayOvercapture(PaymentMethod $card): bool
     {
         return $card->type() === PaymentTypes::CARD && $card->testCard !== self::NEVER_INCREASED && in_array(self::details($card->testCard)[0], ['amex', 'discover', 'mastercard', 'visa'], true);
+    }
+
+    /**
+     * Whether the bank can hold its money for longer than a week. For the other brands it depends on what your business sells.
+     *
+     * @link https://docs.stripe.com/payments/extended-authorization#availability-by-card-network-and-merchant-category
+     */
+    public static function mayExtend(PaymentMethod $card): bool
+    {
+        return $card->type() === PaymentTypes::CARD && in_array(self::details($card->testCard)[0], ['mastercard', 'visa'], true);
     }
 
     /** The code with which a card is always declined, or null. */

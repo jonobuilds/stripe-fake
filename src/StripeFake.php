@@ -52,6 +52,7 @@ final class StripeFake
         private readonly Payouts $payouts,
         private readonly AutomaticPayouts $automaticPayouts,
         private readonly TopUps $topUps,
+        private readonly ThreeDSecureAuthentications $authentications,
         private readonly SharedPaymentTokens $sharedTokens,
         private readonly Disputes $disputes,
         private readonly Tax $tax,
@@ -162,6 +163,7 @@ final class StripeFake
         $flows = new TreasuryFlows($library, $events, $treasury);
         $payouts = new Payouts($library, $events, $balance, $treasury, $flows);
         $automaticPayouts = new AutomaticPayouts($library, $balance, $payouts);
+        $authentications = new ThreeDSecureAuthentications($library, $events, $vault);
         $topUps = new TopUps($library, $events, $balance, $treasury, $flows);
         $issuedMoney = new IssuedMoney($library, $balance, $treasury, $flows);
         $tokens = new ConfirmationTokens($library, $vault);
@@ -170,13 +172,9 @@ final class StripeFake
         $radar = new Radar($library, $vault, $rateList = new ExchangeRateList($exchangeRates = new ExchangeRates), $defaultLists = new DefaultLists($library));
         $library->shelve('rule', $radar->named(...)); // As versions before 2026-10-28.endive call it.
         $library->shelve('radar.rule', $radar->named(...));
-        $paymentIntents = new PaymentIntents($vault, $events, $billing, $connect, $tokens, $cash, $sharedTokens, $delays, $radar);
-        $setupIntents = new SetupIntents($vault, $events, $billing, $library, $tokens, $accounts);
+        $paymentIntents = new PaymentIntents($vault, $events, $billing, $connect, $tokens, $cash, $sharedTokens, $delays, $offers = new MethodConfigurations($library), $library, $radar);
+        $setupIntents = new SetupIntents($vault, $events, $billing, $library, $tokens, $accounts, $offers);
         $disputes = new Disputes($library, $events, $balance, $paymentIntents);
-        $events->afterPayment = function (PaymentIntent $payment) use ($disputes, $billing): void {
-            $disputes->follow($payment);
-            $billing->attachedPaymentChanged($payment);
-        };
         $refunds = new Refunds($paymentIntents, $events, $balance, $connect, $disputes, $library, new CashRefunds($library, $vault, $events, $cash), $defaultLists);
         $credits = new Credits($library, $events, $vault);
         $usage = new Usage($events, $delays);
@@ -227,8 +225,15 @@ final class StripeFake
         $details = new InvoiceDetails($library, $accounts, $billing, $shippingRates);
         $subscriptions = new Subscriptions($vault, $catalogue, $billing, $paymentIntents, $setupIntents, $events, $planReader, $planChanges, $periods, $terms, $pauses, $discounts, $taxRates, $details, $library, new BillingSchedules($catalogue, $planReader));
         $inside = new Inside;
+        $taxAssociations = new TaxAssociations($library, $inside, $tax);
+        $events->afterPayment = function (PaymentIntent $payment) use ($disputes, $billing, $taxAssociations): void {
+            $taxAssociations->follow($payment);
+            $disputes->follow($payment);
+            $billing->attachedPaymentChanged($payment);
+        };
+        $events->afterRefund = $taxAssociations->followRefund(...);
         $basketReader = new BasketReader($library, $catalogue);
-        $checkout = new Checkout($library, $vault, $billing, $paymentIntents, $setupIntents, $subscriptions, $basketReader, $discounts, $shippingRates, $events, $inside, $accounts, new CheckoutDates($terms, $periods, $accounts), $taxRates);
+        $checkout = new Checkout($library, $vault, $billing, $paymentIntents, $setupIntents, $subscriptions, $basketReader, $discounts, $shippingRates, $events, $inside, $accounts, new CheckoutDates($terms, $periods, $accounts), $taxRates, $offers);
         $paymentLinks = new PaymentLinks($library, $events, $basketReader, $shippingRates, $checkout, $taxRates, $accounts);
         $renewals = new Renewals($vault, $periods, $billing, $paymentIntents, $setupIntents, $events, $discounts, $catalogue, new EarlyInvoices($vault, $catalogue, $billing, $planChanges, $discounts, $events));
         $schedules = new SubscriptionSchedules($library, $vault, $catalogue, $billing, $subscriptions, $renewals, $taxRates, $events, $pauses, new PhaseShares($accounts));
@@ -322,10 +327,11 @@ final class StripeFake
             $tokens,
             $sharedTokens,
             $tax,
+            $taxAssociations,
             new TaxCodes,
             new CountrySpecs,
             $paymentRecords,
-            new Settings($library, $events),
+            new Settings($library, $events, $offers),
             new Previews($vault, $catalogue, $billing, $planReader, $planChanges, $periods, $discounts, $taxRates, $terms, $library, $schedules, $subscriptions, $pauses, $delays, $invoiceItems, $details, $accounts, $events),
             new CustomerBalanceTransactions($vault, $events),
             $balance,
@@ -336,6 +342,7 @@ final class StripeFake
             $fees,
             $payouts,
             $topUps,
+            $authentications,
             $disputes,
             new Charges($library, $events, $defaultLists),
             new InvoicePayments($library),
@@ -382,6 +389,7 @@ final class StripeFake
             $payouts,
             $automaticPayouts,
             $topUps,
+            $authentications,
             $sharedTokens,
             $disputes,
             $tax,
@@ -410,7 +418,7 @@ final class StripeFake
             $paymentRecords,
             new Outbox($library, $events, $thinEvents),
             $eventDestinations,
-            new Pages($library, $billing, $checkout, $paymentLinks, $paymentIntents, $setupIntents, $events, $inside, new Onboarding($library, $accounts, $coreAccounts, $inside, $events), $accounts, $exchangeRates, $mandates),
+            new Pages($library, $billing, $checkout, $paymentLinks, $paymentIntents, $setupIntents, $events, $inside, new Onboarding($library, $accounts, $coreAccounts, $inside, $events), $accounts, $exchangeRates, $mandates, $authentications),
             new StripeJs($library, $vault, $paymentIntents, $setupIntents, $inside, new CheckoutElements($library, $checkout), $connections, $identity, $events),
             $calendar,
             $delays,
@@ -778,6 +786,12 @@ final class StripeFake
     public function browserSetup(string $setupIntent): BrowserSetup
     {
         return new BrowserSetup($this->setupIntents, $setupIntent);
+    }
+
+    /** What the customer does on the page of their bank, for 3D Secure without a payment. */
+    public function browserAuthentication(string $authentication): BrowserAuthentication
+    {
+        return new BrowserAuthentication($this->authentications, $authentication);
     }
 
     /**

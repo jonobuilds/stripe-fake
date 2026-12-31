@@ -1035,7 +1035,7 @@ final readonly class Subscriptions implements Endpoints
         }
         $subscription->bankTransfer = PaymentTypes::transferOfInvoice($settings, $subscription->bankTransfer);
         $subscription->billingOptions = BillingOptions::read($settings, $subscription->billingOptions, $subscription->currency, $subscription->collectionMethod === 'send_invoice', isSubscription: true);
-        $subscription->cardOptions = PaymentTypes::cardOfInvoice($settings, ['mandate_options', 'network', 'request_three_d_secure'], $subscription->cardOptions);
+        $subscription->cardOptions = PaymentTypes::cardOfInvoice($settings, $subscription->cardOptions, isSubscription: true);
         $card = $this->vault->card($subscription->defaultPaymentMethod);
         $type = $card?->type();
         if ($settings->has('payment_method_options') && $type === PaymentTypes::CARD) {
