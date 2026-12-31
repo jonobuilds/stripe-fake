@@ -18,6 +18,7 @@ use JonoBuilds\StripeFake\Server\Webhooks;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tree;
 use JonoBuilds\StripeFake\WebhookEvent;
+use stdClass;
 
 /**
  * What the control panel shows of one key, and what its buttons do. It is for developers, so it is in English only.
@@ -28,23 +29,52 @@ use JonoBuilds\StripeFake\WebhookEvent;
  */
 final readonly class PanelScreen
 {
-    public const TABS = ['customers' => 'Customers', 'payments' => 'Payments', 'subscriptions' => 'Subscriptions', 'events' => 'Events', 'webhooks' => 'Webhooks'];
+    public const TABS = ['customers' => 'Customers', 'payments' => 'Payments', 'webhooks' => 'Webhooks'];
 
     /** How many rows a table has, because the page looks again every two seconds. */
     private const ROWS = 100;
 
+    /** How many steps "What happened" goes back, and how many events it looks at for them. */
+    private const STEPS = 12;
+
+    private const LOOKED_AT = 400;
+
     /** How much of an answer of the application is shown. */
     private const MOST_LETTERS = 5000;
 
+    /** A month is a little longer, because Stripe takes the money an hour after a period ends. */
+    private const SKIPS = ['1 day' => ['1 day', '1 day later'], '1 week' => ['1 week', '1 week later'], '32 days' => ['1 month', '1 month (32 days) later'], '1 year' => ['1 year', '1 year later']];
+
     private const PAYMENTS = [
-        'declines insufficient_funds' => 'Is declined: too little money',
-        'declines generic_decline' => 'Is declined, without a reason',
-        'declines expired_card' => 'Is declined: the card has expired',
-        'declines lost_card' => 'Is declined: the card was lost',
-        'declines fraudulent' => 'Is declined: the bank suspects fraud',
-        'requiresAction' => 'Asks the customer to authenticate',
+        'declines insufficient_funds' => 'Declined: too little money',
+        'declines generic_decline' => 'Declined: no reason given',
+        'declines expired_card' => 'Declined: card expired',
+        'declines lost_card' => 'Declined: card lost',
+        'declines fraudulent' => 'Declined: suspected fraud',
+        'requiresAction' => 'Customer must approve it',
         'staysProcessing' => 'Takes days to arrive',
-        'succeedsButLosesResponse' => 'Works, but your application gets no answer',
+        'succeedsButLosesResponse' => 'Works, but your app gets no answer',
+    ];
+
+    private const PAYMENT_STATUSES = [
+        'succeeded' => ['Paid', 'good'], 'refunded' => ['Refunded', 'soft'], 'disputed' => ['Disputed', 'bad'], 'requires_action' => ['Waiting for the customer to approve', 'wait'],
+        'processing' => ['On its way from the bank', 'wait'], 'requires_capture' => ['On hold until your app captures it', 'wait'], 'canceled' => ['Cancelled', 'soft'],
+        'requires_payment_method' => ['Not paid yet', 'soft'], 'requires_confirmation' => ['Not paid yet', 'soft'],
+    ];
+
+    private const SUBSCRIPTION_STATUSES = [
+        'active' => ['Active', 'good'], 'trialing' => ['In trial', 'good'], 'past_due' => ['Payment failed', 'bad'], 'unpaid' => ['Unpaid', 'bad'], 'incomplete' => ['First payment is open', 'wait'],
+        'incomplete_expired' => ['Never started', 'soft'], 'canceled' => ['Ended', 'soft'], 'paused' => ['Paused', 'soft'],
+    ];
+
+    /** What a person wants to know of what happened. The other events are counted. */
+    private const NEWS = [
+        'customer.created' => '{who} is a new customer', 'customer.deleted' => '{who} was deleted', 'customer.subscription.created' => '{who} subscribed', 'customer.subscription.deleted' => 'The subscription of {who} ended',
+        'customer.subscription.trial_will_end' => 'The trial of {who} ends soon', 'customer.subscription.paused' => 'The subscription of {who} is paused', 'customer.subscription.resumed' => 'The subscription of {who} goes on',
+        'invoice.paid' => '{who} paid {amount}', 'invoice.payment_failed' => 'A payment of {amount} by {who} failed', 'invoice.payment_action_required' => '{who} must approve a payment of {amount}', 'invoice.upcoming' => 'The subscription of {who} renews soon',
+        'payment_intent.succeeded' => '{who} paid {amount}', 'payment_intent.payment_failed' => 'A payment of {amount} by {who} failed', 'payment_intent.requires_action' => '{who} must approve a payment of {amount}', 'payment_intent.processing' => '{amount} from {who} is on its way',
+        'payment_intent.canceled' => 'A payment of {amount} by {who} was cancelled', 'charge.refunded' => '{who} got a refund', 'charge.dispute.created' => 'A payment of {amount} is disputed', 'charge.dispute.closed' => 'The dispute about {amount} is over',
+        'checkout.session.completed' => 'A Checkout page was completed', 'checkout.session.expired' => 'A Checkout page expired', 'payout.paid' => 'A payout of {amount} arrived', 'payout.failed' => 'A payout of {amount} failed',
     ];
 
     private const DECLINING = 'pm_card_chargeCustomerFail';
@@ -61,141 +91,240 @@ final readonly class PanelScreen
         private string $path,
         /** What every form sends back. */
         private string $token,
+        /** @var list<array{string, int, int}> What buttons have done: what that was, and how many events there were before and after. */
+        private array $deeds = [],
     ) {}
 
     /**
      * What a button does.
      *
      * @param  array<array-key, mixed>  $form
-     * @return string What to tell about it.
+     * @return array{string, int, int} What it was, and how many events there were before and after.
      */
-    public function act(array $form): string
+    public function act(array $form): array
     {
         $id = Html::text($form, 'id');
         $before = count($this->events->sent);
         $this->fake->catchUp();
         $done = match (Html::text($form, 'do')) {
             'pass' => $this->pass(Html::text($form, 'amount').' '.Html::text($form, 'unit')),
+            'reach' => $this->reach($id),
             'plan' => $this->plan(Html::text($form, 'outcome')),
-            'unplan' => $this->unplan(),
-            'break-card' => $this->giveCard($id, self::DECLINING, 'From now on every payment of this customer is declined.'),
-            'mend-card' => $this->giveCard($id, 'pm_card_visa', 'The customer has a card that works again.'),
-            'renew' => self::after('The next period has begun.', fn () => $this->fake->subscription($id)->renews()),
-            'fail-renewal' => self::after('The next period has begun, and the card was declined.', fn () => $this->fake->subscription($id)->failsToRenew()),
-            'retry' => self::after('Stripe has tried the payment again.', fn () => $this->fake->subscription($id)->retries()),
-            'end-trial' => self::after('The trial is over.', fn () => $this->fake->subscription($id)->trialEnds()),
-            'end' => self::after('The subscription has ended with its period.', fn () => $this->fake->subscription($id)->ends()),
-            'expire' => self::after('Nobody made the first payment in time.', fn () => $this->fake->subscription($id)->expires()),
-            'cancel' => self::after('The subscription is cancelled.', fn () => $this->call('DELETE /v1/subscriptions/{id}', 'subscription', $id)),
-            'approve' => self::after('The customer has approved the payment.', fn () => $this->fake->browser($id)->completesAuthentication()),
-            'refuse' => self::after('The customer has refused the payment.', fn () => $this->fake->browser($id)->failsAuthentication()),
-            'settle' => self::after('The money has arrived.', fn () => $this->fake->lastPayment($id)->settles()),
-            'fail-to-settle' => self::after('The money did not arrive.', fn () => $this->fake->lastPayment($id)->failsToSettle()),
-            'refund' => self::after('The payment is refunded.', fn () => $this->inside->call('POST /v1/refunds', ['payment_intent' => $id], $this->accountOf('payment_intent', $id), ApiVersion::newest())),
-            'dispute' => self::after('The customer disputes the payment.', fn () => $this->fake->disputePayment($id)),
-            'pay-session' => self::after('The customer has completed the page.', fn () => $this->fake->checkout($id)->completes()),
-            'expire-session' => self::after('The page has expired.', fn () => $this->fake->checkout($id)->expires()),
-            'send-again' => self::after('The webhook goes out again.', fn () => $this->webhooks->sendAgain((int) Html::text($form, 'number'))),
-            'send-failed' => self::after('Those that failed go out again.', fn () => $this->webhooks->retry()),
+            'break-card' => $this->giveCard($id, self::DECLINING, 'Payments of %s are declined from now on'),
+            'mend-card' => $this->giveCard($id, 'pm_card_visa', 'Payments of %s work from now on'),
+            'retry' => self::after('Tried the payment again', fn () => $this->fake->subscription($id)->retries()),
+            'cancel' => self::after('Cancelled the subscription', fn () => $this->inside->call('DELETE /v1/subscriptions/{id}', [], $this->accountOf('subscription', $id), ApiVersion::newest(), $id)),
+            'approve' => self::after('Approved the payment as the customer', fn () => $this->fake->browser($id)->completesAuthentication()),
+            'refuse' => self::after('Refused the payment as the customer', fn () => $this->fake->browser($id)->failsAuthentication()),
+            'settle' => self::after('Let the money arrive', fn () => $this->fake->lastPayment($id)->settles()),
+            'fail-to-settle' => self::after('Let the bank refuse the money', fn () => $this->fake->lastPayment($id)->failsToSettle()),
+            'refund' => self::after('Refunded the payment', fn () => $this->inside->call('POST /v1/refunds', ['payment_intent' => $id], $this->accountOf('payment_intent', $id), ApiVersion::newest())),
+            'dispute' => self::after('Disputed the payment as the customer', fn () => $this->fake->disputePayment($id)),
+            'pay-session' => self::after('Completed the Checkout page', fn () => $this->fake->checkout($id)->completes()),
+            'expire-session' => self::after('Let the Checkout page expire', fn () => $this->fake->checkout($id)->expires()),
+            'send-again' => self::after('Sent the webhook again', fn () => $this->webhooks->sendAgain((int) Html::text($form, 'number'))),
+            'send-failed' => self::after('Sent the failed webhooks again', fn () => $this->webhooks->retry()),
             default => throw new StripeFakeException('The panel has no such button.'),
         };
-        $new = array_filter(array_slice($this->events->sent, $before), fn (WebhookEvent $event): bool => ! $event->isOnlyElsewhere());
 
-        return $done.self::told(array_values(array_map(fn (WebhookEvent $event): string => $event->type, $new)));
+        return [$done, $before, count($this->events->sent)];
+    }
+
+    /** Something to look around in, for who has no application at hand. */
+    public function makeExample(): void
+    {
+        $this->events->begin();
+        $version = ApiVersion::newest();
+        foreach (['Pro' => ['1200', 'Ada Lovelace'], 'Team' => ['4900', 'Grace Hopper']] as $plan => [$amount, $name]) {
+            $price = $this->inside->make('POST /v1/prices', ['currency' => 'gbp', 'unit_amount' => $amount, 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => $plan]], null, $version);
+            $customer = $this->inside->make('POST /v1/customers', ['name' => $name, 'email' => strtolower(strtok($name, ' ') ?: '').'@example.com', 'payment_method' => 'pm_card_visa', 'invoice_settings' => ['default_payment_method' => 'pm_card_visa']], null, $version);
+            $this->inside->call('POST /v1/subscriptions', ['customer' => $customer, 'items' => [['price' => $price]]], null, $version);
+        }
     }
 
     /**
-     * @param  string  $header  The top of the page.
+     * @param  string  $keys  A way to the panels of other keys.
      * @param  array<array-key, mixed>  $query
      */
-    public function show(string $header, string $tab, string $id, array $query): Panel
+    public function show(string $keys, string $tab, string $id, array $query): Panel
     {
         $tab = isset(self::TABS[$tab]) ? $tab : 'customers';
-        $content = match (true) {
-            $id === '' => match ($tab) {
-                'customers' => $this->customers(),
-                'payments' => $this->allPayments(),
-                'subscriptions' => $this->subscriptions(),
-                'events' => $this->allEvents(Html::text($query, 'type')),
-                'webhooks' => $this->allWebhooks(),
-            },
-            default => match ($tab) {
-                'customers' => $this->customer($id),
-                'payments' => $this->payment($id),
-                'subscriptions' => $this->subscription($id),
-                'events' => $this->event($id),
-                'webhooks' => $this->webhook((int) $id),
-            },
+        $content = match ($tab) {
+            'customers' => $id === '' ? $this->customers() : $this->customer($id),
+            'payments' => $id === '' ? $this->allPayments() : $this->payment($id),
+            'webhooks' => $id === '' ? $this->events(Html::text($query, 'type'), Html::text($query, 'show') === 'failed') : $this->event($id),
         };
+        $failed = count(array_filter($this->webhooks->deliveries(), self::hasFailed(...)));
         $links = '';
         foreach (self::TABS as $name => $title) {
-            $links .= '<a href="'.Html::e("{$this->path}/{$name}").'"'.($name === $tab ? ' aria-current="page"' : '').'>'.$title.'</a>';
+            $links .= '<a href="'.Html::e("{$this->path}/{$name}").'"'.($name === $tab ? ' aria-current="page"' : '').'>'.$title.($name === 'webhooks' && $failed > 0 ? " <span class=\"count\">{$failed} failed</span>" : '').'</a>';
         }
-        $body = $header.$this->controls().'<nav class="tabs" aria-label="What to show">'.$links.'</nav>'
-            .($content === null ? '<p>This Stripe has nothing with that ID.</p>' : ($tab === 'events' && $id === '' ? $this->filter(Html::text($query, 'type')) : '').($tab === 'webhooks' && $id === '' ? $this->destinations() : '').Panel::live('content', $content));
+        $back = $id === '' ? '' : '<p class="back"><a href="'.Html::e("{$this->path}/{$tab}").'">Back to '.strtolower(self::TABS[$tab]).'</a></p>';
 
-        return new Panel(self::TABS[$tab], $body, $content === null ? 404 : 200);
+        return new Panel(self::TABS[$tab], '<div class="desk"><div class="work"><nav class="tabs" aria-label="What to show">'.Panel::live('tabs', $links).'</nav>'.Panel::live('problems', $this->problems()).$back
+            .($tab === 'webhooks' && $id === '' ? $this->destinations() : '')
+            .Panel::live('content', $content ?? self::nothing('This is not here', 'This Stripe has nothing with that ID. Perhaps the server started again since.')).'</div>'
+            .'<aside aria-labelledby="happened"><h2 id="happened">What happened</h2>'.Panel::live('feed', $this->feed()).'</aside></div>', $content === null ? 404 : 200, $this->controls($keys));
     }
 
-    private function controls(): string
+    /** Time and the next payment, which count for everything and so stay in sight. */
+    private function controls(string $keys): string
     {
-        $buttons = '';
-        foreach (['1 day' => 'A day', '1 week' => 'A week', '32 days' => 'A month (32 days)', '1 year' => 'A year'] as $time => $text) {
+        $skips = '';
+        foreach (self::SKIPS as $time => [$text, $title]) {
             [$amount, $unit] = explode(' ', $time);
-            $buttons .= $this->button($text, 'pass', ['amount' => $amount, 'unit' => $unit]);
+            $skips .= $this->button($text, 'pass', ['amount' => $amount, 'unit' => $unit], label: 'Skip '.str_replace(' later', '', $title));
         }
         $units = '';
         foreach (['minutes', 'hours', 'days', 'weeks', 'months'] as $unit) {
             $units .= '<option'.($unit === 'days' ? ' selected' : '').">{$unit}</option>";
         }
-        $outcomes = '';
-        foreach (self::PAYMENTS as $outcome => $text) {
-            $outcomes .= '<option value="'.$outcome.'">'.Html::e($text).'</option>';
-        }
 
-        return '<div class="controls"><section class="box"><h2>Let time pass</h2>'
-            .Panel::live('time', '<p class="soft">In this Stripe it is '.self::time(Clock::now()).'.</p>')
-            .'<div class="actions">'.$buttons.'</div>'
-            .'<form method="post" class="line">'.$this->token().'<label class="first" for="amount">How many</label><input id="amount" name="amount" type="number" min="1" max="999999" value="3" required>'
-            .'<label class="first" for="unit">Unit</label><select id="unit" name="unit">'.$units.'</select><button name="do" value="pass">Skip</button></form></section>'
-            .'<section class="box"><h2>The next payment</h2><p class="soft">Decides how the next payment that your application confirms will end. Renewals and Checkout pages go by the card, so open a customer to decline theirs.</p>'
-            .'<form method="post" class="line">'.$this->token().'<label class="first" for="outcome">How it ends</label><select id="outcome" name="outcome">'.$outcomes.'</select><button name="do" value="plan">Set</button></form>'
-            .Panel::live('planned', $this->planned()).'</section></div>'.Panel::live('problems', $this->problems());
+        return $keys.'<div class="tools"><section aria-labelledby="time"><h2 id="time">Skip time</h2><div class="skips">'.$skips
+            .'<details class="more"><summary>Other</summary><form method="post">'.$this->token().'<label for="amount">How long?</label><div class="line"><input id="amount" name="amount" type="number" min="1" max="999999" value="3" required>'
+            .'<select name="unit" aria-label="Unit">'.$units.'</select><button name="do" value="pass">Skip</button></div></form></details></div>'
+            .Panel::live('clock', 'It is now '.self::time(Clock::now()).' here').'</section>'
+            .'<section><h2><label for="outcome">Next payment in your app</label></h2>'.Panel::live('planned', $this->planned()).'</section></div>';
     }
 
     private function planned(): string
     {
-        $all = [];
-        foreach ($this->payments->planned() as $outcome) {
-            $name = lcfirst($outcome->outcome->name).($outcome->code === null ? '' : " {$outcome->code}");
-            $all[] = '<li>'.Html::e(self::PAYMENTS[$name] ?? ucfirst(self::words($name))).'</li>';
+        $planned = $this->payments->planned();
+        $chosen = $planned === [] ? '' : lcfirst($planned[0]->outcome->name).($planned[0]->code === null ? '' : " {$planned[0]->code}");
+        $options = '<option value="">Works if the card does</option>';
+        foreach (self::PAYMENTS + ($chosen === '' ? [] : [$chosen => ucfirst(self::words($chosen))]) as $outcome => $text) {
+            $options .= '<option value="'.Html::e($outcome).'"'.($outcome === $chosen ? ' selected' : '').'>'.Html::e($text).'</option>';
         }
 
-        return $all === [] ? '' : '<p><strong>Planned</strong>, in this order:</p><ol>'.implode('', $all).'</ol>'.$this->button('Take back', 'unplan');
+        return '<form method="post">'.$this->token().'<input type="hidden" name="do" value="plan"><select id="outcome" name="outcome" data-now'.($chosen === '' ? '' : ' class="set"').">{$options}</select><noscript><button>Set</button></noscript></form>"
+            .'<p>'.match (count($planned)) {
+                0 => 'Choose here to see it fail',
+                1 => 'For one payment, then cards count again',
+                default => 'And '.(count($planned) - 1).' more planned after it',
+            }.'</p>';
     }
 
     private function problems(): string
     {
-        // What was planned is above, and is no problem before the test ends.
+        // What was planned is in its menu, and is no problem before the test ends.
         $planned = $this->payments->unused();
         $all = array_filter($this->fake->problems(), fn (string $problem): bool => ! in_array($problem, $planned, true));
 
-        return $all === [] ? '' : '<div class="problem"><strong>What this Stripe could not do</strong><ul>'.implode('', array_map(fn (string $problem): string => '<li>'.Html::e($problem).'</li>', $all)).'</ul></div>';
+        return $all === [] ? '' : '<details class="problem"><summary>stripe-fake could not answer '.(count($all) === 1 ? 'a request' : count($all).' requests').' of your app</summary><ul>'.implode('', array_map(fn (string $problem): string => '<li>'.Html::e($problem).'</li>', $all)).'</ul></details>';
+    }
+
+    /** The steps that led to events, the newest first: what a button did, and what the application asked. */
+    private function feed(): string
+    {
+        $all = $this->events->sent;
+        $steps = [];
+        for ($at = count($all) - 1; $at >= max(0, count($all) - self::LOOKED_AT); $at--) {
+            if ($all[$at]->isOnlyElsewhere()) {
+                continue;
+            }
+            $shown = $all[$at]->decoded();
+            $by = 'Stripe, by itself';
+            $step = 'by itself';
+            foreach ($this->deeds as $number => [$title, $from, $to]) {
+                if ($at >= $from && $at < $to) {
+                    [$by, $step] = [$title, "deed {$number}"];
+                }
+            }
+            $request = is_object($shown->request ?? null) ? $shown->request->id ?? null : null;
+            if ($step === 'by itself' && is_string($request)) {
+                [$by, $step] = ['Your app', $request];
+            }
+            $last = array_key_last($steps);
+            if ($last === null || $steps[$last]['step'] !== $step) {
+                if (count($steps) === self::STEPS) {
+                    break;
+                }
+                $last = count($steps);
+                $steps[$last] = ['step' => $step, 'by' => $by, 'events' => []];
+            }
+            $steps[$last]['events'][] = $shown;
+        }
+
+        $sent = [];
+        foreach ($this->webhooks->deliveries() as $delivery) {
+            $sent[$delivery->eventId()][] = $delivery;
+        }
+        $written = '';
+        foreach ($steps as $one) {
+            $written .= $this->step($one['by'], array_reverse($one['events']), $sent);
+        }
+
+        return $written === '' ? '<p class="soft">Nothing yet. Use your app, or skip some time, and it shows here.</p>' : "<ol class=\"feed\">{$written}</ol>";
+    }
+
+    /**
+     * @param  non-empty-list<stdClass>  $events  In order.
+     * @param  array<string, list<Delivery>>  $sent  By event.
+     */
+    private function step(string $by, array $events, array $sent): string
+    {
+        $types = array_map(fn (stdClass $event): string => Html::text((array) $event, 'type'), $events);
+        $hasInvoice = array_intersect($types, ['invoice.paid', 'invoice.payment_failed', 'invoice.payment_action_required']) !== [];
+        $lines = [];
+        $failed = 0;
+        $list = '';
+        foreach ($events as $at => $event) {
+            $shown = Library::named((array) json_decode((string) json_encode($event), true));
+            $id = Html::text($shown, 'id');
+            $bad = count(array_filter($sent[$id] ?? [], self::hasFailed(...)));
+            $failed += $bad;
+            $list .= '<li><a href="'.Html::e("{$this->path}/webhooks/{$id}").'"'.($bad > 0 ? ' class="bad"' : '').'>'.Html::e($types[$at]).'</a></li>';
+            if (! ($hasInvoice && str_starts_with($types[$at], 'payment_intent.')) && ($line = $this->news($shown)) !== null) {
+                $lines[$line] = '<li>'.Html::e($line).'</li>'; // Once, because the payment of an invoice has events of its own.
+            }
+        }
+        $first = ucfirst(self::words(str_replace('.', ' ', $types[0])));
+        $count = count($events);
+
+        return '<li><p class="by"><strong>'.Html::e($by).'</strong> <span>'.gmdate('j M, H:i', is_numeric($end = $events[$count - 1]->created ?? null) ? (int) $end : 0).'</span></p>'
+            .'<ul>'.($lines === [] ? '<li>'.Html::e($first).'</li>' : implode('', array_slice($lines, 0, 8)).(count($lines) > 8 ? '<li>and '.(count($lines) - 8).' more</li>' : '')).'</ul>'
+            .($failed === 0 ? '' : '<p><a class="bad" href="'.Html::e("{$this->path}/webhooks?show=failed").'">'.($failed === 1 ? '1 webhook failed' : "{$failed} webhooks failed").'</a></p>')
+            .'<details><summary>'.($count === 1 ? '1 event' : "{$count} events")."</summary><ul class=\"types\">{$list}</ul></details></li>";
+    }
+
+    /** @param  array<string, mixed>  $event */
+    private function news(array $event): ?string
+    {
+        $text = self::NEWS[Html::text($event, 'type')] ?? null;
+        if ($text === null) {
+            return null;
+        }
+        $object = Tree::map($event, 'data.object');
+        $amount = Html::text($object, 'object') === 'invoice' ? Html::number($object, 'amount_due') : Html::number($object, 'amount');
+        if ($amount === 0 && str_contains($text, '{amount}')) {
+            return null; // Such as the first invoice of a trial.
+        }
+        $customer = Html::text($object, 'object') === 'customer' ? $object : ($this->one('customer', Html::text($object, 'customer'))[0] ?? []);
+
+        return ucfirst(strtr($text, ['{who}' => $customer === [] ? 'a customer' : self::nameOf(Library::named($customer)), '{amount}' => Html::money($amount, Html::text($object, 'currency') ?: 'usd')]));
     }
 
     private function customers(): string
     {
         $subscriptions = [];
-        foreach ($this->all('subscription') as [$subscription]) {
-            $subscriptions[Html::text($subscription, 'customer')][] = self::words(Html::text($subscription, 'status'));
+        foreach ($this->all('subscription') as [$subscription, $account]) {
+            $subscriptions[Html::text($subscription, 'customer')][] = '<li>'.self::status(self::SUBSCRIPTION_STATUSES, Html::text($subscription, 'status')).' <span class="soft">'.Html::e($this->planOf($subscription, $account)).'</span></li>';
+        }
+        $rows = '';
+        $count = 0;
+        foreach ($this->all('customer') as [$customer, $account]) {
+            if (++$count > self::ROWS) {
+                break;
+            }
+            $id = Html::text($customer, 'id');
+            $card = $this->cardOf($customer, $account);
+            $email = Html::text($customer, 'email');
+            $rows .= '<tr><td><a class="whole" href="'.Html::e("{$this->path}/customers/{$id}").'">'.Html::e($name = self::nameOf($customer)).'</a>'.($email === '' || $email === $name ? '' : '<br><span class="soft">'.Html::e($email).'</span>').($account === null ? '' : '<br><span class="id">on '.Html::e($account).'</span>').'</td>'
+                .'<td><ul class="plain">'.(implode('', $subscriptions[$id] ?? []) ?: '<li class="soft">None</li>').'</ul></td>'
+                .'<td>'.($card === '' ? '<span class="soft">None</span>' : ($this->isDeclining($customer, $account) ? self::mark('bad', 'Always declined') : Html::e($card))).'</td></tr>';
         }
 
-        return $this->table('customer', ['Customer', 'Card', 'Subscriptions', 'Since'], fn (array $customer, ?string $account): array => [
-            $this->link('customers', $customer, self::nameOf($customer), $account),
-            Html::e($this->cardOf($customer, $account)),
-            Html::e(implode(', ', $subscriptions[Html::text($customer, 'id')] ?? []) ?: 'None'),
-            self::time(Html::number($customer, 'created')),
-        ], 'There are no customers yet. They appear here as soon as your application makes one.');
+        return $rows === '' ? self::nothing('No customers yet', 'They appear here as soon as your app makes one.') : self::framed(['Customer', 'Subscription', 'Card'], $rows, 'Customers').self::rest($count);
     }
 
     private function customer(string $id): ?string
@@ -204,17 +333,50 @@ final readonly class PanelScreen
         if ($customer === null) {
             return null;
         }
-        $isOf = fn (array $object): bool => Html::text($object, 'customer') === $id;
         $isDeclining = $this->isDeclining($customer, $account);
+        $card = $this->cardOf($customer, $account);
+        $email = Html::text($customer, 'email');
+        $subscriptions = '';
+        foreach ($this->all('subscription') as [$subscription, $on]) {
+            $subscriptions .= Html::text($subscription, 'customer') === $id ? $this->subscription($subscription, $on, Html::text($customer, 'test_clock') !== '') : '';
+        }
 
-        return '<h2>'.Html::e(self::nameOf($customer)).'</h2><div class="box"><dl>'.self::rows([
-            'ID' => $id, 'Email' => Html::text($customer, 'email'), 'Account' => (string) $account, 'Card' => $this->cardOf($customer, $account), 'Since' => self::time(Html::number($customer, 'created')),
-        ]).'</dl><div class="actions">'
-            .($isDeclining ? '' : $this->button('Decline their card from now on', 'break-card', ['id' => $id]))
-            .($isDeclining || Html::text($customer, 'invoice_settings.default_payment_method') === '' ? $this->button('Give them a card that works', 'mend-card', ['id' => $id]) : '').'</div></div>'
-            .'<h2>Subscriptions</h2>'.$this->subscriptions($isOf, 'This customer has no subscriptions.')
-            .'<h2>Payments</h2>'.$this->payments($isOf, 'This customer has made no payments.')
-            .$this->json($customer);
+        return '<header class="who"><h1>'.Html::e($name = self::nameOf($customer)).'</h1><p class="soft">'.($email === '' || $email === $name ? '' : Html::e($email).' · ').'<span class="id">'.Html::e($id.($account === null ? '' : " on {$account}")).'</span></p></header>'
+            .'<section class="box card"><div><h2>Their card</h2><p class="soft">'.($card === '' ? 'They have none yet. Choose one for them.' : Html::e($card).'. Counts for renewals and other later payments.').'</p></div><div class="switch" role="group" aria-label="Their card">'
+            .$this->button('Works', 'mend-card', ['id' => $id], isPressed: $card !== '' && ! $isDeclining).$this->button('Is declined', 'break-card', ['id' => $id], isPressed: $isDeclining).'</div></section>'
+            .'<h2>Subscriptions</h2>'.($subscriptions === '' ? '<p class="soft">None.</p>' : $subscriptions)
+            .'<h2>Payments</h2>'.($this->payments($id) ?? '<p class="soft">None.</p>').$this->json($customer);
+    }
+
+    /** @param  array<string, mixed>  $subscription */
+    private function subscription(array $subscription, ?string $account, bool $hasClock): string
+    {
+        $id = Html::text($subscription, 'id');
+        $status = Html::text($subscription, 'status');
+        $end = Html::number($subscription, 'items.data.0.current_period_end');
+        $isEnding = ($subscription['cancel_at_period_end'] ?? null) === true;
+        $isOver = in_array($status, ['canceled', 'incomplete_expired'], true);
+        $goesOn = in_array($status, ['active', 'trialing', 'past_due', 'unpaid'], true);
+        [$next, $verb] = match (true) {
+            $isEnding => ['end', 'Ends'],
+            $status === 'trialing' => ['end of the trial', 'Trial ends'],
+            default => ['renewal', 'Renews'],
+        };
+        $buttons = ($status === 'past_due' ? $this->button('Try the payment again', 'retry', ['id' => $id]) : '')
+            .($goesOn && ! $hasClock ? $this->button("Skip to the {$next}", 'reach', ['id' => $id]) : '')
+            .($isOver ? '' : $this->button('Cancel now', 'cancel', ['id' => $id], isQuiet: true));
+        $invoices = '';
+        foreach ($this->all('invoice') as [$invoice]) {
+            $url = Html::text($invoice, 'hosted_invoice_url');
+            if (Html::text($invoice, 'parent.subscription_details.subscription') === $id) {
+                $invoices .= '<li><span>'.gmdate('j M Y', Html::number($invoice, 'created')).'</span><span>'.Html::e(Html::money(Html::number($invoice, 'total'), Html::text($invoice, 'currency')).', '.self::words(Html::text($invoice, 'status'))).'</span>'.($url !== '' && Html::opens($url) ? '<a href="'.Html::e($url).'">Open</a>' : '').'</li>';
+            }
+        }
+
+        return '<section class="box"><div class="head"><h3>'.Html::e($this->planOf($subscription, $account)).'</h3>'.self::status(self::SUBSCRIPTION_STATUSES, $status).'</div>'
+            .'<p class="soft">'.($goesOn ? "{$verb} on ".gmdate('j M Y', $end).' · ' : '').'<span class="id">'.Html::e($id).'</span></p>'
+            .($buttons === '' ? '' : "<div class=\"actions\">{$buttons}</div>")
+            .($invoices === '' ? '' : "<details><summary>Invoices</summary><ul class=\"lines\">{$invoices}</ul></details>").$this->json($subscription).'</section>';
     }
 
     private function allPayments(): string
@@ -224,25 +386,53 @@ final readonly class PanelScreen
             if (Html::text($session, 'status') === 'open') {
                 $url = Html::text($session, 'url');
                 $id = Html::text($session, 'id');
-                $open .= '<tr><td><span class="id">'.Html::e($id).'</span></td><td>'.($session['amount_total'] === null ? 'Saves a card' : Html::e(Html::money(Html::number($session, 'amount_total'), Html::text($session, 'currency')))).'</td><td><div class="actions">'
-                    .($url !== '' && Html::opens($url) ? '<a class="button" href="'.Html::e($url).'">Open the page</a>' : '')
-                    .$this->button('Complete it', 'pay-session', ['id' => $id]).$this->button('Let it expire', 'expire-session', ['id' => $id]).'</div></td></tr>';
+                $open .= '<tr><td>'.(($session['amount_total'] ?? null) === null ? 'Saves a card' : Html::e(Html::money(Html::number($session, 'amount_total'), Html::text($session, 'currency')))).'<br><span class="id">'.Html::e(strlen($id) > 28 ? substr($id, 0, 27).'…' : $id).'</span></td><td><div class="actions">'
+                    .($url !== '' && Html::opens($url) ? '<a class="button" href="'.Html::e($url).'">Open</a>' : '')
+                    .$this->button('Complete', 'pay-session', ['id' => $id]).$this->button('Let expire', 'expire-session', ['id' => $id], isQuiet: true).'</div></td></tr>';
             }
         }
+        $payments = $this->payments() ?? ($open === '' ? self::nothing('No payments yet', 'They appear here as soon as your app starts one.') : '<p class="soft">None yet.</p>');
 
-        return ($open === '' ? '' : '<h2>Checkout pages that wait for the customer</h2>'.self::framed(['Session', 'Amount', ''], $open, 'Checkout pages').'<h2>Payments</h2>')
-            .$this->payments(fn (array $payment): bool => true, 'There are no payments yet.');
+        return ($open === '' ? '' : '<h2>Open Checkout pages</h2>'.self::framed(['Amount', ''], $open, 'Open Checkout pages').'<h2>Payments</h2>').$payments;
     }
 
-    /** @param  callable(array<string, mixed>): bool  $isShown */
-    private function payments(callable $isShown, string $nothing): string
+    /** @param  string|null  $of  The customer, or null for those of everybody. */
+    private function payments(?string $of = null): ?string
     {
-        return $this->table('payment_intent', ['Payment', 'Status', 'Customer', 'Made'], fn (array $payment, ?string $account): array => [
-            $this->link('payments', $payment, Html::money(Html::number($payment, 'amount'), Html::text($payment, 'currency')), $account),
-            self::status($this->statusOf($payment, $account), Html::text($payment, 'last_payment_error.decline_code') ?: Html::text($payment, 'last_payment_error.code')),
-            $this->customerOf($payment),
-            self::time(Html::number($payment, 'created')),
-        ], $nothing, $isShown);
+        $rows = '';
+        $count = 0;
+        foreach ($this->all('payment_intent') as [$payment, $account]) {
+            if ($of !== null && Html::text($payment, 'customer') !== $of) {
+                continue;
+            }
+            if (++$count > self::ROWS) {
+                break;
+            }
+            $id = Html::text($payment, 'id');
+            $customer = $this->one('customer', Html::text($payment, 'customer'))[0];
+            $rows .= '<tr><td><a class="whole" href="'.Html::e("{$this->path}/payments/{$id}").'">'.Html::e(Html::money(Html::number($payment, 'amount'), Html::text($payment, 'currency'))).'</a>'.($account === null ? '' : '<br><span class="id">on '.Html::e($account).'</span>').'</td>'
+                .($of !== null ? '' : '<td>'.($customer === null ? '<span class="soft">No customer</span>' : Html::e(self::nameOf($customer))).'</td>')
+                .'<td>'.$this->statusOf($payment, $account).$this->answers($payment).'</td><td class="soft">'.gmdate('j M, H:i', Html::number($payment, 'created')).'</td></tr>';
+        }
+
+        return $rows === '' ? null : self::framed($of !== null ? ['Amount', 'Status', 'When'] : ['Amount', 'Customer', 'Status', 'When'], $rows, 'Payments').self::rest($count);
+    }
+
+    /**
+     * The buttons of a payment that waits for somebody.
+     *
+     * @param  array<string, mixed>  $payment
+     */
+    private function answers(array $payment): string
+    {
+        $id = ['id' => Html::text($payment, 'id')];
+        $buttons = match (Html::text($payment, 'status')) {
+            'requires_action' => $this->button('Approve', 'approve', $id).$this->button('Refuse', 'refuse', $id),
+            'processing' => $this->button('Let it arrive', 'settle', $id).$this->button('Let it fail', 'fail-to-settle', $id),
+            default => '',
+        };
+
+        return $buttons === '' ? '' : "<div class=\"actions\">{$buttons}</div>";
     }
 
     private function payment(string $id): ?string
@@ -251,90 +441,59 @@ final readonly class PanelScreen
         if ($payment === null) {
             return null;
         }
-        $status = $this->statusOf($payment, $account);
+        $customer = Html::text($payment, 'customer');
+        $payer = $this->one('customer', $customer)[0];
         $charge = $this->one('charge', Html::text($payment, 'latest_charge'))[0] ?? [];
         $receipt = Html::text($charge, 'receipt_url');
-        $buttons = match ($status) {
-            'requires_action' => $this->button('Approve as the customer', 'approve', ['id' => $id]).$this->button('Refuse as the customer', 'refuse', ['id' => $id]),
-            'processing' => $this->button('Let the money arrive', 'settle', ['id' => $id]).$this->button('Let it fail', 'fail-to-settle', ['id' => $id]),
-            'succeeded' => $this->button('Refund it', 'refund', ['id' => $id]).$this->button('Dispute it as the customer', 'dispute', ['id' => $id]),
-            default => '',
-        }.($receipt !== '' && Html::opens($receipt) ? '<a class="button" href="'.Html::e($receipt).'">Receipt</a>' : '');
+        $isPaid = Html::text($payment, 'status') === 'succeeded' && ($charge['refunded'] ?? null) !== true && ($charge['disputed'] ?? null) !== true;
+        $buttons = ($isPaid ? $this->button('Refund', 'refund', ['id' => $id]).$this->button('Dispute as the customer', 'dispute', ['id' => $id]) : '')
+            .($receipt !== '' && Html::opens($receipt) ? '<a class="button" href="'.Html::e($receipt).'">Open the receipt</a>' : '');
 
-        return '<h2>'.Html::e(Html::money(Html::number($payment, 'amount'), Html::text($payment, 'currency'))).'</h2><div class="box"><dl>'.self::rows([
-            'ID' => $id, 'Status' => self::words($status), 'Problem' => Html::text($payment, 'last_payment_error.message'), 'Account' => (string) $account,
-            'Description' => Html::text($payment, 'description'), 'Made' => self::time(Html::number($payment, 'created')),
-        ]).'<div class="row"><dt>Customer</dt><dd>'.$this->customerOf($payment).'</dd></div></dl>'.($buttons === '' ? '' : "<div class=\"actions\">{$buttons}</div>").'</div>'.$this->json($payment);
+        return '<header class="who"><h1>'.Html::e(Html::money(Html::number($payment, 'amount'), Html::text($payment, 'currency'))).'</h1><p class="soft"><span class="id">'.Html::e($id.($account === null ? '' : " on {$account}")).'</span></p></header>'
+            .'<section class="box"><p>'.$this->statusOf($payment, $account).'</p>'.$this->answers($payment)
+            .($buttons === '' ? '' : "<div class=\"actions\">{$buttons}</div>")
+            .'<dl>'.self::rows(['Stripe said' => Html::text($payment, 'last_payment_error.message'), 'Description' => Html::text($payment, 'description'), 'When' => self::time(Html::number($payment, 'created'))])
+            .($payer === null ? '' : '<div class="row"><dt>Customer</dt><dd><a href="'.Html::e("{$this->path}/customers/{$customer}").'">'.Html::e(self::nameOf($payer)).'</a></dd></div>').'</dl></section>'.$this->json($payment);
     }
 
-    /** @param  (callable(array<string, mixed>): bool)|null  $isShown */
-    private function subscriptions(?callable $isShown = null, string $nothing = 'There are no subscriptions yet.'): string
+    private function events(string $type, bool $isFailed): string
     {
-        return $this->table('subscription', ['Subscription', 'Status', 'Customer', 'Period ends'], fn (array $subscription, ?string $account): array => [
-            $this->link('subscriptions', $subscription, $this->planOf($subscription, $account), $account),
-            self::status(Html::text($subscription, 'status'), self::isEnding($subscription) ? 'ends with its period' : ''),
-            $this->customerOf($subscription),
-            self::time(Html::number($subscription, 'items.data.0.current_period_end')),
-        ], $nothing, $isShown);
-    }
-
-    private function subscription(string $id): ?string
-    {
-        [$subscription, $account] = $this->one('subscription', $id);
-        if ($subscription === null) {
-            return null;
-        }
-        $status = Html::text($subscription, 'status');
-        $hidden = ['id' => $id];
-        $end = self::isEnding($subscription) ? $this->button('End it with its period', 'end', $hidden) : null;
-        $fail = $this->button('Renew it, but decline the card', 'fail-renewal', $hidden);
-        $buttons = match ($status) {
-            'trialing' => $end ?? $this->button('End the trial', 'end-trial', $hidden),
-            'active', 'unpaid' => $end ?? $this->button('Renew it', 'renew', $hidden).($status === 'active' ? $fail : ''),
-            'past_due' => $this->button('Try the payment again', 'retry', $hidden).($end ?? $this->button('Renew it', 'renew', $hidden)),
-            'incomplete' => $this->button('Let it expire', 'expire', $hidden),
-            default => '',
-        }.(in_array($status, ['canceled', 'incomplete_expired'], true) ? '' : $this->button('Cancel it now', 'cancel', $hidden));
-        $invoices = $this->table('invoice', ['Invoice', 'Status', 'Made', ''], fn (array $invoice): array => [
-            Html::e(Html::money(Html::number($invoice, 'total'), Html::text($invoice, 'currency'))).'<br><span class="id">'.Html::e(Html::text($invoice, 'id')).'</span>',
-            self::status(Html::text($invoice, 'status')),
-            self::time(Html::number($invoice, 'created')),
-            Html::opens($url = Html::text($invoice, 'hosted_invoice_url')) ? '<a href="'.Html::e($url).'">Open the page</a>' : '',
-        ], 'There are no invoices.', fn (array $invoice): bool => Html::text($invoice, 'parent.subscription_details.subscription') === $id);
-
-        return '<h2>'.Html::e($this->planOf($subscription, $account)).'</h2><div class="box"><dl>'.self::rows([
-            'ID' => $id, 'Status' => self::words($status).(self::isEnding($subscription) ? ', ends with its period' : ''), 'Account' => (string) $account,
-            'Period' => self::time(Html::number($subscription, 'items.data.0.current_period_start')).' to '.self::time(Html::number($subscription, 'items.data.0.current_period_end')),
-        ]).'<div class="row"><dt>Customer</dt><dd>'.$this->customerOf($subscription).'</dd></div></dl>'.($buttons === '' ? '' : "<div class=\"actions\">{$buttons}</div>").'</div><h2>Invoices</h2>'.$invoices.$this->json($subscription);
-    }
-
-    private function filter(string $type): string
-    {
-        $options = '';
-        foreach (array_unique(array_map(fn (WebhookEvent $event): string => $event->type, $this->shownEvents())) as $one) {
-            $options .= '<option>'.Html::e($one).'</option>';
-        }
-
-        return '<form class="line"><label class="first" for="type">Type</label><input id="type" name="type" list="types" value="'.Html::e($type).'" placeholder="Type, such as invoice.paid" autocomplete="off"><datalist id="types">'.$options.'</datalist><button>Filter</button>'.($type === '' ? '' : '<a class="button" href="?">Show all</a>').'</form>';
-    }
-
-    private function allEvents(string $type): string
-    {
-        $events = array_reverse(array_filter($this->shownEvents(), fn (WebhookEvent $event): bool => str_contains($event->type, $type)));
-        $results = [];
-        foreach ($this->webhooks->deliveries() as $delivery) {
-            $results[$delivery->eventId()][] = self::result($delivery);
+        $sent = [];
+        foreach ($this->webhooks->deliveries() as $number => $delivery) {
+            $sent[$delivery->eventId()][$number] = $delivery;
         }
         $rows = '';
-        foreach (array_slice($events, 0, self::ROWS) as $event) {
-            $shown = $event->decoded();
-            $id = is_string($shown->id ?? null) ? $shown->id : '';
-            $object = is_object($shown->data ?? null) && is_object($shown->data->object ?? null) ? $shown->data->object->id ?? null : null;
-            $rows .= '<tr><td><a href="'.Html::e("{$this->path}/events/{$id}").'">'.Html::e($event->type).'</a>'.($event->account === null ? '' : '<br><span class="id">on '.Html::e($event->account).'</span>').'</td><td><span class="id">'.Html::e(is_string($object) ? $object : '').'</span></td><td>'
-                .(implode('<br>', $results[$id] ?? []) ?: '<span class="soft">Not sent</span>').'</td><td>'.self::time(is_numeric($shown->created ?? null) ? (int) $shown->created : 0).'</td></tr>';
+        $count = 0;
+        $failed = count(array_filter($this->webhooks->deliveries(), self::hasFailed(...)));
+        foreach (array_reverse($this->shownEvents()) as $event) {
+            if ($type !== '' && ! str_contains($event->type, $type)) {
+                continue;
+            }
+            $shown = Library::named((array) json_decode($event->payload, true));
+            $of = $sent[Html::text($shown, 'id')] ?? [];
+            $bad = array_filter($of, self::hasFailed(...));
+            if ($isFailed && $bad === []) {
+                continue;
+            }
+            if (++$count > self::ROWS) {
+                break;
+            }
+            $results = implode('', array_map(fn (Delivery $delivery): string => '<li>'.self::result($delivery).'</li>', $of));
+            $again = implode('', array_map(fn (int $number): string => $this->button('Send again', 'send-again', ['number' => $number]), array_keys($bad)));
+            $rows .= '<tr><td><a class="whole" href="'.Html::e("{$this->path}/webhooks/".Html::text($shown, 'id')).'">'.Html::e($event->type).'</a>'.(($news = $this->news($shown)) === null ? '' : '<br><span class="soft">'.Html::e($news).'</span>').'</td>'
+                .'<td><ul class="plain">'.($results ?: '<li class="soft">Not sent</li>').'</ul>'.($again === '' ? '' : "<div class=\"actions\">{$again}</div>").'</td><td class="soft">'.gmdate('j M, H:i', Html::number($shown, 'created')).'</td></tr>';
         }
+        $here = Html::e("{$this->path}/webhooks");
+        $filter = '<div class="filter"><nav aria-label="Which webhooks"><a href="'.$here.'"'.($isFailed ? '' : ' aria-current="true"').'>All</a><a href="'.$here.'?show=failed"'.($isFailed ? ' aria-current="true"' : '').">Failed ({$failed})</a></nav>"
+            .'<form><input name="type" type="search" aria-label="Type of event" value="'.Html::e($type).'" placeholder="Find a type, such as invoice.paid" autocomplete="off"><button>Find</button></form>'
+            .($failed > 1 ? $this->button('Send all failed again', 'send-failed') : '').'</div>';
 
-        return $rows === '' ? self::nothing($type === '' ? 'Nothing has happened yet.' : 'There is no such event.') : self::framed(['Event', 'About', 'Webhook', 'When'], $rows, 'Events').self::rest(count($events));
+        return $filter.match (true) {
+            $rows !== '' => self::framed(['Event', 'What your app answered', 'When'], $rows, 'Webhooks').self::rest($count),
+            $isFailed => self::nothing('No webhook has failed', 'Your app took everything that was sent to it.'),
+            $type !== '' => self::nothing('There is no such event', 'Try a part of its type, such as invoice.'),
+            default => self::nothing('No events yet', 'Every change in this Stripe makes one. They appear here, also when nobody gets them.'),
+        };
     }
 
     private function event(string $id): ?string
@@ -344,9 +503,21 @@ final readonly class PanelScreen
             if (($shown->id ?? null) !== $id) {
                 continue;
             }
-            $sent = array_filter($this->webhooks->deliveries(), fn (Delivery $delivery): bool => $delivery->eventId() === $id);
+            $news = $this->news(Library::named((array) json_decode($event->payload, true)));
+            $sent = '';
+            foreach ($this->webhooks->deliveries() as $number => $delivery) {
+                if ($delivery->eventId() !== $id) {
+                    continue;
+                }
+                $said = $delivery->body();
+                $isCut = mb_strlen($said, 'UTF-8') > self::MOST_LETTERS;
+                $sent .= '<section class="box"><div class="head"><h2>'.Html::e($delivery->url).'</h2>'.self::result($delivery).'</div>'
+                    .($said === '' ? '' : '<p class="soft">Your app answered:</p><pre>'.Html::e($isCut ? mb_substr($said, 0, self::MOST_LETTERS, 'UTF-8') : $said).($isCut ? "\n…" : '').'</pre>')
+                    .($delivery->isOver && ! $delivery->isQuestion() ? '<div class="actions">'.$this->button('Send again', 'send-again', ['number' => $number]).'<span class="soft">Sent '.($delivery->attempts === 1 ? 'once' : "{$delivery->attempts} times").'</span></div>' : '').'</section>';
+            }
 
-            return '<h2>'.Html::e($event->type).'</h2>'.($sent === [] ? self::nothing('This event went to no webhook address.') : $this->sent($sent)).'<h2>What it says</h2>'.self::code($shown);
+            return '<header class="who"><h1>'.Html::e($event->type).'</h1><p class="soft">'.($news === null ? '' : Html::e($news).' · ').'<span class="id">'.Html::e($id).'</span></p></header>'
+                .($sent === '' ? '<p class="soft">This event was not sent to your app.</p>' : $sent).'<h2>What it says</h2>'.self::code($shown);
         }
 
         return null;
@@ -354,53 +525,18 @@ final readonly class PanelScreen
 
     private function destinations(): string
     {
-        $all = array_map(fn (string $url): string => '<li>'.Html::e($url).' <span class="soft">gets every event</span></li>', $this->webhooks->addresses());
+        $all = array_map(fn (string $url): string => '<li><strong>'.Html::e($url).'</strong> <span class="soft">every event</span></li>', $this->webhooks->addresses());
         foreach (['webhook_endpoint' => 'url', 'v2.core.event_destination' => 'webhook_endpoint.url'] as $kind => $field) {
             foreach ($this->library->everywhere($kind) as $endpoint) {
-                $all[] = '<li>'.Html::e(Html::text($endpoint->values, $field)).' <span class="soft">made through the API, '.Html::e((string) $endpoint->text('status')).'</span></li>';
+                $all[] = '<li><strong>'.Html::e(Html::text($endpoint->values, $field)).'</strong> <span class="soft">made through the API, '.Html::e((string) $endpoint->text('status')).'</span></li>';
             }
         }
+        $form = '<form method="post" class="line">'.$this->token().'<div class="field"><label for="url">Address of your app</label><input id="url" name="url" type="url" placeholder="http://localhost:3000/stripe/webhook" required></div>'
+            .'<div class="field"><label for="secret">Signing secret</label><input id="secret" name="secret" value="whsec_test" autocomplete="off" required></div><button name="do" value="forward">Send webhooks here</button></form>';
 
-        return '<section class="box"><h2>Where webhooks go</h2>'.($all === [] ? '<p>Nowhere yet. Give the address of your application, and events from now on go there.</p>' : '<ul>'.implode('', $all).'</ul>')
-            .'<form method="post" class="line">'.$this->token().'<div class="field"><label for="url">Address</label><input id="url" name="url" type="url" placeholder="http://localhost:3000/stripe/webhook" required></div>'
-            .'<div class="field"><label for="secret">Signing secret</label><input id="secret" name="secret" value="whsec_test" autocomplete="off" required></div><button name="do" value="forward">Send events here</button></form></section>';
-    }
-
-    private function allWebhooks(): string
-    {
-        $all = $this->webhooks->deliveries();
-        if ($all === []) {
-            return self::nothing('No webhook was sent yet.');
-        }
-        $hasFailed = array_filter($all, fn (Delivery $delivery): bool => $delivery->isOver && ! $delivery->isDelivered()) !== [];
-
-        return ($hasFailed ? '<div class="actions">'.$this->button('Send all that failed again', 'send-failed').'</div>' : '').$this->sent(array_slice(array_reverse($all, true), 0, self::ROWS, true)).self::rest(count($all));
-    }
-
-    /** @param  array<int, Delivery>  $deliveries  By their number. */
-    private function sent(array $deliveries): string
-    {
-        $rows = '';
-        foreach ($deliveries as $number => $delivery) {
-            $rows .= '<tr><td><a href="'.Html::e("{$this->path}/webhooks/{$number}").'">'.Html::e($delivery->event->type).'</a></td><td>'.Html::e($delivery->url).'</td><td>'.self::result($delivery).'</td><td>'.$delivery->attempts.'</td><td>'
-                .($delivery->isOver && ! $delivery->isQuestion() ? $this->button('Send again', 'send-again', ['number' => $number]) : '').'</td></tr>';
-        }
-
-        return self::framed(['Event', 'Address', 'Answer', 'Attempts', ''], $rows, 'Webhooks');
-    }
-
-    private function webhook(int $number): ?string
-    {
-        $delivery = $this->webhooks->deliveries()[$number] ?? null;
-        if ($delivery === null) {
-            return null;
-        }
-        $said = $delivery->body();
-        $isCut = mb_strlen($said, 'UTF-8') > self::MOST_LETTERS;
-
-        return '<h2>'.Html::e($delivery->event->type).'</h2>'.$this->sent([$number => $delivery])
-            .'<h2>What your application answered</h2>'.($said === '' ? self::nothing('Nothing.') : '<pre class="box">'.Html::e($isCut ? mb_substr($said, 0, self::MOST_LETTERS, 'UTF-8') : $said).($isCut ? "\n…" : '').'</pre>')
-            .'<h2>What was sent</h2>'.self::code($delivery->event->decoded());
+        return '<section class="box to">'.($all === []
+            ? '<h2>Where is your app?</h2><p class="soft">Webhooks go nowhere yet. Those from now on go to the address that you give.</p>'.$form
+            : '<h2>Webhooks go to</h2><ul class="plain">'.implode('', $all).'</ul><details><summary>Add an address</summary>'.$form.'</details>').'</section>';
     }
 
     /** @return list<WebhookEvent> */
@@ -413,30 +549,38 @@ final readonly class PanelScreen
     {
         $this->fake->timePasses($time);
 
-        return ucfirst(str_starts_with($time, '1 ') ? rtrim($time, 's').' has passed.' : "{$time} have passed.");
+        return self::SKIPS[$time][1] ?? "{$time} later";
+    }
+
+    /** Goes on until a period of a subscription is over and its payment is made, for everything alike. */
+    private function reach(string $id): string
+    {
+        [$subscription] = $this->one('subscription', $id);
+        $left = Html::number($subscription, 'items.data.0.current_period_end') - Clock::now();
+        if ($subscription === null || $left <= 0) {
+            throw new StripeFakeException('This subscription has no next step to go to.');
+        }
+        $this->fake->timePasses(((int) ceil($left / 3600) + 2).' hours');
+
+        return ceil($left / 86400).' days later';
     }
 
     private function plan(string $outcome): string
     {
-        if (! isset(self::PAYMENTS[$outcome])) {
+        if ($outcome !== '' && ! isset(self::PAYMENTS[$outcome])) {
             throw new StripeFakeException('Choose how the next payment ends.');
         }
+        $this->payments->forget();
         $next = $this->fake->nextConfirmation();
         match ($outcome) {
+            '' => null,
             'requiresAction' => $next->requiresAction(),
             'staysProcessing' => $next->staysProcessing(),
             'succeedsButLosesResponse' => $next->succeedsButLosesResponse(),
             default => $next->declines(explode(' ', $outcome)[1]),
         };
 
-        return 'Planned. Now make a payment in your application.';
-    }
-
-    private function unplan(): string
-    {
-        $this->payments->forget();
-
-        return 'The next payment ends as its card says.';
+        return $outcome === '' ? 'The next payment goes by its card' : 'Set. Now pay in your app';
     }
 
     /** The customer pays with another card from now on, also for subscriptions that have a card of their own. */
@@ -452,12 +596,7 @@ final readonly class PanelScreen
             }
         }
 
-        return $done;
-    }
-
-    private function call(string $endpoint, string $kind, string $id): void
-    {
-        $this->inside->call($endpoint, [], $this->accountOf($kind, $id), ApiVersion::newest(), $id);
+        return sprintf($done, self::nameOf($this->one('customer', $customer)[0] ?? []));
     }
 
     private function accountOf(string $kind, string $id): ?string
@@ -504,28 +643,6 @@ final readonly class PanelScreen
         return is_array($plain) ? Library::named($plain) : [];
     }
 
-    /**
-     * @param  list<string>  $titles
-     * @param  callable(array<string, mixed>, string|null): list<string>  $row  Its cells, whose texts were escaped.
-     * @param  (callable(array<string, mixed>): bool)|null  $isShown
-     */
-    private function table(string $kind, array $titles, callable $row, string $nothing, ?callable $isShown = null): string
-    {
-        $rows = '';
-        $count = 0;
-        foreach ($this->all($kind) as [$object, $account]) {
-            if ($isShown !== null && ! $isShown($object)) {
-                continue;
-            }
-            if (++$count > self::ROWS) {
-                break;
-            }
-            $rows .= '<tr><td>'.implode('</td><td>', $row($object, $account)).'</td></tr>';
-        }
-
-        return $rows === '' ? self::nothing($nothing) : self::framed($titles, $rows, $titles[0].'s').self::rest($count);
-    }
-
     /** @param  list<string>  $titles */
     private static function framed(array $titles, string $rows, string $name): string
     {
@@ -539,26 +656,9 @@ final readonly class PanelScreen
         return $count > self::ROWS ? '<p class="soft">Only the newest '.self::ROWS.' are shown.</p>' : '';
     }
 
-    private static function nothing(string $text): string
+    private static function nothing(string $title, string $text): string
     {
-        return '<p class="box">'.Html::e($text).'</p>';
-    }
-
-    /** @param  array<string, mixed>  $object */
-    private function link(string $tab, array $object, string $text, ?string $account): string
-    {
-        $id = Html::text($object, 'id');
-
-        return '<a href="'.Html::e("{$this->path}/{$tab}/{$id}").'">'.Html::e($text).'</a><br><span class="id">'.Html::e($id.($account === null ? '' : " on {$account}")).'</span>';
-    }
-
-    /** @param  array<string, mixed>  $object */
-    private function customerOf(array $object): string
-    {
-        $id = Html::text($object, 'customer');
-        $customer = $this->one('customer', $id)[0];
-
-        return $customer === null ? Html::e($id === '' ? 'None' : "{$id} (deleted)") : '<a href="'.Html::e("{$this->path}/customers/{$id}").'">'.Html::e(self::nameOf($customer)).'</a>';
+        return '<div class="nothing"><h2>'.Html::e($title).'</h2><p>'.Html::e($text).'</p></div>';
     }
 
     /** @param  array<string, mixed>  $customer */
@@ -576,18 +676,19 @@ final readonly class PanelScreen
         return $card instanceof PaymentMethod && $card->testCard === self::DECLINING;
     }
 
-    /** @param  array<string, mixed>  $customer */
+    /**
+     * The card that later payments use.
+     *
+     * @param  array<string, mixed>  $customer
+     */
     private function cardOf(array $customer, ?string $account): string
     {
         $id = Html::text($customer, 'invoice_settings.default_payment_method') ?: Html::text($customer, 'default_source');
         $card = $id === '' ? null : $this->library->find('payment_method', $id, $account);
-        if ($card === null) {
-            return 'No default card';
-        }
-        $shown = $this->plain($card);
+        $shown = $card === null ? [] : $this->plain($card);
         $last4 = Html::text($shown, 'card.last4');
 
-        return ($last4 === '' ? self::words(Html::text($shown, 'type')) : Html::text($shown, 'card.brand')." {$last4}").($this->isDeclining($customer, $account) ? ', always declined' : '');
+        return $last4 === '' ? self::words(Html::text($shown, 'type')) : ucfirst(Html::text($shown, 'card.brand'))." {$last4}";
     }
 
     /** @param  array<string, mixed>  $subscription */
@@ -601,12 +702,6 @@ final readonly class PanelScreen
         return trim("{$name}, {$amount}", ', ') ?: Html::text($subscription, 'id');
     }
 
-    /** @param  array<string, mixed>  $subscription */
-    private static function isEnding(array $subscription): bool
-    {
-        return ($subscription['cancel_at_period_end'] ?? null) === true;
-    }
-
     /**
      * A payment stays "succeeded" at Stripe when the money goes back.
      *
@@ -616,13 +711,20 @@ final readonly class PanelScreen
     {
         $found = $this->library->find('charge', Html::text($payment, 'latest_charge'), $account);
         $charge = $found === null ? [] : $this->plain($found);
+        $status = Html::text($payment, 'status');
+        $why = Html::text($payment, 'last_payment_error.decline_code') ?: Html::text($payment, 'last_payment_error.code');
 
         return match (true) {
-            Html::text($payment, 'status') !== 'succeeded' => Html::text($payment, 'status'),
-            ($charge['disputed'] ?? null) === true => 'disputed',
-            ($charge['refunded'] ?? null) === true => 'refunded',
-            default => 'succeeded',
+            $status === 'requires_payment_method' && $why !== '' => self::mark('bad', 'Failed: '.self::words($why), $status),
+            $status === 'succeeded' && ($charge['disputed'] ?? null) === true => self::status(self::PAYMENT_STATUSES, 'disputed'),
+            $status === 'succeeded' && ($charge['refunded'] ?? null) === true => self::status(self::PAYMENT_STATUSES, 'refunded'),
+            default => self::status(self::PAYMENT_STATUSES, $status),
         };
+    }
+
+    private static function hasFailed(Delivery $delivery): bool
+    {
+        return $delivery->isOver && ! $delivery->isDelivered();
     }
 
     private static function result(Delivery $delivery): string
@@ -630,21 +732,24 @@ final readonly class PanelScreen
         $shown = $delivery->toArray();
 
         return match (true) {
-            ! $delivery->isOver => '<span class="soft">On its way</span>',
-            $delivery->isDelivered() => '<span class="good">Taken, '.Html::text($shown, 'status').'</span>',
-            default => '<span class="bad">Failed: '.Html::e(Html::text($shown, 'error') ?: Html::text($shown, 'status')).'</span>',
+            ! $delivery->isOver => self::mark('wait', 'On its way'),
+            $delivery->isDelivered() => self::mark('good', 'OK ('.Html::text($shown, 'status').')'),
+            default => self::mark('bad', 'Failed: '.(Html::text($shown, 'error') ?: 'error '.Html::text($shown, 'status'))),
         };
     }
 
-    private static function status(string $status, string $more = ''): string
+    /** @param  array<string, array{string, string}>  $texts */
+    private static function status(array $texts, string $status): string
     {
-        $kind = match ($status) {
-            'succeeded', 'active', 'trialing', 'paid' => 'good',
-            'requires_payment_method', 'past_due', 'unpaid', 'incomplete', 'incomplete_expired', 'disputed', 'uncollectible' => 'bad',
-            default => 'soft',
-        };
+        [$text, $kind] = $texts[$status] ?? [ucfirst(self::words($status)), 'soft'];
 
-        return "<span class=\"{$kind}\">".Html::e(ucfirst(self::words($status))).'</span>'.($more === '' ? '' : '<br><span class="soft">'.Html::e(self::words($more)).'</span>');
+        return self::mark($kind, $text, $status);
+    }
+
+    /** @param  string  $raw  What the API calls it. */
+    private static function mark(string $kind, string $text, string $raw = ''): string
+    {
+        return "<span class=\"mark {$kind}\"".($raw === '' ? '' : ' title="'.Html::e($raw).'"').'>'.Html::e($text).'</span>';
     }
 
     private static function words(string $name): string
@@ -654,7 +759,7 @@ final readonly class PanelScreen
 
     private static function time(int $time): string
     {
-        return $time === 0 ? '' : gmdate('j M Y, H:i', $time).' UTC';
+        return gmdate('j M Y, H:i', $time).' UTC';
     }
 
     /** @param  array<string, string>  $rows */
@@ -671,18 +776,21 @@ final readonly class PanelScreen
     /** @param  array<string, mixed>  $object */
     private function json(array $object): string
     {
-        return '<details><summary>Everything about it, as JSON</summary>'.self::code($object).'</details>';
+        return '<details><summary>As JSON</summary>'.self::code($object).'</details>';
     }
 
     private static function code(mixed $value): string
     {
-        return '<pre class="box">'.Html::e((string) json_encode($value, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)).'</pre>';
+        return '<pre>'.Html::e((string) json_encode($value, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)).'</pre>';
     }
 
-    /** @param  array<array-key, mixed>  $hidden */
-    private function button(string $text, string $do, array $hidden = []): string
+    /**
+     * @param  array<array-key, mixed>  $hidden
+     * @param  bool|null  $isPressed  For one of several to choose from.
+     */
+    private function button(string $text, string $do, array $hidden = [], ?bool $isPressed = null, bool $isQuiet = false, string $label = ''): string
     {
-        return Html::button($text, $do, $hidden + ['token' => $this->token]);
+        return '<form method="post">'.Html::hidden($hidden + ['token' => $this->token]).'<button name="do" value="'.$do.'"'.($isPressed === null ? '' : ' aria-pressed="'.($isPressed ? 'true' : 'false').'"').($isQuiet ? ' class="quiet"' : '').($label === '' ? '' : ' aria-label="'.Html::e($label).'" title="'.Html::e($label).'"').'>'.Html::e($text).'</button></form>';
     }
 
     private function token(): string
@@ -696,17 +804,5 @@ final readonly class PanelScreen
         $do();
 
         return $told;
-    }
-
-    /** @param  list<string>  $types */
-    private static function told(array $types): string
-    {
-        $counted = [];
-        foreach (array_count_values($types) as $type => $times) {
-            $counted[] = $times === 1 ? $type : "{$type} ({$times} times)";
-        }
-        $rest = count($counted) - 12;
-
-        return $counted === [] ? '' : ' Events: '.implode(', ', array_slice($counted, 0, 12)).($rest > 0 ? " and {$rest} other types" : '').'.';
     }
 }

@@ -44,7 +44,7 @@ function deliverAll(Server $server, int $status, string $body = ''): int
 it('says how to begin, and opens the Stripe of the only key', function () {
     $server = new Server;
     expect(browse($server, '/')->headers['Location'])->toBe(Panel::PATH)
-        ->and(browse($server, Panel::PATH)->body)->toContain('Nothing has happened yet')->toContain('http://127.0.0.1:12111/v1/customers');
+        ->and(browse($server, Panel::PATH)->body)->toContain('Waiting for your app')->toContain('http://127.0.0.1:12111</pre>');
 
     stripeApi($server, 'POST', '/v1/customers', ['name' => 'Ada <b>']);
     expect(browse($server, Panel::PATH)->headers['Location'])->toBe(panelPath())
@@ -53,6 +53,19 @@ it('says how to begin, and opens the Stripe of the only key', function () {
     $server->answer(new Request('GET', '/v1/customers', ['authorization' => 'Bearer sk_test_51'.str_repeat('Secret', 15)]));
     expect(browse($server, Panel::PATH)->body)->toContain('sk_test_page')->toContain('sk_test_51Se…cret')->not->toContain('SecretSecret')
         ->and(browse($server, Panel::PATH.'/0123456789ab')->status)->toBe(404);
+});
+
+it('makes an example for who has no application at hand', function () {
+    $server = new Server;
+    expect(browse($server, Panel::PATH, ['do' => 'example'])->status)->toBe(403)
+        ->and(browse($server, Panel::PATH)->body)->toContain('Waiting for your app');
+    preg_match('/name="token" value="(\w+)"/', browse($server, Panel::PATH)->body, $token);
+
+    foreach ([1, 2] as $time) {
+        $home = browse($server, Panel::PATH, ['do' => 'example', 'token' => $token[1]])->headers['Location'];
+        expect(substr_count(browse($server, $home)->body, 'class="whole"'))->toBe(2);
+    }
+    expect(browse($server, $home)->body)->toContain('Ada Lovelace')->toContain('Pro, £12.00 per month')->toContain('Made an example');
 });
 
 it('does nothing for the page of another website', function (array $form) {
@@ -72,21 +85,22 @@ it('leaves no trace of looking', function () {
     $steps = fn (array $steps): mixed => json_decode($server->answer(new Request('POST', '/_fake', ['authorization' => 'Bearer sk_test_pages'], json_encode($steps)))->body)->result;
     $steps([['nextRequest'], ['isRateLimited']]);
     $before = count($steps([['requests']]));
-    foreach (['', '/payments', '/subscriptions', "/subscriptions/{$subscription->id}", "/customers/{$subscription->customer}", '/events', '/webhooks'] as $page) {
+    foreach (['', '/payments', "/customers/{$subscription->customer}", '/webhooks', '/webhooks?show=failed'] as $page) {
         expect(browse($server, panelPath($page))->status)->toBe(200);
     }
 
     expect($steps([['requests']]))->toHaveCount($before);
 });
 
-it('lets a month pass, and says what happened', function () {
+it('skips a month, and says what happened', function () {
     $server = new Server;
     subscriber($server);
 
+    expect(browse($server, panelPath())->body)->toContain('<strong>Your app</strong>');
     $page = press($server, ['do' => 'pass', 'amount' => '32', 'unit' => 'days']);
-    expect($page)->toContain('32 days have passed. Events:')->toContain('invoice.paid')
+    expect($page)->toMatch('/role="status">1 month \(32 days\) later\. \d+ events\./')->toContain('<strong>1 month (32 days) later</strong>')->toContain('paid $20.00</li>')->toContain('invoice.paid')
         ->and(fromStripe($server, '/v1/invoices')->data)->toHaveCount(2)
-        ->and(browse($server, panelPath())->body)->not->toContain('have passed')
+        ->and(browse($server, panelPath())->body)->not->toContain('role="status">1 month')
         ->and(press($server, ['do' => 'pass', 'amount' => '0', 'unit' => 'days']))->toContain('is not a length of time')->toContain('role="alert"');
 });
 
@@ -94,10 +108,10 @@ it('keeps what a button said for the page itself, and not for its next look', fu
     $server = new Server;
     subscriber($server);
     preg_match('/name="token" value="(\w+)"/', browse($server, panelPath())->body, $token);
-    browse($server, panelPath(), ['do' => 'pass', 'amount' => '1', 'unit' => 'days', 'token' => $token[1]]);
+    browse($server, panelPath(), ['do' => 'pass', 'amount' => '1', 'unit' => 'day', 'token' => $token[1]]);
     $server->answer(new Request('GET', panelPath(), [Panel::LOOKS => '1']));
 
-    expect(browse($server, panelPath())->body)->toContain('1 day has passed.');
+    expect(browse($server, panelPath())->body)->toContain('role="status">1 day later.');
 });
 
 it('plans how the next payment ends, and takes it back', function () {
@@ -105,18 +119,18 @@ it('plans how the next payment ends, and takes it back', function () {
     $pay = fn (): Answer => $server->answer(new Request('POST', '/v1/payment_intents', ['authorization' => 'Bearer sk_test_pages'], 'amount=500&currency=gbp&payment_method=pm_card_visa&confirm=true&return_url=https://shop.example'));
     $pay();
 
-    expect(press($server, ['do' => 'plan', 'outcome' => 'declines insufficient_funds']))->toContain('<li>Is declined: too little money</li>')->not->toContain('What this Stripe could not do')
+    expect(press($server, ['do' => 'plan', 'outcome' => 'declines insufficient_funds']))->toContain('selected>Declined: too little money</option>')->not->toContain('could not answer')
         ->and(json_decode($pay()->body)->error->decline_code)->toBe('insufficient_funds')
         ->and($pay()->status)->toBe(200);
-    foreach (['requiresAction' => 'Asks the customer to authenticate', 'staysProcessing' => 'Takes days to arrive', 'succeedsButLosesResponse' => 'Works, but your application gets no answer'] as $outcome => $text) {
-        expect(press($server, ['do' => 'plan', 'outcome' => $outcome]))->toContain("<li>{$text}</li>");
+    foreach (['requiresAction' => 'Customer must approve it', 'staysProcessing' => 'Takes days to arrive', 'succeedsButLosesResponse' => 'Works, but your app gets no answer'] as $outcome => $text) {
+        expect(press($server, ['do' => 'plan', 'outcome' => $outcome]))->toContain("selected>{$text}</option>")->toContain('For one payment');
     }
-    expect(press($server, ['do' => 'unplan']))->not->toContain('<li>')
+    expect(press($server, ['do' => 'plan', 'outcome' => '']))->toContain('Choose here to see it fail')
         ->and($pay()->status)->toBe(200)
         ->and(press($server, ['do' => 'plan', 'outcome' => 'nonsense']))->toContain('Choose how the next payment ends.');
 });
 
-it('declines every payment of a customer, until they have a card that works', function () {
+it('declines every payment of a customer, until their card works again', function () {
     $server = new Server;
     $subscription = subscriber($server);
     $own = stripeApi($server, 'POST', '/v1/payment_methods/pm_card_mastercard/attach', ['customer' => $subscription->customer]);
@@ -124,33 +138,38 @@ it('declines every payment of a customer, until they have a card that works', fu
     $status = fn (): string => fromStripe($server, "/v1/subscriptions/{$subscription->id}")->status;
     $page = "/customers/{$subscription->customer}";
 
-    expect(press($server, ['do' => 'break-card', 'id' => $subscription->customer], $page))->toContain('always declined')->toContain('Give them a card that works');
+    expect(press($server, ['do' => 'break-card', 'id' => $subscription->customer], $page))->toContain('are declined from now on')->toContain('value="break-card" aria-pressed="true"')
+        ->and(browse($server, panelPath())->body)->toContain('Always declined');
     press($server, ['do' => 'pass', 'amount' => '32', 'unit' => 'days']);
-    expect($status())->toBe('past_due');
-    press($server, ['do' => 'mend-card', 'id' => $subscription->customer], $page);
-    press($server, ['do' => 'retry', 'id' => $subscription->id], "/subscriptions/{$subscription->id}");
+    expect($status())->toBe('past_due')
+        ->and(browse($server, panelPath($page))->body)->toContain('Payment failed')->toContain('Try the payment again')
+        ->and(press($server, ['do' => 'mend-card', 'id' => $subscription->customer], $page))->toContain('value="mend-card" aria-pressed="true"');
+    press($server, ['do' => 'retry', 'id' => $subscription->id], $page);
     expect($status())->toBe('active');
 });
 
-it('moves a subscription', function () {
+it('goes to the next step of a subscription, and cancels it', function () {
     $server = new Server;
-    $id = subscriber($server)->id;
-    $page = "/subscriptions/{$id}";
+    $first = subscriber($server);
+    $id = $first->id;
+    $page = "/customers/{$first->customer}";
 
-    expect(browse($server, panelPath($page))->body)->toContain('Pro, $20.00 per month')->toContain('Renew it')
-        ->and(press($server, ['do' => 'renew', 'id' => $id], $page))->toContain('invoice.paid')
-        ->and(press($server, ['do' => 'fail-renewal', 'id' => $id], $page))->toContain('Try the payment again')
-        ->and(press($server, ['do' => 'end', 'id' => $id], $page))->toContain('is not set to end')
-        ->and(press($server, ['do' => 'cancel', 'id' => $id], $page))->toContain('customer.subscription.deleted')->not->toContain('Cancel it now')
+    expect(browse($server, panelPath($page))->body)->toContain('Pro, $20.00 per month')->toContain('Skip to the renewal')
+        ->and(press($server, ['do' => 'reach', 'id' => $id], $page))->toContain('days later')->toContain('invoice.paid')
+        ->and(fromStripe($server, '/v1/invoices')->data)->toHaveCount(2)
+        ->and(press($server, ['do' => 'cancel', 'id' => $id], $page))->toContain('customer.subscription.deleted')->not->toContain('Cancel now')
         ->and(press($server, ['do' => 'cancel', 'id' => 'sub_other'], $page))->toContain('This Stripe has no sub_other.')
+        ->and(press($server, ['do' => 'reach', 'id' => 'sub_other'], $page))->toContain('no next step')
         ->and(press($server, ['do' => 'explode'], $page))->toContain('no such button');
 
-    $first = fromStripe($server, "/v1/subscriptions/{$id}");
     $trial = stripeApi($server, 'POST', '/v1/subscriptions', ['customer' => $first->customer, 'items' => [['price' => $first->items->data[0]->price->id]], 'trial_period_days' => 7]);
-    expect(press($server, ['do' => 'end-trial', 'id' => $trial->id], "/subscriptions/{$trial->id}"))->toContain('The trial is over.');
+    expect(browse($server, panelPath($page))->body)->toContain('Skip to the end of the trial');
+    press($server, ['do' => 'reach', 'id' => $trial->id], $page);
+    expect(fromStripe($server, "/v1/subscriptions/{$trial->id}")->status)->toBe('active');
     stripeApi($server, 'POST', "/v1/subscriptions/{$trial->id}", ['cancel_at_period_end' => 'true']);
-    expect(browse($server, panelPath("/subscriptions/{$trial->id}"))->body)->toContain('End it with its period')->not->toContain('Renew it')
-        ->and(press($server, ['do' => 'end', 'id' => $trial->id], "/subscriptions/{$trial->id}"))->toContain('has ended');
+    expect(browse($server, panelPath($page))->body)->toContain('Skip to the end<')->not->toContain('Skip to the renewal');
+    press($server, ['do' => 'reach', 'id' => $trial->id], $page);
+    expect(fromStripe($server, "/v1/subscriptions/{$trial->id}")->status)->toBe('canceled');
 });
 
 it('approves, refunds and disputes a payment, also on a connected account', function () {
@@ -160,13 +179,13 @@ it('approves, refunds and disputes a payment, also on a connected account', func
     $pay = fn (string $card, array $headers = []): string => json_decode($server->answer(new Request('POST', '/v1/payment_intents', ['authorization' => 'Bearer sk_test_pages'] + $headers, "amount=2500&currency=gbp&payment_method={$card}&confirm=true&return_url=https://shop.example"))->body)->id;
 
     $id = $pay('pm_card_threeDSecure2Required');
-    expect(browse($server, panelPath("/payments/{$id}"))->body)->toContain('Approve as the customer')
-        ->and(press($server, ['do' => 'approve', 'id' => $id], "/payments/{$id}"))->toContain('payment_intent.succeeded')->toContain('Refund it')->toContain('/receipts/')
-        ->and(press($server, ['do' => 'dispute', 'id' => $id], "/payments/{$id}"))->toContain('charge.dispute.created')->toContain('disputed');
+    expect(browse($server, panelPath("/payments/{$id}"))->body)->toContain('Waiting for the customer to approve')->toContain('>Approve</button>')
+        ->and(press($server, ['do' => 'approve', 'id' => $id], "/payments/{$id}"))->toContain('payment_intent.succeeded')->toContain('>Refund</button>')->toContain('/receipts/')
+        ->and(press($server, ['do' => 'dispute', 'id' => $id], "/payments/{$id}"))->toContain('charge.dispute.created')->toContain('>Disputed</span>');
 
     $theirs = $pay('pm_card_visa', ['stripe-account' => $account]);
-    expect(browse($server, panelPath('/payments'))->body)->toContain("{$theirs} on {$account}")
-        ->and(press($server, ['do' => 'refund', 'id' => $theirs], "/payments/{$theirs}"))->toContain('charge.refunded')->toContain('refunded</dd>')
+    expect(browse($server, panelPath('/payments'))->body)->toContain("on {$account}")
+        ->and(press($server, ['do' => 'refund', 'id' => $theirs], "/payments/{$theirs}"))->toContain('charge.refunded')->toContain('>Refunded</span>')
         ->and(browse($server, panelPath('/payments/pi_other'))->status)->toBe(404);
 });
 
@@ -175,41 +194,44 @@ it('shows open Checkout pages', function () {
     $session = sessionPage($server);
 
     expect(browse($server, panelPath('/payments'))->body)->toContain('href="'.$session->url.'"')->toContain('£12.00')
-        ->and(press($server, ['do' => 'pay-session', 'id' => $session->id], '/payments'))->toContain('checkout.session.completed')->not->toContain('Open the page')
+        ->and(press($server, ['do' => 'pay-session', 'id' => $session->id], '/payments'))->toContain('checkout.session.completed')->not->toContain('Open Checkout pages')
         ->and(press($server, ['do' => 'expire-session', 'id' => sessionPage($server)->id], '/payments'))->toContain('checkout.session.expired');
 });
 
 it('shows events, and what the application said to their webhooks', function () {
     $server = new Server;
     stripeApi($server, 'POST', '/v1/customers', ['name' => 'Early']);
-    expect(browse($server, panelPath('/events'))->body)->toContain('Not sent')
+    expect(browse($server, panelPath('/webhooks'))->body)->toContain('Where is your app?')->toContain('Not sent')
         ->and(press($server, ['do' => 'forward', 'url' => 'https://93.184.215.14/hook', 'secret' => 'whsec_test'], '/webhooks'))->toContain('private network only')
         ->and(press($server, ['do' => 'forward', 'url' => 'http://localhost:3000/hook', 'secret' => 'whsec_mine'], '/webhooks'))->toContain('go to http://localhost:3000/hook')->not->toContain('whsec_mine');
 
     $customer = stripeApi($server, 'POST', '/v1/customers', ['name' => 'Late']);
     expect(browse($server, panelPath('/webhooks'))->body)->toContain('On its way')
-        ->and(deliverAll($server, 500, 'Undefined <plan>'))->toBe(1)
-        ->and(browse($server, panelPath('/webhooks'))->body)->toContain('Failed: 500')->toContain('Send all that failed again')
-        ->and(browse($server, panelPath('/webhooks/0'))->body)->toContain('Undefined &lt;plan&gt;')->toContain($customer->id)
+        ->and(deliverAll($server, 500, 'Undefined <plan>'))->toBe(1);
+    $page = browse($server, panelPath('/webhooks?show=failed'))->body;
+    expect($page)->toContain('Failed: error 500')->toContain('Late is a new customer')->toContain('1 webhook failed')->toContain('1 failed</span>');
+    preg_match('#<table>.*?/webhooks/(evt_\w+)#s', $page, $event);
+    expect(browse($server, panelPath("/webhooks/{$event[1]}"))->body)->toContain('Undefined &lt;plan&gt;')->toContain($customer->id)
         ->and(press($server, ['do' => 'send-failed'], '/webhooks'))->toContain('On its way')
-        ->and(deliverAll($server, 200, 'ok'))->toBe(1);
+        ->and(deliverAll($server, 200, 'ok'))->toBe(1)
+        ->and(browse($server, panelPath('/webhooks?show=failed'))->body)->toContain('No webhook has failed');
 
-    $page = browse($server, panelPath('/events?type=customer'))->body;
-    expect($page)->toContain('Taken, 200')
-        ->and(press($server, ['do' => 'send-again', 'number' => '0'], '/webhooks'))->toContain('The webhook goes out again.')
+    expect(browse($server, panelPath('/webhooks?type=customer'))->body)->toContain('OK (200)')
+        ->and(press($server, ['do' => 'send-again', 'number' => '0'], '/webhooks'))->toContain('Sent the webhook again.')
         ->and(press($server, ['do' => 'send-again', 'number' => '0'], '/webhooks'))->toContain('cannot be sent again now')
         ->and(deliverAll($server, 200))->toBe(1)
-        ->and(browse($server, panelPath('/events?type=invoice'))->body)->toContain('There is no such event.');
-    preg_match('#/events/(evt_\w+)#', $page, $event);
-    expect(browse($server, panelPath("/events/{$event[1]}"))->body)->toContain('customer.created')->toContain('Late')->toContain('Taken, 200');
+        ->and(browse($server, panelPath("/webhooks/{$event[1]}"))->body)->toContain('Sent 3 times')
+        ->and(browse($server, panelPath('/webhooks?type=invoice'))->body)->toContain('There is no such event');
 });
 
 it('starts again', function () {
     $server = new Server;
     stripeApi($server, 'POST', '/v1/customers');
+    press($server, ['do' => 'pass', 'amount' => '1', 'unit' => 'year']);
     preg_match('/name="token" value="(\w+)"/', browse($server, panelPath())->body, $token);
 
     expect(browse($server, panelPath(), ['do' => 'forget', 'token' => $token[1]])->headers['Location'])->toBe(Panel::PATH)
-        ->and(browse($server, Panel::PATH)->body)->toContain('Forgotten.')->toContain('Nothing has happened yet')
-        ->and(fromStripe($server, '/v1/customers')->data)->toBe([]);
+        ->and(browse($server, Panel::PATH)->body)->toContain('Waiting for your app')
+        ->and(fromStripe($server, '/v1/customers')->data)->toBe([])
+        ->and(browse($server, panelPath())->body)->toContain('Nothing yet.');
 });

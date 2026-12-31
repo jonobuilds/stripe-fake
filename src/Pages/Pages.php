@@ -172,10 +172,14 @@ final readonly class Pages
         return $login === null ? null : fn (string $method, array $query, array $form): Answer => $this->portal->signIn($login, $method, $form);
     }
 
-    /** The control panel, which is not for customers but for the developer. */
-    public function panel(StripeFake $fake, Webhooks $webhooks, string $address, string $path, string $token): PanelScreen
+    /**
+     * The control panel, which is not for customers but for the developer.
+     *
+     * @param  list<array{string, int, int}>  $deeds
+     */
+    public function panel(StripeFake $fake, Webhooks $webhooks, string $address, string $path, string $token, array $deeds): PanelScreen
     {
-        return new PanelScreen($fake, $this->library, $this->inside, $this->events, $this->payments->confirmations, new PageAddresses($address), $webhooks, $path, $token);
+        return new PanelScreen($fake, $this->library, $this->inside, $this->events, $this->payments->confirmations, new PageAddresses($address), $webhooks, $path, $token, $deeds);
     }
 
     /** What is in a file. A browser only shows those that cannot run anything, because the server shares its address with this page. */

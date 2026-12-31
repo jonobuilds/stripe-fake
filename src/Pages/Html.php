@@ -101,12 +101,13 @@ final class Html
     /**
      * @param  string  $body  Whose texts were escaped.
      * @param  string  $script  One that may ask the server.
+     * @param  string|null  $top  What stands there instead of the strip about test cards.
      */
-    public static function page(string $title, string $body, int $status = 200, bool $isNarrow = false, string $style = '', string $script = ''): Answer
+    public static function page(string $title, string $body, int $status = 200, bool $isNarrow = false, string $style = '', string $script = '', ?string $top = null): Answer
     {
         $nonce = bin2hex(random_bytes(12));
         $html = '<!DOCTYPE html><html lang="'.Words::language().'"'.(Words::isFromRight() ? ' dir="rtl"' : '').'><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>'.self::e(Words::in($title)).'</title><style>'.self::STYLE.$style.'</style></head>'
-            .'<body><div class="strip">'.self::in('stripe-fake test page. No real money moves. Use test cards and made-up details only.').'</div><main'.($isNarrow ? ' class="narrow"' : '').'>'.$body.'</main>'
+            .'<body>'.($top ?? '<div class="strip">'.self::in('stripe-fake test page. No real money moves. Use test cards and made-up details only.').'</div>').'<main'.($isNarrow ? ' class="narrow"' : '').'>'.$body.'</main>'
             ."<script nonce=\"{$nonce}\">".self::SCRIPT.$script.'</script></body></html>';
 
         return new Answer($status, $html, [
