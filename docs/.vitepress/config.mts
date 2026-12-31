@@ -123,6 +123,7 @@ export default defineConfig({
         items: [
           { text: 'Webhooks', link: '/guide/webhooks' },
           { text: 'Passing time', link: '/guide/time' },
+          { text: 'Who still has access', link: '/guide/access' },
           { text: 'Connection problems', link: '/guide/connection-problems' },
         ],
       },

@@ -70,6 +70,7 @@ The answer has what the last method returned, as `result`:
 | `[["subscription", "sub_123"], ["renews"]]` | Begins the next period, and charges for it. |
 | `[["timePasses", "32 days"]]` | Lets a month go by, with everything that is due in it. |
 | `[["checkout", "cs_123"], ["completes"]]` | Pays on the page of a Checkout session. |
+| `[["accessStory", "sub_123", "refund"], ["goesOn"]]` | Takes a customer a step further, to test [who still has access](/guide/access#other-languages). |
 | `[["captured", "gbp"]]` | Answers with the money taken so far. |
 | `[["lastEvent", "invoice.paid"], ["signedWith", "whsec_test"]]` | Answers with the `payload` and `signature` of a webhook. |
 

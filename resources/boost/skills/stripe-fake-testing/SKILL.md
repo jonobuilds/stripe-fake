@@ -89,6 +89,18 @@ $subscription->willRenew();                        // returns invoice.upcoming, 
 $subscription->ends();                             // returns customer.subscription.deleted, after cancel_at_period_end or cancel_at
 ```
 
+To test who the application lets in through trials, failed renewals, cancellations, refunds and disputes, use one call. It fails the test where the application and Stripe disagree:
+
+```php
+$stripe->checkAccess(
+    subscribe: fn () => User::factory()->create()->newSubscription('default', $priceId)->create('pm_card_visa')->stripe_id, // a new customer each time
+    hasAccess: fn (string $customer) => User::firstWhere('stripe_id', $customer)->subscribed(),
+    deliver: fn () => deliverStripeWebhooks(), // calls deliverWebhooks(), see below
+    travel: $this->travelTo(...),              // for an application that compares dates, as Cashier does
+    pastDue: false,                            // whether they keep access while Stripe retries. Also refunded: and disputed:
+);
+```
+
 Test clocks work as well: create one with `testHelpers->testClocks`, create the customer on it, and `advance()` it. It sends `invoice.upcoming` seven days before a renewal, or as many as `$stripe->announcesRenewals(3)` says.
 
 These act for the customer on Stripe's pages, for the bank and for Stripe:
