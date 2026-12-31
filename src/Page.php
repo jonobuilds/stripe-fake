@@ -49,9 +49,9 @@ final class Page
      * @param  callable(T): array<string, mixed>  $show
      * @param  callable(string, string): StripeError  $missing
      */
-    public static function inOrder(array $all, callable $isWanted, callable $show, Parameters $params, string $url, callable $missing): Response
+    public static function inOrder(array $all, callable $isWanted, callable $show, Parameters $params, string $url, callable $missing, int $most = self::DEFAULT_LIMIT): Response
     {
-        $limit = self::limit($params);
+        $limit = self::limit($params, $most);
         $after = $params->string('starting_after');
         $before = $params->string('ending_before');
         if ($after !== null && $before !== null) {
@@ -83,9 +83,9 @@ final class Page
     }
 
     /** "Limit can range between 1 and 100." Stripe test mode uses the nearest of the two for anything else, checked on 2026-12-28. */
-    private static function limit(Parameters $params): int
+    private static function limit(Parameters $params, int $default = self::DEFAULT_LIMIT): int
     {
-        $limit = $params->string('limit') ?? (string) self::DEFAULT_LIMIT;
+        $limit = $params->string('limit') ?? (string) $default;
 
         return preg_match('/^-?[0-9]{1,9}$/', $limit) === 1
             ? max(1, min(self::LARGEST_LIMIT, (int) $limit))

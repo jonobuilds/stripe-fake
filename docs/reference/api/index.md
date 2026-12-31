@@ -34,6 +34,9 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | [`acceptsCardNumbers()`](./setup#accepts-card-numbers) | Lets your application send the numbers of test cards. |
 | [`switchesOff()`](./setup#switches-off) | Names payment methods that your account does not have. |
 | [`locatesIpAddress()`](./setup#locates-ip-address) | Says where Stripe Tax finds an IP address. |
+| [`hasRadarRule()`](./setup#has-radar-rule) | A rule of Radar that decides about payments by card. |
+| [`radarSees()`](./setup#radar-sees) | What Radar knows about the next payments. |
+| [`hasCustomPaymentMethod()`](./setup#has-custom-payment-method) | A payment method of your own, for payment records. |
 | [`accountWithKey()`](./setup#account-with-key) | A second Stripe account, with a secret key of its own. |
 
 ## Checking the result

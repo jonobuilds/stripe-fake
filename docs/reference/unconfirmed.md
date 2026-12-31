@@ -180,6 +180,9 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | The API versions of the releases that GitHub Actions does not test | they follow Stripe's changelog and specifications | they were not compared with Stripe |
 | Expanding an unknown name below an object that is null, such as `customer.nonsense` | 400 | Stripe reports it only when the object is there |
 | The `type` of a rate limit error | `invalid_request_error` | the code and the header are documented, the type is not |
+| [Rules of Radar](/guide/disputes#rules) that you write | they follow the documentation | only the Dashboard can make a rule. Stripe's own rules and lists were compared |
+| A `charge_description_blocklist` | it does not stop a payment intent | documented to, and in test mode it did not |
+| Payment evaluations and `exchange_rates` | they follow the documentation | the accounts used for the comparison cannot open them |
 | Claimable sandboxes | they follow the documentation | they need an application of the Stripe App Marketplace |
 | What Stripe finds for an account signal | what your test says, and pending until then | in test mode Stripe answers by itself, always with a normal risk |
 | Reviews | they follow the documentation | no test card of Stripe opens one. Only the errors for an unknown ID were compared |

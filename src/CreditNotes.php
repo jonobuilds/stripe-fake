@@ -48,7 +48,7 @@ final readonly class CreditNotes implements Endpoints
         $note = $this->draw($given, $invoice, $request, $version, 'cnli');
         $total = $note->number('total');
         $before = clone $invoice;
-        if ($invoice->status === 'paid') {
+        if ($note->number('post_payment_amount') > 0) {
             $this->giveBack($note, $invoice, $given, $version);
         }
         $this->library->add($note);
@@ -159,13 +159,15 @@ final readonly class CreditNotes implements Endpoints
         }
         $isPaid = $invoice->status === 'paid';
         $total = $sums['total'] + ($shipping['amount_total'] ?? 0);
-        if ($total > ($isPaid ? $invoice->amountDue() - $invoice->creditedAfter : $invoice->amountDue())) {
+        if ($total > $invoice->amountDue() - $invoice->creditedAfter) {
             throw StripeError::billingRule('The credit note is for more than what is left of the invoice.');
         }
         if ($isPreview && $isPaid && array_intersect_key($given, ['credit_amount' => 1, 'out_of_band_amount' => 1, 'refund' => 1, 'refund_amount' => 1, 'refunds' => 1]) === []) {
             $given['out_of_band_amount'] = $total; // Only a preview need not say where it goes. Checked in Stripe test mode on 2026-12-30.
         }
-        $this->ensureCovered($given, $total, $isPaid);
+        // What is still open is lowered first, and only the rest was paid already. Checked in Stripe test mode on 2026-12-30.
+        $before = $isPaid ? 0 : min($total, $invoice->rest());
+        $this->ensureCovered($given, $total - $before);
         $off = $this->discounts($lines);
         $taxes = $this->taxes($lines);
         $id = Id::make('cn');
@@ -185,8 +187,8 @@ final readonly class CreditNotes implements Endpoints
             'number' => $invoice->number.'-CN-'.str_pad((string) ($invoice->creditNotes + 1), 2, '0', STR_PAD_LEFT),
             'out_of_band_amount' => $given['out_of_band_amount'] ?? null,
             'pdf' => "https://pay.stripe.com/credit_notes/{$id}/pdf",
-            'post_payment_amount' => $isPaid ? $total : 0,
-            'pre_payment_amount' => $isPaid ? 0 : $total,
+            'post_payment_amount' => $total - $before,
+            'pre_payment_amount' => $before,
             'pretax_credit_amounts' => [...array_map(fn (array $one): array => $one + ['type' => 'discount'], $off), ...self::credits($lines)],
             'reason' => $given['reason'] ?? null,
             'shipping_cost' => $shipping,
@@ -197,7 +199,9 @@ final readonly class CreditNotes implements Endpoints
             'total' => $total,
             'total_excluding_tax' => $total - $sums['tax'],
             'total_taxes' => InvoiceLine::taxes($taxes),
-            'type' => $isPaid ? 'post_payment' : 'pre_payment',
+            'type' => match ($before) {
+                $total => 'pre_payment', 0 => 'post_payment', default => 'mixed'
+            },
         ], $invoice->now());
     }
 
@@ -238,16 +242,17 @@ final readonly class CreditNotes implements Endpoints
      * What was paid goes back somewhere: to the card, to the balance of the customer, or outside Stripe.
      *
      * @param  array<string, mixed>  $given
+     * @param  int  $paid  How much of the credit note is about money that was paid.
      */
-    private function ensureCovered(array $given, int $total, bool $isPaid): void
+    private function ensureCovered(array $given, int $paid): void
     {
         $parts = array_sum(array_filter([$given['credit_amount'] ?? 0, $given['refund_amount'] ?? 0, $given['out_of_band_amount'] ?? 0], is_int(...)));
         $refunds = is_array($given['refunds'] ?? null) ? $given['refunds'] : [];
-        if (! $isPaid && ($parts > 0 || $refunds !== [] || isset($given['refund']))) {
+        if ($paid === 0 && ($parts > 0 || $refunds !== [] || isset($given['refund']))) {
             throw StripeError::billingRule('This invoice is not paid, so there is nothing to give back.');
         }
-        if ($isPaid && $refunds === [] && ! isset($given['refund']) && $parts !== $total) {
-            throw StripeError::billingRule("The invoice is paid. Say where all of the {$total} goes, with refund_amount, credit_amount or out_of_band_amount.");
+        if ($paid > 0 && $refunds === [] && ! isset($given['refund']) && $parts !== $paid) {
+            throw StripeError::billingRule("The invoice is paid. Say where all of the {$paid} goes, with refund_amount, credit_amount or out_of_band_amount.");
         }
     }
 
@@ -261,31 +266,79 @@ final readonly class CreditNotes implements Endpoints
         $refunds = [];
         $list = is_array($given['refunds'] ?? null) ? $given['refunds'] : [];
         foreach ($list as $place => $one) {
-            $id = is_array($one) && is_string($one['refund'] ?? null) ? $one['refund'] : '';
-            $refunds[] = $this->earlier($id, "refunds[{$place}][refund]", $invoice, is_array($one) && is_int($one['amount_refunded'] ?? null) ? $one['amount_refunded'] : null);
+            $one = is_array($one) ? $one : [];
+            if (($one['type'] ?? 'refund') === 'payment_record_refund') {
+                $refunds[] = $this->reported($one, "refunds[{$place}]", $invoice);
+
+                continue;
+            }
+            $id = is_string($one['refund'] ?? null) ? $one['refund'] : throw StripeError::missingParameter("refunds[{$place}][refund]");
+            $refunds[] = $this->earlier($id, "refunds[{$place}][refund]", $invoice, is_int($one['amount_refunded'] ?? null) ? $one['amount_refunded'] : null);
         }
         if (is_string($given['refund'] ?? null)) {
             $refunds[] = $this->earlier($given['refund'], 'refunds[0][refund]', $invoice, null);
         }
         $covered = array_sum(array_column($refunds, 'amount_refunded'))
             + array_sum(array_filter([$given['credit_amount'] ?? 0, $given['refund_amount'] ?? 0, $given['out_of_band_amount'] ?? 0], is_int(...)));
-        if ($covered !== $note->number('total')) {
-            throw StripeError::billingRule("Refunds and credit come to {$covered}, and the credit note to {$note->number('total')}.");
+        $paid = $note->number('post_payment_amount');
+        if ($covered !== $paid) {
+            throw StripeError::billingRule("Refunds and credit come to {$covered}, and what the credit note gives back to {$paid}.");
         }
         $amount = $given['refund_amount'] ?? 0;
         if (is_int($amount) && $amount > 0) {
-            if ($invoice->payment === null || $invoice->isPaidElsewhere) {
-                throw StripeError::billingRule('This invoice has no payment that could be refunded.');
-            }
-            $id = $this->inside->make('POST /v1/refunds', ['payment_intent' => $invoice->payment->id, 'amount' => (string) $amount], $invoice->account, $version);
+            $payment = self::refundable($invoice) ?? throw StripeError::billingRule('This invoice has no payment that could be refunded.', 'refund_amount');
+            $id = $this->inside->make('POST /v1/refunds', ['payment_intent' => $payment->id, 'amount' => (string) $amount], $invoice->account, $version);
             $refunds[] = ['amount_refunded' => $amount, 'refund' => $id, 'type' => 'refund'];
         }
         $note->values['refunds'] = $refunds;
-        $note->values['refund'] = $refunds[0]['refund'] ?? null;
+        $first = $refunds[0]['refund'] ?? '';
+        $note->values['refund'] = $first === '' ? null : $first;
         $credit = $given['credit_amount'] ?? 0;
         if (is_int($credit) && $credit > 0) {
             $note->values['customer_balance_transaction'] = $this->billing->creditCustomer($invoice, $credit, $note->id)->id;
         }
+    }
+
+    /** The payment that went through Stripe, its own or one that was attached. */
+    private static function refundable(Invoice $invoice): ?PaymentIntent
+    {
+        $attached = array_map(fn (InvoiceAttachment $one): PaymentIntent|Record => $one->payment, $invoice->attachments());
+        foreach ([$invoice->payment, ...$attached] as $payment) {
+            if ($payment instanceof PaymentIntent && $payment->status === 'succeeded') {
+                return $payment;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * A refund that the application reported on a payment record. Its credit notes together cannot count more than it gave back.
+     *
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @param  array<array-key, mixed>  $given
+     * @return array{amount_refunded: int, payment_record_refund: array{payment_record: string, refund_group: string}, refund: string, type: string}
+     */
+    private function reported(array $given, string $param, Invoice $invoice): array
+    {
+        $of = is_array($given['payment_record_refund'] ?? null) ? $given['payment_record_refund'] : throw StripeError::missingParameter("{$param}[payment_record_refund][payment_record]");
+        $id = is_string($of['payment_record'] ?? null) ? $of['payment_record'] : '';
+        $group = is_string($of['refund_group'] ?? null) ? $of['refund_group'] : '';
+        $record = $this->library->record(PaymentRecords::RECORD, $id, $invoice->account) ?? throw StripeError::noSuch(404, 'payment record', $id, null);
+        $left = PaymentRecords::refunded($record, $group) ?? throw StripeError::refusedValue("The payment record {$id} has no refund with the reference '{$group}'.", 'refunds');
+        $amount = is_int($given['amount_refunded'] ?? null) ? $given['amount_refunded'] : $left;
+        $refund = ['payment_record' => $id, 'refund_group' => $group];
+        foreach ($this->library->records('credit_note', $invoice->account) as $note) {
+            foreach ($note->map('refunds') as $one) {
+                $left -= is_array($one) && ($one['payment_record_refund'] ?? null) === $refund && is_int($one['amount_refunded']) ? $one['amount_refunded'] : 0;
+            }
+        }
+        if ($amount > $left) {
+            throw StripeError::refusedValue("Only {$left} of this refund is not on a credit note yet.", "{$param}[payment_record_refund]");
+        }
+
+        return ['amount_refunded' => $amount, 'payment_record_refund' => $refund, 'refund' => '', 'type' => 'payment_record_refund'];
     }
 
     /**

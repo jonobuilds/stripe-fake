@@ -29,6 +29,56 @@ final class SandboxStories
     private static function settings(): array
     {
         return [
+            'allow and block lists of Stripe' => function (Story $story): void {
+                $stripe = $story->stripe;
+                $list = fn (string $alias) => $stripe->radar->valueLists->all(['alias' => $alias])->data[0];
+                $put = function (string $alias, string $value) use ($stripe, $story, $list): string {
+                    $id = $stripe->radar->valueListItems->create(['value_list' => $list($alias)->id, 'value' => $value])->id;
+                    $story->remove(fn () => $stripe->radar->valueListItems->delete($id));
+
+                    return $id;
+                };
+                $pay = fn (array $more = []) => $stripe->paymentIntents->create($more + ['amount' => 700, 'currency' => 'usd', 'confirm' => true, 'payment_method' => 'pm_card_jcb', 'return_url' => 'https://example.com', 'expand' => ['latest_charge.outcome.rule']]);
+                $story->tell('all', fn () => array_map(fn (object $one): array => [$one->alias, $one->name, $one->item_type, $one->created_by], array_values(array_filter($stripe->radar->valueLists->all(['limit' => 100])->data, fn (object $one): bool => $one->created_by === 'Stripe'))));
+                $story->tell('renamed', fn () => $stripe->radar->valueLists->update($list('email_blocklist')->id, ['name' => 'Mine']));
+                $story->tell('deleted', fn () => $stripe->radar->valueLists->delete($list('email_blocklist')->id));
+                $story->tell('taken alias', fn () => $stripe->radar->valueLists->create(['alias' => 'email_blocklist', 'name' => 'Mine']));
+
+                $mail = 'blocked-'.bin2hex(random_bytes(4)).'@example.com';
+                $customer = $stripe->customers->create(['email' => $mail])->id;
+                $put('email_blocklist', $mail);
+                $story->waits(5);
+                $story->tell('blocked', fn () => $pay(['customer' => $customer]));
+                $story->tell('blocked charge', fn () => $stripe->charges->all(['customer' => $customer, 'expand' => ['data.outcome.rule']])->data[0]);
+                $put('email_allowlist', $mail);
+                $story->waits(5);
+                $story->tell('allowed all the same', fn () => $pay(['customer' => $customer]));
+            },
+            'refund for fraud' => function (Story $story): void {
+                $stripe = $story->stripe;
+                $mails = ['billing' => 'b'.bin2hex(random_bytes(4)).'@example.com', 'customer' => 'c'.bin2hex(random_bytes(4)).'@example.com', 'receipt' => 'r'.bin2hex(random_bytes(4)).'@example.com'];
+                $found = function (string $alias) use ($stripe): array {
+                    $list = $stripe->radar->valueLists->all(['alias' => $alias])->data[0];
+
+                    return $stripe->radar->valueListItems->all(['value_list' => $list->id, 'limit' => 100])->data;
+                };
+                $customer = $stripe->customers->create(['email' => $mails['customer']]);
+                $card = $stripe->paymentMethods->create(['type' => 'card', 'card' => ['token' => 'tok_discover'], 'billing_details' => ['email' => $mails['billing']]]);
+                $charge = $stripe->paymentIntents->create(['amount' => 700, 'currency' => 'usd', 'confirm' => true, 'customer' => $customer->id, 'payment_method' => $card->id, 'receipt_email' => $mails['receipt'], 'return_url' => 'https://example.com'])->latest_charge;
+                $story->remove(function () use ($stripe, $found, $mails, $card): void {
+                    foreach ([...$found('email_blocklist'), ...$found('card_fingerprint_blocklist')] as $item) {
+                        if (in_array($item->value, [...$mails, $card->card->fingerprint], true)) {
+                            $stripe->radar->valueListItems->delete($item->id);
+                        }
+                    }
+                });
+                $story->tell('refunded', fn () => $stripe->refunds->create(['charge' => $charge, 'reason' => 'fraudulent', 'amount' => 100]));
+                $story->tell('charge', fn () => $stripe->charges->retrieve($charge)->fraud_details);
+                $story->waits(4);
+                $story->tell('emails', fn () => array_values(array_intersect_key(array_flip($mails), array_flip(array_map(fn (object $item): string => $item->value, $found('email_blocklist'))))));
+                $story->tell('card', fn () => count(array_filter($found('card_fingerprint_blocklist'), fn (object $item): bool => $item->value === $card->card->fingerprint)));
+                $story->tell('the same card', fn () => $stripe->paymentIntents->create(['amount' => 700, 'currency' => 'usd', 'confirm' => true, 'payment_method' => 'pm_card_discover', 'return_url' => 'https://example.com']));
+            },
             'webhook endpoint' => function (Story $story): void {
                 $of = $story->stripe->webhookEndpoints;
                 $made = $story->tell('created', fn () => $of->create(['url' => 'https://example.com/webhooks', 'enabled_events' => ['charge.succeeded', 'invoice.paid'], 'description' => self::NAME, 'metadata' => ['a' => 'b'], 'api_version' => '2023-08-16']));

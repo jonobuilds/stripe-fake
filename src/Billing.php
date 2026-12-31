@@ -396,14 +396,100 @@ final class Billing
         $this->bringBack($invoice);
     }
 
-    /** A payment that the customer made apart from the invoice pays for it. */
-    public function payWith(Invoice $invoice, PaymentIntent $payment): void
+    /**
+     * A payment that was made apart from the invoice pays all or a part of it, or will do so once it succeeds.
+     *
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/invoicing/partial-payments
+     */
+    public function attach(Invoice $invoice, PaymentIntent|Record $payment): void
     {
         $before = clone $invoice;
-        $invoice->attached = $payment;
-        $invoice->pay();
+        $attachment = InvoiceAttachment::of($payment, $payment instanceof Record ? $payment->number('_requested') : $payment->amount, $invoice->now());
+        $invoice->attach($attachment);
+        if ($payment instanceof PaymentIntent) {
+            if ($payment->status === 'succeeded') {
+                $this->paidApart($invoice, $attachment, $before);
+            }
+
+            return;
+        }
+        match ($payment->text('_state')) {
+            'guaranteed' => $this->paidApart($invoice, $attachment, $before),
+            'failed' => $this->failedApart($invoice, $before),
+            'canceled' => $invoice->changeAttachment($attachment->canceled(null)),
+            default => null,
+        };
+    }
+
+    /** A payment that was attached to an invoice before it was finished has succeeded, or is over. Another try can still follow one that was declined. */
+    public function attachedPaymentChanged(PaymentIntent $payment): void
+    {
+        foreach ($this->attachedTo($payment->id) as [$invoice, $attachment]) {
+            if ($attachment->status === 'open' && $payment->status === 'succeeded') {
+                $this->paidApart($invoice, $attachment, clone $invoice);
+            } elseif ($attachment->status === 'open' && $payment->status === 'canceled') {
+                $invoice->changeAttachment($attachment->canceled($payment->canceledAt));
+            }
+        }
+    }
+
+    /** An application reported more about a payment record. That its money is guaranteed since does not pay the invoice. Checked in Stripe test mode on 2026-12-30. */
+    public function recordChanged(Record $record): void
+    {
+        foreach ($this->attachedTo($record->id) as [$invoice, $attachment]) {
+            if ($attachment->status === 'open' && $record->text('_state') === 'failed' && $invoice->status === 'open') {
+                $this->failedApart($invoice, clone $invoice);
+            } elseif ($attachment->status === 'open' && $record->text('_state') === 'canceled') {
+                $invoice->changeAttachment($attachment->canceled(null));
+            }
+        }
+    }
+
+    /** @return list<array{Invoice, InvoiceAttachment}> The invoices to which a payment or a payment record is attached. */
+    public function attachedTo(string $payment): array
+    {
+        $all = [];
+        foreach ($this->invoices as $invoice) {
+            foreach ($invoice->attachments() as $attachment) {
+                if ($attachment->payment->id === $payment) {
+                    $all[] = [$invoice, $attachment];
+                }
+            }
+        }
+
+        return $all;
+    }
+
+    private function paidApart(Invoice $invoice, InvoiceAttachment $attachment, Invoice $before): void
+    {
+        $payment = $attachment->payment;
+        $paidAt = $payment instanceof Record ? $payment->number('_at') : $payment->latestCharge->created ?? $invoice->now();
+        if ($invoice->status !== 'open') { // Something else paid it since.
+            $invoice->changeAttachment($attachment->paid(0, $paidAt));
+
+            return;
+        }
+        $invoice->changeAttachment($attachment->paid(min($attachment->amount, $invoice->rest()), $paidAt));
+        $rest = $invoice->leaveIfTooSmall(isPartPaid: true);
+        if ($invoice->rest() > 0) {
+            $invoice->askForRest();
+            $this->events->changed('invoice.updated', $before, $invoice);
+
+            return;
+        }
+        $invoice->pay(isApart: true);
         $this->settled($invoice, $before);
         $this->cancelPayment($invoice);
+        $this->moveBalance($invoice, ['invoice_too_small' => $rest]);
+    }
+
+    private function failedApart(Invoice $invoice, Invoice $before): void
+    {
+        $invoice->isAttempted = true;
+        $this->events->changed('invoice.updated', $before, $invoice);
+        $this->events->record('invoice.payment_failed', $invoice);
     }
 
     /**
@@ -416,7 +502,7 @@ final class Billing
     {
         $invoice->credit($amount);
         $rest = $invoice->status === 'open' ? $invoice->leaveIfTooSmall() : 0;
-        if ($invoice->status !== 'open' || $invoice->amountDue() > 0) {
+        if ($invoice->status !== 'open' || $invoice->rest() > 0) {
             $this->events->changed('invoice.updated', $before, $invoice);
 
             return;
@@ -768,7 +854,7 @@ final class Billing
     private function cancelPayment(Invoice $invoice): void
     {
         if ($invoice->payment !== null) {
-            $invoice->payment->cancel($invoice->isPaidElsewhere || $invoice->attached !== null || $invoice->isCredited() ? 'duplicate' : 'void_invoice');
+            $invoice->payment->cancel($invoice->isPaidApart() || $invoice->isCredited() ? 'duplicate' : 'void_invoice');
             $this->events->payment($invoice->payment);
         }
     }

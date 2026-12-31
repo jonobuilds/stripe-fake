@@ -25,6 +25,8 @@ The customer needs a default card for the last step. An invoice below [Stripe's 
 
 Invoices of a subscription are made for you. [Subscriptions](/guide/subscriptions) shows how to renew one.
 
+A customer can also pay in several parts, or [without Stripe](/guide/payment-records).
+
 ## What an invoice shows <Badge type="info" text="Since 0.15.0" /> {#what-an-invoice-shows}
 
 An invoice can have a `number` of your own, `custom_fields`, a `rendering`, shipping, account tax IDs and an `issuer`. What you save in the `invoice_settings` of a customer is on each new invoice:

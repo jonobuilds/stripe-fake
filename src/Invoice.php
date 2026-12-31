@@ -583,10 +583,19 @@ final class Invoice
 
             return;
         }
-        $this->creditedBefore += $amount;
+        // What was paid already goes back, and only the rest is no longer due. Checked in Stripe test mode on 2026-12-30.
+        $before = min($amount, $this->rest());
+        $this->creditedBefore += $before;
+        $this->creditedAfter += $amount - $before;
         // A payment that is no longer needed keeps its amount, also when the rest is too small to charge. Checked in Stripe test mode on 2026-12-29.
-        if ($this->payment !== null && ! ChargeLimits::isTooSmall($this->amountDue(), $this->currency)) {
-            $this->payment->amount = $this->amountDue();
+        $this->askForRest();
+    }
+
+    /** Its own payment is only for what is left. */
+    public function askForRest(): void
+    {
+        if ($this->payment !== null && $this->rest() > 0 && ! ChargeLimits::isTooSmall($this->rest(), $this->currency)) {
+            $this->payment->amount = $this->rest();
         }
     }
 
@@ -604,14 +613,15 @@ final class Invoice
         return $sum > 0 && ChargeLimits::isTooSmall($sum, $this->currency);
     }
 
-    /** What is left after a credit note is too small to charge, so nobody has to pay it. */
-    public function leaveIfTooSmall(): int
+    /** What is left after a credit note or a payment of a part is too small to charge, so nobody has to pay it. */
+    public function leaveIfTooSmall(bool $isPartPaid = false): int
     {
-        $rest = $this->amountDue();
+        $rest = $this->rest();
         if ($this->settled === null || ! ChargeLimits::isTooSmall($rest, $this->currency)) {
             return 0;
         }
         $this->settled['due'] -= $rest;
+        $this->settled['ending'] += $isPartPaid ? $rest : 0; // A credit note leaves it as it was. Checked in Stripe test mode on 2026-12-30.
 
         return $rest;
     }
@@ -619,7 +629,7 @@ final class Invoice
     /** Whether nothing was left to pay after its credit notes. */
     public function isCredited(): bool
     {
-        return $this->creditedBefore > 0 && $this->amountDue() === 0;
+        return $this->creditedBefore > 0 && $this->rest() === 0;
     }
 
     /** How finalising it changes the balance of the customer. */
@@ -715,14 +725,18 @@ final class Invoice
         $this->nextAttemptAt = $this->finalizesAt = null;
     }
 
-    /** How attempts are counted comes from Stripe test mode, checked on 2026-12-28. The first one counts, and what the customer does after it does not. */
-    public function pay(): void
+    /**
+     * How attempts are counted comes from Stripe test mode, checked on 2026-12-28. The first one counts, and what the customer does after it does not.
+     *
+     * @param  bool  $isApart  Whether a payment that was made apart from it paid what was left.
+     */
+    public function pay(bool $isApart = false): void
     {
         $this->status = 'paid';
         $this->isAwaited = false;
-        if (! $this->isPaidElsewhere && $this->attached === null) {
+        if (! $this->isPaidElsewhere && ! $isApart) {
             $this->isAttempted = true;
-            $this->attemptCount = $this->amountDue() === 0 || $this->isPaidInCheckout ? 0 : max(1, $this->attemptCount);
+            $this->attemptCount = $this->rest() === 0 || $this->isPaidInCheckout ? 0 : max(1, $this->attemptCount);
         }
         $this->stopCollecting();
         $this->paidAt = $this->now();
@@ -780,60 +794,64 @@ final class Invoice
     /** @return list<Record> The newest first. */
     public function paidWith(): array
     {
-        $all = array_filter([$this->paymentElsewhere(), $this->attachedPayment(), $this->ownPayment()]);
+        $all = array_values(array_filter([...array_map(fn (InvoiceAttachment $one): Record => $one->toRecord($this), array_reverse($this->attachments)), $this->ownPayment()]));
         usort($all, fn (Record $one, Record $other): int => $other->created <=> $one->created);
 
         return $all;
     }
 
-    /** Money that did not go through Stripe. Checked in Stripe test mode on 2026-12-28. */
-    private function paymentElsewhere(): ?Record
+    /** @var list<InvoiceAttachment> Payments that were made apart from it, oldest first. */
+    private array $attachments = [];
+
+    /** @return list<InvoiceAttachment> */
+    public function attachments(): array
     {
-        return ! $this->isPaidElsewhere ? null : new Record('invoice_payment', $this->elsewhereId ??= Id::make('inpay'), $this->account, [
-            'amount_paid' => $this->amountDue(),
-            'amount_requested' => $this->amountDue(),
-            'currency' => $this->currency,
-            'invoice' => $this->id,
-            'is_default' => false,
-            'payment' => ['payment_record' => $this->recordId ??= Id::make('pr_test'), 'type' => 'payment_record'],
-            'status' => 'paid',
-            'status_transitions' => ['canceled_at' => null, 'paid_at' => $this->paidAt],
-        ], $this->elsewhereSince ??= Clock::now()); // Also in the real time when a test clock is ahead. Checked in Stripe test mode on 2026-12-28.
+        return $this->attachments;
     }
 
-    private ?string $elsewhereId = null;
-
-    private ?int $elsewhereSince = null;
-
-    private ?string $recordId = null;
-
-    /** A payment that was made apart from it. Checked in Stripe test mode on 2026-12-28. */
-    public ?PaymentIntent $attached = null;
-
-    private function attachedPayment(): ?Record
+    public function attach(InvoiceAttachment $attachment): void
     {
-        return $this->attached === null ? null : new Record('invoice_payment', $this->attachedId ??= Id::make('inpay'), $this->account, [
-            'amount_paid' => $this->amountDue(),
-            'amount_requested' => $this->amountDue(),
-            'currency' => $this->currency,
-            'invoice' => $this->id,
-            'is_default' => false,
-            'payment' => ['payment_intent' => $this->attached->id, 'type' => 'payment_intent'],
-            'status' => 'paid',
-            'status_transitions' => ['canceled_at' => null, 'paid_at' => $this->paidAt],
-        ], $this->paidAt);
+        $this->attachments[] = $attachment;
     }
 
-    private ?string $attachedId = null;
+    /** What happened to one of them since. */
+    public function changeAttachment(InvoiceAttachment $changed): void
+    {
+        $this->attachments = array_map(fn (InvoiceAttachment $one): InvoiceAttachment => $one->id === $changed->id ? $changed : $one, $this->attachments);
+    }
+
+    /** What payments that were made apart from it paid so far. */
+    public function paidApart(): int
+    {
+        return array_sum(array_map(fn (InvoiceAttachment $one): int => $one->status === 'paid' ? $one->amount : 0, $this->attachments));
+    }
+
+    /** What payment records paid of it. Their money did not go through Stripe. */
+    public function paidWithoutStripe(): int
+    {
+        return array_sum(array_map(fn (InvoiceAttachment $one): int => $one->paidElsewhere(), $this->attachments));
+    }
+
+    /** What its own payment is for: what others have not paid. */
+    public function rest(): int
+    {
+        return max(0, $this->amountDue() - $this->paidApart());
+    }
+
+    /** Whether others paid all of it, so that nobody needs its own payment any more. */
+    public function isPaidApart(): bool
+    {
+        return $this->isPaidElsewhere || ($this->paidApart() > 0 && $this->rest() === 0);
+    }
 
     /** How its payment pays for it. @link https://docs.stripe.com/api/invoice-payment/object */
     private function ownPayment(): ?Record
     {
-        $isReplaced = $this->attached !== null || $this->isPaidElsewhere;
+        $isReplaced = $this->isPaidApart();
 
         return $this->payment === null ? null : new Record('invoice_payment', $this->paymentId, $this->account, [
-            'amount_paid' => $this->status === 'paid' && ! $isReplaced ? $this->amountDue() : null,
-            'amount_requested' => $this->amountDue(),
+            'amount_paid' => $this->status === 'paid' && ! $isReplaced ? $this->rest() : null,
+            'amount_requested' => $isReplaced ? $this->payment->amount : $this->rest(),
             'currency' => $this->currency,
             'invoice' => $this->id,
             'is_default' => ! $isReplaced,
@@ -900,7 +918,7 @@ final class Invoice
         $terms = $this->connectTerms();
         $due = $this->amountDue();
         // The older API version does not count what was paid elsewhere. Checked in Stripe test mode on 2026-12-28.
-        $paid = $this->status === 'paid' && ! ($isOlder && $this->isPaidElsewhere) ? $due : 0;
+        $paid = ($this->status === 'paid' ? $due : $this->paidApart()) - ($isOlder ? $this->paidWithoutStripe() : 0);
         $sums = $this->sums();
         $total = $this->total();
         $discounts = array_map(fn (array $one): array => ['amount' => $one['amount'], 'discount' => $one['discount']->id], $sums->totalDiscounts());

@@ -61,6 +61,11 @@ final readonly class Disputes implements Deadlines, Endpoints
     public function follow(PaymentIntent $payment): void
     {
         $charge = $payment->latestCharge;
+        if ($charge?->assessment?->action === 'review' && ! $charge->hasFailed() && $payment->review === null) {
+            $this->events->afterwards(function () use ($charge): void {
+                $this->review($charge, 'rule');
+            });
+        }
         if ($charge === null || ! $charge->isCaptured() || $charge->isFollowed) {
             return;
         }
@@ -343,7 +348,7 @@ final readonly class Disputes implements Deadlines, Endpoints
     }
 
     /** @link https://docs.stripe.com/radar/reviews */
-    public function review(Charge $charge): Record
+    public function review(Charge $charge, string $reason = 'manual'): Record
     {
         if ($charge->payment->review !== null) {
             throw new StripeFakeException("The payment {$charge->payment->id} has a review already.");
@@ -351,9 +356,9 @@ final readonly class Disputes implements Deadlines, Endpoints
         $review = $this->library->add(new Record('review', Id::make('prv'), $charge->payment->account, [
             'charge' => $charge->id,
             'open' => true,
-            'opened_reason' => 'manual',
+            'opened_reason' => $reason,
             'payment_intent' => $charge->payment->id,
-            'reason' => 'manual',
+            'reason' => $reason,
         ]));
         $charge->payment->review = $review->id;
         $this->events->record('review.opened', $review);
