@@ -22,6 +22,8 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | Cancelling a payment after a part was captured, and a part below the smallest charge | the rest is released and the part is kept. The small part is refused with `amount_too_small` | not documented |
 | Several captures before API version 2025-03-31.basil | the last one adds a refund for what was not captured, as with a single capture | not documented |
 | A [conversion](/reference/api/setup#settles-in) together with a transfer to a connected account | without `on_behalf_of` the money is converted to your currency and then to the account's, and with it only to the account's. The fee is in the currency of the account | it follows the documentation. The account used for the comparison has no connected account in another currency |
+| A refund of [money left with you](/guide/refunds#money-left-with-you) | it follows the documentation. The money leaves the cash balance with `return_initiated`, and comes back with `return_canceled`. A refund for more than there is fails with an error of our own words | Stripe's test mode sends the email that it needs only to addresses of the account itself. The errors were compared |
+| The `failure_reason` of a refund that nobody answered for 45 days | `unknown` | not documented |
 | How long a customer can answer when a refund asks for a bank account | `expires_at` is 45 days later | Stripe shows the time, and does not document how it chooses it |
 | The fee of a payment with [`chargesFees()`](/reference/api/setup#charges-fees) | one percentage and one fixed amount for every payment | your prices can differ by card, country and payment method. The rounding, conversions, refunds and disputes were compared in pounds |
 | Errors about card numbers, once the test calls `acceptsCardNumbers()` | the documented codes | the comparison may not send card numbers |
@@ -112,6 +114,11 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 
 | Situation | What the fake answers | Why it is uncertain |
 | --- | --- | --- |
+| [Connecting an account that exists already](/guide/connect#oauth), after its owner agreed | the token, its scope and the events follow the documentation | only a person can agree on Stripe's page. The errors of both endpoints were compared |
+| A person whose [identity document](/guide/connect#identity-documents) was just sent | `pending`, until the test says what Stripe finds | Stripe's test mode verified documents whichever test token was used, after a time that it does not document |
+| The words of `requirements.errors` after `refusesDocument()` | our own | the codes are documented |
+| Payouts to debit cards of accounts outside the US | the countries and currencies in the documentation | cards were compared on a US account |
+| [Installing Stripe Apps](/guide/connect#stripe-apps) | it follows the documentation. An install is `installed` right after the answer that says `installing`, and an uninstalled one is gone. Before 2026-09-30.endive the events have the same object under their older name | an app has to be uploaded and published by a person. Only the errors for unknown IDs were compared |
 | Accounts made with `/v1/accounts` | they follow the documentation, and a new account needs what the example in the API reference needs | the account used for the comparison can only make accounts below `/v2` |
 | Application fees and transfers of subscriptions, invoices, Checkout, payment links and quotes, and of several captures | they follow the documentation | only payments, transfers, reversals and refunds were compared |
 | `transfer` and `application_fee` of an `automatic_async` charge | set as soon as the money is captured. With [`hasDelays()`](/reference/api/later#has-delays), they and the balance transaction come a minute later | Stripe adds them some time later. It promises the `charge.updated` event within an hour |

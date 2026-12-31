@@ -35,8 +35,6 @@ final readonly class BrowserKeys implements Endpoints
         'payment_method_remove' => 'disabled', 'payment_method_save' => 'disabled', 'payment_method_save_usage' => null,
     ];
 
-    private const BRANDS = ['amex' => 'American Express', 'diners' => 'Diners Club', 'discover' => 'Discover', 'jcb' => 'JCB', 'mastercard' => 'MasterCard', 'unionpay' => 'UnionPay', 'visa' => 'Visa'];
-
     public function __construct(private Library $library, private Vault $vault) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -146,6 +144,9 @@ final readonly class BrowserKeys implements Endpoints
     private function createToken(RecordedRequest $request, ApiVersion $version): Response
     {
         $given = Input::read($request, $version, 'POST '.self::TOKENS);
+        if (is_array($given['bank_account'] ?? null)) {
+            return new Response(200, $this->bankToken($request)->toArray($version));
+        }
         foreach (array_diff(array_keys($given), ['cvc_update', 'pii', ...array_keys(DetailTokens::KINDS)]) as $name) {
             throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter (use one of Stripe's test tokens, such as tok_visa)");
         }
@@ -164,17 +165,43 @@ final readonly class BrowserKeys implements Endpoints
         return new Response(200, $token->toArray($version));
     }
 
+    /**
+     * A bank account by its number, as an external account of a connected account. It is used once.
+     *
+     * @link https://docs.stripe.com/api/tokens/create_bank_account
+     */
+    private function bankToken(RecordedRequest $request): Record
+    {
+        $given = is_array($request->params['bank_account'] ?? null) ? $request->params['bank_account'] : [];
+        $country = is_string($given['country'] ?? null) ? strtoupper($given['country']) : throw StripeError::missingParameter('bank_account[country]');
+        $given = ['country' => $country] + $given + ['currency' => Accounts::currencyOf($country)];
+
+        return $this->library->add(new Record('token', Id::make('btok'), $request->account(), [
+            'bank_account' => ['id' => Id::make('ba'), 'object' => 'bank_account'] + ExternalAccounts::ofDetails($given, $request, 'bank_account'),
+            'type' => 'bank_account',
+            'used' => false,
+        ]));
+    }
+
+    /** One of Stripe's test tokens for a bank account. Checked in Stripe test mode on 2026-12-30. */
+    private function testBankToken(string $id, ?string $account): ?Record
+    {
+        return ! ExternalAccounts::isTestToken($id) ? null : new Record('token', Id::make('btok'), $account, [
+            'bank_account' => ['id' => Id::make('ba'), 'object' => 'bank_account', 'account_type' => null] + array_diff_key(ExternalAccounts::ofTestToken($id), ['available_payout_methods' => 1]), 'type' => 'bank_account', 'used' => false,
+        ]);
+    }
+
     private function retrieveToken(RecordedRequest $request, ApiVersion $version, string $id): Response
     {
         Input::read($request, $version, 'GET '.self::TOKENS.'/{id}');
-        $token = $this->library->record('token', $id, $request->account());
+        $token = $this->library->record('token', $id, $request->account()) ?? $this->testBankToken($id, $request->account());
         $card = str_starts_with($id, 'tok_') ? 'pm_card_'.substr($id, 4) : '';
         if ($token === null && TestCards::isKnown($card)) {
             $method = new PaymentMethod($card, $request->account());
             [$brand, $last4, $funding, $country] = TestCards::details($card);
             $token = new Record('token', Id::make('tok'), $request->account(), [
                 'card' => new Record('card', Id::make('card'), $request->account(), [
-                    'brand' => self::BRANDS[$brand] ?? ucfirst($brand),
+                    'brand' => PayoutCards::BRANDS[$brand] ?? ucfirst($brand),
                     'country' => $country,
                     'currency' => 'usd',
                     'cvc_check' => 'unchecked',

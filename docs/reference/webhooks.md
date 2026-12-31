@@ -22,6 +22,7 @@ Asking for any other type fails with an explanation. You can [describe such an e
 | Checkout | `checkout.session.*`: `completed`, `expired`, `async_payment_succeeded`, `async_payment_failed`. `payment_link.*`, `billing_portal.*` |
 | Use and rights | `billing.meter.*`, `billing.credit_grant.*`, `billing.credit_balance_transaction.created`, `entitlements.active_entitlement_summary.updated` |
 | Accounts and money | `account.*`, `capability.updated`, `person.*`, `application_fee.*`, `transfer.*`, `payment.created`, `payout.*`, `topup.*`, `balance.available` |
+| Stripe Apps | `apps.install.*`: `created`, `updated`, `deleted`. Before 2026-09-30.endive they are called `app.install.*` |
 | Payments from AI agents | `shared_payment.granted_token.deactivated` |
 | Terminal | `terminal.reader.*`: `action_succeeded`, `action_failed`, `action_updated` |
 | Issuing | `issuing_authorization.*`: `request`, `created`, `updated`. `issuing_transaction.*`, `issuing_card.*`, `issuing_cardholder.*` and `issuing_token.*`: `created`, `updated`. `issuing_dispute.*`, `issuing_personalization_design.*` |
