@@ -182,7 +182,7 @@ final class StripeFake
         $taxIds = new TaxIds($library, $vault, $events);
         $discounts = new Discounts($library, $events);
         $taxRates = new TaxRates($library, $tax, $accounts);
-        $planReader = new PlanReader($catalogue, $discounts, $taxRates);
+        $planReader = new PlanReader($catalogue, $discounts, $taxRates, $library);
         $periods = new Periods($catalogue);
         $planChanges = new PlanChanges($vault, $catalogue, $periods, $billing, $paymentIntents, $discounts, $events);
         $library->shelve('charge', fn (?string $account): array => $paymentIntents->charges($account) + $transfers->received($account));
@@ -281,6 +281,8 @@ final class StripeFake
             $setupIntents,
             new Products($catalogue, $events),
             new Prices($catalogue, $events),
+            new TrialOffers($library, $catalogue, $events),
+            new FeedbackOptions($library, $events),
             $subscriptions,
             new SubscriptionItems($billing, $planReader, $planChanges, $discounts),
             $invoices,

@@ -217,7 +217,7 @@ final class InvoiceDetailStories
         }
     }
 
-    private static function rate(Story $story): string
+    public static function rate(Story $story): string
     {
         $rate = $story->stripe->shippingRates->create(['display_name' => 'Post', 'type' => 'fixed_amount', 'fixed_amount' => ['amount' => 400, 'currency' => 'gbp']])->id;
         $story->remove(fn () => $story->stripe->shippingRates->update($rate, ['active' => false]));

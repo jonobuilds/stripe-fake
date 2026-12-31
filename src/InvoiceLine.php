@@ -47,7 +47,16 @@ final class InvoiceLine
 
         return $subscription->isTrialPeriod() && ! $item->isMetered() // Usage says itself whether it was free.
             ? [self::ofNothing($subscription, $item, $product, $period, isTrial: true)]
-            : array_map(fn (PricePart $part): self => new self($item, $subscription, $product, $period, $part, self::describe($part, $product)), $item->price->parts($item->quantity));
+            : array_map(fn (PricePart $part): self => new self($item, $subscription, $product, $period, $part, ($item->trial === null ? '' : 'Trial offer for ').self::describe($part, $product)), $item->price->parts($item->quantity));
+    }
+
+    /** A period that is shorter than usual, after a trial offer. */
+    public static function ofRest(Subscription $subscription, SubscriptionItem $item, string $product, int $amount): self
+    {
+        $period = $subscription->periodOf($item);
+        $part = new PricePart($item->quantity, $item->price->unit(), $amount);
+
+        return new self($item, $subscription, $product, ['start' => $period['start'], 'end' => $period['end']], $part, self::describe($part, $product));
     }
 
     /**
@@ -214,7 +223,7 @@ final class InvoiceLine
                 'type' => 'price_details',
                 'unit_amount_decimal' => $isProration ? null : $unitAmount,
             ],
-            'quantity_decimal' => (string) $quantity,
+            'quantity_decimal' => $this->item instanceof InvoiceItem && $this->item->decimal !== null ? $this->item->decimal : (string) $quantity,
             'subtotal' => $withoutTax,
             'taxes' => self::taxes($sums->taxes[$this->id]),
         ], $version);

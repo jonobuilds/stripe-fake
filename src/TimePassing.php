@@ -203,6 +203,14 @@ final class TimePassing implements Deadlines
         if ($subscription->status === 'trialing' && ! $subscription->isTrialEndTold && $warning > $subscription->now()) {
             return [$warning, fn () => $this->warnOfTrialEnd($subscription, $warning)];
         }
+        $offer = $this->nextOfferEnd($subscription);
+        if ($offer !== null && $offer[1] <= min($subscription->periodEnd, $subscription->latestInvoice?->isDraft() === true ? $subscription->latestInvoice->finalizesAt() ?? PHP_INT_MAX : PHP_INT_MAX)) {
+            return [$offer[1], function () use ($subscription, $offer): void {
+                $this->renewals->pass($subscription, $offer[1]);
+                $subscription->offersTold[] = $offer[0];
+                $this->events->record('customer.subscription.trial_will_end', $subscription);
+            }];
+        }
         // The invoice of the period that has just begun may still be a draft while Stripe goes on trying an earlier one.
         $draft = $subscription->latestInvoice;
         $attempt = $this->attempt($subscription);
@@ -275,6 +283,20 @@ final class TimePassing implements Deadlines
             throw new StripeFakeException("The invoice {$invoice->id} failed {$invoice->attemptCount} times. How often Stripe tries again, and what comes then, is in the settings of your account. Say so with afterLastRetry(), or advance the test clock less and use subscription('{$subscription->id}')->stopsRetrying().");
         }
         $this->renewals->retry($invoice);
+    }
+
+    /** @return array{string, int}|null The item whose trial offer ends first, and when Stripe tells that. */
+    private function nextOfferEnd(Subscription $subscription): ?array
+    {
+        $ends = [];
+        foreach ($subscription->items as $item) {
+            $time = ($item->trial->end ?? 0) - self::DAYS_BEFORE_TRIAL_ENDS * self::DAY;
+            if ($time > $subscription->now() && ! in_array($item->id, $subscription->offersTold, true)) {
+                $ends[$item->id] = $time;
+            }
+        }
+
+        return $ends === [] ? null : [(string) array_search(min($ends), $ends, true), min($ends)];
     }
 
     private function warnOfTrialEnd(Subscription $subscription, int $time): void

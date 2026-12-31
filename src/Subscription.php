@@ -69,6 +69,9 @@ final class Subscription
 
     public ?string $cancellationFeedback = null;
 
+    /** The ID of a reason of your own. */
+    public ?string $cancellationOption = null;
+
     public ?int $pausedAt = null;
 
     /** Whether the application paused it, and not the end of a trial without a card. */
@@ -157,6 +160,9 @@ final class Subscription
     /** Whether Stripe has said that the trial ends in three days. */
     public bool $isTrialEndTold = false;
 
+    /** @var list<string> The items for which Stripe has said that their trial offer ends in three days. */
+    public array $offersTold = [];
+
     /** When the billing cycle began, which Stripe shows. */
     private int $anchor;
 
@@ -165,6 +171,9 @@ final class Subscription
 
     /** From when the periods are counted. A new interval starts counting again, but the flexible billing mode keeps showing the old anchor. */
     private int $countsFrom;
+
+    /** Whether the current period began because a trial offer was over, before those of other items were. */
+    public bool $isRestarted = false;
 
     /** The periods since then, with the current one. */
     private int $periods;
@@ -205,10 +214,11 @@ final class Subscription
         $this->id = Id::make('sub');
         $this->modeSince = $created;
         $this->periodStart = $this->previousStart = $this->startDate = $created;
-        $this->periodEnd = $trialEnd ?? self::shortestOf($items)->price->periodEnd($created);
+        $this->periodEnd = $trialEnd ?? self::shortestOf(self::regular($items))->price->periodEnd($created);
         $this->anchor = $this->countsFrom = $trialEnd ?? $created;
         $this->periods = $trialEnd === null ? 1 : 0;
         $this->trialStart = $trialEnd === null ? null : $created;
+        $this->fitOffers();
     }
 
     /**
@@ -270,7 +280,62 @@ final class Subscription
     /** When the periods end, counted from the one that ends on the anchor. Those of the subscription are the ones of its shortest interval. */
     private function boundary(int $number, ?Price $price = null): int
     {
-        return ($price ?? self::shortestOf($this->items)->price)->periodEnd($this->countsFrom, $number);
+        return ($price ?? self::shortestOf(self::regular($this->items))->price)->periodEnd($this->countsFrom, $number);
+    }
+
+    /**
+     * The items whose periods count from the anchor. Those of a trial offer count from its start, unless there are no others.
+     *
+     * @param  non-empty-list<SubscriptionItem>  $items
+     * @return non-empty-list<SubscriptionItem>
+     */
+    public static function regular(array $items): array
+    {
+        return array_values(array_filter($items, fn (SubscriptionItem $item): bool => $item->trial === null)) ?: $items;
+    }
+
+    /** Whether an item has the price of a trial offer. Its periods can then end on other days than those of the others. */
+    public function hasOffer(): bool
+    {
+        return array_filter($this->items, fn (SubscriptionItem $item): bool => $item->trial !== null) !== [];
+    }
+
+    /**
+     * Stripe calls it a trial while every item has a trial offer that costs nothing. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/trials/trial-offers
+     */
+    public function shownStatus(): string
+    {
+        return $this->status === 'active' && array_filter($this->items, fn (SubscriptionItem $item): bool => $item->trial === null || $item->costs() > 0) === [] ? 'trialing' : $this->status;
+    }
+
+    /** A period also ends when that of an item with a trial offer does. */
+    public function fitOffers(): void
+    {
+        if (! $this->hasOffer()) {
+            return;
+        }
+        $this->periodStart = max([$this->periodStart, ...array_map(fn (SubscriptionItem $item): int => $item->trial->start ?? 0, $this->items)]);
+        $this->fitPeriod();
+    }
+
+    /**
+     * The trial offers that are over now give way to the price that follows them. A new period begins for the whole subscription, unless it
+     * keeps its billing date. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @return bool Whether one was.
+     */
+    private function endOffers(int $time): bool
+    {
+        $items = array_map(fn (SubscriptionItem $item): SubscriptionItem => $item->trial !== null && $item->trial->end <= $time ? $item->afterTrial() : $item, $this->items);
+        $isOver = $items !== $this->items;
+        if ($isOver && $this->anchorAfterTrial !== 'unchanged') {
+            $this->anchor = $this->countsFrom = $time;
+        }
+        $this->items = $items;
+
+        return $isOver;
     }
 
     /**
@@ -299,14 +364,19 @@ final class Subscription
      */
     public function periodOf(SubscriptionItem $item): array
     {
-        if ($this->isBilledAsOften($item) || $this->isTrialPeriod()) {
+        if ($item->trial !== null) {
+            $period = $item->trial->periodAt($this->periodStart);
+
+            return ['end' => min($period['end'], $this->cancelAt ?? $this->wouldEndAt ?? PHP_INT_MAX)] + $period;
+        }
+        if (($this->isBilledAsOften($item) && ! $this->hasOffer()) || $this->isTrialPeriod()) {
             return ['start' => $this->periodStart, 'end' => $this->periodEnd, 'length' => $this->length()];
         }
         $number = $this->numberAt($this->periodStart, $item->price);
         [$start, $end] = [$this->boundary($number, $item->price), $this->boundary($number + 1, $item->price)];
 
         return [
-            'start' => max($start, $this->startDate),
+            'start' => max($start, $this->startDate, $item->since ?? 0),
             'end' => min($end, $this->isPausedOnRequest ? $this->pausedAt ?? PHP_INT_MAX : PHP_INT_MAX, $this->cancelAt ?? $this->wouldEndAt ?? PHP_INT_MAX, $this->cancelsAtPeriodEnd ? $this->periodEnd : PHP_INT_MAX),
             'length' => $end - $start,
         ];
@@ -365,7 +435,7 @@ final class Subscription
             return $this->cutStarts[$item->id];
         }
         $start = $this->periodOf($item)['start'];
-        if ($this->isBilledAsOften($item) || $start === $this->trialEnd) {
+        if (($this->isBilledAsOften($item) && ! $this->hasOffer()) || $start === $this->trialEnd) {
             return $this->previousStart;
         }
 
@@ -451,7 +521,15 @@ final class Subscription
     /** The current period is over when the subscription is. */
     private function fitPeriod(): void
     {
-        $this->periodEnd = min($this->isPausedOnRequest ? $this->pausedAt ?? PHP_INT_MAX : PHP_INT_MAX, $this->cancelAt ?? PHP_INT_MAX, $this->isTrialPeriod() ? $this->trialEnd ?? PHP_INT_MAX : PHP_INT_MAX, $this->boundary($this->periods));
+        $this->periodEnd = min($this->isPausedOnRequest ? $this->pausedAt ?? PHP_INT_MAX : PHP_INT_MAX, $this->cancelAt ?? PHP_INT_MAX, $this->isTrialPeriod() ? $this->trialEnd ?? PHP_INT_MAX : PHP_INT_MAX, $this->nextEnd());
+    }
+
+    /** When the next period of an item ends, whichever that is. */
+    private function nextEnd(): int
+    {
+        $ends = array_map(fn (SubscriptionItem $item): int => $item->trial?->periodAt($this->periodStart)['end'] ?? $this->boundary($this->periods), $this->items);
+
+        return $this->hasOffer() ? min($ends) : $this->boundary($this->periods);
     }
 
     /** @return array{bool, int|null} When it is going to end. */
@@ -528,9 +606,12 @@ final class Subscription
     {
         $this->cutStarts = [];
         $isCutShort = $this->isTrialPeriod() && $this->periodEnd < $this->countsFrom;
-        $this->previousStart = $this->periodStart;
+        $over = array_filter(array_map($this->periodOf(...), $this->hasOffer() ? $this->items : []), fn (array $period): bool => $period['end'] === $this->periodEnd);
+        $this->previousStart = $over === [] ? $this->periodStart : min(array_column($over, 'start'));
         $this->periodStart = $this->periodEnd;
-        $this->periods += $isCutShort ? 0 : 1;
+        $hadOffer = $this->hasOffer();
+        $this->isRestarted = $this->endOffers($this->periodStart) && $this->anchorAfterTrial !== 'unchanged';
+        $this->periods = $hadOffer ? $this->numberAt($this->periodStart, self::shortestOf(self::regular($this->items))->price) + 1 : $this->periods + ($isCutShort ? 0 : 1);
         $this->wholeUntil = null;
         $this->fitPeriod();
         if ($this->status === 'trialing') {
@@ -563,7 +644,7 @@ final class Subscription
     {
         $this->cancelsAtPeriodEnd = false;
         $this->canceledAt = $this->cancelAt = null;
-        $this->cancellationReason = $this->cancellationComment = $this->cancellationFeedback = null;
+        $this->cancellationReason = $this->cancellationComment = $this->cancellationFeedback = $this->cancellationOption = null;
         $this->fitPeriod();
     }
 
@@ -856,7 +937,7 @@ final class Subscription
                 'comment' => $this->cancellationComment,
                 'feedback' => $this->cancellationFeedback,
                 'reason' => $this->cancellationReason,
-                'feedback_option' => null,
+                'feedback_option' => $this->cancellationOption,
             ],
             'collection_method' => $this->collectionMethod,
             'created' => $this->created,
@@ -900,7 +981,7 @@ final class Subscription
             ],
             'schedule' => $this->schedule,
             'start_date' => $this->startDate,
-            'status' => $this->status,
+            'status' => $this->shownStatus(),
             'test_clock' => $this->clock,
             'transfer_data' => $this->shared->transferData(),
             'trial_end' => $this->trialEnd,

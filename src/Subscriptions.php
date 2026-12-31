@@ -635,7 +635,7 @@ final readonly class Subscriptions implements Endpoints
             null => ! $subscription->hasEnded(), // "If no value is supplied, all subscriptions that have not been canceled are returned."
             'all' => true,
             'ended' => $subscription->hasEnded(),
-            default => $subscription->status === $status,
+            default => $subscription->shownStatus() === $status,
         };
 
         return Page::of(
@@ -1032,16 +1032,21 @@ final readonly class Subscriptions implements Endpoints
         if ($params->isEmpty('cancellation_details')) {
             throw StripeError::emptyParameter('cancellation_details');
         }
-        $details = $params->nested('cancellation_details', ['comment', 'feedback']);
+        $details = $params->nested('cancellation_details', ['comment', 'feedback', 'feedback_option']);
         $comment = $details->string('comment');
         $feedback = $details->string('feedback');
         if ($feedback !== null && $feedback !== '' && ! in_array($feedback, self::FEEDBACK, true)) {
             throw StripeError::refusedValue('The feedback is one of '.implode(', ', self::FEEDBACK).'.', $details->name('feedback'));
         }
-        if (($comment ?? $feedback) !== null && ! $isEnding && $subscription->canceledAt === null) {
+        $option = $details->string('feedback_option');
+        if ($option !== null && $option !== '' && $this->library->record(FeedbackOptions::KIND, $option, $subscription->account) === null) {
+            throw StripeError::noSuch(400, 'feedback option', $option, $details->name('feedback_option'));
+        }
+        if (($comment ?? $feedback ?? $option) !== null && ! $isEnding && $subscription->canceledAt === null) {
             throw StripeError::billingRule('Only a subscription that has ended, or is set to end, takes cancellation_details.');
         }
         $subscription->cancellationComment = $comment === '' ? null : $comment ?? $subscription->cancellationComment;
+        $subscription->cancellationOption = $option === null || $option === '' ? $subscription->cancellationOption : $option; // An empty one changes nothing. Checked in Stripe test mode on 2026-12-30.
         $subscription->cancellationFeedback = $feedback === '' ? null : $feedback ?? $subscription->cancellationFeedback;
     }
 

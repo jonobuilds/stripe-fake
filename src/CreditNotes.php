@@ -20,7 +20,7 @@ final readonly class CreditNotes implements Endpoints
 {
     private const PATH = '/v1/credit_notes';
 
-    private const HANDLED = ['amount', 'credit_amount', 'effective_at', 'expand', 'invoice', 'lines', 'memo', 'metadata', 'out_of_band_amount', 'reason', 'refund', 'refund_amount', 'refunds'];
+    private const HANDLED = ['amount', 'credit_amount', 'effective_at', 'email_type', 'expand', 'invoice', 'lines', 'memo', 'metadata', 'out_of_band_amount', 'reason', 'refund', 'refund_amount', 'refunds', 'shipping_cost'];
 
     public function __construct(private Library $library, private Billing $billing, private TaxRates $taxRates, private Events $events, private Inside $inside) {}
 
@@ -42,7 +42,7 @@ final readonly class CreditNotes implements Endpoints
     /** @link https://docs.stripe.com/api/credit_notes/create */
     private function create(RecordedRequest $request, ApiVersion $version): Response
     {
-        $given = Input::read($request, $version, 'POST '.self::PATH);
+        $given = Input::read(self::withoutEmptyRate($request), $version, 'POST '.self::PATH);
         $invoice = $this->invoice($given, $request);
         Billing::ensureNotAwaited($invoice, 'invoice');
         $note = $this->draw($given, $invoice, $request, $version, 'cnli');
@@ -59,9 +59,17 @@ final readonly class CreditNotes implements Endpoints
         return new Response(200, $note->toArray($version));
     }
 
+    /** An empty shipping rate counts as none. Checked in Stripe test mode on 2026-12-30. */
+    private static function withoutEmptyRate(RecordedRequest $request): RecordedRequest
+    {
+        $isEmpty = is_array($request->params['shipping_cost'] ?? null) && ($request->params['shipping_cost']['shipping_rate'] ?? null) === '';
+
+        return $isEmpty ? $request->through($request->method, $request->path, array_diff_key($request->params, ['shipping_cost' => 1])) : $request;
+    }
+
     private function preview(RecordedRequest $request, ApiVersion $version, string $path): Record
     {
-        $given = Input::read($request, $version, 'GET '.self::PATH.$path);
+        $given = Input::read(self::withoutEmptyRate($request), $version, 'GET '.self::PATH.$path);
 
         return $this->draw(array_diff_key($given, array_flip(Page::PARAMETERS)), $this->invoice($given, $request), $request, $version, $path === '/preview' ? 'cnli' : 'cnli_preview', isPreview: true);
     }
@@ -132,11 +140,15 @@ final readonly class CreditNotes implements Endpoints
         if ($invoice->status === 'void') {
             throw StripeError::refusedValue('A void invoice takes no credit note.', 'invoice');
         }
+        if (is_int($given['effective_at'] ?? null) && $given['effective_at'] < ($invoice->finalizedAt() ?? 0)) {
+            throw StripeError::billingRule('A credit note cannot count from before its invoice was final.');
+        }
         $amount = $given['amount'] ?? null;
         if (is_int($amount) && $amount < 1) {
             throw StripeError::notAnInteger('amount');
         }
-        if ($amount === null && ! isset($given['lines'])) {
+        $shipping = $this->shipping($given, $invoice, $request);
+        if ($amount === null && ! isset($given['lines']) && $shipping === null) {
             throw StripeError::missingParameter('amount or lines or shipping_cost');
         }
         $lines = $this->lines($given, $invoice, $request, $prefix);
@@ -146,7 +158,7 @@ final readonly class CreditNotes implements Endpoints
             throw StripeError::billingRule("The lines come to {$sums['total']}, and not to {$amount}.");
         }
         $isPaid = $invoice->status === 'paid';
-        $total = $sums['total'];
+        $total = $sums['total'] + ($shipping['amount_total'] ?? 0);
         if ($total > ($isPaid ? $invoice->amountDue() - $invoice->creditedAfter : $invoice->amountDue())) {
             throw StripeError::billingRule('The credit note is for more than what is left of the invoice.');
         }
@@ -160,7 +172,7 @@ final readonly class CreditNotes implements Endpoints
 
         return new Record('credit_note', $id, $request->account(), [
             'amount' => $total,
-            'amount_shipping' => 0,
+            'amount_shipping' => $shipping['amount_subtotal'] ?? 0,
             'currency' => $invoice->currency,
             'customer' => $invoice->customer->id,
             'discount_amount' => $sums['off'],
@@ -177,6 +189,7 @@ final readonly class CreditNotes implements Endpoints
             'pre_payment_amount' => $isPaid ? 0 : $total,
             'pretax_credit_amounts' => [...array_map(fn (array $one): array => $one + ['type' => 'discount'], $off), ...self::credits($lines)],
             'reason' => $given['reason'] ?? null,
+            'shipping_cost' => $shipping,
             'status' => 'issued',
             'subtotal' => $sums['subtotal'],
             'subtotal_excluding_tax' => $sums['subtotal'] - $sums['inside'],
@@ -186,6 +199,39 @@ final readonly class CreditNotes implements Endpoints
             'total_taxes' => InvoiceLine::taxes($taxes),
             'type' => $isPaid ? 'post_payment' : 'pre_payment',
         ], $invoice->now());
+    }
+
+    /**
+     * What sending the goods cost, which a credit note gives back as a whole and once. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @param  array<string, mixed>  $given
+     * @return array{amount_subtotal: int, amount_tax: int, amount_total: int, shipping_rate: string}|null
+     *
+     * @link https://docs.stripe.com/api/credit_notes/create#create_credit_note-shipping_cost
+     */
+    private function shipping(array $given, Invoice $invoice, RecordedRequest $request): ?array
+    {
+        $id = is_array($given['shipping_cost'] ?? null) ? $given['shipping_cost']['shipping_rate'] ?? null : null;
+        if (! is_string($id) || $id === '') {
+            return null;
+        }
+        $param = 'shipping_cost[shipping_rate]';
+        $this->library->record('shipping_rate', $id, $request->account()) ?? throw StripeError::noSuch(400, 'shipping rate', $id, $param);
+        if ($invoice->shippingRate?->id !== $id || $invoice->shippingCost === null) {
+            throw StripeError::refusedValue("The invoice has no shipping by {$id}.", $param);
+        }
+        if ($invoice->automaticTax !== null) {
+            throw UnsupportedRequest::detail($request->method, $request->path, 'the shipping_cost parameter for an invoice with automatic tax');
+        }
+        foreach ($this->library->records('credit_note', $request->account()) as $note) {
+            if ($note->text('invoice') === $invoice->id && $note->text('status') !== 'void' && $note->map('shipping_cost') !== []) {
+                throw StripeError::refusedValue('Another credit note gives the shipping back already.', $param);
+            }
+        }
+
+        $part = fn (string $name): int => is_int($invoice->shippingCost[$name] ?? null) ? $invoice->shippingCost[$name] : 0;
+
+        return ['amount_subtotal' => $part('amount_subtotal'), 'amount_tax' => $part('amount_tax'), 'amount_total' => $part('amount_total'), 'shipping_rate' => $id];
     }
 
     /**

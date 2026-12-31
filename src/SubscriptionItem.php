@@ -18,6 +18,7 @@ final readonly class SubscriptionItem
      * @param  list<Record>  $taxRates
      * @param  array{number: int, time: int}|null  $countsFrom  The last report of use before it got its price, and when that was. Null for its first price.
      * @param  int|null  $usageThreshold  How much use makes an invoice before the period is over.
+     * @param  int|null  $since  When a trial offer was over, in the middle of a period.
      */
     public function __construct(
         public Price $price,
@@ -30,6 +31,8 @@ final readonly class SubscriptionItem
         public array $taxRates = [],
         public ?array $countsFrom = null,
         public ?int $usageThreshold = null,
+        public ?OfferedTrial $trial = null,
+        public ?int $since = null,
     ) {
         $this->id = $id ?? Id::make('si');
         $this->created = $created ?? Clock::now();
@@ -42,7 +45,7 @@ final readonly class SubscriptionItem
      */
     public function changedTo(Price $price, int $quantity, array $metadata, array $discounts, array $taxRates): self
     {
-        return new self($price, $quantity, $metadata, $this->created, $this->id, $this->debits, $discounts, $taxRates, $this->countsFrom, $this->usageThreshold);
+        return new self($price, $quantity, $metadata, $this->created, $this->id, $this->debits, $discounts, $taxRates, $this->countsFrom, $this->usageThreshold, $price === $this->price ? $this->trial : null, $this->since);
     }
 
     /**
@@ -52,25 +55,37 @@ final readonly class SubscriptionItem
      */
     public function countedFrom(int $number, int $time): self
     {
-        return new self($this->price, $this->quantity, $this->metadata, $this->created, $this->id, $this->debits, $this->discounts, $this->taxRates, ['number' => $number, 'time' => $time], $this->usageThreshold);
+        return new self($this->price, $this->quantity, $this->metadata, $this->created, $this->id, $this->debits, $this->discounts, $this->taxRates, ['number' => $number, 'time' => $time], $this->usageThreshold, $this->trial, $this->since);
     }
 
     /** @param  list<Debit>  $debits */
     public function withDebits(array $debits): self
     {
-        return new self($this->price, $this->quantity, $this->metadata, $this->created, $this->id, $debits, $this->discounts, $this->taxRates, $this->countsFrom, $this->usageThreshold);
+        return new self($this->price, $this->quantity, $this->metadata, $this->created, $this->id, $debits, $this->discounts, $this->taxRates, $this->countsFrom, $this->usageThreshold, $this->trial, $this->since);
     }
 
     /** With what the same item was billed, and from when its use counts. */
     public function billedAs(self $other): self
     {
-        return new self($this->price, $this->quantity, $this->metadata, $this->created, $this->id, $other->debits, $this->discounts, $this->taxRates, $other->countsFrom, $this->usageThreshold);
+        return new self($this->price, $this->quantity, $this->metadata, $this->created, $this->id, $other->debits, $this->discounts, $this->taxRates, $other->countsFrom, $this->usageThreshold, $this->trial, $this->since);
+    }
+
+    /** From now on it has the price of a trial offer, or no longer. */
+    public function inTrial(?OfferedTrial $trial): self
+    {
+        return new self($this->price, $this->quantity, $this->metadata, $this->created, $this->id, $this->debits, $this->discounts, $this->taxRates, $this->countsFrom, $this->usageThreshold, $trial, $this->since);
+    }
+
+    /** With the price that follows its trial. */
+    public function afterTrial(): self
+    {
+        return $this->trial === null ? $this : new self($this->trial->next, $this->quantity, $this->metadata, $this->created, $this->id, $this->debits, $this->discounts, $this->taxRates, $this->countsFrom, $this->usageThreshold, null, $this->trial->end);
     }
 
     /** @link https://docs.stripe.com/api/subscriptions/create#create_subscription-items-billing_thresholds */
     public function billedFrom(?int $usage): self
     {
-        return new self($this->price, $this->quantity, $this->metadata, $this->created, $this->id, $this->debits, $this->discounts, $this->taxRates, $this->countsFrom, $usage);
+        return new self($this->price, $this->quantity, $this->metadata, $this->created, $this->id, $this->debits, $this->discounts, $this->taxRates, $this->countsFrom, $usage, $this->trial, $this->since);
     }
 
     /** Until when it was billed. Zero when nothing of that is left. */
@@ -116,7 +131,7 @@ final readonly class SubscriptionItem
 
     public function costsTheSameAs(self $other): bool
     {
-        return $this->price === $other->price && $this->quantity === $other->quantity;
+        return $this->price === $other->price && $this->quantity === $other->quantity && $this->trial === $other->trial;
     }
 
     /**
@@ -140,7 +155,7 @@ final readonly class SubscriptionItem
             'tax_rates' => TaxRates::show($this->taxRates, $version),
             'current_period_end' => $end,
             'current_period_start' => $subscription->status === 'paused' && ! $subscription->isClassic() ? max($start, $this->created) : $start, // Checked in Stripe test mode on 2026-12-30.
-            'current_trial' => null,
+            'current_trial' => $this->trial?->toArray(),
             'discounts' => array_column($this->discounts, 'id'),
         ], $version) + ['plan' => Plans::of($this->price)->toArray($version)]; // Every version still shows it. Checked in Stripe test mode on 2026-12-30.
     }

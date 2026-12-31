@@ -512,6 +512,12 @@ final class Invoice
         }
     }
 
+    /** When it stopped being a draft. */
+    public function finalizedAt(): ?int
+    {
+        return $this->finalizedAt;
+    }
+
     private function take(InvoiceLine $line): void
     {
         if ($line->item instanceof InvoiceItem) {

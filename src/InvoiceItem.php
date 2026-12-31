@@ -82,6 +82,9 @@ final class InvoiceItem
     /** @var array<string, mixed>|null */
     private ?array $creditedItems = null;
 
+    /** The quantity when it is no whole number. */
+    public ?string $decimal = null;
+
     public function __construct(
         public readonly string $customer,
         public Price $price,
@@ -251,7 +254,7 @@ final class InvoiceItem
             ...($this->isExplained() ? ['proration_details' => ['credited_items' => $this->creditedItems, 'discount_amounts' => $this->itemized === []
                 ? array_map(fn (string $discount): array => ['amount' => 0, 'discount' => $discount], $this->countedDiscounts)
                 : array_map(fn (array $one): array => ['amount' => $one['amount'], 'discount' => $one['discount']->id], $this->itemized)]] : []),
-            'quantity_decimal' => (string) $this->quantity,
+            'quantity_decimal' => $this->decimal ?? (string) $this->quantity,
         ], $version) + ($version->isBefore(ApiVersion::March2025) ? ['plan' => $this->price->recurring === null ? null : Plans::of($this->price)->toArray($version)] : []); // Checked in Stripe test mode on 2026-12-30.
     }
 }

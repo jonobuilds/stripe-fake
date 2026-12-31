@@ -39,13 +39,13 @@ final readonly class InvoiceItems implements Endpoints
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
         $params = Parameters::read($request, $version, self::CREATE, [
-            'amount', 'currency', 'customer', 'description', 'discountable', 'discounts', 'invoice', 'metadata', 'period', 'price', 'price_data', 'pricing', 'quantity',
+            'amount', 'currency', 'customer', 'description', 'discountable', 'discounts', 'invoice', 'metadata', 'period', 'price', 'price_data', 'pricing', 'quantity', 'quantity_decimal',
             'subscription', 'tax_behavior', 'tax_code', 'tax_rates', 'unit_amount', 'unit_amount_decimal',
         ]);
         $customer = $this->customer($params, $request->account());
         $invoice = $this->invoice($params, $request->account(), $customer);
         $wanted = $invoice?->isCurrencyKnown === true ? $invoice->currency : null;
-        [$price, $quantity, $amount, $name] = $this->costs($params, $request->account(), $version, $wanted, $customer->currency);
+        [$price, $quantity, $amount, $name, $decimal] = $this->costs($params, $request->account(), $version, $wanted, $customer->currency);
         if ($invoice !== null && ! $invoice->isCurrencyKnown) {
             [$invoice->currency, $invoice->isCurrencyKnown] = [$price->currency, true];
         }
@@ -54,6 +54,7 @@ final readonly class InvoiceItems implements Endpoints
         }
         $subscription = $this->subscription($params, $request->account(), $customer);
         $item = new InvoiceItem($customer->id, $price, $quantity, $amount, $customer->account, $subscription?->now() ?? $invoice?->now() ?? $customer->now());
+        $item->decimal = $decimal;
         $item->clock = $customer->clock?->id;
         $item->subscription = $subscription;
         $item->description = $params->notEmpty('description') ?? $name;
@@ -97,14 +98,14 @@ final readonly class InvoiceItems implements Endpoints
     public function update(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
         $params = Parameters::read($request, $version, self::UPDATE, [
-            'amount', 'description', 'discountable', 'discounts', 'metadata', 'period', 'price', 'price_data', 'pricing', 'quantity', 'tax_behavior', 'tax_code', 'tax_rates', 'unit_amount', 'unit_amount_decimal',
+            'amount', 'description', 'discountable', 'discounts', 'metadata', 'period', 'price', 'price_data', 'pricing', 'quantity', 'quantity_decimal', 'tax_behavior', 'tax_code', 'tax_rates', 'unit_amount', 'unit_amount_decimal',
         ]);
         $item = $this->find($id, $request);
         if (! $item->isEditable()) {
             throw StripeError::billingRule('This invoice item is on an invoice that is final, so it can no longer change.');
         }
         $changesPrice = false;
-        foreach (['amount', 'price', 'price_data', 'pricing', 'quantity', 'tax_behavior', 'tax_code', 'unit_amount', 'unit_amount_decimal'] as $name) {
+        foreach (['amount', 'price', 'price_data', 'pricing', 'quantity', 'quantity_decimal', 'tax_behavior', 'tax_code', 'unit_amount', 'unit_amount_decimal'] as $name) {
             $changesPrice = $changesPrice || $params->has($name);
         }
         // With the flexible billing mode, whatever the API version. Checked in Stripe test mode with eight versions on 2026-12-29.
@@ -124,7 +125,7 @@ final readonly class InvoiceItems implements Endpoints
         $invoice = $item->invoice;
         $before = $invoice === null ? null : $this->events->snapshot($invoice);
         if ($costs !== null) {
-            [$item->price, $item->quantity, $item->amount] = $costs;
+            [$item->price, $item->quantity, $item->amount, $item->decimal] = $costs;
         }
         $this->discounts->replace($item->discounts, $reduced->discounts, Clock::now());
         [$item->discounts, $item->taxRates] = [$reduced->discounts, $reduced->taxRates];
@@ -203,18 +204,19 @@ final readonly class InvoiceItems implements Endpoints
         }
         $new = [];
         $changed = [];
-        foreach ($params->each('invoice_items', ['amount', 'currency', 'description', 'discountable', 'discounts', 'invoiceitem', 'metadata', 'period', 'price', 'price_data', 'quantity', 'tax_behavior', 'tax_code', 'tax_rates', 'unit_amount', 'unit_amount_decimal']) as $given) {
+        foreach ($params->each('invoice_items', ['amount', 'currency', 'description', 'discountable', 'discounts', 'invoiceitem', 'metadata', 'period', 'price', 'price_data', 'quantity', 'quantity_decimal', 'tax_behavior', 'tax_code', 'tax_rates', 'unit_amount', 'unit_amount_decimal']) as $given) {
             $id = $given->notEmpty('invoiceitem');
             if ($id !== null) {
                 $changed[$id] = $this->changedInPreview($id, $given, $customer, $version);
 
                 continue;
             }
-            [$price, $quantity, $amount, $name] = $this->costs($given, $customer->account, $version, null, $currency);
+            [$price, $quantity, $amount, $name, $decimal] = $this->costs($given, $customer->account, $version, null, $currency);
             if ($price->currency !== $currency) {
                 throw StripeError::refusedValue("The preview is in {$currency}, not in {$price->currency}.", $given->name($given->has('price') ? 'price' : 'currency'));
             }
             $item = new InvoiceItem($customer->id, $price, $quantity, $amount, $customer->account, $now);
+            $item->decimal = $decimal;
             $item->description = $given->notEmpty('description') ?? $name;
             $item->isDiscountable = ! $given->has('discountable') || $given->boolean('discountable');
             $item->metadata = Metadata::merge([], $given->metadata());
@@ -236,9 +238,9 @@ final readonly class InvoiceItems implements Endpoints
             throw StripeError::refusedValue('An invoice item that exists has a currency already.', $given->name('currency'));
         }
         $item = clone $waiting;
-        $isPriced = array_filter(['amount', 'price', 'price_data', 'quantity', 'tax_behavior', 'tax_code', 'unit_amount', 'unit_amount_decimal'], $given->has(...)) !== [];
+        $isPriced = array_filter(['amount', 'price', 'price_data', 'quantity', 'quantity_decimal', 'tax_behavior', 'tax_code', 'unit_amount', 'unit_amount_decimal'], $given->has(...)) !== [];
         if ($isPriced) {
-            [$item->price, $item->quantity, $item->amount] = $this->newCosts($waiting, $given, $customer->account, $version);
+            [$item->price, $item->quantity, $item->amount, $item->decimal] = $this->newCosts($waiting, $given, $customer->account, $version);
         }
         $item->description = $given->has('description') ? ($given->isEmpty('description') ? null : $given->string('description')) : $item->description;
         $item->isDiscountable = $given->has('discountable') ? $given->boolean('discountable') : $item->isDiscountable;
@@ -254,7 +256,7 @@ final readonly class InvoiceItems implements Endpoints
      *
      * @param  string|null  $wanted  The currency of its invoice.
      * @param  string|null  $usual  The currency of its customer.
-     * @return array{Price, int, int, string|null} With the name of the product when the request names a price.
+     * @return array{Price, int, int, string|null, string|null} With the name of the product when the request names a price, and a quantity with a fraction.
      */
     private function costs(Parameters $params, ?string $account, ApiVersion $version, ?string $wanted, ?string $usual): array
     {
@@ -264,19 +266,19 @@ final readonly class InvoiceItems implements Endpoints
             throw StripeError::refusedValue('An invoice item takes an amount, or a price with a quantity, not both.', $params->name('amount'));
         }
         if ($named !== null) {
-            $quantity = $this->reader->count($params, 'quantity') ?? 1;
+            [$quantity, $decimal] = $this->quantity($params, 1, null);
 
-            return [$named, $quantity, $named->total($quantity), $this->catalogue->nameOf($named)];
+            return [$named, $quantity, DecimalQuantity::cost($named, $decimal ?? (string) $quantity), $this->catalogue->nameOf($named), $decimal];
         }
         $currency = $params->string('currency') ?? throw StripeError::refusedValue('An invoice item needs a currency, or a price that has one.');
         if (preg_match('/^[a-z]{3}$/', $currency) !== 1) {
             throw $params->unsupported("the currency '{$currency}' (Stripe documents lowercase three-letter codes)");
         }
-        $quantity = $this->reader->count($params, 'quantity') ?? 1;
+        [$quantity, $decimal] = $this->quantity($params, 1, null);
         $price = $this->hiddenPrice($this->unitAmount($params), $currency, $account, $params->notEmpty('description'), $this->taxBehaviour($params) ?? 'unspecified');
         $this->setTaxCode($price, $params);
 
-        return [$price, $quantity, $price->total($quantity), null];
+        return [$price, $quantity, DecimalQuantity::cost($price, $decimal ?? (string) $quantity), null, $decimal];
     }
 
     /** A price and its product bring their own. Checked in Stripe test mode on 2026-12-29. */
@@ -289,7 +291,15 @@ final readonly class InvoiceItems implements Endpoints
         }
     }
 
-    /** @return array{Price, int, int} */
+    /** @return array{int, string|null} The whole units, and the same with a fraction. */
+    private function quantity(Parameters $params, int $usual, ?string $decimal): array
+    {
+        $given = DecimalQuantity::read($params);
+
+        return $given !== null ? [(int) $given, $given] : [$this->reader->count($params, 'quantity') ?? $usual, $params->has('quantity') ? null : $decimal];
+    }
+
+    /** @return array{Price, int, int, string|null} */
     private function newCosts(InvoiceItem $item, Parameters $params, ?string $account, ApiVersion $version): array
     {
         $named = $this->namedPrice($params, $account, $version, $item->price->currency);
@@ -303,9 +313,9 @@ final readonly class InvoiceItems implements Endpoints
         if ($price->currency !== $item->price->currency) {
             throw StripeError::billingRule("The invoice item is in {$item->price->currency}, not in {$price->currency}.");
         }
-        $quantity = $params->has('amount') ? 1 : $this->reader->count($params, 'quantity') ?? $item->quantity;
+        [$quantity, $decimal] = $params->has('amount') ? [1, null] : $this->quantity($params, $item->quantity, $item->decimal);
 
-        return [$price, $quantity, $price->total($quantity)];
+        return [$price, $quantity, DecimalQuantity::cost($price, $decimal ?? (string) $quantity), $decimal];
     }
 
     /** Stripe makes a price of its own for an amount, which is not active and has a product with the same description. Checked in Stripe test mode on 2026-12-28. */

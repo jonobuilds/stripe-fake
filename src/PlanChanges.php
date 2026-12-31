@@ -264,7 +264,8 @@ final readonly class PlanChanges
         $isOlder = $subscription->isClassic();
         $old = $subscription->items;
         $isChanged = $this->changesPrice($old, $change->items);
-        $hasNewInterval = Subscription::shortestOf($old)->price->recurring !== Subscription::shortestOf($change->items)->price->recurring;
+        $counted = Subscription::regular($change->items);
+        $hasNewInterval = Subscription::shortestOf(Subscription::regular($old))->price->recurring !== Subscription::shortestOf($counted)->price->recurring && $counted[0]->trial === null;
         $starts = ($isOlder && ($change->restarts || $hasNewInterval || ($this->areFree($old) && $this->costs($change->items) > 0))) || $change->trialEnd !== null;
         $now = $change->from ?? $subscription->now();
         $length = $subscription->length();
@@ -295,6 +296,7 @@ final readonly class PlanChanges
         } elseif ($hasNewInterval) {
             $subscription->useNewInterval();
         }
+        $subscription->fitOffers();
         if ($starts) {
             return [$change->proration === 'none' ? [] : $this->inOrder($old, $change->items, [...$moved, ...$credits]), $this->catalogue->invoiceLines($subscription)];
         }
@@ -479,7 +481,7 @@ final readonly class PlanChanges
 
         return $item->isMetered() || ($isOlder ? $item->costs() === 0 : $from === $end) ? null : InvoiceItem::proration(
             $subscription, $item, $item->price, $item->quantity, $amount,
-            'Remaining time on '.Periods::described($item->quantity, $this->catalogue->nameOf($item->price), $from), $from, $end, null, $isOlder ? [] : Periods::shares($off, $left, $length),
+            'Remaining time on '.($item->trial === null ? '' : 'trial offer for ').Periods::described($item->quantity, $this->catalogue->nameOf($item->price), $from), $from, $end, null, $isOlder ? [] : Periods::shares($off, $left, $length),
         );
     }
 

@@ -22,7 +22,16 @@ final readonly class Periods
     {
         [$parts, $whole] = $this->starting($subscription);
 
-        return [...$this->parts($subscription, $parts, $version), ...($whole === [] ? [] : $this->catalogue->invoiceLines($subscription, items: $whole))];
+        $rests = [];
+        foreach ($whole as $place => $item) {
+            if ($item->since !== null && $item->since === $subscription->periodStart && $subscription->isPartial()) { // It pays a share from the end of its trial offer to the billing date. Checked in Stripe test mode on 2026-12-30.
+                $rests[] = InvoiceLine::ofRest($subscription, $item, $this->catalogue->nameOf($item->price), self::share($item->costs(), $subscription->periodEnd - $subscription->periodStart, $subscription->length()));
+                unset($whole[$place]);
+            }
+        }
+        $whole = array_values($whole);
+
+        return [...$this->parts($subscription, $parts, $version, isMore: $subscription->isRestarted), ...$rests, ...($whole === [] ? [] : $this->catalogue->invoiceLines($subscription, items: $whole))];
     }
 
     /**
@@ -45,7 +54,9 @@ final readonly class Periods
         [$parts, $whole] = [[], []];
         foreach ($subscription->startingItems() as $item) {
             ['start' => $start, 'end' => $end, 'length' => $length] = $subscription->periodOf($item);
-            if ($item->isMetered() || $subscription->isTrialPeriod() || $end - $start >= $length) {
+            if ($subscription->isRestarted && ! $item->isMetered() && $item->billedEnd() > $start) { // Another item has begun a new period for all. Checked in Stripe test mode on 2026-12-30.
+                $parts[$item->id] = [$item->billedEnd(), $end];
+            } elseif ($item->isMetered() || $subscription->isTrialPeriod() || $end - $start >= $length || $item->since === $start) {
                 $whole[] = $item;
             } else {
                 $parts[$item->id] = [$start, $end];

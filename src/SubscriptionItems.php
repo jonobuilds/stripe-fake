@@ -40,7 +40,7 @@ final readonly class SubscriptionItems implements Endpoints
     /** @link https://docs.stripe.com/api/subscription_items/create */
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::CREATE, ['billing_thresholds', 'discounts', 'metadata', 'payment_behavior', 'price', 'price_data', 'proration_behavior', 'proration_date', 'quantity', 'subscription', 'tax_rates']);
+        $params = Parameters::read($request, $version, self::CREATE, ['billing_thresholds', 'current_trial', 'discounts', 'metadata', 'payment_behavior', 'price', 'price_data', 'proration_behavior', 'proration_date', 'quantity', 'subscription', 'tax_rates']);
         $subscription = $this->subscription($params->required('subscription'), $request);
         $item = $this->reader->added($subscription, $params);
         $isLost = $this->change($subscription, [...$subscription->items, $item], $params, $version);
@@ -59,7 +59,7 @@ final readonly class SubscriptionItems implements Endpoints
     /** @link https://docs.stripe.com/api/subscription_items/update */
     public function update(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::UPDATE, ['billing_thresholds', 'discounts', 'metadata', 'price', 'price_data', 'quantity', 'tax_rates', ...self::OPTIONS]);
+        $params = Parameters::read($request, $version, self::UPDATE, ['billing_thresholds', 'current_trial', 'discounts', 'metadata', 'price', 'price_data', 'quantity', 'tax_rates', ...self::OPTIONS]);
         $subscription = $this->subscriptionOf($id, $request);
         $items = array_map(fn (SubscriptionItem $item): SubscriptionItem => $item->id === $id ? $this->reader->changed($item, $subscription, $params) : $item, $subscription->items);
         $isLost = $this->change($subscription, $items, $params, $version);
