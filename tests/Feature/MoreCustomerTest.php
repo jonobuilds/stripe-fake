@@ -47,7 +47,7 @@ it('changes the lines of a payment link', function () {
 });
 
 it('bills what waits less often than Checkout asks for', function (string $interval, int $count, bool $isTaken) {
-    onlySince('2026-02-25.clover');
+    onlySince('2026-03-25.dahlia');
     $create = fn () => session(['mode' => 'subscription', 'line_items' => [['price' => monthly(), 'quantity' => 1]], 'subscription_data' => ['pending_invoice_item_interval' => ['interval' => $interval, 'interval_count' => $count]]]);
 
     $isTaken ? expect($create()->object)->toBe('checkout.session') : expect(refusal($create)[0])->toBe(400);
