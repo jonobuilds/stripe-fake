@@ -66,6 +66,22 @@ final readonly class PageAddresses
         return $this->changes === [] ? $json : strtr($json, $this->changes);
     }
 
+    /**
+     * The same answer with the addresses of files at the name that a program has used for the server. In a container, that is another name
+     * than the one for a browser, which the pages keep.
+     *
+     * @param  string  $json  What in() has returned.
+     */
+    public static function filesAt(string $json, string $server, string $name): string
+    {
+        $changes = [];
+        foreach (self::OTHERS as $path) {
+            $changes[self::inJson($server.$path)] = self::inJson($name.$path);
+        }
+
+        return strtr($json, $changes);
+    }
+
     private static function inJson(string $address): string
     {
         return str_replace('/', '\/', $address);

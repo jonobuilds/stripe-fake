@@ -6,15 +6,19 @@ declare(strict_types=1);
 /*
  * Runs the fake as a local server, for programs in any language.
  *
- *   vendor/bin/stripe-fake [--port=12111] [--forward-to=<url>] [--webhook-secret=whsec_test] [--speed=86400] [--catalogue=<file>] [--stop-with-stdin]
+ *   vendor/bin/stripe-fake [--port=12111] [--host=127.0.0.1] [--url=<url>] [--forward-to=<url>] [--webhook-secret=whsec_test]
+ *                          [--speed=86400] [--catalogue=<file>] [--stop-with-stdin] [--health]
  *
  *   vendor/bin/stripe-fake copy-catalogue [stripe-catalogue.json] [--with-archived]
  *
  * Port 0 takes any that is free. The first line of the output has the address.
+ * With --host=0.0.0.0, other computers and containers can reach it too.
+ * With --url, the pages open at that address, for when a browser finds the server somewhere else than it listens.
  * With --forward-to, every event goes to that address, signed with the secret.
  * With --speed, time passes by itself: --speed=1 as at Stripe, and --speed=86400 a day every second.
  * With --catalogue, every key begins with the products and prices in a file.
  * With --stop-with-stdin, the server ends when the program that started it does.
+ * With --health, it starts nothing, and says with its exit code whether a server runs at that port.
  *
  * copy-catalogue makes that file from a sandbox, whose secret key is in STRIPE_SECRET_KEY. It reads from Stripe and changes nothing there.
  */
@@ -25,8 +29,10 @@ use JonoBuilds\StripeFake\Server\Address;
 use JonoBuilds\StripeFake\Server\CatalogueCopy;
 use JonoBuilds\StripeFake\Server\Courier;
 use JonoBuilds\StripeFake\Server\Loop;
+use JonoBuilds\StripeFake\Server\Request;
 use JonoBuilds\StripeFake\Server\Server;
 use JonoBuilds\StripeFake\Server\Starter;
+use JonoBuilds\StripeFake\Server\UnknownHost;
 use JonoBuilds\StripeFake\StripeFake;
 
 // A small PHP has no curl. This is all that the fake needs of it.
@@ -42,7 +48,7 @@ foreach ([$_composer_autoload_path ?? '', __DIR__.'/../autoload.php', __DIR__.'/
 
 ini_set('memory_limit', '-1');
 
-$usage = "Usage: stripe-fake [--port=12111] [--forward-to=<url>] [--webhook-secret=whsec_test] [--speed=86400] [--catalogue=<file>] [--stop-with-stdin]\n"
+$usage = "Usage: stripe-fake [--port=12111] [--host=127.0.0.1] [--url=<url>] [--forward-to=<url>] [--webhook-secret=whsec_test] [--speed=86400] [--catalogue=<file>] [--stop-with-stdin] [--health]\n"
     .'       stripe-fake copy-catalogue ['.CopiedCatalogue::FILE."] [--with-archived]\n";
 
 if (($argv[1] ?? '') === 'copy-catalogue') {
@@ -68,6 +74,9 @@ if (($argv[1] ?? '') === 'copy-catalogue') {
 }
 
 $port = 12111;
+$host = '127.0.0.1';
+$url = null;
+$asksHealth = false;
 $catalogue = null;
 $starter = null;
 $forwardTo = null;
@@ -76,10 +85,23 @@ $speed = null;
 foreach (array_slice($argv, 1) as $argument) {
     if (preg_match('/^--port=(\d+)$/', $argument, $match) === 1) {
         $port = (int) $match[1];
+    } elseif (preg_match('/^--host=([\d.]+|\[[\da-f:.]+\])$/i', $argument, $match) === 1) {
+        $host = $match[1];
+    } elseif (preg_match('#^--url=(https?://([^/?\#@\s]+))/?$#i', $argument, $match) === 1) {
+        $url = $match[1];
+        if (! (new Request('GET', '/', ['host' => $match[2]]))->isForThisComputer()) {
+            fwrite(fopen('php://stderr', 'w'), "The server does not answer to {$match[2]}. Use an IP address, a name without a dot, or one that ends in .localhost, .test or .internal.\n");
+            exit(1);
+        }
+    } elseif ($argument === '--health') {
+        $asksHealth = true;
     } elseif (preg_match('/^--forward-to=(.+)$/', $argument, $match) === 1) {
         $forwardTo = $match[1];
         try {
             Address::of($forwardTo);
+        } catch (UnknownHost $wrong) {
+            // An application in another container often starts after the server.
+            fwrite(fopen('php://stderr', 'w'), "{$wrong->getMessage()} It looks again for each webhook.\n");
         } catch (StripeFakeException $wrong) {
             fwrite(fopen('php://stderr', 'w'), $wrong->getMessage()."\n");
             exit(1);
@@ -107,13 +129,19 @@ foreach (array_slice($argv, 1) as $argument) {
     }
 }
 
-// Only this computer can reach it.
-$listener = @stream_socket_server("tcp://127.0.0.1:{$port}", $code, $why, STREAM_SERVER_BIND | STREAM_SERVER_LISTEN, stream_context_create(['socket' => ['backlog' => 511, 'tcp_nodelay' => true]]));
+// Where this computer finds a server that listens everywhere.
+$near = in_array($host, ['0.0.0.0', '[::]'], true) ? '127.0.0.1' : $host;
+if ($asksHealth) {
+    exit(@file_get_contents("http://{$near}:{$port}/_fake/health", context: stream_context_create(['http' => ['timeout' => 5]])) === false ? 1 : 0);
+}
+
+// Only this computer can reach it, unless --host says otherwise.
+$listener = @stream_socket_server("tcp://{$host}:{$port}", $code, $why, STREAM_SERVER_BIND | STREAM_SERVER_LISTEN, stream_context_create(['socket' => ['backlog' => 511, 'tcp_nodelay' => true]]));
 if ($listener === false) {
     fwrite(fopen('php://stderr', 'w'), "Cannot listen on port {$port}: {$why}\n");
     exit(1);
 }
-$address = 'http://'.stream_socket_get_name($listener, false);
+$address = $url ?? "http://{$near}".strrchr((string) stream_socket_get_name($listener, false), ':');
 echo "stripe-fake is listening on {$address}\n";
 flush();
 

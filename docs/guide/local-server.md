@@ -36,7 +36,11 @@ composer require --dev jonobuilds/stripe-fake
 vendor/bin/stripe-fake
 ```
 
+Or run it in [Docker](/guide/docker) <Badge type="info" text="Since 0.16.0" />, with nothing to install.
+
 The server listens on `http://127.0.0.1:12111`, which only your own computer can reach. `--port=8080` chooses another port, and `--port=0` any that is free. The first line of the output has the address.
+
+With `--host=0.0.0.0`, other computers in your network can reach it too <Badge type="info" text="Since 0.16.0" />. Add `--url` with the address that a browser finds it at, such as `--url=http://192.168.1.20:12111`, and the [pages](#pages-in-a-browser) open there.
 
 Now give your Stripe library that address and a key. It doesn't have to be a real one: anything that begins with `sk_test_` works.
 
@@ -98,6 +102,8 @@ npx stripe-fake --forward-to=http://localhost:3000/stripe/webhook
 ```
 
 Every event now goes there, for every key, and the server prints how your application answered. They are signed with `whsec_test`, unless you choose another secret with `--webhook-secret`.
+
+When the server cannot find the name in that address, it says so and starts anyway. It looks again for every webhook. <Badge type="info" text="Since 0.16.0" />
 
 ### In a test
 
