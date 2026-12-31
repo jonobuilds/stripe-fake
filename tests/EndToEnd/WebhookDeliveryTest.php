@@ -259,6 +259,46 @@ it('asks an application about a purchase with an issued card, and waits for its 
     'no endpoint' => ['', [[false, 'webhook_timeout'], [false, 'webhook_timeout']]],
 ]);
 
+it('waits for an application whose name nobody has yet', function () {
+    $stripe = startServer('--forward-to=http://not-started-yet.invalid:3000/webhooks');
+    try {
+        askRunning('POST', "{$stripe['url']}/v1/customers");
+
+        expect((string) fgets($stripe['pipes'][2]))->toContain('cannot find not-started-yet.invalid')
+            ->and(askRunning('GET', "{$stripe['url']}/_fake/webhooks")->webhooks[0]->error)->toContain('cannot find not-started-yet.invalid');
+    } finally {
+        proc_terminate($stripe['process']);
+        proc_close($stripe['process']);
+    }
+});
+
+it('listens for other computers, with pages at the address for a browser', function () {
+    $port = freePort();
+    $stripe = startServer("--port={$port}", '--host=0.0.0.0', '--url=http://shop.test:8080/');
+    $isHealthy = function (int $port): bool {
+        exec(implode(' ', array_map(escapeshellarg(...), [...serverCommand(), "--port={$port}", '--host=0.0.0.0', '--health'])), $output, $code);
+
+        return $code === 0;
+    };
+    try {
+        $session = askRunning('POST', "http://127.0.0.1:{$port}/v1/checkout/sessions", 'mode=setup&currency=gbp&success_url=https://example.com');
+
+        expect($stripe['url'])->toBe('http://shop.test:8080')
+            ->and($session->url)->toStartWith('http://shop.test:8080/c/pay/')
+            ->and($isHealthy($port))->toBeTrue()
+            ->and($isHealthy(freePort()))->toBeFalse();
+    } finally {
+        proc_terminate($stripe['process']);
+        proc_close($stripe['process']);
+    }
+});
+
+it('refuses an address for a browser that the server would not answer to', function () {
+    $process = proc_open([...serverCommand(), '--url=https://stripe.example.com'], [2 => ['pipe', 'w']], $pipes);
+
+    expect((string) stream_get_contents($pipes[2]))->toContain('does not answer to stripe.example.com')->and(proc_close($process))->toBe(1);
+});
+
 it('starts with a catalogue, and can be copied from as Stripe can', function () {
     $file = dirname(__DIR__).'/Fixtures/stripe-catalogue.json';
     $server = startServer("--catalogue={$file}");

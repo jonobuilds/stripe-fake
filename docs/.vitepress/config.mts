@@ -141,8 +141,12 @@ export default defineConfig({
         items: [
           { text: 'Every language', link: '/guide/other-languages' },
           { text: 'JavaScript and TypeScript', link: '/guide/javascript' },
+          { text: 'Python', link: '/guide/python' },
+          { text: 'Ruby', link: '/guide/ruby' },
+          { text: 'Go', link: '/guide/go' },
           { text: 'Rust', link: '/guide/rust' },
           { text: 'Local server', link: '/guide/local-server' },
+          { text: 'Docker', link: '/guide/docker' },
           { text: 'Card forms in a browser', link: '/guide/card-forms' },
         ],
       },

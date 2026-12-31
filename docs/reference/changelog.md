@@ -9,6 +9,20 @@ The newest release is at the top. Before you update, read the [upgrade guide](/g
 
 The local server has its own version on npm. From 0.11.0 on, it is next to the date.
 
+## Not released yet {#next}
+
+### New
+
+**Local server**
+
+- **A Docker image**, for Docker Compose and GitHub Actions. [Read the guide](/guide/docker).
+- **Other computers can reach the server** with `--host`, and `--url` says where a browser finds it. [Read the guide](/guide/local-server#starting-the-server).
+- **The server starts before your application** also when the name in `--forward-to` does not exist yet.
+
+### Answers that are different
+
+- On the local server, the `url` of a file has the name that your program used for the server, such as `localhost`, instead of always `127.0.0.1`. The addresses of pages have not changed.
+
 ## 0.15.0 {#v0-15-0}
 
 31 December 2026 · npm 0.6.0 · [All changes on GitHub](https://github.com/jonobuilds/stripe-fake/compare/v0.14.0...v0.15.0)
