@@ -19,7 +19,7 @@ final readonly class PlanChange
      * @param  int|null  $trialEnd  When the trial now ends. Null when that stays the same.
      * @param  bool  $endsTrial  Whether the trial ends now.
      * @param  bool  $isLater  Whether the invoice for it waits for an hour, as with a schedule.
-     * @param  list<InvoiceItem>  $fees  What the phase of a schedule that brings it bills once.
+     * @param  list<InvoiceItem>  $fees  What it bills once.
      * @param  'allow_incomplete'|'default_incomplete'|'error_if_incomplete'|'pending_if_incomplete'  $payment
      */
     public function __construct(
@@ -39,6 +39,12 @@ final readonly class PlanChange
     public function later(array $fees = []): self
     {
         return new self($this->items, $this->proration, $this->from, $this->restarts, $this->trialEnd, $this->endsTrial, $this->payment, $this->isOffSession, isLater: true, fees: $fees);
+    }
+
+    /** @param  list<InvoiceItem>  $fees */
+    public function with(array $fees): self
+    {
+        return new self($this->items, $this->proration, $this->from, $this->restarts, $this->trialEnd, $this->endsTrial, $this->payment, $this->isOffSession, $this->isLater, $fees);
     }
 
     public function changes(Subscription $subscription): bool

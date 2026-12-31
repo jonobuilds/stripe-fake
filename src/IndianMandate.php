@@ -100,6 +100,9 @@ final class IndianMandate
         }
         $given = $card->nested('mandate_options', null);
         $given->ensureOnly(['amount', 'amount_type', 'description']);
+        if (mb_strlen($given->string('description') ?? '') > 200) {
+            throw StripeError::refusedValue('A description has at most 200 characters.', $given->name('description')); // Checked in Stripe test mode on 2026-12-30.
+        }
 
         return ['amount' => $given->has('amount') ? self::number($given, 'amount', 1) : null, 'amount_type' => $given->choice('amount_type', ['fixed', 'maximum']), 'description' => $given->string('description')];
     }

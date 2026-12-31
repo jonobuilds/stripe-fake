@@ -1129,7 +1129,7 @@ final class Checkout implements Deadlines, Endpoints
         $invoice->shippingRate = $cart->basket->shippingRate;
         $invoice->automaticTax = $cart->basket->automaticTax;
         $invoice->shippingDetails = $cart->sentTo === null ? null : array_diff_key(ShippingDetails::entered($cart->sentTo), ['carrier' => 1, 'tracking_number' => 1]);
-        $invoice->finalize($customer->nextInvoiceNumber());
+        $invoice->finalize();
         $address = $cart->taxedAt ?? $billing->toArray($cart->version)['address'];
         $invoice->billTo(is_array($address) ? $address : null);
         $this->billing->addInvoice($invoice);

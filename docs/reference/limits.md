@@ -44,6 +44,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - Usage or an invoice that costs more than Stripe counts, 99,999,999,999,999 in the smallest unit of the currency. The test stops where Stripe does not document what happens then.
 - `payment_behavior=error_if_incomplete` or `pending_if_incomplete` for a change that an `unpaid` subscription is billed for at once. Stripe collects nothing from such a subscription, and does not say how these end. The test stops.
 - A trial that begins while a subscription is `unpaid`. Stripe does not document what happens to its draft invoices, and the account used for the comparison never has such a subscription. The test stops.
+- Changing `billing_schedules` while the subscription is in a trial, and credit notes with a `shipping_cost` or `tax_amounts` for invoices with automatic tax. Stripe does not document what they cost then. The test stops.
 
 ### Tax
 
@@ -114,6 +115,7 @@ Most of the fake was compared with Stripe test mode, on every [API version that 
 - connecting an account that exists already, after its owner agreed, and installing Stripe Apps
 - what Stripe finds in the identity document of a custom account
 - connected accounts made with `/v1/accounts`, and the fees and transfers of subscriptions, invoices, Checkout and quotes. Those of payments, and accounts below `/v2`, were compared
+- the events about invoices that are due, late or overpaid, because the settings of an account decide when Stripe sends them
 - reviews, which no test card opens
 - [rules of Radar](/guide/disputes#rules) that you write yourself, which only the Dashboard can make, payment evaluations and the list of exchange rates, which the accounts used for the comparison cannot open. Stripe's own rules, its lists and [payment records](/guide/payment-records) were compared
 - payouts and top-ups that fail, and payouts that are reversed

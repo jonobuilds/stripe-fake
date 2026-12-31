@@ -2,8 +2,11 @@
 
 declare(strict_types=1);
 
+use JonoBuilds\StripeFake\Calendar;
+use JonoBuilds\StripeFake\Clock;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Time;
 
 beforeEach(function () {
     $this->fake = StripeFake::install();
@@ -44,6 +47,20 @@ describe('a search that is behind', function () {
         $this->fake->timePasses('5 minutes');
 
         expect(searched('sam@shop.test'))->toBe([])->and(searched('alex@shop.test'))->toBe([$id]);
+    });
+
+    it('lets the whole time pass, also when the real clock ticks meanwhile', function () {
+        [Time::$frozenAt, Time::$isTicking] = [time(), true];
+        $calendar = new Calendar(new Clock);
+        $passed = null;
+        $calendar->beforeEachStep(function (int $now, int $next) use (&$passed): void {
+            $passed = $next - $now;
+        });
+        $calendar->pass('5 minutes');
+
+        expect($passed)->toBe(300);
+    })->after(function () {
+        [Time::$frozenAt, Time::$isTicking] = [null, false];
     });
 
     it('needs a length of time', function () {

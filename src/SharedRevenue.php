@@ -61,6 +61,12 @@ final readonly class SharedRevenue
         return new ConnectTerms(null, $this->onBehalfOf, $this->destination);
     }
 
+    /** @return array{type: string, account?: string} Who sends the invoices, when nothing else is said. */
+    public function issuer(): array
+    {
+        return $this->onBehalfOf === null ? ['type' => 'self'] : ['type' => 'account', 'account' => $this->onBehalfOf];
+    }
+
     /** Stripe does not document how it rounds, so the fake rounds to the nearest unit. */
     public static function part(int $amount, int|float|null $percent): ?int
     {
@@ -74,14 +80,18 @@ final readonly class SharedRevenue
     }
 
     /** "a non-negative decimal between 0 and 100, with at most two decimal places" */
-    private static function percent(mixed $value, string $name): int|float|null
+    public static function percent(mixed $value, string $name): int|float|null
     {
         if ($value === '' || $value === null) {
             return null;
         }
         $percent = is_numeric($value) ? $value + 0 : throw StripeError::notANumber($name);
 
-        return $percent >= 0 && $percent <= 100 && round($percent, 2) == $percent
+        if ($percent > 100) { // Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::outOfRange($name, 0, 100);
+        }
+
+        return $percent >= 0 && round($percent, 2) == $percent
             ? $percent
             : throw StripeError::refusedValue("{$name} takes 0 to 100, with two decimal places at most.", $name);
     }

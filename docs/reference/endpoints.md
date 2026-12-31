@@ -79,6 +79,8 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | `invoice_rendering_templates` | Retrieve, list, `archive`, `unarchive` | There are none, because only the Dashboard makes them. |
 | `credit_notes` | Create, retrieve, update, list, `preview`, `lines`, `void` | No PDF. |
 | `quotes` | Create, retrieve, update, list, `computed_upfront_line_items`, `line_items`, `accept`, `cancel`, `finalize`, `pdf` | The PDF is a short one of the fake, not the design of Stripe. |
+| `product_catalog/trial_offers` | Create, retrieve, update, list | From API version 2026-09-30.endive. [They give an item another price for a while](/guide/subscriptions#trial-offers). |
+| `billing/feedback_options` | Create, retrieve, update, list, `deactivate` | From API version 2026-08-26.dahlia. |
 | `billing_portal/configurations` | Create, retrieve, update, list |  |
 | `billing_portal/sessions` | Create |  |
 
@@ -91,7 +93,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | `billing/credit_grants` | Create, retrieve, update, list, `expire`, `void` | [They pay for usage](/guide/usage-billing#billing-credits) when an invoice becomes final. |
 | `billing/credit_balance_summary` | Retrieve |  |
 | `billing/credit_balance_transactions` | Retrieve, list |  |
-| `billing/alerts` | Create, retrieve, list, `activate`, `archive`, `deactivate` | They send no event. |
+| `billing/alerts` | Create, retrieve, list, `activate`, `archive`, `deactivate` | They [send an event](/guide/usage-billing#alerts) once a customer has used enough. |
 | `/v2/billing/meter_events`, `meter_event_adjustments`, `meter_event_session`, `meter_event_stream` | Create | From stripe-php 16.0. |
 
 ## Checkout

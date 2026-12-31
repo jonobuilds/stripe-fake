@@ -326,3 +326,67 @@ public function phaseEnds(): void
 ```
 
 After the last phase, the schedule does what its `end_behavior` says: it lets the subscription go on by itself, or cancels it.
+
+## Invoices
+
+### invoice() <Badge type="info" text="Since 0.15.0" /> {#invoice}
+
+The `invoice` method says what Stripe tells your application about an invoice, at a time that the settings of your account choose. Pass it the ID of the invoice, and call one of the methods below on what it returns:
+
+```php
+$stripe->invoice($invoice->id)->becomesOverdue();
+```
+
+```php [Signature]
+public function invoice(string $id): InvoiceTimes
+```
+
+### invoice()->willBeDue() <Badge type="info" text="Since 0.15.0" /> {#invoice-will-be-due}
+
+The `willBeDue` method says that the day on which the invoice has to be paid is near:
+
+```php
+$stripe->invoice($invoice->id)->willBeDue();
+```
+
+```php [Signature]
+public function willBeDue(): WebhookEvent
+```
+
+**Returns** the event `invoice.will_be_due`.
+
+**Throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception) when the invoice is not `open`, or has no due date.
+
+### invoice()->becomesOverdue() <Badge type="info" text="Since 0.15.0" /> {#invoice-becomes-overdue}
+
+The `becomesOverdue` method says that the day on which the invoice had to be paid is over. The invoice stays `open`:
+
+```php
+$stripe->invoice($invoice->id)->becomesOverdue();
+```
+
+```php [Signature]
+public function becomesOverdue(): WebhookEvent
+```
+
+**Returns** the event `invoice.overdue`.
+
+**Throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception) when the invoice is not `open`, or has no due date.
+
+### invoice()->isOverpaid() <Badge type="info" text="Since 0.15.0" /> {#invoice-is-overpaid}
+
+The `isOverpaid` method says that the customer paid more than the invoice costs. What is too much goes to the balance of the customer:
+
+```php
+$stripe->invoice($invoice->id)->isOverpaid(500);
+```
+
+```php [Signature]
+public function isOverpaid(int $amount): WebhookEvent
+```
+
+`$amount` is how much too much, in the smallest unit of the currency.
+
+**Returns** the event `invoice.overpaid`.
+
+**Throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception) when the invoice is not `paid` yet.

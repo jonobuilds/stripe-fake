@@ -17,7 +17,7 @@ final readonly class PlanReader
 
     private const PAYMENTS = ['allow_incomplete', 'default_incomplete', 'error_if_incomplete', 'pending_if_incomplete'];
 
-    public function __construct(private Catalogue $catalogue, private Discounts $discounts, private TaxRates $taxRates) {}
+    public function __construct(private Catalogue $catalogue, private Discounts $discounts, private TaxRates $taxRates, private Library $library) {}
 
     /**
      * The items of a new subscription.
@@ -34,14 +34,17 @@ final readonly class PlanReader
         $currency ??= $params->string('currency');
         $currency = $currency === null ? null : strtolower($currency);
         $items = [];
-        foreach ($params->each($name, ['discounts', 'metadata', 'plan', 'price', 'price_data', 'quantity', 'tax_rates']) as $given) {
-            $price = $this->price($given, $account, $currency);
+        foreach ($params->each($name, ['billing_thresholds', 'current_trial', 'discounts', 'metadata', 'plan', 'price', 'price_data', 'quantity', 'tax_rates']) as $given) {
+            $trial = $this->trialOffer($given, $account, $currency, $now, $mode);
+            $price = $trial[0] ?? $this->price($given, $account, $currency);
             $currency = $price->currency;
             $quantity = $this->quantity($given, $price, 1);
             $discounts = $this->discounts->read($given, new Purchase($customer->id, $account, $currency, $price->total($quantity), $now));
-            $items[] = new SubscriptionItem($price, $quantity, Metadata::merge([], $given->metadata()), $now, discounts: $discounts, taxRates: $this->taxRates->read($given, 'tax_rates', $account));
+            $items[] = new SubscriptionItem($price, $quantity, Metadata::merge([], $given->metadata()), $now, discounts: $discounts, taxRates: $this->taxRates->read($given, 'tax_rates', $account), usageThreshold: $this->threshold($given), trial: $trial[1] ?? null);
             $this->ensureFit($items, $mode);
         }
+
+        $this->ensureOneTrial($items, $params, 'trial_end');
 
         return $items === [] ? throw StripeError::missingParameter($name) : $items;
     }
@@ -56,7 +59,7 @@ final readonly class PlanReader
     public function fees(Parameters $params, Subscription $subscription): array
     {
         $fees = [];
-        foreach ($params->each('add_invoice_items', ['discounts', 'metadata', 'price', 'price_data', 'quantity', 'tax_rates']) as $given) {
+        foreach ($params->each('add_invoice_items', ['discountable', 'discounts', 'metadata', 'period', 'price', 'price_data', 'quantity', 'tax_rates']) as $given) {
             $id = $given->string('price');
             $price = $given->has('price_data')
                 ? $this->catalogue->priceFromData($given->nested('price_data', ['currency', 'product', 'tax_behavior', 'unit_amount', 'unit_amount_decimal']), $subscription->account)
@@ -72,12 +75,49 @@ final readonly class PlanReader
             $fees[] = $fee = new InvoiceItem($subscription->customer, $price, $quantity, $price->total($quantity), $subscription->account, $subscription->now());
             $fee->description = $this->catalogue->nameOf($price);
             $fee->metadata = Metadata::merge([], $given->metadata());
+            $fee->isDiscountable = ! $given->has('discountable') || $given->boolean('discountable');
+            $fee->chosenPeriod = $this->periodOfFee($given);
             $fee->taxRates = $this->taxRates->read($given, 'tax_rates', $subscription->account);
             $fee->discounts = $this->discounts->read($given, new Purchase($subscription->customer, $subscription->account, $price->currency, $fee->amount, $subscription->now()));
             array_map(fn (Discount $discount): string => $discount->invoiceItem = $fee->id, $fee->discounts);
         }
 
         return $fees;
+    }
+
+    /**
+     * The time that a fee is for, when the request says it. Null for the current period, which the other types stand for too, but for now.
+     *
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/subscriptions/create#create_subscription-add_invoice_items-period
+     *
+     * @return array{start: int|null, end: int|null, isFromNow: bool}|null
+     */
+    private function periodOfFee(Parameters $given): ?array
+    {
+        if ($given->isEmpty('period')) {
+            throw StripeError::emptyParameter($given->name('period'));
+        }
+        if (! $given->has('period')) {
+            return null;
+        }
+        $period = $given->nested('period', ['end', 'start']);
+        $times = $types = [];
+        foreach (['start' => ['max_item_period_start', 'now', 'timestamp'], 'end' => ['min_item_period_end', 'timestamp']] as $side => $allowed) {
+            if (! $period->has($side)) {
+                throw StripeError::missingParameter($period->name($side));
+            }
+            $one = $period->nested($side, ['timestamp', 'type']);
+            $one->required('type');
+            $types[$side] = $one->choice('type', $allowed);
+            $times[$side] = $types[$side] === 'timestamp' ? $this->count($one, 'timestamp') ?? throw StripeError::refusedValue('type=timestamp needs a timestamp.', $one->name('timestamp')) : null;
+        }
+        if (($times['start'] === null) !== ($times['end'] === null)) {
+            throw StripeError::refusedValue('type=timestamp is for both the start and the end of a period, or for neither.', $period->name($times['start'] === null ? 'end' : 'start'));
+        }
+
+        return [...$times, 'isFromNow' => $types['start'] === 'now'];
     }
 
     /**
@@ -93,7 +133,7 @@ final readonly class PlanReader
             throw StripeError::emptyParameter($params->name("{$prefix}items"));
         }
         $items = $subscription->items;
-        foreach ($params->each("{$prefix}items", ['clear_usage', 'deleted', 'discounts', 'id', 'metadata', 'plan', 'price', 'price_data', 'quantity', 'tax_rates']) as $given) {
+        foreach ($params->each("{$prefix}items", ['billing_thresholds', 'clear_usage', 'current_trial', 'deleted', 'discounts', 'id', 'metadata', 'plan', 'price', 'price_data', 'quantity', 'tax_rates']) as $given) {
             $id = $given->string('id');
             $isRemoved = $given->boolean('deleted');
             if ($given->boolean('clear_usage')) {
@@ -162,21 +202,25 @@ final readonly class PlanReader
     /** The item that a request of its own describes. */
     public function added(Subscription $subscription, Parameters $given): SubscriptionItem
     {
-        $price = $this->price($given, $subscription->account, $subscription->currency);
-
+        $trial = $this->trialOffer($given, $subscription->account, $subscription->currency, $subscription->now(), $subscription->mode);
+        $price = $trial[0] ?? $this->price($given, $subscription->account, $subscription->currency);
         $quantity = $this->quantity($given, $price, 1);
 
         return new SubscriptionItem(
             $price, $quantity, Metadata::merge([], $given->metadata()), $subscription->now(),
             discounts: $this->discounts->read($given, $this->purchase($subscription, $price, $quantity)),
             taxRates: $this->taxRates->read($given, 'tax_rates', $subscription->account),
+            usageThreshold: $this->threshold($given),
+            trial: $trial[1] ?? null,
         );
     }
 
     /** A new price starts with a quantity of one. Checked in Stripe test mode on 2026-12-28. */
     public function changed(SubscriptionItem $item, Subscription $subscription, Parameters $given): SubscriptionItem
     {
-        $price = $given->has('price') || $given->has('plan') || $given->has('price_data') ? $this->price($given, $subscription->account, $subscription->currency, $item->price) : $item->price;
+        $trial = $this->trialOffer($given, $subscription->account, $subscription->currency, $subscription->now(), $subscription->mode);
+        $price = $trial[0] ?? null;
+        $price ??= $given->has('price') || $given->has('plan') || $given->has('price_data') ? $this->price($given, $subscription->account, $subscription->currency, $item->price) : $item->price;
 
         $this->ensureSameRecords($item, $price);
         $quantity = $this->quantity($given, $price, $price === $item->price ? $item->quantity : 1);
@@ -185,9 +229,26 @@ final readonly class PlanReader
             $price, $quantity, Metadata::merge($item->metadata, $given->metadata()),
             $this->discounts->read($given, $this->purchase($subscription, $price, $quantity), $item->discounts),
             $this->taxRates->read($given, 'tax_rates', $subscription->account, $item->taxRates),
-        );
+        )->billedFrom($this->threshold($given, $item->usageThreshold));
+
+        $changed = $trial === null ? $changed : $changed->inTrial($trial[1]);
 
         return $price === $item->price ? $changed : $this->catalogue->withUsageFromNow($subscription, $changed);
+    }
+
+    /** How much use of an item makes an invoice at once. Checked in Stripe test mode on 2026-12-30. */
+    private function threshold(Parameters $given, ?int $before = null): ?int
+    {
+        if (! $given->has('billing_thresholds')) {
+            return $before;
+        }
+        if ($given->isEmpty('billing_thresholds')) {
+            return null;
+        }
+        $threshold = $given->nested('billing_thresholds', ['usage_gte']);
+        $usage = $this->count($threshold, 'usage_gte') ?? throw StripeError::missingParameter($threshold->name('usage_gte'));
+
+        return $usage < 1 ? throw StripeError::notAnInteger($threshold->name('usage_gte')) : $usage;
     }
 
     /** A price with usage records and one without them do not take each other's place. Checked in Stripe test mode on 2026-12-29, on 2024-06-20. */
@@ -225,12 +286,16 @@ final readonly class PlanReader
             throw StripeError::billingRule('The proration date is outside the current period of the subscription.', $params->name("{$prefix}proration_date"));
         }
         [$trialEnd, $endsTrial] = $this->trialEnd($subscription, $params, "{$prefix}trial_end");
+        $this->ensureOneTrial($items, $params, "{$prefix}trial_end");
+        // Another price ends a trial offer, and begins a new period. Checked in Stripe test mode on 2026-12-30.
+        $before = array_column(array_filter($subscription->items, fn (SubscriptionItem $item): bool => $item->trial !== null), 'id');
+        $leavesOffer = array_filter($items, fn (SubscriptionItem $item): bool => $item->trial === null && in_array($item->id, $before, true)) !== [];
 
         return new PlanChange(
             items: $items,
             proration: $proration,
             from: $from,
-            restarts: $this->restarts($params, $version, "{$prefix}billing_cycle_anchor"),
+            restarts: $this->restarts($params, $version, "{$prefix}billing_cycle_anchor") || $leavesOffer,
             trialEnd: $trialEnd,
             endsTrial: $endsTrial,
             payment: $payment,
@@ -313,10 +378,56 @@ final readonly class PlanReader
         return [$isInTrial && $end === $subscription->trialEnd ? null : $end, false];
     }
 
+    /**
+     * The price and the times of a trial offer.
+     *
+     * The errors come from Stripe test mode, checked on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/subscriptions/create#create_subscription-items-current_trial
+     *
+     * @return array{Price, OfferedTrial}|null
+     */
+    private function trialOffer(Parameters $given, ?string $account, ?string $currency, int $now, BillingMode $mode): ?array
+    {
+        if (! $given->has('current_trial')) {
+            return null;
+        }
+        if ($given->has('price') || $given->has('price_data') || $given->has('plan')) {
+            throw StripeError::refusedValue('An item takes current_trial or a price, not both.', $given->name('current_trial'));
+        }
+        if ($mode === BillingMode::Classic) {
+            throw StripeError::billingRule('Trial offers need the flexible billing mode.');
+        }
+        $trial = $given->nested('current_trial', ['trial_offer']);
+        $id = $trial->notEmpty('trial_offer') ?? throw StripeError::missingParameter($trial->name('trial_offer'));
+        $offer = $this->library->record(TrialOffers::KIND, $id, $account) ?? throw StripeError::noSuch(400, 'trial offer', $id, $trial->name('trial_offer'));
+        if ($offer->values['active'] !== true) {
+            throw StripeError::billingRule("The trial offer {$id} is not active.");
+        }
+        $named = fn (string $price): Price => $this->catalogue->price($price, $account) ?? throw StripeError::noSuchPrice($price, $trial->name('trial_offer'));
+        [$price, $next] = [$named((string) $offer->text('price')), $named((string) self::inside($offer->map('end_behavior'), 'transition', 'price'))];
+        if ($currency !== null && $price->currency !== $currency) {
+            throw StripeError::billingRule("The trial offer {$id} is in {$price->currency}, not in {$currency}.");
+        }
+
+        return [$price, new OfferedTrial($id, $price, $next, $now, (int) self::inside($offer->map('duration'), 'relative', 'iterations'))];
+    }
+
+    /** @param  array<array-key, mixed>  $values */
+    private static function inside(array $values, string $name, string $field): string
+    {
+        $value = is_array($values[$name] ?? null) ? $values[$name][$field] ?? '' : '';
+
+        return is_scalar($value) ? (string) $value : '';
+    }
+
     /** @param  Price|null  $current  One that the item has already, which may have been archived since. */
     private function price(Parameters $given, ?string $account, ?string $currency, ?Price $current = null): Price
     {
         $isNew = $given->has('price_data');
+        if ($isNew && $given->has('price')) { // Checked in Stripe test mode on 2026-12-30.
+            throw StripeError::refusedValue('An item takes price or price_data, not both.', $given->name('price'));
+        }
         $named = $given->has('plan') ? 'plan' : 'price'; // The older name of the same thing.
         $param = $given->name($isNew ? 'price_data' : $named);
         if ($isNew) {
@@ -344,6 +455,15 @@ final readonly class PlanReader
         }
 
         return $chosen;
+    }
+
+    /** @param  list<SubscriptionItem>  $items */
+    private function ensureOneTrial(array $items, Parameters $params, string $name): void
+    {
+        $hasOffer = array_filter($items, fn (SubscriptionItem $item): bool => $item->trial !== null) !== [];
+        if ($hasOffer && ($params->has($name) || $params->has('trial_period_days'))) {
+            throw StripeError::billingRule('A subscription has a trial of its own, or trial offers, not both.');
+        }
     }
 
     /** @param  list<SubscriptionItem>  $items */

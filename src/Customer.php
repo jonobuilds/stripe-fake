@@ -21,6 +21,16 @@ final class Customer
 
     public ?string $phone = null;
 
+    public ?string $businessName = null;
+
+    public ?string $individualName = null;
+
+    /** @var array{custom_fields: list<array{name: string, value: string}>|null, footer: string|null, rendering_options: array{amount_tax_display: string|null, template: string|null}|null} What their invoices say. */
+    public array $invoiceSettings = ['custom_fields' => null, 'footer' => null, 'rendering_options' => null];
+
+    /** The first part of the numbers of their invoices, when a request chose it. */
+    public ?string $invoicePrefix = null;
+
     public ?string $description = null;
 
     /** @var array<string, string|null>|null */
@@ -71,18 +81,6 @@ final class Customer
 
     public int $invoices = 0;
 
-    /** What the numbers of their invoices begin with, if anybody chose it. */
-    public ?string $prefix = null;
-
-    /** @var list<mixed>|null What each of their invoices says, with a name and a value. */
-    public ?array $customFields = null;
-
-    /** What stands at the end of each of their invoices. */
-    public ?string $footer = null;
-
-    /** @var array<array-key, mixed>|null How their invoices look. */
-    public ?array $rendering = null;
-
     /** What they owe, or have as credit when it is negative, in their own currency. */
     public int $balance = 0;
 
@@ -123,7 +121,7 @@ final class Customer
     /**
      * @link https://docs.stripe.com/billing/customer/balance
      *
-     * @param  'adjustment'|'applied_to_invoice'|'credit_note'|'invoice_too_small'|'unapplied_from_invoice'  $type
+     * @param  'adjustment'|'applied_to_invoice'|'credit_note'|'invoice_overpaid'|'invoice_too_small'|'unapplied_from_invoice'  $type
      */
     public function addToBalance(int $amount, string $currency, string $type, ?Invoice $invoice = null): CustomerBalanceTransaction
     {
@@ -145,7 +143,7 @@ final class Customer
 
     public function invoicePrefix(): string
     {
-        return $this->prefix ?? strtoupper(substr(hash('sha256', $this->id), 0, 8));
+        return $this->invoicePrefix ?? strtoupper(substr(hash('sha256', $this->id), 0, 8));
     }
 
     /**
@@ -174,20 +172,23 @@ final class Customer
             'email' => $this->email,
             'invoice_prefix' => $this->invoicePrefix(),
             'invoice_settings' => [
-                'custom_fields' => $this->customFields,
+                'custom_fields' => $this->invoiceSettings['custom_fields'],
                 'default_payment_method' => $this->defaultPaymentMethod,
-                'footer' => $this->footer,
-                'rendering_options' => $this->rendering,
+                'footer' => $this->invoiceSettings['footer'],
+                'rendering_options' => $this->invoiceSettings['rendering_options'],
             ],
             'livemode' => false,
             'metadata' => (object) $this->metadata,
             'name' => $this->name,
+            'next_invoice_sequence' => $this->invoices + 1,
             'phone' => $this->phone,
             'preferred_locales' => $this->locales,
             'shipping' => $this->shipping,
             'tax_exempt' => $this->taxExempt,
             'test_clock' => $this->clock?->id,
             'customer_account' => null,
+            ...($this->businessName === null ? [] : ['business_name' => $this->businessName]),
+            ...($this->individualName === null ? [] : ['individual_name' => $this->individualName]),
         ], $version);
     }
 }

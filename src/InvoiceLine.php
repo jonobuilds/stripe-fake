@@ -47,7 +47,21 @@ final class InvoiceLine
 
         return $subscription->isTrialPeriod() && ! $item->isMetered() // Usage says itself whether it was free.
             ? [self::ofNothing($subscription, $item, $product, $period, isTrial: true)]
-            : array_map(fn (PricePart $part): self => new self($item, $subscription, $product, $period, $part, self::describe($part, $product)), $item->price->parts($item->quantity));
+            : array_map(fn (PricePart $part): self => new self($item, $subscription, $product, $period, $part, ($item->trial === null ? '' : 'Trial offer for ').self::describe($part, $product)), $item->price->parts($item->quantity));
+    }
+
+    /**
+     * A period that is billed ahead, or one that is shorter than usual after a trial offer.
+     *
+     * @param  array{start: int, end: int, length: int}  $period  The length is that of a whole one.
+     * @return non-empty-list<self>
+     */
+    public static function ahead(Subscription $subscription, SubscriptionItem $item, string $product, array $period): array
+    {
+        return array_map(
+            fn (PricePart $part): self => new self($item, $subscription, $product, ['start' => $period['start'], 'end' => $period['end']], new PricePart($part->quantity, $part->unit, Periods::share($part->amount, $period['end'] - $period['start'], $period['length']), $part->name), self::describe($part, $product)),
+            $item->price->parts($item->quantity),
+        );
     }
 
     /**
@@ -75,6 +89,21 @@ final class InvoiceLine
     public static function ofItem(InvoiceItem $item, ?string $id = null): self
     {
         return new self($item, $item->subscription, id: $id);
+    }
+
+    /** The same again as an item of its own, for the revision of its invoice. Checked in Stripe test mode on 2026-12-30. */
+    public function copied(Invoice $invoice): InvoiceItem
+    {
+        $copy = new InvoiceItem($invoice->customer->id, $this->item->price, $this->quantity(), $this->amount(), $invoice->account, $invoice->now());
+        $copy->description = $this->description();
+        $copy->period = $this->period();
+        $copy->isDiscountable = $this->isDiscountable();
+        $copy->discounts = $this->item->discounts;
+        $copy->taxRates = $this->item->taxRates;
+        $copy->metadata = $this->item->metadata;
+        $copy->clock = $invoice->customer->clock?->id;
+
+        return $copy;
     }
 
     public function description(): ?string
@@ -199,7 +228,7 @@ final class InvoiceLine
                 'type' => 'price_details',
                 'unit_amount_decimal' => $isProration ? null : $unitAmount,
             ],
-            'quantity_decimal' => (string) $quantity,
+            'quantity_decimal' => $this->item instanceof InvoiceItem && $this->item->decimal !== null ? $this->item->decimal : (string) $quantity,
             'subtotal' => $withoutTax,
             'taxes' => self::taxes($sums->taxes[$this->id]),
         ], $version);

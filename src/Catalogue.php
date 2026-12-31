@@ -67,6 +67,12 @@ final class Catalogue
         return $this->usage->lines($subscription, $item, $this->nameOf($item->price));
     }
 
+    /** How much was used in the current period until now, without what is billed already. */
+    public function usedSoFar(Subscription $subscription, SubscriptionItem $item): int
+    {
+        return $this->usage->soFar($subscription, $item);
+    }
+
     public function withUsageFromNow(Subscription $subscription, SubscriptionItem $item): SubscriptionItem
     {
         return $this->usage->startAgain($item, $subscription->now());
@@ -139,6 +145,11 @@ final class Catalogue
     }
 
     /** @link https://docs.stripe.com/api/prices/create */
+    public function hasMeter(string $id, ?string $account): bool
+    {
+        return $this->library->record('billing.meter', $id, $account) !== null;
+    }
+
     public function newPrice(Parameters $params, string $product, ?string $account, ?string $id = null): Price
     {
         $currency = strtolower($params->required('currency')); // Stripe test mode accepts capitals here, checked on 2026-12-28.

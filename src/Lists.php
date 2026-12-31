@@ -81,12 +81,17 @@ final readonly class Lists implements Endpoints
 
         return Page::inOrder(
             $all,
-            function (object $shown) use ($given, $filters, $isWanted): bool {
+            function (object $shown) use ($given, $filters, $isWanted, $kind): bool {
                 $object = Library::named((array) $shown);
                 foreach (array_filter(array_intersect_key($filters, $given)) as $name => $field) {
                     if (! self::matches($given[$name], $object[$field] ?? null)) {
                         return false;
                     }
+                }
+
+                // Those of a test clock are only listed for that or for their customer. Checked in Stripe test mode on 2026-12-30.
+                if (in_array($kind, ['customer', 'subscription_schedule'], true) && isset($object['test_clock']) && ! isset($given['test_clock']) && ! isset($given['customer'])) {
+                    return false;
                 }
 
                 return ! isset($object['deleted']) && self::isWithin($given['created'] ?? null, $object['created'] ?? null) && ($isWanted === null || $isWanted($object, $given));
@@ -111,6 +116,30 @@ final readonly class Lists implements Endpoints
         }
 
         return $wanted === $value;
+    }
+
+    /**
+     * A filter for a time: one, or a range. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @return array<string, int>|int|null
+     */
+    public static function range(Parameters $params, string $name): array|int|null
+    {
+        if (! $params->has($name)) {
+            return null;
+        }
+        $read = fn (mixed $value, string $param): int => is_string($value) && preg_match('/^[0-9]{1,12}$/', $value) === 1 ? (int) $value : throw StripeError::notAnInteger($param);
+        if ($params->isPlain($name)) {
+            return $read($params->string($name), "{$name}[eq]");
+        }
+        $given = $params->nested($name, null);
+        $given->ensureOnly(['gt', 'gte', 'lt', 'lte']);
+        $range = [];
+        foreach ($params->map($name) as $limit => $value) {
+            $range[(string) $limit] = $read($value, $given->name((string) $limit));
+        }
+
+        return $range;
     }
 
     /** @param  mixed  $range  A time, or gt, gte, lt and lte. */

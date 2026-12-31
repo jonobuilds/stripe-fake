@@ -96,13 +96,31 @@ final class AccountCustomers
         $customer->taxExempt = $text(Tree::get($own, 'automatic_indirect_tax.exempt')) ?? 'none';
         $customer->ipAddress = $text(Tree::get($own, 'automatic_indirect_tax.ip_address'));
         $customer->defaultPaymentMethod = $text(Tree::get($own, 'billing.default_payment_method'));
-        $customer->customFields = Tree::map($own, 'billing.invoice.custom_fields') === [] ? null : array_values(Tree::map($own, 'billing.invoice.custom_fields'));
-        $customer->footer = $text(Tree::get($own, 'billing.invoice.footer'));
-        $customer->rendering = Tree::map($own, 'billing.invoice.rendering') === [] ? null : Tree::map($own, 'billing.invoice.rendering') + ['amount_tax_display' => null, 'template' => null];
-        $customer->prefix = $text(Tree::get($account->values, 'asked_prefix')) ?? $customer->prefix;
+        $customer->invoiceSettings = [
+            'custom_fields' => self::customFields(Tree::map($own, 'billing.invoice.custom_fields')),
+            'footer' => $text(Tree::get($own, 'billing.invoice.footer')),
+            'rendering_options' => Tree::map($own, 'billing.invoice.rendering') === [] ? null : ['amount_tax_display' => $text(Tree::get($own, 'billing.invoice.rendering.amount_tax_display')), 'template' => $text(Tree::get($own, 'billing.invoice.rendering.template'))],
+        ];
+        $customer->invoicePrefix = $text(Tree::get($account->values, 'asked_prefix')) ?? $customer->invoicePrefix;
         $next = Tree::get($account->values, 'asked_sequence');
         $customer->invoices = is_int($next) ? $next - 1 : $customer->invoices;
         unset($account->values['asked_prefix'], $account->values['asked_sequence']);
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $given
+     * @return list<array{name: string, value: string}>|null
+     */
+    private static function customFields(array $given): ?array
+    {
+        $fields = [];
+        foreach ($given as $field) {
+            if (is_array($field) && is_string($field['name'] ?? null) && is_string($field['value'] ?? null)) {
+                $fields[] = ['name' => $field['name'], 'value' => $field['value']];
+            }
+        }
+
+        return $fields === [] ? null : $fields;
     }
 
     /** What a request to /v1 changed. */
@@ -113,9 +131,9 @@ final class AccountCustomers
             'defaults.locales' => $customer->locales,
             self::CONFIGURATION.'.automatic_indirect_tax' => ['exempt' => $customer->taxExempt, 'ip_address' => $customer->ipAddress],
             self::CONFIGURATION.'.billing.default_payment_method' => $customer->defaultPaymentMethod,
-            self::CONFIGURATION.'.billing.invoice.custom_fields' => $customer->customFields ?? [],
-            self::CONFIGURATION.'.billing.invoice.footer' => $customer->footer,
-            self::CONFIGURATION.'.billing.invoice.rendering' => $customer->rendering,
+            self::CONFIGURATION.'.billing.invoice.custom_fields' => $customer->invoiceSettings['custom_fields'] ?? [],
+            self::CONFIGURATION.'.billing.invoice.footer' => $customer->invoiceSettings['footer'],
+            self::CONFIGURATION.'.billing.invoice.rendering' => $customer->invoiceSettings['rendering_options'],
             self::CONFIGURATION.'.shipping' => $customer->shipping,
         ] as $path => $value) {
             $values = Tree::set($values, $path, $value);

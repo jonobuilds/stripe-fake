@@ -26,6 +26,15 @@ final class Product
 
     public ?string $statementDescriptor = null;
 
+    /** @var list<array{name: string}> */
+    public array $marketingFeatures = [];
+
+    /** @var array{height: float, length: float, weight: float, width: float}|null */
+    public ?array $packageDimensions = null;
+
+    /** Where a service is, which Stripe Tax can need. */
+    public ?string $performanceLocation = null;
+
     public ?bool $isShippable = null;
 
     public ?string $defaultPrice = null;
@@ -56,16 +65,16 @@ final class Product
             'livemode' => false,
             'metadata' => (object) $this->metadata,
             'name' => $this->name,
-            'package_dimensions' => null,
+            'package_dimensions' => $this->packageDimensions,
             'shippable' => $this->isShippable,
             'statement_descriptor' => $this->statementDescriptor,
             'tax_code' => $this->taxCode,
             'unit_label' => $this->unitLabel,
             'updated' => $this->updated,
             'url' => $this->url,
-            'features' => [],
-            'marketing_features' => [],
-            'tax_details' => null,
+            'features' => $this->marketingFeatures,
+            'marketing_features' => $this->marketingFeatures,
+            'tax_details' => $this->taxCode === null && $this->performanceLocation === null ? null : ['performance_location' => $this->performanceLocation, 'tax_code' => $this->taxCode],
         ], $version);
     }
 }

@@ -76,10 +76,6 @@ final class Billing
     public function addInvoice(Invoice $invoice): void
     {
         $this->invoices[$invoice->id] = $invoice;
-        // Checked in Stripe test mode on 2026-12-30, where an empty footer in the request made no difference.
-        $invoice->customFields ??= $invoice->customer->customFields;
-        $invoice->footer ??= $invoice->customer->footer;
-        $invoice->rendering ??= $invoice->customer->rendering;
     }
 
     public function addItem(InvoiceItem $item): void
@@ -208,7 +204,18 @@ final class Billing
         }
     }
 
-    /** @param  array<'applied_to_invoice'|'invoice_too_small'|'unapplied_from_invoice', int>  $amounts  By type. */
+    /** @link https://docs.stripe.com/invoicing/partial-payments#prevent-invoice-overpayment */
+    public function overpay(Invoice $invoice, int $amount): WebhookEvent
+    {
+        $this->moveBalance($invoice, ['invoice_overpaid' => -$amount]);
+        $before = clone $invoice;
+        $invoice->overpaid += $amount;
+        $this->events->changed('invoice.updated', $before, $invoice);
+
+        return $this->events->record('invoice.overpaid', $invoice);
+    }
+
+    /** @param  array<'applied_to_invoice'|'invoice_overpaid'|'invoice_too_small'|'unapplied_from_invoice', int>  $amounts  By type. */
     private function moveBalance(Invoice $invoice, array $amounts, bool $isToldTwice = false): void
     {
         $before = clone $invoice->customer;
