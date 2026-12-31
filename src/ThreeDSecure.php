@@ -16,8 +16,25 @@ final class ThreeDSecure
     /** The bank vouches for the customer. */
     public const VOUCHED = '05';
 
+    /** The bank was asked, and does not take part. */
+    private const TRIED = '06';
+
     /** Nobody asked, or the customer did not pass. */
     public const NOT_VOUCHED = '07';
+
+    /**
+     * Once it is over. A bank that has no question for the customer only acknowledges the attempt that the application asked for.
+     *
+     * @return array<string, string|null>|null
+     */
+    public static function passed(PaymentMethod $card, PaymentTypes $types): ?array
+    {
+        return match (true) {
+            ! $types->wantAuthentication($card) || TestCards::isEnrolled($card->testCard) => self::details(isPassed: true),
+            $card->testCard === 'pm_card_threeDSecureOptionalProcessingError' => null,
+            default => ['authentication_flow' => null, 'electronic_commerce_indicator' => self::TRIED, 'result' => 'attempt_acknowledged'] + self::details(isPassed: true),
+        };
+    }
 
     /** @return array<string, string|null> */
     public static function details(bool $isPassed): array

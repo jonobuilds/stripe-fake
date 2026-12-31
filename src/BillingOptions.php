@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 /**
- * How an invoice or a subscription wants to be paid with each type: payment_settings[payment_method_options]. A bank transfer is in PaymentTypes.
+ * How an invoice or a subscription wants to be paid with each type: payment_settings[payment_method_options]. A card and a bank transfer are in PaymentTypes.
  *
  * Checked in Stripe test mode on 2026-12-30.
  *
@@ -19,7 +19,6 @@ final class BillingOptions
     private const TAKES = [
         'acss_debit' => ['mandate_options' => ['transaction_type' => ['business', 'personal']], 'verification_method' => ['automatic', 'instant', 'microdeposits']],
         'bancontact' => ['preferred_language' => ['de', 'en', 'fr', 'nl']],
-        'card' => ['mandate_options' => ['amount' => 1, 'amount_type' => ['fixed', 'maximum'], 'description' => '200']],
         'payto' => ['mandate_options' => ['amount' => 1, 'purpose' => ['dependant_support', 'government', 'loan', 'mortgage', 'other', 'pension', 'personal', 'retail', 'salary', 'tax', 'utility']]],
         'pix' => ['amount_includes_iof' => ['always', 'never'], 'expires_after_seconds' => 10],
         'upi' => ['mandate_options' => ['amount' => 1, 'amount_type' => ['fixed', 'maximum'], 'description' => '20', 'end_date' => 1]],
@@ -49,7 +48,7 @@ final class BillingOptions
         if (! $settings->has('payment_method_options')) {
             return $before;
         }
-        $options = $settings->nested('payment_method_options', [...self::types(), PaymentTypes::CASH]);
+        $options = $settings->nested('payment_method_options', [PaymentTypes::CARD, PaymentTypes::CASH, ...self::types()]);
         foreach (self::types() as $type) {
             if ($options->isEmpty($type)) {
                 unset($before[$type]);
@@ -81,7 +80,7 @@ final class BillingOptions
         if ($options === []) {
             return $shown;
         }
-        $shown ??= array_fill_keys([...self::types(), PaymentTypes::CASH], null);
+        $shown ??= array_fill_keys([PaymentTypes::CARD, PaymentTypes::CASH, ...self::types()], null);
         foreach ($options as $type => $one) {
             $shown[$type] = $one + (is_array($shown[$type] ?? null) ? $shown[$type] : []);
         }
@@ -89,28 +88,10 @@ final class BillingOptions
         return $shown;
     }
 
-    /**
-     * An invoice does not show the mandate that the subscription asks a card for.
-     *
-     * @param  array<string, array<string, mixed>>  $options
-     * @return array<string, array<string, mixed>>
-     */
-    public static function ofInvoice(array $options): array
-    {
-        if (isset($options['card'])) {
-            $options['card'] = array_diff_key($options['card'], ['mandate_options' => 1, 'network' => 1]);
-        }
-
-        return $options;
-    }
-
     /** @return array<string, mixed> */
     private static function ofType(Parameters $given, string $type): array
     {
         $values = self::values($given, self::TAKES[$type]);
-        if ($type === 'card') {
-            $values = ['mandate_options' => (is_array($values['mandate_options'] ?? null) ? $values['mandate_options'] : []) + ['amount' => null, 'amount_type' => null, 'description' => null], 'network' => null, 'request_three_d_secure' => 'automatic'];
-        }
         if ($type === 'payto' && is_array($values['mandate_options'] ?? null)) {
             $values['mandate_options'] += ['amount_type' => 'maximum'];
         }

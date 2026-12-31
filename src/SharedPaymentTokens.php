@@ -185,7 +185,7 @@ final class SharedPaymentTokens implements Deadlines, Endpoints
         }
         $problem = match (true) {
             $params->has('return_url') => 'The agent gives the return_url of a payment with a shared payment token, so the request cannot have one.',
-            $params->boolean('off_session') && $token->recurring === null => 'off_session needs a recurring shared payment token, and this one is not.',
+            $params->isOffSession() && $token->recurring === null => 'off_session needs a recurring shared payment token, and this one is not.',
             ! $token->isActive() => "The shared payment token cannot be used, because it is {$token->deactivatedReason}.",
             $token->isInUse() && $token->payment !== $payment => 'Another payment that is not finished uses this shared payment token.',
             $payment->currency !== $token->currency => "This shared payment token is for payments in {$token->currency} only.",

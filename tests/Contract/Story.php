@@ -86,7 +86,7 @@ final class Story
     /** @return array<string, Closure(self): void> */
     public static function all(): array
     {
-        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...AuthenticationStories::all(), ...LateStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...PausingStories::all(), ...CreditStories::all(), ...BillingCreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...BrowserStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...PhasePreviewStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...DebitStories::all(), ...AutomaticTaxStories::all(), ...SharedPaymentStories::all(), ...TerminalStories::all(), ...IdentityStories::all(), ...ClimateStories::all(), ...BankConnectionStories::all(), ...AfterPaymentStories::all(), ...PaymentRuleStories::all(), ...MixedIntervalStories::all(), ...SubscriptionDayStories::all(), ...CountryStories::all(), ...InvoiceDetailStories::all(), ...EarlyInvoiceStories::all(), ...CreditAndQuantityStories::all(), ...TrialOfferStories::all(), ...BillingScheduleStories::all(), ...SandboxStories::all(), ...PaymentRecordStories::all(), ...SourceStories::all()];
+        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...AuthenticationStories::all(), ...LateStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...PausingStories::all(), ...CreditStories::all(), ...BillingCreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...BrowserStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...PhasePreviewStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...DebitStories::all(), ...AutomaticTaxStories::all(), ...SharedPaymentStories::all(), ...TerminalStories::all(), ...IdentityStories::all(), ...ClimateStories::all(), ...BankConnectionStories::all(), ...AfterPaymentStories::all(), ...PaymentRuleStories::all(), ...MixedIntervalStories::all(), ...SubscriptionDayStories::all(), ...CountryStories::all(), ...InvoiceDetailStories::all(), ...EarlyInvoiceStories::all(), ...CreditAndQuantityStories::all(), ...TrialOfferStories::all(), ...BillingScheduleStories::all(), ...SandboxStories::all(), ...PaymentRecordStories::all(), ...SourceStories::all(), ...SavedCardStories::all()];
     }
 
     /** @return array<string, mixed> The whole story. */
@@ -114,6 +114,11 @@ final class Story
             $this->chooseCard($card);
         }
 
+        return $this->customer;
+    }
+
+    public function customerId(): string
+    {
         return $this->customer;
     }
 

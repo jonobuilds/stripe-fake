@@ -66,7 +66,7 @@ return [
     'pm_card_au' => ['4000000360000006', 'visa', 'credit', 'AU'],
     'pm_card_cn' => ['4000001560000002', 'visa', 'credit', 'CN'],
     'pm_card_hk' => ['4000003440000004', 'visa', 'credit', 'HK'],
-    'pm_card_in' => ['4000003560000008', 'visa', 'credit', 'IN'],
+    'pm_card_in' => ['4000003560000008', 'visa', 'credit', 'IN', ['asks' => null]],
     'pm_card_jp' => ['4000003920000003', 'visa', 'credit', 'JP'],
     'pm_card_my' => ['4000004580000002', 'visa', 'credit', 'MY'],
     'pm_card_nz' => ['4000005540000008', 'visa', 'credit', 'NZ'],
