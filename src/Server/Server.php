@@ -5,16 +5,19 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Server;
 
 use JonoBuilds\StripeFake\ApiVersion;
+use JonoBuilds\StripeFake\Arrivals;
 use JonoBuilds\StripeFake\ChargeLimits;
 use JonoBuilds\StripeFake\Clock;
 use JonoBuilds\StripeFake\Exceptions\Interrupted;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Id;
+use JonoBuilds\StripeFake\Interruption;
 use JonoBuilds\StripeFake\Library;
 use JonoBuilds\StripeFake\PageAddresses;
 use JonoBuilds\StripeFake\Pages\Html;
 use JonoBuilds\StripeFake\Pages\Panel;
 use JonoBuilds\StripeFake\Pages\PanelScreen;
+use JonoBuilds\StripeFake\Pages\PanelStart;
 use JonoBuilds\StripeFake\Pages\StripeJs;
 use JonoBuilds\StripeFake\Pages\Words;
 use JonoBuilds\StripeFake\StripeError;
@@ -63,11 +66,22 @@ final class Server
     /** @var array<string, array{string, bool}> What the last button did, by the path of its panel. */
     private array $notes = [];
 
-    /** @var array<string, list<array{string, int, int}>> What the buttons have done, by key, and how many events there were before and after. */
+    /** @var array<string, list<array{int, int}>> How many events there were before and after each thing that a button did, by key. */
     private array $deeds = [];
 
-    /** The key of the example, for who opens the panel without an application. */
-    private const EXAMPLE = 'sk_test_example';
+    /** @var array<string, non-empty-list<Asked>> The last requests of the application, by key. */
+    private array $asked = [];
+
+    /** @var array<string, string> How the webhooks of what a button does arrive, by key. */
+    private array $arrivals = [];
+
+    /** The key of the example, for who opens the panel without an application. The server itself is the application then. */
+    private const EXAMPLE = 'sk_test_made_up_example';
+
+    private const EXAMPLE_ADDRESS = 'http://localhost:3000/stripe/webhook';
+
+    /** Whether the application of the example still has its error, which goes when a webhook is sent again by hand. */
+    private bool $hasExampleError = true;
 
     /** @var array<string, StripeFake> By API key. */
     private array $fakes = [];
@@ -89,7 +103,7 @@ final class Server
      * @param  string  $address  Where a browser finds the server.
      * @param  float|null  $speed  How many seconds pass in one, for every key. Null when time does not pass by itself.
      */
-    public function __construct(#[SensitiveParameter] private readonly array $forwards = [], private readonly string $address = 'http://127.0.0.1:12111', private readonly ?float $speed = null)
+    public function __construct(#[SensitiveParameter] private array $forwards = [], private readonly string $address = 'http://127.0.0.1:12111', private readonly ?float $speed = null)
     {
         $this->panelToken = bin2hex(random_bytes(16));
     }
@@ -117,6 +131,7 @@ final class Server
     /** @return list<Delivery> The webhooks to send now. */
     public function due(): array
     {
+        $this->answerExample();
         foreach ($this->webhooks as $key => $of) {
             foreach ($this->fakes[$key]->purchasesThatWait() as $id) {
                 $said = $of->answerAbout($id);
@@ -204,7 +219,7 @@ final class Server
             Words::hear('');
             $answer = $this->as($key, fn (StripeFake $fake): Answer => $path === '/_fake'
                 ? Answer::json(200, ['result' => $this->callInTime($fake, json_decode($request->body, true, flags: JSON_THROW_ON_ERROR))])
-                : $this->askStripe($fake, $request, $token));
+                : $this->askAndRemember($fake, $request, $token, $key));
 
             return $request->method === 'POST' && str_starts_with($path, '/v1/test_helpers/issuing/authorizations') ? $this->onceDecided($answer, $request, $key) : $answer;
         } catch (ApiConnectionException|Interrupted) {
@@ -227,7 +242,7 @@ final class Server
     {
         $problems = isset($this->fakes[$key]) ? $this->fakes[$key]->problems() : [];
         ($this->webhooks[$key] ?? null)?->forget();
-        unset($this->fakes[$key], $this->takesSmallAmounts[$key], $this->webhooks[$key], $this->alarms[$key], $this->deeds[$key]);
+        unset($this->fakes[$key], $this->takesSmallAmounts[$key], $this->webhooks[$key], $this->alarms[$key], $this->deeds[$key], $this->asked[$key], $this->arrivals[$key]);
 
         return $problems;
     }
@@ -241,53 +256,41 @@ final class Server
         Words::hear('');
         [$id, $tab, $object] = explode('/', substr($path, strlen(Panel::PATH) + 1), 3) + ['', '', ''];
         $keys = array_map(strval(...), array_keys($this->fakes));
-        $wrong = function () use ($request): ?Answer {
-            parse_str($request->body, $form);
-
-            return hash_equals($this->panelToken, Html::text($form, 'token')) ? null : Html::say('Nothing was done', 'This page is from before the server started again. Open the panel once more.', Panel::PATH, 'Open the panel', status: 403);
-        };
-        if ($request->method === 'POST' && $id === '') {
-            return $wrong() ?? $this->makeExample();
+        $own = array_values(array_diff($keys, [self::EXAMPLE]));
+        parse_str($request->method === 'POST' ? $request->body : '', $form);
+        if ($request->method === 'POST' && ! hash_equals($this->panelToken, Html::text($form, 'token'))) {
+            return Html::say('Nothing was done', 'This page is from before the server started again. Open the panel once more.', Panel::PATH, 'Open the panel', status: 403);
+        }
+        $isStart = $id === '' || $id === 'start';
+        if ($request->method === 'POST' && $isStart) {
+            return Html::text($form, 'do') === 'example' ? $this->makeExample() : $this->forwardFromStart($form, $path);
         }
         $key = array_values(array_filter($keys, fn (string $key): bool => Panel::idOf($key) === $id))[0] ?? null;
         if ($key === null) {
+            $only = count($own) === 1 ? $own[0] : ($own === [] && $keys !== [] && $id === '' ? self::EXAMPLE : null);
+
             return match (true) {
-                $id !== '' => Html::say('This Stripe is gone', 'The server forgets a Stripe when its test ends, and all of them when it stops.', Panel::PATH, 'See what there is', status: 404),
-                count($keys) === 1 && ! isset($this->notes[Panel::PATH]) => Html::go(Panel::PATH.'/'.Panel::idOf($keys[0])),
-                default => $this->listKeys($keys)->answer($this->note(Panel::PATH, $request)),
+                ! $isStart => Html::say('This Stripe is gone', 'The server forgets a Stripe when its test ends, and all of them when it stops.', Panel::PATH, 'See what there is', status: 404),
+                $only !== null && ! isset($this->notes[Panel::PATH]) => Html::go(Panel::PATH.'/'.Panel::idOf($only)),
+                $own === [] => PanelStart::page($this->address, array_key_first($this->forwards) ?? '', $this->panelToken)->answer($this->note(Panel::PATH, $request)),
+                default => PanelStart::keys(array_map(fn (string $key): int => $this->fakes[$key]->outbox()->count(), array_combine($own, $own)))->answer($this->note(Panel::PATH, $request)),
             };
         }
 
         $home = Panel::PATH."/{$id}";
         $webhooks = $this->webhooksOf($key);
-        $screen = fn (StripeFake $fake): PanelScreen => $fake->pages()->panel($fake, $webhooks, $this->address, $home, $this->panelToken, $this->deeds[$key] ?? []);
+        parse_str((string) parse_url("http://localhost{$request->target}", PHP_URL_QUERY), $query);
+        $screen = fn (StripeFake $fake): PanelScreen => $fake->pages()->panel($fake, $webhooks, $this->address, $home, $this->panelToken, $query, $this->deeds[$key] ?? [], $this->asked[$key] ?? [], $this->arrivals[$key] ?? 'in_order', $key === self::EXAMPLE);
         if ($request->method === 'POST') {
-            parse_str($request->body, $form);
-            if (($refused = $wrong()) !== null) {
-                return $refused;
-            }
             if (Html::text($form, 'do') === 'forget') {
-                $this->forget($key);
-                $this->notes[Panel::PATH] = ['Forgotten. The next request with '.Panel::nameOf($key).' starts with an empty Stripe.', false];
-
-                return Html::go(Panel::PATH);
+                return $this->startAgain($key);
             }
             try {
-                if (Html::text($form, 'do') === 'forward') {
-                    $said = $this->forwardFromPanel($webhooks, $form);
-                } else {
-                    $deed = $this->as($key, fn (StripeFake $fake): array => $screen($fake)->act($form));
-                    $new = $deed[2] - $deed[1];
-                    $said = $deed[0].match ($new) {
-                        0 => '.',
-                        1 => '. 1 event.',
-                        default => ". {$new} events.",
-                    };
-                    if ($new > 0) {
-                        $this->deeds[$key] = [...$this->deeds[$key] ?? [], $deed];
-                    }
-                }
-                $this->notes[$home] = [$said, false];
+                $this->notes[$home] = [match (Html::text($form, 'do')) {
+                    'forward' => $this->forwardFromPanel($webhooks, $form),
+                    'arrive' => $this->chooseArrival($key, Html::text($form, 'how')),
+                    default => $this->press($key, $screen, $form),
+                }, false];
             } catch (StripeFakeException|StripeError $refusal) {
                 $this->notes[$home] = [$refusal->getMessage(), true];
             } catch (Throwable $bug) {
@@ -297,11 +300,64 @@ final class Server
             return Html::go($request->target);
         }
 
-        parse_str((string) parse_url("http://localhost{$request->target}", PHP_URL_QUERY), $query);
-        $header = '<div class="name"><strong>'.Html::e(Panel::nameOf($key)).'</strong><div><p>'.(count($keys) > 1 ? '<a href="'.Panel::PATH.'">All '.count($keys).' keys</a>' : '').'</p>'
-            .'<details class="restart"><summary>Start again</summary><form method="post" data-whole>'.Html::hidden(['token' => $this->panelToken]).'<button name="do" value="forget">Forget everything here</button></form></details></div></div>';
+        $keysShown = '<span class="soft">'.Html::e(Panel::nameOf($key)).'</span>'.(count($own) > 1 ? '<a href="'.Panel::PATH.'">All '.count($own).' keys</a>' : '');
+        if ($key === self::EXAMPLE) {
+            $keysShown = '<span class="demo"><strong>Example data, not from your app.</strong> '.($own === [] ? '<a href="'.Panel::PATH.'/start">Connect your app</a>' : '<a href="'.Panel::PATH.'">See your app</a>').'</span>';
+        }
 
-        return $this->as($key, fn (StripeFake $fake): Panel => $screen($fake)->show($header, $tab, rawurldecode($object), $query))->answer($this->note($home, $request));
+        return $this->as($key, fn (StripeFake $fake): Panel => $screen($fake)->show($keysShown, $tab, rawurldecode($object)))->answer($this->note($home, $request));
+    }
+
+    /**
+     * @param  callable(StripeFake): PanelScreen  $screen
+     * @param  array<array-key, mixed>  $form
+     */
+    private function press(string $key, callable $screen, array $form): string
+    {
+        $webhooks = $this->webhooksOf($key);
+        $before = count($webhooks->deliveries());
+        [$said, $from, $to] = $this->as($key, function (StripeFake $fake) use ($key, $screen, $form, $webhooks): array {
+            $webhooks->gather(); // What came before arrives as it always does.
+            $how = $this->arrivals[$key] ?? 'in_order';
+            $arrivals = new Arrivals(new Interruption);
+            $arrivals->change($how, 1);
+            try {
+                return $screen($fake)->act($form);
+            } finally {
+                $webhooks->gather($how === 'in_order' ? null : $arrivals);
+            }
+        });
+        if ($to > $from) {
+            $this->deeds[$key] = [...$this->deeds[$key] ?? [], [$from, $to]];
+        }
+        $this->answerExample();
+        $new = array_slice($webhooks->deliveries(), $before);
+        $failed = $key === self::EXAMPLE ? count(array_filter($new, fn (Delivery $delivery): bool => ! $delivery->isDelivered())) : 0;
+
+        return $said.'.'.match (true) {
+            $to === $from => '',
+            $new === [] => ' '.($to - $from).($to - $from === 1 ? ' event' : ' events').', sent nowhere yet.',
+            default => ' '.count($new).(count($new) === 1 ? ' webhook' : ' webhooks').' for your app.'.($failed > 0 ? " It failed on {$failed}." : ''),
+        };
+    }
+
+    private function chooseArrival(string $key, string $how): string
+    {
+        (new Arrivals(new Interruption))->change($how, 1); // Refuses what there is not.
+        $this->arrivals[$key] = $how;
+
+        return $how === 'in_order' ? 'Webhooks arrive once and in order' : 'Set, for the webhooks of the buttons here';
+    }
+
+    private function startAgain(string $key): Answer
+    {
+        $this->forget($key);
+        if ($key === self::EXAMPLE) {
+            return $this->makeExample();
+        }
+        $this->notes[Panel::PATH] = ['Emptied. The next request with '.Panel::nameOf($key).' starts with an empty Stripe.', false];
+
+        return Html::go(Panel::PATH);
     }
 
     /** @return array{string, bool}|null What the last button did, once. */
@@ -326,33 +382,72 @@ final class Server
         return "Events from now on go to {$url}.";
     }
 
+    /**
+     * Before there is a key, for all that will come.
+     *
+     * @param  array<array-key, mixed>  $form
+     */
+    private function forwardFromStart(array $form, string $path): Answer
+    {
+        $url = Html::text($form, 'url');
+        try {
+            Address::of($url);
+            $this->forwards = [$url => Html::text($form, 'secret') ?: self::SECRET] + $this->forwards;
+            foreach ($this->webhooks as $key => $webhooks) {
+                if ($key !== self::EXAMPLE) {
+                    $webhooks->forward($url, $this->forwards[$url]);
+                }
+            }
+            $this->notes[Panel::PATH] = ["Webhooks go to {$url}. Now make a request with your app.", false];
+        } catch (StripeFakeException $wrong) {
+            $this->notes[Panel::PATH] = [$wrong->getMessage(), true];
+        }
+
+        return Html::go($path);
+    }
+
+    /** Two customers, whose application asks for them as a real one does. One has a renewal behind them that failed. */
     private function makeExample(): Answer
     {
-        $webhooks = $this->webhooksOf(self::EXAMPLE);
         $home = Panel::PATH.'/'.Panel::idOf(self::EXAMPLE);
-        if ($this->fakes[self::EXAMPLE]->outbox()->count() === 0) {
-            $this->as(self::EXAMPLE, fn (StripeFake $fake) => $fake->pages()->panel($fake, $webhooks, $this->address, $home, $this->panelToken, [])->makeExample());
-            $this->deeds[self::EXAMPLE] = [['Made an example', 0, $this->fakes[self::EXAMPLE]->outbox()->count()]];
-            $this->notes[$home] = ['Two customers with a subscription. Skip a month to see them renew.', false];
+        if (isset($this->fakes[self::EXAMPLE])) {
+            return Html::go($home);
         }
+        $this->hasExampleError = true;
+        $ask = function (string $path, array $params): string {
+            $made = json_decode($this->answer(new Request('POST', "/v1/{$path}", ['authorization' => 'Bearer '.self::EXAMPLE], http_build_query($params)))->body ?? '', true);
+
+            return Html::text($made, 'id');
+        };
+        $subscribe = function (string $name, string $plan, int $amount) use ($ask): string {
+            $price = $ask('prices', ['currency' => 'gbp', 'unit_amount' => $amount, 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => $plan]]);
+            $customer = $ask('customers', ['name' => $name, 'email' => strtolower(strtok($name, ' ') ?: '').'@example.com', 'payment_method' => 'pm_card_visa', 'invoice_settings' => ['default_payment_method' => 'pm_card_visa']]);
+
+            return $ask('subscriptions', ['customer' => $customer, 'items' => [['price' => $price]]]);
+        };
+        $late = $subscribe('Alan Turing', 'Pro', 1200);
+        $webhooks = $this->webhooksOf(self::EXAMPLE);
+        $this->press(self::EXAMPLE, fn (StripeFake $fake): PanelScreen => $fake->pages()->panel($fake, $webhooks, $this->address, $home, $this->panelToken), ['do' => 'renew', 'how' => 'declined', 'id' => $late]);
+        $subscribe('Ada Lovelace', 'Team', 4900);
+        $ask('payment_intents', ['amount' => 900, 'currency' => 'gbp', 'payment_method' => 'pm_card_visa_chargeDeclined', 'confirm' => 'true', 'return_url' => 'http://localhost:3000/thanks']);
+        $this->answerExample();
+        $this->notes[$home] = ['Two made-up customers, and an app with an error. Find the webhook that failed, and send it again.', false];
 
         return Html::go($home);
     }
 
-    /** @param  list<string>  $keys */
-    private function listKeys(array $keys): Panel
+    /** The made-up application of the example cannot take a failed payment, until somebody has "mended" it. Nothing goes over the network. */
+    private function answerExample(): void
     {
-        $rows = '';
-        foreach (array_slice(array_reverse($keys), 0, 200) as $key) {
-            $rows .= '<li class="row"><a href="'.Panel::PATH.'/'.Panel::idOf($key).'">'.Html::e(Panel::nameOf($key)).'</a><span class="soft">'.$this->fakes[$key]->outbox()->count().' events</span></li>';
+        $webhooks = $this->webhooks[self::EXAMPLE] ?? null;
+        while ($webhooks !== null && ($due = $webhooks->due()) !== []) {
+            foreach ($due as $delivery) {
+                $this->hasExampleError = $this->hasExampleError && $delivery->why !== Webhooks::BY_HAND;
+                $isWrong = $this->hasExampleError && $delivery->event->type === 'invoice.payment_failed';
+                $delivery->start();
+                $delivery->end($isWrong ? 500 : 200, null, "HTTP/1.1 200 OK\r\n\r\n".($isWrong ? "TypeError: Cannot read properties of undefined (reading 'plan')\n    at handleFailedPayment (webhook.js:42)" : '{"received": true}'));
+            }
         }
-
-        return new Panel('Control panel', '<div class="start">'.Panel::live('keys', $rows === ''
-            ? '<h1>Waiting for your app</h1><p>This page opens by itself with the first request.</p>'
-                .'<ol><li>Set the address of the Stripe library in your app to <pre>'.Html::e($this->address).'</pre></li>'
-                .'<li>Give it any key that begins with <code>sk_test_</code>, such as <code>sk_test_shop</code>. It doesn’t have to be a real one.</li></ol>'
-                .'<h2>No app at hand?</h2><p>Look around with two made-up customers.</p><form method="post" data-whole>'.Html::hidden(['token' => $this->panelToken]).'<button name="do" value="example">Try an example</button></form>'
-            : '<h1>Which key?</h1><p>Each has a Stripe of its own. The newest is at the top.</p><ul class="rows box">'.$rows.'</ul>').'</div>');
     }
 
     /** A purchase with an issued card waits for what the application answers to the webhook about it. */
@@ -543,7 +638,7 @@ final class Server
     {
         if (! isset($this->webhooks[$key])) {
             $fake = $this->fakeOf($key);
-            $fake->expect($this->webhooks[$key] = new Webhooks($fake->outbox(), $this->forwards, $fake->arrivals()));
+            $fake->expect($this->webhooks[$key] = new Webhooks($fake->outbox(), $key === self::EXAMPLE ? [self::EXAMPLE_ADDRESS => self::SECRET] : $this->forwards, $fake->arrivals()));
         }
 
         return $this->webhooks[$key];
@@ -572,6 +667,30 @@ final class Server
                 $this->alarms[$key] = microtime(true) + $wait;
             }
             Clock::use($clock);
+        }
+    }
+
+    /** For the control panel, which also shows a request that went wrong. */
+    private function askAndRemember(StripeFake $fake, Request $request, #[SensitiveParameter] string $token, string $key): Answer
+    {
+        parse_str((string) parse_url("http://localhost{$request->target}", PHP_URL_QUERY), $query);
+        $remember = function (?int $status, string $answer, string $id = '') use ($request, $key, $query): void {
+            $all = $this->asked[$key] ?? [];
+            $this->asked[$key] = [...array_slice($all, 1 - Asked::MOST), new Asked(($all === [] ? 0 : end($all)->number) + 1, Clock::now(), $request->method, (string) parse_url("http://localhost{$request->target}", PHP_URL_PATH), $request->params() + $query, $status, $answer, $id)];
+        };
+        try {
+            $answer = $this->askStripe($fake, $request, $token);
+            $remember($answer->status, $answer->body, $answer->headers['request-id'] ?? '');
+
+            return $answer;
+        } catch (ApiConnectionException|Interrupted $lost) {
+            $remember(null, '');
+
+            throw $lost;
+        } catch (StripeFakeException $problem) {
+            $remember(501, $problem->getMessage());
+
+            throw $problem;
         }
     }
 

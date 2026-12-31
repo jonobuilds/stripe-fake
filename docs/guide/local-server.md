@@ -52,7 +52,7 @@ You can also reach it by an IP address, `localhost`, a name without a dot, or a 
 
 ## Seeing what happens <Badge type="info" text="Since 0.16.0" /> {#seeing-what-happens}
 
-Open `http://127.0.0.1:12111` in a browser for the [control panel](/guide/control-panel). It shows your customers, payments and webhooks, tells what happened, and has buttons to skip a month or decline a card.
+Open `http://127.0.0.1:12111` in a browser for the [control panel](/guide/control-panel). It shows your webhooks with what your application answered, and has buttons to send them again, let a subscription renew or decline a card.
 
 ## One key for each test
 

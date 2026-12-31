@@ -25,6 +25,7 @@ use JonoBuilds\StripeFake\PaymentLinks;
 use JonoBuilds\StripeFake\Record;
 use JonoBuilds\StripeFake\RedirectMethods;
 use JonoBuilds\StripeFake\Server\Answer;
+use JonoBuilds\StripeFake\Server\Asked;
 use JonoBuilds\StripeFake\Server\Webhooks;
 use JonoBuilds\StripeFake\SetupIntent;
 use JonoBuilds\StripeFake\SetupIntents;
@@ -175,11 +176,13 @@ final readonly class Pages
     /**
      * The control panel, which is not for customers but for the developer.
      *
-     * @param  list<array{string, int, int}>  $deeds
+     * @param  array<array-key, mixed>  $query
+     * @param  list<array{int, int}>  $deeds
+     * @param  list<Asked>  $asked
      */
-    public function panel(StripeFake $fake, Webhooks $webhooks, string $address, string $path, string $token, array $deeds): PanelScreen
+    public function panel(StripeFake $fake, Webhooks $webhooks, string $address, string $path, string $token, array $query = [], array $deeds = [], array $asked = [], string $arrival = 'in_order', bool $isExample = false): PanelScreen
     {
-        return new PanelScreen($fake, $this->library, $this->inside, $this->events, $this->payments->confirmations, new PageAddresses($address), $webhooks, $path, $token, $deeds);
+        return new PanelScreen($fake, $this->library, $this->inside, $this->events, $this->payments->confirmations, new PageAddresses($address), $webhooks, $path, $token, $query, $deeds, $asked, $arrival, $isExample);
     }
 
     /** What is in a file. A browser only shows those that cannot run anything, because the server shares its address with this page. */

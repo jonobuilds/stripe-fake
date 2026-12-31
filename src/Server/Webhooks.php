@@ -9,6 +9,7 @@ use JonoBuilds\StripeFake\Clock;
 use JonoBuilds\StripeFake\Deadlines;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Outbox;
+use JonoBuilds\StripeFake\WebhookEvent;
 use SensitiveParameter;
 
 /**
@@ -20,6 +21,10 @@ final class Webhooks implements Deadlines
 {
     /** "Stripe retries event deliveries created in a sandbox three times over the course of a few hours." When exactly is not documented. */
     private const RETRIES_AFTER = [1 => 30 * 60, 60 * 60, 2 * 60 * 60];
+
+    public const BY_HAND = 'Sent again';
+
+    private const TWICE = 'Sent twice at once';
 
     /** @var list<Delivery> Those that failed since noteFailures(). */
     private array $failed = [];
@@ -47,56 +52,98 @@ final class Webhooks implements Deadlines
         $this->forwards[$url] = $secret;
     }
 
-    /** Takes over what has happened since the last time. */
-    public function gather(): void
+    /**
+     * Takes over what has happened since the last time.
+     *
+     * @param  Arrivals|null  $arrivals  How these arrive, when not as the test asked.
+     */
+    public function gather(?Arrivals $arrivals = null): void
     {
         $new = array_map(fn (array $one): Delivery => new Delivery($one['event'], $one['url'], $one['secret'], $one['endpoint']), $this->outbox->take($this->forwards));
         $this->stillFailing = $new === [] ? $this->stillFailing : null;
+        $together = [];
         foreach ($new as $delivery) {
             if ($delivery->isQuestion()) {
                 $this->queue($this->all[] = $delivery); // Stripe waits for the answer.
+            } elseif ($arrivals !== null) {
+                $together[] = $delivery;
             } elseif ($this->arrivals->needAll()) {
                 $this->held[] = $delivery;
             } else {
-                $this->arrange([$delivery]);
+                $this->arrange([$delivery], $this->arrivals);
             }
+        }
+        if ($arrivals !== null) {
+            $this->arrange($together, $arrivals);
         }
     }
 
     /** @param  list<Delivery>  $deliveries */
-    private function arrange(array $deliveries): void
+    private function arrange(array $deliveries, Arrivals $arrivals): void
     {
         $seen = [];
-        foreach ($this->arrivals->arrange($deliveries) as $delivery) {
+        foreach ($arrivals->arrange($deliveries) as $delivery) {
             $isRepeated = in_array($delivery, $seen, true);
             $seen[] = $delivery;
             $delivery = $isRepeated ? new Delivery($delivery->event, $delivery->url, $delivery->secret, $delivery->endpoint) : $delivery;
-            $delivery->isTwin = $isRepeated && $this->arrivals->are(Arrivals::AT_ONCE);
-            $delivery->stopsAt = $this->arrivals->are(Arrivals::INTERRUPTED) ? 1 : null;
+            $delivery->isTwin = $isRepeated && $arrivals->are(Arrivals::AT_ONCE);
+            $delivery->why = $isRepeated ? 'Sent twice' : $delivery->why;
+            $delivery->stopsAt = $arrivals->are(Arrivals::INTERRUPTED) ? 1 : null;
             $this->queue($this->all[] = $delivery);
         }
     }
 
     /** Sends those that failed once more, as Stripe does by itself some hours later. */
-    public function retry(): void
+    public function retry(string $why = self::BY_HAND): void
     {
         foreach ($this->all as $delivery) {
-            $this->tryAgain($delivery);
+            $this->tryAgain($delivery, $why);
         }
     }
 
-    /** Sends one again, also when it arrived, as Stripe may do too. */
-    public function sendAgain(int $number): void
+    /**
+     * Sends one again to everybody who got it, also when it arrived, as Stripe may do too. One that nobody got goes to the addresses for every event.
+     *
+     * @param  bool  $isTwice  Whether to send two at the same moment.
+     */
+    public function send(WebhookEvent $event, bool $isTwice = false): void
     {
-        $delivery = $this->all[$number] ?? null;
-        if ($delivery === null || ! $delivery->isOver || $delivery->isQuestion()) {
-            throw new StripeFakeException('This webhook cannot be sent again now.');
+        $id = (new Delivery($event, '', ''))->eventId();
+        $places = [];
+        foreach ($this->all as $delivery) {
+            if ($delivery->eventId() !== $id || $delivery->isQuestion()) {
+                continue;
+            }
+            if (! $delivery->isOver) {
+                throw new StripeFakeException('This webhook is still on its way.');
+            }
+            $places["{$delivery->endpoint} {$delivery->url}"][] = $delivery;
         }
-        if ($delivery->endpoint !== null && ! $this->outbox->stillTakes($delivery->endpoint)) {
-            throw new StripeFakeException('The endpoint of this webhook is disabled or deleted.');
+        $chosen = [];
+        foreach ($places as $all) {
+            if ($all[0]->endpoint === null || $this->outbox->stillTakes($all[0]->endpoint)) {
+                $failed = array_filter($all, fn (Delivery $delivery): bool => ! $delivery->isDelivered());
+                array_push($chosen, ...$failed === [] || $isTwice ? [end($all)] : array_values($failed));
+            }
         }
-        $delivery->again();
-        $this->queue($delivery);
+        if ($places === []) {
+            foreach ($this->forwards as $url => $secret) {
+                $chosen[] = $this->all[] = new Delivery($event, $url, $secret);
+            }
+        }
+        if ($chosen === []) {
+            throw new StripeFakeException($places === [] ? 'Say first where your app takes webhooks.' : 'The endpoint of this webhook is disabled or deleted.');
+        }
+        foreach ($chosen as $delivery) {
+            if ($delivery->isOver) {
+                $delivery->again($isTwice ? self::TWICE : self::BY_HAND);
+            }
+            $this->queue($delivery);
+            if ($isTwice) {
+                $this->queue($this->all[] = $twin = new Delivery($delivery->event, $delivery->url, $delivery->secret, $delivery->endpoint));
+                [$twin->isTwin, $twin->why] = [true, self::TWICE];
+            }
+        }
     }
 
     /** @return list<Delivery> */
@@ -111,11 +158,11 @@ final class Webhooks implements Deadlines
         return array_map(strval(...), array_keys($this->forwards));
     }
 
-    private function tryAgain(Delivery $delivery): void
+    private function tryAgain(Delivery $delivery, ?string $why = null): void
     {
         $delivery->retryAt = null;
         if ($delivery->isOver && ! $delivery->isDelivered() && ! $delivery->isQuestion() && ($delivery->endpoint === null || $this->outbox->stillTakes($delivery->endpoint))) {
-            $delivery->again();
+            $why === null ? $delivery->again() : $delivery->again($why);
             $this->queue($delivery);
         }
     }
@@ -253,7 +300,7 @@ final class Webhooks implements Deadlines
         $this->due();
         if ($this->lines === [] && $this->held !== []) {
             [$held, $this->held] = [$this->held, []];
-            $this->arrange($held);
+            $this->arrange($held, $this->arrivals);
         } elseif ($this->lines === [] && ! $this->arrivals->are('in_order')) {
             $this->tryFailedAgain();
         }
@@ -267,7 +314,7 @@ final class Webhooks implements Deadlines
         $failed = array_filter($this->all, fn (Delivery $delivery): bool => ! $delivery->isDelivered() && ! $delivery->isQuestion());
         if ($failed !== [] && ($this->stillFailing === null || count($failed) < $this->stillFailing)) {
             $this->stillFailing = count($failed);
-            array_walk($failed, $this->tryAgain(...));
+            array_walk($failed, fn (Delivery $delivery) => $this->tryAgain($delivery));
         }
     }
 
