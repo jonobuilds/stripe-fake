@@ -25,13 +25,34 @@ final readonly class Periods
         $rests = [];
         foreach ($whole as $place => $item) {
             if ($item->since !== null && $item->since === $subscription->periodStart && $subscription->isPartial()) { // It pays a share from the end of its trial offer to the billing date. Checked in Stripe test mode on 2026-12-30.
-                $rests[] = InvoiceLine::ofRest($subscription, $item, $this->catalogue->nameOf($item->price), self::share($item->costs(), $subscription->periodEnd - $subscription->periodStart, $subscription->length()));
+                $rests[] = InvoiceLine::ahead($subscription, $item, $this->catalogue->nameOf($item->price), $subscription->periodOf($item))[0];
                 unset($whole[$place]);
             }
         }
         $whole = array_values($whole);
+        if ($subscription->billingSchedules !== []) {
+            return [...$this->parts($subscription, $parts, $version, isMore: true), ...$rests, ...array_merge(...array_map(fn (SubscriptionItem $item): array => $this->ahead($subscription, $item), $whole))];
+        }
 
         return [...$this->parts($subscription, $parts, $version, isMore: $subscription->isRestarted), ...$rests, ...($whole === [] ? [] : $this->catalogue->invoiceLines($subscription, items: $whole))];
+    }
+
+    /**
+     * The current period of an item, and all until its billing schedule ends.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/prebilling
+     *
+     * @return list<InvoiceLine>
+     */
+    private function ahead(Subscription $subscription, SubscriptionItem $item): array
+    {
+        $lines = $this->catalogue->invoiceLines($subscription, items: [$item]);
+        [$end, $until] = [$subscription->periodOf($item)['end'], $subscription->billedUntil($item)];
+        foreach ($until > $end ? $subscription->partsOf($end, $until, $item->price) : [] as $part) {
+            $lines = [...$lines, ...InvoiceLine::ahead($subscription, $item, $this->catalogue->nameOf($item->price), $part)];
+        }
+
+        return $lines;
     }
 
     /**
@@ -54,8 +75,9 @@ final readonly class Periods
         [$parts, $whole] = [[], []];
         foreach ($subscription->startingItems() as $item) {
             ['start' => $start, 'end' => $end, 'length' => $length] = $subscription->periodOf($item);
-            if ($subscription->isRestarted && ! $item->isMetered() && $item->billedEnd() > $start) { // Another item has begun a new period for all. Checked in Stripe test mode on 2026-12-30.
-                $parts[$item->id] = [$item->billedEnd(), $end];
+            // Another item can have begun a new period for all, and a billing schedule bills ahead. Checked in Stripe test mode on 2026-12-30.
+            if (($subscription->isRestarted || $subscription->billingSchedules !== []) && ! $item->isMetered() && $item->billedEnd() > $start) {
+                $parts += $item->billedEnd() < $end ? [$item->id => [$item->billedEnd(), $end]] : [];
             } elseif ($item->isMetered() || $subscription->isTrialPeriod() || $end - $start >= $length || $item->since === $start) {
                 $whole[] = $item;
             } else {

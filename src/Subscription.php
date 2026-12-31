@@ -128,6 +128,9 @@ final class Subscription
     /** @var array{amount_gte: int|null, reset_billing_cycle_anchor: bool}|null What makes an invoice before the period is over. */
     public ?array $billingThresholds = null;
 
+    /** @var list<array{applies_to: list<array{price: string, type: string}>|null, bill_until: array{computed_timestamp: int, duration: array{interval: string, interval_count: int}|null, timestamp: int|null, type: string}, key: string}> Until when it is billed ahead. */
+    public array $billingSchedules = [];
+
     /** @var array{interval: string, interval_count: int}|null How often what waits is billed. */
     public ?array $itemInterval = null;
 
@@ -468,9 +471,36 @@ final class Subscription
     }
 
     /** @return non-empty-array<string, int> When the current period of each item ends, by its ID. */
-    public function ends(): array
+    public function periodEnds(): array
     {
         return array_combine(array_column($this->items, 'id'), array_map(fn (SubscriptionItem $item): int => $this->periodOf($item)['end'], $this->items));
+    }
+
+    /** @return non-empty-array<string, int> Until when each item is billed by now. That is later than its period with a billing schedule. */
+    public function ends(): array
+    {
+        return array_combine(array_column($this->items, 'id'), array_map($this->billedUntil(...), $this->items));
+    }
+
+    /** @link https://docs.stripe.com/api/subscriptions/object#subscription_object-billing_schedules */
+    public function billedUntil(SubscriptionItem $item): int
+    {
+        $end = $this->periodOf($item)['end'];
+        foreach ($item->isMetered() ? [] : $this->billingSchedules as $schedule) {
+            if ($schedule['applies_to'] === null || in_array($item->price->id, array_column($schedule['applies_to'], 'price'), true)) {
+                $end = max($end, min($schedule['bill_until']['computed_timestamp'], $this->cancelAt ?? PHP_INT_MAX, $this->cancelsAtPeriodEnd ? $this->periodEnd : PHP_INT_MAX));
+            }
+        }
+
+        return $end;
+    }
+
+    /** The next period for which something is not billed yet. */
+    public function startNextUnbilledPeriod(): void
+    {
+        do {
+            $this->startNextPeriod();
+        } while ($this->billingSchedules !== [] && ! $this->endsWithPeriod() && array_filter($this->items, fn (SubscriptionItem $item): bool => $item->isMetered() || $item->billedEnd() < $this->periodOf($item)['end']) === []);
     }
 
     /** How long the current period is when nothing cuts it short. */
@@ -845,10 +875,32 @@ final class Subscription
                 $billed[$line->item->id][] = $line;
             }
         }
-        foreach ($billed as $item => $lines) {
-            $period = $lines[0]->period();
-            $this->remember($item, new Debit($lines[0]->item->price, $lines[0]->item->quantity, $lines[0]->product, $period, $period['end'] - $period['start'], $lines, $invoice->id, $sums->discountsOf($lines), $invoice->taxRates));
+        foreach ($billed as $item => $all) {
+            $isMore = false;
+            foreach (self::byPeriod($all) as $lines) {
+                $period = $lines[0]->period();
+                if ($this->billingSchedules !== [] && $period['start'] < ($this->trialEnd ?? 0)) {
+                    continue; // The trial before what is billed ahead cost nothing.
+                }
+                $length = $this->isClassic() || $period['end'] <= $period['start'] ? $period['end'] - $period['start'] : $this->partsOf($period['start'], $period['end'], $lines[0]->item->price)[0]['length'];
+                $this->remember($item, new Debit($lines[0]->item->price, $lines[0]->item->quantity, $lines[0]->product, $period, $length, $lines, $invoice->id, $sums->discountsOf($lines), $invoice->taxRates), $isMore);
+                $isMore = true;
+            }
         }
+    }
+
+    /**
+     * @param  non-empty-list<InvoiceLine>  $lines  Of one item.
+     * @return list<non-empty-list<InvoiceLine>>
+     */
+    private static function byPeriod(array $lines): array
+    {
+        $groups = [];
+        foreach ($lines as $line) {
+            $groups[$line->period()['start']][] = $line;
+        }
+
+        return array_values($groups);
     }
 
     public function remember(string $item, Debit $debit, bool $isMore = false): void
@@ -995,7 +1047,7 @@ final class Subscription
             'discount' => count($this->discounts) === 1 ? $this->discounts[0]->toArray($version) : null, // Null with several. Checked in Stripe test mode on 2026-12-29.
             'billing_cycle_anchor_config' => $this->anchorConfig,
             'billing_mode' => $this->mode->toArray($this->modeSince),
-            'billing_schedules' => [],
+            'billing_schedules' => $this->billingSchedules,
             'collection_details' => $this->needsAttention === null ? null : ['requires_attention' => $this->needsAttention],
             'customer_account' => null,
             'discounts' => array_column($this->discounts, 'id'),

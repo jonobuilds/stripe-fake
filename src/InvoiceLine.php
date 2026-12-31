@@ -50,13 +50,18 @@ final class InvoiceLine
             : array_map(fn (PricePart $part): self => new self($item, $subscription, $product, $period, $part, ($item->trial === null ? '' : 'Trial offer for ').self::describe($part, $product)), $item->price->parts($item->quantity));
     }
 
-    /** A period that is shorter than usual, after a trial offer. */
-    public static function ofRest(Subscription $subscription, SubscriptionItem $item, string $product, int $amount): self
+    /**
+     * A period that is billed ahead, or one that is shorter than usual after a trial offer.
+     *
+     * @param  array{start: int, end: int, length: int}  $period  The length is that of a whole one.
+     * @return non-empty-list<self>
+     */
+    public static function ahead(Subscription $subscription, SubscriptionItem $item, string $product, array $period): array
     {
-        $period = $subscription->periodOf($item);
-        $part = new PricePart($item->quantity, $item->price->unit(), $amount);
-
-        return new self($item, $subscription, $product, ['start' => $period['start'], 'end' => $period['end']], $part, self::describe($part, $product));
+        return array_map(
+            fn (PricePart $part): self => new self($item, $subscription, $product, ['start' => $period['start'], 'end' => $period['end']], new PricePart($part->quantity, $part->unit, Periods::share($part->amount, $period['end'] - $period['start'], $period['length']), $part->name), self::describe($part, $product)),
+            $item->price->parts($item->quantity),
+        );
     }
 
     /**

@@ -44,14 +44,14 @@ final readonly class Subscriptions implements Endpoints
     private const LONGEST_DESCRIPTION = 500;
 
     private const FOR_NEW = [
-        'add_invoice_items', 'application_fee_percent', 'automatic_tax', 'backdate_start_date', 'billing_mode', 'billing_cycle_anchor', 'billing_cycle_anchor_config', 'billing_thresholds', 'cancel_at', 'cancel_at_period_end', 'collection_method',
+        'add_invoice_items', 'application_fee_percent', 'automatic_tax', 'backdate_start_date', 'billing_mode', 'billing_cycle_anchor', 'billing_cycle_anchor_config', 'billing_schedules', 'billing_thresholds', 'cancel_at', 'cancel_at_period_end', 'collection_method',
         'coupon', 'currency', 'customer', 'days_until_due', 'default_payment_method', 'default_tax_rates', 'description', 'discounts',
         'invoice_settings', 'items', 'metadata', 'off_session', 'on_behalf_of', 'payment_behavior', 'payment_settings', 'pending_invoice_item_interval', 'promotion_code', 'proration_behavior', 'transfer_data', 'trial_end', 'trial_from_plan', 'trial_period_days',
         'trial_settings',
     ];
 
     private const FOR_CHANGE = [
-        'add_invoice_items', 'application_fee_percent', 'automatic_tax', 'billing_cycle_anchor', 'billing_thresholds', 'cancel_at', 'cancel_at_period_end', 'cancellation_details', 'collection_method', 'coupon', 'days_until_due', 'default_payment_method',
+        'add_invoice_items', 'application_fee_percent', 'automatic_tax', 'billing_cycle_anchor', 'billing_schedules', 'billing_thresholds', 'cancel_at', 'cancel_at_period_end', 'cancellation_details', 'collection_method', 'coupon', 'days_until_due', 'default_payment_method',
         'default_tax_rates', 'description', 'discounts', 'invoice_settings', 'items', 'metadata', 'off_session', 'on_behalf_of', 'pause_collection', 'payment_behavior', 'payment_settings', 'pending_invoice_item_interval', 'promotion_code',
         'proration_behavior', 'proration_date', 'transfer_data', 'trial_end', 'trial_from_plan', 'trial_settings',
     ];
@@ -77,6 +77,7 @@ final readonly class Subscriptions implements Endpoints
         private TaxRates $taxRates,
         private InvoiceDetails $details,
         private Library $library,
+        private BillingSchedules $billAhead,
     ) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -164,6 +165,7 @@ final readonly class Subscriptions implements Endpoints
         $this->terms->share($subscription, $params);
         $this->details->changeSettings($subscription, $params);
         $this->terms->endNew($subscription, $params, $version);
+        $subscription->billingSchedules = $this->billAhead->read($subscription, $params);
 
         $subscription->taxRates = $this->taxRates->read($params, 'default_tax_rates', $account);
         $subscription->automaticTax = $this->taxRates->automatic($params);
@@ -475,6 +477,9 @@ final readonly class Subscriptions implements Endpoints
         // A copy goes first, so that a refused update leaves the subscription as it was.
         $changed = clone $subscription;
         $this->change($changed, $params, $version);
+        if ($subscription->status === 'trialing' && $changed->billingSchedules !== $subscription->billingSchedules) {
+            throw $params->unsupported('other billing_schedules during a trial');
+        }
         $plan = $this->reader->change($subscription, $params, $version);
         $changed->automaticTax?->ensureFits($plan->items, $changed->taxRates);
         $payer = $this->vault->customer($subscription->customer, $subscription->account);
@@ -672,7 +677,9 @@ final readonly class Subscriptions implements Endpoints
         $this->terms->share($subscription, $params);
         $this->details->changeSettings($subscription, $params);
         $this->terms->pause($subscription, $params);
+        $subscription->billingSchedules = $this->billAhead->read($subscription, $params);
         $this->terms->end($subscription, $params, $version);
+        $subscription->billingSchedules = BillingSchedules::until($subscription);
         $this->readCancellationDetails($subscription, $params);
     }
 

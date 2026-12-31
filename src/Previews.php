@@ -446,7 +446,8 @@ final readonly class Previews implements Endpoints
         if ($subscription->endsWithPeriod()) {
             $next = $this->catalogue->lastUsage($subscription, $subscription->periodEnd);
         } else {
-            $subscription->startNextPeriod();
+            $subscription->startNextUnbilledPeriod();
+            $period = $subscription->billingSchedules === [] ? $period : ['start' => $subscription->previousStart(), 'end' => $subscription->periodStart];
             $next = $this->periods->lines($subscription, $version);
         }
         $lines = Periods::withPartsFirst($planned === null ? $this->changes->together($subscription, $new, $waiting, isRenewal: true) : PlanChanges::newestFirst([...$waiting, ...$new]), $next);

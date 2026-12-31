@@ -126,7 +126,7 @@ final readonly class SubscriptionTerms
             throw StripeError::refusedValue('cancel_at_period_end takes true or false.', $params->name($withPeriod));
         }
         $endsWithPeriod = $params->has($withPeriod) ? $params->boolean($withPeriod) : null;
-        $ends = $subscription->ends();
+        $ends = $subscription->periodEnds();
         if ($subscription->isClassic() && in_array($params->string($at), ['min_period_end', 'max_period_end'], true)) { // Checked in Stripe test mode on 2026-12-30.
             throw StripeError::billingRule("cancel_at={$params->string($at)} needs the flexible billing mode.");
         }
@@ -136,7 +136,8 @@ final readonly class SubscriptionTerms
         $time = match (true) {
             $params->isEmpty($at) => null,
             $params->string($at) === 'min_period_end' => min($ends),
-            in_array($params->string($at), ['max_billed_until', 'max_period_end'], true) => max($ends),
+            $params->string($at) === 'max_period_end' => max($ends),
+            $params->string($at) === 'max_billed_until' => max($subscription->ends()),
             default => $this->reader->count($params, $at),
         };
         if ($time !== null && $endsWithPeriod !== null) {

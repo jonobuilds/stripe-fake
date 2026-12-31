@@ -51,7 +51,7 @@ final readonly class Renewals
             return $preview;
         }
         $next = clone $subscription;
-        $next->startNextPeriod();
+        $next->startNextUnbilledPeriod();
 
         return Invoice::preview($next, $this->customer($subscription), 'upcoming', $this->lines($next), ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd], isLater: true);
     }
@@ -97,7 +97,13 @@ final readonly class Renewals
         }
         $subscription->startNextPeriod();
         $known = array_column($this->billing->waitingFor($subscription), 'id');
-        $invoice = Invoice::ofPeriod($subscription, $customer, $this->lines($subscription));
+        $lines = $this->lines($subscription);
+        if ($lines === [] && $subscription->billingSchedules !== []) { // It was billed ahead. Checked in Stripe test mode on 2026-12-30.
+            $this->events->changed('customer.subscription.updated', $before, $subscription);
+
+            return;
+        }
+        $invoice = Invoice::ofPeriod($subscription, $customer, $lines);
         $subscription->latestInvoice = $invoice;
         $this->billing->add($subscription, $invoice);
         foreach ($invoice->lines() as $line) {
