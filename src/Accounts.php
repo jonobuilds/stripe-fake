@@ -42,14 +42,8 @@ final class Accounts implements Endpoints
         'errors' => [], 'eventually_due' => [], 'past_due' => [], 'pending_verification' => [],
     ];
 
-    /** The currency of each country that does not use the euro. */
-    private const CURRENCIES = [
-        'AE' => 'aed', 'AU' => 'aud', 'BG' => 'bgn', 'BR' => 'brl', 'CA' => 'cad', 'CH' => 'chf', 'CZ' => 'czk', 'DK' => 'dkk', 'GB' => 'gbp',
-        'GI' => 'gbp', 'HK' => 'hkd', 'HU' => 'huf', 'IN' => 'inr', 'JP' => 'jpy', 'LI' => 'chf', 'MX' => 'mxn', 'MY' => 'myr', 'NO' => 'nok',
-        'NZ' => 'nzd', 'PL' => 'pln', 'RO' => 'ron', 'SE' => 'sek', 'SG' => 'sgd', 'TH' => 'thb', 'US' => 'usd',
-    ];
-
-    private const EURO = ['AT', 'BE', 'CY', 'DE', 'EE', 'ES', 'FI', 'FR', 'GR', 'HR', 'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PT', 'SI', 'SK'];
+    /** @var array<string, string>|null */
+    private static ?array $currencies = null;
 
     /** @var (Closure(Record, Closure(): void): void)|null */
     private ?Closure $around = null;
@@ -59,6 +53,15 @@ final class Accounts implements Endpoints
 
     /** @var (Closure(Record): void)|null */
     private ?Closure $gone = null;
+
+    /** @var (Closure(Record, bool): void)|null Makes an account of /v1 one below /v2 too. */
+    private ?Closure $share = null;
+
+    /** @var (Closure(Record, bool): void)|null Hears of a person of /v1 who was made, changed or deleted. */
+    public ?Closure $sharePerson = null;
+
+    /** @var (Closure(Record): void)|null Closes an account below /v2 that /v1 deletes. */
+    public ?Closure $end = null;
 
     /** @var Closure(string): bool|null Whether an account only gets payouts, which has then been checked. */
     public ?Closure $approve = null;
@@ -102,7 +105,7 @@ final class Accounts implements Endpoints
     }
 
     /** An account that exists already and can take payments, as if your platform had made it before the test. */
-    public function connect(?string $id, string $country, string $type = 'express'): Record
+    public function connect(?string $id, string $country, string $type = 'express', ?string $email = null): Record
     {
         if ($id !== null && preg_match('/^acct_\w+$/', $id) !== 1) {
             throw new StripeFakeException("'{$id}' is not the ID of a connected account. It has to begin with acct_.");
@@ -111,12 +114,14 @@ final class Accounts implements Endpoints
             throw new StripeFakeException("The connected account {$id} exists already.");
         }
         $account = $this->make(['type' => $type, 'country' => $country], $id);
+        $account->values['email'] = $email;
         foreach (['card_payments', 'transfers'] as $name) {
             $this->library->add($this->unrequested($account, $name))->values = ['requested' => true, 'requested_at' => Clock::now()] + $this->unrequested($account, $name)->values;
         }
         $this->addTestBank($account);
         $this->haveEverything($account);
         $this->refresh($account);
+        $this->share($account, false);
 
         return $account;
     }
@@ -152,7 +157,7 @@ final class Accounts implements Endpoints
         if ($id === null) {
             return false;
         }
-        if ($this->library->onAnyAccount(CoreAccounts::KIND, $id) !== null) {
+        if ($this->belowV2($id) !== null) {
             return $this->library->record('capability', "{$id}/card_payments", $id)?->text('status') !== 'active';
         }
 
@@ -186,7 +191,7 @@ final class Accounts implements Endpoints
     public function find(string $id, ?RecordedRequest $request = null): Record
     {
         $account = $this->library->onAnyAccount('account', $id);
-        $belowV2 = $this->library->onAnyAccount(CoreAccounts::KIND, $id);
+        $belowV2 = $this->belowV2($id);
         if ($belowV2 !== null && ! $belowV2->is('closed') && (PayoutCapabilities::isWanted($belowV2) || array_intersect(['merchant', 'recipient'], CoreAccounts::applied($belowV2)) === [])) {
             throw StripeError::missingConfiguration();
         }
@@ -194,17 +199,20 @@ final class Accounts implements Endpoints
         return $account !== null && ($request?->account() ?? $id) === $id ? $account : throw StripeError::noAccessTo($id);
     }
 
-    /**
-     * An account that /v1 can change. One that was made below /v2 changes there, because the fake does not carry a change of /v1 over.
-     */
-    public function changeable(string $id, RecordedRequest $request): Record
+    /** An account that was made below /v2. */
+    private function belowV2(string $id): ?Record
     {
-        $account = $this->find($id, $request);
-        if ($this->library->onAnyAccount(CoreAccounts::KIND, $id) !== null) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'an account that was made below /v2, which changes with /v2/core/accounts,');
-        }
+        $account = $this->library->onAnyAccount(CoreAccounts::KIND, $id);
 
-        return $account;
+        return $account?->is(SharedAccounts::FROM_V1) === true ? null : $account;
+    }
+
+    /** Stripe makes an account of /v1 one below /v2 too, within ten minutes. Here that takes no time. */
+    private function share(Record $account, bool $isNew = true): void
+    {
+        if ($this->share !== null) {
+            ($this->share)($account, $isNew);
+        }
     }
 
     /** @link https://docs.stripe.com/api/accounts/create */
@@ -223,6 +231,7 @@ final class Accounts implements Endpoints
             throw $refusal;
         }
         $this->authorized($account);
+        $this->share($account);
 
         return new Response(200, $account->toArray($version));
     }
@@ -258,8 +267,7 @@ final class Accounts implements Endpoints
         if ($account !== null) {
             return $account->id; // It is connected already.
         }
-        $account = $this->connect($id, $code->text('country') ?? 'US', $code->text('type') ?? 'standard');
-        $account->values['email'] = $code->text('email');
+        $account = $this->connect($id, $code->text('country') ?? 'US', $code->text('type') ?? 'standard', $code->text('email'));
         $this->authorized($account, $code->text('client_id'));
 
         return $account->id;
@@ -269,10 +277,12 @@ final class Accounts implements Endpoints
     private function update(RecordedRequest $request, ApiVersion $version, string $id): Response
     {
         [$given, $bank] = $this->read($request, $version, 'POST '.self::PATH.'/{id}');
-        $account = $this->changeable($id, $request);
-        $before = clone $account;
-        $this->change($account, $given, $bank, $request, $version);
-        $this->events->changed('account.updated', $before, $account);
+        $account = $this->find($id, $request);
+        $this->around($account, function () use ($account, $given, $bank, $request, $version): void {
+            $before = clone $account;
+            $this->change($account, $given, $bank, $request, $version);
+            $this->events->changed('account.updated', $before, $account);
+        });
 
         return new Response(200, $account->toArray($version));
     }
@@ -281,7 +291,14 @@ final class Accounts implements Endpoints
     private function delete(RecordedRequest $request, ApiVersion $version, string $id): Response
     {
         Input::read($request, $version, 'DELETE '.self::PATH.'/{id}');
-        $account = $this->changeable($id, $request);
+        $account = $this->find($id, $request);
+        $belowV2 = $this->library->onAnyAccount(CoreAccounts::KIND, $id);
+        if ($belowV2 !== null && (in_array('customer', CoreAccounts::applied($belowV2), true) || PayoutCapabilities::isWanted($belowV2))) {
+            throw StripeError::onlyClosedBelowV2(); // Checked in Stripe test mode on 2026-12-30.
+        }
+        if ($belowV2 !== null && $this->end !== null) {
+            ($this->end)($belowV2);
+        }
         $this->disconnect($account);
         $gone = clone $account;
         $gone->isDeleted = true;
@@ -293,7 +310,7 @@ final class Accounts implements Endpoints
     public function disconnect(Record $account, ?string $client = null): WebhookEvent
     {
         $belowV2 = $this->library->onAnyAccount(CoreAccounts::KIND, $account->id);
-        if ($belowV2 !== null) {
+        if ($belowV2 !== null && ! $belowV2->is('closed')) {
             $this->library->forget($belowV2);
             if ($this->gone !== null) {
                 ($this->gone)($belowV2);
@@ -364,11 +381,11 @@ final class Accounts implements Endpoints
     }
 
     /** @param  array<string, mixed>  $given */
-    public function make(array $given, ?string $id = null): Record
+    public function make(array $given, ?string $id = null, ?string $owner = null): Record
     {
         $country = is_string($given['country'] ?? null) ? $given['country'] : 'US';
         $type = is_string($given['type'] ?? null) ? $given['type'] : 'none';
-        $account = new Record('account', $id ?? 'acct_'.substr(Id::make(''), 1, 16), null);
+        $account = new Record('account', $id ?? 'acct_'.substr(Id::make(''), 1, 16), $owner);
         $account->values = $this->fields($country, $type);
         $account->values['metadata'] = [];
         $account->values['has_no_country'] = ! isset($given['country']);
@@ -395,7 +412,7 @@ final class Accounts implements Endpoints
             'charges_enabled' => false,
             'controller' => ['type' => 'account'],
             'country' => $country,
-            'default_currency' => self::CURRENCIES[$country] ?? (in_array($country, self::EURO, true) ? 'eur' : throw StripeError::refusedValue("The fake does not know the currency of an account in {$country}. Send default_currency.", 'country')),
+            'default_currency' => self::currencyOf($country) ?? throw StripeError::unsupportedCountry($country),
             'details_submitted' => false,
             'email' => null,
             'future_requirements' => self::NOTHING_NEEDED,
@@ -646,10 +663,12 @@ final class Accounts implements Endpoints
     /**
      * @param  Closure(Record, Closure(): void): void  $around  Sees every change that a test or Stripe makes to an account.
      * @param  Closure(Record): (list<string>|null)  $needs  What an account that was made below /v2 still needs. Null for others.
-     * @param  Closure(Record): void  $gone  Hears of an account that was made below /v2 and that its owner disconnects.
+     * @param  Closure(Record): void  $gone  Hears of an account below /v2 that its owner disconnects.
+     * @param  Closure(Record, bool): void  $share  Makes an account of /v1 one below /v2 too, which is new when a request made it.
      */
-    public function watch(Closure $around, Closure $needs, Closure $gone): void
+    public function watch(Closure $around, Closure $needs, Closure $gone, Closure $share): void
     {
+        $this->share = $share;
         $this->gone = $gone;
         $this->around = $around;
         $this->needs = $needs;
@@ -675,8 +694,12 @@ final class Accounts implements Endpoints
         $this->around($account, fn () => $this->tell($account, $change));
     }
 
-    /** @param  Closure(): void  $change */
-    private function tell(Record $account, Closure $change): void
+    /**
+     * With the events of /v1.
+     *
+     * @param  Closure(): void  $change
+     */
+    public function tell(Record $account, Closure $change): void
     {
         $before = clone $account;
         $capabilities = array_map(fn (Record $capability): Record => clone $capability, $this->library->records('capability', $account->id));
@@ -747,6 +770,23 @@ final class Accounts implements Endpoints
         }
     }
 
+    /** A person below /v2 who was made, changed or deleted, which /v1 knows by another ID. */
+    public function sharePerson(Record $account, Record $person, bool $isGone): void
+    {
+        $this->persons->share($account, $person, $isGone);
+    }
+
+    /** What shows the person whom an account of an individual stands for. */
+    public function showIndividual(Record $account): void
+    {
+        $person = $account->text('business_type') === 'individual' ? $this->persons->representative($account) : null;
+        if ($person === null) {
+            unset($account->values['individual']);
+        } else {
+            $account->values['individual'] = $person;
+        }
+    }
+
     /** @param  array<array-key, mixed>  $given */
     public function tellOfPerson(Record $person, array $given): void
     {
@@ -764,7 +804,7 @@ final class Accounts implements Endpoints
     /** @return list<string> Those whose currency the fake knows. */
     public static function countries(): array
     {
-        $countries = [...array_keys(self::CURRENCIES), ...self::EURO];
+        $countries = array_keys(self::currencies());
         sort($countries);
 
         return $countries;
@@ -784,7 +824,7 @@ final class Accounts implements Endpoints
     private function reject(RecordedRequest $request, ApiVersion $version, string $id): Response
     {
         $given = Input::read($request, $version, 'POST '.self::PATH.'/{id}/reject');
-        $account = $this->changeable($id, $request);
+        $account = $this->find($id, $request);
         $reason = is_string($given['reason'] ?? null) ? $given['reason'] : 'other';
         $isOlder = $version->isBefore(ApiVersion::September2026);
         // https://docs.stripe.com/changelog/dahlia/2026-07-29/reject-connected-accounts-with-non-zero-balances
@@ -800,6 +840,7 @@ final class Accounts implements Endpoints
     private static function turnDown(Record $account, string $reason, bool $isStillPaid, bool $isOlder): void
     {
         $account->values['is_still_paid'] = $isStillPaid;
+        $account->values['rejection_reason'] = $reason === 'fraud' ? 'fraud_other' : $reason;
         $account->values['is_rejected'] = ($isOlder ? 'rejected.' : 'rejected.platform_').match (true) {
             str_starts_with($reason, 'fraud') => 'fraud',
             $reason === 'terms_of_service' => 'terms_of_service',
@@ -818,21 +859,33 @@ final class Accounts implements Endpoints
         $this->refresh($account);
     }
 
+    /** @return array<string, string> */
+    private static function currencies(): array
+    {
+        if (self::$currencies === null) {
+            /** @var array<string, string> $currencies */
+            $currencies = require __DIR__.'/account-countries.php';
+            self::$currencies = $currencies;
+        }
+
+        return self::$currencies;
+    }
+
     public static function currencyOf(string $country): ?string
     {
-        return self::CURRENCIES[$country] ?? (in_array($country, self::EURO, true) ? 'eur' : null);
+        return self::currencies()[$country] ?? null;
     }
 
     public static function knowsCountry(string $country): bool
     {
-        return isset(self::CURRENCIES[$country]) || in_array($country, self::EURO, true);
+        return isset(self::currencies()[$country]);
     }
 
     /** @link https://docs.stripe.com/api/accounts/unreject */
     private function unreject(RecordedRequest $request, ApiVersion $version, string $id): Response
     {
         Input::read($request, $version, 'POST '.self::PATH.'/{id}/unreject');
-        $account = $this->changeable($id, $request);
+        $account = $this->find($id, $request);
         if ($account->text('is_rejected') === null) {
             throw StripeError::rule('This account was not rejected.');
         }
@@ -882,12 +935,14 @@ final class Accounts implements Endpoints
     private function updateCapability(RecordedRequest $request, ApiVersion $version, string $id, string $name): Response
     {
         $given = Input::read($request, $version, 'POST '.self::PATH.'/{id}/capabilities/{id}');
-        $account = $this->changeable($id, $request);
+        $account = $this->find($id, $request);
         $this->capability($account, $name, $version);
         if (array_key_exists('requested', $given)) {
-            $before = clone $account;
-            $this->ask($account, $name, $given['requested'] === true);
-            $this->events->changed('account.updated', $before, $account);
+            $this->around($account, function () use ($account, $name, $given): void {
+                $before = clone $account;
+                $this->ask($account, $name, $given['requested'] === true);
+                $this->events->changed('account.updated', $before, $account);
+            });
         }
 
         return new Response(200, $this->capability($account, $name, $version)->toArray($version));

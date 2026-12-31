@@ -234,6 +234,20 @@ $stripe->acceptsCardNumbers();
 public function acceptsCardNumbers(): void
 ```
 
+### acceptsCardTokens() <Badge type="info" text="Since 0.15.0" /> {#accepts-card-tokens}
+
+The `acceptsCardTokens` method lets your application save cards in the older way, with `createSource()` or the `source` of a customer. Stripe refused card tokens there in every account in which we tried it, so without this method the fake refuses them too:
+
+```php
+$stripe->acceptsCardTokens();
+```
+
+```php [Signature]
+public function acceptsCardTokens(): void
+```
+
+Read [Older cards and bank accounts](/guide/saved-cards#older-cards-and-bank-accounts) for what works with them.
+
 ### switchesOff() <Badge type="info" text="Since 0.14.0" /> {#switches-off}
 
 The `switchesOff` method names payment methods that are not switched on [in your Dashboard](https://dashboard.stripe.com/settings/payment_methods). Payments, setups, subscriptions and Checkout then refuse them as Stripe does. Without it, the fake takes every payment method that it knows:
@@ -264,6 +278,55 @@ public function locatesIpAddress(string $address, ?string $country, ?string $sta
 ```
 
 Without it, automatic tax by a public IP address stops the test. A private address, such as `10.0.0.1`, has no place, as at Stripe.
+
+### hasRadarRule() <Badge type="info" text="Since 0.15.0" /> {#has-radar-rule}
+
+The `hasRadarRule` method adds a rule of [Stripe Radar](/guide/disputes#rules), as you wrote it in the Dashboard. It decides about every payment by card from now on:
+
+```php
+$rule = $stripe->hasRadarRule("Block if :card_country: = 'FR'");
+```
+
+```php [Signature]
+public function hasRadarRule(string $rule): string
+```
+
+`$rule` begins with `Block if`, `Allow if`, `Review if` or `Request 3D Secure if`. Stripe explains [the rest](https://docs.stripe.com/radar/rules/reference).
+
+**Returns** the ID of the rule, which the charge names in `outcome.rule`.
+
+**Throws** [`StripeFakeException`](./exceptions#stripe-fake-exception) when Radar could not read the rule.
+
+### radarSees() <Badge type="info" text="Since 0.15.0" /> {#radar-sees}
+
+The `radarSees` method gives what Radar knows about the payments from now on, and the fake cannot find out:
+
+```php
+$stripe->radarSees(['risk_score' => 80, 'ip_country' => 'BR']);
+```
+
+```php [Signature]
+public function radarSees(array $attributes): void
+```
+
+`$attributes` has [Stripe's names](https://docs.stripe.com/radar/rules/supported-attributes). Null is for what Radar does not know either. Each call replaces the one before, and an empty array takes it back.
+
+### hasCustomPaymentMethod() <Badge type="info" text="Since 0.15.0" /> {#has-custom-payment-method}
+
+The `hasCustomPaymentMethod` method names a [custom payment method](https://docs.stripe.com/payments/payment-methods/custom-payment-methods) that you made in the Dashboard, so that a [payment record](/guide/payment-records) can use it:
+
+```php
+$stripe->hasCustomPaymentMethod('cpmt_cheque', 'Paper cheque');
+```
+
+```php [Signature]
+public function hasCustomPaymentMethod(string $id, string $name): void
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| `$id` | Its ID, which begins with `cpmt_`. |
+| `$name` | What customers see. |
 
 ## Several Stripe accounts
 

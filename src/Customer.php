@@ -31,6 +31,9 @@ final class Customer
 
     public ?string $defaultPaymentMethod = null;
 
+    /** Their first card or bank account from before payment methods, or the one that was chosen since. */
+    public ?string $defaultSource = null;
+
     /** @var array<array-key, mixed>|null */
     public ?array $shipping = null;
 
@@ -60,10 +63,25 @@ final class Customer
     /** @var (Closure(): list<Record>)|null Their tax IDs. */
     public ?Closure $taxIds = null;
 
+    /** @var (Closure(): list<Source>)|null Their cards and bank accounts from before payment methods, the default first. */
+    public ?Closure $sources = null;
+
     /** Where their billing credits are. */
     public ?Credits $credits = null;
 
     public int $invoices = 0;
+
+    /** What the numbers of their invoices begin with, if anybody chose it. */
+    public ?string $prefix = null;
+
+    /** @var list<mixed>|null What each of their invoices says, with a name and a value. */
+    public ?array $customFields = null;
+
+    /** What stands at the end of each of their invoices. */
+    public ?string $footer = null;
+
+    /** @var array<array-key, mixed>|null How their invoices look. */
+    public ?array $rendering = null;
 
     /** What they owe, or have as credit when it is negative, in their own currency. */
     public int $balance = 0;
@@ -125,9 +143,9 @@ final class Customer
         return $this->balanceTransactions[$transaction->id] = $transaction;
     }
 
-    private function invoicePrefix(): string
+    public function invoicePrefix(): string
     {
-        return strtoupper(substr(hash('sha256', $this->id), 0, 8));
+        return $this->prefix ?? strtoupper(substr(hash('sha256', $this->id), 0, 8));
     }
 
     /**
@@ -149,17 +167,17 @@ final class Customer
             'balance' => $this->balance,
             'created' => $this->created,
             'currency' => $this->currency,
-            'default_source' => null,
+            'default_source' => $this->defaultSource,
             'delinquent' => $this->isDelinquent,
             'description' => $this->description,
             'discount' => $this->discount?->toArray($version),
             'email' => $this->email,
             'invoice_prefix' => $this->invoicePrefix(),
             'invoice_settings' => [
-                'custom_fields' => null,
+                'custom_fields' => $this->customFields,
                 'default_payment_method' => $this->defaultPaymentMethod,
-                'footer' => null,
-                'rendering_options' => null,
+                'footer' => $this->footer,
+                'rendering_options' => $this->rendering,
             ],
             'livemode' => false,
             'metadata' => (object) $this->metadata,

@@ -32,7 +32,7 @@ final readonly class Persons implements Endpoints
         return [
             'POST '.self::PATH => $this->create(...),
             'GET '.self::PATH => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => (new Lists($this->library))->list(
-                $request, $version, 'GET '.self::PATH, 'person', ['relationship' => 'relationship'], owner: $this->accounts->changeable($id, $request)->id,
+                $request, $version, 'GET '.self::PATH, 'person', ['relationship' => 'relationship'], owner: $this->accounts->find($id, $request)->id,
             ),
             'GET '.self::PATH.'/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id, string $person): Response => new Response(200, $this->find($id, $person, $request)->toArray($version)),
             'POST '.self::PATH.'/{id}' => $this->update(...),
@@ -44,12 +44,15 @@ final readonly class Persons implements Endpoints
     private function create(RecordedRequest $request, ApiVersion $version, string $id): Response
     {
         $given = $this->read($request, $version, 'POST '.self::PATH);
-        $account = $this->accounts->changeable($id, $request);
+        $account = $this->accounts->find($id, $request);
         $given = $this->documents->place($account, $given, '', $request);
-        $person = $this->add($account, $given);
-        $this->accounts->refresh($account);
+        $person = null;
+        $this->accounts->around($account, function () use ($account, $given, &$person): void {
+            $person = $this->add($account, $given);
+            $this->accounts->refresh($account);
+        });
 
-        return new Response(200, $person->toArray($version));
+        return new Response(200, $person instanceof Record ? $person->toArray($version) : []);
     }
 
     /** @param  array<array-key, mixed>  $given */
@@ -67,6 +70,7 @@ final readonly class Persons implements Endpoints
             'verification' => ['additional_document' => ['back' => null], 'details' => null, 'details_code' => null, 'document' => ['back' => null], 'status' => 'unverified'],
         ], $given)));
         $this->events->record('person.created', $person);
+        $this->tell($person);
 
         return $person;
     }
@@ -93,6 +97,42 @@ final readonly class Persons implements Endpoints
         $before = clone $person;
         $person->values = $this->changed($person->values, $given);
         $this->events->changed('person.updated', $before, $person);
+        $this->tell($person);
+    }
+
+    private function tell(Record $person, bool $isGone = false): void
+    {
+        if ($this->accounts->sharePerson !== null) {
+            ($this->accounts->sharePerson)($person, $isGone);
+        }
+    }
+
+    /**
+     * What a request below /v2 says about a person. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @param  Record  $other  The person below /v2.
+     */
+    public function share(Record $account, Record $other, bool $isGone): void
+    {
+        $id = $other->text('id_in_v1');
+        $person = $id === null ? null : $this->library->record('person', $id, $account->id);
+        $given = SharedAccounts::personInV1($other->values);
+        if ($isGone) {
+            $person === null ? null : $this->remove($person);
+        } elseif ($person === null) {
+            $person = $this->add($account, array_diff_key($given, ['id_number_provided' => 1, 'ssn_last_4_provided' => 1]));
+            $person->values = array_intersect_key($given, ['id_number_provided' => 1, 'ssn_last_4_provided' => 1]) + $person->values;
+            $other->values['id_in_v1'] = $person->id;
+        } else {
+            $this->change($person, $given);
+        }
+    }
+
+    private function remove(Record $person): void
+    {
+        $this->events->record('person.deleted', $person);
+        $this->library->forget($person);
+        $this->tell($person, true);
     }
 
     public function representative(Record $account): ?Record
@@ -111,9 +151,12 @@ final readonly class Persons implements Endpoints
     {
         $given = $this->read($request, $version, 'POST '.self::PATH.'/{id}');
         $person = $this->find($id, $personId, $request);
-        $account = $this->accounts->changeable($id, $request);
-        $this->change($person, $this->documents->place($account, $given, '', $request, $person));
-        $this->accounts->refresh($account);
+        $account = $this->accounts->find($id, $request);
+        $given = $this->documents->place($account, $given, '', $request, $person);
+        $this->accounts->around($account, function () use ($account, $person, $given): void {
+            $this->change($person, $given);
+            $this->accounts->refresh($account);
+        });
 
         return new Response(200, $person->toArray($version));
     }
@@ -123,9 +166,11 @@ final readonly class Persons implements Endpoints
     {
         Input::read($request, $version, 'DELETE '.self::PATH.'/{id}');
         $person = $this->find($id, $personId, $request);
-        $this->events->record('person.deleted', $person);
-        $this->library->forget($person);
-        $this->accounts->refresh($this->accounts->changeable($id, $request));
+        $account = $this->accounts->find($id, $request);
+        $this->accounts->around($account, function () use ($account, $person): void {
+            $this->remove($person);
+            $this->accounts->refresh($account);
+        });
         $gone = clone $person;
         $gone->isDeleted = true;
 
@@ -185,6 +230,6 @@ final readonly class Persons implements Endpoints
 
     private function find(string $account, string $id, RecordedRequest $request): Record
     {
-        return $this->library->record('person', $id, $this->accounts->changeable($account, $request)->id) ?? throw StripeError::noSuch(404, 'person', $id, 'person');
+        return $this->library->record('person', $id, $this->accounts->find($account, $request)->id) ?? throw StripeError::noSuch(404, 'person', $id, 'person');
     }
 }

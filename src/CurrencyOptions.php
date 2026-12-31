@@ -50,7 +50,7 @@ final class CurrencyOptions
     {
         $new = is_array($given['currency_options'] ?? null) ? Library::named($given['currency_options']) : [];
         foreach ($new as $currency => $option) {
-            self::ensureKey($currency, $own, "{$param}[{$currency}]");
+            self::ensureKey((string) $currency, $own, "{$param}[{$currency}]");
             if (isset($known[$currency])) {
                 throw self::cannotChange("{$param}[{$currency}]");
             }

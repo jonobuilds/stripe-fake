@@ -106,7 +106,41 @@ An event destination can receive thin events, which only name the object. Put `v
 $stripe->lastEvent('v1.payment_intent.succeeded');
 ```
 
+Some thin events have no counterpart in `/v1`, because they say what changed about the object: <Badge type="info" text="Since 0.15.0" />
+
+```php
+$client->prices->update($price->id, ['active' => false]);
+
+$stripe->lastEvent('v1.price.deactivated');
+```
+
 `$client->v2->core->events->retrieve()` reads the whole event, with what changed.
+
+## Amazon EventBridge and Azure Event Grid <Badge type="info" text="Since 0.15.0" /> {#amazon-eventbridge-and-azure-event-grid}
+
+Stripe can send events to [Amazon EventBridge](https://docs.stripe.com/event-destinations/eventbridge) or [Azure Event Grid](https://docs.stripe.com/event-destinations/eventgrid) instead of a webhook endpoint. Your code creates the event destination, and your test does what you do at Amazon or Azure:
+
+```php
+$destination = $client->v2->core->eventDestinations->create([
+    'name' => 'Orders',
+    'type' => 'amazon_eventbridge',
+    'event_payload' => 'snapshot',
+    'enabled_events' => ['checkout.session.completed'],
+    'amazon_eventbridge' => ['aws_account_id' => '012345678910', 'aws_region' => 'us-east-1'],
+]);
+
+$stripe->eventDestination($destination->id)->connects();
+```
+
+From then on it gets events. `received` returns them in the envelope of Amazon or Azure, so you can hand one to the function that handles it:
+
+```php
+foreach ($stripe->eventDestination($destination->id)->received() as $event) {
+    $handler->handle($event); // Stripe's own event is in $event['detail'], or in $event['data'] at Azure
+}
+```
+
+When nobody connects the destination within seven days, Stripe disables it. This also happens in the fake while [time passes](/guide/time). To disconnect it yourself, call `disconnects`.
 
 ## Events of your own
 

@@ -195,7 +195,6 @@ it('names what it cannot expand instead of leaving the ID', function (Closure $c
         ->and(thrownBy($call)->getMessage())->toContain($named);
     StripeFake::finish();
 })->with([
-    'lists of a customer' => [fn () => stripe()->customers->create(['expand' => ['sources']]), 'expanding sources'],
     'charge of a payment that is processing' => [function () {
         test()->fake->nextConfirmation()->staysProcessing();
 

@@ -127,6 +127,10 @@ final class Server
             return Answer::json(200, ['ok' => true]);
         }
 
+        if (str_starts_with($path, '/files/')) {
+            return $this->moveFile($path, $request);
+        }
+
         if (PageAddresses::isPage($path)) {
             return $this->show($path, $request);
         }
@@ -236,6 +240,19 @@ final class Server
         return in_array($does, ['connect', 'cancel'], true) ? Html::go($back) : Html::page('Connect your account', '<div class="box"><h1>Connect your account</h1>'
             .'<p>This application wants to use your Stripe account. If you agree, it gets a new test account that can take payments.</p>'
             .'<div class="actions">'.Html::button('Connect my Stripe account', 'connect', isMain: true).Html::button('Cancel', 'cancel').'</div></div>', isNarrow: true);
+    }
+
+    /** The file of a product catalogue import, which goes to its address without a key. */
+    private function moveFile(string $path, Request $request): Answer
+    {
+        foreach (array_keys($this->fakes) as $key) {
+            $done = $this->as((string) $key, fn (StripeFake $fake): ?array => $fake->catalogueFileAt($path, $request->method, $request->body));
+            if ($done !== null) {
+                return new Answer($done[0], $done[1], ['Content-Type' => 'text/csv']);
+            }
+        }
+
+        return new Answer(403, '', ['Content-Type' => 'text/plain']);
     }
 
     /** A page needs no key. Whoever knows its address may open it, as with Stripe. */

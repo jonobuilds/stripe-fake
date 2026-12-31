@@ -36,6 +36,17 @@ function exchanged(string $url): mixed
     return stripe()->oauth->token(['grant_type' => 'authorization_code', 'code' => broughtBack($url)['code']]);
 }
 
+it('knows a connected account below v2 too', function () {
+    onlySince('2026-03-25');
+    exchanged($this->fake->agreeToConnect(linkToConnect(['stripe_user' => ['email' => 'jenny@example.com']]), 'acct_jenny'));
+
+    expect(stripe()->v2->core->accounts->retrieve('acct_jenny')->contact_email)->toBe('jenny@example.com');
+
+    stripe()->oauth->deauthorize(['client_id' => 'ca_shop', 'stripe_user_id' => 'acct_jenny']);
+
+    expect(thrownBy(fn () => stripe()->v2->core->accounts->retrieve('acct_jenny'))->getHttpStatus())->toBe(403);
+});
+
 it('connects an account that exists already', function () {
     $url = $this->fake->agreeToConnect(linkToConnect(['stripe_user' => ['email' => 'jenny@example.com', 'country' => 'GB']]), 'acct_jenny');
 

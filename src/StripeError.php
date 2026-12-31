@@ -103,13 +103,21 @@ final class StripeError extends Exception
     }
 
     /**
-     * Every error below /v2. It has no type.
+     * Every error below /v2. It has no type, and a few have no code.
      *
      * @param  array<string, mixed>  $more
      */
-    public static function belowV2(int $status, string $code, string $message, array $more = []): self
+    public static function belowV2(int $status, ?string $code, string $message, array $more = []): self
     {
-        return new self($status, ['code' => $code, 'message' => $message] + $more);
+        return new self($status, ($code === null ? [] : ['code' => $code]) + ['message' => $message] + $more);
+    }
+
+    /** An account whose losses Stripe bears, or that does no business with you. Checked in Stripe test mode on 2026-12-30. */
+    public static function rejectionNotPermitted(): self
+    {
+        return self::belowV2(400, 'account_rejection_not_permitted', 'This account is not eligible for rejection. Review the account eligibility requirements before retrying.', [
+            'doc_url' => 'https://docs.stripe.com/error-codes/account-rejection-not-permitted',
+        ]);
     }
 
     /** Below /v2. Checked in Stripe test mode on 2026-12-29. */
@@ -174,6 +182,24 @@ final class StripeError extends Exception
     }
 
     /** An account below /v2 that only is a customer, on /v1. Checked in Stripe test mode on 2026-12-29. */
+    public static function crossBorder(string $country): self
+    {
+        $message = "Connected accounts in {$country} cannot be created by platforms in US. Please contact us via https://support.stripe.com/contact if you need further assistance.";
+
+        return self::belowV2(400, 'cross_border_connected_account_creation_not_allowed', $message, ['doc_url' => 'https://support.stripe.com/contact', 'user_message' => $message]);
+    }
+
+    /** Checked in Stripe test mode on 2026-12-30. */
+    public static function unsupportedCountry(string $country): self
+    {
+        return self::invalidRequest(400, 'country_unsupported', "{$country} is not currently supported by Stripe.", 'country');
+    }
+
+    public static function onlyClosedBelowV2(): self
+    {
+        return self::invalidRequest(400, null, 'This Merchant is linked to a v2 Account with additional Configurations, and must be closed by the v2/core/accounts/:id/close endpoint.');
+    }
+
     public static function missingConfiguration(): self
     {
         return self::invalidRequest(400, 'v2_account_missing_configuration', 'This V2 account must have either a merchant configuration and/or a recipient configuration with the stripe_balance.stripe_transfers capability requested to use this endpoint.');
@@ -261,6 +287,12 @@ final class StripeError extends Exception
         return self::invalidRequest(404, 'resource_missing', "No such install: {$id}", null)->stored(ErrorStorage::Undocumented);
     }
 
+    /** Stripe gives no code here. Checked in Stripe test mode on 2026-12-30. */
+    public static function unknownCountry(string $code): self
+    {
+        return self::invalidRequest(404, null, "'{$code}' is not the code of a country.", 'country');
+    }
+
     /** Checked in Stripe test mode on 2026-12-28. */
     public static function quoteIsOver(string $id, string $status): self
     {
@@ -314,6 +346,22 @@ final class StripeError extends Exception
     public static function noSuchCustomer(string $id, int $status = 404, string $param = 'id'): self
     {
         return self::invalidRequest($status, 'resource_missing', "No such customer: '{$id}'.", $param)->stored(ErrorStorage::Undocumented);
+    }
+
+    /** The ID of an account below /v2 where the ID of a customer belongs. Checked in Stripe test mode on 2026-12-30, like the next two. */
+    public static function accountIsCustomer(string $param): self
+    {
+        return self::invalidRequest(400, null, 'The customer supplied is not valid. Accounts configured as a Customer should be provided in the customer_account field.', $param);
+    }
+
+    public static function customerNamedTwice(string $param): self
+    {
+        return self::invalidRequest(400, null, 'You may only specify one of these parameters: customer, customer_account.', $param);
+    }
+
+    public static function accountIsNoCustomer(string $param): self
+    {
+        return self::invalidRequest(400, 'v2_account_missing_configuration', 'This v2 account must be configured as a customer.', $param);
     }
 
     /** @link https://docs.stripe.com/error-codes#resource-missing */
@@ -961,6 +1009,61 @@ final class StripeError extends Exception
         return self::refusedValue("Stripe no longer makes charges from card tokens. {$instead}")->stored(ErrorStorage::Saved);
     }
 
+    /** Neither a code nor a param. Checked in Stripe test mode on 2026-12-30, in six accounts. */
+    public static function cardTokensEnded(): self
+    {
+        return self::refusedValue('Stripe no longer saves cards from card tokens. Attach a payment method instead: https://docs.stripe.com/payments/payment-methods/transitioning. If your Stripe account is an older one that still does, call acceptsCardTokens() in the test.')->stored(ErrorStorage::Saved);
+    }
+
+    /**
+     * Bank accounts that are sources can be saved, but not debited. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://support.stripe.com/topics/deprecation-of-legacy-ach-direct-debits
+     *
+     * @return array{type: string, message: string}
+     */
+    public static function legacyDebitError(): array
+    {
+        return ['type' => 'invalid_request_error', 'message' => 'Stripe no longer debits a bank account that is a source. Use a payment method of type us_bank_account instead.'];
+    }
+
+    public static function legacyDebitsEnded(): self
+    {
+        return new self(400, self::legacyDebitError(), ErrorStorage::Undocumented);
+    }
+
+    /** Checked in Stripe test mode on 2026-12-30, like the ones below. */
+    public static function sourceNotTaken(): self
+    {
+        return self::invalidRequest(400, 'payment_intent_incompatible_payment_method', 'A bank account that is a source cannot pay this PaymentIntent. Use a payment method of type us_bank_account instead.')->stored(ErrorStorage::Undocumented);
+    }
+
+    public static function unverifiedBankAccount(): self
+    {
+        return self::invalidRequest(404, 'resource_missing', 'A bank account that is not verified is no payment method yet.', 'payment_method')->stored(ErrorStorage::Undocumented);
+    }
+
+    /** @link https://docs.stripe.com/error-codes#bank-account-unverified */
+    public static function bankAccountUnverified(): self
+    {
+        return self::invalidRequest(402, 'bank_account_unverified', 'This bank account is not verified, so nothing can be charged to it.')->stored(ErrorStorage::Undocumented);
+    }
+
+    public static function sourceNotReady(): self
+    {
+        return self::refusedValue('This bank account is not verified, so nothing can be charged to it.')->stored(ErrorStorage::Undocumented);
+    }
+
+    public static function sourceExists(): self
+    {
+        return self::invalidRequest(400, 'bank_account_exists', 'The customer has this bank account already.')->stored(ErrorStorage::Undocumented);
+    }
+
+    public static function wrongMicrodeposits(): self
+    {
+        return self::invalidRequest(402, 'bank_account_verification_failed', "These are not the amounts that were sent to the bank account. In test mode they are 32 and 45, and after three wrong attempts it can't be verified any more.")->stored(ErrorStorage::Undocumented);
+    }
+
     /** Also when the customer has a default payment method. Checked in Stripe test mode on 2026-12-28. */
     public static function noCardToChargeDirectly(): self
     {
@@ -1116,7 +1219,11 @@ final class StripeError extends Exception
     /** An invoice error carries the card too. Checked in Stripe test mode on 2026-12-28. */
     public static function invoiceDeclined(PaymentIntent $payment, PaymentMethod $card, ApiVersion $version): self
     {
-        return (new self(402, [...$payment->lastPaymentError ?? [], 'payment_method' => $card->toArray($version)]))->about($payment, $version)->stored(ErrorStorage::Saved);
+        if ($payment->isLegacyDebit) {
+            return self::legacyDebitsEnded()->with($payment->refused($version))->about($payment, $version);
+        }
+
+        return (new self(402, [...$payment->lastPaymentError ?? [], ...($payment->isBySource ? $payment->refused($version) : ['payment_method' => $card->toArray($version)])]))->about($payment, $version)->stored(ErrorStorage::Saved);
     }
 
     /** Stripe test mode sends neither a code nor a param, checked on 2026-12-28. */
@@ -1135,12 +1242,15 @@ final class StripeError extends Exception
         if ($payment->status === 'requires_confirmation') { // With a type such as revolut_pay. Checked in Stripe test mode on 2026-12-30.
             return self::missingReturnUrl();
         }
+        if ($payment->isLegacyDebit) {
+            return self::legacyDebitsEnded()->with($payment->refused($version));
+        }
 
         return new self(402, $payment->status === 'requires_action' ? [
             'type' => 'card_error',
             'code' => 'subscription_payment_intent_requires_action',
             'message' => 'The first payment of this subscription needs authentication, and with payment_behavior=error_if_incomplete nothing is kept for that.',
-        ] : [...$payment->lastPaymentError ?? [], 'payment_method' => $card->toArray($version)], ErrorStorage::Saved);
+        ] : [...$payment->lastPaymentError ?? [], ...($payment->isBySource ? $payment->refused($version) : ['payment_method' => $card->toArray($version)])], ErrorStorage::Saved);
     }
 
     /** Named by a parameter it is a 400, and in the path a 404. */

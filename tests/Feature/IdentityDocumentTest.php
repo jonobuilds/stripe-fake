@@ -11,7 +11,7 @@ beforeEach(function () {
     $this->fake = StripeFake::install();
 });
 
-function uploaded(string $purpose = 'identity_document', array $options = []): string
+function identityFile(string $purpose = 'identity_document', array $options = []): string
 {
     return stripe()->files->create(['purpose' => $purpose, 'file' => fopen(__FILE__, 'r')], $options)->id;
 }
@@ -22,7 +22,7 @@ function custom(array $more = []): mixed
 }
 
 it('takes the identity document of the owner', function () {
-    [$front, $back] = [uploaded(), uploaded()];
+    [$front, $back] = [identityFile(), identityFile()];
 
     $account = custom(['individual' => ['first_name' => 'Jenny', 'verification' => ['document' => ['front' => $front, 'back' => $back]]]]);
 
@@ -44,7 +44,7 @@ it('makes a file of a test token', function () {
 });
 
 it('asks for another document', function () {
-    $id = custom(['individual' => ['verification' => ['document' => ['front' => uploaded()]]]])->id;
+    $id = custom(['individual' => ['verification' => ['document' => ['front' => identityFile()]]]])->id;
     $this->fake->connectedAccount($id)->finishesOnboarding();
 
     $this->fake->connectedAccount($id)->refusesDocument('verification_document_expired');
@@ -56,7 +56,7 @@ it('asks for another document', function () {
         ->and($account->individual->verification->status)->toBe('unverified')
         ->and($account->individual->verification->document->details_code)->toBe('document_expired');
 
-    $account = stripe()->accounts->update($id, ['individual' => ['verification' => ['document' => ['front' => uploaded()]]]]);
+    $account = stripe()->accounts->update($id, ['individual' => ['verification' => ['document' => ['front' => identityFile()]]]]);
     expect($account->requirements->currently_due)->toBe([])
         ->and($account->requirements->errors)->toBe([])
         ->and($account->requirements->pending_verification)->toBe(['individual.verification.document'])
@@ -68,8 +68,8 @@ it('asks for another document', function () {
 });
 
 it('asks for another document of a company or of one of its people', function () {
-    $id = custom(['business_type' => 'company', 'company' => ['verification' => ['document' => ['front' => uploaded('additional_verification')]]]])->id;
-    $person = stripe()->accounts->createPerson($id, ['relationship' => ['owner' => true], 'verification' => ['document' => ['front' => uploaded()]]])->id;
+    $id = custom(['business_type' => 'company', 'company' => ['verification' => ['document' => ['front' => identityFile('additional_verification')]]]])->id;
+    $person = stripe()->accounts->createPerson($id, ['relationship' => ['owner' => true], 'verification' => ['document' => ['front' => identityFile()]]])->id;
 
     $this->fake->connectedAccount($id)->refusesDocument(person: 'company');
     expect(stripe()->accounts->retrieve($id)->company->verification->document->details_code)->toBe('document_not_readable')
@@ -77,14 +77,14 @@ it('asks for another document of a company or of one of its people', function ()
 
     $this->fake->connectedAccount($id)->refusesDocument('verification_document_name_mismatch', $person);
     expect(stripe()->accounts->retrieve($id)->requirements->currently_due)->toBe(["{$person}.verification.document"]);
-    stripe()->accounts->updatePerson($id, $person, ['verification' => ['document' => ['front' => uploaded()]]]);
+    stripe()->accounts->updatePerson($id, $person, ['verification' => ['document' => ['front' => identityFile()]]]);
     expect(stripe()->accounts->retrieve($id)->requirements->pending_verification)->toBe(["{$person}.verification.document"]);
 });
 
 it('keeps the side that an update does not name', function () {
     $id = custom()->id;
-    [$front, $back, $new] = [uploaded(), uploaded(), uploaded()];
-    $person = stripe()->accounts->createPerson($id, ['verification' => ['document' => ['front' => $front, 'back' => $back], 'additional_document' => ['front' => uploaded()]]])->id;
+    [$front, $back, $new] = [identityFile(), identityFile(), identityFile()];
+    $person = stripe()->accounts->createPerson($id, ['verification' => ['document' => ['front' => $front, 'back' => $back], 'additional_document' => ['front' => identityFile()]]])->id;
 
     $document = stripe()->accounts->updatePerson($id, $person, ['verification' => ['document' => ['front' => $new]]])->verification->document;
     expect([$document->front, $document->back])->toBe([$new, $back])
@@ -97,8 +97,8 @@ it('keeps the side that an update does not name', function () {
 
 it('takes documents about the business, which Stripe never shows', function () {
     onlySince('2025-12-15.clover');
-    $id = custom(['documents' => ['bank_account_ownership_verification' => ['files' => [uploaded('account_requirement')]]]])->id;
-    $person = stripe()->accounts->createPerson($id, ['documents' => ['passport' => ['files' => [uploaded('account_requirement'), 'file_relationship_document_success']]]]);
+    $id = custom(['documents' => ['bank_account_ownership_verification' => ['files' => [identityFile('account_requirement')]]]])->id;
+    $person = stripe()->accounts->createPerson($id, ['documents' => ['passport' => ['files' => [identityFile('account_requirement'), 'file_relationship_document_success']]]]);
     $account = stripe()->accounts->update($id, ['documents' => ['proof_of_registration' => ['files' => [], 'signer' => ['person' => $person->id]]]]);
 
     expect($person->toArray())->not->toHaveKey('documents')
@@ -107,7 +107,7 @@ it('takes documents about the business, which Stripe never shows', function () {
 
 it('takes a file that the account uploaded itself', function () {
     $id = custom()->id;
-    $file = uploaded(options: ['stripe_account' => $id]);
+    $file = identityFile(options: ['stripe_account' => $id]);
 
     expect(stripe()->accounts->createPerson($id, ['verification' => ['document' => ['front' => $file]]])->verification->document->front)->toBe($file);
 });
@@ -122,14 +122,14 @@ it('refuses what Stripe refuses', function (Closure $given, ?string $code, ?stri
         ->and(stripe()->accounts->all()->data)->toHaveCount($before);
 })->with([
     'an unknown file' => [fn (): array => ['individual' => ['verification' => ['document' => ['front' => 'file_nope']]]], 'resource_missing', 'document[front]'],
-    'a file for something else' => [fn (): array => ['individual' => ['verification' => ['document' => ['front' => uploaded('dispute_evidence')]]]], null, 'individual[verification][document[front]]'],
-    'a document for something else' => [fn (): array => ['documents' => ['bank_account_ownership_verification' => ['files' => [uploaded()]]]], null, 'documents[bank_account_ownership_verification][0]'],
+    'a file for something else' => [fn (): array => ['individual' => ['verification' => ['document' => ['front' => identityFile('dispute_evidence')]]]], null, 'individual[verification][document[front]]'],
+    'a document for something else' => [fn (): array => ['documents' => ['bank_account_ownership_verification' => ['files' => [identityFile()]]]], null, 'documents[bank_account_ownership_verification][0]'],
     'an unknown document' => [fn (): array => ['documents' => ['proof_of_address' => ['files' => ['file_nope']]]], 'resource_missing', 'document', '2025-06-30.basil'],
     'an unknown signer' => [fn (): array => ['documents' => ['proof_of_registration' => ['signer' => ['person' => 'person_nope']]]], 'resource_missing', 'documents[proof_of_registration][signer][person]', '2026-12-16.endive'],
 ]);
 
 it('refuses a file twice', function () {
-    $file = uploaded();
+    $file = identityFile();
 
     expect(fn () => custom(['individual' => ['verification' => ['document' => ['front' => $file, 'back' => $file]]]]))->toThrow('two files');
 

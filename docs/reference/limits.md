@@ -10,7 +10,7 @@ Read this page before you rely on a passing test. It has two parts: what the fak
 
 [Supported endpoints](/reference/endpoints) lists everything that works.
 
-The fake fails the test when your code uses an endpoint or parameter that it does not support. The lists below name the gaps inside the areas that it does support.
+The fake fails the test when your code uses an endpoint or parameter that it does not support. The lists below name the known gaps inside the areas that it does support. They don't name every parameter: when the fake lacks one, the failed test names it.
 
 ### Payments
 
@@ -19,7 +19,11 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - Bank accounts and cards other than [Stripe's test ones](https://docs.stripe.com/testing), so that no real number ends up in a test.
 - Saving `crypto` with `usage=on_session`. Stripe does not document it.
 - What Klarna makes of `on_demand` and `subscriptions`. Stripe does not show it.
+- A charge to a [card that a customer has as a source](/guide/saved-cards#older-cards-and-bank-accounts), with `$client->charges->create()`. Stripe says that card tokens for charges have reached the end of their life, and refused them in every account used for the comparison. No account could show what it does with an older card. A PaymentIntent, a subscription and an invoice take such a card.
 - Resolving a shared payment token for another payment processor, which gets the number of a real card, and Link Agent Wallet.
+
+- `radar_options`, which names a session that only Stripe.js can make.
+- [Rules of Radar](/guide/disputes#rules) for anything but a payment by card, because Stripe does not say how each of them takes part in the others. Attributes that only Stripe knows, such as a risk score, until your test gives them with `radarSees()`.
 
 ### Checkout and pages
 
@@ -66,19 +70,23 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 - `options` together with `verification_flow` in Identity, which Stripe does not document.
 - Rows for the reports whose columns Stripe does not explain: exports, the balance of financial accounts, pay-ins, the product catalogue and `tax.transactions.summarized`. Your test can give them.
-- 69 of the 256 tables of Sigma, which are about products or data that the fake does not have, such as payment records, Radar rules, Capital and revenue recognition. In a query, `TABLESAMPLE`, `IGNORE NULLS`, `nan()` and `word_stem()`.
+- 54 of the 256 tables of Sigma, which are about products or data that the fake does not have, such as Capital and revenue recognition. In a query, `TABLESAMPLE`, `IGNORE NULLS`, `nan()` and `word_stem()`.
 - The reports and queries of `/v2/data`, which Stripe has only in a preview version of the API.
 
 ### Connected accounts and payouts
 
+- Countries where Stripe only gives an account `transfers` together with `card_payments`. That depends on the country of your platform, so the fake allows it everywhere.
+- `v1.customer.address_changed`, `v1.charge.disputed`, `v1.payment_intent.requires_capture` and the thin events for the status of a SetupIntent. Stripe documents them, and did not send them when they were compared. There are no thin events for sources, payment records, reserves, the PIN of an issued card or Smart Disputes either.
+- Claimable sandboxes without `prefill.name`, because Stripe does not document the name that they get.
 - Payouts below `/v2` to an account of your own, to crypto wallets and by Pix, and the `receipt_url` of a payout. Stripe has them only in its preview versions of the API, which the released stripe-php does not send.
+- Which hours and time zones Stripe allows as the `start_of_day` of the balance settings. That depends on the country of your account, and accounts in some countries can't set it at all. The fake takes any.
 - Payouts to bank accounts in other countries that are not [Stripe's test accounts](https://docs.stripe.com/global-payouts/testing), in another currency than that of the country, or below its minimum, and outbound payments from Great Britain to another country. Stripe does not document how it refuses them, so the test stops. For the last one, use a payout intent.
 
 - Links and pages of the Stripe App Marketplace on the local server. A test follows an install link with [`agreeToConnect()`](/reference/api/connect#agree-to-connect).
 
 ### Time and delays
 
-- When [time passes](/guide/time), the test still decides what a person, a bank or a supplier does: card payments that stay `processing`, purchases of an issued card, checks of Identity, orders of Climate, catalogue imports and account signals. Each has a method of its own.
+- When [time passes](/guide/time), the test still decides what a person, a bank or a supplier does: card payments that stay `processing`, purchases of an issued card, checks of Identity, orders of Climate and account signals. Each has a method of its own.
 
 ### Requests
 
@@ -95,6 +103,7 @@ Most of the fake was compared with Stripe test mode, on every [API version that 
 
 - the stand-in for Connect's embedded components, and the parts of the one for Stripe.js that are [not compared yet](/guide/card-forms#what-is-missing), such as wallets and Link
 - payments that stay `processing`, except direct debits
+- [cards that customers have as sources](/guide/saved-cards#older-cards-and-bank-accounts), because Stripe refused them in every account used for the comparison
 - what the pages of the local server do, beyond the methods of the fake that they use: Connect onboarding, the dashboard of a connected account, and in the customer portal everything but cancelling and changing a plan
 - [payment methods that open a page](/guide/payment-methods#klarna-ideal-and-others-that-open-a-page) after the customer has gone there, for [some of them](/reference/unconfirmed#payment-methods-that-open-a-page)
 - `boleto`, `promptpay`, `sequra` and `swish`, direct debits in New Zealand and bank transfers in Mexican pesos, because Stripe refused them in every account used for the comparison
@@ -104,6 +113,7 @@ Most of the fake was compared with Stripe test mode, on every [API version that 
 - what Stripe finds in the identity document of a custom account
 - connected accounts made with `/v1/accounts`, and the fees and transfers of subscriptions, invoices, Checkout and quotes. Those of payments, and accounts below `/v2`, were compared
 - reviews, which no test card opens
+- [rules of Radar](/guide/disputes#rules) that you write yourself, which only the Dashboard can make, payment evaluations and the list of exchange rates, which the accounts used for the comparison cannot open. Stripe's own rules, its lists and [payment records](/guide/payment-records) were compared
 - payouts and top-ups that fail, and payouts that are reversed
 - authorisations that expired
 - failed connections and rate limits

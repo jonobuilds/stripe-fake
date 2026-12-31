@@ -20,7 +20,7 @@ final readonly class Charges implements Endpoints
 
     private const ADDRESS = ['city' => null, 'country' => null, 'line1' => null, 'line2' => null, 'postal_code' => null, 'state' => null];
 
-    public function __construct(private Library $library, private Events $events) {}
+    public function __construct(private Library $library, private Events $events, private DefaultLists $lists) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -58,7 +58,10 @@ final readonly class Charges implements Endpoints
         $text = fn (string $name, ?string $current): ?string => array_key_exists($name, $given) ? (is_string($given[$name]) ? $given[$name] : null) : $current;
         $charge->description = $text('description', $charge->description);
         $charge->receiptEmail = $text('receipt_email', $charge->receiptEmail);
-        $charge->fraudDetails = is_array($given['fraud_details'] ?? null) ? $given['fraud_details'] : $charge->fraudDetails;
+        if (is_array($given['fraud_details'] ?? null)) {
+            $charge->fraudDetails = $given['fraud_details'];
+            $this->lists->learn($charge, is_string($given['fraud_details']['user_report'] ?? null) ? $given['fraud_details']['user_report'] : null);
+        }
         if (array_key_exists('metadata', $given)) {
             $charge->metadata = Metadata::merge($charge->metadata, is_array($given['metadata']) ? $given['metadata'] : '');
         }

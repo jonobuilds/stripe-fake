@@ -35,6 +35,9 @@ final readonly class PayoutMethods implements Endpoints
     /** The code on the statement of a test account: https://docs.stripe.com/global-payouts/testing#test-bank-account-numbers */
     private const STATEMENT_CODE = 'SM11AA';
 
+    /** The two amounts that arrive at a test account: https://docs.stripe.com/payments/ach-direct-debit/accept-a-payment#test-microdeposits */
+    private const STATEMENT_AMOUNTS = [32, 45];
+
     /** The debit cards that take payouts, and two cards that do not: https://docs.stripe.com/global-payouts/testing#test-debit-cards */
     private const CARDS = [
         '4000056655665556' => ['usd', true], '5200828282828210' => ['usd', true], '6011981111111113' => ['usd', true], '4000058260000203' => ['gbp', true],
@@ -61,8 +64,9 @@ final readonly class PayoutMethods implements Endpoints
                     if ($country === 'GB' && $request->account() === null) {
                         throw StripeError::onlyForConnectedAccounts();
                     }
-                    if (isset($given['iban'])) {
-                        throw UnsupportedRequest::detail($request->method, $request->path, 'the iban parameter');
+                    // The number of a British account holds the sort code and the account number: https://docs.stripe.com/payments/account/iban
+                    if (preg_match('/^GB\d{2}[A-Z]{4}(\d{6})(\d{8})$/D', is_string($given['iban'] ?? null) ? strtoupper(str_replace(' ', '', $given['iban'])) : '', $parts) === 1) {
+                        $given += ['sort_code' => $parts[1], 'account_number' => $parts[2]];
                     }
 
                     return new Response(200, $this->inVault($this->bankAccount($country, ['routing_number' => $given['routing_number'] ?? $given['sort_code'] ?? null] + $given, $request), $version));
@@ -336,10 +340,14 @@ final readonly class PayoutMethods implements Endpoints
                 ? StripeError::documentedBelowV2('us_bank_account_microdeposits_cannot_be_confirmed', 'Returned when microdeposits cannot be confirmed for the US bank account in its current state.')
                 : StripeError::documentedBelowV2('us_bank_account_microdeposits_not_sent_before_confirming', 'Returned when an attempt is made to confirm microdeposits before the microdeposits have been sent.', ['type' => 'verification_not_initiated', 'verification_status' => $status]);
         }
-        if (isset($given['amounts']) || ! isset($given['descriptor_code'])) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'microdeposits without the descriptor_code '.self::STATEMENT_CODE);
+        $amounts = $given['amounts'] ?? null;
+        if (! isset($given['descriptor_code']) && ! is_array($amounts)) {
+            throw UnsupportedRequest::detail($request->method, $request->path, 'microdeposits without a descriptor_code or amounts');
         }
-        if ($given['descriptor_code'] !== self::STATEMENT_CODE) {
+        if (is_array($amounts)) {
+            sort($amounts);
+        }
+        if (($given['descriptor_code'] ?? self::STATEMENT_CODE) !== self::STATEMENT_CODE || ($amounts ?? self::STATEMENT_AMOUNTS) !== self::STATEMENT_AMOUNTS) {
             throw StripeError::documentedBelowV2('us_bank_account_confirm_microdeposits_failure', 'Returned when the wrong values were provided to confirm microdeposits.', ['type' => 'verification_attempt_failed', 'verification_status' => $status]);
         }
         $method->values = ['verification' => ['status' => 'verified', 'microdeposit_verification_details' => null]] + $method->values;
