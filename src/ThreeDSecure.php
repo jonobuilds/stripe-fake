@@ -83,7 +83,7 @@ final class ThreeDSecure
         $given = $authentication['electronic_commerce_indicator'] ?? null;
 
         return match (true) {
-            $authentication === null => in_array($brand, ['amex', 'discover'], true) ? null : ($brand === 'mastercard' ? '00' : self::NOT_VOUCHED),
+            $authentication === null => ['mastercard' => '00', 'visa' => self::NOT_VOUCHED][$brand] ?? null,
             $given === self::ATTEMPTED && in_array($brand, ['amex', 'discover'], true) => null,
             default => is_string($given) ? $given : null,
         };

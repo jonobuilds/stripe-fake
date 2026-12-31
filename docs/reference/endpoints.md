@@ -24,6 +24,10 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | `balance` | Retrieve | Fees are 0. |
 | `balance_transactions` | Retrieve, list |  |
 | `balance_settings` | Retrieve, update |  |
+| `payment_records` | Retrieve, list, `report_payment`, `report_payment_attempt`, `report_payment_attempt_informational`, `report_payment_attempt_guaranteed`, `report_payment_attempt_failed`, `report_payment_attempt_canceled`, `report_refund` | See [Payments made elsewhere](/guide/payment-records). Since 0.15.0. |
+| `payment_attempt_records` | Retrieve, list | Since 0.15.0. |
+| `exchange_rates` | Retrieve, list | The [rates of your test](/guide/balance#reading-exchange-rates). Since 0.15.0. |
+| `country_specs` | Retrieve, list | Stripe's own data. Since 0.15.0. |
 | `payouts` | Create, retrieve, update, list, `cancel`, `reverse` |  |
 | `topups` | Create, retrieve, update, list, `cancel` | `source` takes the bank account token `btok_us_verified`. |
 
@@ -124,8 +128,9 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | Endpoint | What works | Notes |
 | --- | --- | --- |
 | `radar/early_fraud_warnings` | Retrieve, list |  |
-| `radar/value_lists` | Create, retrieve, update, delete, list |  |
+| `radar/value_lists` | Create, retrieve, update, delete, list | With the [lists that every account has](/guide/disputes#allow-and-block-lists). |
 | `radar/value_list_items` | Create, retrieve, delete, list |  |
+| `radar/payment_evaluations` | Create | Follows the documentation. Since 0.15.0. |
 
 ## Terminal
 
@@ -241,4 +246,4 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 
 ## Not supported
 
-These are not supported: forwarding, payment records, sources, country specifications, exchange rates and every path below `/v2` that is not listed above.
+These are not supported: forwarding, sources and every path below `/v2` that is not listed above.

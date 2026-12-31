@@ -32,6 +32,12 @@ final class ExchangeRates
         return $this->rates["{$from}:{$to}"] ?? null;
     }
 
+    /** @return list<string> Each currency that a rate names. */
+    public function currencies(): array
+    {
+        return $this->rates === [] ? [] : array_values(array_unique(explode(':', implode(':', array_keys($this->rates)))));
+    }
+
     /** What an amount is in the other currency, in its minor units. */
     public static function exchange(int $value, string $rate, int $digitsBefore, int $digitsAfter): int
     {
