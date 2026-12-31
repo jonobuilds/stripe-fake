@@ -515,7 +515,7 @@ final class SandboxStories
             'top-up from a bank account that the application names' => function (Story $story): void {
                 $of = $story->stripe->topups;
                 foreach (['btok_us_verified', 'btok_us', 'btok_nope'] as $source) {
-                    $story->tell($source, function () use ($of, $source): array { // Without the event about the source, which the fake does not send.
+                    $story->tell($source, function () use ($of, $source): array {
                         $made = $of->create(['amount' => 100, 'currency' => 'usd', 'source' => $source])->toArray();
 
                         return ['payment_method' => $made['payment_method'] ?? null, 'status' => $made['status'], 'type' => $made['source']['type'], 'bank' => $made['source']['ach_debit']['last4'], 'usage' => $made['source']['usage']];

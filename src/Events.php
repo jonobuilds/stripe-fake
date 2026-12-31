@@ -26,7 +26,7 @@ final class Events
         'cash_balance.funds_available', 'customer_cash_balance_transaction.created', 'customer.tax_id.created', 'customer.tax_id.deleted', 'entitlements.active_entitlement_summary.updated', 'plan.created', 'plan.deleted', 'plan.updated', 'price.deleted',
         'tax.settings.updated', 'test_helpers.test_clock.advancing', 'test_helpers.test_clock.created', 'test_helpers.test_clock.deleted', 'test_helpers.test_clock.ready',
         'coupon.created', 'coupon.deleted', 'coupon.updated', 'customer.discount.created', 'customer.discount.deleted', 'customer.discount.updated', 'promotion_code.created', 'promotion_code.updated', 'tax_rate.created', 'tax_rate.updated',
-        'charge.captured', 'charge.expired', 'charge.failed', 'charge.pending', 'charge.refund.updated', 'charge.refunded', 'charge.succeeded', 'charge.updated', 'customer.created', 'customer.deleted', 'customer.subscription.created', 'customer.subscription.deleted',
+        'charge.captured', 'charge.expired', 'charge.failed', 'charge.pending', 'charge.refund.updated', 'charge.refunded', 'charge.succeeded', 'charge.updated', 'customer.created', 'customer.deleted', 'customer.source.created', 'customer.source.deleted', 'customer.source.updated', 'customer.subscription.created', 'customer.subscription.deleted',
         'customer.subscription.paused', 'customer.subscription.trial_will_end', 'customer.subscription.updated', 'customer.updated', 'invoice.created', 'invoice.deleted', 'invoice.finalization_failed', 'invoice.finalized',
         'invoice.marked_uncollectible', 'invoice.paid', 'invoice.payment_action_required', 'invoice.payment_failed', 'invoice.payment_succeeded', 'invoice.sent', 'invoice.upcoming', 'invoice.updated', 'invoice.voided', 'invoiceitem.created', 'invoiceitem.deleted',
         'payment_intent.amount_capturable_updated', 'payment_intent.canceled', 'payment_intent.created', 'payment_intent.partially_funded', 'payment_intent.payment_failed',
@@ -41,7 +41,7 @@ final class Events
         'account.application.deauthorized', 'account.external_account.created', 'account.external_account.deleted', 'account.external_account.updated', 'account.updated', 'capability.updated',
         'person.created', 'person.deleted', 'person.updated', 'application_fee.created', 'application_fee.refund.updated', 'application_fee.refunded', 'payment.created', 'transfer.created', 'transfer.reversed', 'transfer.updated',
         'charge.dispute.closed', 'charge.dispute.created', 'charge.dispute.funds_reinstated', 'charge.dispute.funds_withdrawn', 'charge.dispute.updated', 'radar.early_fraud_warning.created', 'radar.early_fraud_warning.updated', 'review.closed', 'review.opened',
-        'balance.available', 'balance_settings.updated', 'payout.canceled', 'payout.created', 'payout.failed', 'payout.paid', 'payout.reconciliation_completed', 'payout.updated', 'topup.canceled', 'topup.created', 'topup.failed', 'topup.succeeded',
+        'balance.available', 'balance_settings.updated', 'payout.canceled', 'payout.created', 'payout.failed', 'payout.paid', 'payout.reconciliation_completed', 'payout.updated', 'source.chargeable', 'topup.canceled', 'topup.created', 'topup.failed', 'topup.succeeded',
         'climate.order.canceled', 'climate.order.created', 'climate.order.delayed', 'climate.order.delivered', 'climate.order.product_substituted', 'climate.product.created', 'climate.product.pricing_updated',
         'financial_connections.account.created', 'financial_connections.account.deactivated', 'financial_connections.account.disconnected', 'financial_connections.account.reactivated',
         'financial_connections.account.refreshed_balance', 'financial_connections.account.refreshed_ownership', 'financial_connections.account.refreshed_transactions',
@@ -416,7 +416,7 @@ final class Events
     }
 
     /** @param  array<array-key, mixed>|stdClass|(Closure(): array<array-key, mixed>)|null  $previous  A function when it depends on the version of the event. */
-    public function record(string $type, PaymentIntent|SetupIntent|Refund|Customer|PaymentMethod|Product|Price|Subscription|Invoice|InvoiceItem|Charge|Discount|Record|ReceivedPayment|SharedPaymentToken $object, array|stdClass|Closure|null $previous = null, bool $isOnlyElsewhere = false): WebhookEvent
+    public function record(string $type, PaymentIntent|SetupIntent|Refund|Customer|PaymentMethod|Source|Product|Price|Subscription|Invoice|InvoiceItem|Charge|Discount|Record|ReceivedPayment|SharedPaymentToken $object, array|stdClass|Closure|null $previous = null, bool $isOnlyElsewhere = false): WebhookEvent
     {
         // A recurring price is also a plan. Checked in Stripe test mode on 2026-12-28.
         if ($object instanceof Price && $object->recurring !== null) {

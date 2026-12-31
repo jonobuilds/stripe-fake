@@ -23,7 +23,7 @@ final readonly class Customers implements Endpoints
 
     private const MODELLED = ['balance', 'address', 'coupon', 'description', 'email', 'invoice_prefix', 'invoice_settings', 'metadata', 'name', 'next_invoice_sequence', 'phone', 'preferred_locales', 'promotion_code', 'shipping', 'tax', 'tax_exempt'];
 
-    public function __construct(private Vault $vault, private Events $events, private Billing $billing, private Discounts $discounts, private Library $library, private TaxIds $taxIds, private CashBalances $cash, private Tax $tax, private Credits $credits) {}
+    public function __construct(private Vault $vault, private Events $events, private Billing $billing, private Discounts $discounts, private Library $library, private TaxIds $taxIds, private CashBalances $cash, private Tax $tax, private Credits $credits, private CustomerSources $sources) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -42,6 +42,7 @@ final readonly class Customers implements Endpoints
         $customer->taxIds = fn (): array => $this->taxIds->of($customer->id, $customer->account);
         $customer->tax = $this->tax->of(...);
         $customer->credits = $this->credits;
+        $customer->sources = fn (): array => array_values(array_filter(array_map(fn (PaymentMethod $method): ?Source => $method->source, $this->vault->sources($customer))));
 
         return $customer;
     }
@@ -49,7 +50,10 @@ final readonly class Customers implements Endpoints
     /** @link https://docs.stripe.com/api/customers/create */
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::CREATE, [...self::MODELLED, 'cash_balance', 'payment_method', 'tax_id_data', 'test_clock']);
+        $params = Parameters::read($request, $version, self::CREATE, [...self::MODELLED, 'cash_balance', 'payment_method', 'source', 'tax_id_data', 'test_clock']);
+        if ($params->has('source') && $params->has('payment_method')) {
+            throw StripeError::refusedValue('Send either source or payment_method, not both.', 'source'); // Checked in Stripe test mode on 2026-12-30.
+        }
         $customer = $this->make($request->account(), TestClocks::named($params->string('test_clock'), $this->library, $params, $request->account()));
         $given = $params->string('payment_method');
         $attached = [];
@@ -59,7 +63,11 @@ final readonly class Customers implements Endpoints
             $attached = [$given => $card->id];
         }
         $mode = $this->reconciliationMode($params);
+        $source = $params->has('source') ? $this->sources->ofToken($request->params['source'], $request) : null;
         $this->change($customer, $params, $version, $attached);
+        if ($source !== null) {
+            $this->vault->addSource($source, $customer);
+        }
         $taxIds = array_map(
             fn (Parameters $given): Record => $this->taxIds->draw($given->required('type'), $given->required('value'), $customer->id, $customer->account, param: 'tax_id_data[0][value]'),
             $params->has('tax_id_data') ? $params->each('tax_id_data', ['type', 'value']) : [],
@@ -87,11 +95,14 @@ final readonly class Customers implements Endpoints
     /** @link https://docs.stripe.com/api/customers/update */
     public function update(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::UPDATE, [...self::MODELLED, 'cash_balance']);
+        $params = Parameters::read($request, $version, self::UPDATE, [...self::MODELLED, 'cash_balance', 'default_source', 'source']);
         $customer = $this->existing($id, $request);
+        $source = $params->has('source') ? $this->sources->ofToken($request->params['source'], $request) : null;
+        $defaultSource = $this->defaultSource($customer, $params, $source !== null);
         $before = clone $customer;
         $mode = $this->reconciliationMode($params);
         $this->change($customer, $params, $version);
+        $this->useSource($customer, $source, $defaultSource);
         $this->cash->reconcile($customer->id, $customer->account, $mode);
         $this->discounts->replace($before->discounts(), $customer->discounts(), Clock::now(), isSwapped: true);
         $before->discount = $customer->discount; // That has events of its own. Checked in Stripe test mode on 2026-12-28.
@@ -132,6 +143,40 @@ final readonly class Customers implements Endpoints
         $customer = $this->vault->customer($id, $request->account());
 
         return $customer === null || $customer->isDeleted ? throw StripeError::noSuchCustomer($id, $customer === null ? 404 : $statusWhenDeleted) : $customer;
+    }
+
+    /**
+     * The source that becomes the default. Checked in Stripe test mode on 2026-12-30, like the method below.
+     *
+     * @link https://docs.stripe.com/api/customers/update#update_customer-default_source
+     */
+    private function defaultSource(Customer $customer, Parameters $params, bool $isReplaced): ?string
+    {
+        $id = $params->notEmpty('default_source');
+        if ($id === null) {
+            return null;
+        }
+        if ($this->vault->source($id, $customer) === null) {
+            throw StripeError::noSuch(400, 'source', $id, 'source');
+        }
+
+        return $isReplaced && $id === $customer->defaultSource ? throw StripeError::refusedValue("The new source takes the place of {$id}, so that cannot be the default.", 'source') : $id;
+    }
+
+    /** A new source takes the place of the default one, which is gone then. Only the customer has an event about it. */
+    private function useSource(Customer $customer, ?PaymentMethod $source, ?string $default): void
+    {
+        if ($source !== null) {
+            $old = $customer->defaultSource === null ? null : $this->vault->source($customer->defaultSource, $customer);
+            if ($old !== null) {
+                $customer->defaultPaymentMethod = $customer->defaultPaymentMethod === $old->id ? null : $customer->defaultPaymentMethod;
+                $old->detach();
+                $this->billing->cardDetached($old);
+            }
+            $customer->defaultSource = null;
+            $this->vault->addSource($source, $customer);
+        }
+        $customer->defaultSource = $default ?? $customer->defaultSource;
     }
 
     /**

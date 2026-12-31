@@ -45,12 +45,12 @@ final readonly class Subscriptions implements Endpoints
 
     private const FOR_NEW = [
         'add_invoice_items', 'application_fee_percent', 'automatic_tax', 'backdate_start_date', 'billing_mode', 'billing_cycle_anchor', 'billing_cycle_anchor_config', 'cancel_at', 'cancel_at_period_end', 'collection_method',
-        'coupon', 'currency', 'customer', 'days_until_due', 'default_payment_method', 'default_tax_rates', 'description', 'discounts',
+        'coupon', 'currency', 'customer', 'days_until_due', 'default_payment_method', 'default_source', 'default_tax_rates', 'description', 'discounts',
         'items', 'metadata', 'off_session', 'on_behalf_of', 'payment_behavior', 'payment_settings', 'promotion_code', 'proration_behavior', 'transfer_data', 'trial_end', 'trial_period_days', 'trial_settings',
     ];
 
     private const FOR_CHANGE = [
-        'application_fee_percent', 'automatic_tax', 'billing_cycle_anchor', 'cancel_at', 'cancel_at_period_end', 'cancellation_details', 'collection_method', 'coupon', 'days_until_due', 'default_payment_method',
+        'application_fee_percent', 'automatic_tax', 'billing_cycle_anchor', 'cancel_at', 'cancel_at_period_end', 'cancellation_details', 'collection_method', 'coupon', 'days_until_due', 'default_payment_method', 'default_source',
         'default_tax_rates', 'description', 'discounts', 'items', 'metadata', 'off_session', 'on_behalf_of', 'pause_collection', 'payment_behavior', 'payment_settings', 'promotion_code', 'proration_behavior', 'proration_date', 'transfer_data', 'trial_end', 'trial_settings',
     ];
 
@@ -152,6 +152,7 @@ final readonly class Subscriptions implements Endpoints
         $subscription->description = $this->description($params, $params->notEmpty('description'));
         $subscription->metadata = Metadata::merge([], $params->map('metadata'));
         $subscription->defaultPaymentMethod = $this->card($params, $params->notEmpty('default_payment_method'), $customer, $currency)?->id;
+        $subscription->defaultSource = $this->source($params, $customer);
         $this->terms->collection($subscription, $params);
         $this->readSettings($subscription, $params);
         $this->terms->begin($subscription, $params);
@@ -484,6 +485,11 @@ final readonly class Subscriptions implements Endpoints
             $owner = $this->vault->customer($subscription->customer, $subscription->account);
             $newCard = $given === '' || $owner === null ? null : $this->card($params, $given, $owner, $subscription->currency)?->id;
         }
+        $newSource = match (true) {
+            ! $params->has('default_source') => $subscription->defaultSource,
+            $params->isEmpty('default_source') || $payer === null => null,
+            default => $this->source($params, $payer),
+        };
 
         $before = clone $subscription;
         $this->change($subscription, $params, $version);
@@ -493,7 +499,8 @@ final readonly class Subscriptions implements Endpoints
         if ($subscription->isClassic() && $subscription->cancelsAtPeriodEnd) {
             $subscription->cancelAtPeriodEnd(); // There every update renews the time of the cancellation. Checked in Stripe test mode on 2026-12-28.
         }
-        $isLost = $params->has('default_payment_method') && $newCard !== $subscription->defaultPaymentMethod && $this->useCard($subscription, $newCard, $params);
+        $newCard = $params->has('default_payment_method') ? $newCard : $subscription->defaultPaymentMethod;
+        $isLost = ($newCard !== $subscription->defaultPaymentMethod || $newSource !== $subscription->defaultSource) && $this->useCard($subscription, $newCard, $newSource, $params);
         // With the flexible billing mode, Stripe says nothing about a discount that a list leaves out. Only a single coupon or code takes the place of another one.
         // Checked in Stripe test mode on 2026-12-28.
         $this->discounts->replace($subscription->isClassic() ? $before->allDiscounts() : [], $after->allDiscounts(), $subscription->now(), isSwapped: $params->has('coupon') || $params->has('promotion_code'));
@@ -660,12 +667,18 @@ final readonly class Subscriptions implements Endpoints
      */
     private function startWithPayment(Subscription $subscription, Customer $customer, Invoice $invoice, string $behaviour, bool $isOffSession, Parameters $params, ApiVersion $version): Response
     {
-        $card = $this->vault->card($subscription->defaultPaymentMethod ?? $customer->defaultPaymentMethod);
+        $payer = Payer::of($customer, $subscription);
+        $card = $this->vault->card($payer->id);
         if ($card === null && $behaviour !== 'default_incomplete') {
             throw StripeError::noCardToCharge();
         }
         $isTaken = $card === null || PaymentTypes::isTaken($card->type(), $invoice->currency); // Checked in Stripe test mode on 2026-12-30.
+        if (! $isTaken && $payer->isSource) {
+            throw StripeError::billingRule("The bank account of this customer does not take {$invoice->currency}."); // Checked in Stripe test mode on 2026-12-30.
+        }
+        $isUnverified = $payer->isSource && $card?->isUnverified() === true;
         $card = $isTaken || $behaviour !== 'default_incomplete' ? $card : null;
+        $isOffSession = $isOffSession || ($card?->source?->isBankAccount() === true && ! $isUnverified); // Checked in Stripe test mode on 2026-12-30.
         ChargeLimits::ensureInvoice($invoice->amountDue(), $invoice->currency, ! $subscription->isClassic());
         $invoice->finalize($customer->nextInvoiceNumber());
         if ($invoice->amountDue() === 0) {
@@ -682,16 +695,17 @@ final readonly class Subscriptions implements Endpoints
             PaymentIntents::ensureCurrency($card, $invoice->currency);
         }
         // Stripe takes debits in Canada by itself after your application has confirmed one for a subscription. Checked in Stripe test mode on 2026-12-30.
-        if ($card?->type() === PaymentTypes::ACSS && ! $card->paysBills) {
+        if ($isUnverified || ($card?->type() === PaymentTypes::ACSS && ! $card->paysBills)) {
             $isTried = $behaviour !== 'default_incomplete';
-            $payment = $this->payments->forInvoice($invoice, null, $isOffSession || $isTried);
-            $payment->types = $payment->types->including(PaymentTypes::ACSS);
+            $payment = $this->payments->forInvoice($invoice, null, $isOffSession || ($isTried && ! ($isUnverified && $behaviour === 'error_if_incomplete')));
+            $payment->types = $isUnverified ? $payment->types->withLegacyDebit() : $payment->types->including(PaymentTypes::ACSS);
             if ($behaviour === 'error_if_incomplete') {
                 $payment->invoice = null;
+                $payment->description = $isUnverified ? null : $payment->description;
                 $payment->cancel('failed_invoice');
                 $this->events->payment($payment);
 
-                throw StripeError::notConfirmedForBilling();
+                throw $isUnverified ? StripeError::billingRule('The bank account of this customer is not verified, so it cannot pay.') : StripeError::notConfirmedForBilling(); // Checked in Stripe test mode on 2026-12-30.
             }
             $invoice->isAttempted = $invoice->isCollecting = $isTried;
             $this->announceStart($subscription, $invoice, $customer);
@@ -764,7 +778,7 @@ final readonly class Subscriptions implements Endpoints
      */
     private function startWithoutPayment(Subscription $subscription, Customer $customer, ?Invoice $invoice, string $behaviour, Parameters $params, ApiVersion $version, bool $isCardNeeded = true): Response
     {
-        $card = $this->vault->card($subscription->defaultPaymentMethod ?? $customer->defaultPaymentMethod);
+        $card = $this->cardToSetUp($subscription, $customer);
         $isLost = false;
         if ($isCardNeeded || $card !== null) {
             [$setup, $isLost] = $this->setups->forSubscription($subscription, $card, $behaviour !== 'default_incomplete', $params);
@@ -831,20 +845,39 @@ final readonly class Subscriptions implements Endpoints
      *
      * @return bool Whether the response is lost.
      */
-    private function useCard(Subscription $subscription, ?string $newCard, Parameters $params): bool
+    private function useCard(Subscription $subscription, ?string $newCard, ?string $newSource, Parameters $params): bool
     {
         $previous = $subscription->pendingSetup;
         if ($previous !== null && ! in_array($previous->status, ['succeeded', 'canceled'], true)) {
             $this->setups->giveUp($previous);
         }
         $subscription->defaultPaymentMethod = $newCard;
-        $card = $this->vault->card($newCard ?? $this->vault->customer($subscription->customer, $subscription->account)?->defaultPaymentMethod);
+        $subscription->defaultSource = $newSource;
+        $card = $this->cardToSetUp($subscription, $this->vault->customer($subscription->customer, $subscription->account));
         [$setup, $isLost] = $this->setups->forSubscription($subscription, $card, true, $params);
         if ($setup !== null && $setup->status !== 'succeeded') {
             $subscription->pendingSetup = $setup;
         }
 
         return $isLost;
+    }
+
+    /** Stripe asks for another payment method when a bank account that is a source would have to pay. Checked in Stripe test mode on 2026-12-30. */
+    private function cardToSetUp(Subscription $subscription, ?Customer $customer): ?PaymentMethod
+    {
+        $payer = Payer::of($customer, $subscription);
+        $card = $this->vault->card($payer->id);
+
+        return $payer->isSource && $card?->source?->isBankAccount() === true ? null : $card;
+    }
+
+    /** @link https://docs.stripe.com/api/subscriptions/create#create_subscription-default_source */
+    private function source(Parameters $params, Customer $customer): ?string
+    {
+        $id = $params->notEmpty('default_source');
+        $method = $id === null ? null : $this->vault->source($id, $customer) ?? throw StripeError::noSuch(400, 'source', $id, 'default_source');
+
+        return $method?->isUnverified() === true ? throw StripeError::sourceNotReady() : $id;
     }
 
     private function customer(Parameters $params, ?string $account): Customer

@@ -79,8 +79,8 @@ it('refuses to make a charge without a payment, as Stripe does', function (array
 
 it('says what a developer needs to change about a direct charge', function () {
     expect(thrownBy(fn () => stripe()->charges->create(['amount' => 1000, 'currency' => 'gbp', 'source' => 'tok_visa']))->getMessage())->toContain('PaymentIntent')
-        ->and(thrownBy(fn () => stripe()->charges->create(['amount' => 1000, 'currency' => 'usd', 'source' => 'btok_us_verified'])))->toBeInstanceOf(UnsupportedRequest::class)
-        ->and(StripeFake::finish())->toHaveCount(1);
+        ->and(thrownBy(fn () => stripe()->charges->create(['amount' => 1000, 'currency' => 'usd', 'source' => 'btok_us_verified']))->getMessage())->toContain('us_bank_account')
+        ->and(StripeFake::finish())->toBe([]);
 });
 
 const MAY_INCREASE = ['payment_method_options' => ['card' => ['request_incremental_authorization' => 'if_available']]];

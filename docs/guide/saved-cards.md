@@ -154,6 +154,37 @@ When a bank gives your customer a new card, Stripe can update the saved one with
 $event = $stripe->renewCard($card->id, expMonth: 4, expYear: 2031, last4: '1881');
 ```
 
+## Older cards and bank accounts <Badge type="info" text="Since 0.15.0" /> {#older-cards-and-bank-accounts}
+
+Before payment methods, customers had [sources](https://docs.stripe.com/api/cards): cards with an ID that starts with `card_`, and bank accounts in the United States that start with `ba_`. If your application still has some, you can test it with `createSource`, `allSources`, `retrieveSource`, `updateSource`, `deleteSource` and `verifySource`.
+
+Stripe no longer saves cards from tokens such as `tok_visa` in this way, except for accounts that may still do it. If yours may, call [`acceptsCardTokens()`](/reference/api/setup#accepts-card-tokens) first:
+
+```php
+$stripe->acceptsCardTokens();
+
+$customer = $client->customers->create(['source' => 'tok_visa']);
+$second = $client->customers->createSource($customer->id, ['source' => 'tok_mastercard']);
+
+$client->customers->update($customer->id, ['default_source' => $second->id]);
+```
+
+A payment that is confirmed at once and names no payment method takes the `default_source` of the customer. Subscriptions and invoices take the first of these that is there:
+
+1. the `default_payment_method` of the invoice, and then its `default_source`
+2. the `default_payment_method` of the subscription, and then its `default_source`
+3. the `invoice_settings.default_payment_method` of the customer, and then their `default_source`
+
+Bank accounts can be saved in every account. The token `btok_us` gives one that has to be verified with the amounts 32 and 45, and `btok_us_verified` one that is verified:
+
+```php
+$bank = $client->customers->createSource($customer->id, ['source' => 'btok_us']);
+
+$client->customers->verifySource($customer->id, $bank->id, ['amounts' => [32, 45]]);
+```
+
+Stripe does not debit these bank accounts any more. Charges and invoices refuse them, a new subscription stays `incomplete`, and a renewal fails without another attempt. To test direct debits that work, use [`us_bank_account`](/guide/payment-methods).
+
 ## Test cards
 
 To create a card, use a test token such as `tok_visa`, or attach a test card such as `pm_card_visa`. Card numbers are refused, because Stripe refuses them too unless your account may handle them. If yours may, call [`acceptsCardNumbers()`](/reference/api/setup#accepts-card-numbers) first.

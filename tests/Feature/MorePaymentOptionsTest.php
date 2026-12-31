@@ -109,6 +109,14 @@ it('lets a refund expire when the customer does not say where the money should g
         ->and(thrownBy(fn () => stripe()->testHelpers->refunds->expire($refund)))->toBeInstanceOf(InvalidRequestException::class);
 });
 
+it('says that the bank account of a top-up can be charged', function (): void {
+    $topUp = stripe()->topups->create(['amount' => 1000, 'currency' => 'usd', 'source' => 'btok_us_verified']);
+
+    $source = $this->fake->lastEvent('source.chargeable')->decoded()->data->object;
+
+    expect([$source->id, $source->ach_debit->last4, $source->status])->toBe([$topUp->source->id, '6789', 'chargeable']);
+});
+
 // https://docs.stripe.com/tax/payment-intent/simplified
 it('records the tax of a payment with a calculation, and takes it back with a refund', function (): void {
     $this->fake->chargesTax(20);

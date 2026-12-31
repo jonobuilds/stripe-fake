@@ -19,6 +19,9 @@ final readonly class PaymentTypes
 {
     public const CARD = 'card';
 
+    /** What Stripe calls a debit of a bank account that is a source. It no longer makes any. */
+    public const LEGACY_DEBIT = 'ach_debit';
+
     /** A card on a reader. @link https://docs.stripe.com/terminal */
     public const PRESENT = 'card_present';
 
@@ -288,6 +291,12 @@ final readonly class PaymentTypes
         return in_array($type, $this->types, true) ? $this : new self([...$this->types, $type], $this->namedBy, $this->wanted, $this->allowed, $this->excluded, $this->configuration);
     }
 
+    /** With what an application cannot ask for by itself. */
+    public function withLegacyDebit(): self
+    {
+        return $this->adding(self::LEGACY_DEBIT);
+    }
+
     public static function isTaken(string $type, string $currency): bool
     {
         $currencies = self::currencies($type);
@@ -483,7 +492,7 @@ final readonly class PaymentTypes
                 self::BANK_ACCOUNT => ['mandate_options' => new stdClass, ...($isSetup ? [] : ['transaction_purpose' => 'unspecified']), 'verification_method' => 'automatic'],
                 self::BACS, self::SEPA => $isSetup ? ['mandate_options' => new stdClass] : [],
                 self::ACSS => ['verification_method' => 'automatic'],
-                self::AU_BECS, self::NZ_BANK_ACCOUNT => [],
+                self::AU_BECS, self::NZ_BANK_ACCOUNT, self::LEGACY_DEBIT => [],
                 self::CASH => ['funding_type' => null],
                 self::PRESENT => $isSetup ? [] : ['request_extended_authorization' => false, 'request_incremental_authorization_support' => false, 'surcharge' => ['maximum_amount' => 0, 'status' => 'unavailable']],
                 self::INTERAC => [],

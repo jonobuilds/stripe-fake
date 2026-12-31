@@ -70,6 +70,9 @@ final readonly class TopUps implements Deadlines, Endpoints
             'status' => 'pending',
             '_balance' => $balance,
         ]));
+        if ($source !== null) { // Checked in Stripe test mode on 2026-12-31.
+            $this->events->record('source.chargeable', new Record('source', $source['id'], $request->account(), $source));
+        }
         $this->events->record('topup.created', $topUp);
 
         return new Response(200, $topUp->toArray($version));
@@ -78,7 +81,7 @@ final readonly class TopUps implements Deadlines, Endpoints
     /**
      * The bank account that an application names with a token. Checked in Stripe test mode on 2026-12-30.
      *
-     * @return array<string, mixed>
+     * @return array{id: string, ...<string, mixed>}
      */
     private static function bankAccount(string $token): array
     {
