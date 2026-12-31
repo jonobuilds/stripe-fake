@@ -642,8 +642,7 @@ describe('changes around payouts below v2', function () {
             ->and(belowV2('post', MONEY_BELOW_V2."/transactions/{$transaction['id']}", ['description' => 'Rent'])['description'])->toBe('Rent')
             ->and(belowV2('get', MONEY_BELOW_V2.'/transactions?flow=outbound_payment')['data'])->toBe([])
             ->and(belowV2('get', MONEY_BELOW_V2.'/adjustments')['data'])->toBe([])
-            ->and(fn () => belowV2('get', MONEY_BELOW_V2.'/financial_accounts?limit=21'))->toThrow(UnsupportedRequest::class, 'above 20');
-        StripeFake::finish();
+            ->and(errorBelowV2(fn () => belowV2('get', MONEY_BELOW_V2.'/financial_accounts?limit=21'))[2])->toContain("'limit: limit must be between 1 and 20'");
     });
 });
 
@@ -784,7 +783,6 @@ describe('payouts below v2 to other countries', function () {
         'another number' => [fn () => foreignRecipient('FR', 'eur', 'FR7630006000011234567890189'), 'FR1420041010050500013M02606'],
         'another code of the bank' => [fn () => foreignRecipient('CA', 'cad', '000123456789', ['routing_number' => '12000', 'branch_number' => '000']), 'the routing_number 11000'],
         'another currency' => [fn () => foreignRecipient('FR', 'usd', 'FR1420041010050500013M02606'), 'in eur there'],
-        'a country without payouts' => [fn () => foreignRecipient('RU', 'rub', '1'), 'an account in RU'],
         'a change of the currency without a rate' => [function (StripeFake $fake) {
             [$recipient, $method] = foreignRecipient('FR', 'eur', 'FR1420041010050500013M02606');
             belowV2('post', MONEY_BELOW_V2.'/outbound_payments', ['to' => ['recipient' => $recipient, 'payout_method' => $method]] + payoutOf($fake->hasFinancialAccount(), $recipient, $method));

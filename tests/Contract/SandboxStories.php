@@ -212,6 +212,11 @@ final class SandboxStories
                     'monthly without a day' => ['payouts' => ['schedule' => ['interval' => 'monthly']]],
                     'day 32' => ['payouts' => ['schedule' => ['interval' => 'monthly', 'monthly_payout_days' => [32]]]],
                     'too soon' => ['settlement_timing' => ['delay_days_override' => 0]],
+                    ...(Version::isBefore('2026-06-24.dahlia') ? [] : [
+                        'start of the day without a time zone' => ['settlement_timing' => ['start_of_day' => ['hour' => 3, 'minutes' => 0]]],
+                        'start of the day without an hour' => ['settlement_timing' => ['start_of_day' => ['minutes' => 30, 'timezone' => 'America/New_York']]],
+                        'start of the day without minutes' => ['settlement_timing' => ['start_of_day' => ['hour' => 3, 'timezone' => 'America/New_York']]],
+                    ]),
                     'too late' => ['settlement_timing' => ['delay_days_override' => 400]],
                     'too little' => ['payouts' => ['minimum_balance_by_currency' => ['usd' => -1]]],
                     'text that is too long' => ['payouts' => ['statement_descriptor' => str_repeat('A', 23)]],

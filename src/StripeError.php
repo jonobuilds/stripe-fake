@@ -81,13 +81,21 @@ final class StripeError extends Exception
     }
 
     /**
-     * Every error below /v2. It has no type.
+     * Every error below /v2. It has no type, and a few have no code.
      *
      * @param  array<string, mixed>  $more
      */
-    public static function belowV2(int $status, string $code, string $message, array $more = []): self
+    public static function belowV2(int $status, ?string $code, string $message, array $more = []): self
     {
-        return new self($status, ['code' => $code, 'message' => $message] + $more);
+        return new self($status, ($code === null ? [] : ['code' => $code]) + ['message' => $message] + $more);
+    }
+
+    /** An account whose losses Stripe bears, or that does no business with you. Checked in Stripe test mode on 2026-12-30. */
+    public static function rejectionNotPermitted(): self
+    {
+        return self::belowV2(400, 'account_rejection_not_permitted', 'This account is not eligible for rejection. Review the account eligibility requirements before retrying.', [
+            'doc_url' => 'https://docs.stripe.com/error-codes/account-rejection-not-permitted',
+        ]);
     }
 
     /** Below /v2. Checked in Stripe test mode on 2026-12-29. */
@@ -152,6 +160,24 @@ final class StripeError extends Exception
     }
 
     /** An account below /v2 that only is a customer, on /v1. Checked in Stripe test mode on 2026-12-29. */
+    public static function crossBorder(string $country): self
+    {
+        $message = "Connected accounts in {$country} cannot be created by platforms in US. Please contact us via https://support.stripe.com/contact if you need further assistance.";
+
+        return self::belowV2(400, 'cross_border_connected_account_creation_not_allowed', $message, ['doc_url' => 'https://support.stripe.com/contact', 'user_message' => $message]);
+    }
+
+    /** Checked in Stripe test mode on 2026-12-30. */
+    public static function unsupportedCountry(string $country): self
+    {
+        return self::invalidRequest(400, 'country_unsupported', "{$country} is not currently supported by Stripe.", 'country');
+    }
+
+    public static function onlyClosedBelowV2(): self
+    {
+        return self::invalidRequest(400, null, 'This Merchant is linked to a v2 Account with additional Configurations, and must be closed by the v2/core/accounts/:id/close endpoint.');
+    }
+
     public static function missingConfiguration(): self
     {
         return self::invalidRequest(400, 'v2_account_missing_configuration', 'This V2 account must have either a merchant configuration and/or a recipient configuration with the stripe_balance.stripe_transfers capability requested to use this endpoint.');
@@ -286,6 +312,22 @@ final class StripeError extends Exception
     public static function noSuchCustomer(string $id, int $status = 404, string $param = 'id'): self
     {
         return self::invalidRequest($status, 'resource_missing', "No such customer: '{$id}'.", $param)->stored(ErrorStorage::Undocumented);
+    }
+
+    /** The ID of an account below /v2 where the ID of a customer belongs. Checked in Stripe test mode on 2026-12-30, like the next two. */
+    public static function accountIsCustomer(string $param): self
+    {
+        return self::invalidRequest(400, null, 'The customer supplied is not valid. Accounts configured as a Customer should be provided in the customer_account field.', $param);
+    }
+
+    public static function customerNamedTwice(string $param): self
+    {
+        return self::invalidRequest(400, null, 'You may only specify one of these parameters: customer, customer_account.', $param);
+    }
+
+    public static function accountIsNoCustomer(string $param): self
+    {
+        return self::invalidRequest(400, 'v2_account_missing_configuration', 'This v2 account must be configured as a customer.', $param);
     }
 
     /** @link https://docs.stripe.com/error-codes#resource-missing */

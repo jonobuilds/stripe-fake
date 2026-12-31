@@ -77,6 +77,7 @@ final class StripeFake
         private readonly Files $files,
         private readonly PaymentRecords $paymentRecords,
         private readonly Outbox $outbox,
+        private readonly EventDestinations $eventDestinations,
         private readonly Pages $pages,
         private readonly StripeJs $stripeJs,
         private readonly Calendar $calendar,
@@ -234,6 +235,7 @@ final class StripeFake
         $payoutIntents = new PayoutIntents($moneyObjects, $money, $outboundPayments);
         $inboundTransfers = new InboundTransfers($moneyObjects, $money, $payoutMethods);
         $catalogueImports = new CatalogueImports($moneyObjects, $thinEvents);
+        $eventDestinations = new EventDestinations($library, $thinEvents, $events);
         $claimableSandboxes = new ClaimableSandboxes($moneyObjects);
         $signals = new Signals($library, $thinEvents);
         $files = new Files($library, $events);
@@ -254,14 +256,15 @@ final class StripeFake
         $endpoints = [
             $paymentIntents,
             $refunds,
-            new Customers($vault, $events, $billing, $discounts, $library, $taxIds, $cash, $tax, $credits),
+            $customers = new Customers($vault, $events, $billing, $discounts, $library, $taxIds, $cash, $tax, $credits),
             $taxIds,
             new EventEndpoints($library, $events),
             $thinEvents,
-            new EventDestinations($library, $thinEvents),
+            $eventDestinations,
             $coreAccounts,
             $money,
             $payoutMethods,
+            new BankAccountSpecs,
             $outboundPayments,
             $payoutIntents,
             $inboundTransfers,
@@ -338,7 +341,7 @@ final class StripeFake
             new Search($library, $searchIndex = new SearchIndex($library, $events, $delays, array_keys(Search::FIELDS))),
         ];
         $inside->use($endpoints);
-        $calendar->watch([$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), new RevokedMandates($vault, $events), $refunds, $sharedTokens, $quotes, $disputes, $balance, $payouts, $automaticPayouts, $topUps, $issuedPurchases, $connections, $reports, $flows, $credits, $payoutIntents, $outboundPayments, $inboundTransfers, $claimableSandboxes]);
+        $calendar->watch([$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), new RevokedMandates($vault, $events), $refunds, $sharedTokens, $quotes, $disputes, $balance, $payouts, $automaticPayouts, $topUps, $issuedPurchases, $connections, $reports, $flows, $credits, $payoutIntents, $outboundPayments, $inboundTransfers, $claimableSandboxes, $eventDestinations]);
         $calendar->beforeEachStep($searchIndex->keep(...));
         $client = new FakeHttpClient(
             $endpoints,
@@ -348,6 +351,7 @@ final class StripeFake
             $accounts,
             $addresses,
         );
+        $client->customers = $coreAccounts->customers = new AccountCustomers($library, $vault, $events, $customers, $tax, $coreAccounts);
 
         return new self(
             $client,
@@ -391,6 +395,7 @@ final class StripeFake
             $files,
             $paymentRecords,
             new Outbox($library, $events, $thinEvents),
+            $eventDestinations,
             new Pages($library, $billing, $checkout, $paymentLinks, $paymentIntents, $setupIntents, $events, $inside, new Onboarding($library, $accounts, $coreAccounts, $inside, $events), $accounts, $exchangeRates, $mandates),
             new StripeJs($library, $vault, $paymentIntents, $setupIntents, $inside, new CheckoutElements($library, $checkout), $connections, $identity, $events),
             $calendar,
@@ -889,10 +894,38 @@ final class StripeFake
         return new InboundTransferTimes($this->inboundTransfers, $this->inboundTransfers->named($id)->id);
     }
 
+    /**
+     * The products that files of product catalogue imports have given the account, by their ID in the file. Each has the columns that had a value or not.
+     *
+     * @return array<string, array<string, string>>
+     */
+    public function catalogueProducts(?string $account = null): array
+    {
+        return $this->catalogueImports->products($account);
+    }
+
+    /**
+     * What the local server does at the address of a file for a product catalogue import.
+     *
+     * @internal
+     *
+     * @return array{int, string}|null
+     */
+    public function catalogueFileAt(string $path, string $method, string $body): ?array
+    {
+        return $this->catalogueImports->at($path, $method, $body);
+    }
+
     /** What Stripe finds in the file of a product catalogue import. */
     public function catalogueImport(string $id): CatalogueImportTimes
     {
         return new CatalogueImportTimes($this->catalogueImports, $this->catalogueImports->named($id)->id);
+    }
+
+    /** What happens at Amazon EventBridge or Azure Event Grid to an event destination, and what it gets there. */
+    public function eventDestination(string $id): EventDestinationTimes
+    {
+        return new EventDestinationTimes($this->eventDestinations, $this->outbox, $this->eventDestinations->named($id)->id);
     }
 
     /** What a user does with a claimable sandbox. */

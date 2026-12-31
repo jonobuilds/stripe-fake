@@ -129,6 +129,8 @@ $link = $client->paymentLinks->create([
 $stripe->openPaymentLink($link->id)->completes();
 ```
 
+A link with a limit in `restrictions` counts the sessions that customers complete. It is no longer `active` after the last one, and opening it then stops the test.
+
 ## The customer portal
 
 You can create sessions and configurations of the customer portal. In a PHP test there is no page behind them. To test what happens after a customer uses the portal, make their change through stripe-php.

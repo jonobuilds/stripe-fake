@@ -50,7 +50,7 @@ final readonly class Onboarding
     {
         $belowV2 = $this->library->onAnyAccount(CoreAccounts::KIND, $id);
 
-        return $belowV2 === null ? $this->library->onAnyAccount('account', $id) : ($belowV2->is('closed') ? null : $belowV2);
+        return $belowV2 === null || $belowV2->is(SharedAccounts::FROM_V1) ? $this->library->onAnyAccount('account', $id) : ($belowV2->is('closed') ? null : $belowV2);
     }
 
     /** Whether the platform rejected the account, so that nothing more is asked. */

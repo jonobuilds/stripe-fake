@@ -27,7 +27,7 @@ final class Events
         'tax.settings.updated', 'test_helpers.test_clock.advancing', 'test_helpers.test_clock.created', 'test_helpers.test_clock.deleted', 'test_helpers.test_clock.ready',
         'coupon.created', 'coupon.deleted', 'coupon.updated', 'customer.discount.created', 'customer.discount.deleted', 'customer.discount.updated', 'promotion_code.created', 'promotion_code.updated', 'tax_rate.created', 'tax_rate.updated',
         'charge.captured', 'charge.expired', 'charge.failed', 'charge.pending', 'charge.refund.updated', 'charge.refunded', 'charge.succeeded', 'charge.updated', 'customer.created', 'customer.deleted', 'customer.subscription.created', 'customer.subscription.deleted',
-        'customer.subscription.paused', 'customer.subscription.trial_will_end', 'customer.subscription.updated', 'customer.updated', 'invoice.created', 'invoice.deleted', 'invoice.finalized',
+        'customer.subscription.paused', 'customer.subscription.trial_will_end', 'customer.subscription.updated', 'customer.updated', 'invoice.created', 'invoice.deleted', 'invoice.finalization_failed', 'invoice.finalized',
         'invoice.marked_uncollectible', 'invoice.paid', 'invoice.payment_action_required', 'invoice.payment_failed', 'invoice.payment_succeeded', 'invoice.sent', 'invoice.upcoming', 'invoice.updated', 'invoice.voided', 'invoiceitem.created', 'invoiceitem.deleted',
         'payment_intent.amount_capturable_updated', 'payment_intent.canceled', 'payment_intent.created', 'payment_intent.partially_funded', 'payment_intent.payment_failed',
         'payment_intent.processing', 'payment_intent.requires_action', 'payment_intent.succeeded', 'payment_method.attached', 'payment_method.automatically_updated',
@@ -42,10 +42,10 @@ final class Events
         'person.created', 'person.deleted', 'person.updated', 'application_fee.created', 'application_fee.refund.updated', 'application_fee.refunded', 'payment.created', 'transfer.created', 'transfer.reversed', 'transfer.updated',
         'charge.dispute.closed', 'charge.dispute.created', 'charge.dispute.funds_reinstated', 'charge.dispute.funds_withdrawn', 'charge.dispute.updated', 'radar.early_fraud_warning.created', 'radar.early_fraud_warning.updated', 'review.closed', 'review.opened',
         'balance.available', 'balance_settings.updated', 'payout.canceled', 'payout.created', 'payout.failed', 'payout.paid', 'payout.reconciliation_completed', 'payout.updated', 'topup.canceled', 'topup.created', 'topup.failed', 'topup.succeeded',
-        'climate.order.canceled', 'climate.order.created', 'climate.order.delayed', 'climate.order.delivered', 'climate.order.product_substituted',
+        'climate.order.canceled', 'climate.order.created', 'climate.order.delayed', 'climate.order.delivered', 'climate.order.product_substituted', 'climate.product.created', 'climate.product.pricing_updated',
         'financial_connections.account.created', 'financial_connections.account.deactivated', 'financial_connections.account.disconnected', 'financial_connections.account.reactivated',
         'financial_connections.account.refreshed_balance', 'financial_connections.account.refreshed_ownership', 'financial_connections.account.refreshed_transactions',
-        'reporting.report_run.failed', 'reporting.report_run.succeeded', 'sigma.scheduled_query_run.created',
+        'reporting.report_run.failed', 'reporting.report_run.succeeded', 'reporting.report_type.updated', 'sigma.scheduled_query_run.created',
         'identity.verification_session.canceled', 'identity.verification_session.created', 'identity.verification_session.processing', 'identity.verification_session.redacted', 'identity.verification_session.requires_input', 'identity.verification_session.verified',
         'issuing_authorization.created', 'issuing_authorization.request', 'issuing_authorization.updated', 'issuing_card.created', 'issuing_card.updated', 'issuing_cardholder.created', 'issuing_cardholder.updated',
         'issuing_dispute.closed', 'issuing_dispute.created', 'issuing_dispute.funds_reinstated', 'issuing_dispute.submitted', 'issuing_dispute.updated', 'issuing_personalization_design.activated',
@@ -67,11 +67,17 @@ final class Events
     /** @var (Closure(PaymentIntent): void)|null What follows from a payment, such as the dispute of a test card. */
     public ?Closure $afterPayment = null;
 
+    /** @var (Closure(string, array<array-key, mixed>, string|null): void)|null Hears of what only has a thin event. */
+    public ?Closure $afterThin = null;
+
     /** @var (Closure(string): (Record|null))|null Finds a mandate on any account. */
     public ?Closure $findMandate = null;
 
     /** @var (Closure(Subscription): void)|null What else happens when a subscription begins, changes or ends. */
     public ?Closure $afterSubscription = null;
+
+    /** @var (Closure(string, Customer): void)|null What a change of a customer does to the account below /v2 that it is. */
+    public ?Closure $afterCustomer = null;
 
     /** @var list<Closure(): mixed> What happens to the money of a payment, once its own events were sent. */
     private array $following = [];
@@ -427,8 +433,19 @@ final class Events
         if ($object instanceof Subscription && $this->afterSubscription !== null) {
             ($this->afterSubscription)($object);
         }
+        if ($object instanceof Customer && $this->afterCustomer !== null) {
+            ($this->afterCustomer)($type, $object);
+        }
 
         return $event;
+    }
+
+    /** What only /v2 has an event for, such as payment_method.created. */
+    public function thin(string $type, PaymentMethod|InvoiceItem|Record $object): void
+    {
+        if ($this->afterThin !== null && $this->isListening()) {
+            ($this->afterThin)($type, $object->toArray($this->shown()), $object->account);
+        }
     }
 
     /**
