@@ -77,6 +77,9 @@ final class Server
     /** @var array<string, string> How the webhooks of what a button does arrive, by key. */
     private array $arrivals = [];
 
+    /** @var array<string, list<string>> What went wrong in the server itself, by API key. */
+    private array $faults = [];
+
     /** The key of the example, for who opens the panel without an application. The server itself is the application then. */
     private const EXAMPLE = 'sk_test_made_up_example';
 
@@ -227,6 +230,10 @@ final class Server
                 return $this->as($key, fn (StripeFake $fake): Answer => $fake->pages()->file($match[1], $request->headers['stripe-account'] ?? null));
             }
 
+            if ($request->method === 'POST' && $request->body !== '' && str_starts_with($path, '/v1/') && str_starts_with(strtolower($request->headers['content-type'] ?? ''), 'application/json')) {
+                return Answer::error(400, 'invalid_request_error', 'Invalid request (check that your POST content type is application/x-www-form-urlencoded). If you have any questions, we can help at https://support.stripe.com/.');
+            }
+
             Words::hear('');
             $answer = $this->as($key, fn (StripeFake $fake): Answer => $path === '/_fake'
                 ? Answer::json(200, ['result' => $this->callInTime($fake, json_decode($request->body, true, flags: JSON_THROW_ON_ERROR))])
@@ -246,16 +253,28 @@ final class Server
         } catch (StripeFakeException $problem) {
             return Answer::error(501, 'stripe_fake_error', $problem->getMessage());
         } catch (Throwable $bug) {
-            return Answer::error(500, 'stripe_fake_error', $bug::class.': '.$bug->getMessage().' in '.basename($bug->getFile()).':'.$bug->getLine());
+            // A step of the test that fails already fails the test.
+            return Answer::error(500, 'stripe_fake_error', $path === '/_fake' ? self::describe($bug) : $this->fault($key, $bug));
         }
+    }
+
+    private static function describe(Throwable $bug): string
+    {
+        return $bug::class.': '.$bug->getMessage().' in '.basename($bug->getFile()).':'.$bug->getLine();
+    }
+
+    /** An application can catch the answer to a request, so the test hears of it at its end too. */
+    private function fault(string $key, Throwable $bug): string
+    {
+        return $this->faults[$key][] = self::describe($bug);
     }
 
     /** @return list<string> What a test should fail on. */
     private function forget(string $key): array
     {
-        $problems = isset($this->fakes[$key]) ? $this->fakes[$key]->problems() : [];
+        $problems = [...isset($this->fakes[$key]) ? $this->fakes[$key]->problems() : [], ...array_map(fn (string $fault): string => "The server failed: {$fault}", $this->faults[$key] ?? [])];
         ($this->webhooks[$key] ?? null)?->forget();
-        unset($this->fakes[$key], $this->webhooks[$key], $this->alarms[$key], $this->deeds[$key], $this->asked[$key], $this->arrivals[$key], $this->resent[$key]);
+        unset($this->fakes[$key], $this->webhooks[$key], $this->alarms[$key], $this->deeds[$key], $this->asked[$key], $this->arrivals[$key], $this->resent[$key], $this->faults[$key]);
 
         return $problems;
     }
@@ -307,7 +326,7 @@ final class Server
             } catch (StripeFakeException|StripeError $refusal) {
                 $this->notes[$home] = [$refusal->getMessage(), true];
             } catch (Throwable $bug) {
-                $this->notes[$home] = [$bug::class.': '.$bug->getMessage().' in '.basename($bug->getFile()).':'.$bug->getLine(), true];
+                $this->notes[$home] = [self::describe($bug), true];
             }
 
             return Html::go($request->target);
@@ -534,7 +553,7 @@ final class Server
                         return $page === null ? $this->gone() : $page($request->method, $query, $request->params());
                     });
                 } catch (Throwable $bug) {
-                    return Html::say('stripe-fake has a problem', $bug::class.': '.$bug->getMessage().' in '.basename($bug->getFile()).':'.$bug->getLine(), status: 500);
+                    return Html::say('stripe-fake has a problem', $this->fault((string) $key, $bug), status: 500);
                 }
             }
         }
@@ -563,7 +582,7 @@ final class Server
         } catch (JsonException|StripeFakeException $problem) {
             return new Answer(200, json_encode(['error' => ['type' => 'api_error', 'code' => 'stripe_fake_problem', 'message' => $problem->getMessage()]], JSON_THROW_ON_ERROR), $headers);
         } catch (Throwable $bug) {
-            return new Answer(200, json_encode(['error' => ['type' => 'api_error', 'code' => 'stripe_fake_problem', 'message' => $bug::class.': '.$bug->getMessage().' in '.basename($bug->getFile()).':'.$bug->getLine()]], JSON_THROW_ON_ERROR), $headers);
+            return new Answer(200, json_encode(['error' => ['type' => 'api_error', 'code' => 'stripe_fake_problem', 'message' => isset($key) ? $this->fault($key, $bug) : self::describe($bug)]], JSON_THROW_ON_ERROR), $headers);
         }
     }
 
@@ -758,9 +777,33 @@ final class Server
             if ($method === null || ! $method->isPublic() || $method->isStatic() || $method->isConstructor() || str_contains((string) $method->getDocComment(), '@internal')) {
                 throw new StripeFakeException('There is no public method '.json_encode($name).' on '.get_debug_type($on).'.');
             }
+            $this->ensureCanBeSent($method, $step);
             $on = $method->invokeArgs($on, $step);
         }
 
         return $on;
+    }
+
+    /**
+     * A function is something that only a test in PHP can give, and a file belongs to the folder that the server was started in.
+     *
+     * @param  array<array-key, mixed>  $given
+     */
+    private function ensureCanBeSent(ReflectionMethod $method, array $given): void
+    {
+        foreach ($method->getParameters() as $place => $parameter) {
+            $value = $given[$parameter->getName()] ?? $given[$place] ?? null;
+            if (preg_match('/\\b(callable|Closure)\\b/', (string) $parameter->getType()) === 1 && ! is_bool($value) && ($value !== null || ! $parameter->allowsNull())) {
+                throw new StripeFakeException("{$method->getName()}() takes a function of PHP, so it cannot be used from the local server.");
+            }
+        }
+        $file = $method->getName() === 'hasCatalogue' ? $given['catalogue'] ?? $given[0] ?? null : null;
+        if (! is_string($file)) {
+            return;
+        }
+        $found = realpath($file);
+        if ($found !== false && (! str_starts_with($found, getcwd().DIRECTORY_SEPARATOR) || ! str_ends_with($found, '.json'))) {
+            throw new StripeFakeException('The server only reads a catalogue from a JSON file in the folder that it was started in. You can also send what is in the file.');
+        }
     }
 }

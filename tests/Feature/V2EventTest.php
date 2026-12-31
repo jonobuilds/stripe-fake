@@ -282,6 +282,18 @@ describe('event destinations', function () {
             ->and($got[0]['time'])->toBe(gmdate('Y-m-d\TH:i:s\Z', $got[0]['detail']['created']));
     });
 
+    it('keeps what a cloud has got when it asks for other events later', function () {
+        $id = ($this->make)(['type' => 'amazon_eventbridge', 'event_payload' => 'snapshot', 'enabled_events' => ['customer.created'], 'amazon_eventbridge' => ['aws_account_id' => '012345678910', 'aws_region' => 'us-east-1']])->id;
+        $this->fake->eventDestination($id)->connects();
+        customer();
+        stripe()->products->create(['name' => 'Pro']);
+        stripe()->v2->core->eventDestinations->update($id, ['enabled_events' => ['product.created']]);
+        customer();
+        stripe()->products->create(['name' => 'Pro']);
+
+        expect(array_column($this->fake->eventDestination($id)->received(), 'detail-type'))->toBe(['customer.created', 'product.created']);
+    });
+
     // https://docs.stripe.com/event-destinations/eventgrid
     it('hands events to Azure Event Grid once the topic is activated', function () {
         onlySince('2026-04-22');

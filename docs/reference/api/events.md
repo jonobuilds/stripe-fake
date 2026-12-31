@@ -80,7 +80,7 @@ $stripe->deliverWebhooks(fn ($webhook) => $this->call('POST', '/stripe/webhook',
 ```
 
 ```php [Signature]
-public function deliverWebhooks(callable $deliver, string $secret = 'whsec_test', array $types = ['*']): array
+public function deliverWebhooks(callable $deliver, string $secret = 'whsec_test', array $types = ['*'], ?bool $connect = false): array
 ```
 
 | Parameter | Meaning |
@@ -88,6 +88,7 @@ public function deliverWebhooks(callable $deliver, string $secret = 'whsec_test'
 | `$deliver` | Gets the [`SignedWebhook`](#signed-webhook) and the [`WebhookEvent`](#webhook-event) of each. |
 | `$secret` | The signing secret that your application checks with. |
 | `$types` | The types that your endpoint listens to, such as `['invoice.paid']`. All of them by default. |
+| `$connect` | `true` for an endpoint that listens to [connected accounts](/guide/connect#webhooks-of-connected-accounts), and `null` when one address serves both. By default only events of your own account are sent. <Badge type="info" text="Since 0.17.0" /> |
 
 When your route or an assertion throws, the next call begins with the same event again. Thin events are not among them. Automatic retries that your application turns on during a webhook [end with it](/guide/connection-problems#automatic-retries).
 

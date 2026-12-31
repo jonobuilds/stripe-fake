@@ -30,7 +30,7 @@ function toldOf(StripeFake $fake): array
         if (str_contains($event->type, 'install')) {
             $told[] = $event->type.' '.($event->account ?? 'own');
         }
-    });
+    }, connect: null);
 
     return $told;
 }

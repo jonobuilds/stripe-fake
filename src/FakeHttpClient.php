@@ -75,6 +75,46 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
         $this->routes = array_combine($patterns, array_values($routes));
     }
 
+    /**
+     * Answers that were never used although the application asked for nearly the same.
+     *
+     * @return list<string>
+     */
+    public function mistypedResponses(): array
+    {
+        $asked = array_map(fn (RecordedRequest $request): string => "{$request->method} {$request->path}", $this->requests);
+        $problems = [];
+        foreach (array_diff(array_keys($this->customResponses), $asked) as $unused) {
+            foreach (array_diff($asked, array_keys($this->customResponses)) as $request) {
+                if (self::isNearly($unused, $request)) {
+                    $problems[] = "respondTo() has an answer for {$unused}, which was never used. Your application asked for {$request}.";
+                    break;
+                }
+            }
+        }
+
+        return $problems;
+    }
+
+    /** Whether a word of the path has a letter or two more, less or different. IDs are never mistakes. */
+    private static function isNearly(string $answered, string $asked): bool
+    {
+        [$method, $path] = explode(' ', $answered, 2);
+        [$askedMethod, $askedPath] = explode(' ', $asked, 2);
+        [$words, $askedWords] = [explode('/', $path), explode('/', $askedPath)];
+        if ($method !== $askedMethod || count($words) !== count($askedWords)) {
+            return false;
+        }
+        foreach ($words as $place => $word) {
+            $other = $askedWords[$place];
+            if ($word !== $other && (preg_match('/^[a-z_]{5,} [a-z_]{5,}$/', "{$word} {$other}") !== 1 || levenshtein($word, $other) > 2)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     public function respondTo(string $method, string $path, Response $response): void
     {
         $this->customResponses[strtoupper($method).' '.$path] = $response;

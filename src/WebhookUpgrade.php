@@ -27,7 +27,7 @@ final readonly class WebhookUpgrade implements JsonSerializable
      * @param  int  $missed  How many events there were before the test asked for this.
      * @param  Closure(): list<WebhookEvent>  $events
      */
-    public function __construct(private string $version, private array $types, private int $missed, private Closure $events) {}
+    public function __construct(private string $version, private array $types, private int $missed, private bool $isBegun, private Closure $events) {}
 
     /**
      * The fields that are gone, those with a value first.
@@ -122,7 +122,8 @@ final readonly class WebhookUpgrade implements JsonSerializable
      */
     public function jsonSerialize(): array
     {
-        $events = $this->events();
+        // The first call only begins to compare. After that, nothing to compare must not look like nothing lost.
+        $events = $this->isBegun ? $this->compared() : $this->events();
 
         return [
             'version' => $this->version,

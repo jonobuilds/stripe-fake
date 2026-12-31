@@ -11,6 +11,9 @@ namespace JonoBuilds\StripeFake\Server;
  */
 final class Loop
 {
+    /** PHP can wait for about 1,000 connections at once, and those that carry webhooks count too. */
+    private const MOST_CONNECTIONS = 800;
+
     /** @var array<int, resource> */
     private array $connections = [];
 
@@ -44,7 +47,7 @@ final class Loop
                 continue;
             }
 
-            $readable = [$this->listener, ...($this->parent === null ? [] : [$this->parent]), ...array_values(array_diff_key($this->connections, $this->leaving)), ...$this->courier->reading()];
+            $readable = [...($this->hasRoom() ? [$this->listener] : []), ...($this->parent === null ? [] : [$this->parent]), ...array_values(array_diff_key($this->connections, $this->leaving)), ...$this->courier->reading()];
             $writable = [...$this->courier->writing(), ...array_values(array_intersect_key($this->connections, $this->leaving))];
             $failed = $writable; // Windows says so here when a connection was refused.
             $answering = $this->courier->patience();
@@ -79,10 +82,31 @@ final class Loop
         }
     }
 
+    /** A program can leave connections open that it no longer uses. The one that was quiet for the longest makes room for a new one. */
+    private function hasRoom(): bool
+    {
+        return count($this->connections) < self::MOST_CONNECTIONS || $this->makeRoom();
+    }
+
+    private function makeRoom(): bool
+    {
+        foreach (array_keys($this->connections) as $id) {
+            if ($this->buffers[$id] === '' && ! isset($this->waiting[$id]) && ! isset($this->leaving[$id])) {
+                $this->close($id);
+
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private function accept(): void
     {
         $new = @stream_socket_accept($this->listener, 0);
-        if ($new !== false) {
+        if ($new === false) {
+            $this->makeRoom(); // Some computers allow only 256 at once.
+        } else {
             stream_set_blocking($new, false);
             $this->connections[(int) $new] = $new;
             $this->buffers[(int) $new] = '';
@@ -100,6 +124,8 @@ final class Loop
             return;
         }
         $this->buffers[$id] .= $read;
+        unset($this->connections[$id]);
+        $this->connections[$id] = $socket; // The last one is the one that was used last.
         $this->answer($id);
         // https://datatracker.ietf.org/doc/html/rfc9110#name-expect
         if (isset($this->connections[$id]) && ! isset($this->waiting[$id]) && ! isset($this->leaving[$id]) && ! isset($this->told[$id]) && Request::waits($this->buffers[$id])) {

@@ -32,7 +32,8 @@ final class StripeFake
     private static ?self $installed = null;
 
     /** How many events deliverWebhooks() has gone through. */
-    private int $delivered = 0;
+    /** @var array{int, int} How many events your own endpoint has had, and one for connected accounts. */
+    private array $delivered = [0, 0];
 
     private bool $isDelivering = false;
 
@@ -507,6 +508,7 @@ final class StripeFake
     {
         return [
             ...$this->client->problems,
+            ...$this->client->mistypedResponses(),
             ...$this->requestFailures->unused(),
             ...$this->paymentIntents->confirmations->unused(),
             ...$this->paymentIntents->captures->unused(),
@@ -689,7 +691,11 @@ final class StripeFake
         if (preg_match('/^(sk|rk)_test_\S/', $secretKey) !== 1) {
             throw new StripeFakeException('accountWithKey() takes the secret key of the other account, such as sk_test_second.');
         }
-        $other = $first->others[$secretKey] ?? self::make(null, null, calendar: $first->calendar);
+        $other = $first->others[$secretKey] ?? null;
+        if ($other === null) {
+            $other = self::make(null, null, calendar: $first->calendar);
+            $other->arrivals->follow($first->arrivals);
+        }
         $first->others[$secretKey] = $other;
         $first->client->others[$secretKey] = $other->client;
 
@@ -1800,10 +1806,13 @@ final class StripeFake
      * @param  callable(SignedWebhook, WebhookEvent): mixed  $deliver  Sends one to your application.
      * @param  string  $secret  The signing secret that your application checks with.
      * @param  list<string>  $types  Those that your endpoint listens to, such as 'invoice.paid'. All of them when it is ['*'].
+     * @param  bool|null  $connect  Stripe sends the events of connected accounts only to an endpoint made for them, and no others to that one. True
+     *                              when yours is such an endpoint, and null when you have one of each at the same address.
      * @return list<WebhookEvent> The delivered ones.
      */
-    public function deliverWebhooks(callable $deliver, #[SensitiveParameter] string $secret = 'whsec_test', array $types = ['*']): array
+    public function deliverWebhooks(callable $deliver, #[SensitiveParameter] string $secret = 'whsec_test', array $types = ['*'], ?bool $connect = false): array
     {
+        $this->events->ensureAreTypes($types);
         $this->catchUp();
         if ($this->isDelivering) {
             return []; // The call that is going on does it.
@@ -1816,7 +1825,7 @@ final class StripeFake
         $done = $failed = [];
         try {
             while (true) {
-                $new = $this->nextWebhooks($types);
+                $new = $this->nextWebhooks($types, $connect);
                 if ($new === [] && $failed === []) {
                     return $done;
                 }
@@ -1844,7 +1853,7 @@ final class StripeFake
                 }
             }
         } catch (Throwable $refusal) {
-            $this->delivered = $this->arrivals->are('in_order') ? $this->delivered - 1 : $start;
+            $this->delivered = $this->arrivals->are('in_order') && isset($event) ? $this->before($event) : $start;
 
             throw $refusal;
         } finally {
@@ -1874,6 +1883,9 @@ final class StripeFake
     public function webhooksArrive(string $how, int $seed = 1): void
     {
         $this->arrivals->change($how, $seed);
+        foreach ($this->others as $other) {
+            $other->arrivals->follow($this->arrivals);
+        }
     }
 
     /**
@@ -1900,17 +1912,31 @@ final class StripeFake
      * @param  list<string>  $types
      * @return list<WebhookEvent>
      */
-    private function nextWebhooks(array $types): array
+    private function nextWebhooks(array $types, ?bool $connect): array
     {
         $new = [];
-        while ($this->delivered < count($this->events->sent) && ($new === [] || ! $this->arrivals->are('in_order'))) {
-            $event = $this->events->sent[$this->delivered++];
-            if (in_array('*', $types, true) || in_array($event->type, $types, true)) {
-                $new[] = $event;
+        $from = $connect === null ? min($this->delivered) : $this->delivered[(int) $connect];
+        for ($place = $from; $place < count($this->events->sent) && ($new === [] || ! $this->arrivals->are('in_order')); $place++) {
+            $event = $this->events->sent[$place];
+            $isConnect = (int) ($event->account !== null);
+            foreach ($connect === null ? [0, 1] : [(int) $connect] as $endpoint) {
+                $isNew = $place >= $this->delivered[$endpoint];
+                $this->delivered[$endpoint] = max($this->delivered[$endpoint], $place + 1);
+                if ($endpoint === $isConnect && $isNew && (in_array('*', $types, true) || in_array($event->type, $types, true))) {
+                    $new[] = $event;
+                }
             }
         }
 
         return $new;
+    }
+
+    /** @return array{int, int} So that the next call begins with this event again. */
+    private function before(WebhookEvent $event): array
+    {
+        $place = (int) array_search($event, $this->events->sent, true);
+
+        return [min($this->delivered[0], $place), min($this->delivered[1], $place)];
     }
 
     /** @param  callable(SignedWebhook, WebhookEvent): mixed  $deliver */
@@ -1974,9 +2000,11 @@ final class StripeFake
     {
         self::ensureEventsHave($version);
         $this->catchUp();
+        $this->events->ensureAreTypes($types);
+        $isBegun = isset($this->events->compared[$version]);
         $before = $this->events->compared[$version] ??= count($this->events->sent);
 
-        return new WebhookUpgrade($version, $types, $before, function () use ($before): array {
+        return new WebhookUpgrade($version, $types, $before, $isBegun, function () use ($before): array {
             $this->catchUp();
 
             return array_slice($this->events->sent, $before);
@@ -2059,7 +2087,10 @@ final class StripeFake
      */
     public function respondTo(string $method, string $path, array $body, int $status = 200): void
     {
-        if (preg_match('#^/[^?\s]+$#', $path) !== 1) {
+        if (! in_array(strtoupper($method), ['GET', 'POST', 'DELETE'], true)) {
+            throw new StripeFakeException("'{$method}' would never match. Stripe has GET, POST and DELETE.");
+        }
+        if (preg_match('#^/(v\d+|oauth)(/[^/?\s]+)+$#', $path) !== 1) {
             throw new StripeFakeException("'{$path}' would never match. Give the path alone, such as '/v1/coupons', without a host or query string.");
         }
 
@@ -2070,6 +2101,18 @@ final class StripeFake
     public function requests(): array
     {
         return $this->client->requests;
+    }
+
+    /**
+     * Also those with the keys of accountWithKey().
+     *
+     * @internal
+     *
+     * @return list<RecordedRequest>
+     */
+    public function requestsOfAllAccounts(): array
+    {
+        return [...$this->requests(), ...array_merge(...array_map(fn (self $other): array => $other->requestsOfAllAccounts(), array_values($this->others)))];
     }
 
     /** @return list<Capture> Every time money was taken on any account, including automatic captures. */
@@ -2138,6 +2181,10 @@ final class StripeFake
      */
     private function of(array $movements, ?string $account): array
     {
+        if ($account !== null && preg_match('/^acct_\w+$/', $account) !== 1) {
+            throw new StripeFakeException("'{$account}' is not the ID of an account. Give one such as acct_123, or null for your own.");
+        }
+
         return array_values(array_filter($movements, fn (Capture|RefundRecord $movement): bool => $movement->account === $account));
     }
 
@@ -2146,6 +2193,9 @@ final class StripeFake
     {
         if (preg_match('/^[a-z]{3}$/', $currency) !== 1) {
             throw new StripeFakeException("'{$currency}' is not a currency as Stripe writes it. Use lowercase, such as 'gbp'.");
+        }
+        if (! ChargeLimits::isCurrency($currency)) {
+            throw new StripeFakeException("Stripe has no currency '{$currency}'.");
         }
 
         return array_sum(array_map(

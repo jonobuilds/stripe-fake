@@ -28,6 +28,8 @@ final class Arrivals
 
     private string $how = 'in_order';
 
+    private int $seed = 1;
+
     private Randomizer $dice;
 
     public function __construct(public readonly Interruption $interruption)
@@ -42,7 +44,14 @@ final class Arrivals
             throw new StripeFakeException("Webhooks cannot arrive as '{$how}'. Choose one of these: ".implode(', ', $all).'.');
         }
         $this->how = $how;
+        $this->seed = $seed;
         $this->dice = new Randomizer(new Mt19937($seed));
+    }
+
+    /** For another account of the same application. */
+    public function follow(self $first): void
+    {
+        $this->change($first->how, $first->seed);
     }
 
     public function are(string $how): bool

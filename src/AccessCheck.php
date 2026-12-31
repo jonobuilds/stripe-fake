@@ -32,6 +32,9 @@ final readonly class AccessCheck
      */
     public function run(?array $stories): array
     {
+        if ($stories === []) {
+            throw new StripeFakeException('checkAccess() got no stories, so it would check nothing. Leave the stories out for all of them, or choose from: '.implode(', ', AccessStory::ALL).'.');
+        }
         $steps = [];
         $subscription = null;
         if ($stories === null) {

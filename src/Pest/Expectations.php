@@ -108,7 +108,7 @@ final class Expectations
     {
         $sent = array_map(
             fn (RecordedRequest $request): string => "{$request->method} {$request->path}",
-            self::fake($value)->requests(),
+            self::fake($value)->requestsOfAllAccounts(),
         );
 
         Assert::assertSame([], $sent, 'Expected no requests to Stripe, but these were made: '.implode(', ', $sent));

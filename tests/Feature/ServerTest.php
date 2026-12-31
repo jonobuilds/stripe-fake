@@ -436,3 +436,44 @@ it('loses the answer to a request that stripe-node sends again by itself', funct
         ->and(callFake($server, [['timesCaptured']]))->toBe(1)
         ->and(askServer($server, 'DELETE', '/_fake')->body->problems)->toBe([]);
 })->with(['once' => [[], 2], 'three times' => [[3], 4]]);
+
+it('takes no function from a program, and no file from another folder', function (array $step, string $message) {
+    expect(askServer(new Server, 'POST', '/_fake', (string) json_encode([$step]))->body->error->message)->toContain($message);
+})->with([
+    'a function for the time' => [['timeFollows', 'time'], 'takes a function of PHP'],
+    'a function for webhooks' => [['deliverWebhooks', 'strtoupper'], 'takes a function of PHP'],
+    'a function by its name' => [['deliverWebhooks', ['DateTime', 'createFromFormat']], 'takes a function of PHP'],
+    'a function for purchases' => [['asksAboutPurchases', 'time'], 'takes a function of PHP'],
+    'a file of the computer' => [['hasCatalogue', '/etc/hostname'], 'only reads a catalogue from a JSON file in the folder'],
+    'a file of the folder that is no catalogue' => [['hasCatalogue', 'README.md'], 'only reads a catalogue from a JSON file in the folder'],
+]);
+
+// Checked in Stripe test mode on 2026-12-31.
+it('refuses JSON below /v1', function () {
+    $answer = askServer(new Server, 'POST', '/v1/customers', '{"metadata": {"a": "b"}}', type: 'application/json');
+
+    expect($answer->status)->toBe(400)->and($answer->body->error->message)->toContain('check that your POST content type is application');
+});
+
+it('fails the test when the server itself failed', function () {
+    $server = new Server;
+    (fn () => $this->fault('sk_test_one', new TypeError('Oops')))->call($server);
+
+    expect(askServer($server, 'DELETE', '/_fake')->body->problems[0])->toStartWith('The server failed: TypeError: Oops')
+        ->and(askServer($server, 'DELETE', '/_fake')->body->problems)->toBe([]);
+});
+
+it('goes on when programs leave more connections open than PHP can wait for', function () {
+    $server = proc_open([PHP_BINARY, 'bin/stripe-fake', '--port=0'], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    preg_match('#127\.0\.0\.1:\d+#', (string) fgets($pipes[1]), $match);
+    $open = [];
+    for ($count = 0; $count < 820; $count++) {
+        $open[] = stream_socket_client("tcp://{$match[0]}", timeout: 5);
+    }
+    fwrite(end($open), "GET /_fake/health HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    stream_set_timeout(end($open), 5);
+    $answer = fgets(end($open));
+    proc_terminate($server);
+
+    expect($answer)->toStartWith('HTTP/1.1 200');
+});
