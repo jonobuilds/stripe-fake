@@ -10,7 +10,7 @@ Read this page before you rely on a passing test. It has two parts: what the fak
 
 [Supported endpoints](/reference/endpoints) lists everything that works.
 
-The fake fails the test when your code uses an endpoint or parameter that it does not support. The lists below name the gaps inside the areas that it does support.
+The fake fails the test when your code uses an endpoint or parameter that it does not support. The lists below name the known gaps inside the areas that it does support. They don't name every parameter: when the fake lacks one, the failed test names it.
 
 ### Payments
 
@@ -74,6 +74,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 ### Connected accounts and payouts
 
 - Payouts below `/v2` to an account of your own, to crypto wallets and by Pix, and the `receipt_url` of a payout. Stripe has them only in its preview versions of the API, which the released stripe-php does not send.
+- Which hours and time zones Stripe allows as the `start_of_day` of the balance settings. That depends on the country of your account, and accounts in some countries can't set it at all. The fake takes any.
 - Payouts to bank accounts in other countries that are not [Stripe's test accounts](https://docs.stripe.com/global-payouts/testing), in another currency than that of the country, or below its minimum, and outbound payments from Great Britain to another country. Stripe does not document how it refuses them, so the test stops. For the last one, use a payout intent.
 
 ### Time and delays

@@ -385,7 +385,9 @@ final class Checkout implements Deadlines, Endpoints
             'automatic_tax' => AutomaticTax::show($cart->basket->automaticTax),
             'client_secret' => $isInside ? "{$id}_secret_".bin2hex(random_bytes(12)) : null,
             'currency' => $cart->basket->currency() === '' ? $given['currency'] ?? null : $cart->basket->currency(),
-            'custom_fields' => self::fields($given),
+            'branding_settings' => PageSettings::branding($given['branding_settings'] ?? null, $page),
+            'consent_collection' => PageSettings::consent($given['consent_collection'] ?? null),
+            'custom_fields' => PageSettings::fields($given['custom_fields'] ?? null, ['value' => null]),
             'custom_text' => (is_array($given['custom_text'] ?? null) ? $given['custom_text'] : []) + ['submit' => null],
             'customer_creation' => $customer === null ? $creation : null,
             'customer_details' => $email === null && $customer === null ? null : ['email' => $email, 'tax_exempt' => $mode === 'setup' ? null : $customer->taxExempt ?? 'none'],
@@ -393,6 +395,7 @@ final class Checkout implements Deadlines, Endpoints
             'expires_at' => $given['expires_at'] ?? Clock::now() + self::DAY,
             'invoice_creation' => $mode !== 'payment' ? null : self::invoiceCreation($cart),
             'metadata' => $given['metadata'] ?? [],
+            ...(isset($given['name_collection']) ? ['name_collection' => PageSettings::names($given['name_collection'])] : []),
             'payment_method_collection' => $given['payment_method_collection'] ?? ($mode === 'payment' ? 'if_required' : 'always'),
             'payment_method_options' => CheckoutCard::shown($given),
             'payment_method_types' => $given['payment_method_types'] ?? ['card'],
@@ -402,27 +405,11 @@ final class Checkout implements Deadlines, Endpoints
             'url' => $isInside ? null : "https://checkout.stripe.com/c/pay/{$id}",
             ...($isInside ? ['redirect_on_completion' => $given['redirect_on_completion'] ?? 'always'] : []),
             ...($mode !== 'setup' && ($customer !== null || $creation === 'always') ? ['saved_payment_method_options' => (is_array($given['saved_payment_method_options'] ?? null) ? $given['saved_payment_method_options'] : []) + ['allow_redisplay_filters' => ['always'], 'payment_method_remove' => 'disabled']] : []),
-            ...(is_array($given['tax_id_collection'] ?? null) ? ['tax_id_collection' => $given['tax_id_collection'] + ['required' => 'never']] : []),
+            ...(is_array($given['tax_id_collection'] ?? null) && $given['tax_id_collection']['enabled'] === true ? ['tax_id_collection' => $given['tax_id_collection'] + ['required' => 'never']] : []),
             ...(is_array($given['after_expiration'] ?? null) && is_array($given['after_expiration']['recovery'] ?? null)
                 ? ['after_expiration' => ['recovery' => $given['after_expiration']['recovery'] + ['allow_promotion_codes' => false]]]
                 : []),
         ];
-    }
-
-    /**
-     * @param  array<string, mixed>  $given
-     * @return list<array<array-key, mixed>>
-     */
-    private static function fields(array $given): array
-    {
-        $fields = [];
-        foreach (is_array($given['custom_fields'] ?? null) ? $given['custom_fields'] : [] as $field) {
-            $field = is_array($field) ? $field : [];
-            $type = is_string($field['type'] ?? null) ? $field['type'] : 'text';
-            $fields[] = [...$field, 'optional' => $field['optional'] ?? false, $type => ['value' => null] + (is_array($field[$type] ?? null) ? $field[$type] : [])];
-        }
-
-        return $fields;
     }
 
     /** @return array<string, mixed> */
@@ -677,11 +664,30 @@ final class Checkout implements Deadlines, Endpoints
             }
         }
         $this->events->record('checkout.session.completed', $session);
+        $this->countForLink($session);
         $invoice = $cart->subscription?->latestInvoice;
         if ($invoice?->isAwaited === true && ! $invoice->isAttempted) { // Checked in Stripe test mode on 2026-12-29.
             $before = clone $invoice;
             $invoice->isAttempted = true;
             $this->events->changed('invoice.updated', $before, $invoice);
+        }
+    }
+
+    /** A payment link with a limit counts its sessions, and the last one switches it off. Checked in Stripe test mode on 2026-12-30. */
+    private function countForLink(Record $session): void
+    {
+        $link = $this->library->record('payment_link', $session->text('payment_link') ?? '', $session->account);
+        $sessions = $link?->map('restrictions')['completed_sessions'] ?? null;
+        if ($link === null || ! is_array($sessions)) {
+            return;
+        }
+        $before = clone $link;
+        $count = (is_int($sessions['count'] ?? null) ? $sessions['count'] : 0) + 1;
+        $link->values['restrictions'] = ['completed_sessions' => ['count' => $count] + $sessions];
+        if ($count >= $sessions['limit']) {
+            $before->values['restrictions'] = $link->values['restrictions']; // Stripe only says that it is not active any more.
+            $link->values['active'] = false;
+            $this->events->changed('payment_link.updated', $before, $link);
         }
     }
 
