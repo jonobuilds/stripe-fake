@@ -452,10 +452,10 @@ final class TestCards
             // Also without a customer. Checked in Stripe test mode on 2026-12-28.
             self::DECLINE_WHEN_ATTACHED => new PlannedOutcome(Outcome::Declines, 'generic_decline'),
             // Stripe's two tables disagree about on-session payments after a setup. They ask again. Checked in Stripe test mode on 2026-12-30.
-            self::AUTHENTICATE_UNLESS_SET_UP => new PlannedOutcome($card->setUpFor === 'off_session' && $isOffSession ? Outcome::Succeeds : Outcome::RequiresAction),
+            self::AUTHENTICATE_UNLESS_SET_UP => new PlannedOutcome($card->isSetUp() && $isOffSession ? Outcome::Succeeds : Outcome::RequiresAction),
             default => match (true) {
                 self::rule($card->testCard) !== null => new PlannedOutcome(Outcome::Declines, 'fraudulent'),
-                self::asks($card->testCard) && $card->setUpFor === 'off_session' && $isOffSession && ! self::isIndian($card->testCard) => self::declineAfterwards($card->testCard) === null ? new PlannedOutcome(Outcome::Succeeds) : new PlannedOutcome(Outcome::Declines, self::declineAfterwards($card->testCard)),
+                self::asks($card->testCard) && $card->isSetUp() && $isOffSession && ! self::isIndian($card->testCard) => self::declineAfterwards($card->testCard) === null ? new PlannedOutcome(Outcome::Succeeds) : new PlannedOutcome(Outcome::Declines, self::declineAfterwards($card->testCard)),
                 self::asks($card->testCard) => new PlannedOutcome(Outcome::RequiresAction),
                 default => self::ordinary($card),
             },

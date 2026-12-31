@@ -122,6 +122,8 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | --- | --- |
 | [`connectAccount()`](./connect#connect-account) | A connected account that is ready before the test. |
 | [`connectedAccount()`](./connect#connected-account) | The owner of an account finishes onboarding or disconnects. |
+| [`agreeToConnect()`](./connect#agree-to-connect) and [`refuseToConnect()`](./connect#refuse-to-connect) | The owner of an account opens your link to connect it, or to install your app. |
+| [`hasApp()`](./connect#has-app) and [`app()`](./connect#app) | A Stripe App, and what the people who install it do. |
 | [`hasFinancialAccount()`](./v2#has-financial-account) | A financial account to pay other people from. |
 | [`hasExchangeRate()`](./v2#has-exchange-rate) | The rate for payouts and purchases that change the currency. |
 | [`hasPayoutFee()`](./v2#has-payout-fee) | What Stripe charges for a payout. |

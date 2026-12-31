@@ -91,9 +91,26 @@ final readonly class CashBalances implements Endpoints
 
     public function available(PaymentIntent $payment): int
     {
-        $available = $this->of((string) $payment->customer, $payment->account)->map('available')[$payment->currency] ?? 0;
+        return $this->holds((string) $payment->customer, $payment->account, $payment->currency);
+    }
+
+    /** What a customer has left with you in a currency. */
+    public function holds(string $customer, ?string $account, string $currency): int
+    {
+        $available = $this->of($customer, $account)->map('available')[$currency] ?? 0;
 
         return is_int($available) ? $available : 0;
+    }
+
+    /**
+     * Money goes back to the customer, or stays after all.
+     *
+     * @link https://docs.stripe.com/payments/customer-balance#types
+     */
+    public function return(Record $refund, bool $isUndone = false): void
+    {
+        $amount = $refund->number('amount');
+        $this->move((string) $refund->text('customer'), $refund->account, (string) $refund->text('currency'), $isUndone ? $amount : -$amount, $isUndone ? 'return_canceled' : 'return_initiated');
     }
 
     public function hasMoney(string $customer, ?string $account): bool
@@ -202,8 +219,8 @@ final readonly class CashBalances implements Endpoints
         return new Response(200, $movement->toArray($version));
     }
 
-    /** @param  array<string, mixed>  $details */
-    private function move(string $customer, ?string $account, string $currency, int $amount, string $type, array $details): Record
+    /** @param  array<string, mixed>|null  $details */
+    private function move(string $customer, ?string $account, string $currency, int $amount, string $type, ?array $details = null): Record
     {
         $balance = $this->of($customer, $account);
         $available = array_filter($balance->map('available'), is_int(...));
@@ -213,7 +230,7 @@ final readonly class CashBalances implements Endpoints
             'currency' => $currency,
             'customer' => $customer,
             'ending_balance' => $available[$currency],
-            $type => $details,
+            ...($details === null ? [] : [$type => $details]),
             'net_amount' => $amount,
             'type' => $type,
         ]));

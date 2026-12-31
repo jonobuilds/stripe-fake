@@ -37,7 +37,7 @@ final class Refund
     private const ASKS_CUSTOMER = ['boleto', 'konbini', 'promptpay', PaymentTypes::CASH];
 
     /** How long the customer has to answer. Stripe shows the time and does not document how it is chosen. */
-    private const TIME_TO_ANSWER = 45 * 24 * 60 * 60;
+    public const TIME_TO_ANSWER = 45 * 24 * 60 * 60;
 
     public readonly string $balanceTransaction;
 
@@ -101,6 +101,22 @@ final class Refund
     public static function asksCustomer(string $type): bool
     {
         return in_array($type, self::ASKS_CUSTOMER, true);
+    }
+
+    /**
+     * What the refund waits for.
+     *
+     * @return array<string, mixed>
+     */
+    public static function asksByEmail(?string $email, int $at): array
+    {
+        return [
+            'display_details' => [
+                'email_sent' => ['email_sent_at' => $at, 'email_sent_to' => $email],
+                'expires_at' => $at + self::TIME_TO_ANSWER,
+            ],
+            'type' => 'display_details',
+        ];
     }
 
     /** Whether the money went back to the customer, or is on its way. */
@@ -171,13 +187,7 @@ final class Refund
             'transfer_reversal' => $this->transferReversal,
             ...($this->failure ?? []),
             ...($this->status === 'pending' ? ['pending_reason' => $this->pendingReason()] : []),
-            ...($this->status === 'requires_action' ? ['next_action' => [
-                'display_details' => [
-                    'email_sent' => ['email_sent_at' => $this->created, 'email_sent_to' => $this->askedAt],
-                    'expires_at' => $this->created + self::TIME_TO_ANSWER,
-                ],
-                'type' => 'display_details',
-            ]] : []),
+            ...($this->status === 'requires_action' ? ['next_action' => self::asksByEmail($this->askedAt, $this->created)] : []),
             'application' => $this->payment->application(),
             // Only the refund of a card names them. Checked in Stripe test mode on 2026-12-29.
             'customer' => $this->isByCard() ? $this->payment->customer : null,

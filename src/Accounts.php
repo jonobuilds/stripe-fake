@@ -70,10 +70,13 @@ final class Accounts implements Endpoints
 
     private readonly Persons $persons;
 
-    public function __construct(private readonly Library $library, private readonly Events $events)
+    private readonly IdentityDocuments $documents;
+
+    public function __construct(private readonly Library $library, private readonly Events $events, Files $files)
     {
+        $this->documents = new IdentityDocuments($library, $files);
         $this->banks = new ExternalAccounts($library, $events, $this);
-        $this->persons = new Persons($library, $events, $this);
+        $this->persons = new Persons($library, $events, $this, $this->documents);
     }
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -102,7 +105,7 @@ final class Accounts implements Endpoints
     }
 
     /** An account that exists already and can take payments, as if your platform had made it before the test. */
-    public function connect(?string $id, string $country): Record
+    public function connect(?string $id, string $country, string $type = 'express', ?string $email = null): Record
     {
         if ($id !== null && preg_match('/^acct_\w+$/', $id) !== 1) {
             throw new StripeFakeException("'{$id}' is not the ID of a connected account. It has to begin with acct_.");
@@ -110,7 +113,8 @@ final class Accounts implements Endpoints
         if ($id !== null && $this->library->onAnyAccount('account', $id) !== null) {
             throw new StripeFakeException("The connected account {$id} exists already.");
         }
-        $account = $this->make(['type' => 'express', 'country' => $country], $id);
+        $account = $this->make(['type' => $type, 'country' => $country], $id);
+        $account->values['email'] = $email;
         foreach (['card_payments', 'transfers'] as $name) {
             $this->library->add($this->unrequested($account, $name))->values = ['requested' => true, 'requested_at' => Clock::now()] + $this->unrequested($account, $name)->values;
         }
@@ -219,10 +223,54 @@ final class Accounts implements Endpoints
             throw StripeError::rule('An account takes type or controller, not both.', 'type');
         }
         $account = $this->make($given);
-        $this->change($account, $given, $bank, $request, $version);
+        try {
+            $this->change($account, $given, $bank, $request, $version);
+        } catch (StripeError $refusal) {
+            $this->library->forget($account);
+
+            throw $refusal;
+        }
+        $this->authorized($account);
         $this->share($account);
 
         return new Response(200, $account->toArray($version));
+    }
+
+    /**
+     * Stripe says it of every account that your platform makes or connects. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @param  string|null  $client  The one that a link to connect the account named.
+     */
+    private function authorized(Record $account, ?string $client = null): void
+    {
+        if ($client !== null) {
+            $account->values['client'] = $client;
+        }
+        $this->events->record('account.application.authorized', self::application($account));
+    }
+
+    private static function application(Record $account, ?string $client = null): Record
+    {
+        return new Record('application', $client ?? $account->text('client') ?? self::APPLICATION, $account->id, ['name' => null]);
+    }
+
+    /**
+     * The owner of an account that exists already lets your platform use it.
+     *
+     * @param  Record  $code  With what they agreed to.
+     * @return string The ID of the account.
+     */
+    public function agree(Record $code): string
+    {
+        $id = $code->text('account');
+        $account = $id === null ? null : $this->library->onAnyAccount('account', $id);
+        if ($account !== null) {
+            return $account->id; // It is connected already.
+        }
+        $account = $this->connect($id, $code->text('country') ?? 'US', $code->text('type') ?? 'standard', $code->text('email'));
+        $this->authorized($account, $code->text('client_id'));
+
+        return $account->id;
     }
 
     /** @link https://docs.stripe.com/api/accounts/update */
@@ -259,7 +307,7 @@ final class Accounts implements Endpoints
     }
 
     /** Your platform cannot use the account any more. */
-    public function disconnect(Record $account): WebhookEvent
+    public function disconnect(Record $account, ?string $client = null): WebhookEvent
     {
         $belowV2 = $this->library->onAnyAccount(CoreAccounts::KIND, $account->id);
         if ($belowV2 !== null && ! $belowV2->is('closed')) {
@@ -270,7 +318,7 @@ final class Accounts implements Endpoints
         }
         $this->library->forget($account);
 
-        return $this->events->record('account.application.deauthorized', new Record('application', self::APPLICATION, $account->id, ['name' => 'Stripe fake']));
+        return $this->events->record('account.application.deauthorized', self::application($account, $client));
     }
 
     /** @link https://docs.stripe.com/api/accounts/retrieve Your own account, or the one that the request is made for. */
@@ -325,10 +373,8 @@ final class Accounts implements Endpoints
     private function read(RecordedRequest $request, ApiVersion $version, string $endpoint): array
     {
         $given = Input::read($request->without('external_account'), $version, $endpoint);
-        foreach (['bank_account', 'documents'] as $name) {
-            if (isset($given[$name])) {
-                throw UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter");
-            }
+        if (isset($given['bank_account'])) {
+            throw UnsupportedRequest::detail($request->method, $request->path, 'the bank_account parameter');
         }
 
         return [DetailTokens::spend($this->library, 'account', $given, $request), $request->params['external_account'] ?? null];
@@ -343,7 +389,7 @@ final class Accounts implements Endpoints
         $account->values = $this->fields($country, $type);
         $account->values['metadata'] = [];
         $account->values['has_no_country'] = ! isset($given['country']);
-        $account->values['external_accounts'] = new Contents(fn (): array => $this->library->records('bank_account', $account->id), self::PATH."/{$account->id}/external_accounts");
+        $account->values['external_accounts'] = new Contents(fn (): array => ExternalAccounts::listed($this->library, $account->id), self::PATH."/{$account->id}/external_accounts");
         $controller = is_array($given['controller'] ?? null) ? $given['controller'] : [];
         $account->values['controller'] = [
             ...(self::CONTROLLERS[$type] ?? array_replace(self::CONTROLLERS['standard'], $controller)),
@@ -391,6 +437,19 @@ final class Accounts implements Endpoints
     /** @param  array<string, mixed>  $given */
     private function change(Record $account, array $given, mixed $bank, RecordedRequest $request, ApiVersion $version): void
     {
+        foreach (array_keys(array_intersect_key($given, ['individual' => 1, 'company' => 1])) as $of) {
+            if (! isset($given['business_type']) && $account->text('business_type') === null) { // Checked in Stripe test mode on 2026-12-30.
+                throw StripeError::rule('Send the business_type together with individual or company, because the account has none yet.', $of);
+            }
+        }
+        // First, because a wrong file leaves everything as it was.
+        foreach (['individual', 'company'] as $of) {
+            if (is_array($given[$of] ?? null)) {
+                $given[$of] = $this->documents->place($account, $given[$of], $of, $request, $of === 'company' ? null : $this->persons->representative($account));
+            }
+        }
+        $this->documents->place($account, array_intersect_key($given, ['documents' => 1]), '', $request);
+        unset($given['documents']);
         foreach (is_array($given['capabilities'] ?? null) ? $given['capabilities'] : [] as $name => $wanted) {
             $this->ask($account, (string) $name, is_array($wanted) && ($wanted['requested'] ?? null) === true);
         }
@@ -431,7 +490,9 @@ final class Accounts implements Endpoints
             unset($given[$name]);
         }
 
-        return array_replace(['tax_id_provided' => false, 'verification' => ['document' => ['back' => null]]], $company, $given);
+        $verification = IdentityDocuments::merge(Tree::map($company, 'verification') + ['document' => ['back' => null]], Tree::map($given, 'verification'));
+
+        return array_replace(['tax_id_provided' => false], $company, $given, ['verification' => $verification]);
     }
 
     /**
@@ -482,6 +543,8 @@ final class Accounts implements Endpoints
         $needed = $missing === [] ? $needed : array_values($missing);
         $isReady = $isReady && $needed === [];
         $rejection = $account->text('is_rejected');
+        $checking = array_values(array_intersect($needed, Tree::words($account->values, 'is_checking')));
+        $needed = array_values(array_diff($needed, $checking));
         $requirements = [
             ...self::NOTHING_NEEDED,
             'currently_due' => $needed,
@@ -490,8 +553,10 @@ final class Accounts implements Endpoints
                 $needed !== [] => 'requirements.past_due',
                 default => 'requirements.pending_verification',
             },
+            'errors' => array_values(array_filter($account->map('is_refused'), fn (mixed $error): bool => is_array($error) && in_array($error['requirement'] ?? null, $needed, true))),
             'eventually_due' => $needed,
             'past_due' => $needed,
+            'pending_verification' => $checking,
         ];
         $account->values['requirements'] = $requirements;
         $account->values['charges_enabled'] = $isReady && $rejection === null;
@@ -512,7 +577,7 @@ final class Accounts implements Endpoints
     private function has(Record $account, string $name): bool
     {
         if ($name === 'external_account') {
-            return $this->library->records('bank_account', $account->id) !== [];
+            return ExternalAccounts::all($this->library, $account->id) !== [];
         }
         [$first, $second] = explode('.', $name) + [1 => ''];
         if ($first === 'representative') {
@@ -525,12 +590,55 @@ final class Accounts implements Endpoints
     /** Stripe has everything that it needs, and has checked it. */
     public function complete(Record $account): void
     {
-        $this->follow($account, fn () => $this->haveEverything($account));
+        $this->follow($account, function () use ($account): void {
+            $this->haveEverything($account);
+            foreach ($this->persons->waiting($account) as $person) {
+                $this->persons->judge($person, null);
+            }
+        });
+    }
+
+    /**
+     * Stripe looks at a document and finds something wrong, so it asks for another one.
+     *
+     * @param  string|null  $person  Whose it is, 'company', or null for the representative.
+     */
+    public function refuseDocument(Record $account, string $code, ?string $person): void
+    {
+        $words = VerificationErrors::message($code);
+        $short = substr($code, strlen('verification_')); // As the document itself has it.
+        $representative = $this->persons->representative($account);
+        if ($person === 'company') {
+            $one = null;
+            $front = Tree::get($account->values, 'company.verification.document.front');
+        } else {
+            $one = $person === null ? $representative : $this->library->record('person', $person, $account->id);
+            $front = $one === null ? null : Tree::get($one->values, 'verification.document.front');
+        }
+        if ($front === null) {
+            throw new StripeFakeException(($person === null ? "The representative of {$account->id}" : "'{$person}'").' has sent no document. Your application sends one with verification[document][front].');
+        }
+        $who = match (true) {
+            $one === null => 'company',
+            $one === $representative && $account->text('business_type') === 'individual' => 'individual',
+            default => $one->id,
+        };
+        $requirement = "{$who}.verification.document";
+        $this->follow($account, function () use ($account, $one, $code, $short, $words, $requirement): void {
+            if ($one !== null) {
+                $this->persons->judge($one, [$short, $words]);
+            } else {
+                $account->values = Library::named(Tree::set(Tree::set($account->values, 'company.verification.document.details', $words), 'company.verification.document.details_code', $short));
+            }
+            $account->values['is_missing'] = [$requirement];
+            $account->values['is_checking'] = [];
+            $account->values['is_refused'] = [['code' => $code, 'reason' => $words, 'requirement' => $requirement]];
+        });
     }
 
     private function haveEverything(Record $account): void
     {
-        $account->values = ['is_ready' => true, 'is_missing' => [], 'details_submitted' => true, 'business_type' => $account->text('business_type') ?? 'individual'] + $account->values;
+        $account->values = ['is_ready' => true, 'is_missing' => [], 'is_checking' => [], 'is_refused' => [], 'details_submitted' => true, 'business_type' => $account->text('business_type') ?? 'individual'] + $account->values;
     }
 
     private function addTestBank(Record $account): Record
@@ -541,14 +649,14 @@ final class Accounts implements Endpoints
             'available_payout_methods' => ['standard'],
             'default_for_currency' => true,
             'metadata' => [],
-        ]));
+        ] + ExternalAccounts::NEEDS_NOTHING));
     }
 
     /** @param  list<string>  $missing  What Stripe asks for. */
     public function restrict(Record $account, array $missing): void
     {
         $this->follow($account, function () use ($account, $missing): void {
-            $account->values['is_missing'] = $missing;
+            $account->values = ['is_missing' => $missing, 'is_checking' => [], 'is_refused' => []] + $account->values;
         });
     }
 
@@ -615,7 +723,7 @@ final class Accounts implements Endpoints
 
     private function ensureBank(Record $account): void
     {
-        if ($this->library->records('bank_account', $account->id) === []) {
+        if (ExternalAccounts::all($this->library, $account->id) === []) {
             $bank = $this->addTestBank($account);
             if ($this->events->isListening()) {
                 $this->events->record('account.external_account.created', $bank);

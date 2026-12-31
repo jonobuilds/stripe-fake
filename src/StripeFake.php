@@ -47,6 +47,8 @@ final class StripeFake
         private readonly Checkout $checkout,
         private readonly PaymentLinks $paymentLinks,
         private readonly Accounts $accounts,
+        private readonly OAuth $oauth,
+        private readonly Apps $apps,
         private readonly Payouts $payouts,
         private readonly AutomaticPayouts $automaticPayouts,
         private readonly TopUps $topUps,
@@ -150,7 +152,8 @@ final class StripeFake
         $library = new Library;
         $events->olderVersions = new OlderVersions($library);
         $balance = new Balance($library, $events);
-        $accounts = new Accounts($library, $events);
+        $files = new Files($library, $events);
+        $accounts = new Accounts($library, $events, $files);
         $coreAccounts = new CoreAccounts($library, $events, $thinEvents, $accounts);
         $fees = new ApplicationFees($library, $events, $balance);
         $transfers = new Transfers($library, $events, $balance, $accounts, $fees);
@@ -174,7 +177,7 @@ final class StripeFake
             $disputes->follow($payment);
             $billing->attachedPaymentChanged($payment);
         };
-        $refunds = new Refunds($paymentIntents, $events, $balance, $connect, $disputes, $library, $defaultLists);
+        $refunds = new Refunds($paymentIntents, $events, $balance, $connect, $disputes, $library, new CashRefunds($library, $vault, $events, $cash), $defaultLists);
         $credits = new Credits($library, $events, $vault);
         $usage = new Usage($events, $delays);
         $meters = new Meters($library, $events, $billing, $usage, $delays);
@@ -239,7 +242,6 @@ final class StripeFake
         $eventDestinations = new EventDestinations($library, $thinEvents, $events);
         $claimableSandboxes = new ClaimableSandboxes($moneyObjects);
         $signals = new Signals($library, $thinEvents);
-        $files = new Files($library, $events);
         $identity = new Identity($library, $events, $files);
         $issuing = new Issuing($library, $events, $issuingRules = new IssuingRules);
         $issuedPurchases = new IssuedPurchases($library, $events, $issuedMoney, $issuingRules, $exchangeRates);
@@ -324,6 +326,8 @@ final class StripeFake
             new CustomerBalanceTransactions($vault, $events),
             $balance,
             $accounts,
+            $oauth = new OAuth($library, $accounts),
+            $apps = new Apps($library, $events, $accounts, $oauth),
             $transfers,
             $fees,
             $payouts,
@@ -352,6 +356,7 @@ final class StripeFake
             $events,
             $requestFailures,
             $accounts,
+            $oauth,
             $addresses,
         );
         $client->customers = $coreAccounts->customers = new AccountCustomers($library, $vault, $events, $customers, $tax, $coreAccounts);
@@ -368,6 +373,8 @@ final class StripeFake
             $checkout,
             $paymentLinks,
             $accounts,
+            $oauth,
+            $apps,
             $payouts,
             $automaticPayouts,
             $topUps,
@@ -824,6 +831,76 @@ final class StripeFake
     public function connectedAccount(string $id): ConnectedAccount
     {
         return new ConnectedAccount($this->accounts, $id);
+    }
+
+    /**
+     * The owner of an account that exists already opens your link and lets your platform use it. Open the address that this returns in your
+     * application, which then asks for the access token. The account becomes connected, and can take payments, when it does.
+     *
+     * @link https://docs.stripe.com/connect/oauth-reference#get-authorize
+     *
+     * @param  string  $url  From oauth->authorizeUrl().
+     * @param  string|null  $account  The ID that their account has, or null for a random one.
+     * @param  string|null  $returnUrl  The one in the settings of your platform, for a link without redirect_uri.
+     * @return string Where Stripe sends the browser, with the code.
+     */
+    public function agreeToConnect(string $url, ?string $account = null, string $country = 'US', ?string $returnUrl = null): string
+    {
+        return $this->apps->answer($url, true, $account, $country, $returnUrl) ?? $this->oauth->answer($url, true, $account, $country, $returnUrl);
+    }
+
+    /**
+     * The owner of an account opens your link and says no.
+     *
+     * @return string Where Stripe sends the browser, with the error access_denied.
+     */
+    public function refuseToConnect(string $url, ?string $returnUrl = null): string
+    {
+        return $this->apps->answer($url, false, null, 'US', $returnUrl) ?? $this->oauth->answer($url, false, returnUrl: $returnUrl);
+    }
+
+    /**
+     * A Stripe App that has been uploaded, with what it asks for in its manifest.
+     *
+     * @link https://docs.stripe.com/stripe-apps/reference/app-manifest
+     *
+     * @param  string|null  $id  Such as the one in your settings. A new one when null.
+     * @param  list<string>  $permissions  Such as ['customer_read'].
+     * @param  array<string, list<string>>  $contentSecurityPolicy  With connect_src and image_src.
+     * @param  list<string>  $endpoints  URLs.
+     * @param  bool  $isPrivate  Whether only your own account can install it.
+     * @param  bool  $usesOAuth  Whether it gets an access token for each account that installs it.
+     * @param  bool  $isYours  False for the app of another developer, who lets your platform install it on connected accounts.
+     */
+    public function hasApp(?string $id = null, array $permissions = [], array $contentSecurityPolicy = [], array $endpoints = [], bool $isPrivate = false, bool $usesOAuth = false, bool $isYours = true): App
+    {
+        return new App($this->apps, $this->apps->add($id, ['permissions' => $permissions, 'content_security_policy' => $contentSecurityPolicy, 'endpoints' => $endpoints], $isPrivate, $usesOAuth, $isYours));
+    }
+
+    /** An app from hasApp(), and what the people who install it do. */
+    public function app(string $id): App
+    {
+        return new App($this->apps, $this->apps->named($id));
+    }
+
+    /**
+     * For the page of the local server that connects an account.
+     *
+     * @internal
+     */
+    public function oauth(): OAuth
+    {
+        return $this->oauth;
+    }
+
+    /**
+     * Whether the key is an access token of a connected account.
+     *
+     * @internal
+     */
+    public function gave(#[SensitiveParameter] string $key): bool
+    {
+        return $this->oauth->isToken($key);
     }
 
     /**

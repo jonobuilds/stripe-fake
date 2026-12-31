@@ -154,6 +154,19 @@ When a bank gives your customer a new card, Stripe can update the saved one with
 $event = $stripe->renewCard($card->id, expMonth: 4, expYear: 2031, last4: '1881');
 ```
 
+## Cards for a connected account <Badge type="info" text="Since 0.15.0" /> {#cards-for-a-connected-account}
+
+A platform can keep the cards of its customers, and [share one](https://docs.stripe.com/connect/direct-charges-multiple-accounts) with a connected account to charge it there:
+
+```php
+$copy = $client->paymentMethods->create(
+    ['customer' => $customer->id, 'payment_method' => $card->id],
+    ['stripe_account' => 'acct_host'],
+);
+```
+
+The copy has an ID of its own. It pays once, or again and again when you attach it to a customer of the connected account first.
+
 ## Older cards and bank accounts <Badge type="info" text="Since 0.15.0" /> {#older-cards-and-bank-accounts}
 
 Before payment methods, customers had [sources](https://docs.stripe.com/api/cards): cards with an ID that starts with `card_`, and bank accounts in the United States that start with `ba_`. If your application still has some, you can test it with `createSource`, `allSources`, `retrieveSource`, `updateSource`, `deleteSource` and `verifySource`.

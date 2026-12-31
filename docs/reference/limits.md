@@ -84,6 +84,8 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - Which hours and time zones Stripe allows as the `start_of_day` of the balance settings. That depends on the country of your account, and accounts in some countries can't set it at all. The fake takes any.
 - Payouts to bank accounts in other countries that are not [Stripe's test accounts](https://docs.stripe.com/global-payouts/testing), in another currency than that of the country, or below its minimum, and outbound payments from Great Britain to another country. Stripe does not document how it refuses them, so the test stops. For the last one, use a payout intent.
 
+- Links and pages of the Stripe App Marketplace on the local server. A test follows an install link with [`agreeToConnect()`](/reference/api/connect#agree-to-connect).
+
 ### Time and delays
 
 - When [time passes](/guide/time), the test still decides what a person, a bank or a supplier does: card payments that stay `processing`, purchases of an issued card, checks of Identity, orders of Climate and account signals. Each has a method of its own.
@@ -108,7 +110,9 @@ Most of the fake was compared with Stripe test mode, on every [API version that 
 - [payment methods that open a page](/guide/payment-methods#klarna-ideal-and-others-that-open-a-page) after the customer has gone there, for [some of them](/reference/unconfirmed#payment-methods-that-open-a-page)
 - `boleto`, `promptpay`, `sequra` and `swish`, direct debits in New Zealand and bank transfers in Mexican pesos, because Stripe refused them in every account used for the comparison
 - refunds of payments by `konbini` and of bank transfers in yen, because Stripe asks the customer by email and does not send such emails from a sandbox
-- refunds that fail later, for other payments than by card
+- refunds that fail later, for other payments than by card, and refunds of money that a customer left with you
+- connecting an account that exists already, after its owner agreed, and installing Stripe Apps
+- what Stripe finds in the identity document of a custom account
 - connected accounts made with `/v1/accounts`, and the fees and transfers of subscriptions, invoices, Checkout and quotes. Those of payments, and accounts below `/v2`, were compared
 - reviews, which no test card opens
 - [rules of Radar](/guide/disputes#rules) that you write yourself, which only the Dashboard can make, payment evaluations and the list of exchange rates, which the accounts used for the comparison cannot open. Stripe's own rules, its lists and [payment records](/guide/payment-records) were compared

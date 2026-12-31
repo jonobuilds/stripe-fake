@@ -20,6 +20,8 @@ final class Refunds implements Deadlines, Endpoints
 
     private const CANCEL = 'POST /v1/refunds/{refund}/cancel';
 
+    private const EXPIRE = 'POST /v1/test_helpers/refunds/{id}/expire';
+
     private const DAY = 24 * 60 * 60;
 
     /** @var array<string, Refund> */
@@ -32,6 +34,7 @@ final class Refunds implements Deadlines, Endpoints
         private readonly Connect $connect,
         private readonly Disputes $disputes,
         private readonly Library $library,
+        public readonly CashRefunds $ofCash,
         private readonly DefaultLists $lists,
         public readonly OutcomeQueue $outcomes = new OutcomeQueue,
     ) {
@@ -47,12 +50,16 @@ final class Refunds implements Deadlines, Endpoints
             'GET /v1/refunds/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->retrieve($request, $id, $version),
             'POST /v1/refunds/{id}' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->update($request, $id, $version),
             'POST /v1/refunds/{id}/cancel' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->cancel($request, $id, $version),
+            self::EXPIRE => $this->expire(...),
         ];
     }
 
     /** @link https://docs.stripe.com/api/refunds/create */
     public function create(RecordedRequest $request, ApiVersion $version): Response
     {
+        if (array_intersect_key($request->params, ['charge' => 1, 'payment_intent' => 1]) === [] && array_intersect_key($request->params, ['currency' => 1, 'customer' => 1, 'origin' => 1]) !== []) {
+            return isset($request->params['origin']) ? $this->ofCash->create($request, $version) : throw StripeError::missingRefundTarget();
+        }
         if (array_key_exists('transfer_data', $request->params)) {
             // On the API page, but not in the OpenAPI specification that the list of known parameters comes from.
             throw UnsupportedRequest::detail($request->method, $request->path, 'the transfer_data parameter');
@@ -75,7 +82,7 @@ final class Refunds implements Deadlines, Endpoints
         $isRefundingFee = $params->boolean('refund_application_fee');
         $this->ensurePossible($payment, $amount, $isReversing, $isRefundingFee);
 
-        $email = $payment->latestCharge === null || ! Refund::asksCustomer($type) ? null : $this->payments->emailOf($payment) ?? $params->string('instructions_email')
+        $email = $payment->latestCharge === null || ! Refund::asksCustomer($type) ? null : $params->string('instructions_email') ?? $this->payments->emailOf($payment)
             ?? throw StripeError::refusedValue("Stripe asks the customer by email where the money of a payment by {$type} should go. Give the customer an email address, or send instructions_email.");
 
         $planned = $this->outcomes->take();
@@ -205,13 +212,22 @@ final class Refunds implements Deadlines, Endpoints
     {
         Parameters::read($request, $version, self::CANCEL, []);
 
-        if ($this->received($id, $request) !== null) {
+        $received = $this->received($id, $request);
+        if ($received !== null && CashRefunds::isOne($received)) {
+            if ($received->text('status') !== 'requires_action') {
+                throw StripeError::refundNotCancelable((string) $received->text('status'));
+            }
+            $this->ofCash->become($received, 'canceled');
+
+            return new Response(200, $received->toArray($version));
+        }
+        if ($received !== null) {
             throw UnsupportedRequest::detail($request->method, $request->path, 'the refund of a payment that a transfer made');
         }
 
         $refund = $this->find($id, $request);
         if ($refund->status !== 'requires_action') {
-            throw StripeError::refundNotCancelable($refund);
+            throw StripeError::refundNotCancelable($refund->status);
         }
         $before = clone $refund;
         $refund->cancel();
@@ -219,6 +235,33 @@ final class Refunds implements Deadlines, Endpoints
         $this->events->refundChanged($before, $refund);
 
         return new Response(200, $refund->toArray($version));
+    }
+
+    /**
+     * The customer did not say in time where the money should go.
+     *
+     * @link https://docs.stripe.com/payments/customer-balance/refunding#test-refund-expiration
+     */
+    private function expire(RecordedRequest $request, ApiVersion $version, string $id): Response
+    {
+        Input::read($request, $version, self::EXPIRE);
+        $refund = $this->received($id, $request) ?? $this->find($id, $request);
+        $status = $refund instanceof Refund ? $refund->status : (string) $refund->text('status');
+        if ($status !== 'requires_action') {
+            throw StripeError::rule("Only a refund that waits for the customer can expire, and the status of this one is {$status}.");
+        }
+        $this->tooLate($refund);
+
+        return new Response(200, $refund->toArray($version));
+    }
+
+    private function tooLate(Refund|Record $refund): void
+    {
+        if ($refund instanceof Refund) {
+            $this->change($refund, fn (Refund $refund) => $refund->fail('unknown'));
+        } else {
+            $this->ofCash->become($refund, 'failed', 'unknown');
+        }
     }
 
     private function takeFromBalance(Refund $refund, Charge $charge): void
@@ -283,6 +326,11 @@ final class Refunds implements Deadlines, Endpoints
                 $all[] = [$refund->created + $next[0], fn () => $this->change($refund, $next[1])];
             }
         }
+        foreach ($this->ofCash->all() as $refund) {
+            if ($refund->text('status') === 'requires_action') {
+                $all[] = [$refund->created + Refund::TIME_TO_ANSWER, fn () => $this->tooLate($refund)];
+            }
+        }
 
         return $all;
     }
@@ -300,6 +348,8 @@ final class Refunds implements Deadlines, Endpoints
             $refund->waitsForCharge => null, // debitEnded() tells how it goes on.
             // "If your balance remains insufficient for 45 days, the refund fails"
             $refund->isStuck && $refund->status === 'pending' => [45 * self::DAY, fn (Refund $refund) => $refund->fail('insufficient_funds')],
+            // "If your customer doesn't provide their bank account details within 45 days, the refund's status transitions to failed"
+            $refund->status === 'requires_action' => [Refund::TIME_TO_ANSWER, fn (Refund $refund) => $refund->fail('unknown')],
             $refund->status === 'pending' => [$refund->isByCard() ? 120 : 5, $succeeds],
             $refund->status !== 'succeeded' || $refund->reference !== null || ! $refund->isByCard() => null,
             $isLate && $refund->hasNoReference => [127, fn (Refund $refund) => $refund->fail('expired_or_canceled_card')],
@@ -326,9 +376,10 @@ final class Refunds implements Deadlines, Endpoints
         }
     }
 
-    public function last(): ?Refund
+    public function last(): Refund|Record|null
     {
-        $made = $this->made();
+        $made = [...$this->made(), ...$this->ofCash->all()];
+        usort($made, fn (Refund|Record $one, Refund|Record $other): int => $one->madeAt <=> $other->madeAt);
 
         return $made === [] ? null : $made[array_key_last($made)];
     }
@@ -336,14 +387,16 @@ final class Refunds implements Deadlines, Endpoints
     /** @return list<RefundRecord> */
     public function records(): array
     {
-        return array_values(array_map(fn (Refund $refund): RefundRecord => new RefundRecord(
+        $ofCash = array_map(fn (Record $refund): RefundRecord => new RefundRecord($refund->id, null, $refund->number('amount'), (string) $refund->text('currency'), (string) $refund->text('status'), $refund->account), $this->ofCash->all());
+
+        return array_values([...$ofCash, ...array_map(fn (Refund $refund): RefundRecord => new RefundRecord(
             $refund->id,
             $refund->payment->id,
             $refund->amount,
             $refund->payment->currency,
             $refund->status,
             $refund->payment->account,
-        ), $this->made()));
+        ), $this->made())]);
     }
 
     /** @return array<string, Refund> Without those that Stripe made by itself. */
