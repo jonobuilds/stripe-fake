@@ -14,6 +14,7 @@ Use it for any test of code that calls Stripe through `Stripe\StripeClient` or r
 - Call `StripeFake::install()` once per test, before the application calls Stripe. Pest cleans up by itself. PHPUnit test cases need the `JonoBuilds\StripeFake\PHPUnit\CleansUpStripeFake` trait.
 - Never mock `StripeClient`, its services or stripe-php's HTTP client.
 - Use a test key such as `sk_test_example`. Live keys are refused.
+- The fake starts empty. When the application has price IDs in its settings, call `$stripe->hasCatalogue($path)` with the file that `vendor/bin/stripe-fake copy-catalogue` made from the user's Stripe sandbox. Ask the user to run that command, because it needs their secret key. Without the file, create prices in the test.
 - Success needs no planning. Plan an outcome before the call that should have it. A planned outcome that is never used fails the test.
 - An unsupported endpoint or parameter fails the test, even if the application catches the exception. Register an answer with `respondTo()`. Never remove the call to make the test pass.
 - Stripe reports problems in two ways. Test both: an exception, such as `CardException`, and a normal response whose `status` is not `succeeded`.

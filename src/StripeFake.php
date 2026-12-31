@@ -77,6 +77,7 @@ final class StripeFake
         private readonly PayoutIntents $payoutIntents,
         private readonly InboundTransfers $inboundTransfers,
         private readonly CatalogueImports $catalogueImports,
+        private readonly CopiedCatalogue $copiedCatalogue,
         private readonly ClaimableSandboxes $claimableSandboxes,
         private readonly Signals $signals,
         private readonly ReaderActions $readerActions,
@@ -416,6 +417,7 @@ final class StripeFake
             $payoutIntents,
             $inboundTransfers,
             $catalogueImports,
+            new CopiedCatalogue($catalogue, $library),
             $claimableSandboxes,
             $signals,
             $readerActions,
@@ -1185,6 +1187,17 @@ final class StripeFake
         $this->disputes->review($this->disputes->chargeOf($payment));
 
         return $this->lastEvent('review.opened');
+    }
+
+    /**
+     * The products and prices of your own Stripe account, with their real IDs, which are there from now on without any events. The command
+     * `vendor/bin/stripe-fake copy-catalogue` writes the file from a sandbox.
+     *
+     * @param  string|array<array-key, mixed>  $catalogue  The path of the file, or what is in it.
+     */
+    public function hasCatalogue(string|array $catalogue): void
+    {
+        $this->copiedCatalogue->add(is_string($catalogue) ? CopiedCatalogue::read($catalogue) : $catalogue);
     }
 
     /**

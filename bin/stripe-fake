@@ -7,25 +7,33 @@ declare(strict_types=1);
  * Runs the fake as a local server, for programs in any language.
  *
  *   vendor/bin/stripe-fake [--port=12111] [--host=127.0.0.1] [--url=<url>] [--forward-to=<url>] [--webhook-secret=whsec_test]
- *                          [--speed=86400] [--stop-with-stdin] [--health]
+ *                          [--speed=86400] [--catalogue=<file>] [--stop-with-stdin] [--health]
+ *
+ *   vendor/bin/stripe-fake copy-catalogue [stripe-catalogue.json] [--with-archived]
  *
  * Port 0 takes any that is free. The first line of the output has the address.
  * With --host=0.0.0.0, other computers and containers can reach it too.
  * With --url, the pages open at that address, for when a browser finds the server somewhere else than it listens.
  * With --forward-to, every event goes to that address, signed with the secret.
  * With --speed, time passes by itself: --speed=1 as at Stripe, and --speed=86400 a day every second.
+ * With --catalogue, every key begins with the products and prices in a file.
  * With --stop-with-stdin, the server ends when the program that started it does.
  * With --health, it starts nothing, and says with its exit code whether a server runs at that port.
+ *
+ * copy-catalogue makes that file from a sandbox, whose secret key is in STRIPE_SECRET_KEY. It reads from Stripe and changes nothing there.
  */
 
+use JonoBuilds\StripeFake\CopiedCatalogue;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Server\Address;
+use JonoBuilds\StripeFake\Server\CatalogueCopy;
 use JonoBuilds\StripeFake\Server\Courier;
 use JonoBuilds\StripeFake\Server\Loop;
 use JonoBuilds\StripeFake\Server\Request;
 use JonoBuilds\StripeFake\Server\Server;
 use JonoBuilds\StripeFake\Server\Starter;
 use JonoBuilds\StripeFake\Server\UnknownHost;
+use JonoBuilds\StripeFake\StripeFake;
 
 // A small PHP has no curl. This is all that the fake needs of it.
 defined('CURLE_COULDNT_CONNECT') || define('CURLE_COULDNT_CONNECT', 7);
@@ -40,10 +48,36 @@ foreach ([$_composer_autoload_path ?? '', __DIR__.'/../autoload.php', __DIR__.'/
 
 ini_set('memory_limit', '-1');
 
+$usage = "Usage: stripe-fake [--port=12111] [--host=127.0.0.1] [--url=<url>] [--forward-to=<url>] [--webhook-secret=whsec_test] [--speed=86400] [--catalogue=<file>] [--stop-with-stdin] [--health]\n"
+    .'       stripe-fake copy-catalogue ['.CopiedCatalogue::FILE."] [--with-archived]\n";
+
+if (($argv[1] ?? '') === 'copy-catalogue') {
+    // The npm package adds --stop-with-stdin on Windows.
+    $given = array_values(array_diff(array_slice($argv, 2), ['--with-archived', '--stop-with-stdin']));
+    if (count($given) > 1 || str_starts_with($given[0] ?? '', '-')) {
+        fwrite(fopen('php://stderr', 'w'), $usage);
+        exit(1);
+    }
+    // Never an argument, which other programs on the computer can see.
+    $keys = array_filter(array_map(fn (string $name): string => (string) getenv($name), CatalogueCopy::KEYS));
+    try {
+        $key = reset($keys);
+        if ($key === false) {
+            throw new StripeFakeException('Put the secret key of your sandbox in the environment variable '.CatalogueCopy::KEYS[0].'. A restricted key that can read products, prices and meters is enough.');
+        }
+        echo (new CatalogueCopy($key))->into($given[0] ?? CopiedCatalogue::FILE, in_array('--with-archived', $argv, true))."\n";
+    } catch (StripeFakeException $wrong) {
+        fwrite(fopen('php://stderr', 'w'), $wrong->getMessage()."\n");
+        exit(1);
+    }
+    exit(0);
+}
+
 $port = 12111;
 $host = '127.0.0.1';
 $url = null;
 $asksHealth = false;
+$catalogue = null;
 $starter = null;
 $forwardTo = null;
 $secret = Server::SECRET;
@@ -76,13 +110,21 @@ foreach (array_slice($argv, 1) as $argument) {
         $secret = $match[1];
     } elseif (preg_match('/^--speed=(\d{1,9}(?:\.\d+)?)$/', $argument, $match) === 1 && (float) $match[1] > 0) {
         $speed = (float) $match[1];
+    } elseif (preg_match('/^--catalogue=(.+)$/', $argument, $match) === 1) {
+        try {
+            $catalogue = CopiedCatalogue::read($match[1]);
+            StripeFake::separate()->hasCatalogue($catalogue); // So that a mistake in it shows now, and not in every answer.
+        } catch (StripeFakeException $wrong) {
+            fwrite(fopen('php://stderr', 'w'), $wrong->getMessage()."\n");
+            exit(1);
+        }
     } elseif ($argument === '--stop-with-stdin') {
         $starter = Starter::find();
     } elseif ($argument === Starter::WAIT) {
         Starter::wait();
         exit(0);
     } else {
-        fwrite(fopen('php://stderr', 'w'), "Usage: stripe-fake [--port=12111] [--host=127.0.0.1] [--url=<url>] [--forward-to=<url>] [--webhook-secret=whsec_test] [--speed=86400] [--stop-with-stdin] [--health]\n");
+        fwrite(fopen('php://stderr', 'w'), $usage);
         exit($argument === '--help' ? 0 : 1);
     }
 }
@@ -103,5 +145,5 @@ $address = $url ?? "http://{$near}".strrchr((string) stream_socket_get_name($lis
 echo "stripe-fake is listening on {$address}\n";
 flush();
 
-$server = new Server($forwardTo === null ? [] : [$forwardTo => $secret], $address, $speed);
+$server = new Server($forwardTo === null ? [] : [$forwardTo => $secret], $address, $speed, $catalogue);
 (new Loop($server, new Courier($forwardTo === null ? null : fopen('php://stderr', 'w')), $listener, $starter?->input))->run();

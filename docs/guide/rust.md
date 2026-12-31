@@ -32,6 +32,16 @@ cargo add --dev stripe-fake
 
 It looks for the command in `node_modules/.bin` and `vendor/bin`, from your package's folder upwards, and then in your `PATH`. To use a server that runs already, set `STRIPE_FAKE_URL`.
 
+## Your own price IDs <Badge type="info" text="Since 0.16.0" /> {#your-own-price-ids}
+
+When your application has price IDs in its settings, [copy your products and prices](/guide/local-server#your-own-products-and-prices) from a Stripe sandbox into a file beside your `Cargo.toml`, and give it to a test:
+
+```rust
+stripe.call(json!([["hasCatalogue", "stripe-catalogue.json"]]));
+```
+
+This needs a version of the npm package after 0.6.0.
+
 ## Testing an application
 
 Your application needs two settings that a test can change: the address of Stripe and the key. This [axum](https://github.com/tokio-rs/axum) application takes a payment, and marks the order as paid when the webhook arrives:

@@ -63,6 +63,15 @@ What you write after the name of the image, or as `command` in Compose, are the 
 docker run --rm -p 127.0.0.1:12111:12111 ghcr.io/jonobuilds/stripe-fake --speed=86400
 ```
 
+To begin with [your own products and prices](/guide/products), give the container the file with them:
+
+```bash
+docker run --rm -p 127.0.0.1:12111:12111 -v ./stripe-catalogue.json:/stripe-catalogue.json:ro \
+    ghcr.io/jonobuilds/stripe-fake --catalogue=/stripe-catalogue.json
+```
+
+Making that file with `copy-catalogue` needs the npm or Composer package.
+
 ## Pages in a browser {#pages}
 
 The [pages of Checkout, the customer portal and others](/guide/local-server#pages-in-a-browser) open at `http://localhost:12111`, because your browser does not know the names of containers. When you publish another port, say so with `--url`:

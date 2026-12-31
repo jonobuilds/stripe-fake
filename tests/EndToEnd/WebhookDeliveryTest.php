@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use JonoBuilds\StripeFake\Server\CatalogueCopy;
+
 /* The server and an application run as programs of their own here, and talk over real connections. */
 
 /** Starts a program and waits for the first line that it writes about its address. */
@@ -296,6 +298,39 @@ it('refuses an address for a browser that the server would not answer to', funct
 
     expect((string) stream_get_contents($pipes[2]))->toContain('does not answer to stripe.example.com')->and(proc_close($process))->toBe(1);
 });
+
+it('starts with a catalogue, and can be copied from as Stripe can', function () {
+    $file = dirname(__DIR__).'/Fixtures/stripe-catalogue.json';
+    $server = startServer("--catalogue={$file}");
+    $copy = tempnam(sys_get_temp_dir(), 'catalogue');
+    unlink($copy);
+    $ids = fn (string $file): array => array_map(fn (array $all): array => array_column($all, 'id'), json_decode((string) file_get_contents($file), true));
+
+    try {
+        expect((new CatalogueCopy('sk_test_one', $server['url']))->into($copy, true))->toStartWith('Copied 2 products, 4 prices and 1 meter to')
+            ->and($ids($copy))->toBe($ids($file))
+            ->and(json_decode((string) file_get_contents($copy))->prices[1]->currency_options->eur->tiers[0]->unit_amount)->toBe(1);
+
+        // Over the file that it wrote, without the archived price. The product of an active price stays, although it is archived.
+        expect((new CatalogueCopy('sk_test_one', $server['url']))->into($copy, false))->toStartWith('Copied 2 products, 3 prices and 1 meter to');
+    } finally {
+        proc_terminate($server['process']);
+        @unlink($copy);
+    }
+});
+
+it('explains what is wrong with a command about a catalogue', function (array $arguments, string $problem) {
+    $environment = array_diff_key(getenv(), array_flip(CatalogueCopy::KEYS));
+    $process = proc_open([...serverCommand(), ...$arguments], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $environment + ['STRIPE_SECRET_KEY' => $problem === 'STRIPE_SECRET_KEY' ? '' : 'sk_live_one']);
+
+    expect(stream_get_contents($pipes[2]))->toContain($problem)
+        ->and(proc_close($process))->toBe(1);
+})->with([
+    'no key' => [['copy-catalogue'], 'STRIPE_SECRET_KEY'],
+    'a live key' => [['copy-catalogue'], 'refuses to run with a live Stripe key'],
+    'two files' => [['copy-catalogue', 'one.json', 'two.json'], 'Usage:'],
+    'no such file' => [['--catalogue=/nowhere.json'], 'no catalogue to read at /nowhere.json'],
+]);
 
 it('sends a webhook twice at the same moment, without waiting for the first answer', function () {
     $application = stream_socket_server('tcp://127.0.0.1:0');
