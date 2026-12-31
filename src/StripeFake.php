@@ -205,6 +205,7 @@ final class StripeFake
         $library->shelve('invoice_payment', $billing->invoicePayments(...));
         $library->shelve('invoiceitem', $billing->items(...));
         $library->shelve('payment_method', $vault->cards(...));
+        $library->shelve('payment_source', $vault->allSources(...));
         $library->shelve('payment_intent', $paymentIntents->all(...));
         $library->shelve('price', $catalogue->prices(...));
         $library->shelve('product', $catalogue->products(...));
@@ -253,10 +254,12 @@ final class StripeFake
         $library->shelve(PaymentRecords::ATTEMPT, $paymentRecords->allAttempts(...));
         $invoices = new Invoices($vault, $billing, $paymentIntents, $planReader, $events, $discounts, $taxRates, $accounts, $paymentRecords);
         $quotes = new Quotes($library, $vault, $billing, $subscriptions, $schedules, $basketReader, $discounts, $events, $accounts, $taxRates);
+        $sources = new CustomerSources($vault, $events, $billing);
         $endpoints = [
             $paymentIntents,
             $refunds,
-            $customers = new Customers($vault, $events, $billing, $discounts, $library, $taxIds, $cash, $tax, $credits),
+            $customers = new Customers($vault, $events, $billing, $discounts, $library, $taxIds, $cash, $tax, $credits, $sources),
+            $sources,
             $taxIds,
             new EventEndpoints($library, $events),
             $thinEvents,
@@ -702,7 +705,7 @@ final class StripeFake
      */
     public function afterLastRetry(string $status): void
     {
-        $this->timePassing->afterLastRetry = in_array($status, SubscriptionTimes::AFTER_RETRIES, true)
+        $this->billing->retries->afterLast = in_array($status, SubscriptionTimes::AFTER_RETRIES, true)
             ? $status
             : throw new StripeFakeException("When Stripe stops trying, a subscription becomes 'canceled', 'unpaid' or 'past_due', not '{$status}'.");
     }
@@ -1371,6 +1374,17 @@ final class StripeFake
     public function allowsOvercapture(float $percentage): void
     {
         ChargeLimits::allowOvercapture($percentage);
+    }
+
+    /**
+     * Your account still saves cards for customers from tokens such as tok_visa. Stripe refused that in every account in which we tried it, so the
+     * fake refuses it too. From now on createSource() and the source of a customer take Stripe's test tokens for cards.
+     *
+     * @link https://docs.stripe.com/payments/payment-methods/transitioning
+     */
+    public function acceptsCardTokens(): void
+    {
+        AccountMethods::$takesCardTokens = true;
     }
 
     /**

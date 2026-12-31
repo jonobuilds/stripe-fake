@@ -29,6 +29,12 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | The event of a shared payment token that expires | always sent | documented for every token, but test mode sends it only when a payment was tried with the token |
 | A payment with a shared payment token that the customer authenticated | it goes through and uses the token up | only the payment that waits was compared |
 
+## Older cards and bank accounts
+
+| Situation | What the fake answers | Why it is uncertain |
+| --- | --- | --- |
+| [Cards that customers have as sources](/guide/saved-cards#older-cards-and-bank-accounts), once the test calls `acceptsCardTokens()` | they follow the documentation, Stripe's specification and the bank accounts, which were compared. A payment from one shows its `source`, and `payment_method` is `null` | Stripe refused card tokens for customers in all six accounts that were tried. That refusal was compared |
+
 ## Payment methods that open a page
 
 | Situation | What the fake answers | Why it is uncertain |

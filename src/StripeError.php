@@ -975,6 +975,61 @@ final class StripeError extends Exception
         return self::refusedValue("Stripe no longer makes charges from card tokens. {$instead}")->stored(ErrorStorage::Saved);
     }
 
+    /** Neither a code nor a param. Checked in Stripe test mode on 2026-12-30, in six accounts. */
+    public static function cardTokensEnded(): self
+    {
+        return self::refusedValue('Stripe no longer saves cards from card tokens. Attach a payment method instead: https://docs.stripe.com/payments/payment-methods/transitioning. If your Stripe account is an older one that still does, call acceptsCardTokens() in the test.')->stored(ErrorStorage::Saved);
+    }
+
+    /**
+     * Bank accounts that are sources can be saved, but not debited. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://support.stripe.com/topics/deprecation-of-legacy-ach-direct-debits
+     *
+     * @return array{type: string, message: string}
+     */
+    public static function legacyDebitError(): array
+    {
+        return ['type' => 'invalid_request_error', 'message' => 'Stripe no longer debits a bank account that is a source. Use a payment method of type us_bank_account instead.'];
+    }
+
+    public static function legacyDebitsEnded(): self
+    {
+        return new self(400, self::legacyDebitError(), ErrorStorage::Undocumented);
+    }
+
+    /** Checked in Stripe test mode on 2026-12-30, like the ones below. */
+    public static function sourceNotTaken(): self
+    {
+        return self::invalidRequest(400, 'payment_intent_incompatible_payment_method', 'A bank account that is a source cannot pay this PaymentIntent. Use a payment method of type us_bank_account instead.')->stored(ErrorStorage::Undocumented);
+    }
+
+    public static function unverifiedBankAccount(): self
+    {
+        return self::invalidRequest(404, 'resource_missing', 'A bank account that is not verified is no payment method yet.', 'payment_method')->stored(ErrorStorage::Undocumented);
+    }
+
+    /** @link https://docs.stripe.com/error-codes#bank-account-unverified */
+    public static function bankAccountUnverified(): self
+    {
+        return self::invalidRequest(402, 'bank_account_unverified', 'This bank account is not verified, so nothing can be charged to it.')->stored(ErrorStorage::Undocumented);
+    }
+
+    public static function sourceNotReady(): self
+    {
+        return self::refusedValue('This bank account is not verified, so nothing can be charged to it.')->stored(ErrorStorage::Undocumented);
+    }
+
+    public static function sourceExists(): self
+    {
+        return self::invalidRequest(400, 'bank_account_exists', 'The customer has this bank account already.')->stored(ErrorStorage::Undocumented);
+    }
+
+    public static function wrongMicrodeposits(): self
+    {
+        return self::invalidRequest(402, 'bank_account_verification_failed', "These are not the amounts that were sent to the bank account. In test mode they are 32 and 45, and after three wrong attempts it can't be verified any more.")->stored(ErrorStorage::Undocumented);
+    }
+
     /** Also when the customer has a default payment method. Checked in Stripe test mode on 2026-12-28. */
     public static function noCardToChargeDirectly(): self
     {
@@ -1130,7 +1185,11 @@ final class StripeError extends Exception
     /** An invoice error carries the card too. Checked in Stripe test mode on 2026-12-28. */
     public static function invoiceDeclined(PaymentIntent $payment, PaymentMethod $card, ApiVersion $version): self
     {
-        return (new self(402, [...$payment->lastPaymentError ?? [], 'payment_method' => $card->toArray($version)]))->about($payment, $version)->stored(ErrorStorage::Saved);
+        if ($payment->isLegacyDebit) {
+            return self::legacyDebitsEnded()->with($payment->refused($version))->about($payment, $version);
+        }
+
+        return (new self(402, [...$payment->lastPaymentError ?? [], ...($payment->isBySource ? $payment->refused($version) : ['payment_method' => $card->toArray($version)])]))->about($payment, $version)->stored(ErrorStorage::Saved);
     }
 
     /** Stripe test mode sends neither a code nor a param, checked on 2026-12-28. */
@@ -1149,12 +1208,15 @@ final class StripeError extends Exception
         if ($payment->status === 'requires_confirmation') { // With a type such as revolut_pay. Checked in Stripe test mode on 2026-12-30.
             return self::missingReturnUrl();
         }
+        if ($payment->isLegacyDebit) {
+            return self::legacyDebitsEnded()->with($payment->refused($version));
+        }
 
         return new self(402, $payment->status === 'requires_action' ? [
             'type' => 'card_error',
             'code' => 'subscription_payment_intent_requires_action',
             'message' => 'The first payment of this subscription needs authentication, and with payment_behavior=error_if_incomplete nothing is kept for that.',
-        ] : [...$payment->lastPaymentError ?? [], 'payment_method' => $card->toArray($version)], ErrorStorage::Saved);
+        ] : [...$payment->lastPaymentError ?? [], ...($payment->isBySource ? $payment->refused($version) : ['payment_method' => $card->toArray($version)])], ErrorStorage::Saved);
     }
 
     /** Named by a parameter it is a 400, and in the path a 404. */

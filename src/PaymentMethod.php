@@ -104,6 +104,9 @@ final class PaymentMethod
 
     public BillingDetails $billingDetails;
 
+    /** How the older endpoints show it, when it was saved there. */
+    public ?Source $source = null;
+
     /** @var array<array-key, mixed> */
     public array $metadata = [];
 
@@ -112,9 +115,10 @@ final class PaymentMethod
         public readonly ?string $account,
         ?BillingDetails $billingDetails = null,
         public readonly ?PresentedCard $presented = null,
+        string $prefix = 'pm',
     ) {
         $this->billingDetails = $billingDetails ?? (PaymentTypes::isDebit($this->type()) ? TestBankAccounts::billingDetails($testCard) : new BillingDetails);
-        $this->id = Id::make('pm');
+        $this->id = Id::make($prefix);
         $this->created = Clock::now();
         $this->expiryYear = (int) date('Y', $this->created) + 1;
     }
@@ -170,6 +174,10 @@ final class PaymentMethod
 
     public function isUnverified(): bool
     {
+        if ($this->source !== null) {
+            return $this->source->isBankAccount() && $this->source->status !== 'verified';
+        }
+
         // One that is named by its number has to be verified in the United States and in Canada.
         // @link https://docs.stripe.com/payments/ach-direct-debit/accept-a-payment?payment-ui=direct-api
         // @link https://docs.stripe.com/payments/acss-debit/accept-a-payment?payment-ui=direct-api

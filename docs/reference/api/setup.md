@@ -234,6 +234,20 @@ $stripe->acceptsCardNumbers();
 public function acceptsCardNumbers(): void
 ```
 
+### acceptsCardTokens() <Badge type="info" text="Since 0.15.0" /> {#accepts-card-tokens}
+
+The `acceptsCardTokens` method lets your application save cards in the older way, with `createSource()` or the `source` of a customer. Stripe refused card tokens there in every account in which we tried it, so without this method the fake refuses them too:
+
+```php
+$stripe->acceptsCardTokens();
+```
+
+```php [Signature]
+public function acceptsCardTokens(): void
+```
+
+Read [Older cards and bank accounts](/guide/saved-cards#older-cards-and-bank-accounts) for what works with them.
+
 ### switchesOff() <Badge type="info" text="Since 0.14.0" /> {#switches-off}
 
 The `switchesOff` method names payment methods that are not switched on [in your Dashboard](https://dashboard.stripe.com/settings/payment_methods). Payments, setups, subscriptions and Checkout then refuse them as Stripe does. Without it, the fake takes every payment method that it knows:

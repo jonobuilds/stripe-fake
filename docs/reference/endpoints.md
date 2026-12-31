@@ -51,7 +51,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 
 | Endpoint | What works | Notes |
 | --- | --- | --- |
-| `customers` | Create, retrieve, update, delete, list, search, `discount`, `tax_ids`, `balance_transactions`, `cash_balance`, `cash_balance_transactions`, `payment_methods`, `funding_instructions` |  |
+| `customers` | Create, retrieve, update, delete, list, search, `discount`, `tax_ids`, `balance_transactions`, `cash_balance`, `cash_balance_transactions`, `payment_methods`, `funding_instructions`, `sources`, `cards`, `bank_accounts` with `verify` | [Sources](/guide/saved-cards#older-cards-and-bank-accounts) come from Stripe's test tokens. |
 | `tax_ids` | Create, retrieve, delete, list |  |
 | `entitlements/features` | Create, retrieve, update, list |  |
 | `entitlements/active_entitlements` | Retrieve, list |  |
@@ -244,4 +244,4 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 
 ## Not supported
 
-These are not supported: forwarding, sources and every path below `/v2` that is not listed above.
+These are not supported: forwarding, `/v1/sources` and every path below `/v2` that is not listed above.
