@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 
 beforeEach(function () {
     $this->fake = StripeFake::install();
@@ -54,7 +55,6 @@ it('bills what waits less often than Checkout asks for', function (string $inter
 })->with([['week', 1, true], ['month', 1, false], ['day', 40, false], ['month', 13, false]]);
 
 it('previews what a paused subscription costs when it goes on', function () {
-    onlySince('2026-08-26.dahlia');
     $subscription = subscribe();
     stripe()->subscriptions->pause($subscription->id, ['type' => 'subscription']);
     $preview = fn (array $details) => stripe()->invoices->createPreview(['subscription' => $subscription->id] + ($details === [] ? [] : ['subscription_details' => $details]));
@@ -62,7 +62,7 @@ it('previews what a paused subscription costs when it goes on', function () {
     expect(refusal(fn () => $preview([])))->toBe([404, 'invoice_upcoming_none', null])
         ->and(array_column($preview(['resume_at' => 'now'])->toArray()['lines']['data'], 'amount'))->toContain(1000)
         ->and(refusal(fn () => $preview(['resume_at' => 'now', 'items' => [['price' => monthly()]]]))[0])->toBe(400);
-});
+})->skip(! Version::has('Subscription', 'pause'), 'Subscriptions could not be paused yet.');
 
 it('adds the shipping rate to a tax calculation', function () {
     $this->fake->chargesTax(20, country: 'GB');
